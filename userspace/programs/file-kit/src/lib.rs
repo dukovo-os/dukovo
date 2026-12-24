@@ -24,6 +24,7 @@
 //! - [`pictures`]: the small pictures of files that views show.
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
+//! - [`archives`]: what can be unpacked, and what a new archive is called.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
 //!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
 //!   the folders that were opened last.
@@ -34,6 +35,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod archives;
 pub mod asked;
 pub mod asking;
 mod bell;

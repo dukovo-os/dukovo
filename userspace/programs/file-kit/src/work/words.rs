@@ -205,7 +205,13 @@ pub fn ended(doing: &Doing, end: &End, places: &Places) -> Text {
         return t!("file-kit-ended-stopped", done = how.done, of = how.of);
     }
     if how.left == 0 && how.stayed == 0 {
-        let done = self::done(doing, places);
+        // An archive may have got another name than was asked for.
+        let done = match (&doing.act, &end.made[..]) {
+            (Act::Pack(_), [made]) => {
+                self::done(&Doing { to: Some(made.clone()), ..doing.clone() }, places)
+            }
+            _ => self::done(doing, places),
+        };
         return match how.checked {
             Checked::No => done,
             Checked::Some(count) => {

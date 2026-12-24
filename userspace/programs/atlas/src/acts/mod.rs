@@ -69,6 +69,9 @@ impl Atlas {
             }
             Does::OpenWithOther => self.ask_for_app(cx),
             Does::Install => self.look_at_chosen(cx),
+            Does::ExtractHere => self.unpack(&self.chosen_paths(), None, cx),
+            Does::ExtractTo => Atlas::ask_where_to_unpack(self.chosen_paths(), cx),
+            Does::Compress => self.compress(cx),
             Does::Preview => self.preview(cx),
             Does::Wallpaper => self.set_wallpaper(cx),
             Does::LookInside => self.look_inside(cx),

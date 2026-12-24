@@ -28,7 +28,7 @@ use file_work::wire::Reader;
 use sysapi::poll::{PollFd, poll};
 
 use super::Failure;
-use super::client::{Queue, Request, Sink, locked};
+use super::client::{Awaits, Queue, Request, Sink, locked};
 use crate::bell::Bell;
 use crate::work::JobsNews;
 
@@ -72,9 +72,9 @@ pub(super) struct Thread {
     /// How many docd was asked that are not over.
     open: usize,
     /// The jobs in the list docd tells, if somebody follows it, that no
-    /// administrator is asked for and that are not over, and how many names
-    /// each waits for an answer about.
-    under_way: HashMap<u64, u64>,
+    /// administrator is asked for and that are not over, and what each waits
+    /// for.
+    under_way: HashMap<u64, Awaits>,
     link: Option<Link>,
     /// How many times in a row docd was not reached.
     failures: u32,
@@ -318,16 +318,19 @@ impl Thread {
 
 /// Takes what `answer` says of the jobs `under_way`. Returns whether it says
 /// something that one who asked for work may wait for.
-fn hear(under_way: &mut HashMap<u64, u64>, answer: &Answer) -> bool {
+fn hear(under_way: &mut HashMap<u64, Awaits>, answer: &Answer) -> bool {
     let mut take = |Row { doing, state, .. }: &Row| match state {
         State::Asking | State::Ended(_) | State::CutOff => {
             under_way.remove(&doing.id);
         }
-        State::Clashes(names) => {
-            under_way.insert(doing.id, *names);
+        State::Clashes(names) if *names > 0 => {
+            under_way.insert(doing.id, Awaits::Names(*names));
+        }
+        State::Locked { .. } => {
+            under_way.insert(doing.id, Awaits::Password);
         }
         _ => {
-            under_way.insert(doing.id, 0);
+            under_way.insert(doing.id, Awaits::Nothing);
         }
     };
     match answer {

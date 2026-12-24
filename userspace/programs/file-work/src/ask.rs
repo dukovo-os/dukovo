@@ -357,14 +357,17 @@ impl Doing {
         let first = items.first();
         let above = |path: &str| split(path).map(|(above, _)| above.to_owned());
         let to = first.and_then(|item| item.to.as_deref());
-        let named = to.filter(|_| *act != Act::Rename).or(first.map(|item| item.path.as_str()));
+        // What these make is not what they are about.
+        let keeps = matches!(act, Act::Rename | Act::Pack(_) | Act::Unpack(_));
+        let named = to.filter(|_| !keeps).or(first.map(|item| item.path.as_str()));
+        let whole = matches!(act, Act::Rename | Act::Pack(_));
         Doing {
             id: 0,
             act: act.clone(),
             count: items.len() as u64,
             first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
             from: first.and_then(|item| above(&item.path)),
-            to: to.and_then(|to| if *act == Act::Rename { Some(to.to_owned()) } else { above(to) }),
+            to: to.and_then(|to| if whole { Some(to.to_owned()) } else { above(to) }),
         }
     }
 }

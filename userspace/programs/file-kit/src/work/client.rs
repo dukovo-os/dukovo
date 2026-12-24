@@ -27,6 +27,18 @@ use super::thread::Thread;
 use super::{Failure, JobsNews, Step, Told};
 use crate::bell::Bell;
 
+/// What a job that is under way waits for from the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Awaits {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// An answer about so many names that are taken.
+    Names(u64),
+    /// The password of an archive.
+    Password,
+}
+
 /// What is given to who asked.
 pub(super) enum Sink {
     Steps(Steps),
@@ -48,9 +60,9 @@ pub(super) struct Steps {
     to: UnboundedSender<Step>,
     /// The number of its job, once it has one.
     job: Option<u64>,
-    /// How many names the job waited for an answer about when it was last
-    /// told how it goes on, if it was told.
-    names: Option<u64>,
+    /// What the job waited for when it was last told how it goes on, if it was
+    /// told.
+    awaited: Option<Awaits>,
 }
 
 /// Rows that come in groups, and where they go once all are there.
@@ -105,7 +117,7 @@ impl Client {
     /// Asks `ask` for work, and gives its steps.
     pub(super) fn steps(&self, ask: Ask) -> Told<Step> {
         let (sender, answers) = unbounded_channel();
-        self.request(ask, Sink::Steps(Steps { to: sender, job: None, names: None }));
+        self.request(ask, Sink::Steps(Steps { to: sender, job: None, awaited: None }));
         // Work goes on without who asked for it, so nothing is closed.
         Told { answers, dropped: None }
     }
@@ -301,19 +313,23 @@ impl Sink {
     }
 
     /// Tells who asked for work how its job goes on, if it is among those
-    /// `under_way`, which have the number of names each waits for an answer
-    /// about: that it does, once, and each time that it begins to wait.
-    pub(super) fn tell_going(&mut self, under_way: &HashMap<u64, u64>) {
+    /// `under_way`, with what each waits for: that it does, once, and each
+    /// time that it begins to wait.
+    pub(super) fn tell_going(&mut self, under_way: &HashMap<u64, Awaits>) {
         let Sink::Steps(steps) = self else { return };
         let Some(job) = steps.job else { return };
-        let Some(&names) = under_way.get(&job) else { return };
-        let before = steps.names.replace(names);
+        let Some(&awaits) = under_way.get(&job) else { return };
+        let before = steps.awaited.replace(awaits);
         // One who no longer listens has nothing to be told.
         if before.is_none() {
             let _ = steps.to.send(Step::GoesOn);
         }
-        if names > 0 && before.unwrap_or(0) == 0 {
-            let _ = steps.to.send(Step::Names { job, count: names });
+        match (awaits, before.unwrap_or_default()) {
+            (Awaits::Nothing, _)
+            | (Awaits::Names(_), Awaits::Names(_))
+            | (Awaits::Password, Awaits::Password) => {}
+            (Awaits::Names(count), _) => drop(steps.to.send(Step::Names { job, count })),
+            (Awaits::Password, _) => drop(steps.to.send(Step::Locked { job })),
         }
     }
 

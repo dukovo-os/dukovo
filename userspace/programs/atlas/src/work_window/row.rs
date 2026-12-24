@@ -109,12 +109,12 @@ fn buttons(row: &Row, left: &LeftOut) -> impl Iterator<Item = WorkCommand> {
         State::Waiting => both(say(Saying::First, t!("atlas-work-first"))),
         State::Paused => both(go(t!("atlas-work-go"))),
         State::Before(limits) => both(go(past(limits))),
-        State::Clashes(_) => both(WorkCommand::Answer(job)),
+        State::Clashes(_) | State::Locked { .. } => both(WorkCommand::Answer(job)),
         State::Held { why: Why::ServerGone, by_itself: true, .. } => {
             both(go(t!("atlas-work-try-now")))
         }
         State::Held { .. } => both(go(t!("atlas-work-go"))),
-        State::Asking | State::Locked { .. } => [Some(stop.clone()), None, None],
+        State::Asking => [Some(stop.clone()), None, None],
         State::Stopping => [None, None, None],
         State::Ended(_) => {
             let again = (row.left > 0).then_some(WorkCommand::TryAgain(job, false));

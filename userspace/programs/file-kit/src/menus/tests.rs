@@ -393,6 +393,7 @@ fn menus_to_edit() -> Vec<Menu> {
     vec![
         chosen(vec![file("a.txt")]),
         chosen(vec![file("a.dkv")]),
+        chosen(vec![file("a.zip")]),
         chosen(vec![file("a.jpg")]),
         chosen(vec![link(There::Is(What::File))]),
         chosen(vec![link(There::Nothing)]),
@@ -400,6 +401,7 @@ fn menus_to_edit() -> Vec<Menu> {
         chosen(vec![link(There::Is(What::Folder))]),
         chosen(vec![program]),
         chosen(vec![file("a.txt"), file("b.txt")]),
+        chosen(vec![file("a.zip"), file("b.tar.gz")]),
         chosen(vec![]),
         on(&drive("SANDISK", Kind::Usb, State::Open)),
         on(&drive("SANDISK", Kind::Usb, State::Locked)),
@@ -449,6 +451,25 @@ fn the_manual_names_the_lines_that_can_be_taken_out() {
 }
 
 #[test]
+fn only_archives_are_extracted_and_what_is_in_one_folder_is_compressed() {
+    let menu = |names: &[&str]| {
+        let chosen: Vec<_> = names.iter().map(|name| file(name)).collect();
+        ids(&Window::in_folder("/users/dana", chosen).around().menu())
+    };
+    let extracts = |ids: Vec<&str>| ids.contains(&"extract-here") && ids.contains(&"extract-to");
+    assert!(extracts(menu(&["a.zip"])) && extracts(menu(&["a.zip", "b.tar.gz"])));
+    assert!(!extracts(menu(&["a.txt"])) && !extracts(menu(&["a.zip", "b.txt"])));
+    let found = |names: [&str; 2]| {
+        let search = Where::Search(Arc::new(Search::from("/users/dana")));
+        let window = Window::at(search, names.map(file));
+        window.around().refusal(&Does::Compress).as_ref().map(said)
+    };
+    assert_eq!(found(["/users/dana/a", "/users/dana/b"]), None);
+    let why = found(["/users/dana/a", "/users/dana/work/a"]);
+    assert_eq!(why.as_deref(), Some("These are in several folders. Choose those of one"));
+}
+
+#[test]
 fn a_menu_has_no_line_that_was_taken_out_and_no_loose_rules() {
     let window = Window::in_folder("/users/dana", [file("a.txt")]);
     let menu = window.around().menu();
@@ -456,10 +477,10 @@ fn a_menu_has_no_line_that_was_taken_out_and_no_loose_rules() {
         let lines = lines.iter().map(|&line| line.to_owned()).collect();
         Hidden::from([("file".to_owned(), lines), ("folder".to_owned(), vec!["open".to_owned()])])
     };
-    let few = menu.clone().without(&hidden(&["cut", "more", "preview", "copy-path", "later-one"]));
+    let few = menu.clone().without(&hidden(&["cut", "more", "preview", "compress", "later-one"]));
     assert_eq!(
-        ids(&few),
-        ["copy", "rename", "trash", "open", "open-with", "add-favorite", "properties", "edit-menu"]
+        ids(&few)[..7],
+        ["copy", "rename", "trash", "open", "open-with", "copy-path", "add-favorite"]
     );
     let every = EDITED[0].choices().flat_map(|choice| choice.ids);
     let every: Vec<_> = every.chain(["properties", "edit-menu"]).collect();

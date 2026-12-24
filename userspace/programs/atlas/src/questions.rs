@@ -19,9 +19,11 @@ use file_kit::names::{self, Name};
 use file_kit::places::Where;
 use file_kit::work::words;
 use file_work::apps::With;
+use file_work::archive::Trouble;
 use file_work::ask::{End, Row};
 use file_work::drives::{Refused, User};
-use file_work::said::Why;
+use file_work::plan::{Act, Item as Planned};
+use file_work::said::{Left, Why};
 use file_work::split;
 use launchers::openers::Opener;
 
@@ -121,6 +123,18 @@ pub enum Question {
         /// The work.
         asked: Box<Asked>,
     },
+    /// Things in an archive would have gone outside the folder that it was
+    /// unpacked into, and were left out.
+    LeftOutside {
+        /// The first one's name, as the archive has it.
+        name: String,
+        /// How many they are.
+        count: usize,
+        /// How many other things came out.
+        done: u64,
+        /// The paths of what was made.
+        made: Vec<String>,
+    },
     /// A folder that programs look for is to get another name.
     RenamePlace {
         /// What that means.
@@ -137,6 +151,8 @@ pub enum Reply {
     No,
     /// To the Trash.
     Trash,
+    /// What was unpacked, to the Trash.
+    TrashMade,
     /// For good.
     Delete,
     /// Empties the Trash.
@@ -193,10 +209,12 @@ impl Reply {
                 | Question::RunsNowhere(_)
                 | Question::Link(_, None)
                 | Question::NothingOpens { .. }
+                | Question::LeftOutside { .. }
                 | Question::Broken { .. } => t!("atlas-reply-close"),
                 _ => t!("atlas-reply-cancel"),
             },
             Reply::Trash => t!("atlas-reply-trash"),
+            Reply::TrashMade => t!("atlas-reply-trash-made"),
             Reply::Delete => t!("atlas-reply-delete"),
             Reply::Empty => t!("atlas-reply-empty"),
             Reply::OpenAll => t!("atlas-reply-open-all"),
@@ -313,6 +331,23 @@ impl Question {
         }
     }
 
+    /// What to say of an archive with things in it that would have gone
+    /// outside its folder, if `end` left out any.
+    #[must_use]
+    pub fn left_outside(end: &End) -> Option<Question> {
+        let outside = |left: &&Left| left.why == Why::Archive(Trouble::Outside);
+        let first = end.left.iter().find(outside)?;
+        // The archive's own words for it come after the folder.
+        let beneath = |made: &String| first.path.strip_prefix(made)?.strip_prefix('/');
+        let name = end.made.iter().find_map(beneath);
+        Some(Question::LeftOutside {
+            name: name.unwrap_or(&first.path).to_owned(),
+            count: end.left.iter().filter(outside).count(),
+            done: end.ended.done,
+            made: end.made.clone(),
+        })
+    }
+
     /// About the link `item`, which is at `path` and leads nowhere.
     #[must_use]
     pub fn broken(item: &Item, path: String) -> Question {
@@ -422,6 +457,19 @@ impl Question {
                 };
                 say("shield", large, Some(below), vec![Reply::Continue])
             }
+            Question::LeftOutside { name, count, done, made } => {
+                let large = t!("atlas-left-outside", count = *count);
+                let below = t!("atlas-left-outside-why", name = shown(name), more = count - 1);
+                let below = match &made[..] {
+                    [made] => {
+                        let folder = common.places().words(made);
+                        t!("atlas-left-outside-rest", why = below, count = *done, folder = folder)
+                    }
+                    _ => below,
+                };
+                let replies = if made.is_empty() { vec![] } else { vec![Reply::TrashMade] };
+                Said { leaves: true, ..say("dialog-warning", large, Some(below), replies) }
+            }
             Question::RenamePlace { warning, .. } => {
                 let large = t!("atlas-ask-rename-place");
                 say("folder", large, Some(warning.clone()), vec![Reply::Rename])
@@ -496,6 +544,9 @@ impl Atlas {
                 self.ask_as_administrator(*asked, cx);
             }
             (Reply::Trash, _) => self.trash_now(cx),
+            (Reply::TrashMade, Question::LeftOutside { made, .. }) => {
+                self.ask(&Act::Trash, made.into_iter().map(Planned::new).collect(), cx);
+            }
             (Reply::Delete, _) => self.delete_now(cx),
             (Reply::Empty, Question::Empty { drive, .. }) => self.empty_now(drive, cx),
             (Reply::OpenAll, _) => self.open_chosen(cx),

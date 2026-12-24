@@ -308,6 +308,7 @@ impl Desktop {
                 return;
             }
             Step::Names { job, count } => return self.open(Opens::Names(job, count), cx),
+            Step::Locked { job } => return self.open(Opens::Password(job), cx),
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let Some(asked) = self.working.ended(number) else { return };
@@ -322,7 +323,7 @@ impl Desktop {
                 self.refuse(why, cx);
             }
             Step::Lost => self.refuse(words::lost(), cx),
-            Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => {}
         }
         // One that is still there got no new name.
         let is_there = |(from, _): &(Name, Name)| self.item(from).is_some();

@@ -94,7 +94,7 @@ impl Properties {
             }
             // Nothing here takes a name that is there: the field says so
             // before it is asked for.
-            Step::GoesOn | Step::Names { .. } => return,
+            Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => return,
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let pending = self.work.pending.remove(at);
@@ -102,7 +102,7 @@ impl Properties {
             Step::Ended(end) => self.ended(pending, &end, cx),
             Step::Refused(failure) => self.refused(&failure),
             Step::Lost => self.trouble = Some(words::lost()),
-            Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => {}
         }
         self.read_again(cx);
     }

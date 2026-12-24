@@ -23,7 +23,7 @@ use crate::listed::{self, ListId};
 use crate::pane::Naming;
 use crate::questions::Question;
 use crate::window::Atlas;
-use crate::work_window::{WorkWindow, clashes};
+use crate::work_window::{WorkWindow, clashes, locked};
 use crate::working;
 
 impl Atlas {
@@ -58,6 +58,11 @@ impl Atlas {
                 cx.open_window(clashes::window(self.common.clone(), docd, job, count));
                 return;
             }
+            Step::Locked { job } => {
+                let docd = self.common.get().docd().clone();
+                cx.open_window(locked::window(self.common.clone(), docd, job));
+                return;
+            }
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let Some(asked) = self.working.ended(number) else { return };
@@ -71,7 +76,7 @@ impl Atlas {
                 self.trouble = Some(why);
             }
             Step::Lost => self.trouble = Some(words::lost()),
-            Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => {}
         }
     }
 
@@ -94,6 +99,10 @@ impl Atlas {
         if asked.needs_administrator(end) {
             let end = end.clone();
             cx.spawn_blocking(move || Question::administrator(asked, &end), AtlasCommand::Ask);
+            return;
+        }
+        if let Some(question) = Question::left_outside(end) {
+            self.question = Some(question);
             return;
         }
         match asked.then {

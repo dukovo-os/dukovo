@@ -235,6 +235,8 @@ impl Atlas {
             Does::OpenWithOther => {
                 self.ask_open_with(vec![(path, item.name.clone(), item.kind)], cx);
             }
+            Does::ExtractHere => self.unpack(&[path], None, cx),
+            Does::ExtractTo => Atlas::ask_where_to_unpack(vec![path], cx),
             Does::OpenItsFolder => self.show_in_folder(&path, cx),
             // No line of the preview's menu does anything else.
             _ => {}

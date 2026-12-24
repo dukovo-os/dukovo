@@ -14,6 +14,7 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use file_kit::places::Places;
 use file_kit::work::{Docd, JobsNews};
+use file_work::archive::{Password, Unpack};
 use file_work::ask::{Answer, Answered, Ask, Asked, Doing, End, Hello, Row, Say, Saying, State};
 use file_work::lines;
 use file_work::plan::{Act, Moment};
@@ -436,6 +437,72 @@ fn replace_older_ones_and_a_choice_of_ones_own_go_into_the_answer() {
         leave_same: false,
     };
     stage.says(&[(4, Saying::Answer(choices))]);
+}
+
+/// A job that unpacks an archive, which has done so many `bytes`.
+fn unpacks(state: State, bytes: u64) -> Row {
+    let mut job = row(4, state);
+    job.doing.act = Act::Unpack(Unpack::default());
+    job.doing.first = "fonts.zip".into();
+    (job.doing.count, job.progress) = (1, Some(progress(0, bytes)));
+    job
+}
+
+fn locked(wrong: bool) -> Row {
+    unpacks(State::Locked { path: "/users/dana/fonts.zip".into(), wrong }, 0)
+}
+
+#[test]
+fn a_password_is_asked_for_until_the_archive_opens() {
+    let mut stage = Stage::new(vec![locked(false)]);
+    stage.click("Answer…");
+    stage.until(|stage| stage.app.windows() == 2);
+    let app = stage.other();
+    app.expect(Role::Heading, "fonts.zip is locked");
+    app.check_accessibility();
+    app.resize(400, 190);
+    app.settle();
+    app.snapshot("locked");
+    assert!(!app.find(Role::Button, "Go on").is_enabled());
+    app.type_text("rosebud");
+    app.settle();
+    app.press("Enter");
+    let said = |word: &str| (4, Saying::Password(Password(word.into())));
+    stage.says(&[said("rosebud")]);
+    // It is tried, and is not the right one: the window says so.
+    stage.jobs(vec![unpacks(State::Running, 0)]);
+    assert_eq!(stage.app.windows(), 2);
+    stage.jobs(vec![locked(true)]);
+    let app = stage.other();
+    app.snapshot("locked-wrong");
+    app.type_text("sled");
+    app.settle();
+    app.press("Enter");
+    stage.says(&[said("rosebud"), said("sled")]);
+    stage.jobs(vec![unpacks(State::Running, 0)]);
+    assert_eq!(stage.app.windows(), 2);
+    stage.jobs(vec![unpacks(State::Running, 100)]);
+    assert_eq!(stage.app.windows(), 1);
+}
+
+#[test]
+fn a_password_can_wait_or_the_work_stops() {
+    let mut stage = Stage::new(vec![locked(false)]);
+    for (key, windows) in [("Escape", 1), ("", 2)] {
+        stage.app.window(0);
+        stage.click("Answer…");
+        stage.until(|stage| stage.app.windows() == 2);
+        stage.other();
+        if key.is_empty() {
+            stage.click("Stop");
+        } else {
+            stage.press(key);
+        }
+        assert_eq!(stage.app.windows(), windows);
+    }
+    stage.says(&[(4, Saying::Stop)]);
+    stage.jobs(Vec::new());
+    assert_eq!(stage.app.windows(), 1);
 }
 
 #[test]

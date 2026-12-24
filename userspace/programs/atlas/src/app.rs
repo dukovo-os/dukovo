@@ -11,10 +11,11 @@
 //! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
 //! named beside it open with the largest first.
 //!
-//! Three links are for the desktop, which has work done on files too: the
-//! work in a window that closes with it (`atlas://following`), the question
-//! about names that are taken (`atlas://names/JOB-COUNT`), and a line of a
-//! menu ([`asked`]).
+//! Four links are for the desktop, which has work done on files too: the
+//! work in a window that closes with it (`atlas://following`), the questions
+//! about names that are taken (`atlas://names/JOB-COUNT`) and for the
+//! password of an archive (`atlas://password/JOB`), and a line of a menu
+//! ([`asked`]).
 
 use std::path::Path;
 
@@ -33,7 +34,7 @@ use crate::pane::{Left, Pane};
 use crate::pictured::Pictured;
 use crate::questions::Question;
 use crate::window::Atlas;
-use crate::work_window::{WorkWindow, clashes};
+use crate::work_window::{WorkWindow, clashes, locked};
 use crate::{asked, choosing};
 
 /// Atlas's name among the apps.
@@ -76,6 +77,12 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
             let common = Shared::<Common>::of_app();
             let docd = common.get().docd().clone();
             Some(clashes::window(common, docd, job.parse().ok()?, count.parse().ok()?))
+        })
+        .opens_links(|link| {
+            let job = (own(link)? == "password").then(|| link.path().trim_start_matches('/'))?;
+            let common = Shared::<Common>::of_app();
+            let docd = common.get().docd().clone();
+            Some(locked::window(common, docd, job.parse().ok()?))
         })
         .opens_links(|link| (own(link)? == choosing::LINK).then(|| choosing::of_link(link))?)
         .on_open(AtlasCommand::Came)

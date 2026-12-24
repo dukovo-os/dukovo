@@ -203,6 +203,12 @@ does! {
     OpenWithOther, "open-with-other", None, [];
     /// Shows what would be installed, and installs it.
     Install, "install", Some("package-x-bundle"), [];
+    /// Unpacks the archive into the folder it is in.
+    ExtractHere, "extract-here", Some("package-x-generic"), [];
+    /// Unpacks the archive into a folder that a window asks for.
+    ExtractTo, "extract-to", None, [];
+    /// Packs what is chosen into an archive, after a window asked how.
+    Compress, "compress", Some("package-x-generic"), [];
     /// Opens the folder in a new tab.
     OpenInTab, "open-in-tab", None, ["Ctrl+Enter"];
     /// Opens the folder in a new window.
@@ -465,6 +471,9 @@ fn plain_words(does: &Does) -> Text {
         Does::Preview => t!("file-kit-line-preview"),
         Does::OpenWithOther => t!("file-kit-line-open-with-other"),
         Does::Install => t!("file-kit-line-install"),
+        Does::ExtractHere => t!("file-kit-line-extract-here"),
+        Does::ExtractTo => t!("file-kit-line-extract-to"),
+        Does::Compress => t!("file-kit-line-compress"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
         Does::OpenBeside => t!("file-kit-line-open-beside"),

@@ -8,7 +8,8 @@
 use dukui::{Text, t};
 use settings_file::files::Look;
 
-use super::{Around, Does, Line, Menu, Part, Template};
+use super::{Around, Does, Line, Menu, Part, Template, tidy};
+use crate::archives;
 use crate::drives::Drive;
 use crate::list::{There, What};
 use crate::order::{Column, Groups};
@@ -89,6 +90,10 @@ impl Around<'_> {
             };
         }
         let mut parts = Vec::new();
+        if archives::unpacks(item.kind) {
+            parts.extend(self.parts([Does::ExtractHere, Does::ExtractTo]));
+            parts.push(Part::Rule);
+        }
         let name = if item.is_folder() {
             parts.extend(self.opens_folder());
             parts.extend(self.parts([Does::OpenBeside, Does::OpenInTerminal]));
@@ -120,7 +125,7 @@ impl Around<'_> {
         if item.is_folder() {
             parts.push(self.part(Does::PasteInto));
         }
-        parts.push(self.part(Does::CopyPath));
+        parts.extend(self.parts([Does::CopyPath, Does::Compress]));
         if self.is_favorite() {
             parts.push(self.part(Does::RemoveFavorite));
         } else if self.has_room_for_favorite() {
@@ -139,6 +144,10 @@ impl Around<'_> {
         }
         parts.push(self.part(Does::Preview));
         parts.push(Part::Rule);
+        if self.chosen.iter().all(|item| archives::unpacks(item.kind)) {
+            parts.extend(self.parts([Does::ExtractHere, Does::ExtractTo]));
+        }
+        parts.push(self.part(Does::Compress));
         parts.extend(self.parts([Does::NewFolderWithThese, Does::Rename, Does::CopyPath]));
         parts.push(self.more(false));
         parts.extend(self.end(Does::Properties));
@@ -169,6 +178,8 @@ impl Around<'_> {
         let is_picture = self.chosen.iter().any(|item| wallpaper::can_be(item.kind));
         let mut parts = Vec::new();
         if *self.at != Where::Trash {
+            parts.extend(self.unpacking_menu().parts);
+            parts.push(Part::Rule);
             parts.push(self.part(Does::Open));
             if self.chosen.iter().all(|item| item.what == What::File) {
                 parts.push(self.open_with());
@@ -182,6 +193,16 @@ impl Around<'_> {
         if is_elsewhere {
             parts.extend([Part::Rule, self.part(Does::OpenItsFolder)]);
         }
+        tidy(&mut parts);
+        Menu { name: "preview", row: Vec::new(), parts }
+    }
+
+    /// The ways to unpack the one file chosen, none if it is no archive.
+    #[must_use]
+    pub fn unpacking_menu(&self) -> Menu {
+        let is_archive = self.chosen.iter().any(|item| archives::unpacks(item.kind));
+        let does = is_archive.then_some([Does::ExtractHere, Does::ExtractTo]);
+        let parts = self.parts(does.into_iter().flatten());
         Menu { name: "preview", row: Vec::new(), parts }
     }
 

@@ -103,6 +103,14 @@ pub enum Step {
         /// How many names it is about.
         count: u64,
     },
+    /// The job waits for the password of an archive, and there is a window to
+    /// ask for it. Comes as [`Step::Names`] does, each time that the job
+    /// begins to wait. A password that is wrong leaves it waiting, which its
+    /// row in the list says.
+    Locked {
+        /// The job's number.
+        job: u64,
+    },
     /// It ended, and this is how. Nothing follows.
     Ended(Box<End>),
     /// It was not done. Nothing follows.

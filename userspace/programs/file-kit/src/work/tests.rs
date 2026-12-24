@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use file_work::apps::{self, Choose, Choosing, Manage, Refused};
+use file_work::archive::Unpack;
 use file_work::ask::{
     Answer, Ask, Back, Doing, End, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
 };
@@ -154,6 +155,30 @@ fn who_asked_is_told_each_time_that_the_job_waits_for_an_answer_about_names() {
     assert_eq!(next(&mut told), Step::Names { job: 3, count: 1 });
     assert_eq!(next(&mut told), Step::Names { job: 3, count: 1 });
     assert_eq!(next(&mut told), Step::Ended(end(5)));
+}
+
+#[test]
+fn who_asked_is_told_once_that_the_job_waits_for_a_password() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let _jobs = docd.jobs();
+    played.accept();
+    let list = played.asked_for(&Ask::Jobs);
+    played.answer(list, Answer::Jobs(Group { rows: Vec::new(), more: false }));
+    let mut told = docd.act(Act::Unpack(Unpack::default()), copies(1, ""));
+    let asked = played.asked().id;
+    played.answer(asked, Answer::Job(3));
+    let locked = |wrong| State::Locked { path: "/a.zip".into(), wrong };
+    // Until it has the right one, the window that asks stays.
+    for state in [locked(false), locked(true), State::Running, locked(false)] {
+        played.answer(list, Answer::Row(Box::new(row(3, state))));
+    }
+    played.answer(asked, Answer::Ended(end(1)));
+    assert_eq!(next(&mut told), Step::Job(3));
+    assert_eq!(next(&mut told), Step::GoesOn);
+    assert_eq!(next(&mut told), Step::Locked { job: 3 });
+    assert_eq!(next(&mut told), Step::Locked { job: 3 });
+    assert_eq!(next(&mut told), Step::Ended(end(1)));
 }
 
 #[test]

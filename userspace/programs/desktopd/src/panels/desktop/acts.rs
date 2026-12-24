@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
+use file_kit::archives;
 use file_kit::drives::Drive;
 use file_kit::kinds::Kind;
 use file_kit::list::Item;
@@ -386,6 +387,10 @@ impl Desktop {
             Does::MoveInto(goal) => {
                 let items = self.planned(&chosen, into(&goal));
                 self.ask(&Act::Move, items, Then::Rest, cx);
+            }
+            Does::ExtractHere => {
+                let (act, items) = archives::unpacking(&paths, None);
+                self.ask(&act, items, Then::Rest, cx);
             }
             Does::Duplicate => {
                 let items = self.planned(&chosen, into(&folder));

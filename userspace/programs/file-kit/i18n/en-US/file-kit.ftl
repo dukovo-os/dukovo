@@ -56,6 +56,9 @@ file-kit-line-in-window = In a new window
 file-kit-line-open-beside = Open on the other side
 file-kit-line-preview = Preview
 file-kit-line-wallpaper = Set as wallpaper
+file-kit-line-extract-here = Extract here
+file-kit-line-extract-to = Extract to…
+file-kit-line-compress = Compress…
 file-kit-line-open-its-folder = Open its folder
 # The same on the desktop, whose files Atlas has too.
 file-kit-line-show = Show in Atlas
@@ -645,6 +648,9 @@ file-kit-why-too-deep = Its path is too long
 file-kit-why-differs = What was written is not what was read. The drive may be failing
 file-kit-why-drive-gone = The drive was taken out
 file-kit-why-server-gone = The other computer does not answer
+# What a new archive is called when several things go into it, before its
+# ending: “Taxes 2026 and more.zip”.
+file-kit-archive-and-more = { $name } and more
 file-kit-archive-damaged = It is damaged
 file-kit-archive-locked = It needs another password
 file-kit-archive-method = It was packed in a way that cannot be read

@@ -19,7 +19,7 @@ use dukui::prelude::*;
 use dukui::task::Sender;
 use file_kit::kinds::{self, Class};
 use file_kit::list::Item;
-use file_kit::menus::{Around, Does, shown};
+use file_kit::menus::{Around, Does, Line, shown};
 use file_kit::order::Column;
 use file_kit::paste::{self, on_clipboard};
 use file_kit::places::Where;
@@ -435,10 +435,33 @@ impl Preview {
         };
         let can_open = !self.item().is_folder() && self.place() != Where::Trash;
         let chooses = self.from.as_ref().is_some_and(|from| from.chooses);
-        let apps = (can_open && !chooses)
-            .then(|| menu_button(t!("atlas-preview-open-with"), Self::apps).into_element());
-        let line = row![start.width(Length::Fill).shrink_priority(1), apps];
+        let ways = if can_open && !chooses { self.ways_out() } else { Vec::new() };
+        let line = row![start.width(Length::Fill).shrink_priority(1), row(ways)];
         look::foot(line.align(Align::Center).spacing(Space::Unrelated).min_height(28.0))
+    }
+
+    /// The buttons at the foot: what unpacks an archive, or else the apps that
+    /// open the file.
+    fn ways_out(&self) -> Vec<Element<PreviewCommand>> {
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method itself holds for one lifetime of what is around, not for each"
+        )]
+        let unpacks = self.lines(|around| around.unpacking_menu());
+        let mut ways: Vec<_> = unpacks.lines().cloned().collect();
+        // The usual way is the last one, where the button of a sheet is.
+        ways.reverse();
+        let is_usual = |line: &Line| line.does == Does::ExtractHere;
+        let ways = ways.into_iter().map(|line| {
+            let (words, is_usual) = (line.words.clone(), is_usual(&line));
+            let way = button(PreviewCommand::Line(Box::new(line))).content(text(words));
+            if is_usual { way.primary().into_element() } else { way.into_element() }
+        });
+        let ways: Vec<_> = ways.enumerate().map(|(at, way)| way.key(at)).collect();
+        if ways.is_empty() {
+            return vec![menu_button(t!("atlas-preview-open-with"), Self::apps).key("apps")];
+        }
+        ways
     }
 
     /// "3 of 48 · Space closes", or what the file is where it is alone.

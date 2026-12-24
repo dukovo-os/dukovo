@@ -35,6 +35,7 @@ use crate::name_sheet::NameSheet;
 use crate::opening::OnOpening;
 use crate::opening::install::Installing;
 use crate::opening::with::OpenWith;
+use crate::packing::Packing;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::pictured::Pictured;
@@ -60,6 +61,8 @@ pub enum Sheet {
     Rename(RenameMany),
     /// Whether an app is to be uninstalled.
     Uninstall(Uninstalling),
+    /// How files are packed into an archive.
+    Pack(Packing),
     /// Which app is to open some files.
     With(OpenWith),
     /// Whether the app in a file is to be installed.
@@ -385,6 +388,12 @@ impl Atlas {
             AtlasCommand::PointLink(path, to) => self.point_link(path, to, cx),
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
+            AtlasCommand::Packing(said) => self.in_packing(said, cx),
+            AtlasCommand::Unpack(paths, into) => {
+                if let Some(into) = into {
+                    self.unpack(&paths, Some(&into), cx);
+                }
+            }
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
             AtlasCommand::Opening(said) => self.opened(said, cx),
             AtlasCommand::Previewed(said) => self.previewed(said, cx),
@@ -436,6 +445,7 @@ impl Component for Atlas {
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
         match (command, &self.sheet) {
             (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) => return sheet.state(),
+            (AtlasCommand::Packing(said), Some(Sheet::Pack(sheet))) => return sheet.state(said),
             (AtlasCommand::Opening(OnOpening::With(said)), Some(Sheet::With(sheet))) => {
                 return sheet.state(said);
             }
@@ -491,6 +501,7 @@ impl Atlas {
             self.sheet.as_ref().and_then(|sheet| match sheet {
                 Sheet::Name(sheet) => Some(sheet.dialog()),
                 Sheet::Rename(sheet) => Some(sheet.dialog()),
+                Sheet::Pack(sheet) => Some(sheet.dialog()),
                 Sheet::Uninstall(sheet) => Some(sheet.dialog()),
                 Sheet::With(sheet) => Some(sheet.dialog()),
                 Sheet::Install(sheet) => sheet.dialog(&common),

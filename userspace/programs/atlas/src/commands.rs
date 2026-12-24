@@ -40,6 +40,7 @@ use crate::listed::ListId;
 use crate::opening::OnOpening;
 use crate::opening::install::{InstallFor, OnInstall};
 use crate::opening::with::OnWith;
+use crate::packing::{ArchiveKind, OnPacking};
 use crate::pane::PaneId;
 use crate::preview::{OnPeek, OnPreview};
 use crate::questions::{Question, Reply};
@@ -108,6 +109,10 @@ pub enum AtlasCommand {
     Sheet(OnSheet),
     /// Something with the names of several files.
     Names(OnNames),
+    /// Something in the sheet that packs files.
+    Packing(OnPacking),
+    /// The archives at these paths go into this folder, if one was chosen.
+    Unpack(Vec<String>, Option<String>),
     /// Something in the sheet that uninstalls an app.
     Uninstalling(OnUninstall),
     /// Something of files that are opened, or of a sheet for that.
@@ -353,6 +358,8 @@ impl Commands for AtlasCommand {
             AtlasCommand::Reply(..) => "atlas.reply",
             AtlasCommand::Sheet(_) => "atlas.sheet",
             AtlasCommand::Names(_) => "atlas.names",
+            AtlasCommand::Packing(_) => "atlas.packing",
+            AtlasCommand::Unpack(..) => "atlas.unpack",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Opening(_) => "atlas.opening",
             AtlasCommand::Previewed(_) => "atlas.previewed",
@@ -409,6 +416,7 @@ impl Commands for AtlasCommand {
                 let attributes = Attributes::new();
                 return if asks { attributes.icon("shield") } else { attributes };
             }
+            AtlasCommand::Packing(_) => return Attributes::new(),
             AtlasCommand::Choosing(OnChoosing::Cancel) => {
                 return Attributes::new().shortcuts(&["Escape"]);
             }
@@ -439,6 +447,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Done) => Some(t!("atlas-sheet-done")),
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),
+            AtlasCommand::Packing(said) => Some(said.words()),
             AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::Opening(said) => said.words(),
             AtlasCommand::Choosing(said) => said.words(),
@@ -476,6 +485,9 @@ impl SetsValue<String> for AtlasCommand {
             AtlasCommand::Names(OnNames::Typed(field, _)) => {
                 AtlasCommand::Names(OnNames::Typed(field, value))
             }
+            AtlasCommand::Packing(OnPacking::Name(_)) => {
+                AtlasCommand::Packing(OnPacking::Name(value))
+            }
             AtlasCommand::Opening(OnOpening::With(OnWith::Find(_))) => {
                 AtlasCommand::Opening(OnOpening::With(OnWith::Find(value)))
             }
@@ -497,6 +509,9 @@ impl SetsValue<Edit> for AtlasCommand {
 impl SetsValue<bool> for AtlasCommand {
     fn with_value(self, value: bool) -> AtlasCommand {
         AtlasCommand::Opening(match self {
+            AtlasCommand::Packing(OnPacking::Throw(_)) => {
+                return AtlasCommand::Packing(OnPacking::Throw(value));
+            }
             AtlasCommand::Opening(OnOpening::With(OnWith::Always(_, words))) => {
                 OnOpening::With(OnWith::Always(value, words))
             }
@@ -505,6 +520,18 @@ impl SetsValue<bool> for AtlasCommand {
             }
             other => return other,
         })
+    }
+}
+
+impl SetsValue<ArchiveKind> for AtlasCommand {
+    fn with_value(self, value: ArchiveKind) -> AtlasCommand {
+        AtlasCommand::Packing(OnPacking::Kind(value))
+    }
+}
+
+impl SetsValue<Secret> for AtlasCommand {
+    fn with_value(self, value: Secret) -> AtlasCommand {
+        AtlasCommand::Packing(OnPacking::Password(value))
     }
 }
 

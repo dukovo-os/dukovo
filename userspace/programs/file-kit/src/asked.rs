@@ -17,7 +17,7 @@ use crate::menus::Does;
 const BEFORE: &str = "atlas://do/";
 
 /// The lines that Atlas does for others.
-const LINES: [Does; 16] = [
+const LINES: [Does; 18] = [
     Does::Open,
     Does::OpenWithOther,
     Does::Preview,
@@ -25,6 +25,8 @@ const LINES: [Does; 16] = [
     Does::Install,
     Does::Uninstall,
     Does::LookInside,
+    Does::ExtractTo,
+    Does::Compress,
     Does::ShowTarget,
     Does::PointElsewhere,
     Does::CopyTo,

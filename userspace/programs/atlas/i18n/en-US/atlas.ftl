@@ -126,6 +126,7 @@ atlas-not-written = A setting could not be written, so it is as it was before: {
 atlas-choose-copy = Copy to
 atlas-choose-move = Move to
 atlas-choose-put-back = Put back into
+atlas-choose-extract = Extract to
 atlas-choose-target = What “{ $name }” is to lead to
 
 # Why something cannot be done now.
@@ -244,6 +245,7 @@ atlas-reply-keep = { $count ->
     [one] Keep it
    *[other] Keep them
 }
+atlas-reply-trash-made = Move all of it to the Trash
 atlas-reply-trash = Move to Trash
 atlas-reply-delete = Delete for good
 atlas-reply-empty = Empty the Trash
@@ -304,6 +306,53 @@ atlas-names-rename = { $count ->
    *[other] Rename { $count }
 }
 atlas-names-not-ready = Change the names first, so that each file gets one of its own
+
+## An archive that would have written outside the folder it was unpacked into.
+
+atlas-left-outside = { $count ->
+    [1] One thing was left out
+   *[other] { $count } things were left out
+}
+atlas-left-outside-why = { $more ->
+    [0] “{ $name }”
+    [1] “{ $name }” and one more
+   *[other] “{ $name }” and { $more } more
+} would have gone outside the folder. An honest archive does not do that.
+# $why is the sentence above. $folder is what was unpacked: “The other 38 are
+# in fonts.”
+atlas-left-outside-rest = { $why } { $count ->
+    [0] Nothing else was in it.
+    [1] The other one is in { $folder }.
+   *[other] The other { $count } are in { $folder }.
+}
+
+## The window that asks for the password of an archive.
+
+atlas-locked = { $name } is locked
+atlas-locked-below = Type its password to extract what is in it.
+atlas-locked-pack = Type the password that it is to open with once more.
+atlas-locked-wrong = That password is not right. Try another one
+atlas-locked-empty = Type the password first
+atlas-locked-tries = The password is being tried
+
+## The sheet that packs files into an archive.
+
+atlas-pack-title = { $count ->
+    [1] Compress { $name }
+   *[other] Compress { $count } items
+}
+atlas-pack-name = Name
+atlas-pack-kind = Kind
+archive-kind-zip = ZIP
+archive-kind-tar-zst = TAR.ZST
+archive-kind-seven-z = 7Z
+atlas-pack-kinds = ZIP opens on every computer. TAR.ZST is smaller and keeps who may use what.
+atlas-pack-password = Password
+# In the field for the password, while nothing is typed.
+atlas-pack-none = None
+atlas-pack-no-password = A TAR.ZST file cannot have a password
+atlas-pack-throw = Move the originals to the Trash after
+atlas-pack-go = Compress
 
 ## The window of every key.
 

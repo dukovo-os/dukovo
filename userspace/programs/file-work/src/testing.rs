@@ -38,10 +38,7 @@ impl Played {
     ///
     /// If the socket cannot be made.
     #[must_use]
-    pub fn new(
-        folder: &Path,
-        script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
-    ) -> Played {
+    pub fn new(folder: &Path, script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static) -> Played {
         let socket = folder.join("docd").into_os_string().into_string().unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
         let (sender, asked) = channel();
@@ -90,10 +87,7 @@ impl Played {
 }
 
 /// Answers what comes on `stream` with what `answers` makes of it.
-fn serve(
-    stream: UnixStream,
-    mut answers: impl FnMut(Ask) -> Vec<Answer>,
-) -> std::io::Result<()> {
+fn serve(stream: UnixStream, mut answers: impl FnMut(Ask) -> Vec<Answer>) -> std::io::Result<()> {
     let mut to = stream.try_clone()?;
     let mut from = BufReader::new(stream);
     let Some(hello) = lines::read::<Hello>(&mut from)? else { return Ok(()) };

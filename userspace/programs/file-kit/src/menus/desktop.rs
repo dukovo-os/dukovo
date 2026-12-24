@@ -21,6 +21,9 @@ impl Does {
                 | Does::Preview
                 | Does::Wallpaper
                 | Does::Install
+                | Does::ExtractHere
+                | Does::ExtractTo
+                | Does::Compress
                 | Does::OpenInTerminal
                 | Does::Run
                 | Does::LookInside

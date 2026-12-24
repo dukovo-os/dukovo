@@ -495,17 +495,21 @@ its program ends, whatever is here.
 	too. Their row of pictures has *"cut"*, *"copy"*, *"rename"* and
 	*"trash"*.
 
-	*"file"* and *"folder"*: those four, *"open"*, *"open-with"* and
+	*"file"* and *"folder"*: those four, *"extract-here"* and
+	*"extract-to"* (of an archive), *"open"*, *"open-with"* and
 	*"install"* (of a file), *"open-in-tab"*, *"open-in-window"*,
 	*"open-beside"*, *"open-in-terminal"*, *"preview"*, *"wallpaper"*
-	(*Set as wallpaper*, of a picture), *"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
-	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+	(*Set as wallpaper*, of a picture), *"show-target"* and
+	*"point-elsewhere"* (of a link), *"paste-into"*, *"copy-path"*,
+	*"compress"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
 
 	*"program"*: those four, *"run"*, *"open-with"*, *"open-in-terminal"*,
-	*"preview"*, *"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+	*"preview"*, *"copy-path"*, *"compress"*, *"add-favorite"*,
+	*"remove-favorite"* and *"more"*.
 
 	*"several-files"*: those four, *"open"*, *"open-with"*,
-	*"preview"*, *"new-folder-with-these"*, *"copy-path"* and *"more"*.
+	*"preview"*, *"extract-here"*, *"extract-to"*, *"compress"*,
+	*"new-folder-with-these"*, *"copy-path"* and *"more"*.
 
 	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,
 	*"rename-drive"* and *"what-uses-space"*.

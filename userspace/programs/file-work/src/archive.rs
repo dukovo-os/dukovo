@@ -70,6 +70,16 @@ impl Format {
         }
     }
 
+    /// The format of a file called `name`, by its ending.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Format> {
+        Format::ALL.into_iter().find(|format| {
+            let at = name.len().checked_sub(format.ending().len());
+            let ending = at.and_then(|at| name.get(at..));
+            ending.is_some_and(|ending| ending.eq_ignore_ascii_case(format.ending()))
+        })
+    }
+
     /// Whether it can be locked with a password.
     #[must_use]
     pub fn locks(self) -> bool {

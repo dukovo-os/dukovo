@@ -5,12 +5,14 @@
 //! the programs that open them.
 //!
 //! A text document opens in the editor nano in a Terminal. A program shows
-//! what it is and is never started by a double press. For any other file
-//! there is nothing here that opens it, and the window says so.
+//! what it is and is never started by a double press. An archive that no app
+//! opens shows what is in it. For any other file there is nothing here that
+//! opens it, and the window says so.
 
 use std::sync::Arc;
 
 use dukui::prelude::*;
+use file_kit::archives;
 use file_kit::drives::Drive;
 use file_kit::kinds::Kind;
 use file_kit::list::Item;
@@ -18,6 +20,7 @@ use file_kit::names::Name;
 use file_kit::places::Where;
 use file_kit::wallpaper;
 use file_work::split;
+use launchers::openers::Opener;
 
 use crate::commands::{About, AtlasCommand};
 use crate::pane::{Left, Pane, PaneId};
@@ -117,6 +120,10 @@ impl Atlas {
             return;
         }
         let chosen = self.chosen_with_paths();
+        if !chosen.is_empty() && chosen.iter().all(|(item, _)| self.is_looked_into(item)) {
+            self.preview(cx);
+            return;
+        }
         let is_one = chosen.len() == 1;
         let files = chosen.into_iter().filter_map(|(item, path)| {
             // An app gets all that it opens at once, in one window.
@@ -137,12 +144,25 @@ impl Atlas {
             self.open_in_chooser(&[Arc::clone(key)], cx);
             return;
         }
+        if pane.get(key).is_some_and(|item| self.is_looked_into(item)) {
+            self.halves_mut().used_mut().point_to(vec![Arc::clone(key)], cx);
+            self.preview(cx);
+            return;
+        }
         let folder = pane.path().unwrap_or("/");
         if let Some((item, path)) = pane.get(key).map(|item| (Arc::clone(item), item.path(folder)))
             && let Some(file) = self.open_one(&item, path, true, cx)
         {
             self.hand_over(vec![file], None, cx);
         }
+    }
+
+    /// Whether opening the file `item` shows what is in it: it is an archive,
+    /// and the person has no app that opens those by itself.
+    fn is_looked_into(&self, item: &Item) -> bool {
+        let opens = |app: &Opener| app.step.is_some();
+        archives::unpacks(item.kind)
+            && !self.common.get().openers().of_kind(item.kind).iter().any(opens)
     }
 
     /// The row `key` of the pane `id` opens behind what shows, if it is a

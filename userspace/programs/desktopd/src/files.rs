@@ -61,6 +61,9 @@ pub enum Opens {
     /// The window that asks what becomes of the names that are taken, of the
     /// job with this number and so many files.
     Names(u64, u64),
+    /// The window that asks for the password of an archive, for the job with
+    /// this number.
+    Password(u64),
     /// The question whether to empty the Trash.
     EmptyTrash,
 }
@@ -77,6 +80,7 @@ impl Opens {
             Opens::Work => (Some("work"), None),
             Opens::Following => (Some("following"), None),
             Opens::Names(job, count) => return (Some(format!("names/{job}-{count}")), None),
+            Opens::Password(job) => return (Some(format!("password/{job}")), None),
             Opens::EmptyTrash => (Some("empty-trash"), None),
         };
         (task.map(str::to_owned), folder)
@@ -90,6 +94,7 @@ impl Opens {
             Opens::Computer => "computer",
             Opens::Trash => "user-trash",
             Opens::Work | Opens::Following | Opens::Names(..) => "folder-copy",
+            Opens::Password(_) => "package-x-generic",
             Opens::EmptyTrash => "user-trash-full",
         }
     }

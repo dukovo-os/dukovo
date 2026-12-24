@@ -21,6 +21,7 @@ use crate::pictured::Pictured;
 use crate::scratch::Scratch;
 use file_work::testing::{PATIENCE, Played};
 
+mod archives;
 mod details;
 mod elsewhere;
 mod free_room;

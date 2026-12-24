@@ -230,6 +230,7 @@ impl<'a> Around<'a> {
             Does::Rename => Act::Rename,
             Does::Copy | Does::CopyTo | Does::CopyInto(_) | Does::CopyBeside => Act::Copy,
             Does::Duplicate | Does::MakeLink | Does::UseAsTemplate => Act::Copy,
+            Does::ExtractHere | Does::ExtractTo | Does::Compress => Act::Copy,
             Does::PutBack | Does::PutBackTo => Act::PutBack,
             Does::CopyPath
             | Does::Open
@@ -245,7 +246,8 @@ impl<'a> Around<'a> {
         if *does == Does::OpenItsFolder && self.chosen.len() > 1 {
             return Some(t!("file-kit-cannot-with-several"));
         }
-        if *does == Does::Rename && !self.are_in_one_folder() {
+        // An archive goes beside what is in it, and holds each name once.
+        if matches!(does, Does::Rename | Does::Compress) && !self.are_in_one_folder() {
             return Some(t!("file-kit-cannot-in-several-folders"));
         }
         if matches!(self.at, Where::Administrator(_)) && !matches!(act, Act::Look) {
@@ -261,7 +263,9 @@ impl<'a> Around<'a> {
         }
         let beside = match does {
             // Each goes beside its own file, wherever that was found.
-            Does::Duplicate | Does::MakeLink => !matches!(self.at, Where::Search(_)),
+            Does::Duplicate | Does::MakeLink | Does::ExtractHere | Does::Compress => {
+                !matches!(self.at, Where::Search(_))
+            }
             _ => *does == Does::NewFolderWithThese,
         };
         if beside && let Some(why) = self.shut_here() {
