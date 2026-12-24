@@ -30,6 +30,7 @@ pub mod power;
 pub mod reader;
 pub mod session;
 pub mod shell;
+pub mod taskbar;
 pub mod test_input;
 pub mod title_bar;
 pub mod typed;

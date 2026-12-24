@@ -14,9 +14,9 @@ fn has_focus(stage: &mut Stage, role: Role, name: &str) -> bool {
 fn the_menu_key_opens_the_super_menu_and_closes_it() {
     let mut stage = Stage::new(&[]);
     stage.key(ShellKeyKind::Menu, 0);
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.key(ShellKeyKind::Menu, 0);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -24,7 +24,7 @@ fn search_in_the_super_buttons_menu_opens_the_menu_to_type_in() {
     let mut stage = Stage::new(&[]);
     stage.app.right_click(Role::PopupButton, "Super menu");
     stage.app.click(Role::MenuItem, "Search");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.type_text("term");
     assert_eq!(stage.app.find(Role::SearchField, "Search").value(), "term");
 }
@@ -34,7 +34,7 @@ fn all_apps_in_the_super_buttons_menu_opens_them() {
     let mut stage = Stage::new(&[]);
     stage.app.right_click(Role::PopupButton, "Super menu");
     stage.app.click(Role::MenuItem, "All apps");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::Button, "Apps under T");
 }
 
@@ -94,7 +94,9 @@ fn an_apps_number_presses_its_button() {
     stage.key(ShellKeyKind::App, 3);
     assert!(matches!(stage.asked()[..], [ShellRequest::Minimize(2)]));
     stage.key(ShellKeyKind::App, 4);
-    assert!(matches!(stage.asked()[..], [ShellRequest::Activate(4)]));
+    assert!(stage.asked().is_empty(), "several windows show their previews");
+    stage.app.window(2);
+    stage.app.expect(Role::List, "Windows");
     stage.key(ShellKeyKind::NewWindow, 2);
     assert_eq!(stage.launched(), [launch("web")]);
 }
@@ -103,6 +105,6 @@ fn an_apps_number_presses_its_button() {
 fn the_leave_key_asks_before_shutting_down() {
     let mut stage = Stage::new(&[]);
     stage.key(ShellKeyKind::Leave, 0);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::Heading, "Shut down this computer?");
 }

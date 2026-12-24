@@ -29,7 +29,7 @@ const GLOBAL: &str = "dukovo_shell_manager_v1";
 /// desktopd, as a test program speaks for it.
 pub(super) struct Desktopd {
     pub(super) program: Program,
-    pub(super) shell: Shell,
+    pub(super) shell: Arc<Shell>,
     pub(super) windows: ShellWindows,
     pub(super) keys: ShellKeys,
 }
@@ -98,8 +98,10 @@ impl Desktopd {
         self.keys.pressed()
     }
 
-    /// The serial of a key of its own that the person presses.
+    /// The serial of a key of its own that the person presses. The keys it
+    /// was sent before are passed over.
     pub(super) fn serial(&self, world: &mut World) -> u32 {
+        self.pressed(world);
         chord(world, &[KEY_LEFTMETA], KEY_X);
         let pressed = self.pressed(world);
         assert_eq!(pressed.iter().map(|pressed| pressed.key).collect::<Vec<_>>(), [Key::OrbMenu]);
@@ -258,7 +260,10 @@ fn a_desktopd_that_was_started_owes_its_first_word_until_it_binds_its_manager() 
     assert_eq!(world.desktop.desktopd_owes_since(), None);
     // One that lets its manager go and stays is as good as one that hangs.
     drop(shell);
-    world.ask(&program, |client| client.caught_up().unwrap());
+    world.ask(&program, |client| {
+        client.is_the_desktop_no_more();
+        client.caught_up().unwrap();
+    });
     assert!(world.desktop.desktopd_owes_since().is_some());
 }
 

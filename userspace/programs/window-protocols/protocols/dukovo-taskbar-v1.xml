@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_taskbar_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="what a program's button on the taskbar says">
+    A program says of its windows what the taskbar's buttons show
+    beside their icons: how far something in a window is, a count for
+    its button, and that a window wants the person. The window server
+    offers the global to every program and keeps what is said; the
+    desktop's taskbar shows it.
+
+    The window server tells the desktop of a change at most once for
+    each window in a frame, and of nothing that did not change, so a
+    program may say as often as it has something to say.
+  </description>
+
+  <interface name="dukovo_taskbar_v1" version="1">
+    <description summary="say what a program's taskbar button shows">
+      A request for a toplevel that is gone, and one that names no
+      window of the program's, does nothing.
+    </description>
+
+    <enum name="progress">
+      <description summary="what the progress of something says"/>
+      <entry name="none" value="0" summary="there is none"/>
+      <entry name="normal" value="1" summary="it goes on"/>
+      <entry name="paused" value="2" summary="it is paused"/>
+      <entry name="failed" value="3" summary="it failed"/>
+      <entry name="busy" value="4" summary="how far is not known"/>
+    </enum>
+
+    <enum name="error">
+      <entry name="invalid_progress" value="0"
+             summary="a kind of progress this version does not name"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="say no more">
+        What was said stays.
+      </description>
+    </request>
+
+    <request name="set_progress">
+      <description summary="say how far something in a window is">
+        The progress of the toplevel, done of 1000; a done above 1000
+        is 1000. It is the window's until it is said anew, and goes
+        with the window. None takes it away. A kind this version does
+        not name is the invalid_progress error.
+      </description>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+      <arg name="kind" type="uint" enum="progress"/>
+      <arg name="done" type="uint"/>
+    </request>
+
+    <request name="set_badge">
+      <description summary="put a count on the program's button">
+        The count of the program's windows, all of them together, such
+        as its unread messages; 0 takes it away. It is passed over while
+        the program has no window, and goes with its last one.
+      </description>
+      <arg name="count" type="uint"/>
+    </request>
+
+    <request name="request_attention">
+      <description summary="have a window's button ask for the person">
+        The window asks to be looked at, without taking the keyboard,
+        until it gets the keyboard. It is passed over for the window
+        that has the keyboard.
+      </description>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+</protocol>

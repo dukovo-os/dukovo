@@ -34,7 +34,7 @@ shape or hints.
   leaves the keyboard with the window that has it, unless that one is
   kept above too or the new window is a dialog of it; windowd cannot
   tell whether the person's own act opened it. The person turns it on and
-  off for any window with "Keep Above" in the window menu. What the
+  off for any window with "Keep on top" in the window menu. What the
   program asked for goes with its title bar object, and what the person
   chose stays.
 - **The ratio is kept by windowd** together with the least and greatest
@@ -52,5 +52,5 @@ shape or hints.
 
 An app states what its window is and windowd does the rest, the same way
 for every app. A window server without version 3 ignores the hints, the
-ratio and keeping above. The person's choice of Keep Above holds for a
+ratio and keeping above. The person's choice of Keep on top holds for a
 program of any toolkit, since windowd keeps it with the window.

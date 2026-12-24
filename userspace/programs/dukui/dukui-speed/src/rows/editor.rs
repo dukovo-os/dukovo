@@ -58,8 +58,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "typing_end",
         about: "a letter at the end of a file of 100 MB, counted with 20 MB",
         play: Play::Steps {
-            counted: Some(Pace::counted(50)),
-            timed: Some(Pace::timed(200)),
+            counted: Some(Pace::slow(50)),
+            timed: Some(Pace::slow(200)),
             wire: Some(Asks::Input(Input::Key)),
             set: typing_end,
         },
@@ -69,7 +69,7 @@ pub(super) const ROWS: &[Row] = &[
         about: "a letter in a text field beside a still drawing of 2,000 shapes",
         play: Play::Steps {
             counted: None,
-            timed: Some(Pace::timed(200)),
+            timed: Some(Pace::slow(200)),
             wire: None,
             set: typing_canvas,
         },

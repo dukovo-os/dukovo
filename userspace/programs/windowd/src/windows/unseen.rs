@@ -7,7 +7,8 @@
 //! suspended state, windowd(1)). Nobody sees a window while the desktop
 //! is not in front, while it is minimized, while the desktop it is on
 //! is not the one its screen shows, and while the windows in front of
-//! it hide all of it on every screen it is on. Whether they do is
+//! it hide all of it on every screen it is on, unless a view of the
+//! desktop's shows it all the same ([`super::views`]). Whether they do is
 //! reckoned in rectangles of the desktop: what a window hides is the
 //! places where it covers all, the frame's own pixels that do, and the
 //! window's surface where its program said so with an opaque region or
@@ -86,12 +87,14 @@ impl Windows {
             let on_screens =
                 screens.iter().filter_map(|screen| framed.frame().intersection(*screen));
             let left = Rectangle::subtract_rects_many(on_screens, hidden.iter().copied());
-            if !in_front || left.is_empty() {
+            if !in_front || (left.is_empty() && !self.in_a_view(framed)) {
                 unseen.push(framed.window.clone());
             }
             hidden.extend(framed.hides());
         }
-        let not_shown = self.framed.iter().filter(|framed| !self.showing(&framed.window));
+        let seen =
+            |framed: &Framed| self.showing(&framed.window) || (in_front && self.in_a_view(framed));
+        let not_shown = self.framed.iter().filter(|framed| !seen(framed));
         let not_shown = not_shown.filter(|framed| Some(&framed.window) != gone);
         unseen.extend(not_shown.map(|framed| framed.window.clone()));
         unseen

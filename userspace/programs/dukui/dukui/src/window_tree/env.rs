@@ -178,6 +178,11 @@ pub(crate) struct Env {
     pub(crate) icons: Rc<IconSet>,
     /// The app's pictures and their cache.
     pub(crate) pictures: Rc<Pictures>,
+    /// How many pictures of windows and desktops the window's tree holds
+    /// (`shell::pictures`), which stays with the tree when its environment
+    /// changes.
+    #[cfg(any(test, feature = "shell"))]
+    pub(crate) picture_widgets: Rc<std::cell::Cell<usize>>,
     states: Option<CommandStates>,
     /// The access key of each button's command, by its ID.
     access_keys: Rc<HashMap<&'static str, AccessKey>>,
@@ -208,6 +213,8 @@ impl Env {
             translations: Rc::clone(&shared.translations),
             icons: Rc::clone(&shared.icons),
             pictures: Rc::clone(&shared.pictures),
+            #[cfg(any(test, feature = "shell"))]
+            picture_widgets: Rc::default(),
             states: None,
             access_keys: Rc::new(HashMap::new()),
             access_keys_shown: false,
@@ -215,6 +222,14 @@ impl Env {
             reduce_motion: false,
             reduce_transparency: false,
         }
+    }
+
+    /// This environment with the count of picture widgets that `held`
+    /// has, for the tree that holds those widgets.
+    #[cfg(any(test, feature = "shell"))]
+    pub(crate) fn counting_with(mut self, held: &Env) -> Env {
+        self.picture_widgets = Rc::clone(&held.picture_widgets);
+        self
     }
 
     /// The environment of the tests: the built-in dark tokens, the fonts

@@ -566,6 +566,18 @@ closes the connection, but for a session (below):
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask.
 
+*end-program* _N_ _process_
+	Ends the program that _process_ is of, in session _N_: its window
+	does not answer, and the person chose *End it* (*windowd*(1), *A
+	WINDOW THAT DOES NOT ANSWER*). The program of an app is all that its
+	runner started; another is the process and all it started. They are
+	killed at once. Refused for a process of another session or another
+	account, so for what runs through *elevate*(8), and for the desktop's
+	own programs. What a program started as another account keeps
+	running. The answer is *ok* and how many processes were ended, or
+	why it was not, and both are in the audit log. Refused for a session
+	that is not ready or is ending. Only *sessiond* may ask.
+
 *screen-ai-service* _N_
 	What session _N_'s window server starts *actionsd* with
 	(*windowd*(1), *AI CLIENTS*): the answer *ok* comes with two

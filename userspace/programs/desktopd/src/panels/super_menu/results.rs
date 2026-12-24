@@ -285,7 +285,7 @@ impl SuperMenu {
         // The app is large above, so a task of it says that it is more.
         let icon = match line.icon {
             Some(Icon::Set(icon)) => icon,
-            Some(Icon::App(_)) | None => "list-add",
+            Some(Icon::App(_) | Icon::Own(_)) | None => "list-add",
         };
         let inside = row![beside(8.0), picture(icon, 18.0), beside(9.0), name, beside(8.0)];
         self.plate(Face::Item, &item, line.words.clone())
