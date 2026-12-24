@@ -106,6 +106,9 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     if plan.clearing {
         return Err(unclear("it only clears what another job left"));
     }
+    if plan.ledger.is_some() {
+        return Err(unclear("only what a person does themselves goes into a ledger"));
+    }
     match plan.act {
         Act::Empty => return Err(unclear("the Trash is emptied as its person")),
         Act::Undo if !items.is_empty() => return Err(unclear("an undo has no items")),

@@ -136,6 +136,10 @@ pub struct Work {
     /// Whether each copy is read back from the drive and compared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check: bool,
+    /// The [`ledger`](crate::ledger) that the items' entries are added to,
+    /// for a copy or a move, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<String>,
 }
 
 impl Work {
@@ -145,7 +149,8 @@ impl Work {
     pub fn in_lines(self) -> (Work, VecDeque<Items>) {
         let size = |item: &Item| {
             // What is around the paths: their names, and the numbers of `seen`.
-            300 + item.path.len() + item.to.as_ref().map_or(0, String::len)
+            let more = [&item.to, &item.entry].into_iter().flatten().map(String::len);
+            300 + item.path.len() + more.sum::<usize>()
         };
         let groups = lines::grouped(self.items.items, size);
         let last = groups.len().saturating_sub(1);
@@ -417,7 +422,7 @@ mod tests {
     fn the_words_are_these() {
         let line = |ask: Ask| serde_json::to_string(&Asked { id: 7, ask }).unwrap();
         let items = Items { items: vec![Item::going("/a", "/b")], more: false };
-        let work = Work { act: Act::Copy, items, check: false };
+        let work = Work { act: Act::Copy, items, check: false, ledger: None };
         let said = r#"{"id":7,"ask":{"do":{"do":"copy","items":[{"path":"/a","to":"/b"}]}}}"#;
         assert_eq!(line(Ask::Do(work.clone())), said);
         let asked: Asked = serde_json::from_str(said).unwrap();

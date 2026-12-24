@@ -272,6 +272,7 @@ impl Service {
             return self.answer_last(asker, Answer::Ended(Box::new(end)));
         };
         job.steps = steps;
+        job.ledger.clone_from(&order.plan.ledger);
         if leaves && job.is_back() {
             job.rest.clone_from(&order.steps);
         }

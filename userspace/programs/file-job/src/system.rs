@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
 
@@ -143,6 +143,20 @@ impl Files for System {
 
     fn create(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<File> {
         folder.create_new(name, mode).map(File::from)
+    }
+
+    fn append(&self, folder: &Dir, name: &str, lines: &[u8]) -> io::Result<()> {
+        let mut file = File::from(folder.open_to_append(name, 0o600)?);
+        let size = file.metadata()?.len();
+        let mut last = *b"\n";
+        if size > 0 {
+            file.read_exact_at(&mut last, size - 1)?;
+        }
+        // At once, as another job may add to it too.
+        let lines = if last == *b"\n" { lines } else { &[b"\n", lines].concat() };
+        file.write_all(lines)?;
+        file.sync_all()?;
+        if size == 0 { folder.sync() } else { Ok(()) }
     }
 
     fn read(&self, file: &File, at: u64, to: &mut [u8]) -> io::Result<usize> {

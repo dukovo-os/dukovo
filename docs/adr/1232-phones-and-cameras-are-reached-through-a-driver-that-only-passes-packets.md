@@ -61,6 +61,12 @@ none that is general.
 - **Events are not lost.** The kernel asks the interrupt pipe for a packet
   only while it has room to keep one, sixteen of them, so a phone keeps
   the rest.
+- **What was brought in is remembered here, not on the phone.** Photos are
+  brought in by a job of the person's file service (ADR 1220), which writes
+  each one down once it is whole on this computer, and only then takes it
+  from the phone, if that was asked for. A photo is known by its name, its
+  size and its day, whichever phone it is on, so a new phone with the old
+  one's photos has none that are new.
 
 ## Alternatives
 

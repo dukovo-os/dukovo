@@ -9,10 +9,10 @@ use file_work::allow::Refused;
 use file_work::ask::{
     Answer, Ask, Asked, End, Hello, ITEMS_MAX, Items, Refusal, Row, Say, Saying, VERSION, Work,
 };
-use file_work::is_plain;
 use file_work::lines::grouped;
 use file_work::plan::{Act, Item, Word};
 use file_work::said::{Checked, Clash, Ended, Group, How, Left};
+use file_work::{is_plain, ledger};
 
 use super::{Does, JOBS_MAX, Service};
 use crate::desk::{Conn, Open, check};
@@ -177,7 +177,8 @@ impl Service {
     fn gather(&mut self, conn: Conn, id: u32, items: Items) -> Result<(), Refusal> {
         let Some(desk) = self.desks.get_mut(&conn) else { return Ok(()) };
         let Some(Open::Gathers(work)) = desk.opened(id) else { return Err(Refusal::Words) };
-        let further = Work { act: work.act.clone(), items, check: false };
+        let (act, ledger) = (work.act.clone(), work.ledger.clone());
+        let further = Work { act, items, check: false, ledger };
         let is_long = work.items.items.len() + further.items.items.len() > ITEMS_MAX;
         let sound = if is_long { Err(Refusal::TooLong) } else { check(&further) };
         let more = further.items.more;
@@ -196,6 +197,7 @@ impl Service {
         self.has_room()?;
         let mut order = self.items(work.act, work.items.items);
         order.plan.check = work.check;
+        order.plan.ledger = work.ledger.map(|name| ledger::path(&self.person.home, &name));
         self.work((conn, id), order, For::New)?;
         Ok(())
     }
@@ -359,6 +361,8 @@ impl Service {
                 let items = job.left.iter().map(|left| again(&act, left, job.free)).collect();
                 let mut order = self.items(act, items);
                 order.plan.check = job.check;
+                // As root it would write to a file of the person's.
+                order.plan.ledger = job.ledger.clone().filter(|_| !administrator);
                 (order, For::New)
             }
         };
@@ -453,13 +457,13 @@ pub(super) fn nothing_done(job: &Job) -> End {
 
 /// The item that does what was left out.
 fn again(act: &Act, left: &Left, free: bool) -> Item {
-    let Left { path, to, .. } = left.clone();
+    let Left { path, to, entry, .. } = left.clone();
     match act {
         // What is made of nothing goes by where it was to be.
         Act::MakeFolder => Item { free, ..Item::going("", to.unwrap_or(path)) },
         Act::MakeFile if to.as_ref().is_none_or(|to| *to == path) => {
             Item { free, ..Item::going("", path) }
         }
-        _ => Item { path, to, free, seen: None, into: None },
+        _ => Item { to, free, entry, ..Item::new(path) },
     }
 }

@@ -430,11 +430,14 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
     other.plan.version = VERSION + 1;
     let mut clearing = one(Act::Delete, Item::new("/shared/a"));
     clearing.plan.clearing = true;
+    let mut noted = one(Act::Copy, Item::going("/shared/a", "/shared/b/a"));
+    noted.plan.ledger = Some("/shared/ledger".into());
     let mut both = undo(vec![Step::New { path: "/shared/a".into(), seen: SEEN }]);
     both.items.push(Item::new("/shared/a"));
     for bad in [
         other,
         clearing,
+        noted,
         both,
         undo(Vec::new()),
         asked(Act::Delete, Vec::new()),

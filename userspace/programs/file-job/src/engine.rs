@@ -28,6 +28,7 @@ use crate::why::{error, why};
 mod clashes;
 mod clear;
 mod copy;
+mod ledger;
 mod look;
 mod make;
 mod moves;
@@ -40,6 +41,7 @@ mod undo;
 
 use clashes::{Met, PutAway};
 use copy::{Batch, To};
+use ledger::Ledger;
 use moves::{Away, Carried};
 use trash::Bin;
 
@@ -235,6 +237,7 @@ pub struct Job<'a, F: Files, T: Talk> {
     settled_pace: (u64, u64),
     steps: Steps,
     not_kept: Vec<NotKept>,
+    ledger: Ledger<F>,
     /// Whether a drive went, and what stands there may be this job's.
     again: bool,
     /// Whether it was told to stop while it took old files away.
@@ -294,6 +297,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             settled_pace: (0, 0),
             steps: Steps::default(),
             not_kept: Vec::new(),
+            ledger: Ledger::default(),
             again: false,
             stopping: false,
             held: None,
@@ -333,6 +337,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         } else {
             self.pace.of = items.len() as u64;
         }
+        self.open_ledger(items);
         let turn;
         let mut items = items;
         if *act == Act::Rename {
@@ -357,6 +362,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         for (at, item) in items.iter().enumerate().skip(*done) {
             self.listen()?;
             self.item(item)?;
+            if self.ledger.is_full() {
+                self.settle()?;
+            }
             if self.is_settled() {
                 *done = at + 1;
                 self.keep();
@@ -364,6 +372,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         self.settle()?;
         self.resolve()?;
+        self.enter_due()?;
         self.save()?;
         *done = items.len();
         self.keep();
@@ -395,6 +404,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             && self.later.is_empty()
             && self.hollow.is_empty()
             && self.unsaved.is_empty()
+            && self.ledger.is_empty()
     }
 
     /// Takes that everything so far is finished, and says the steps of it
@@ -443,6 +453,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         self.later.clear();
         self.hollow.clear();
         self.unsaved.clear();
+        self.ledger.start_over();
         self.drop_batch();
         self.carrying = false;
         self.throwing = false;
@@ -505,6 +516,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     fn end(mut self, done: Done<()>) {
         let how = if done.is_err() { How::Stopped } else { How::Done };
         self.drop_parts();
+        self.enter_last();
         self.leave_there();
         for (_, at) in std::mem::take(&mut self.unsaved) {
             // It was stopped: what a drive that is gone lost is nobody's
@@ -518,8 +530,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         let Tally { left, left_more, stayed, checked } = std::mem::take(&mut self.settled);
         let left_of = left.len() as u64 + left_more;
-        let size = |left: &Left| 100 + left.path.len() + left.to.as_ref().map_or(0, String::len);
-        for left in grouped(left, size) {
+        for left in grouped(left, Left::size) {
             self.talk.say(Report::Left(left));
         }
         self.not_kept.sort_unstable();
@@ -682,8 +693,9 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// Leaves out the file at `path`.
     fn leave(&mut self, path: &str, to: Option<&str>, why: Why) {
         if self.open.left.len() < LEFT_MAX {
+            let entry = self.ledger.entry(self.hash(path)).cloned();
             let (path, to) = (path.to_owned(), to.map(str::to_owned));
-            self.open.left.push(Left { path, to, why });
+            self.open.left.push(Left { path, to, why, entry });
         } else {
             self.open.left_more += 1;
         }

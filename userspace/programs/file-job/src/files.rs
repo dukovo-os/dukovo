@@ -239,6 +239,10 @@ pub trait Files: Sync {
     /// Makes a file, its permissions as in [`Files::make_folder`], and opens
     /// it to write.
     fn create(&self, folder: &Self::Folder, name: &str, mode: u32) -> io::Result<Self::File>;
+    /// Adds `lines` at the end of the file `name` and has them on the drive.
+    /// It is made, for nobody else to read, if it is not there. They begin
+    /// on a line of their own, though what is there may have been cut short.
+    fn append(&self, folder: &Self::Folder, name: &str, lines: &[u8]) -> io::Result<()>;
     /// Reads at `at`; 0 at the file's end.
     fn read(&self, file: &Self::File, at: u64, to: &mut [u8]) -> io::Result<usize>;
     /// Writes all of `bytes` at `at`.
