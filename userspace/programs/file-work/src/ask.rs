@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
+use crate::inside;
 use crate::lines;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
@@ -121,6 +122,8 @@ pub enum Ask {
     },
     /// The request with this number is over: a job goes on without it.
     Close,
+    /// What is inside a file, answered with [`Answer::Inside`].
+    Inside(inside::Ask),
 }
 
 /// Work on files.
@@ -244,6 +247,19 @@ pub enum Answer {
     Folder(Group<Entry>),
     /// Why a folder cannot be looked into, though the person may.
     NoFolder(Why),
+    /// What is inside a file.
+    Inside(inside::Answer),
+}
+
+impl Answer {
+    /// How many descriptors are beside it.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        match self {
+            Answer::Inside(answer) => answer.beside(),
+            _ => 0,
+        }
+    }
 }
 
 /// What undo and redo would do now.

@@ -58,6 +58,7 @@ pub mod text;
 pub mod time;
 pub mod users;
 pub mod volatile;
+pub mod walls;
 pub mod watch;
 
 use std::ffi::CString;

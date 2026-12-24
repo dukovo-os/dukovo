@@ -780,6 +780,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-tokens",
     "dukui-tool",
     "docd",
+    "file-inside",
     "file-job",
     "file-kit",
     "file-work",

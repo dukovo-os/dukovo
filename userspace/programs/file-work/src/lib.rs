@@ -18,6 +18,7 @@
 pub mod allow;
 pub mod ask;
 pub mod drives;
+pub mod inside;
 pub mod lines;
 pub mod names;
 pub mod places;

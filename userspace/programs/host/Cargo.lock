@@ -2249,6 +2249,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
+name = "file-inside"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-work",
+ "libc",
+ "radix-abi",
+ "serde",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "file-job"
 version = "1.0.0-alpha.1"
 dependencies = [

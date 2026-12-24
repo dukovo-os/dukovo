@@ -9,6 +9,7 @@ use file_work::allow::Refused;
 use file_work::ask::{
     Answer, Ask, Asked, End, Hello, ITEMS_MAX, Items, Refusal, Row, Say, Saying, VERSION, Work,
 };
+use file_work::inside;
 use file_work::is_plain;
 use file_work::lines::grouped;
 use file_work::plan::{Act, Item, Word};
@@ -139,6 +140,10 @@ impl Service {
                 self.answer(conn, id, Answer::Ok);
             }
             Ask::Close => self.closed(conn, id),
+            Ask::Inside(_) => {
+                let nothing = inside::Answer::Nothing(inside::Nothing::Busy);
+                self.answer(conn, id, Answer::Inside(nothing));
+            }
         }
         Ok(())
     }
