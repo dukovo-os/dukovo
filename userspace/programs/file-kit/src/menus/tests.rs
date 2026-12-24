@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
-use file_work::plan::Act;
+use file_work::plan::{Act, Moment};
 use finding::order::{Rank, Why};
 use settings_file::desktop::Hidden;
 use settings_file::files::Look;
@@ -287,6 +287,39 @@ fn the_trash_puts_back_and_empties() {
     let sorts: Vec<_> = empty.lines().map(|line| line.does.clone()).collect();
     assert!(sorts.contains(&Does::Sort(Column::Deleted)));
     assert!(!sorts.contains(&Does::Sort(Column::Changed)));
+}
+
+#[test]
+fn a_recent_file_is_worked_with_where_it_lies_or_leaves_the_list() {
+    let used = |path: &str| {
+        let (_, name) = file_work::split(path).unwrap();
+        Item { key: path.into(), opened: Some(Moment(5, 0)), ..file(name) }
+    };
+    let window = Window::at(Where::Recent, [used("/users/dana/documents/list.txt")]);
+    let menu = window.around().menu();
+    for does in [Does::TakeOffList, Does::OpenItsFolder, Does::Rename, Does::Trash, Does::Copy] {
+        assert_eq!(line(&menu, &does).refusal, None, "{does:?}");
+    }
+    let bar = window.around().bar();
+    let words = bar.iter().filter_map(|part| match part {
+        Part::Line(line) => Some(said(&line.words)),
+        _ => None,
+    });
+    let words: Vec<_> = words.collect();
+    assert!(words.ends_with(&["Show in its folder".into(), "Take out of this list".into()]));
+
+    // Files of two folders have none that is theirs, and leave it together.
+    let two = [used("/users/dana/documents/list.txt"), used("/users/dana/downloads/map.png")];
+    let menu = Window::at(Where::Recent, two).around().menu();
+    assert_eq!(line(&menu, &Does::TakeOffList).refusal, None);
+
+    let window = Window::at(Where::Recent, []);
+    let menu = window.around().menu();
+    assert_eq!(line(&menu, &Does::ClearList).refusal, None);
+    assert!(!has(&menu, &Does::Paste) && !has(&menu, &Does::NewFolder));
+    let empty = Around { rows: 0, ..window.around() }.menu();
+    let refusal = line(&empty, &Does::ClearList).refusal.as_ref().map(said);
+    assert_eq!(refusal.as_deref(), Some("Nothing is in this list"));
 }
 
 #[test]

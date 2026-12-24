@@ -52,6 +52,7 @@ pub(super) enum Sink {
     App(Parts, oneshot::Sender<Result<apps::Answer, Failure>>),
     Choosing(UnboundedSender<Choosing>),
     Starts(UnboundedSender<Starts>),
+    Recents(UnboundedSender<()>),
     Inside(Box<Gathering>),
 }
 
@@ -205,6 +206,12 @@ impl Client {
         Told { answers, dropped: Some(self.dropped(id)) }
     }
 
+    pub(super) fn recents(&self) -> Told<()> {
+        let (sender, answers) = unbounded_channel();
+        let id = self.request(Ask::Manage(Manage::Recents), Sink::Recents(sender));
+        Told { answers, dropped: Some(self.dropped(id)) }
+    }
+
     /// Hands a request to the thread, which begins with the first one, and
     /// gives its number.
     pub(super) fn request(&self, ask: Ask, sink: Sink) -> u32 {
@@ -309,7 +316,7 @@ impl Sink {
     /// Whether it is followed for as long as somebody listens, over the end
     /// of a connection.
     pub(super) fn is_followed(&self) -> bool {
-        matches!(self, Sink::Jobs(..) | Sink::Back(_) | Sink::Starts(_))
+        matches!(self, Sink::Jobs(..) | Sink::Back(_) | Sink::Starts(_) | Sink::Recents(_))
     }
 
     /// Tells who asked for work how its job goes on, if it is among those
@@ -346,7 +353,11 @@ impl Sink {
             Sink::App(_, to) => drop(to.send(Err(failure))),
             Sink::Inside(gathering) => gathering.end(Nothing::Busy),
             // What is followed says nothing more.
-            Sink::Jobs(..) | Sink::Back(_) | Sink::Choosing(_) | Sink::Starts(_) => {}
+            Sink::Jobs(..)
+            | Sink::Back(_)
+            | Sink::Choosing(_)
+            | Sink::Starts(_)
+            | Sink::Recents(_) => {}
         }
     }
 
@@ -415,6 +426,10 @@ impl Sink {
                 };
                 let _ = to.send(starts);
                 return Some(Sink::Starts(to));
+            }
+            (Sink::Recents(to), Answer::App(apps::Answer::Recents)) => {
+                let _ = to.send(());
+                return Some(Sink::Recents(to));
             }
             // An answer to something else, which docd has no reason to give.
             (sink, _) => return Some(sink),

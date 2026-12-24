@@ -64,6 +64,12 @@ impl Docd {
         }
     }
 
+    /// Says once, and then each time that the list of [`Docd::recent`] is
+    /// another. It goes on when docd ended and is there again.
+    pub(crate) fn recents(&self) -> Told<()> {
+        self.0.recents()
+    }
+
     /// Takes `paths` off the list of recent files, or all there are if none
     /// is named.
     ///

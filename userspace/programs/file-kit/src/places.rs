@@ -35,6 +35,8 @@ pub enum Where {
     Computer,
     /// In the Trash.
     Trash,
+    /// At the files that were opened or saved lately.
+    Recent,
     /// At the files that this finds.
     Search(Arc<Search>),
     /// In a folder as it was at a moment, in which nothing can be changed.
@@ -42,6 +44,12 @@ pub enum Where {
 }
 
 impl Where {
+    /// Whether it gathers files that lie in folders of their own anywhere.
+    #[must_use]
+    pub fn gathers(&self) -> bool {
+        matches!(self, Where::Search(_) | Where::Recent)
+    }
+
     /// Where the folder is read that this is, whoever looks at it and as of
     /// whatever moment.
     #[must_use]
@@ -49,7 +57,7 @@ impl Where {
         match self {
             Where::Folder(path) | Where::Administrator(path) => Some(path),
             Where::Earlier(was) => Some(was.path()),
-            Where::Computer | Where::Trash | Where::Search(_) => None,
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => None,
         }
     }
 
@@ -61,7 +69,7 @@ impl Where {
             Where::Folder(path) => Some(Where::Folder(join(path, name))),
             Where::Administrator(path) => Some(Where::Administrator(join(path, name))),
             Where::Earlier(was) => Some(Where::Earlier(was.child(name))),
-            Where::Computer | Where::Trash | Where::Search(_) => None,
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => None,
         }
     }
 }
@@ -369,6 +377,12 @@ pub fn drive_of(path: &str) -> Option<&str> {
 #[must_use]
 pub fn computer() -> Text {
     t!("file-kit-place-computer")
+}
+
+/// The words for the files that were opened or saved lately.
+#[must_use]
+pub fn recent() -> Text {
+    t!("file-kit-place-recent")
 }
 
 /// The words for the Trash.

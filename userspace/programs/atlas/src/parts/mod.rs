@@ -43,6 +43,9 @@ const NARROW: f64 = 720.0;
 /// How low one is that has all its room for the files, and none for the
 /// details.
 const LOW: f64 = 480.0;
+/// How high one is at the least that has room for the recent files over the
+/// home folder.
+const HIGH: f64 = 520.0;
 /// How wide one is at the least that has room for the preview at its side.
 const WIDE: f64 = 900.0;
 
@@ -74,6 +77,7 @@ fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
         sidebar: kept.sidebar && is_wide,
         details: kept.details && is_high,
         preview: shows_side,
+        recent: room.height() >= HIGH,
     };
     col![
         header::header(atlas),
@@ -99,12 +103,14 @@ struct Sides {
     sidebar: bool,
     details: bool,
     preview: bool,
+    /// The row of recent files over the home folder, if that shows.
+    recent: bool,
 }
 
 /// The sidebar and the folders, with the details under them and the preview
 /// at their side.
 fn below(atlas: &Atlas, sides: Sides) -> Element<AtlasCommand> {
-    let folders = pane(folders(atlas, sides.details)).min_width(260.0);
+    let folders = pane(folders(atlas, sides)).min_width(260.0);
     // The two have keys, so that a sidebar that comes back is one.
     let sidebar = sides.sidebar.then(|| sidebar::sidebar(atlas).key("sidebar"));
     let preview = sides.preview.then(|| {
@@ -115,10 +121,10 @@ fn below(atlas: &Atlas, sides: Sides) -> Element<AtlasCommand> {
     split(panes).id("atlas.sides").into_element()
 }
 
-fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {
+fn folders(atlas: &Atlas, sides: Sides) -> Element<AtlasCommand> {
     let halves = atlas.halves();
     let two = halves.are_two();
-    let shown = halves.iter().map(|pane| half::half(atlas, pane, two).key(pane.id()));
+    let shown = halves.iter().map(|pane| half::half(atlas, pane, two, sides.recent).key(pane.id()));
     let folders = if two {
         split(shown).id("atlas.halves").into_element()
     } else {
@@ -127,7 +133,7 @@ fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {
     // What was done, with its Undo, is said over their foot, clear of the
     // details.
     let folders = pane(folders.height(Length::Fill).holds_notes()).min_height(FOLDERS);
-    let details = details.then(|| pane(foot::foot(atlas)).fits().key("details"));
+    let details = sides.details.then(|| pane(foot::foot(atlas)).fits().key("details"));
     // The two have keys, so that details that come back leave the folders be.
     // What was found says the same whatever is chosen in it, so that no row
     // moves between the two presses that open one.
@@ -149,6 +155,7 @@ pub(crate) fn name_at(at: &Where, names: &Places, now: DateTime) -> (Text, &'sta
         Where::Folder(path) | Where::Administrator(path) => (names.words(path), names.icon(path)),
         Where::Computer => (places::computer(), "computer"),
         Where::Trash => (places::trash(), "user-trash"),
+        Where::Recent => (places::recent(), "text-x-generic"),
         Where::Search(search) => (search.title(names), "edit-find"),
         Where::Earlier(was) => {
             let path = was.now();

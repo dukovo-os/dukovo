@@ -76,6 +76,7 @@ impl Atlas {
                 let path = common.drive(device).and_then(Drive::path);
                 path.map(str::to_owned).into_iter().collect()
             }
+            About::Lately(path) => vec![path.to_string()],
             About::Tab(tab) => {
                 let pane = self.tabs.get(*tab).map(|tab| tab.holds.used());
                 pane.and_then(Pane::path).map(str::to_owned).into_iter().collect()

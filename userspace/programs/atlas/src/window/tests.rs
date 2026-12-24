@@ -30,6 +30,7 @@ mod links;
 mod order;
 mod pictures;
 mod previewing;
+mod recent;
 mod searching;
 
 /// A home with a few folders and files.

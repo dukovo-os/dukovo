@@ -31,6 +31,7 @@ use crate::commands::{About, AtlasCommand, Notice, OnList, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
 use crate::halves::Halves;
 use crate::kept::{Kept, KeptCommand};
+use crate::listed::Listed;
 use crate::name_sheet::NameSheet;
 use crate::opening::OnOpening;
 use crate::opening::install::Installing;
@@ -40,7 +41,9 @@ use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::pictured::Pictured;
 use crate::preview::{self, Peek};
+use crate::programs;
 use crate::questions::Question;
+use crate::recent_row::OnLately;
 use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
@@ -76,6 +79,8 @@ pub struct Atlas {
     pub(crate) pictured: Shared<Pictured>,
     pub(crate) tabs: Tabs<Halves>,
     pub(crate) sidebar: Sidebar,
+    /// The files opened lately, once a home folder showed them above it.
+    pub(crate) lately: Option<Listed>,
     /// Whether hidden files show, if somebody chose that in this window.
     pub(crate) hidden: Option<bool>,
     /// The work that was asked for from here and goes on.
@@ -134,6 +139,7 @@ impl Atlas {
             pictured: Shared::of_app(),
             tabs: Tabs::of(halves),
             sidebar: Sidebar::new(),
+            lately: None,
             hidden: None,
             working: Working::default(),
             asker: Asker::default(),
@@ -153,6 +159,7 @@ impl Atlas {
         // its first frame when it is quick.
         atlas.with_sidebar(Sidebar::wake);
         atlas.wake_panes();
+        atlas.follow_lately();
         atlas
     }
 
@@ -261,6 +268,7 @@ impl Atlas {
             sidebar: kept.sidebar,
             details: kept.details,
             preview: kept.preview,
+            recent_row: kept.home_row,
             closed_tabs: self.tabs.can_reopen(),
             favorites: &common.files().sidebar.favorites,
             goals,
@@ -362,6 +370,7 @@ impl Atlas {
             AtlasCommand::Show(asked) => self.show_asked(asked, cx),
             AtlasCommand::Pane(pane, said) => self.said(pane, said, cx),
             AtlasCommand::List(list, said) => self.on_list(list, said, cx),
+            AtlasCommand::Lately(said) => self.on_lately(said, cx),
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
             AtlasCommand::HasWindow(process, has) => {
@@ -416,11 +425,19 @@ impl Atlas {
                 cx.show_note(t!("atlas-papered"));
             }
             AtlasCommand::Papered(Err(why)) => self.trouble = Some(why),
+            AtlasCommand::Forgot(done) => {
+                let common = self.common.get();
+                self.trouble = done.err().map(|why| words::refused(&why, common.places()));
+            }
+            AtlasCommand::OpenSettings(page) => self.trouble = programs::settings(page).err(),
             AtlasCommand::Choosing(said) => self.chooses(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
                 self.halves_mut().iter_mut().for_each(|pane| pane.new_day(now, cx));
+                if let Some(rows) = self.lately.as_mut().and_then(Listed::rows_mut) {
+                    rows.new_day(now, cx);
+                }
             }
             AtlasCommand::Read(notice) => self.read(notice, cx),
         }
@@ -446,6 +463,7 @@ impl Component for Atlas {
             self.on_pane(id, Pane::lay_columns);
         }
         self.read_moments(cx);
+        self.follow_lately();
         self.show_pictures(cx);
         self.follow_chosen(cx);
     }
@@ -502,7 +520,12 @@ impl Component for Atlas {
             self.peek.waits::<Atlas>(),
         ];
         let looks = self.halves().iter().filter_map(|pane| Some(pane.looking()?.passes(pane.id())));
-        news.chain(self.sidebar.news()).chain(looks).fold(all, Subscriptions::add)
+        let lately = self
+            .lately
+            .as_ref()
+            .and_then(Listed::rows)
+            .map(|rows| rows.news(|news| AtlasCommand::Lately(OnLately::News(news))));
+        news.chain(self.sidebar.news()).chain(looks).chain(lately).fold(all, Subscriptions::add)
     }
 }
 

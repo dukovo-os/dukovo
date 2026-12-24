@@ -116,6 +116,9 @@ const MAIN_DISK_COLUMNS: [Column; 2] = [Column::Name, Column::Kind];
 const SEARCH_COLUMNS: [Column; 5] =
     [Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
 
+/// The columns that the recent files have at first.
+const RECENT_COLUMNS: [Column; 3] = [Column::Name, Column::Folder, Column::Opened];
+
 /// The view of the place `at` until the person changes it there.
 #[must_use]
 pub fn first(at: &Where, files: &Files, places: &Places) -> View {
@@ -132,6 +135,10 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
         // It has room for the words that were found in a file.
         Where::Search(_) => {
             View { columns: SEARCH_COLUMNS.to_vec(), ..view(Look::Content, Order::BEST) }
+        }
+        Where::Recent => {
+            let columns = RECENT_COLUMNS.to_vec();
+            View { columns, ..view(Look::Details, Order::LAST_OPENED) }
         }
         Where::Folder(path) if !files.view.same => match places.place(path) {
             Some(Place::Pictures | Place::Videos) => view(Look::Large, order),
@@ -331,7 +338,7 @@ impl Views {
     #[must_use]
     pub fn view(&self, at: &Where, files: &Files, places: &Places) -> View {
         let first = first(at, files, places);
-        if files.view.same && !matches!(at, Where::Trash | Where::Search(_)) {
+        if files.view.same && !matches!(at, Where::Trash) && !at.gathers() {
             return first;
         }
         let name = name_of(at);
@@ -393,6 +400,7 @@ fn name_of(at: &Where) -> Cow<'_, str> {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
         Where::Trash => "trash",
+        Where::Recent => "recent",
         // Whatever is looked for, it is shown in one way.
         Where::Search(_) => "search",
         // A folder looks the same at every moment.
@@ -401,7 +409,7 @@ fn name_of(at: &Where) -> Cow<'_, str> {
 }
 
 /// The words of the orders and the groups in the file.
-const COLUMN_WORDS: [(&str, Column); 13] = [
+const COLUMN_WORDS: [(&str, Column); 14] = [
     ("name", Column::Name),
     ("changed", Column::Changed),
     ("made", Column::Made),
@@ -415,6 +423,7 @@ const COLUMN_WORDS: [(&str, Column); 13] = [
     ("goes", Column::Goes),
     ("best", Column::Best),
     ("folder", Column::Folder),
+    ("opened", Column::Opened),
 ];
 const GROUPS_WORDS: [(&str, Groups); 6] = [
     ("no", Groups::No),
@@ -505,6 +514,9 @@ mod tests {
         let trash = first(&Where::Trash, &files, &places());
         assert!(trash.columns.contains(&Column::From), "the Trash has columns of its own");
         assert_eq!((trash.order.by, trash.order.folders_first), (Column::Deleted, false));
+        let recent = first(&Where::Recent, &files, &places());
+        assert_eq!(recent.columns, RECENT_COLUMNS, "so have the recent files");
+        assert_eq!(recent.order, Order::LAST_OPENED);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use file_kit::work::words;
 use crate::commands::{About, AtlasCommand, Said};
 use crate::pane::Pane;
 use crate::parts::name_at;
+use crate::programs;
 use crate::searching::{OnSearch, says};
 use crate::window::Atlas;
 
@@ -119,8 +120,10 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     if let Some(search) = pane.search() {
         return nothing_found(pane, search, rows).into_element();
     }
-    let page = if *pane.place() == Where::Trash && !pane.sifted().is_empty() {
+    let page = if pane.is_sifted() && !pane.sifted().is_empty() {
         status_page("edit-find", t!("atlas-search-nothing"))
+    } else if *pane.place() == Where::Recent {
+        nothing_opened(atlas)
     } else if *pane.place() == Where::Trash {
         status_page("user-trash", t!("atlas-trash-empty"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
@@ -141,6 +144,19 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         status_page("folder", t!("atlas-empty"))
     };
     page.into_element()
+}
+
+/// What is said where no file was opened lately, or where the person does
+/// not want them to be listed.
+fn nothing_opened(atlas: &Atlas) -> StatusPage<AtlasCommand> {
+    if atlas.common.get().lists_recent() {
+        return status_page("text-x-generic", t!("atlas-recent-empty"));
+    }
+    let settings = AtlasCommand::OpenSettings(programs::SUPER_MENU_PAGE);
+    let settings = AtlasCommand::choice(t!("atlas-open-settings"), "preferences-system", settings);
+    status_page("text-x-generic", t!("atlas-recent-off"))
+        .description(t!("atlas-recent-off-how"))
+        .command(settings)
 }
 
 /// What is said where nothing fits, or nothing is asked for yet.

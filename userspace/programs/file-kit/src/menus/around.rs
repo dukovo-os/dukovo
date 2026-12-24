@@ -72,6 +72,8 @@ pub struct Around<'a> {
     pub details: bool,
     /// Whether the pane with what is in a file shows.
     pub preview: bool,
+    /// Whether the row of recent files shows above the home folder.
+    pub recent_row: bool,
     /// Whether the tab the menu is of is pinned.
     pub pinned: bool,
     /// Whether that tab is the only one.
@@ -107,6 +109,7 @@ impl<'a> Around<'a> {
             sidebar: true,
             details: true,
             preview: false,
+            recent_row: false,
             pinned: false,
             alone: false,
             closed_tabs: false,
@@ -136,7 +139,7 @@ impl<'a> Around<'a> {
     #[must_use]
     pub fn is_app(&self) -> bool {
         let [item] = self.chosen else { return false };
-        if !matches!(self.at, Where::Folder(_) | Where::Search(_)) || !item.is_folder() {
+        if !(self.at.gathers() || matches!(self.at, Where::Folder(_))) || !item.is_folder() {
             return false;
         }
         self.paths().next().is_some_and(|path| is_app(&path, self.places.home()))
@@ -177,6 +180,7 @@ impl<'a> Around<'a> {
             Does::Sidebar => Ticked::Tick(self.sidebar),
             Does::Details => Ticked::Tick(self.details),
             Does::PreviewPane => Ticked::Tick(self.preview),
+            Does::RecentRow => Ticked::Tick(self.recent_row),
             Does::OpenWith(app) => Ticked::Dot(self.opener(app)?.step.is_some()),
             _ => return None,
         })
@@ -204,6 +208,7 @@ impl<'a> Around<'a> {
             Does::EmptyTrash if *self.at == Where::Trash && self.rows == 0 => {
                 Some(t!("file-kit-cannot-empty"))
             }
+            Does::ClearList if self.rows == 0 => Some(t!("file-kit-cannot-clear")),
             Does::PasteLink if self.pasting != Pasting::Files => {
                 Some(t!("file-kit-cannot-paste-link"))
             }
@@ -234,7 +239,8 @@ impl<'a> Around<'a> {
             | Does::Preview
             | Does::OpenWith(_)
             | Does::OpenWithOther
-            | Does::OpenItsFolder => Act::Look,
+            | Does::OpenItsFolder
+            | Does::TakeOffList => Act::Look,
             _ => return None,
         };
         if self.chosen.is_empty() {
@@ -265,7 +271,7 @@ impl<'a> Around<'a> {
         let beside = match does {
             // Each goes beside its own file, wherever that was found.
             Does::Duplicate | Does::MakeLink | Does::ExtractHere | Does::Compress => {
-                !matches!(self.at, Where::Search(_))
+                !self.at.gathers()
             }
             _ => *does == Does::NewFolderWithThese,
         };
@@ -289,7 +295,7 @@ impl<'a> Around<'a> {
         let mut folders =
             self.chosen.iter().map(|item| file_work::split(&item.key).map(|its| its.0));
         let first = folders.next();
-        !matches!(self.at, Where::Search(_)) || folders.all(|folder| Some(folder) == first)
+        !self.at.gathers() || folders.all(|folder| Some(folder) == first)
     }
 
     /// Whose place stands in the way of doing `act` with what is chosen.
@@ -299,7 +305,7 @@ impl<'a> Around<'a> {
     /// or nobody's, but for a few names: so a single file tells.
     fn keeper_of_chosen(&self, act: &Act) -> Option<Keeper> {
         let home = self.places.home();
-        if let Where::Search(_) = self.at {
+        if self.at.gathers() {
             // These lie anywhere. Of very many the first tell, and docd says
             // which of the others it left out.
             let paths = self.paths().take(KEEPERS_ASKED);
@@ -318,7 +324,9 @@ impl<'a> Around<'a> {
             Where::Folder(path) => self.shut(path),
             Where::Administrator(_) => Some(t!("file-kit-cannot-looking")),
             Where::Earlier(_) => Some(t!("file-kit-cannot-in-the-past")),
-            Where::Computer | Where::Trash | Where::Search(_) => Some(t!("file-kit-cannot-here")),
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => {
+                Some(t!("file-kit-cannot-here"))
+            }
         }
     }
 

@@ -77,6 +77,7 @@ pub(super) fn run(line: &Line, errand: &Arc<Errand>, source: Source, first: bool
         Source::Folder(path) => Reader::new(line, errand, path, first).run(),
         Source::Administrator(path, docd) => by_docd::folder(line, errand, &path, &docd, first),
         Source::Trash(docd) => by_docd::trash(line, errand, &docd, first),
+        Source::Recent(docd) => by_docd::recent(line, errand, &docd, first),
         Source::Search(finder) => by_findd::run(line, errand, &finder, first),
     };
 }

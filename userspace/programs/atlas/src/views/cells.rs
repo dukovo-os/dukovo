@@ -14,7 +14,7 @@ use file_kit::list::{Item, What};
 use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
 use file_kit::naming;
-use file_kit::order::Column;
+use file_kit::order::{Column, Groups};
 use file_kit::places::{Place, Where};
 use file_kit::{kinds, marks};
 use file_work::names::stem_and_ending;
@@ -99,6 +99,19 @@ pub fn kind_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     }
     let place = place_of(atlas, &common, list, item);
     place.and_then(Place::line).unwrap_or_else(|| words::kind(item, &common))
+}
+
+/// When `item` in the list `list` was opened last: under a heading that says
+/// the day the time alone, and under one that says the month the day alone.
+pub fn opened_of(atlas: &Atlas, list: ListId, item: &Item) -> Option<Text> {
+    let at = names::instant(item.opened?);
+    let days = at.date().days_until(atlas.now.date());
+    let order = atlas.listed(list)?.rows()?.order();
+    Some(match days {
+        _ if order.groups != Groups::Day => names::when(at, atlas.now),
+        0..7 => dukui::format::time(at.time()),
+        _ => dukui::format::long_month_day(at.date()),
+    })
 }
 
 /// The tip of `item` in the list `list`: its whole name, what it is and what
@@ -197,7 +210,7 @@ impl Atlas {
         let folder = listed.folder_of(listed.get(key)?)?;
         // What was found is known by its path.
         let taken = match listed.place() {
-            Where::Search(_) => listed.get(&file_work::join(folder, name)),
+            at if at.gathers() => listed.get(&file_work::join(folder, name)),
             _ => listed.get(name),
         };
         let other = taken.filter(|other| other.key != *key);

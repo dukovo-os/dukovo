@@ -83,6 +83,7 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Where::Administrator(path) => as_administrator(common.places().steps(path)),
         Where::Computer => vec![Step { to: Where::Computer, words: places::computer() }],
         Where::Trash => vec![Step { to: Where::Trash, words: places::trash() }],
+        Where::Recent => vec![Step { to: Where::Recent, words: places::recent() }],
         place @ Where::Search(search) => {
             vec![Step { to: place.clone(), words: search.address(common.places()) }]
         }
@@ -119,7 +120,7 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
                 Some(arrow(pane, at + 1, words, beneath, Some(to.clone())))
             }
             Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
-            Where::Administrator(_) | Where::Trash | Where::Search(_) => None,
+            Where::Administrator(_) | Where::Trash | Where::Recent | Where::Search(_) => None,
         };
         row(row![self::step(atlas, pane, step), behind]).key(at)
     });
@@ -183,8 +184,8 @@ pub(super) fn choices(
     places.into_iter().map(line).collect()
 }
 
-/// Where one can begin: the home, the drives and, but in a chooser, the
-/// Trash.
+/// Where one can begin: the home, the recent files, the drives and, but in a
+/// chooser, the Trash.
 pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
     let common = &*atlas.common.get();
     let home = Where::Folder(common.places().home().to_owned());
@@ -193,7 +194,7 @@ pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
         (words, icon, to)
     };
     let trash = atlas.chooser.is_none().then(|| named(Where::Trash));
-    let first = [named(home), named(Where::Computer)];
+    let first = [named(home), named(Where::Recent), named(Where::Computer)];
     first.into_iter().chain(drives(common)).chain(trash).collect()
 }
 

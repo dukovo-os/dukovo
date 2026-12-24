@@ -45,6 +45,7 @@ use crate::packing::{ArchiveKind, OnPacking};
 use crate::pane::{Moments, PaneId};
 use crate::preview::{OnPeek, OnPreview};
 use crate::questions::{Question, Reply};
+use crate::recent_row::OnLately;
 use crate::rename_many::OnNames;
 use crate::searching::OnSearch;
 use crate::sidebar::OnSidebar;
@@ -70,6 +71,8 @@ pub enum AtlasCommand {
     Pane(PaneId, Said),
     /// Something in a list of files.
     List(ListId, OnList),
+    /// Something in the row of recent files above the home folder.
+    Lately(OnLately),
     /// Something with a tab.
     Tab(TabId, OnTab),
     /// Something in the sidebar.
@@ -124,6 +127,10 @@ pub enum AtlasCommand {
     Peek(OnPeek),
     /// The picture that was chosen is the wallpaper now, or why not.
     Papered(Result<(), Text>),
+    /// Files are off the list of recent ones, or why not.
+    Forgot(Result<(), Failure>),
+    /// Opens this page of the settings.
+    OpenSettings(&'static str),
     /// Something in the chooser of a program.
     Choosing(OnChoosing),
     /// The program with this number, which uses a drive that is to be
@@ -176,6 +183,9 @@ pub enum About {
     Tab(TabId),
     /// The drive that the menu was opened on, by its device.
     Drive(String),
+    /// The file in the row above the home folder that the menu was opened
+    /// on.
+    Lately(Name),
 }
 
 /// A part of the window whose menu a press opens.
@@ -387,9 +397,12 @@ impl Commands for AtlasCommand {
             AtlasCommand::Previewed(_) => "atlas.previewed",
             AtlasCommand::Peek(_) => "atlas.peek",
             AtlasCommand::Papered(_) => "atlas.papered",
+            AtlasCommand::Forgot(_) => "atlas.forgot",
+            AtlasCommand::OpenSettings(_) => "atlas.open-settings",
             AtlasCommand::Choosing(_) => "atlas.choosing",
             AtlasCommand::Pane(..) => "atlas.pane",
             AtlasCommand::List(..) => "atlas.list",
+            AtlasCommand::Lately(_) => "atlas.lately",
             AtlasCommand::Tab(..) => "atlas.tab",
             AtlasCommand::Sidebar(_) => "atlas.sidebar",
             AtlasCommand::ToFavorite { .. } => "atlas.to-favorite",

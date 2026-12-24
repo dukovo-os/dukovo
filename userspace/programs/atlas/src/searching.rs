@@ -117,7 +117,7 @@ impl Atlas {
         let Some(pane) = self.pane(id) else { return };
         let mut search = Search::begun_at(pane.place(), self.common.get().places());
         match said {
-            OnSearch::Typed(typed) if *pane.place() == Where::Trash => {
+            OnSearch::Typed(typed) if pane.is_sifted() => {
                 return self.on_pane(id, |pane, _| pane.sift(typed, cx));
             }
             OnSearch::Typed(typed) => search.typed = typed,

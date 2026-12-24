@@ -108,6 +108,7 @@ impl Eye {
             inside: None,
             trashed: None,
             found: None,
+            opened: None,
             sort_key,
         }
     }

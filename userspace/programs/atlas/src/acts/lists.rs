@@ -22,7 +22,8 @@ impl Atlas {
 
     /// The list `list`, while it is on the screen.
     pub(crate) fn listed(&self, list: ListId) -> Option<&Listed> {
-        self.halves().iter().find_map(|pane| pane.listed(list))
+        let lately = || self.lately.as_ref().filter(|lately| lately.id() == list);
+        self.halves().iter().find_map(|pane| pane.listed(list)).or_else(lately)
     }
 
     /// Something was said in the list `list`.

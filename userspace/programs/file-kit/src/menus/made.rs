@@ -34,6 +34,10 @@ const TRASH_COLUMNS: [Column; 6] =
 const SEARCH_COLUMNS: [Column; 6] =
     [Column::Best, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
 
+/// Those of the recent files.
+const RECENT_COLUMNS: [Column; 6] =
+    [Column::Opened, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
+
 /// The groups, in the order of the menu.
 const GROUPS: [Groups; 5] = [Groups::No, Groups::Name, Groups::Kind, Groups::Day, Groups::Size];
 
@@ -42,6 +46,7 @@ fn columns(at: &Where) -> &'static [Column] {
     match at {
         Where::Trash => &TRASH_COLUMNS,
         Where::Search(_) => &SEARCH_COLUMNS,
+        Where::Recent => &RECENT_COLUMNS,
         _ => &COLUMNS,
     }
 }
@@ -111,8 +116,11 @@ impl Around<'_> {
             "file"
         };
         parts.push(self.part(Does::Preview));
-        if let Where::Search(_) = self.at {
+        if self.at.gathers() {
             parts.push(self.part(Does::OpenItsFolder));
+        }
+        if *self.at == Where::Recent {
+            parts.push(self.part(Does::TakeOffList));
         }
         match item.there() {
             Some(There::Nothing) => parts.push(self.part(Does::PointElsewhere)),
@@ -145,6 +153,9 @@ impl Around<'_> {
             parts.push(self.open_with());
         }
         parts.push(self.part(Does::Preview));
+        if *self.at == Where::Recent {
+            parts.push(self.part(Does::TakeOffList));
+        }
         parts.push(Part::Rule);
         if self.chosen.iter().all(|item| archives::unpacks(item.kind)) {
             parts.extend(self.parts([Does::ExtractHere, Does::ExtractTo]));
@@ -265,6 +276,12 @@ impl Around<'_> {
         if let Where::Search(_) = self.at {
             parts.extend(self.parts([Does::Undo, Does::SelectAll]));
             return Menu { name: "search-empty-part", row: Vec::new(), parts };
+        }
+        if *self.at == Where::Recent {
+            parts.extend(self.parts([Does::Undo, Does::SelectAll]));
+            parts.push(Part::Rule);
+            parts.push(self.part(Does::ClearList));
+            return Menu { name: "recent-empty-part", row: Vec::new(), parts };
         }
         if let Where::Earlier(_) = self.at {
             parts.push(self.part(Does::SelectAll));
@@ -459,6 +476,28 @@ impl Around<'_> {
         Menu { name: "sidebar-trash", row: Vec::new(), parts }
     }
 
+    /// The menu of the recent files in the sidebar. The list is cleared
+    /// where one sees what is in it.
+    #[must_use]
+    pub fn sidebar_recent(&self) -> Menu {
+        let parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        Menu { name: "sidebar-recent", row: Vec::new(), parts }
+    }
+
+    /// The menu of a file in the row above the home folder.
+    #[must_use]
+    pub fn recent_row(&self) -> Menu {
+        let line = |does| self.part(does);
+        let parts = vec![
+            line(Does::Open),
+            self.shows_in_its_folder(),
+            Part::Rule,
+            line(Does::TakeOffList),
+            line(Does::Properties),
+        ];
+        Menu { name: "recent-row", row: Vec::new(), parts }
+    }
+
     /// What a press on Atlas in the taskbar with the other button lists: the
     /// folders that are pinned, those used last, and what a new window need
     /// not be open for.
@@ -511,9 +550,11 @@ impl Around<'_> {
                     parts.push(self.part(Does::WhatUsesSpace));
                 }
             }
-            Where::Search(_) => {
-                let words = t!("file-kit-line-show-in-its-folder");
-                parts.push(Part::Line(Line { words, ..self.line(Does::OpenItsFolder) }));
+            Where::Search(_) => parts.push(self.shows_in_its_folder()),
+            Where::Recent => {
+                parts.extend(has_chosen.then(|| self.opens()));
+                parts.push(self.shows_in_its_folder());
+                parts.push(self.part(Does::TakeOffList));
             }
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
@@ -529,6 +570,13 @@ impl Around<'_> {
         parts
     }
 
+    /// The button that leads to the folder of what was found, which is not
+    /// called by "its folder" alone where no menu of the file is around it.
+    fn shows_in_its_folder(&self) -> Part {
+        let words = t!("file-kit-line-show-in-its-folder");
+        Part::Line(Line { words, ..self.line(Does::OpenItsFolder) })
+    }
+
     fn organize(&self) -> Part {
         let mut parts = self.parts([Does::Undo, Does::Redo]);
         parts.push(Part::Rule);
@@ -539,7 +587,7 @@ impl Around<'_> {
             id: "panes",
             words: t!("file-kit-line-panes"),
             icon: None,
-            parts: self.parts([Does::Sidebar, Does::Details, Does::PreviewPane]),
+            parts: self.parts([Does::Sidebar, Does::Details, Does::PreviewPane, Does::RecentRow]),
         });
         parts.push(self.part(Does::ShowWork));
         parts.push(Part::Rule);
@@ -596,7 +644,7 @@ impl Around<'_> {
         let mut parts = self.parts(Look::WORDS.map(|(_, look)| Does::Look(look)));
         parts.push(Part::Rule);
         parts.extend([self.sorts(), self.groups(), self.part(Does::ShowHidden)]);
-        if !matches!(self.at, Where::Search(_)) {
+        if !self.at.gathers() {
             parts.extend([Part::Rule, self.part(Does::ViewForAll)]);
         }
         Menu { name: "views", row: Vec::new(), parts }

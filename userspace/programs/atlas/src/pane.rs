@@ -145,7 +145,7 @@ pub struct Pane {
     looking: Option<Looking>,
     gone: Option<Gone>,
     earlier: Known,
-    /// What is typed that the rows of the Trash are to fit.
+    /// What is typed that the rows are to fit, where they are sifted.
     sifted: String,
 }
 
@@ -386,16 +386,23 @@ impl Pane {
         }
     }
 
-    /// Shows what `typed` fits, of what is in the Trash: no other place is
-    /// sifted.
+    /// Shows what `typed` fits, of what is in the Trash or was opened lately:
+    /// no other place is sifted.
     pub fn sift(&mut self, typed: String, cx: &mut Cx<Atlas>) {
-        if *self.place() == Where::Trash && self.sifted != typed {
+        if self.is_sifted() && self.sifted != typed {
             self.own.show_only(Only::fitting(&typed), cx);
             self.sifted = typed;
         }
     }
 
-    /// What is typed that the rows of the Trash are to fit.
+    /// Whether what is typed in the field for a search picks among the rows
+    /// that are there: they lie in many folders, and all are known.
+    #[must_use]
+    pub fn is_sifted(&self) -> bool {
+        matches!(self.place(), Where::Trash | Where::Recent)
+    }
+
+    /// What is typed that the rows of such a place are to fit.
     #[must_use]
     pub fn sifted(&self) -> &str {
         &self.sifted

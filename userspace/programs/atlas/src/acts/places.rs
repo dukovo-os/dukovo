@@ -111,7 +111,7 @@ impl Atlas {
                 let items = self.used().chosen_items();
                 (!items.is_empty()).then_some(Of::Items { folder, items })
             }
-            About::Place(_) | About::Tab(_) => {
+            About::Place(_) | About::Tab(_) | About::Lately(_) => {
                 self.paths_of(about).into_iter().next().map(|path| Of::Files(vec![path]))
             }
         };
@@ -158,6 +158,13 @@ impl Atlas {
         let rows = pane.rows().filter(|_| *pane.place() == Where::Trash);
         let there = rows.or(self.sidebar.trash()).map(InTrash::of);
         self.question = Some(Question::Empty { drive: None, there });
+    }
+
+    /// Takes the files at `paths` off the list of recent files, or all that
+    /// are in it if none is named. The list says itself that they are gone.
+    pub(crate) fn forget(&self, paths: Vec<String>, cx: &mut Cx<Atlas>) {
+        let docd = self.common.get().docd().clone();
+        cx.spawn(async move { docd.forget(paths).await }, AtlasCommand::Forgot);
     }
 
     /// Empties the Trash, or all of it that is on the drive attached at

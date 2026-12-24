@@ -44,7 +44,7 @@ impl Atlas {
     pub(crate) fn above_of<'a>(&self, pane: &'a Pane) -> Option<(Where, &'a str)> {
         let common = self.common.get();
         match pane.place() {
-            Where::Computer | Where::Trash | Where::Search(_) => None,
+            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => None,
             Where::Earlier(was) => {
                 let (_, name) = split(was.path())?;
                 Some((Where::Earlier(was.parent()?), name))

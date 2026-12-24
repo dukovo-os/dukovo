@@ -510,3 +510,20 @@ fn the_desktop_hears_each_time_that_the_files_used_last_are_others() {
     world.hears(Heard::Used);
     assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Recents]);
 }
+
+#[test]
+fn each_window_that_shows_the_files_used_last_hears_of_others_until_it_shows_them_no_more() {
+    let mut world = world();
+    world.has_desktop();
+    for window in [ONE, TWO] {
+        world.manages(window, 1, Manage::Recents);
+        assert_eq!(world.told_app(window, 1), [apps::Answer::Recents]);
+        assert_eq!(world.told_app(DESKTOP, 1), [], "nothing changed");
+    }
+    world.asks(ONE, 1, Ask::Close);
+    world.answers.clear();
+    world.hears(Heard::Used);
+    assert_eq!(world.told_app(ONE, 1), []);
+    assert_eq!(world.told_app(TWO, 1), [apps::Answer::Recents]);
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Recents]);
+}

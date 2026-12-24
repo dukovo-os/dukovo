@@ -102,7 +102,8 @@ impl Atlas {
         let panes = || self.halves().iter();
         let seen = panes().flat_map(|pane| wanted(pane, Listed::seen));
         let ahead = panes().flat_map(|pane| wanted(pane, Listed::ahead));
-        let files: Vec<Wanted> = seen.chain(ahead).collect();
+        let files: Vec<Wanted> =
+            self.wanted_in_row().into_iter().chain(seen).chain(ahead).collect();
         if files != self.pictures {
             self.pictures.clone_from(&files);
             cx.send(&self.pictured, PicturedCommand::Shows(self.asker.by(), files));
@@ -122,7 +123,7 @@ fn wanted<'a, R: Iterator<Item = &'a file_kit::names::Name> + 'a>(
         // What only an administrator may read has no picture for others,
         // and what is in the Trash is looked at in its preview.
         let has_pictures =
-            matches!(list.place(), Where::Folder(_) | Where::Search(_) | Where::Earlier(_));
+            list.place().gathers() || matches!(list.place(), Where::Folder(_) | Where::Earlier(_));
         rows(list).filter(move |_| has_pictures).filter_map(move |key| {
             let item = list.get(key)?;
             Wanted::of(item, list.folder_of(item)?, points, with_facts)

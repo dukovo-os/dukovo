@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use file_work::allow::Refused;
+use file_work::apps::{self, Manage, Recent};
 use file_work::ask::{Answer, Ask, Back, Doing, Refusal, Trashed};
 use file_work::plan::{Act, Moment};
 use file_work::said::{Entry, Group, Why};
@@ -498,6 +499,46 @@ fn the_trash_is_what_docd_says_with_the_names_things_had() {
     let trash = played.asked_for(&Ask::Trash);
     played.answer(trash, Answer::Trashed(Group { rows: Vec::new(), more: false }));
     window.until("an empty Trash", |window| window.rows.is_empty());
+}
+
+#[test]
+fn recent_files_are_those_docd_says_that_are_there_and_no_folders() {
+    let folder = Scratch::new();
+    folder.write("a.txt", "12345");
+    folder.write("b.txt", "1");
+    fs::create_dir(folder.path("sub")).unwrap();
+    let ask = Ask::Manage(Manage::Recent { since: None });
+    let used = |names: &[(&str, i64)]| {
+        let rows = names.iter().map(|&(name, at)| Recent {
+            path: folder.path(name),
+            at: Moment(at, 0),
+            times: 1,
+            app: None,
+        });
+        Answer::App(apps::Answer::Recent(Group { rows: rows.collect(), more: false }))
+    };
+    let mut played = Played::new();
+    let mut window = Window::of(Source::Recent(played.docd()), Column::Opened, false);
+    played.accept();
+    let follows = played.asked_for(&Ask::Manage(Manage::Recents));
+    let recent = played.asked_for(&ask);
+    played.answer(follows, Answer::App(apps::Answer::Recents));
+    played.answer(recent, used(&[("a.txt", 50), ("sub", 40), ("gone.txt", 30)]));
+    window.until_ready();
+    let row = &window.rows[&*folder.path("a.txt")];
+    assert_eq!((&*row.name, row.size()), ("a.txt", Some(5)));
+    assert_eq!(row.opened, Some(Moment(50, 0)));
+    assert_eq!(window.rows.len(), 1);
+    // Another file is opened.
+    played.answer(follows, Answer::App(apps::Answer::Recents));
+    let recent = played.asked_for(&ask);
+    played.answer(recent, used(&[("b.txt", 60), ("a.txt", 50)]));
+    window.until("the second file", |window| window.rows.len() == 2);
+    // One of them goes, and docd says nothing of it.
+    folder.remove("a.txt");
+    let recent = played.asked_for(&ask);
+    played.answer(recent, used(&[("b.txt", 60), ("a.txt", 50)]));
+    window.until("the row that went", |window| window.rows.len() == 1);
 }
 
 #[test]

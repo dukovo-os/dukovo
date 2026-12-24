@@ -166,7 +166,8 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// What the row is known by, in the list, the selection and commands:
-    /// its name, or, in the Trash and in a search, its path.
+    /// its name, or its path where the list gathers files of many folders:
+    /// in the Trash, in a search and among the recent files.
     pub key: Name,
     /// Its name. [`names::shown`](crate::names::shown) makes it safe to
     /// show.
@@ -186,6 +187,8 @@ pub struct Item {
     pub trashed: Option<Arc<InTrash>>,
     /// Why a search found it, among what it found.
     pub found: Option<Arc<Found>>,
+    /// When it was opened or saved last, among the recent files.
+    pub opened: Option<Moment>,
     /// The place of the name in the person's language.
     pub(crate) sort_key: Arc<[u8]>,
 }
@@ -219,10 +222,17 @@ impl Item {
         self.what == What::File && self.kind.is_package()
     }
 
+    /// Whether it is a row among files of many folders, each at the path
+    /// that is its key.
+    #[must_use]
+    pub fn is_gathered(&self) -> bool {
+        self.found.is_some() || self.opened.is_some()
+    }
+
     /// Its path in `folder`.
     #[must_use]
     pub fn path(&self, folder: &str) -> String {
-        if self.trashed.is_some() || self.found.is_some() {
+        if self.trashed.is_some() || self.is_gathered() {
             return self.key.to_string();
         }
         file_work::join(folder, &self.name)

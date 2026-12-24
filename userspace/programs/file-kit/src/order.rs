@@ -50,8 +50,10 @@ pub enum Column {
     Goes,
     /// How well it fits what is looked for, in a search.
     Best,
-    /// The folder it is in, in a search.
+    /// The folder it is in, in a search and among the recent files.
     Folder,
+    /// When it was opened or saved last, among the recent files.
+    Opened,
 }
 
 impl Column {
@@ -72,13 +74,17 @@ impl Column {
             Column::Goes => t!("file-kit-column-goes"),
             Column::Best => t!("file-kit-column-best"),
             Column::Folder => t!("file-kit-column-folder"),
+            Column::Opened => t!("file-kit-column-opened"),
         }
     }
 
     /// Whether what one looks for in it is at its end: the newest and the
     /// largest.
     fn is_from_the_end(self) -> bool {
-        matches!(self, Column::Changed | Column::Made | Column::Size | Column::Deleted)
+        matches!(
+            self,
+            Column::Changed | Column::Made | Column::Size | Column::Deleted | Column::Opened
+        )
     }
 
     /// Whether it says something that takes a call for each file.
@@ -130,6 +136,10 @@ impl Default for Order {
 }
 
 impl Order {
+    /// What was opened last first, as the recent files are listed.
+    pub const LAST_OPENED: Order =
+        Order { by: Column::Opened, down: true, groups: Groups::Day, folders_first: false };
+
     /// What fits best first, as a search lists what it finds.
     pub const BEST: Order =
         Order { by: Column::Best, down: false, groups: Groups::Found, folders_first: false };
@@ -439,6 +449,7 @@ impl Ranking {
                 let by = match self.order.by {
                     by if is_time(by) => by,
                     _ if item.trashed.is_some() => Column::Deleted,
+                    _ if item.opened.is_some() => Column::Opened,
                     _ => Column::Changed,
                 };
                 let Some(moment) = time(item, by) else { return unknown };
@@ -478,7 +489,10 @@ impl Ranking {
 
 /// Whether `column` holds a time.
 fn is_time(column: Column) -> bool {
-    matches!(column, Column::Changed | Column::Made | Column::Deleted | Column::Goes)
+    matches!(
+        column,
+        Column::Changed | Column::Made | Column::Deleted | Column::Goes | Column::Opened
+    )
 }
 
 /// The time that `item` has in `column`.
@@ -490,6 +504,7 @@ fn time(item: &Item, column: Column) -> Option<Moment> {
         Column::Made => facts.and_then(|facts| facts.made),
         Column::Deleted => trashed.and_then(|trashed| trashed.deleted),
         Column::Goes => trashed.and_then(|trashed| trashed.goes),
+        Column::Opened => item.opened,
         _ => None,
     }
 }
@@ -512,7 +527,7 @@ fn value(item: &Item, column: Column) -> Value {
             from.map(|from| Value::Words(from.into()))
         }
         Column::Folder => {
-            let folder = item.found.as_ref().and_then(|_| file_work::split(&item.key));
+            let folder = item.is_gathered().then(|| file_work::split(&item.key)).flatten();
             folder.map(|(folder, _)| Value::Words(folder.into()))
         }
         Column::Best => item.found.as_ref().map(|found| Value::Fits(found.rank)),
@@ -547,7 +562,7 @@ mod tests {
     #[test]
     fn a_column_begins_with_what_one_looks_for_in_it() {
         let by = |column| Order::default().sorted_by(column).down;
-        let down = [Column::Changed, Column::Made, Column::Size, Column::Deleted];
+        let down = [Column::Changed, Column::Made, Column::Size, Column::Deleted, Column::Opened];
         assert!(down.into_iter().all(by));
         assert!(![Column::Name, Column::Kind, Column::Owner, Column::Goes].into_iter().any(by));
         let order = Order::default().sorted_by(Column::Size);
@@ -638,5 +653,22 @@ mod tests {
         assert_eq!(sorted(by_name, &items), ["new", "old", "older", "unknown"]);
         let by_size = by(Column::Name, Groups::Size, false);
         assert_eq!(sorted(by_size, &items), ["old", "new", "older", "unknown"]);
+    }
+
+    #[test]
+    fn recent_files_run_by_the_day_they_were_opened_on() {
+        let used = |name: &str, changed: &str, opened: &str| Item {
+            opened: Some(names::moment(at(opened))),
+            ..file(name, 1, changed)
+        };
+        let items = [
+            used("new", "2026-12-23", "2026-12-01"),
+            used("old", "2019-01-01", "2026-12-22"),
+            used("read", "2020-01-01", "2026-12-23"),
+        ];
+        let order = Order::LAST_OPENED;
+        assert_eq!(sorted(order, &items), ["read", "old", "new"]);
+        let by_name = Order { groups: Groups::Day, ..order.sorted_by(Column::Name) };
+        assert_eq!(sorted(by_name, &items), ["read", "old", "new"], "the days are those too");
     }
 }

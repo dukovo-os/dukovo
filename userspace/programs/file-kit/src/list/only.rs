@@ -103,6 +103,7 @@ mod tests {
             facts: None,
             inside: None,
             trashed: None,
+            opened: None,
             found: None,
             sort_key: Arc::from([]),
         }

@@ -47,7 +47,6 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
         .expanded(&unfolded(atlas), move |rows| said(OnSidebar::Unfold(rows)))
         .on_middle_press(move |row| Some(said(OnSidebar::Middle(row))))
         .row_name(|atlas: &Atlas, row| atlas.side_name(row).0)
-        .empty_item(|_, row| (*row == Row::Favorites).then(|| t!("atlas-no-favorites")))
         .reorder(move |moved| said(OnSidebar::Moved(moved)))
         .drop(&[DataKind::Files], move |data| said(OnSidebar::Dropped(data)))
         .accepts(|atlas: &Atlas, offer: &DropOffer| atlas.sidebar_takes(offer))
@@ -91,7 +90,7 @@ impl Atlas {
                 let rows = favorites.map(|one| Row::Favorite(one.path.as_str().into()));
                 let searches = common.files().search.kept.iter();
                 let rows = rows.chain(searches.map(|one| Row::Search(one.name.as_str().into())));
-                TreeChildren::Keys(rows.collect())
+                TreeChildren::Keys([Row::Recent].into_iter().chain(rows).collect())
             }
             Row::Home => match self.sidebar.folders(common.places().home()) {
                 Some(found) => {
@@ -109,7 +108,9 @@ impl Atlas {
                 self.sidebar.folders(path).map_or(TreeChildren::Loading, folders)
             }
             Row::Folder(_) => TreeChildren::Loading,
-            Row::Trash | Row::Favorite(_) | Row::Search(_) | Row::Drive(_) => TreeChildren::None,
+            Row::Trash | Row::Recent | Row::Favorite(_) | Row::Search(_) | Row::Drive(_) => {
+                TreeChildren::None
+            }
         }
     }
 
@@ -124,6 +125,7 @@ impl Atlas {
             }
             Row::Computer => (t!("atlas-this-computer"), "computer"),
             Row::Trash => (places::trash(), "user-trash"),
+            Row::Recent => name_at(&Where::Recent, common.places(), self.now),
             Row::Favorite(path) => (favorite_words(path, &common), common.places().icon(path)),
             Row::Search(name) => (Text::data(name), "edit-find"),
             Row::Folder(path) => (common.places().words(path), common.places().icon(path)),
@@ -218,6 +220,7 @@ impl Atlas {
         let menu: Menu = match row {
             Row::Drive(device) => return self.drive_menu(device),
             Row::Trash => Around { rows: self.sidebar.in_trash(), ..around }.sidebar_trash(),
+            Row::Recent => around.sidebar_recent(),
             Row::Favorite(_) => around.favorite(),
             Row::Search(_) => around.kept_search(),
             _ => around.sidebar_folder(),

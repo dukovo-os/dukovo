@@ -19,12 +19,14 @@ use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
 use crate::menu::put;
 use crate::pane::Pane;
 use crate::places as special;
+use crate::recent_row::recent_row;
 use crate::views;
 use crate::window::Atlas;
 use crate::words;
 
-/// The folder of `pane`, which is one of `two`, or alone.
-pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
+/// The folder of `pane`, which is one of `two`, or alone. Over the home
+/// folder are the `recent` files, where they have room.
+pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<AtlasCommand> {
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
     let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
     let half = match pane.search() {
@@ -39,7 +41,8 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
                 Some(was) => earlier::band(atlas, pane, was),
                 None => head(atlas, pane),
             };
-            col![address, head, trash, folder(atlas, pane)]
+            let recent = recent.then(|| recent_row(atlas, pane)).flatten();
+            col![address, head, trash, recent, folder(atlas, pane)]
         }
     }
     .spacing(0.0);
@@ -121,6 +124,9 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let count = rows.count();
     let units = common.units();
     let chosen = pane.chosen().len();
+    if *pane.place() == Where::Recent && chosen == 0 {
+        return t!("atlas-line-recent");
+    }
     if chosen > 0 {
         let of = rows.count_of(pane.chosen().keys().iter());
         let size = of.whole.then(|| names::size(of.bytes, units));

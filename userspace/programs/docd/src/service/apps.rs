@@ -87,6 +87,8 @@ pub(super) struct Apps {
     last: u64,
     /// The programs that said they are the desktop. The last of them is.
     desktops: Vec<Asker>,
+    /// The other windows that show the files used lately.
+    followers: Vec<Asker>,
     pub(super) trashes: BTreeMap<Asker, Trashing>,
 }
 
@@ -118,6 +120,7 @@ impl Apps {
             choosers: BTreeMap::new(),
             last: 0,
             desktops: Vec::new(),
+            followers: Vec::new(),
             trashes: BTreeMap::new(),
         }
     }
@@ -290,6 +293,12 @@ impl Service {
                 Ok(())
             }
             Manage::Recent { since } => self.task(asker, Task::Recent(since)),
+            Manage::Recents => {
+                self.open(asker.0, asker.1, Open::Recents)?;
+                self.apps.followers.push(asker);
+                self.tell_app(asker, apps::Answer::Recents);
+                Ok(())
+            }
             Manage::Forget { files } => {
                 are_plain(&files)?;
                 self.task(asker, Task::Forget(files))
@@ -297,7 +306,7 @@ impl Service {
             Manage::Desktop => {
                 self.open(asker.0, asker.1, Open::Desktop)?;
                 self.apps.desktops.push(asker);
-                self.tell_recents();
+                self.tell_app(asker, apps::Answer::Recents);
                 Ok(())
             }
             Manage::Choosing { chooser } => self.choosing(asker, chooser),
@@ -411,8 +420,9 @@ impl Service {
 
     /// The files used lately are others: the desktop has them in its menus.
     pub(super) fn tell_recents(&mut self) {
-        if let Some(&desktop) = self.apps.desktops.last() {
-            self.tell_app(desktop, apps::Answer::Recents);
+        let shown = self.apps.desktops.last().into_iter().chain(&self.apps.followers);
+        for asker in shown.copied().collect::<Vec<_>>() {
+            self.tell_app(asker, apps::Answer::Recents);
         }
     }
 
@@ -600,6 +610,7 @@ impl Service {
     /// that they are closed.
     pub(super) fn apps_closed(&mut self, is: impl Fn(Asker) -> bool) {
         self.apps.desktops.retain(|asker| !is(*asker));
+        self.apps.followers.retain(|asker| !is(*asker));
         self.apps.trashes.retain(|asker, _| !is(*asker));
         let choosers = self.apps.choosers.iter();
         let over: Vec<u64> = choosers

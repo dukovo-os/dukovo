@@ -8,7 +8,6 @@
 atlas-sidebar = Places
 atlas-favorites = Favorites
 # Under Favorites while there are none.
-atlas-no-favorites = Drag a folder here to keep it close
 atlas-add-favorite = Add this folder to Favorites
 atlas-drop-favorite = Add to Favorites
 # A folder of the home that was not there before.
@@ -165,6 +164,15 @@ atlas-only-hidden-count = { $count ->
 }
 atlas-show-them = Show them
 atlas-trash-empty = The Trash is empty
+atlas-recent-empty = Files you open show up here
+atlas-recent-off = Files you open are not listed
+atlas-recent-off-how = They are listed here while "Recent" is on in the settings of the Super menu.
+# The folder of a recent file, over a narrow column.
+atlas-column-in = In
+atlas-recent-row = Recent files
+atlas-recent-row-hide = Hide this row
+atlas-line-recent = Files you opened or saved in the last 30 days
+atlas-open-settings = Open the settings
 atlas-closed = You may not look into this folder
 atlas-closed-whose = It belongs to { $owner }.
 atlas-look-as-administrator = Look as administrator…

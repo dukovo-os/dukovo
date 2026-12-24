@@ -74,6 +74,9 @@ pub fn app(app: &Installed) -> Result<(), Text> {
 /// The page of the settings that says what is copied, and how often.
 pub const STORAGE_PAGE: &str = "storage";
 
+/// The page of the settings that says whether files opened lately are listed.
+pub const SUPER_MENU_PAGE: &str = "super-menu";
+
 /// Opens the page `page` of the settings.
 pub fn settings(page: &str) -> Result<(), Text> {
     let mut settings = Command::new("settings");

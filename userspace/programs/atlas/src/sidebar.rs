@@ -37,6 +37,8 @@ pub enum Row {
     Computer,
     /// The Trash.
     Trash,
+    /// The files that were opened lately.
+    Recent,
     /// The favorite with this path.
     Favorite(Arc<str>),
     /// The search that is kept with this name.
@@ -215,6 +217,7 @@ pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
         }
         Where::Computer => return Some(Row::Computer),
         Where::Trash => return Some(Row::Trash),
+        Where::Recent => return Some(Row::Recent),
         Where::Search(search) => {
             return common.kept_search(search).map(|kept| Row::Search(kept.name.as_str().into()));
         }
@@ -244,6 +247,7 @@ pub fn place_of(row: &Row, common: &Common) -> Option<Where> {
         Row::Home => Some(Where::Folder(common.places().home().to_owned())),
         Row::Computer => Some(Where::Computer),
         Row::Trash => Some(Where::Trash),
+        Row::Recent => Some(Where::Recent),
         Row::Favorite(path) | Row::Folder(path) => Some(Where::Folder(path.to_string())),
         Row::Search(name) => {
             let kept = common.files().search.kept.iter().find(|kept| kept.name == **name)?;

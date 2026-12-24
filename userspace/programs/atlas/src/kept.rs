@@ -21,7 +21,7 @@ pub struct Kept {
     pub details: bool,
     /// Whether the pane with the preview shows.
     pub preview: bool,
-    /// Whether the row of favorites and drives above the home folder shows.
+    /// Whether the row of recent files above the home folder shows.
     pub home_row: bool,
     /// Whether the line for somebody who is new here was read.
     pub greeted: bool,
@@ -132,5 +132,6 @@ fn name(column: Column) -> &'static str {
         Column::Goes => "goes",
         Column::Best => "best",
         Column::Folder => "folder",
+        Column::Opened => "opened",
     }
 }

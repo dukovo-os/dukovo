@@ -219,6 +219,10 @@ does! {
     OpenBeside, "open-beside", None, [];
     /// Opens the folder that the file is in, with the file chosen.
     OpenItsFolder, "open-its-folder", Some("folder-open"), [];
+    /// Takes what is chosen off the list of recent files.
+    TakeOffList, "take-off-list", None, [];
+    /// Forgets which files were opened lately.
+    ClearList, "clear-list", None, [];
     /// Opens a terminal in the folder.
     OpenInTerminal, "open-in-terminal", Some("utilities-terminal"), [];
     /// Has the desktop show the picture behind the windows.
@@ -314,6 +318,8 @@ does! {
     Details, "details", None, ["Ctrl+Shift+D"];
     /// Shows or hides the pane with what is in a file.
     PreviewPane, "preview-pane", None, ["F7"];
+    /// Shows or hides the row of recent files above the home folder.
+    RecentRow, "recent-row", None, [];
     /// Shows two folders side by side, or one again.
     TwoSides, "two-sides", None, ["Ctrl+\\"];
     /// Goes to the other side.
@@ -481,6 +487,8 @@ fn plain_words(does: &Does) -> Text {
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
         Does::OpenBeside => t!("file-kit-line-open-beside"),
         Does::OpenItsFolder => t!("file-kit-line-open-its-folder"),
+        Does::TakeOffList => t!("file-kit-line-take-off-list"),
+        Does::ClearList => t!("file-kit-line-clear-list"),
         Does::OpenInTerminal => t!("file-kit-line-open-in-terminal"),
         Does::Wallpaper => t!("file-kit-line-wallpaper"),
         Does::Run => t!("file-kit-line-run"),
@@ -522,6 +530,7 @@ fn plain_words(does: &Does) -> Text {
         Does::Sidebar => t!("file-kit-line-sidebar"),
         Does::Details => t!("file-kit-line-details"),
         Does::PreviewPane => t!("file-kit-line-preview-pane"),
+        Does::RecentRow => t!("file-kit-line-recent-row"),
         Does::TwoSides => t!("file-kit-line-two-sides"),
         Does::OtherSide => t!("file-kit-line-other-side"),
         Does::FullScreen => t!("file-kit-line-full-screen"),

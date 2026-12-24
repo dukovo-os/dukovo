@@ -273,6 +273,8 @@ struct Shared {
     hidden: Hidden,
     /// Whether one press opens.
     one_press: bool,
+    /// Whether the files that were opened lately are listed.
+    lists_recent: bool,
 }
 
 /// What a file holds by now.
@@ -355,6 +357,12 @@ impl Settings {
         self.shared.one_press
     }
 
+    /// Whether the files that were opened lately are listed.
+    #[must_use]
+    pub fn lists_recent(&self) -> bool {
+        self.shared.lists_recent
+    }
+
     /// `menu` as it is to be shown: without the lines that the person took
     /// out of it.
     #[must_use]
@@ -409,7 +417,11 @@ fn beside(files: [&Path; 2]) -> [PathBuf; 2] {
 /// desktop's to say.
 fn shared_in([system, person]: &[PathBuf; 2]) -> Shared {
     let (desktop, _) = Desktop::read(system, Some(person));
-    Shared { hidden: desktop.hidden_lines, one_press: desktop.icons.one_press }
+    Shared {
+        hidden: desktop.hidden_lines,
+        one_press: desktop.icons.one_press,
+        lists_recent: desktop.super_menu.show_recent,
+    }
 }
 
 /// Reads the files at first and whenever one changed, until nobody listens.

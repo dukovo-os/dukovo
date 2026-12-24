@@ -37,6 +37,8 @@ pub enum Open {
     /// A folder is looked into, the Trash is listed, or something else that
     /// a thread does.
     Looks,
+    /// The list of recent files is followed.
+    Recents,
     /// It is the desktop, and waits for what to start.
     Desktop,
     /// The person chooses files for it in this chooser.

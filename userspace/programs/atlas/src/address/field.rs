@@ -107,7 +107,7 @@ pub struct Ground {
     /// The name of this computer.
     pub computer: String,
     /// What the places without a path are called.
-    pub words: [(String, Where); 2],
+    pub words: [(String, Where); 3],
     /// The person's language, for names without regard to capitals.
     pub language: Language,
     /// Whether hidden folders are offered.
@@ -138,21 +138,27 @@ impl Ground {
     pub fn read(&self, typed: &str) -> Reading {
         let here =
             Here { home: self.places.home(), folder: &self.folder, computer: &self.computer };
-        let [computer, trash] = &self.words;
+        let [computer, trash, recent] = &self.words;
         let own = [
             (&*computer.0, Where::Computer),
             (&*trash.0, Where::Trash),
+            (&*recent.0, Where::Recent),
             // Whatever the language, for one who learned it elsewhere.
             ("computer", Where::Computer),
             ("trash", Where::Trash),
+            ("recent", Where::Recent),
         ];
         read(typed, here, &own)
     }
 }
 
 /// What the places without a path are called, by how `words` says a text.
-pub fn own_words(words: impl Fn(&Text) -> String) -> [(String, Where); 2] {
-    [(words(&places::computer()), Where::Computer), (words(&places::trash()), Where::Trash)]
+pub fn own_words(words: impl Fn(&Text) -> String) -> [(String, Where); 3] {
+    [
+        (words(&places::computer()), Where::Computer),
+        (words(&places::trash()), Where::Trash),
+        (words(&places::recent()), Where::Recent),
+    ]
 }
 
 /// What the field holds at first for `place`: its path, or its words where
@@ -162,6 +168,7 @@ pub fn written(place: &Where, words: impl Fn(&Text) -> String) -> String {
         Where::Folder(path) | Where::Administrator(path) => path.clone(),
         Where::Computer => words(&places::computer()),
         Where::Trash => words(&places::trash()),
+        Where::Recent => words(&places::recent()),
         Where::Search(search) => search.folder.clone(),
         Where::Earlier(was) => was.now(),
     }

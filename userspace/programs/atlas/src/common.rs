@@ -256,6 +256,12 @@ impl Common {
         self.settings.one_press()
     }
 
+    /// Whether the files that were opened lately are listed.
+    #[must_use]
+    pub fn lists_recent(&self) -> bool {
+        self.settings.lists_recent()
+    }
+
     /// The person's language.
     #[must_use]
     pub fn language(&self) -> &Language {

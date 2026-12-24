@@ -124,6 +124,11 @@ impl Atlas {
             (Row::Favorite(path), before) => {
                 let before = match before {
                     Some(Row::Favorite(before)) => Some(before.to_string()),
+                    // Those lately opened stay above the favorites.
+                    Some(Row::Recent) => {
+                        let common = self.common.get();
+                        common.files().sidebar.favorites.first().map(|first| first.path.clone())
+                    }
                     // Before the next group is at the end of this one.
                     Some(Row::Home) | None => None,
                     Some(_) => return,

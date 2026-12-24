@@ -33,6 +33,10 @@ use crate::window::Atlas;
 impl Atlas {
     /// Does `does`, about `about`.
     pub(crate) fn act(&mut self, does: Does, about: &About, cx: &mut Cx<Atlas>) {
+        if let About::Lately(key) = about {
+            self.act_lately(&does, key, cx);
+            return;
+        }
         match does {
             Does::NewWindow => self.new_window(cx),
             Does::NewTab => self.new_tab(cx),
@@ -105,6 +109,9 @@ impl Atlas {
             Does::DeleteForGood => self.ask_to_delete(cx),
             Does::PutBack => self.put_back(cx),
             Does::EmptyTrash => self.ask_to_empty(cx),
+            Does::TakeOffList => self.forget(self.chosen_paths(), cx),
+            // None that is named is all of them.
+            Does::ClearList => self.forget(Vec::new(), cx),
             Does::Undo => self.undo(cx),
             Does::Redo => self.redo(cx),
             Does::DropCopy | Does::DropMove | Does::DropLink | Does::NeverMind => {
@@ -130,6 +137,7 @@ impl Atlas {
             Does::Sidebar => self.toggle_sidebar(cx),
             Does::Details => self.toggle_details(cx),
             Does::PreviewPane => self.toggle_preview(cx),
+            Does::RecentRow => self.toggle_recent_row(cx),
             Does::FullScreen => self.full_screen = !self.full_screen,
             Does::ShowMenu => cx.show_menu(self.used().list()),
             // The table has a menu of its own for its header, with these.

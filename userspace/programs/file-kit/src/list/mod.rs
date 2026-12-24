@@ -180,6 +180,8 @@ pub(crate) enum Source {
     Administrator(String, Docd),
     /// The Trash of each drive, as docd knows it.
     Trash(Docd),
+    /// The files that were used lately.
+    Recent(Docd),
     /// What findd finds.
     Search(Finder),
 }
@@ -233,6 +235,12 @@ impl Folder {
     #[must_use]
     pub fn trash(docd: Docd, setup: Setup) -> Folder {
         Folder::of(Source::Trash(docd), setup)
+    }
+
+    /// The files that were opened or saved lately, whichever program it was.
+    #[must_use]
+    pub fn recent(docd: Docd, setup: Setup) -> Folder {
+        Folder::of(Source::Recent(docd), setup)
     }
 
     /// The files that fit `search`, wherever they are. Hidden ones among
@@ -290,7 +298,7 @@ impl Folder {
     pub fn path(&self) -> Option<&str> {
         match &self.source {
             Source::Folder(path) | Source::Administrator(path, _) => Some(path),
-            Source::Trash(_) | Source::Search(_) => None,
+            Source::Trash(_) | Source::Recent(_) | Source::Search(_) => None,
         }
     }
 

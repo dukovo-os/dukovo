@@ -125,6 +125,9 @@ pub enum Manage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<Moment>,
     },
+    /// Follows that list: [`Answer::Recents`] says at the start, and whenever
+    /// it changed, that it is to be asked for, until the request is closed.
+    Recents,
     /// Takes files off that list.
     Forget {
         /// The files; the whole list if there is none here.
@@ -132,8 +135,8 @@ pub enum Manage {
     },
     /// The desktop is there, and starts what is asked for: an
     /// [`Answer::Start`] or [`Answer::Chooser`] for each, until the request
-    /// is closed. [`Answer::Recents`] says at the start, and whenever the
-    /// list of recent files changed, that it is to be asked for. The last program that asked this is the desktop.
+    /// is closed, and [`Answer::Recents`] as after [`Manage::Recents`]. The
+    /// last program that asked this is the desktop.
     Desktop,
     /// The chooser with this number, which the desktop started, is there:
     /// answered with [`Answer::Choosing`]. The person chose nothing if the

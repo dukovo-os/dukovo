@@ -75,6 +75,7 @@ impl Listed {
             }
             Where::Earlier(was) => Some(Folder::new(was.path(), setup)),
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
+            Where::Recent => Some(Folder::recent(common.docd().clone(), setup)),
             Where::Search(search) => {
                 Some(Folder::search(common.finder().clone(), Arc::clone(search), setup))
             }
@@ -108,9 +109,10 @@ impl Listed {
     /// each may be in another.
     #[must_use]
     pub fn folder_of<'a>(&'a self, item: &'a Item) -> Option<&'a str> {
-        match (&self.place, &item.found) {
-            (Where::Search(_), Some(_)) => file_work::split(&item.key).map(|(folder, _)| folder),
-            _ => self.path(),
+        if item.is_gathered() {
+            file_work::split(&item.key).map(|(folder, _)| folder)
+        } else {
+            self.path()
         }
     }
 

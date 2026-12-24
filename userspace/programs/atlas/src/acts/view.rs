@@ -140,6 +140,11 @@ impl Atlas {
         cx.send(&self.kept, KeptCommand::Preview(show));
     }
 
+    pub(super) fn toggle_recent_row(&mut self, cx: &mut Cx<Atlas>) {
+        let show = !self.kept.get().home_row;
+        cx.send(&self.kept, KeptCommand::HomeRow(show));
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {
         let pane = self.halves_mut().used_mut();
         let all = pane.keys();
