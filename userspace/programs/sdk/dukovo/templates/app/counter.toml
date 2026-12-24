@@ -1,0 +1,10 @@
+format = 1
+prefix = "counter"
+
+[commands.increment]
+description = "Adds one to the count."
+shortcut = ["Ctrl+Up"]
+
+[commands.decrement]
+description = "Takes one from the count."
+shortcut = ["Ctrl+Down"]

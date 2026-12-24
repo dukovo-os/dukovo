@@ -315,8 +315,14 @@ fn programs_and_architectures_agree() {
     );
     let text = with("").replace("[\"x86_64\"]", "[]");
     assert_eq!(errors(&text)[0], "line 10: architectures names at least one, such as x86_64");
-    let text = with("").replace("{ \"app\": { \"path\": { \"x86_64\": \"bin/app\" } } }", "{}");
-    assert_eq!(error(&text), "line 11: programs names at least one program");
+    // A bundle of files alone has no program; one that names a command
+    // has to have the program it runs.
+    let none = "{ \"app\": { \"path\": { \"x86_64\": \"bin/app\" } } }";
+    assert!(from_json(&with("").replace(none, "{}")).is_ok());
+    let command = ",\n  \"commands\": [{ \"name\": \"app\", \"program\": \"app\", \
+                   \"runs_with\": \"sandbox\" }]";
+    let text = with(command).replace(none, "{}");
+    assert!(errors(&text).iter().any(|e| e.ends_with("programs names at least one program")));
     let text = with("").replace("\"bin/app\" }", "\"bin/app\", \"x86_64\": \"bin/b\" }");
     assert!(error(&text).contains("x86_64 is written twice"));
 }
@@ -652,8 +658,12 @@ fn a_gnu_license_links_to_its_source() {
     let text = with(",\n  \"source\": \"https://example.org/app.tar.xz\"")
         .replace("\"MIT\"", "\"AGPL-3.0-only\"");
     assert!(from_json(&text).is_ok());
-    let text = with(",\n  \"icon\": \"resources/app.png\"");
-    assert_eq!(error(&text), "line 12: icon is an SVG file in the bundle, not resources/app.png");
+    assert!(from_json(&with(",\n  \"icon\": \"resources/app.png\"")).is_ok());
+    let text = with(",\n  \"icon\": \"resources/app.jpg\"");
+    assert_eq!(
+        error(&text),
+        "line 12: icon is an SVG or PNG file in the bundle, not resources/app.jpg"
+    );
 }
 
 #[test]

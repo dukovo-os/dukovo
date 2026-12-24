@@ -42,6 +42,18 @@ args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[internal.pin]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.pins]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.pinned]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.written]
 args = [{ name = "value", type = "native" }]
 value = "value"

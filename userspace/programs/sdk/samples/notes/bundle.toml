@@ -1,0 +1,5 @@
+# What Dukovo shows and asks about the app (bundle.toml(5)).
+id = "org.example.notes"
+name = "Notes"
+icon = "accessories-text-editor"
+sdk = "1.0"

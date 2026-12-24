@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "sdk-index"
+description = "The signed index of an SDK's packages: what `dukovo` reads and `ob sdk` writes (ADR 1240)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Packing and signing, for `ob sdk` and for tests. Its zstd is built with a
+# C compiler, which nobody needs to build `dukovo`.
+make = ["dep:serde_json", "dep:tar", "dep:tuf", "dep:zstd"]
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.140", optional = true }
+# A package is a tar file, compressed with zstd.
+tar = { version = "0.4", default-features = false, optional = true }
+# The repository's metadata, signed and read back (ADR 0380).
+tuf = { path = "../../tuf", optional = true }
+zstd = { version = "0.13", optional = true }
+
+[dev-dependencies]
+serde_json = "1.0.140"
+
+[lints]
+workspace = true

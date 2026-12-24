@@ -128,6 +128,11 @@ impl Table {
         Table::new(written::Table::default(), typing)
     }
 
+    /// Whether it is that of `written`.
+    pub fn is_of(&self, written: &written::Table) -> bool {
+        self.written == *written
+    }
+
     /// What pressing the key of Linux code `code` is while the modifiers are
     /// `held`, with the number of the key in its row.
     fn pressed(&self, held: &ModifiersState, code: u16) -> Option<(Does, u32)> {

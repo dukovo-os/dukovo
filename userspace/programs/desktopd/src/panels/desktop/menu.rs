@@ -60,6 +60,10 @@ impl Desktop {
         let items: Option<Vec<Arc<Item>>> =
             chosen.iter().map(|id| self.item(id.file()?).cloned()).collect();
         if let Some(items) = items {
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method alone is not for an Around of any lifetime"
+            )]
             let menu = self.around(&desk, &files, &items, |around| around.on_desktop());
             let (row, below) = menus::desktop::of_files(&files.settings().edited(menu));
             return Menu::untitled(|menu| {
@@ -70,9 +74,7 @@ impl Desktop {
             });
         }
         let entries = match &chosen[..] {
-            [Id::Drive(device)] => {
-                files.drive(device).map(menus::desktop::drive).unwrap_or_default()
-            }
+            [Id::Drive(device)] => files.drive(device).map_or_default(menus::desktop::drive),
             chosen => menus::desktop::icon(chosen, desk.apps(), desk.settings(), desk.rules()),
         };
         lines::menu(&desk, entries, DesktopCommand::Act)

@@ -69,6 +69,10 @@ const NOTHING: &[&str] = &[
     "tools/xtask/src/corpus.rs",
     "tools/xtask/src/riscv.rs",
     "tools/xtask/src/scaling.rs",
+    // The index of the SDK's packages and the samples: CI's SDK jobs sign
+    // the one, and build and test the others.
+    "tools/xtask/src/sdk/index.rs",
+    "userspace/programs/sdk/samples/",
     "tools/xtask/src/shellbench.rs",
     "tools/xtask/src/signoff.rs",
     "tools/xtask/src/tla.rs",
@@ -105,6 +109,8 @@ const CORE: &[&str] = &[
     "userspace/targets/",
     "userspace/programs/Cargo.toml",
     "userspace/programs/Cargo.lock",
+    // The identity every crate of the system is compiled with (ADR 0535).
+    "userspace/programs/sdk/app-build/src/identity.rs",
     "userspace/programs/systools/src/main.rs",
     "userspace/programs/systools/src/lib.rs",
     "tools/xtask/",
@@ -489,6 +495,15 @@ mod tests {
         assert!(!choice.sample);
         assert_eq!(parts(&choice.cases), 0);
         assert_eq!(plan(&choice.cases), "parts=0\nshards=[0]\n");
+    }
+
+    #[test]
+    fn what_only_the_sdk_jobs_try_runs_no_boot_test() {
+        let choice = choose_for(&[
+            "tools/xtask/src/sdk/index.rs",
+            "userspace/programs/sdk/samples/notes/src/main.rs",
+        ]);
+        assert!(choice.cases.is_empty() && !choice.sample);
     }
 
     #[test]

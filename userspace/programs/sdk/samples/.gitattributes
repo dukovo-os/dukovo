@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# `dukovo new --from` writes these files as they are built into the command,
+# so a checkout on Windows must not turn their line ends.
+* text eol=lf

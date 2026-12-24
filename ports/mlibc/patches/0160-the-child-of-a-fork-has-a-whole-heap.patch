@@ -1,0 +1,131 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The child of a fork has a whole heap, as with glibc and musl: the thread
+that forks holds every lock of the heap while it does. The child has only
+that thread, and mlibc left each lock that another held at that moment held
+in the child for good. A child that allocated then waited for ever, as
+execvp does, and its parent with it, if it waited for the child to run its
+program, as Rust's Command does: of a program with two threads that
+allocate, 1 to 7 children in 100.
+
+ForkedHeap is for the system layer's fork, where all of the C library's
+ways to fork meet: Radix's uses it.
+
+diff --git a/options/internal/generic/allocator.cpp b/options/internal/generic/allocator.cpp
+index 2eee41f..9c638a7 100644
+--- a/options/internal/generic/allocator.cpp
++++ b/options/internal/generic/allocator.cpp
+@@ -86,6 +86,40 @@ uintptr_t VirtualAllocator::map_slab(size_t length, size_t align) {
+ 	return slab;
+ }
+ 
++// --------------------------------------------------------
++// ForkedHeap
++// --------------------------------------------------------
++
++namespace mlibc {
++
++ForkedHeap::ForkedHeap() : forker_{this_tid()} {
++	auto &heap = global_allocator_package.get().heap;
++	heap.for_each_mutex([this](FutexLock &mutex) {
++		if(mutex.held())
++			taken_ = false;
++	});
++	if(taken_)
++		heap.for_each_mutex([](FutexLock &mutex) { mutex.lock(); });
++}
++
++void ForkedHeap::finish_parent() {
++	if(taken_)
++		global_allocator_package.get().heap.for_each_mutex([](FutexLock &mutex) { mutex.unlock(); });
++}
++
++void ForkedHeap::finish_child() {
++	global_allocator_package.get().heap.for_each_mutex([this](FutexLock &mutex) {
++		// A lock it took names the thread by its old ID, and may say that
++		// threads wait which the child does not have.
++		if(taken_)
++			new (&mutex) FutexLock{};
++		else
++			mutex.reset_after_fork(forker_);
++	});
++}
++
++} // namespace mlibc
++
+ #else
+ 
+ namespace {
+diff --git a/options/internal/include/mlibc/allocator.hpp b/options/internal/include/mlibc/allocator.hpp
+index 8ea9486..80558d6 100644
+--- a/options/internal/include/mlibc/allocator.hpp
++++ b/options/internal/include/mlibc/allocator.hpp
+@@ -34,6 +34,33 @@ namespace mlibc {
+ // calls it, before the thread's TLS goes.
+ void thread_cache_close();
+ 
++// The child of a fork has only the thread that forked. A lock of the pool
++// that another thread held at that moment would stay held in the child for
++// good, and what it guards half changed. So the thread that forks holds
++// every lock of the pool while it does, as in glibc and musl, and the child
++// can allocate, as many programs do before they run another.
++//
++// A thread that forks in a signal handler that interrupted malloc() holds a
++// lock already. It takes no other, since another thread that forks may hold
++// those and wait for this one. Its child must not allocate, as POSIX has it.
++class ForkedHeap {
++public:
++	// Takes the pool's locks.
++	ForkedHeap();
++
++	// Gives them back in the parent, whether or not the fork succeeded.
++	void finish_parent();
++
++	// Gives them back in the child, whose thread knows its new ID by now.
++	void finish_child();
++
++private:
++	// The thread's ID in the parent.
++	unsigned int forker_;
++	// Whether it took the locks.
++	bool taken_ = true;
++};
++
+ } // namespace mlibc
+ 
+ #else
+diff --git a/options/internal/include/mlibc/lock.hpp b/options/internal/include/mlibc/lock.hpp
+index 3d217ea..6172473 100644
+--- a/options/internal/include/mlibc/lock.hpp
++++ b/options/internal/include/mlibc/lock.hpp
+@@ -99,6 +99,11 @@ struct alignas(4) FutexLockImpl {
+ 		return false;
+ 	}
+ 
++	// Whether the calling thread holds the lock.
++	bool held() const {
++		return (__atomic_load_n(&_state, __ATOMIC_RELAXED) & ownerMask) == mlibc::this_tid();
++	}
++
+ 	// In the child of a fork(), which has only the thread that forked,
+ 	// whose thread ID in the parent was `forker`: a lock that thread held
+ 	// stays held, at the same recursion level, under its new thread ID, so
+--- a/subprojects/frigg/include/frg/slab.hpp
++++ b/subprojects/frigg/include/frg/slab.hpp
+@@ -217,6 +217,15 @@
+ 		return _usedPages;
+ 	}
+ 
++	// Calls `each` with every lock of the pool, in an order in which one
++	// thread may take them all.
++	template<typename F>
++	void for_each_mutex(F each) {
++		each(_tree_mutex);
++		for(auto &bkt : _bkts)
++			each(bkt.bucket_mutex);
++	}
++
+ private:
+ 	using policy_traits = slab_policy_traits<Policy>;
+ 

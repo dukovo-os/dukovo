@@ -25,6 +25,10 @@ step of building.
 keyboard shortcuts, as a project of its own. *dukui run* builds the app
 in the current folder for Dukovo, packs its bundle and opens it.
 
+A developer who has no source tree writes, runs, tests and packs apps
+with *dukovo*(1), Dukovo's SDK in one command. *dukui* is for work on the
+tree's own DukUI.
+
 # COMMANDS
 
 *new* _name_
@@ -118,4 +122,5 @@ name, and drives it as a person would.
 
 # SEE ALSO
 
-*ob*(1), *dukui-commands*(5), *manifest.json*(5), *dukui-reserved*(7)
+*dukovo*(1), *dukovo-sdk*(7), *ob*(1), *dukui-commands*(5),
+*manifest.json*(5), *dukui-reserved*(7)

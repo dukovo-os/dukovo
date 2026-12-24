@@ -18,7 +18,7 @@ fn icons() -> Vec<Icon> {
     let icons = names.iter().zip(places).map(|(name, (column, row))| {
         let at = At::new(f64::from(column), f64::from(row));
         let placed = Placed { id: Id::App(name.to_lowercase()), at, drifts: false };
-        Icon { placed, name: Text::data(*name), rect: grid.rect(at) }
+        Icon { placed, name: Text::data(name), rect: grid.rect(at) }
     });
     icons.collect()
 }

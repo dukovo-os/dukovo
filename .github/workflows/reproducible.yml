@@ -45,6 +45,7 @@ on:
       - tools/xtask/src/identity.rs
       - tools/xtask/src/repro.rs
       - tools/xtask/src/rustc_wrapper.rs
+      - userspace/programs/sdk/app-build/src/identity.rs
       - tools/xtask/src/grub.rs
       - tools/xtask/src/memtest.rs
       - kernel/lib/uacpi/build.rs

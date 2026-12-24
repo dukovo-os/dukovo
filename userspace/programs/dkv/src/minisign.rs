@@ -10,8 +10,11 @@
 //!   base64 (`RW...`), under an untrusted comment.
 //! - A secret key is `Ed`, the KDF's name, `B2`, the KDF's salt and
 //!   limits, then the key ID, the 64-byte secret key and a BLAKE2b-256
-//!   checksum of the three. Only keys without a password (`minisign -GW`,
-//!   KDF `\0\0`) are read: the developer key `bundle` makes has none.
+//!   checksum of the three. A key without a password (`minisign -GW`, KDF
+//!   `\0\0`) is what [`SecretKey::read`] reads, as the developer key
+//!   `bundle` makes has none; [`SecretKey::read_locked`] also reads one with
+//!   a password (KDF `Sc`, scrypt), which hides the three behind what
+//!   scrypt makes of it, and [`SecretKey::locked_file`] writes such a copy.
 //! - A signature is `ED`, the key ID and the signature of the hash; then a
 //!   trusted comment, and a second signature over the first and the
 //!   comment, so that the comment cannot be changed either.
@@ -19,6 +22,7 @@
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Blake2b512, Digest};
 use ed25519_compact::{KeyPair, Seed};
+use zeroize::Zeroizing;
 
 use crate::base64;
 
@@ -33,7 +37,16 @@ const TRUSTED_MAX: usize = 8192;
 /// scrypt's limits, as minisign writes them; not used without a password.
 const OPSLIMIT: u64 = 1_048_576;
 const MEMLIMIT: u64 = 33_554_432;
-
+/// scrypt's limits for a key locked here: 256 MiB and a second or two, more
+/// than a person notices once and much more than guessing would like.
+const LOCK_OPSLIMIT: u64 = 8_388_608;
+const LOCK_MEMLIMIT: u64 = 268_435_456;
+/// The most a key file may ask of scrypt: what libsodium calls sensitive,
+/// which minisign writes, so that a file cannot ask for all of the memory.
+const OPSLIMIT_MAX: u64 = 33_554_432;
+const MEMLIMIT_MAX: u64 = 1 << 30;
+/// Where the KDF's salt and limits end and what a password hides begins.
+const HIDDEN: std::ops::Range<usize> = 54..158;
 /// A key's 8-byte ID, which a signature names its key by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyId(pub [u8; 8]);
@@ -118,7 +131,8 @@ impl PublicKey {
     }
 }
 
-/// A secret key, with its public half.
+/// A secret key, with its public half. Its bytes are wiped from memory when
+/// it goes, and so is what a file of it is made and read with.
 #[derive(Clone)]
 pub struct SecretKey {
     /// The key's ID, which its signatures name.
@@ -146,8 +160,8 @@ impl SecretKey {
     /// A new key from 40 random bytes: 8 for its ID and 32 for its seed.
     pub fn generate(random: &[u8; 40]) -> Result<SecretKey, String> {
         let id = KeyId(random[..8].try_into().unwrap_or_default());
-        let seed: [u8; 32] = random[8..].try_into().unwrap_or_default();
-        let pair = KeyPair::try_from_seed(Seed::new(seed))
+        let seed = Zeroizing::new(random[8..].try_into().unwrap_or_default());
+        let pair = KeyPair::try_from_seed(Seed::new(*seed))
             .map_err(|_| "the random source gave only zeros".to_string())?;
         Ok(SecretKey { id, pair })
     }
@@ -166,24 +180,46 @@ impl SecretKey {
 
     /// The key in a minisign secret key file, if it has no password.
     pub fn read(text: &str) -> Result<SecretKey, String> {
-        let mut lines = text.lines();
-        let line = match lines.next() {
-            Some(first) if first.starts_with(UNTRUSTED) => lines.next().unwrap_or_default(),
-            _ => return Err("not a minisign secret key file".into()),
-        };
-        let bytes = base64::decode(line.trim())
-            .filter(|b| b.len() == 158 && b.starts_with(b"Ed") && &b[4..6] == b"B2")
-            .ok_or("not a minisign secret key file")?;
+        let bytes = secret_bytes(text)?;
         match &bytes[2..4] {
-            [0, 0] => {}
-            b"Sc" => {
-                return Err("this key has a password, which bundle does not read: make a key \
-                            without one with `minisign -G -W`, or sign with the developer key \
-                            bundle makes"
-                    .into());
-            }
-            _ => return Err("not a minisign secret key file".into()),
+            [0, 0] => SecretKey::from_bytes(&bytes),
+            b"Sc" => Err("this key has a password, which bundle does not read: make a key \
+                          without one with `minisign -G -W`, or sign with the developer key \
+                          bundle makes"
+                .into()),
+            _ => Err("not a minisign secret key file".into()),
         }
+    }
+
+    /// Whether the secret key file `text` asks for a password.
+    pub fn is_locked(text: &str) -> bool {
+        secret_bytes(text).is_ok_and(|bytes| &bytes[2..4] == b"Sc")
+    }
+
+    /// The key in a minisign secret key file, with the password it may ask
+    /// for.
+    pub fn read_locked(text: &str, password: &[u8]) -> Result<SecretKey, String> {
+        let mut bytes = secret_bytes(text)?;
+        if &bytes[2..4] != b"Sc" {
+            return SecretKey::read(text);
+        }
+        let salt: [u8; 32] = bytes[6..38].try_into().unwrap_or_default();
+        let limit =
+            |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
+        let (opslimit, memlimit) = (limit(38), limit(46));
+        hide(&mut bytes[HIDDEN], password, &salt, opslimit, memlimit)?;
+        // minisign writes the checksum of a locked key, so that a wrong
+        // password is told from a key.
+        let id = KeyId(bytes[54..62].try_into().unwrap_or_default());
+        if checksum(id, &bytes[62..126]) != bytes[126..158] {
+            return Err("the password is wrong".into());
+        }
+        bytes[2..4].copy_from_slice(&[0, 0]);
+        SecretKey::from_bytes(&bytes)
+    }
+
+    /// The key in the bytes of a file that no password hides.
+    fn from_bytes(bytes: &[u8]) -> Result<SecretKey, String> {
         let id = KeyId(bytes[54..62].try_into().unwrap_or_default());
         let secret = &bytes[62..126];
         // minisign 0.11 leaves the checksum of a key without a password
@@ -194,9 +230,9 @@ impl SecretKey {
         }
         let pair = KeyPair::from_slice(secret).map_err(|_| "the key file is damaged")?;
         // The public half is in the file too: it must be the seed's.
-        let seed: [u8; 32] = secret[..32].try_into().unwrap_or_default();
+        let seed = Zeroizing::new(secret[..32].try_into().unwrap_or_default());
         let made =
-            KeyPair::try_from_seed(Seed::new(seed)).map_err(|_| "the key file is damaged")?;
+            KeyPair::try_from_seed(Seed::new(*seed)).map_err(|_| "the key file is damaged")?;
         if made.pk != pair.pk {
             return Err("the key file is damaged: its two halves do not match".into());
         }
@@ -205,16 +241,55 @@ impl SecretKey {
 
     /// The secret key file, without a password, as `minisign -GW` writes
     /// it; `salt` is random, as minisign's, though nothing uses it.
-    pub fn file(&self, comment: &str, salt: &[u8; 32]) -> String {
-        let mut bytes = Vec::with_capacity(158);
-        bytes.extend_from_slice(b"Ed\0\0B2");
+    pub fn file(&self, comment: &str, salt: &[u8; 32]) -> Zeroizing<String> {
+        let bytes = self.bytes(*b"\0\0", salt, OPSLIMIT, MEMLIMIT);
+        key_text(comment, &bytes)
+    }
+
+    /// The secret key file locked with `password`, as `minisign -G` writes
+    /// it; `salt` is random.
+    pub fn locked_file(
+        &self,
+        comment: &str,
+        salt: &[u8; 32],
+        password: &[u8],
+    ) -> Result<String, String> {
+        self.locked_with(comment, salt, password, LOCK_OPSLIMIT, LOCK_MEMLIMIT)
+    }
+
+    fn locked_with(
+        &self,
+        comment: &str,
+        salt: &[u8; 32],
+        password: &[u8],
+        opslimit: u64,
+        memlimit: u64,
+    ) -> Result<String, String> {
+        let mut bytes = self.bytes(*b"Sc", salt, opslimit, memlimit);
+        hide(&mut bytes[HIDDEN], password, salt, opslimit, memlimit)?;
+        Ok(key_text(comment, &bytes).to_string())
+    }
+
+    /// The bytes of the file, not yet hidden.
+    fn bytes(
+        &self,
+        kdf: [u8; 2],
+        salt: &[u8; 32],
+        opslimit: u64,
+        memlimit: u64,
+    ) -> Zeroizing<Vec<u8>> {
+        // As many as it takes, so that none stay behind where it grew from.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(HIDDEN.end));
+        bytes.extend_from_slice(b"Ed");
+        bytes.extend_from_slice(&kdf);
+        bytes.extend_from_slice(b"B2");
         bytes.extend_from_slice(salt);
-        bytes.extend_from_slice(&OPSLIMIT.to_le_bytes());
-        bytes.extend_from_slice(&MEMLIMIT.to_le_bytes());
+        bytes.extend_from_slice(&opslimit.to_le_bytes());
+        bytes.extend_from_slice(&memlimit.to_le_bytes());
         bytes.extend_from_slice(&self.id.0);
         bytes.extend_from_slice(&self.pair.sk[..]);
         bytes.extend_from_slice(&checksum(self.id, &self.pair.sk[..]));
-        format!("{UNTRUSTED}{}\n{}\n", one_line(comment, COMMENT_MAX), base64::encode(&bytes))
+        bytes
     }
 
     /// Signs `message` as `minisign -S` does, with the two comments.
@@ -233,6 +308,63 @@ impl SecretKey {
             global: *second,
         }
     }
+}
+
+/// The 158 bytes of a secret key file's second line.
+fn secret_bytes(text: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut lines = text.lines();
+    let line = match lines.next() {
+        Some(first) if first.starts_with(UNTRUSTED) => lines.next().unwrap_or_default(),
+        _ => return Err("not a minisign secret key file".into()),
+    };
+    base64::decode(line.trim())
+        .map(Zeroizing::new)
+        .filter(|b| b.len() == HIDDEN.end && b.starts_with(b"Ed") && &b[4..6] == b"B2")
+        .ok_or_else(|| "not a minisign secret key file".into())
+}
+
+/// The secret key file of `bytes`.
+fn key_text(comment: &str, bytes: &[u8]) -> Zeroizing<String> {
+    let comment = one_line(comment, COMMENT_MAX);
+    let key = Zeroizing::new(base64::encode(bytes));
+    // The two line ends are the 2, so that it does not grow either.
+    let length = UNTRUSTED.len() + comment.len() + key.len() + 2;
+    let mut text = Zeroizing::new(String::with_capacity(length));
+    for part in [UNTRUSTED, &comment, "\n", &key, "\n"] {
+        text.push_str(part);
+    }
+    text
+}
+
+/// XORs `hidden` with what scrypt makes of `password` under these limits,
+/// which hides it and, once more, shows it.
+fn hide(
+    hidden: &mut [u8],
+    password: &[u8],
+    salt: &[u8; 32],
+    opslimit: u64,
+    memlimit: u64,
+) -> Result<(), String> {
+    let (log_n, p) = scrypt_parameters(opslimit, memlimit)?;
+    let params = scrypt::Params::new(log_n, 8, p, 32).map_err(|why| why.to_string())?;
+    let mut stream = Zeroizing::new(vec![0; hidden.len()]);
+    scrypt::scrypt(password, salt, &params, &mut stream).map_err(|why| why.to_string())?;
+    hidden.iter_mut().zip(stream.iter()).for_each(|(byte, key)| *byte ^= key);
+    Ok(())
+}
+
+/// scrypt's log2(N) and p for libsodium's limits, with r of 8, as
+/// `crypto_pwhash_scryptsalsa208sha256` picks them.
+fn scrypt_parameters(opslimit: u64, memlimit: u64) -> Result<(u8, u32), String> {
+    if opslimit > OPSLIMIT_MAX || memlimit > MEMLIMIT_MAX {
+        return Err("the key file asks for more work or memory to open than a key may".into());
+    }
+    let opslimit = opslimit.max(32_768);
+    let by_work = opslimit < memlimit / 32;
+    let most = if by_work { opslimit / 32 } else { memlimit / 1024 };
+    let log_n = (1..63_u8).find(|log_n| 1_u64 << log_n > most / 2).unwrap_or(1);
+    let p = if by_work { 1 } else { (opslimit / 4) / (1 << log_n) / 8 };
+    Ok((log_n, u32::try_from(p.max(1)).unwrap_or(1)))
 }
 
 /// `text` without line breaks or other control characters but tabs, cut
@@ -354,6 +486,7 @@ mod tests {
         assert!(public.file().starts_with("untrusted comment: minisign public key "));
         assert_eq!(public.id.to_string().len(), 16);
         let file = secret.file("Dukovo developer key", &[9; 32]);
+        assert_eq!(file.capacity(), file.len(), "no copy of it is left where it grew from");
         let read = SecretKey::read(&file).unwrap();
         assert_eq!(read.public(), public);
         assert_eq!(read.id, secret.id);
@@ -399,6 +532,35 @@ mod tests {
         for bad in ["", "untrusted comment: x\n", "trusted comment: x\nAAAA\n"] {
             assert!(Signature::read(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A file with a password, made by Python's `hashlib.scrypt` and
+    /// `blake2b` with libsodium's interactive limits, of the key `key()`.
+    const LOCKED_ELSEWHERE: &str = "untrusted comment: minisign encrypted secret key\nRWRTY0IyBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAAAgAAAAAAAAAAAEAAAAAWpyH216t/4EAK25cwDs6v+ufxLhG92g+otacVU/WCuECPAJy4GMjc/quY6rSjmEt0Ti9WOZyYAQKTFawWVOXHnVX15Et+VNp6vqt0wBZlcqjtNLdrGyj6F64zl/vv1ZDPGjsCNO6RVk=\n";
+
+    #[test]
+    fn a_key_with_a_password_is_read_with_it_and_not_without() {
+        let secret = key();
+        let file = secret.locked_with("copy", &[4; 32], b"hunter two", 32_768, 16 << 20).unwrap();
+        assert!(SecretKey::is_locked(&file));
+        assert!(!SecretKey::is_locked(&secret.file("plain", &[4; 32])));
+        assert!(SecretKey::read(&file).unwrap_err().contains("password"));
+        let read = SecretKey::read_locked(&file, b"hunter two").unwrap();
+        assert_eq!(read.public(), secret.public());
+        let why = SecretKey::read_locked(&file, b"hunter three").unwrap_err();
+        assert_eq!(why, "the password is wrong");
+        // One made without this code opens the same.
+        let read = SecretKey::read_locked(LOCKED_ELSEWHERE, b"correct horse").unwrap();
+        assert_eq!(read.public(), secret.public());
+    }
+
+    #[test]
+    fn a_locked_key_asks_scrypt_what_libsodium_would_and_no_more() {
+        assert_eq!(scrypt_parameters(LOCK_OPSLIMIT, LOCK_MEMLIMIT), Ok((18, 1)));
+        assert_eq!(scrypt_parameters(OPSLIMIT_MAX, MEMLIMIT_MAX), Ok((20, 1)));
+        assert_eq!(scrypt_parameters(524_288, 16 << 20), Ok((14, 1)));
+        assert!(scrypt_parameters(OPSLIMIT_MAX + 1, 1 << 20).is_err());
+        assert!(scrypt_parameters(1 << 20, MEMLIMIT_MAX + 1).is_err());
     }
 
     /// minisign 0.11's files read here, and what is signed here with its

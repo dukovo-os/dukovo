@@ -424,7 +424,8 @@ an argument an *option*, add a variant to an enum an argument takes, widen a
 
 # THE BUNDLE BUILD
 
-*./ob app*, *dukui run* and *./ob build* hold the folder to these rules. Each
+*dukovo check*, *dukovo pack*, *./ob app*, *dukui run* and *./ob build* hold
+the folder to these rules. Each
 line they print names the command, the rule and what to do. An *error* stops
 the build, a *warning* or a *note* does not.
 

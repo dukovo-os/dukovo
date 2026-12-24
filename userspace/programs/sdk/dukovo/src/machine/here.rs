@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! This computer as a machine, which `dukovo run --here` uses, and
+//! `dukovo run` by itself on Dukovo: the same app's folder and the same
+//! command as on any other machine, without SSH.
+//!
+//! What is sent is a copy below the person's home. A command runs there as
+//! a child of `dukovo`, so that Ctrl+C reaches it as it reaches `dukovo`;
+//! a second Ctrl+C, or [`STOP_TIME`], ends it.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use app_build::{Context, Error, Result};
+
+use crate::machine::list::{self, Entry};
+use crate::machine::{Machine, Stream, ssh};
+
+/// How long a command has to end once Ctrl+C was pressed.
+const STOP_TIME: Duration = Duration::from_secs(10);
+/// How often a command that runs is looked at.
+const LOOKS: Duration = Duration::from_millis(50);
+/// How many pieces of a command's output wait to be heard at the most.
+const PIECES: usize = 64;
+
+/// This computer.
+pub struct Here {
+    /// The person's home, which a relative path is below.
+    home: PathBuf,
+    /// Whether the last command was told to end.
+    stopped: AtomicBool,
+}
+
+impl Here {
+    pub fn new(home: PathBuf) -> Here {
+        Here { home, stopped: AtomicBool::new(false) }
+    }
+
+    /// The folder `to` below the home.
+    fn below(&self, to: &str) -> PathBuf {
+        to.split('/').fold(self.home.clone(), |path, part| path.join(part))
+    }
+}
+
+/// Removes what is at `path`, whatever it is, if anything is.
+fn take_away(path: &Path) -> Result<()> {
+    let removed = match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(why) => Err(why),
+    };
+    match removed {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            Err(why).context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Copies the file `from` to `to` by writing beside it and moving it into
+/// place, so that a program that runs from there keeps the whole file it
+/// opened.
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    let mut beside = to.as_os_str().to_owned();
+    beside.push(".dukovo-new");
+    let beside = PathBuf::from(beside);
+    take_away(&beside)?;
+    std::fs::copy(from, &beside).context(|| format!("writing {}", to.display()))?;
+    if to.is_dir() {
+        take_away(to)?;
+    }
+    std::fs::rename(&beside, to).context(|| format!("writing {}", to.display()))
+}
+
+/// Reads `from` in a thread of its own and hands each piece to `heard`.
+fn pipe(
+    stream: Stream,
+    mut from: impl Read + Send + 'static,
+    heard: mpsc::SyncSender<(Stream, Vec<u8>)>,
+) {
+    std::thread::spawn(move || {
+        let mut piece = [0; 8192];
+        while let Ok(count @ 1..) = from.read(&mut piece) {
+            if heard.send((stream, piece[..count].to_vec())).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+impl Machine for Here {
+    fn name(&self) -> &str {
+        "this computer"
+    }
+
+    fn is_test_machine(&self) -> bool {
+        false
+    }
+
+    /// The folder `to` is `dukovo`'s alone, so it is made to hold exactly
+    /// what `from` holds.
+    fn send(&self, from: &Path, to: &str) -> Result<u64> {
+        let to = self.below(to);
+        std::fs::create_dir_all(&to).context(|| format!("making {}", to.display()))?;
+        let wanted = list::scan(from)?;
+        // A folder that cannot be read so, such as one a cut off copy left a
+        // file in, is made anew.
+        let there = match list::scan(&to) {
+            Ok(there) => there,
+            Err(_) => {
+                take_away(&to)?;
+                std::fs::create_dir_all(&to).context(|| format!("making {}", to.display()))?;
+                list::Entries::new()
+            }
+        };
+        // Backwards, so that a folder is empty before it goes.
+        for name in there.keys().rev().filter(|name| !wanted.contains_key(*name)) {
+            take_away(&to.join(name))?;
+        }
+        let mut sent = 0;
+        for (name, entry) in &wanted {
+            if there.get(name) == Some(entry) {
+                continue;
+            }
+            let path = to.join(name);
+            match entry {
+                Entry::Folder => {
+                    if path.is_file() {
+                        take_away(&path)?;
+                    }
+                    std::fs::create_dir_all(&path)
+                        .context(|| format!("making {}", path.display()))?;
+                }
+                Entry::File { size, .. } => {
+                    copy(&from.join(name), &path)?;
+                    sent += size;
+                }
+                Entry::Unknown => {}
+            }
+        }
+        Ok(sent)
+    }
+
+    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+        let Some((program, arguments)) = words.split_first() else { return Ok(0) };
+        self.stopped.store(false, Ordering::Relaxed);
+        let mut stop = ssh::ctrl_c();
+        let mut child = Command::new(program)
+            .args(arguments)
+            .current_dir(&self.home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context(|| format!("running {program}"))?;
+        let (sender, heard) = mpsc::sync_channel(PIECES);
+        if let Some(out) = child.stdout.take() {
+            pipe(Stream::Out, out, sender.clone());
+        }
+        if let Some(err) = child.stderr.take() {
+            pipe(Stream::Err, err, sender.clone());
+        }
+        drop(sender);
+        let mut told: Option<Instant> = None;
+        // The output ends when the command and what it started have closed
+        // it.
+        loop {
+            match heard.recv_timeout(LOOKS) {
+                Ok((stream, piece)) => hear(stream, &piece),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            let mut again = false;
+            while stop.try_recv().is_ok() {
+                again = told.is_some();
+                told.get_or_insert_with(Instant::now);
+                self.stopped.store(true, Ordering::Relaxed);
+            }
+            if again || told.is_some_and(|told| told.elapsed() > STOP_TIME) {
+                // It may have ended by itself by now.
+                let _ = child.kill();
+                break;
+            }
+        }
+        let ended = child.wait().context(|| format!("waiting for {program}"))?;
+        Ok(exit_code(ended))
+    }
+
+    fn interrupted(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    fn read(&self, path: &str, most: u64) -> Result<Vec<u8>> {
+        let path = self.below(path);
+        let context = || format!("reading {}", path.display());
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .context(context)?
+            .take(most + 1)
+            .read_to_end(&mut bytes)
+            .context(context)?;
+        if bytes.len() as u64 > most {
+            return Err(Error::new(format!("{} is over {most} bytes", path.display())));
+        }
+        Ok(bytes)
+    }
+}
+
+/// The code a command ended with, 128 and the signal's number for one a
+/// signal ended.
+fn exit_code(ended: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&ended) {
+        return 128 + signal;
+    }
+    ended.code().unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outside::Scratch;
+
+    #[test]
+    fn the_folder_there_holds_what_is_sent_and_nothing_else() {
+        let folder = Scratch::new("here-send");
+        folder.write("from/bin/app", "one");
+        folder.write("from/a", "a");
+        let here = Here::new(folder.0.join("home"));
+        let from = folder.0.join("from");
+        assert_eq!(here.send(&from, "apps/x").unwrap(), 4);
+        assert_eq!(folder.text("home/apps/x/bin/app"), "one");
+        assert_eq!(here.send(&from, "apps/x").unwrap(), 0);
+        std::fs::remove_dir_all(from.join("bin")).unwrap();
+        std::fs::remove_file(from.join("a")).unwrap();
+        folder.write("from/a/b", "inner");
+        folder.write("home/apps/x/stray", "gone");
+        assert_eq!(here.send(&from, "apps/x").unwrap(), 5);
+        assert!(!folder.0.join("home/apps/x/bin").exists());
+        assert!(!folder.0.join("home/apps/x/stray").exists());
+        assert_eq!(here.read("apps/x/a/b", 5).unwrap(), b"inner");
+        assert!(here.read("apps/x/a/b", 4).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_heard_on_both_outputs_and_gives_its_code() {
+        let folder = Scratch::new("here-run");
+        let here = Here::new(folder.0.clone());
+        let words =
+            ["sh", "-c", "printf out; printf err >&2; pwd >where; exit 3"].map(String::from);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = here
+            .run(&words, &mut |stream, bytes| match stream {
+                Stream::Out => out.extend_from_slice(bytes),
+                Stream::Err => err.extend_from_slice(bytes),
+            })
+            .unwrap();
+        assert_eq!((code, out.as_slice(), err.as_slice()), (3, &b"out"[..], &b"err"[..]));
+        assert!(!here.interrupted());
+        assert!(folder.0.join("where").is_file(), "it runs in the home folder");
+        let killed = ["sh", "-c", "kill -9 $$"].map(String::from);
+        assert_eq!(here.run(&killed, &mut |_, _| {}).unwrap(), 137);
+    }
+}
