@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The golden pictures that the app is not drawn as any more: each as it
+//! was, as it is and what differs, to take or to leave.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use app_watch::pictures::{Change, Difference};
+use dukui::menu::{self, ContextMenu};
+use dukui::prelude::*;
+use dukui::style::{Border, Corner};
+
+use super::Window;
+use super::command::PreviewCommand;
+use super::editor::Spot;
+use super::ground::ground;
+use crate::session::golden::Seen;
+use crate::session::screen::Starts;
+
+/// The shape of the room for each picture.
+const SHAPE: f64 = 1.5;
+
+/// The pictures that differ, as they are shown.
+#[derive(Default)]
+pub struct Differing {
+    names: Keys<String>,
+    chosen: Selection<String>,
+    /// Their files. Each is known as long as it is shown, by which it is
+    /// seen that another picture is in it.
+    files: HashMap<PathBuf, FileRef>,
+}
+
+impl Differing {
+    pub fn select(&mut self, change: SelectionChange<String>) {
+        self.chosen.apply(change);
+    }
+
+    /// Shows those that were `seen` last.
+    pub fn follow(&mut self, seen: &Seen) {
+        self.names = seen.differing.iter().map(|one| one.name.clone()).collect();
+        let names = self.names.clone();
+        self.chosen.retain(|name| names.contains(name));
+        let mut before = std::mem::take(&mut self.files);
+        for one in &seen.differing {
+            for path in [Some(&one.before), Some(&one.now), one.differs.as_ref()] {
+                let Some(path) = path else { continue };
+                let file = before.remove(path).unwrap_or_else(|| FileRef::at(path));
+                // To look at it is what finds the change. One that is not
+                // there says so where it is shown.
+                _ = file.metadata_blocking();
+                self.files.insert(path.clone(), file);
+            }
+        }
+    }
+}
+
+impl<S: Starts + 'static> Window<S> {
+    pub(super) fn differences(&self) -> Element<PreviewCommand> {
+        let golden = self.session.golden();
+        if let Some(why) = golden.failed() {
+            let bar = info_bar(InfoKind::Error, t!("differences-failed", reason = why));
+            return col![self.trouble_bar(), bar];
+        }
+        let rows = list(Self::differing_shown, |window: &Window<S>, name: &String| {
+            window.difference(name)
+        });
+        let rows = rows
+            .row_name(|_: &Window<S>, name: &String| Text::data(name))
+            .selection(&self.differing.chosen, PreviewCommand::SelectDifference)
+            .single()
+            .empty(self.no_differences())
+            .accessible_name(t!("differences-name"))
+            .context_menu(Self::difference_menu)
+            .id("differences")
+            .height(Length::Fill);
+        col![self.trouble_bar(), ground(Token::Sunken, None, rows).height(Length::Fill)]
+            .spacing(0.0)
+    }
+
+    fn differing_shown(&self) -> Keys<String> {
+        self.differing.names.clone()
+    }
+
+    fn no_differences(&self) -> Element<PreviewCommand> {
+        let golden = self.session.golden();
+        if golden.is_looking() {
+            return col![progress::ring(), text(t!("status-compares"))]
+                .align(Align::Center)
+                .center();
+        }
+        let page = if golden.seen().count == 0 {
+            status_page("image-x-generic", t!("differences-no-pictures"))
+                .description(t!("differences-how-to-keep"))
+        } else {
+            status_page("dialog-success", t!("differences-none"))
+        };
+        page.into_element()
+    }
+
+    fn difference_of(&self, name: &str) -> Option<&Difference> {
+        self.session.golden().seen().differing.iter().find(|one| one.name == name)
+    }
+
+    /// The picture the person chose, or else the first.
+    pub(super) fn chosen_difference(&self) -> Option<&Difference> {
+        let name = self.differing.chosen.only().or_else(|| self.differing.names.first())?;
+        self.difference_of(name)
+    }
+
+    /// The names of all that differ.
+    pub(super) fn names(&self) -> Vec<String> {
+        self.differing.names.to_vec()
+    }
+
+    /// The names of those of the preview of the chosen one.
+    pub(super) fn names_of_preview(&self) -> Vec<String> {
+        let Some(chosen) = self.chosen_difference() else { return Vec::new() };
+        let test = self.test_of(chosen);
+        let all = self.session.golden().seen().differing.iter();
+        all.filter(|one| self.test_of(one) == test).map(|one| one.name.clone()).collect()
+    }
+
+    /// The test of the preview that `one` is a picture of.
+    fn test_of<'a>(&'a self, one: &'a Difference) -> Option<&'a str> {
+        self.session.preview_of(one).map(|(listed, _)| listed.test.as_str())
+    }
+
+    /// How many pictures of the preview of `test` differ.
+    pub(super) fn differing_of(&self, test: &str) -> usize {
+        let all = self.session.golden().seen().differing.iter();
+        all.filter(|one| self.test_of(one) == Some(test)).count()
+    }
+
+    fn difference(&self, name: &str) -> Element<PreviewCommand> {
+        let Some(difference) = self.difference_of(name) else { return Element::empty() };
+        let preview = self.session.preview_of(difference);
+        let title = preview.map_or_else(
+            || Text::data(name),
+            |(listed, variant)| match variant {
+                "" => Text::data(&listed.name),
+                _ => t!("differences-title", preview = listed.name.as_str(), look = look(variant)),
+            },
+        );
+        let made = preview.map(|(listed, _)| {
+            let spot = Spot::new(&self.whole_path(&listed.file), listed.line, 1);
+            let file = listed.file.display().to_string();
+            button(PreviewCommand::ShowCode(spot)).content(text(t!(
+                "editor-spot",
+                file = file,
+                line = listed.line
+            )))
+        });
+        let head = row![
+            text(title).group_header().single_line(),
+            made,
+            text(change(&difference.change)).caption().single_line(),
+            spacer(),
+            button(PreviewCommand::Leave(name.to_owned())),
+            button(PreviewCommand::Take(name.to_owned())).primary(),
+        ];
+        let before = (!matches!(difference.change, Change::New)).then_some(&difference.before);
+        let differs = difference.differs.as_ref();
+        let pictures = row![
+            before.map(|file| self.picture_in(file, t!("differences-before"))),
+            self.picture_in(&difference.now, t!("differences-now")),
+            differs.map(|file| self.picture_in(file, t!("differences-differs"))),
+        ];
+        card(
+            col![
+                head.spacing(Space::Related).align(Align::Center),
+                pictures.spacing(Space::Margin)
+            ]
+            .spacing(Space::Related),
+        )
+        .into_element()
+    }
+
+    /// The picture in `file` below its `title`.
+    fn picture_in(&self, file: &Path, title: Text) -> Element<PreviewCommand> {
+        let Some(file) = self.differing.files.get(file) else { return Element::empty() };
+        let picture = image(ImageSource::file(file), title.clone())
+            .width(Length::Fill)
+            .aspect_ratio(SHAPE)
+            .clip(Outline::Rounded(Corner::Window))
+            .border(Border::Normal);
+        col![text(title).caption(), picture].spacing(Space::Tight).width(Length::Fill)
+    }
+
+    fn difference_menu(&self) -> ContextMenu<PreviewCommand> {
+        let chosen = || self.chosen_difference().map(|one| one.name.clone());
+        context_menu![
+            chosen().map(|name| menu::item(PreviewCommand::Take(name))),
+            chosen().map(|name| menu::item(PreviewCommand::Leave(name))),
+            menu::item(PreviewCommand::TakeAllOfPreview),
+            menu::separator(),
+            menu::item(PreviewCommand::CopyPicture),
+        ]
+    }
+}
+
+/// What the variant of a golden picture shows, in words that follow the
+/// preview's name.
+fn look(variant: &str) -> Text {
+    let mut parts = variant.rsplitn(3, '-');
+    match [parts.next(), parts.next(), parts.next()] {
+        [Some(lines @ ("ltr" | "rtl")), Some(percent), Some(theme)] => {
+            t!("differences-look", theme = theme, percent = percent, lines = lines)
+        }
+        _ => t!("differences-look-of", variant = variant),
+    }
+}
+
+/// How a picture changed, in words.
+fn change(change: &Change) -> Text {
+    match change {
+        Change::New => t!("differences-new"),
+        Change::Unread(why) => t!("differences-unread", reason = why.as_str()),
+        Change::Differs(differs) => {
+            let count = differs.places.len();
+            let percent = (differs.percent * 10.0).round() / 10.0;
+            t!("differences-places", count = count, percent = percent)
+        }
+    }
+}

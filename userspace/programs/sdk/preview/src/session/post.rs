@@ -113,6 +113,14 @@ impl<T> Stream for Taken<T> {
 }
 
 #[cfg(test)]
+impl<T> Post<T> {
+    /// Ends the row: nothing more comes after what waits.
+    pub fn end(&self) {
+        self.0.lock().closed = true;
+    }
+}
+
+#[cfg(test)]
 impl<T> Taken<T> {
     /// The next, which is waited for on this thread. None once the row is
     /// closed.

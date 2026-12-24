@@ -2321,11 +2321,14 @@ dependencies = [
 name = "dukovo-preview"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accesskit",
  "app-build",
  "app-watch",
+ "dukui",
  "dukui-host",
  "dukui-platform",
  "futures-core",
+ "reading",
 ]
 
 [[package]]

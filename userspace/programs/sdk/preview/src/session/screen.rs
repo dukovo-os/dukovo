@@ -65,6 +65,9 @@ pub trait Starts {
 pub trait Runs {
     /// Tells it `tell`.
     fn tell(&self, tell: Tell);
+
+    /// The last lines it wrote to its standard error.
+    fn printed(&self) -> Vec<String>;
 }
 
 /// How far the next program is on its way.
@@ -491,6 +494,11 @@ impl<S: Starts> Screen<S> {
         }
     }
 
+    /// Whether the program waits to hear that its picture was shown.
+    pub fn owes(&self) -> bool {
+        self.owes
+    }
+
     /// The picture was shown, and there is room for the next.
     pub fn presented(&mut self) {
         if std::mem::take(&mut self.owes)
@@ -603,4 +611,4 @@ impl<S: Starts> Screen<S> {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

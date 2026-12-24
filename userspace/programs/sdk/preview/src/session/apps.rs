@@ -113,18 +113,15 @@ pub struct App {
     ending: Ending,
 }
 
-impl App {
-    /// The last lines it wrote to its standard error.
-    pub fn printed(&self) -> Vec<String> {
-        self.alive.as_ref().map_or_else(Vec::new, Alive::printed)
-    }
-}
-
 impl Runs for App {
     fn tell(&self, tell: Tell) {
         if let Some(alive) = &self.alive {
             alive.tell(tell);
         }
+    }
+
+    fn printed(&self) -> Vec<String> {
+        self.alive.as_ref().map_or_else(Vec::new, Alive::printed)
     }
 }
 

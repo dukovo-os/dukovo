@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dukui_host::Room;
-use dukui_host::wire::{Heard as Wire, Receiver, Sender};
+use dukui_host::wire::{Heard as Wire, Painted, Receiver, Sender};
 use dukui_platform::{Button, Rect};
 
 use super::*;
@@ -55,6 +55,10 @@ impl Starts for Fakes {
 impl Runs for Fake {
     fn tell(&self, tell: Tell) {
         self.log.borrow_mut().push((self.number, Asked::Told(tell)));
+    }
+
+    fn printed(&self) -> Vec<String> {
+        vec!["loaded 3 notes".to_owned()]
     }
 }
 
@@ -137,10 +141,15 @@ fn which(test: &str) -> Which {
     Which { program, test: Some(test.to_owned()) }
 }
 
-pub fn pixel(color: u32) -> dukui_host::wire::Painted {
+pub fn pixel(color: u32) -> Painted {
+    painted(1, 1, &[color])
+}
+
+/// The message of a whole picture.
+pub fn painted(width: u32, height: u32, pixels: &[u32]) -> Painted {
     let mut pipe = Vec::new();
-    let changed = vec![Rect { x: 0, y: 0, width: 1, height: 1 }];
-    let picture = dukui_host::Picture { width: 1, height: 1, pixels: &[color], changed };
+    let changed = vec![Rect { x: 0, y: 0, width, height }];
+    let picture = dukui_host::Picture { width, height, pixels, changed };
     Sender::new(&mut pipe).picture(&picture).unwrap();
     let Some(Wire::Painted(painted)) = Receiver::new(&pipe[..]).heard().unwrap() else {
         panic!("no picture");

@@ -11,6 +11,9 @@ use dukui_host::wire::{Notice, Painted, Say};
 use dukui_host::{Cursor, Field, News, Placed};
 use dukui_platform::{Offer, Size};
 
+use super::picture::Picture;
+use super::reading::{Line, Reading};
+
 /// How long a line of a program's is kept, in characters: more than shows
 /// beside a picture.
 const LINE_MOST: usize = 500;
@@ -19,24 +22,6 @@ const LINE_MOST: usize = 500;
 const NOTICES_MOST: usize = 8;
 /// How many buttons a notification has.
 const BUTTONS_MOST: usize = 4;
-
-/// A program's picture: its windows in their frames, over the wallpaper.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Picture {
-    /// Its width in pixels.
-    pub width: u32,
-    /// Its height in pixels.
-    pub height: u32,
-    /// Its rows, as BGRA in native-endian words.
-    pub pixels: Vec<u32>,
-}
-
-impl Picture {
-    fn put(&mut self, painted: &Painted) {
-        painted.put(&mut self.pixels);
-        (self.width, self.height) = (painted.width, painted.height);
-    }
-}
 
 /// A question for the person, which the developer answers for them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +44,7 @@ pub enum Errand {
 }
 
 /// What a program shows.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Scene {
     /// Its picture.
     pub picture: Picture,
@@ -77,6 +62,8 @@ pub struct Scene {
     pub notices: Vec<Notice>,
     /// The permission it asks for.
     pub question: Option<Question>,
+    /// What the screen reader says of its windows, while that is wanted.
+    reading: Reading,
 }
 
 impl Scene {
@@ -105,6 +92,11 @@ impl Scene {
         None
     }
 
+    /// What the screen reader says of the windows that show.
+    pub fn lines(&self) -> Vec<Line> {
+        self.reading.lines(|id| self.windows.iter().any(|shown| shown.window == id))
+    }
+
     fn news(&mut self, news: News) -> Option<Errand> {
         match news {
             News::Main { title, size, .. } => {
@@ -116,7 +108,8 @@ impl Scene {
             News::Windows(windows) => self.windows = windows,
             News::Copied(offer) => return Some(Errand::Copy(offer)),
             News::Link(address) => return Some(Errand::Open(address)),
-            News::Minimized(_) | News::Tree { .. } => {}
+            News::Tree { window, update } => self.reading.hear(window, update),
+            News::Minimized(_) => {}
         }
         None
     }
