@@ -1,0 +1,86 @@
+atlas(1) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+atlas - your files and folders, in a window of the desktop
+
+# SYNOPSIS
+
+*atlas* [_place_...]
+
+# DESCRIPTION
+
+Atlas is the file manager of the desktop (*desktop*(1)). It shows what
+folders and drives hold, and copies, moves, renames and throws away
+files. docd(8) does that work, so it goes on when a window is closed,
+and it can be undone.
+
+It is a program of the system, _/system/commands/atlas_, in every
+Dukovo, and runs with your access. The desktop lists it as _Atlas_, with
+a task for a new window. However often it is started, one process has all
+your windows.
+
+With no _place_, Atlas opens a new window at your home folder, or where
+_open_at_ of *files.json*(5) says.
+
+A _place_ is one of these:
+
+_folder_
+	Opens it.
+_file_
+	Opens the folder it is in, with the file chosen. A file that is not
+	there is handled the same way.
+*atlas:computer*
+	The drives of this computer.
+*atlas:trash*
+	The Trash.
+*atlas:work*
+	The window with the work under way.
+
+With several places, the first shows in the new window, and the rest open
+in tabs, or in windows of their own, as _new_in_ of *files.json*(5) says.
+While Atlas runs, the places go to it in the same way.
+
+Atlas has no options. An argument that begins with _-_ is passed over, up
+to a _--_, after which every argument is a _place_.
+
+# KEYS
+
+_Ctrl+?_ opens a window with every key that does something in Atlas. The
+ones used most:
+
+[[ *Keys*
+:- *What they do*
+|  _Alt+Left_, _Alt+Right_, _Alt+Up_
+:  Back, forward, the folder above
+|  _Ctrl+L_
+:  Type where to go
+|  _Ctrl+T_, _Ctrl+N_
+:  A new tab, a new window
+|  _Ctrl+X_, _Ctrl+C_, _Ctrl+V_
+:  Cut, copy, paste
+|  _Ctrl+Shift+N_, _F2_
+:  A new folder, rename
+|  _Delete_, _Shift+Delete_
+:  To the Trash, delete for good
+|  _Ctrl+Z_, _Ctrl+Y_
+:  Undo, redo
+
+*F2* with several files chosen opens a sheet that renames them together:
+words replaced, words added before or after the name, or numbered names
+with _{n}_ for the number, _{day}_ for the day each was changed and
+_{old}_ for the name it had. The ending of a name stays.
+
+# FILES
+
+_~/.local/state/files/_
+	The views of folders and the folders opened lately.
+
+# SEE ALSO
+
+*desktop*(1), *files.json*(5), *docd*(8), *launchers*(5)
+
+The handbook's chapter "Your files" tells how to use it.

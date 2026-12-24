@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Atlas on a machine in the lab (atlas(1)), a program of the system. A
+# person signed in at the console starts `desktop atlas` on a folder, on
+# the machine's own card, keyboard and screen, makes a folder in it with
+# the keyboard and names it, which docd(8) does, and closes the window,
+# which ends the desktop. What needs someone to look at the picture is
+# not told here.
+about = "Atlas, the system's file manager, runs in the desktop on the machine's card and keyboard: a folder made with Ctrl+Shift+N and named by typing is there afterwards, and Alt+F4 closes the window and ends the desktop (atlas(1))"
+time = "4m"
+
+[[step]]
+run = "command -v atlas"
+expect = "/system/commands/atlas"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for.
+[[step]]
+type = "rm -rf atlas-lab; mkdir atlas-lab; desktop atlas atlas-lab; echo \"desktop ended\"\": $?\"; ls atlas-lab\n"
+[[step]]
+serial = "consoled: the screens are lent to another program"
+[[step]]
+wait = "10s"
+[[step]]
+keys = ["ctrl-shift-n"]
+[[step]]
+wait = "3s"
+[[step]]
+type = "made-in-atlas\n"
+[[step]]
+wait = "3s"
+[[step]]
+keys = ["alt-f4"]
+[[step]]
+screen = "desktop ended: 0"
+[[step]]
+screen = "made-in-atlas"
+[[step]]
+type = "rm -rf atlas-lab; exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"

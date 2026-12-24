@@ -1,0 +1,142 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# Your files
+
+Your letters, pictures and music are **files**, and they are kept in
+**folders**. A folder can hold other folders. The program that shows them
+is **Atlas**.
+
+To start it, open the menu at the left of the taskbar (the **Super** key,
+between Ctrl and Alt, opens it too) and choose **Atlas**. It opens at
+your **home folder**, which is yours alone. In it are folders that every
+home starts with, such as Desktop, Documents, Downloads, Pictures, Music
+and Videos.
+
+## Going about
+
+A window of Atlas has these parts:
+
+- At the top, the **Back** and **Forward** arrows and the **address**: the
+  folders you went through to get where you are. Press one of them to go
+  back to it, or press the small arrow behind it to see the folders in it.
+- Under it, a row of buttons for what you can do now.
+- At the left, the **sidebar**: your favorite folders, your home, this
+  computer and its drives, and the Trash. Drag a folder onto Favorites to
+  keep it close.
+- In the middle, the folder you are in.
+- At the bottom, **details** of what is chosen.
+
+Press a folder twice to open it. **Alt+Up** goes to the folder it is in.
+Press **Ctrl+L** to type where to go, such as `~/documents`, where `~`
+stands for your home. Typing a few letters of a name moves to it.
+
+The **Views** button changes how a folder looks: large pictures, a list,
+or one line for each file with its size and date. Press the name of a
+column to sort by it. Files whose names begin with a full stop are hidden;
+**Ctrl+H** shows them.
+
+**Ctrl+T** opens a **tab**, so that two folders are one press apart, and
+**Ctrl+N** another window. **Ctrl+\\** shows two folders side by side,
+which makes it easy to move things from one to the other; **F6** goes from
+side to side.
+
+## Choosing
+
+Press a file once to choose it. To choose more than one:
+
+- hold **Ctrl** and press each,
+- or press the first, hold **Shift** and press the last,
+- or drag a frame around them, starting on an empty place,
+- or press **Ctrl+A** for all of them.
+
+**Ctrl+Shift+S** chooses by name: type `*.jpg` and every file that ends
+so is chosen.
+
+## New, rename
+
+**New** in the row of buttons makes a folder or a document.
+**Ctrl+Shift+N** makes a folder; type its name and press Enter.
+
+To give something another name, choose it and press **F2**. The part of
+the name before the ending, the `.txt` or `.jpg`, is marked, so what you
+type keeps the ending. With several files chosen, **F2** opens a sheet
+that names them together: it can replace words, add words, or number them,
+and it shows every old and new name before anything happens.
+
+## Copying and moving
+
+Choose what you want, press **Ctrl+C**, go to the folder where it should
+be, and press **Ctrl+V**. With **Ctrl+X** in place of Ctrl+C it is moved
+and not copied. You can also drag files onto a folder; words at the
+pointer say whether they will be moved or copied.
+
+Work that takes a while shows in a small window with how far it is, which
+you may close: the work goes on. **Organize** has **Show running work** to
+bring it back. When a file of the same name is already there, you are
+asked what to do; nothing is replaced without your word.
+
+## The Trash and Undo
+
+**Delete** moves what is chosen to the **Trash**, where it stays. To get
+something back, open the Trash in the sidebar, choose it and choose **Put
+back**. The Trash is emptied of things that have been in it for 30 days.
+
+**Shift+Delete**, or **Delete** inside the Trash, deletes for good after
+asking. That cannot be taken back.
+
+**Ctrl+Z** undoes the last thing done: a copy, a move, a new name, a move
+to the Trash. **Ctrl+Y** does it again. After most things a line at the
+bottom of the window offers **Undo** for a few seconds too.
+
+## Drives
+
+A stick or a card that you plug in shows in the sidebar under **This
+computer**, by its name, with a bar that shows how full it is. Copy to it
+as to any folder.
+
+Before you pull it out, press the **Eject** button beside its name. Atlas
+says when it can be taken out, and what still uses it if it cannot. A
+drive that is locked has **Unlock** in its menu, which asks for its
+password or recovery key.
+
+## Who may use it
+
+Choose a file or folder and press **Alt+Enter** for its **Properties**.
+**Who may use it** says in plain words who can read it and who can change
+it, and lets you change that for what is yours. Changing what is not yours
+asks for an administrator. See [Users and administration](users.md).
+
+## Every key
+
+Press **Ctrl+?** in Atlas for a window with every key, and type in its
+field to find one. These are worth knowing first:
+
+| Keys | What they do |
+| --- | --- |
+| Alt+Left, Alt+Right, Alt+Up | Back, forward, the folder above |
+| Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy, paste |
+| F2 | Rename |
+| Delete | To the Trash |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+T, Ctrl+W | A new tab, close it |
+| Alt+Enter | Properties |
+
+The same things are in the menu of the right mouse button and, for the
+keyboard, **Shift+F10**.
+
+## Troubleshooting
+
+- **"The file service does not answer".** The service that copies and
+  moves, docd(8), is not running. Sign out and in again; `log` shows what
+  it said (log(1)).
+- **A file cannot be put on a drive.** Sticks often come in a form that
+  Windows reads too, which takes no `:` or `?` in a name and, on some, no
+  file over 4 GB. Atlas says which it is.
+- **A drive cannot be ejected.** Something still has a file on it open.
+  Atlas names the program; close it there and eject again.
+- **You may not look into a folder.** It belongs to another person.
+
+atlas(1) and files.json(5) say more.

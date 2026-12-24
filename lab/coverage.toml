@@ -37,6 +37,7 @@ alerts = ["journeys/new-server", "monitoring/alerts-email", "monitoring/alerts-w
 "alerts raise" = ["journeys/new-server", "monitoring/alerts-email", "monitoring/alerts-webhook"]
 "alerts clear" = ["journeys/new-server", "monitoring/alerts-email", "monitoring/alerts-webhook"]
 at = ["services/crontab"]
+atlas = ["console/desktop-atlas"]
 atq = ["services/crontab"]
 atrm = ["services/crontab"]
 bmc = ["hardware/bmc"]

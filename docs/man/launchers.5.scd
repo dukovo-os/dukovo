@@ -99,10 +99,11 @@ A file that does not read, or breaks a rule above, is passed over, and
 what reads the folder names it and says why. At most 64 files of at most
 32 KiB are read. A system file needs a *name* and a *summary*.
 
-The image has *terminal*(1) as _terminal_, the manual as _help_, and,
-unlisted, the system's log as _logs_, the network cards as _network_ and
-the disks as _disks_. Only _help_ has a task, _desktop_, which opens
-*desktop*(1) for its keys.
+The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_, the
+manual as _help_, and, unlisted, the system's log as _logs_, the network
+cards as _network_ and the disks as _disks_. *atlas* has a task,
+_new-window_, and _help_ one, _desktop_, which opens *desktop*(1) for its
+keys.
 
 ```
 id = "logs"

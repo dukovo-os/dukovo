@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The file manager (launchers(5), atlas(1)). Atlas started with nothing to
+# open shows a new window.
+id = "atlas"
+name = "Atlas"
+summary = "Your files and folders"
+program = "/system/commands/atlas"
+icon = "icons/atlas.svg"
+keywords = ["files", "folders", "trash", "drives"]
+tasks = [{ id = "new-window", name = "New window", arguments = [] }]
