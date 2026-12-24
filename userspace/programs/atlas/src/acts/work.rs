@@ -41,11 +41,19 @@ impl Atlas {
 
     /// docd told something of the work with the number `number`.
     pub(crate) fn worked(&mut self, number: u64, step: Step, cx: &mut Cx<Atlas>) {
-        if let Step::Job(job) = step {
-            self.working.began(number, job);
-            self.mark_deleting();
-            self.open_for_work(cx);
-            return;
+        match step {
+            Step::Job(job) => {
+                self.working.began(number, job);
+                self.mark_deleting();
+                return;
+            }
+            Step::GoesOn => {
+                if self.working.shows_in_window(number) {
+                    cx.open_window(WorkWindow::window(self.common.clone()));
+                }
+                return;
+            }
+            Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let Some(asked) = self.working.ended(number) else { return };
         asked.unmark(&mut self.tabs.shown_mut().holds);
@@ -58,15 +66,7 @@ impl Atlas {
                 self.trouble = Some(why);
             }
             Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
-            Step::Job(_) => {}
-        }
-    }
-
-    /// Opens the window with the work once some that was asked for here
-    /// takes a while.
-    pub(crate) fn open_for_work(&mut self, cx: &mut Cx<Atlas>) {
-        if self.working.opens_window(self.common.get().jobs()) {
-            cx.open_window(WorkWindow::window(self.common.clone()));
+            Step::Job(_) | Step::GoesOn => {}
         }
     }
 
@@ -202,19 +202,19 @@ impl Atlas {
         }
     }
 
-    /// Where a drop at `place` among the rows of the list `list` goes: into a
-    /// folder's row, else into the folder shown.
+    /// Where a drop at `place` in the list `list` goes: into a folder on its
+    /// row, else, beside the rows, into the folder shown. A row that is no
+    /// folder takes none, which leaves it to the list as a whole.
     pub(crate) fn drop_target(&self, list: ListId, place: &Place<Name, Group>) -> Option<Where> {
         let listed = self.listed(list)?;
-        let row = match place {
-            Place::On(key) => listed.get(key).filter(|item| item.is_folder()),
-            _ => None,
-        };
-        match (listed.place(), row) {
-            (Where::Folder(path), Some(item)) => Some(Where::Folder(item.path(path))),
-            (Where::Folder(path), None) => Some(Where::Folder(path.clone())),
+        match (listed.place(), place) {
+            (Where::Folder(path), Place::On(key)) => {
+                let folder = listed.get(key).filter(|item| item.is_folder())?;
+                Some(Where::Folder(folder.path(path)))
+            }
+            (Where::Folder(path), _) => Some(Where::Folder(path.clone())),
+            (Where::Trash, Place::On(_)) | (Where::Computer | Where::Administrator(_), _) => None,
             (Where::Trash, _) => Some(Where::Trash),
-            (Where::Computer | Where::Administrator(_), _) => None,
         }
     }
 

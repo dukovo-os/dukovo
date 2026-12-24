@@ -168,7 +168,7 @@ impl Properties {
     /// Asks whether the Trash of the drive is to be emptied.
     pub(super) fn ask_empty(&mut self) {
         if let Some((_, path)) = self.known() {
-            self.front = Some(Front::Asks(Question::Empty { drive: Some(path), count: None }));
+            self.front = Some(Front::Asks(Question::Empty { drive: Some(path), there: None }));
         }
     }
 

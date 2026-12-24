@@ -6,12 +6,14 @@
 //! it, and a button for each answer. Enter gives the first answer, which is
 //! the one that loses nothing, and Escape takes none.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::kinds::Kind;
-use file_kit::list::Item;
+use file_kit::list::{Folder, Item};
 use file_kit::names::{self, Name};
 use file_kit::work::words;
 use file_work::ask::{End, Row};
@@ -42,8 +44,8 @@ pub enum Question {
     Empty {
         /// The drive's path.
         drive: Option<String>,
-        /// How many things that are, if it is known.
-        count: Option<usize>,
+        /// What there is, if that is known.
+        there: Option<InTrash>,
     },
     /// Whether so many files and folders are to open.
     OpenMany {
@@ -215,6 +217,47 @@ struct Said {
     replies: Vec<Reply>,
 }
 
+/// What is in the Trash when it is asked whether to empty it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InTrash {
+    /// How many things.
+    count: usize,
+    /// How large they are together, if each was counted.
+    size: Option<u64>,
+    /// Where the drives are attached, but for the main disk, that hold some
+    /// of them.
+    drives: Vec<String>,
+}
+
+impl InTrash {
+    /// What `rows`, those of the Trash, are.
+    #[must_use]
+    pub fn of(rows: &Folder) -> InTrash {
+        let all = rows.count();
+        let drive = |key: &Name| rows.get(key)?.trashed.as_ref()?.drive.clone();
+        let drives: BTreeSet<String> = rows.keys().iter().filter_map(drive).collect();
+        InTrash {
+            count: all.folders + all.files,
+            size: all.whole.then_some(all.bytes),
+            drives: drives.into_iter().filter(|drive| drive != "/").collect(),
+        }
+    }
+
+    fn words(&self, common: &Common) -> Text {
+        let mut what = t!("atlas-line", count = self.count);
+        if let Some(bytes) = self.size {
+            let size = names::size(bytes, common.units());
+            what = t!("atlas-ask-empty-size", items = what, size = size);
+        }
+        if self.drives.is_empty() {
+            return t!("atlas-ask-empty-all", what = what);
+        }
+        let drives = self.drives.iter().filter_map(|drive| split(drive));
+        let drives = drives.map(|(_, name)| names::shown(name));
+        t!("atlas-ask-empty-drives", what = what, drives = format::list(drives))
+    }
+}
+
 impl Question {
     /// The program with the number `process`, which is in the way, has a
     /// window: the person can be shown it.
@@ -266,14 +309,14 @@ impl Question {
                 let large = words::delete_question(*count, first);
                 say("edit-delete", large, Some(t!("atlas-ask-no-undo")), vec![Reply::Delete])
             }
-            Question::Empty { drive, count } => {
+            Question::Empty { drive, there } => {
                 let large = match drive {
                     Some(drive) => {
                         t!("atlas-ask-empty-drive", drive = common.places().words(drive))
                     }
                     None => t!("atlas-ask-empty"),
                 };
-                let below = count.map(|count| t!("atlas-ask-empty-count", count = count));
+                let below = there.as_ref().map(|there| there.words(common));
                 let below = below.unwrap_or_else(|| t!("atlas-ask-no-undo"));
                 say("user-trash", large, Some(below), vec![Reply::Empty])
             }

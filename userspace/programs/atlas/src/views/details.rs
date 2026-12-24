@@ -41,8 +41,9 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     grouped!(table, pane.own())
 }
 
-/// The column `column`, which leaves the table when it has no room for it
-/// the earlier the later it stands among all, `at`.
+/// The column `column`, which leaves the table when it has no room for it:
+/// the kind first, as the icon says it too, then the others, the later one
+/// stands among all, `at`, the earlier, and the size last.
 fn described(id: ListId, column: Column, at: usize) -> dukui::TableColumn<Atlas, Name> {
     let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)

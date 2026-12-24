@@ -228,7 +228,6 @@ impl Atlas {
             self.on_pane(id, |pane, with| pane.follow(with, cx));
         }
         self.follow_drives(cx);
-        self.open_for_work(cx);
     }
 
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
