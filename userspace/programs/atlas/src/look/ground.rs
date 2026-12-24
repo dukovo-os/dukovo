@@ -23,6 +23,11 @@ const CARD_CORNER: f64 = 4.0;
 /// The ground of a part, which what is on it covers whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
+    /// The sidebar and the files of a chooser, with an edge around them. It
+    /// cuts what is on it.
+    Frame,
+    /// A question that stands in a window and not over it.
+    Asks,
     /// The head of a folder, with its name: a line under it.
     Head,
     /// The pane at the bottom of the window: a line over it.
@@ -61,7 +66,7 @@ impl Laid {
     fn edge(&self) -> f64 {
         match self.0 {
             Ground::Head | Ground::Foot | Ground::Area | Ground::Heads | Ground::Card { .. } => 0.0,
-            Ground::Field => 1.0,
+            Ground::Field | Ground::Frame | Ground::Asks => 1.0,
             Ground::Half { .. } => HALF_EDGE,
         }
     }
@@ -107,6 +112,15 @@ impl<C: Commands> Widget<C> for Laid {
                 field(cx, painter, bounds);
                 painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));
                 return;
+            }
+            Ground::Frame => {
+                edge(cx, painter, bounds, Token::Border);
+                painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));
+                return;
+            }
+            Ground::Asks => {
+                painter.fill(&RoundedRect::new(bounds, CARD_CORNER), cx.color(Token::Area));
+                edge(cx, painter, bounds, Token::Warn);
             }
             Ground::Card { chosen } => card(cx, painter, bounds, chosen),
             Ground::Half { used } => half(cx, painter, bounds, used),
@@ -174,11 +188,16 @@ fn field(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
     painter.stroke(&edge, border, &StrokeStyle::new(1.0));
 }
 
+/// A thin edge in the color `token` around `rect`, inside it.
+fn edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, token: Token) {
+    let shape = RoundedRect::new(rect.inset(0.5), CARD_CORNER - 0.5);
+    painter.stroke(&shape, cx.color(token), &StrokeStyle::new(1.0));
+}
+
 fn card(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, chosen: bool) {
     if !chosen {
         painter.fill(&RoundedRect::new(rect, CARD_CORNER), cx.color(Token::Pane));
-        let edge = RoundedRect::new(rect.inset(0.5), CARD_CORNER - 0.5);
-        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+        edge(cx, painter, rect, Token::Border);
     }
 }
 

@@ -3,11 +3,16 @@
 
 //! The name of a window for other programs (`xdg-foreign-unstable-v2`), by
 //! which one can put a dialog of its own over it, as the desktop's chooser
-//! of files is. windowd takes a window by its name from the person's own
-//! programs alone.
+//! of files is; and the window that is such a dialog. windowd takes a window
+//! by its name from the person's own programs alone.
 
+use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
-use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_exporter_v2};
+use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
+use wayland_protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2,
+};
+use wayland_protocols::xdg::shell::client::xdg_toplevel;
 
 use super::Told;
 use crate::{Event, PlatformError, WindowId};
@@ -26,7 +31,43 @@ impl Drop for Exported {
     }
 }
 
+/// Another program's window that one of this program's is a modal dialog of,
+/// for as long as this lives.
+#[derive(Debug)]
+pub(super) struct Over {
+    window: zxdg_imported_v2::ZxdgImportedV2,
+    dialog: Option<xdg_dialog_v1::XdgDialogV1>,
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        if let Some(dialog) = &self.dialog {
+            dialog.destroy();
+        }
+        self.window.destroy();
+    }
+}
+
 impl Told {
+    /// Makes the window of `surface` and `toplevel`, which has not shown yet,
+    /// a modal dialog of the window that is named `name`. None where the
+    /// window server takes no window by its name from this program.
+    pub(super) fn lay_over(
+        &self,
+        name: &str,
+        (surface, toplevel): (&wl_surface::WlSurface, &xdg_toplevel::XdgToplevel),
+        handle: &QueueHandle<Told>,
+    ) -> Option<Over> {
+        let window = self.importer.as_ref()?.import_toplevel(name.to_owned(), handle, ());
+        window.set_parent_of(surface);
+        let dialog = self.dialogs.as_ref().map(|all| {
+            let dialog = all.get_xdg_dialog(toplevel, handle, ());
+            dialog.set_modal();
+            dialog
+        });
+        Some(Over { window, dialog })
+    }
+
     /// Asks for the name of the window `id`, which comes as an event: at
     /// once if the window server gave it one before.
     pub(super) fn export(
@@ -75,3 +116,7 @@ impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, WindowId> for Told {
 }
 
 delegate_noop!(Told: zxdg_exporter_v2::ZxdgExporterV2);
+delegate_noop!(Told: zxdg_importer_v2::ZxdgImporterV2);
+// A window whose program closed it is one that nobody chooses for any more:
+// what asked for the dialog says so.
+delegate_noop!(Told: ignore zxdg_imported_v2::ZxdgImportedV2);

@@ -14,7 +14,6 @@ use file_kit::names::{self, Name, Units};
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
 use crate::look::{Face, Ground, Inset, Sign, ground, press, room, sign, sized, toned};
-use crate::menu::context;
 use crate::pane::{Pane, PaneId};
 use crate::views::cells::heading;
 use crate::window::Atlas;
@@ -51,7 +50,7 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         )
         .collapsible();
     let cards = cards.id(list).context_menu(Atlas::computer_menu);
-    if id == atlas.used().id() { cards.initial_focus() } else { cards }
+    if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
 }
 
 impl Atlas {
@@ -66,7 +65,7 @@ impl Atlas {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
         let menu = if around.drive.is_some() { around.drive() } else { around.empty_part() };
-        context(&common, menu, &About::Chosen)
+        self.context(&common, menu, &About::Chosen)
     }
 }
 

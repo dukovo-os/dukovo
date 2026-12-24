@@ -298,6 +298,23 @@ impl<C> Dialog<C> {
     }
 }
 
+/// The view of a window that is a dialog of another program's
+/// ([`Window::over`](crate::Window::over)): `content` on the ground of a
+/// dialog, with its edge and its grip. The screen reader calls it `name`.
+///
+/// Unlike a [`dialog`], it has the buttons that are in `content` and no
+/// others, and as much room as its window.
+pub fn sheet<C>(name: impl Into<Text>, content: impl IntoElement<C>) -> Element<C> {
+    let kind = frame::FrameKind {
+        name: Some(name.into()),
+        task: false,
+        enter: None,
+        width: None,
+        default: None,
+    };
+    frame::framed(kind, content.into_element())
+}
+
 /// Which button is the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Default {

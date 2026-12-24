@@ -96,6 +96,16 @@ impl Atlas {
         pane.field = Some(field);
     }
 
+    /// The path that is typed begins with `text`.
+    pub(crate) fn write_address(&mut self, text: String, cx: &mut Cx<Atlas>) {
+        self.edit_path(&About::Chosen, cx);
+        let id = self.used().id();
+        if let Some(field) = &mut self.halves_mut().used_mut().field {
+            field.is_begun = true;
+        }
+        self.addressed(id, OnAddress::Typed(text), cx);
+    }
+
     /// What was typed, or found for it, in the address of the pane `id`.
     pub(crate) fn addressed(&mut self, id: PaneId, said: OnAddress, cx: &mut Cx<Atlas>) {
         match said {

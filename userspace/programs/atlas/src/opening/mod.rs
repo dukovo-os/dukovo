@@ -61,12 +61,7 @@ impl OnOpening {
 impl Atlas {
     /// Opens `files` with the apps that open them, or all with the app
     /// `with`.
-    pub(crate) fn hand_over(
-        &mut self,
-        files: Vec<String>,
-        with: Option<With>,
-        cx: &mut Cx<Atlas>,
-    ) {
+    pub(crate) fn hand_over(&mut self, files: Vec<String>, with: Option<With>, cx: &mut Cx<Atlas>) {
         self.hand(Open { files, with, read_only: false }, cx);
     }
 
@@ -121,7 +116,9 @@ impl Atlas {
                 let (path, name) = (file.clone(), name.into());
                 self.question = Some(Question::NothingOpens { path, name, kind, app });
             }
-            NotOpenedWhy::Failed(why) => self.not_handed(&Failure::App(Refused::Failed(*why))),
+            NotOpenedWhy::Failed(why) => {
+                self.not_handed(&Failure::App(Refused::Failed(why.clone())))
+            }
         }
     }
 

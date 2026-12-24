@@ -27,7 +27,6 @@ use settings_file::files::{Files, Look, When};
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::listed::{ListId, Listed};
-use crate::menu::context;
 use crate::pane::{Pane, PaneId};
 use crate::parts;
 use crate::window::Atlas;
@@ -55,7 +54,7 @@ fn named(
 ) -> Element<AtlasCommand> {
     let (id, used) = (pane.id(), atlas.used());
     let files = files.id(list.id()).context_menu(move |atlas: &Atlas| atlas.files_menu(id));
-    if list.id() == used.list() { files.initial_focus() } else { files }
+    if list.id() == used.list() && atlas.begins_in_files() { files.initial_focus() } else { files }
 }
 
 impl Atlas {
@@ -68,7 +67,7 @@ impl Atlas {
         let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
         let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
         let menu = if chosen.is_empty() { around.empty_part() } else { around.menu() };
-        context(&common, menu, &About::Chosen)
+        self.context(&common, menu, &About::Chosen)
     }
 
     /// The row `key` of the list `list`, while it is there.

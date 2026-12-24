@@ -26,9 +26,8 @@ use crate::words;
 /// The folder of `pane`, which is one of `two`, or alone.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
-    let content = content(atlas, pane).height(Length::Fill);
     let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
-    let half = col![address, head(atlas, pane), trash, waiting(pane), content].spacing(0.0);
+    let half = col![address, head(atlas, pane), trash, folder(atlas, pane)].spacing(0.0);
     let half = drops::onto(half.into_element(), pane.place());
     if two {
         let used = pane.id() == atlas.used().id();
@@ -36,6 +35,11 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     } else {
         half
     }
+}
+
+/// What is in the folder of `pane`, without its name.
+pub(crate) fn folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    col![waiting(pane), content(atlas, pane).height(Length::Fill)].spacing(0.0).height(Length::Fill)
 }
 
 fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {

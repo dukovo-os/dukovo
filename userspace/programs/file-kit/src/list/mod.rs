@@ -48,6 +48,7 @@ mod item;
 mod line;
 mod looking;
 mod news;
+mod only;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
@@ -74,6 +75,8 @@ pub use item::{Access, Facts, InTrash, Inside, Item, Leads, May, There, What};
 use line::Line;
 pub use news::News;
 use news::Told;
+use only::Shows;
+pub use only::{Only, ends};
 use rows::Rows;
 
 /// The most changed rows that are put in their places at once. More are
@@ -154,6 +157,8 @@ pub struct Setup {
     pub order: Order,
     /// Whether hidden files are shown.
     pub hidden: bool,
+    /// What is shown at all.
+    pub only: Only,
     /// Whether what folders hold is counted.
     pub sizes: bool,
     /// The language of the order.
@@ -186,7 +191,7 @@ pub struct Folder {
     rows: Rows,
     ranking: Ranking,
     sorted: Sorted<Name, Rank, Group>,
-    hidden: bool,
+    shows: Shows,
     count: Count,
     hidden_count: usize,
     /// How many of the shown rows have a size that is not known yet.
@@ -224,7 +229,7 @@ impl Folder {
     }
 
     fn of(source: Source, setup: Setup) -> Folder {
-        let Setup { order, hidden, sizes, language, now } = setup;
+        let Setup { order, hidden, only, sizes, language, now } = setup;
         Folder {
             source,
             number: OPENED.fetch_add(1, Ordering::Relaxed),
@@ -233,7 +238,7 @@ impl Folder {
             rows: Rows::new(),
             ranking: Ranking::new(order, language, now),
             sorted: Sorted::with_sections(|rank: &Rank| rank.group),
-            hidden,
+            shows: Shows { hidden, only },
             count: Count { whole: true, ..Count::default() },
             hidden_count: 0,
             uncounted: 0,
@@ -372,18 +377,28 @@ impl Folder {
     /// Whether hidden files are shown.
     #[must_use]
     pub fn shows_hidden(&self) -> bool {
-        self.hidden
+        self.shows.hidden
     }
 
     /// Shows hidden files, or does not. Those that are no longer shown are
     /// given back as gone.
     pub fn show_hidden<T: Component>(&mut self, show: bool, cx: &mut Cx<T>) -> Heard {
-        if show == self.hidden {
+        self.show(Shows { hidden: show, only: self.shows.only.clone() }, cx)
+    }
+
+    /// Shows `only` these from now on. Those that are no longer shown are
+    /// given back as gone.
+    pub fn show_only<T: Component>(&mut self, only: Only, cx: &mut Cx<T>) -> Heard {
+        self.show(Shows { hidden: self.shows.hidden, only }, cx)
+    }
+
+    fn show<T: Component>(&mut self, shows: Shows, cx: &mut Cx<T>) -> Heard {
+        if shows == self.shows {
             return Heard::default();
         }
-        self.hidden = show;
-        let hidden = self.rows.iter().filter(|item| item.hidden && !show);
-        let gone = hidden.map(|item| Arc::clone(&item.key)).collect();
+        let gone = self.rows.iter().filter(|item| self.shows.item(item) && !shows.item(item));
+        let gone = gone.map(|item| Arc::clone(&item.key)).collect();
+        self.shows = shows;
         self.count_again();
         self.sort(cx);
         Heard { gone, arrived: None }

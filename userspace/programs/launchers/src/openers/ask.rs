@@ -97,8 +97,11 @@ mod tests {
             step: Some(Step::Person),
             related: Vec::new(),
         };
-        let kinds =
-            vec![Openers { kind: "image/png".into(), words: "PNG picture".into(), apps: vec![app] }];
+        let kinds = vec![Openers {
+            kind: "image/png".into(),
+            words: "PNG picture".into(),
+            apps: vec![app],
+        }];
         let (socket, heard) = bundled("all", write(&kinds));
         assert_eq!(all(&socket).unwrap(), kinds);
         assert_eq!(heard.join().unwrap(), "openers\tdesktop\n");

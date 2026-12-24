@@ -496,3 +496,21 @@ fn a_standard_line_has_the_keys_of_the_standard_command() {
         assert_eq!(keys, ours.as_deref(), "{does:?}");
     }
 }
+
+#[test]
+fn a_chooser_has_the_lines_that_find_and_order_files_and_no_others() {
+    let window = Window::at(Where::Folder("/users/dana".into()), [item("a.txt", What::File)]);
+    let ids = |menu: Menu| menu.lines().map(|line| line.does.id()).collect::<HashSet<_>>();
+    let of_file = ids(window.around().menu().for_chooser());
+    for id in ["open", "cut", "rename", "trash", "properties"] {
+        assert!(of_file.contains(id), "{id} is there");
+    }
+    for id in ["open-with", "open-with-other", "copy-to", "edit-menu", "open-in-terminal"] {
+        assert!(!of_file.contains(id), "{id} is not");
+    }
+    let empty = Window::at(Where::Folder("/users/dana".into()), []);
+    let of_folder = empty.around().empty_part().for_chooser();
+    assert!(of_folder.lines().any(|line| line.does == Does::NewFolder));
+    assert_ne!(of_folder.parts.first(), Some(&Part::Rule));
+    assert_ne!(of_folder.parts.last(), Some(&Part::Rule));
+}

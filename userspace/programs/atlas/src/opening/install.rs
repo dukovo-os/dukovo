@@ -19,14 +19,14 @@ use std::time::Duration;
 use dukui::prelude::*;
 use dukui::{Subscription, format};
 use file_kit::names;
-use file_work::plan::{Act, Planned};
+use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
 use uninstall::install::{self, May, Offer, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
-use crate::look::ground::{Ground, ground};
+use crate::look::{Ground, Inset, ground};
 use crate::window::{Atlas, Sheet};
 use crate::words::plain_day;
 
@@ -217,7 +217,7 @@ impl Installing {
             head,
             update,
             col![
-                text(t!("atlas-install-may")).strong(),
+                text(t!("atlas-install-may")).group_header(),
                 ground(Ground::Card { chosen: false }, Inset::of(1.0, 1.0).around(may)),
             ]
             .spacing(Space::Tight),
@@ -282,7 +282,9 @@ impl Atlas {
         let install = move || {
             let file = File::open(&file)
                 .map_err(|why| t!("atlas-install-not-read", why = why.to_string()))?;
-            let offered = |offer| sender.send(says(OnInstall::Offered(number, Box::new(offer))));
+            let offered = |offer| {
+                sender.send(says(OnInstall::Offered(number, Box::new(offer))));
+            };
             install::install(&socket, &file, offered, &agreed)
         };
         // Once the person said yes it goes on, if the window closes too.

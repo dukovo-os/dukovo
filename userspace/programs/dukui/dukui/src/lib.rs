@@ -198,7 +198,7 @@ pub use controls::{
 };
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
-pub use dialog::{Dialog, dialog, task_dialog};
+pub use dialog::{Dialog, dialog, sheet, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, prompts, queries, t,

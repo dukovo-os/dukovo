@@ -67,7 +67,7 @@ impl Atlas {
     }
 
     /// The paths of what is chosen.
-    pub(super) fn chosen_paths(&self) -> Vec<String> {
+    pub(crate) fn chosen_paths(&self) -> Vec<String> {
         let pane = self.used();
         let folder = pane.path().unwrap_or("/");
         pane.chosen_items().iter().map(|item| item.path(folder)).collect()

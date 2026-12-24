@@ -76,7 +76,7 @@ use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buff
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
-use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2;
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exporter_v2, zxdg_importer_v2};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
     AppActions, Drag as Hands, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
@@ -154,6 +154,7 @@ struct Told {
     dialogs: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     /// What gives a window its name for other programs.
     exporter: Option<zxdg_exporter_v2::ZxdgExporterV2>,
+    importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
     activation: Option<xdg_activation_v1::XdgActivationV1>,
     /// The serial of the last press of a key or a button the app's
     /// windows were sent: what a popup's grab names.
@@ -1039,6 +1040,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "xdg_activation_v1" => told.activation = Some(registry.bind(name, 1, handle, ())),
             "xdg_wm_dialog_v1" => told.dialogs = Some(registry.bind(name, 1, handle, ())),
             "zxdg_exporter_v2" => told.exporter = Some(registry.bind(name, 1, handle, ())),
+            "zxdg_importer_v2" => told.importer = Some(registry.bind(name, 1, handle, ())),
             // Version 8 has `axis_value120`.
             "wl_seat" => told.seat = Some(registry.bind(name, version.min(8), handle, ())),
             "wp_viewporter" => told.viewporter = Some(registry.bind(name, 1, handle, ())),

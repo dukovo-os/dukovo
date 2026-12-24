@@ -20,7 +20,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use super::{Headless, refused};
-use crate::clipboard::serve;
+use crate::clipboard::{Bytes, serve};
 use crate::shell::{
     PICTURES_MOST, Panel, PanelKeyboard, PanelManner, PanelPlace, PictureOf, Pictured, Screen,
     ScreenId, ShellEvent, ShellRequest, check_place, edge,
@@ -64,7 +64,7 @@ impl Desk {
     fn write_copy(&self, kind: u32, pipe: &OwnedFd) -> Result<(), PlatformError> {
         let bytes = self.copied.iter().find(|(of, _)| *of == kind);
         let bytes = bytes.map_or_else(Arc::default, |(_, bytes)| Arc::clone(bytes));
-        serve(pipe.try_clone()?, bytes)?;
+        serve(pipe.try_clone()?, Bytes::Held(bytes))?;
         Ok(())
     }
 

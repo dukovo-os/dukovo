@@ -236,6 +236,11 @@ pub struct WindowOptions {
     /// window of a program it knows nothing more of: windowd gives it the
     /// keyboard.
     pub claim: Option<Claim>,
+    /// The name of another program's window that this toplevel is a modal
+    /// dialog of, which that program was given ([`Event::Exported`]) and
+    /// passed on. The window shows by itself where the window server knows
+    /// no such name, or does not take one from this program.
+    pub over: Option<String>,
 }
 
 /// What takes the answer to [`Platform::find_window`]: whether there is a

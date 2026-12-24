@@ -75,13 +75,11 @@ fn atlas(home: &Scratch, common: Common) -> TestApp {
 
 /// A docd that opens nothing by itself, for the reason that `why` gives for
 /// a file.
-fn opens_nothing(
-    home: &Scratch,
-    why: impl Fn(&str) -> NotOpenedWhy + Send + 'static,
-) -> Played {
+fn opens_nothing(home: &Scratch, why: impl Fn(&str) -> NotOpenedWhy + Send + 'static) -> Played {
     Played::new(home, move |ask| match ask {
         Ask::Manage(Manage::Open(open)) => {
-            let left = open.files.iter().map(|file| NotOpened { file: file.clone(), why: why(file) });
+            let left =
+                open.files.iter().map(|file| NotOpened { file: file.clone(), why: why(file) });
             let opens = Opens { starts: Vec::new(), left: left.collect() };
             vec![ask::Answer::App(Answer::Opens(opens))]
         }
@@ -99,7 +97,7 @@ fn asked_to_open(docd: &Played) -> (Vec<String>, Option<With>, bool) {
 }
 
 fn on(home: &Scratch, docd: &Played) -> TestApp {
-    atlas(home, home.common().served_by(Docd::at(&docd.socket)).with_openers(table()))
+    atlas(home, home.common().served_by(Docd::new(&docd.socket)).with_openers(table()))
 }
 
 fn acts(_: &str) -> NotOpenedWhy {
@@ -162,7 +160,7 @@ fn a_program_from_elsewhere_is_asked_about_twice() {
     let home = home();
     let file = File::open(home.path("documents/setup.sh")).unwrap();
     // The filesystem of the temporary files may keep no such mark.
-    if sysapi::fs::set_xattr_of(&file, marks::URL, b"https://example.org/setup.sh").is_err() {
+    if sysapi::fs::set_xattr_of(&file, marks::URL, Some(b"https://example.org/setup.sh")).is_err() {
         return;
     }
     let docd = opens_nothing(&home, acts);
@@ -187,7 +185,6 @@ fn every_app_is_in_open_with_and_one_not_made_for_the_kind_never_opens_it_always
     app.settle();
     app.expect(Role::Heading, "Open “plan.txt” with");
     app.check_accessibility();
-    app.snapshot("open-with");
     app.expect(Role::ListItem, "Pages");
     let always = "Always open .txt files with it";
     assert!(app.find(Role::CheckBox, always).is_enabled());
@@ -248,7 +245,7 @@ fn bundled(home: &Scratch, facts: String) -> (PathBuf, Receiver<String>) {
 fn sheet(home: &Scratch, docd: &Played, facts: String) -> (TestApp, Receiver<String>) {
     home.write("documents/meander.dkv", "an app");
     let (socket, told) = bundled(home, facts);
-    let common = home.common().served_by(Docd::at(&docd.socket)).with_bundled(&socket);
+    let common = home.common().served_by(Docd::new(&docd.socket)).with_bundled(&socket);
     let mut app = atlas(home, common);
     app.click(Role::Row, "meander.dkv");
     app.press("enter");
@@ -269,7 +266,6 @@ fn an_app_s_file_shows_what_it_may_do_and_is_installed_once_the_person_says_so()
     app.find_containing(Role::Label, "From Example, whose key you know since October 9");
     app.expect(Role::Label, "Not see your files, unless you hand it one");
     app.check_accessibility();
-    app.snapshot("install");
     app.click(Role::Button, "Install");
     app.settle();
     assert_eq!(told.recv_timeout(crate::scratch::PATIENCE).unwrap(), "yes\n");

@@ -708,3 +708,57 @@ atlas-install-refused = This app cannot be installed
 atlas-install-failed = { $name } was not installed
 atlas-install-throw = Move it to the Trash
 atlas-install-not-read = The file could not be read: { $why }.
+
+# The chooser, over the window of a program that asks for a file.
+atlas-chooser-one = Choose a file
+atlas-chooser-many = Choose files
+atlas-chooser-folder = Choose a folder
+atlas-chooser-save = Save as
+atlas-chooser-choose = Choose
+atlas-chooser-this-folder = Choose this folder
+atlas-chooser-save-here = Save
+atlas-chooser-show = Show
+atlas-chooser-name = Name
+atlas-chooser-kind = Kind
+atlas-chooser-together = All supported files
+atlas-chooser-all = All files
+atlas-chooser-kind-endings = { $name } ({ $endings })
+# { $when } is a day or an hour: “today, 8:02 AM”, “October 19”.
+atlas-chooser-replace = Replace { $name }? It is from { $when }, { $size }.
+atlas-chooser-replace-size = Replace { $name }? It has { $size }.
+atlas-chooser-replace-it = Replace
+atlas-chooser-keep-both = Keep both
+atlas-chooser-back = Back
+# What a program gets that sees nothing else.
+atlas-chooser-gets-choice = { $app } gets what you choose and nothing else.
+atlas-chooser-gets-one = { $class ->
+    [picture] { $app } gets this one picture and nothing else.
+    [song] { $app } gets this one song and nothing else.
+    [video] { $app } gets this one video and nothing else.
+   *[file] { $app } gets this one file and nothing else.
+}
+atlas-chooser-gets-many = { $count ->
+    [one] { $app } gets this one file and nothing else.
+   *[other] { $app } gets these { $count } files and nothing else.
+}
+atlas-chooser-gets-with = { $count ->
+    [one] { $app } gets this file, and “{ $name }”, which belongs to it.
+   *[other] { $app } gets these { $count } files, and “{ $name }”, which belongs to them.
+}
+atlas-chooser-gets-with-more = { $count ->
+    [one] { $app } gets this file, and { $more } more that belong to it.
+   *[other] { $app } gets these { $count } files, and { $more } more that belong to them.
+}
+atlas-chooser-gets-its-folder = { $count ->
+    [one] { $app } gets this file with everything in the folder “{ $folder }”.
+   *[other] { $app } gets these { $count } files with everything in the folder “{ $folder }”.
+}
+atlas-chooser-gets-folder = { $app } will be able to change everything inside “{ $folder }”.
+# Why the button that takes the choice does nothing.
+atlas-chooser-nothing = Nothing is chosen yet.
+atlas-chooser-files-alone = Choose files alone, without folders.
+atlas-chooser-no-folder = Go to a folder first.
+atlas-chooser-not-here = You may not save in “{ $folder }”.
+atlas-chooser-on-its-way = Your choice is on its way.
+atlas-chooser-link = “{ $name }” is a link that leads nowhere. Give the file another name.
+atlas-chooser-trouble = That could not be looked at: { $why }.

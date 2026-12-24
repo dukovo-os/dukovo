@@ -90,7 +90,7 @@ impl Atlas {
 
     pub(super) fn open(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         if let About::Chosen = about {
-            if self.used().chosen().len() > AT_ONCE {
+            if self.used().chosen().len() > AT_ONCE && self.chooser.is_none() {
                 let count = self.used().chosen().len();
                 self.question = Some(Question::OpenMany { count });
             } else {
@@ -103,6 +103,11 @@ impl Atlas {
 
     /// Opens what is chosen: one folder in the pane, several in tabs.
     pub(crate) fn open_chosen(&mut self, cx: &mut Cx<Atlas>) {
+        if self.chooser.is_some() && *self.used().place() != Where::Computer {
+            let chosen = self.used().chosen().keys().to_vec();
+            self.open_in_chooser(&chosen, cx);
+            return;
+        }
         if *self.used().place() == Where::Computer {
             if let Some(drive) = self.drive_of(&About::Chosen) {
                 self.open_drive(&drive, cx);
@@ -124,6 +129,10 @@ impl Atlas {
         let Some(pane) = self.pane(id) else { return };
         if pane.chosen().contains(key) || *pane.place() == Where::Computer {
             self.open(&About::Chosen, cx);
+            return;
+        }
+        if self.chooser.is_some() {
+            self.open_in_chooser(&[Arc::clone(key)], cx);
             return;
         }
         let folder = pane.path().unwrap_or("/");

@@ -15,13 +15,13 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
-use dukui::{FileRef, Notification};
 use dukui::prelude::*;
+use dukui::{FileRef, Notification};
 use file_kit::Language;
 use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives};
 use file_kit::lately::{self, Lately};
-use file_kit::list::Setup;
+use file_kit::list::{Only, Setup};
 use file_kit::menus::Menu;
 use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
@@ -412,6 +412,7 @@ impl Common {
         Setup {
             order: view.order,
             hidden,
+            only: Only::All,
             sizes: self.files().folder_sizes != When::Never,
             language: self.language.clone(),
             now,

@@ -323,8 +323,7 @@ impl Question {
 
     fn said(&self, common: &Common) -> Said {
         let shown = |name: &str| names::shown(name).into_owned();
-        let say =
-            |icon, large, below, replies| Said { icon, large, below, replies, leaves: false };
+        let say = |icon, large, below, replies| Said { icon, large, below, replies, leaves: false };
         match self {
             Question::Chosen { reply: Reply::Trash, count, first } => {
                 let large = t!("atlas-ask-trash", count = *count, name = shown(first));

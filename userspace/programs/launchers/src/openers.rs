@@ -64,7 +64,7 @@ impl At {
 }
 
 /// Why an app is the one that opens a kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
     /// The person chose it.
     Person,
@@ -90,7 +90,7 @@ impl Step {
 }
 
 /// An app that opens a kind.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Opener {
     /// Its launcher, `BUNDLE/LAUNCHER`, and a bare word for a program of
     /// the system's, which alone runs outside a sandbox.

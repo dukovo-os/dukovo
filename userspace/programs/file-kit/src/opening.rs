@@ -213,7 +213,12 @@ mod tests {
     fn an_app_is_started_by_its_bundle_and_a_terminals_in_a_terminal() {
         let start = |app: &str, launcher: Option<&str>, terminal| {
             let with = With { app: app.into(), launcher: launcher.map(str::to_owned) };
-            command(&Start { with, name: "A".into(), terminal, files: vec!["/documents/1/a".into()] })
+            command(&Start {
+                with,
+                name: "A".into(),
+                terminal,
+                files: vec!["/documents/1/a".into()],
+            })
         };
         let words = |command: Command| {
             let arguments = command.get_args().map(|word| word.to_str().unwrap().to_owned());

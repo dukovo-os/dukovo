@@ -241,7 +241,7 @@ impl Clipboard for WaylandClipboard {
 
     fn is_own(&self) -> bool {
         // The window server cancels it once something else is there.
-        locked(&self.held).source.is_some()
+        !locked(&self.held).sources.is_empty()
     }
 
     fn kinds(&self) -> Vec<String> {

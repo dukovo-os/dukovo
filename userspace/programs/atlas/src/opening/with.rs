@@ -69,8 +69,8 @@ pub enum OnWith {
     Pick(SelectionChange<String>),
     /// The app of this launcher is to open the files.
     Open(String),
-    /// Whether the app opens the kind from then on.
-    Always(bool),
+    /// Whether the app opens the kind from then on. These are the words beside the box.
+    Always(bool, Text),
     /// The app that is chosen is to open the files.
     Go,
     /// Nothing opens them.
@@ -84,12 +84,13 @@ fn says(said: OnWith) -> AtlasCommand {
 }
 
 impl OnWith {
-    /// The words of its button.
+    /// The words of its button, or of the box.
     #[must_use]
     pub fn words(&self) -> Option<Text> {
         match self {
             OnWith::Go => Some(t!("atlas-with-open")),
             OnWith::Leave => Some(t!("atlas-reply-cancel")),
+            OnWith::Always(_, words) => Some(words.clone()),
             _ => None,
         }
     }
@@ -171,7 +172,7 @@ impl OpenWith {
             OnWith::Go if self.app().is_none() => {
                 CommandState::unavailable(t!("atlas-with-choose"))
             }
-            OnWith::Always(_) => self.always_state(),
+            OnWith::Always(..) => self.always_state(),
             _ => CommandState::available(),
         }
     }
@@ -211,7 +212,7 @@ impl OpenWith {
             .height(Length::Fixed(SIZE.1));
         let always = self.kind.map(|_| {
             let on = self.always && self.always_state().is_available();
-            toggle(on, |on| says(OnWith::Always(on))).label(self.kind_words())
+            toggle(on, |on| says(OnWith::Always(on, self.kind_words())))
         });
         let content = col![text(title).heading(), field, apps, always].spacing(Space::Related);
         dialog(content).width(SIZE.0).button(says(OnWith::Go)).on_cancel(says(OnWith::Leave))
@@ -268,8 +269,8 @@ impl Atlas {
         let is_made = self.open_with_sheet().is_some_and(|sheet| sheet.is_made(app));
         let icon = common.icon_of(app);
         let words = col![
-            text(Text::data(&app.name)).one_line(),
-            text(about(app, is_made, &common)).caption().one_line(),
+            text(Text::data(&app.name)).single_line(),
+            text(about(app, is_made, &common)).caption().single_line(),
         ];
         row![app_icon(icon.as_ref(), ICON), words.width(Length::Fill)]
             .spacing(Space::Related)
@@ -279,11 +280,7 @@ impl Atlas {
     }
 
     /// Opens the sheet for `files`, each its path and its kind.
-    pub(crate) fn ask_open_with(
-        &mut self,
-        files: Vec<(String, Name, Kind)>,
-        cx: &mut Cx<Atlas>,
-    ) {
+    pub(crate) fn ask_open_with(&mut self, files: Vec<(String, Name, Kind)>, cx: &mut Cx<Atlas>) {
         if files.is_empty() {
             return;
         }
@@ -310,7 +307,7 @@ impl Atlas {
                 sheet.look_up();
             }
             OnWith::Pick(change) => sheet.chosen.apply(change),
-            OnWith::Always(always) => sheet.always = always,
+            OnWith::Always(always, _) => sheet.always = always,
             OnWith::Open(launcher) => {
                 sheet.chosen.select(launcher);
                 self.open_with_chosen(cx);

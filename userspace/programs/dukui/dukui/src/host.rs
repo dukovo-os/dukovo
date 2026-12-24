@@ -452,7 +452,7 @@ impl WindowHost {
     ) -> Result<WindowHost, PlatformError> {
         let started = app.runtime.time();
         let mut tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
-        if spec.panel.is_some() {
+        if spec.panel.is_some() || spec.over.is_some() {
             tree.clear_ground();
         }
         let sizes = Sizes::of(spec, base.size);
@@ -471,6 +471,7 @@ impl WindowHost {
             },
             above: spec.keep_above,
             hints,
+            over: spec.over.clone(),
             ..base.clone()
         })?;
         // A game's window opens full screen, and F11 or Escape leave it.

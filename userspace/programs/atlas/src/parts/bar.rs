@@ -66,7 +66,7 @@ fn views(around: &file_kit::menus::Around<'_>) -> menu::Entry<AtlasCommand> {
 }
 
 /// What the sidebar would show: the favorites, and where one can begin.
-fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
+pub(crate) fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
     let favorites = common.files().sidebar.favorites.iter().map(|one| {
@@ -77,7 +77,7 @@ fn places(atlas: &Atlas) -> menu::Entry<AtlasCommand> {
     menu::submenu_of(t!("atlas-places-menu"), |entries| {
         entries.push(choices(pane, favorites));
         entries.push(separator());
-        entries.push(choices(pane, first_places(&common)));
+        entries.push(choices(pane, first_places(atlas)));
     })
 }
 

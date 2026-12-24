@@ -279,7 +279,7 @@ pub struct Field<C, G, V> {
     max_length: Option<usize>,
     submit: Option<Act>,
     cancel: Option<Act>,
-    selected: bool,
+    selected: usize,
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
@@ -402,7 +402,7 @@ where
         max_length: None,
         submit: None,
         cancel: None,
-        selected: false,
+        selected: 0,
         focus: None,
         error: None,
         suggestions: None,
@@ -416,8 +416,15 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
     /// Has all of the value selected when the field opens, so that typing
     /// replaces it, as for a name that is being changed.
     #[must_use]
-    pub fn selected(mut self) -> Field<C, G, V> {
-        self.selected = true;
+    pub fn selected(self) -> Field<C, G, V> {
+        self.selected_to(usize::MAX)
+    }
+
+    /// Has the first `bytes` of the value selected when the field opens, as
+    /// the name of a file without its ending.
+    #[must_use]
+    pub fn selected_to(mut self, bytes: usize) -> Field<C, G, V> {
+        self.selected = bytes;
         self
     }
 
@@ -651,8 +658,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) max_length: Option<usize>,
     pub(super) submit: Option<Act>,
     pub(super) cancel: Option<Act>,
-    /// Whether all of the value is selected when it opens.
-    pub(super) selected: bool,
+    /// How many bytes of the value are selected when it opens.
+    pub(super) selected: usize,
     /// The commands for the focus gained and lost.
     pub(super) focus: Option<(Act, Act)>,
     pub(super) error: Option<Text>,
@@ -785,9 +792,10 @@ impl<V: Value> LineWidget<V> {
         };
         widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
-        if widget.kind.selected {
-            let all = vec![Selection::new(0, widget.text.len())];
-            widget.input.editing.select(all, &widget.text);
+        let selected = widget.text.floor_char_boundary(widget.kind.selected);
+        if selected > 0 {
+            let first = vec![Selection::new(0, selected)];
+            widget.input.editing.select(first, &widget.text);
         }
         widget.select_draft();
         widget

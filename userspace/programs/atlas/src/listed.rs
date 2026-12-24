@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::layout::Edge;
 use dukui::{Cx, Keys, Selection, Visible};
-use file_kit::list::{Folder, Heard, Item, News, Phase};
+use file_kit::list::{Folder, Heard, Item, News, Only, Phase};
 use file_kit::names::Name;
 use file_kit::order::Order;
 use file_kit::places::Where;
@@ -60,6 +60,9 @@ impl Listed {
         let common = with.common;
         let mut setup = common.setup(view, with.hidden, with.now);
         setup.sizes &= counts;
+        if let Some(chooser) = with.chooser {
+            setup.only = chooser.only();
+        }
         if let Some(rows) = &self.rows {
             rows.count_folders(setup.sizes);
             return;
@@ -183,6 +186,14 @@ impl Listed {
     pub fn show_hidden(&mut self, show: bool, cx: &mut Cx<Atlas>) {
         let Some(rows) = &mut self.rows else { return };
         for key in rows.show_hidden(show, cx).gone {
+            self.chosen.remove(&key);
+        }
+    }
+
+    /// Shows `only` these files, and folders.
+    pub fn show_only(&mut self, only: Only, cx: &mut Cx<Atlas>) {
+        let Some(rows) = &mut self.rows else { return };
+        for key in rows.show_only(only, cx).gone {
             self.chosen.remove(&key);
         }
     }

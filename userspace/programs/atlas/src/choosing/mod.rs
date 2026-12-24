@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The chooser: a small Atlas over the window of a program that asks the
+//! person for a file (ADR 1226).
+//!
+//! docd has the desktop open the link `atlas://choose/N`, and says what
+//! chooser `N` is for. Its window is an [`Atlas`] like any other, with one
+//! tab and without what a chooser has no use for ([`Does::is_for_chooser`]):
+//! what goes on in the folder is the same code. The [`Chooser`] beside it
+//! holds what is asked for and the parts at the foot. `acts` has what
+//! happens when the person is done, `view` the window.
+//!
+//! The program hears nothing of where the person looks. docd is told what
+//! they chose and hands on that alone.
+//!
+//! [`Does::is_for_chooser`]: file_kit::menus::Does::is_for_chooser
+
+mod acts;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::cell::RefCell;
+use std::time::Duration;
+
+use dukui::prelude::*;
+use file_kit::kinds;
+use file_kit::list::{Only, What};
+use file_kit::names;
+use file_kit::order::{Column, Groups, Order};
+use file_kit::places::Where;
+use file_kit::views::{self, View};
+use file_kit::work::{Failure, Told, WithEnd};
+use file_types::Class;
+use file_work::apps::{Along, Choosing, How, Kind};
+use file_work::names::stem_and_ending;
+use settings_file::files::Look;
+
+use self::acts::Found;
+use crate::common::Common;
+use crate::halves::Halves;
+use crate::kept::Kept;
+use crate::pane::{Left, Pane};
+use crate::window::Atlas;
+
+pub(crate) use view::window;
+
+/// The host of the link that opens a chooser.
+pub(crate) const LINK: &str = "choose";
+/// How large the window opens, in points, and how small it can be made.
+const SIZE: (f64, f64) = (640.0, 560.0);
+const LEAST: (f64, f64) = (420.0, 320.0);
+/// How large pictures are to be chosen by, in points.
+const PICTURES: u16 = 112;
+/// How long the window waits to hear what it is for. docd knows it before
+/// the link is opened.
+const WAITS: Duration = Duration::from_secs(1);
+
+/// What is said in a chooser.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnChoosing {
+    /// The files of the kind at this place in the list are to show, or it
+    /// is the one to save as.
+    Shows(u32),
+    /// This was typed as the name to save under.
+    Name(String),
+    /// The person is done.
+    Accept(Accepts),
+    /// Escape, or Cancel: back from the question, or else nothing is
+    /// chosen.
+    Cancel,
+    /// The file that has the name is to be replaced.
+    Replace,
+    /// It stays, and the new one gets this free name beside it.
+    KeepBoth(String),
+    /// Back from the question whether to replace a file.
+    Back,
+    /// What is where the choice leads.
+    Found(Found),
+    /// docd took the choice, or did not.
+    Taken(Result<(), Failure>),
+    /// What goes along with the files at these paths.
+    Along(Vec<String>, Vec<Along>),
+    /// The program no longer waits.
+    Gone,
+    /// Nothing that changes the window.
+    Heard,
+}
+
+/// What the button does that takes the choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accepts {
+    /// The program gets what is chosen.
+    Files,
+    /// It gets the folder.
+    Folder,
+    /// It saves in the folder.
+    Save,
+}
+
+impl OnChoosing {
+    /// The words of the button that says it.
+    #[must_use]
+    pub fn words(&self) -> Option<Text> {
+        Some(match self {
+            OnChoosing::Accept(Accepts::Files) => t!("atlas-chooser-choose"),
+            OnChoosing::Accept(Accepts::Folder) => t!("atlas-chooser-this-folder"),
+            OnChoosing::Accept(Accepts::Save) => t!("atlas-chooser-save-here"),
+            OnChoosing::Cancel => t!("atlas-reply-cancel"),
+            OnChoosing::Replace => t!("atlas-chooser-replace-it"),
+            OnChoosing::KeepBoth(_) => t!("atlas-chooser-keep-both"),
+            OnChoosing::Back => t!("atlas-chooser-back"),
+            _ => return None,
+        })
+    }
+}
+
+/// An entry of the list of kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// The files of all the program's kinds.
+    Together,
+    /// Those of the kind at this place among them.
+    Kind(usize),
+    /// Every file.
+    All,
+}
+
+/// What is at the foot.
+#[derive(Clone, Debug, PartialEq)]
+enum Foot {
+    /// The buttons, and what the program gets.
+    Buttons,
+    /// Whether the file is to be replaced that has the name.
+    Replace(acts::Taken),
+    /// The buttons, while the choice is on its way to the program.
+    Sent,
+}
+
+/// What a chooser is for, and what the person said beside the files.
+#[derive(Debug)]
+pub struct Chooser {
+    /// Its number, by which docd knows it.
+    number: u64,
+    how: How,
+    /// What the program would have it called.
+    title: Option<String>,
+    /// The ID of the program, if it is confined: then it sees nothing but
+    /// what is chosen.
+    app: Option<String>,
+    kinds: Vec<Kind>,
+    /// The list of kinds, and which of them is chosen there.
+    list: Vec<Shown>,
+    shows: usize,
+    /// How it shows the files, wherever the person goes.
+    view: View,
+    /// The name to save under.
+    name: String,
+    foot: Foot,
+    /// What goes along with what is chosen, once docd said that.
+    along: Vec<Along>,
+    /// How the window hears that the program waits no longer. It takes this
+    /// when it starts.
+    waits: RefCell<Option<WithEnd<Choosing>>>,
+}
+
+impl Chooser {
+    fn new(number: u64, asked: Choosing, common: &Common) -> Chooser {
+        let Choosing { choose, app, .. } = asked;
+        let each = (0..choose.kinds.len()).map(Shown::Kind);
+        let list: Vec<_> = match &choose.how {
+            How::Folder => Vec::new(),
+            How::Save(_) => each.collect(),
+            How::One | How::Many => {
+                let together = (each.len() > 1).then_some(Shown::Together);
+                let all = (each.len() > 0).then_some(Shown::All);
+                together.into_iter().chain(each).chain(all).collect()
+            }
+        };
+        let name = match &choose.how {
+            How::Save(name) => name.clone(),
+            _ => String::new(),
+        };
+        let of_name = choose.kinds.iter().position(|kind| has_ending(&name, kind));
+        let is_pictures = class(&choose.kinds) == Some(Class::Picture);
+        Chooser {
+            number,
+            view: view(common, is_pictures && !matches!(choose.how, How::Save(_))),
+            how: choose.how,
+            title: choose.title,
+            app,
+            kinds: choose.kinds,
+            list,
+            shows: of_name.unwrap_or(0),
+            name,
+            foot: Foot::Buttons,
+            along: Vec::new(),
+            waits: RefCell::new(None),
+        }
+    }
+
+    /// How it shows the files.
+    #[must_use]
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// The same, to be changed.
+    pub fn view_mut(&mut self) -> &mut View {
+        &mut self.view
+    }
+
+    /// Which files it shows.
+    #[must_use]
+    pub fn only(&self) -> Only {
+        let endings = |kinds: &[Kind]| {
+            Only::Endings(kinds.iter().flat_map(|kind| kind.endings.iter().cloned()).collect())
+        };
+        match (&self.how, self.list.get(self.shows)) {
+            (How::Folder, _) => Only::Folders,
+            // What is there already is seen, whatever is saved.
+            (How::Save(_), _) | (_, None | Some(Shown::All)) => Only::All,
+            (_, Some(Shown::Together)) => endings(&self.kinds),
+            (_, Some(&Shown::Kind(at))) => endings(&self.kinds[at..=at]),
+        }
+    }
+
+    /// Whether there is one choice at the most.
+    #[must_use]
+    pub fn takes_one(&self) -> bool {
+        self.how != How::Many
+    }
+
+    /// Whether the person gives a new file its name here.
+    fn saves(&self) -> bool {
+        matches!(self.how, How::Save(_))
+    }
+
+    /// The kind to save as.
+    fn kind(&self) -> Option<&Kind> {
+        match self.list.get(self.shows) {
+            Some(&Shown::Kind(at)) => self.kinds.get(at),
+            _ => None,
+        }
+    }
+
+    /// The name that was typed, with the ending of its kind if it has none.
+    fn full_name(&self) -> String {
+        let name = self.name.trim();
+        let ending = self.kind().and_then(|kind| kind.endings.first());
+        match ending {
+            Some(ending) if !name.is_empty() && stem_and_ending(name).1.is_empty() => {
+                format!("{name}.{ending}")
+            }
+            _ => name.to_owned(),
+        }
+    }
+
+    /// `name` was typed. The kind follows an ending that is one of a kind.
+    fn named(&mut self, name: String) {
+        let has =
+            |shown: &Shown| matches!(shown, Shown::Kind(at) if has_ending(&name, &self.kinds[*at]));
+        if !self.kind().is_some_and(|kind| has_ending(&name, kind))
+            && let Some(at) = self.list.iter().position(has)
+        {
+            self.shows = at;
+        }
+        self.name = name;
+        self.foot = Foot::Buttons;
+    }
+
+    /// The entry at `at` of the list of kinds was chosen. The ending of the
+    /// name follows it.
+    fn turn_to(&mut self, at: usize) {
+        self.shows = at.min(self.list.len().saturating_sub(1));
+        let ending = self.kind().and_then(|kind| Some((kind, kind.endings.first()?)));
+        if self.saves()
+            && let Some((kind, ending)) = ending
+            && !has_ending(&self.name, kind)
+        {
+            let (stem, _) = stem_and_ending(&self.name);
+            self.name = format!("{stem}.{ending}");
+        }
+        self.foot = Foot::Buttons;
+    }
+}
+
+/// Whether the name `name` has one of the endings of `kind`.
+fn has_ending(name: &str, kind: &Kind) -> bool {
+    kind.endings.iter().any(|ending| file_kit::list::ends(name, ending))
+}
+
+/// What all files with the endings of `kinds` are for, if that is one thing.
+fn class(kinds: &[Kind]) -> Option<Class> {
+    let endings = kinds.iter().flat_map(|kind| &kind.endings);
+    let mut classes =
+        endings.map(|ending| kinds::of(&format!("a.{ending}"), What::File, None).class());
+    let first = classes.next()?;
+    classes.all(|class| class == first).then_some(first)
+}
+
+/// How a chooser shows files at first: pictures by themselves, and others
+/// as rows with what tells them apart.
+fn view(common: &Common, pictures: bool) -> View {
+    let first = views::first(&Where::Computer, common.files(), common.places());
+    let order = Order { groups: Groups::No, ..first.order };
+    if pictures {
+        return View { order, ..first }.looking(Look::Large).sized(PICTURES);
+    }
+    let columns = vec![Column::Name, Column::Changed, Column::Size];
+    View { order, columns, ..first }.looking(Look::Details)
+}
+
+/// Where the person begins: in the folder that docd names, or else in the
+/// one that what is asked for is usually in.
+fn begins(asked: &Choosing, common: &Common) -> Where {
+    let word = match class(&asked.choose.kinds) {
+        Some(Class::Picture) => "pictures",
+        Some(Class::Song) => "music",
+        Some(Class::Video) => "videos",
+        _ => "documents",
+    };
+    let usual = || common.places().of_word(word).filter(|path| std::path::Path::new(path).is_dir());
+    let folder = asked.folder.clone().or_else(usual);
+    Where::Folder(folder.unwrap_or_else(|| common.places().home().to_owned()))
+}
+
+impl Atlas {
+    /// The window that `asked`, chooser `number`, is to show, until `waits`
+    /// ends.
+    fn choosing(
+        common: Shared<Common>,
+        kept: Shared<Kept>,
+        number: u64,
+        asked: Choosing,
+        waits: Told<Choosing>,
+    ) -> Window<Atlas> {
+        let over = asked.choose.window.clone();
+        let (place, chooser) = {
+            let common = common.get();
+            (begins(&asked, &common), Chooser::new(number, asked, &common))
+        };
+        *chooser.waits.borrow_mut() = Some(waits.with_end());
+        let pane = Pane::at(place, Left::default(), &common.get());
+        let halves = Halves::of(pane);
+        let atlas = Atlas::made(common, kept, halves, Some(Box::new(chooser)));
+        Window::new(atlas).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1).over(over)
+    }
+
+    /// Whether the keyboard is in the files as the window opens, and not in
+    /// the name of one to save.
+    pub(crate) fn begins_in_files(&self) -> bool {
+        self.chooser.as_ref().is_none_or(|chooser| !chooser.saves())
+    }
+
+    /// Hears of it when the program waits no longer.
+    pub(crate) fn follow_chooser(&self, cx: &mut Cx<Atlas>) {
+        let waits = self.chooser.as_ref().and_then(|chooser| chooser.waits.take());
+        if let Some(waits) = waits {
+            cx.stream(waits, |asked: Option<Choosing>| {
+                let said = asked.map_or(OnChoosing::Gone, |_| OnChoosing::Heard);
+                crate::commands::AtlasCommand::Choosing(said)
+            });
+        }
+    }
+}
+
+/// The window of the chooser that `link` names, if a program waits for it.
+pub(crate) fn of_link(link: &dukui::Url) -> Option<Window<Atlas>> {
+    of_number(link.path().trim_matches('/').parse().ok()?)
+}
+
+fn of_number(number: u64) -> Option<Window<Atlas>> {
+    let common = Shared::<Common>::of_app();
+    let mut waits = common.get().docd().choosing(number);
+    let asked = waits.wait(WAITS)?;
+    Some(Atlas::choosing(common, Shared::of_app(), number, asked, waits))
+}
+
+/// What the kind `kind` is called where a file is saved: "Text document
+/// (.txt)".
+fn kind_words(kind: &Kind) -> Text {
+    let endings: Vec<_> = kind.endings.iter().map(|ending| format!(".{ending}")).collect();
+    let name = names::shown(&kind.name).into_owned();
+    t!("atlas-chooser-kind-endings", name = name, endings = endings.join(", "))
+}

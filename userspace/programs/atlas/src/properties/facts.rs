@@ -24,7 +24,6 @@ use sysapi::fs::Link;
 use super::access::Owned;
 use crate::apps::{self, Installed};
 
-
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {

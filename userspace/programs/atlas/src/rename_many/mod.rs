@@ -24,6 +24,7 @@ use file_work::names::Names;
 use file_work::plan::{Act, Item as Planned};
 
 use self::rules::{Entry, Preview, Recipe, RenameSide, RenameWay};
+use crate::choosing::OnChoosing;
 use crate::commands::AtlasCommand;
 use crate::names;
 use crate::window::{Atlas, Sheet};
@@ -152,9 +153,10 @@ impl SetsValue<RenameSide> for AtlasCommand {
 }
 
 impl SetsValue<u32> for AtlasCommand {
-    fn with_value(self, start: u32) -> AtlasCommand {
+    fn with_value(self, value: u32) -> AtlasCommand {
         match self {
-            AtlasCommand::Names(OnNames::Start(_)) => AtlasCommand::Names(OnNames::Start(start)),
+            AtlasCommand::Names(OnNames::Start(_)) => AtlasCommand::Names(OnNames::Start(value)),
+            AtlasCommand::Choosing(_) => AtlasCommand::Choosing(OnChoosing::Shows(value)),
             other => other,
         }
     }

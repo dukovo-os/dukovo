@@ -19,6 +19,7 @@ pub mod address;
 mod app;
 mod apps;
 mod asking;
+mod choosing;
 pub mod commands;
 pub mod common;
 mod every_key;

@@ -35,6 +35,7 @@ use crate::acts::Paste;
 use crate::address::beneath::Beneath;
 use crate::address::field::Astray;
 use crate::app::Asked;
+use crate::choosing::OnChoosing;
 use crate::history::Along;
 use crate::listed::ListId;
 use crate::opening::OnOpening;
@@ -109,6 +110,8 @@ pub enum AtlasCommand {
     Uninstalling(OnUninstall),
     /// Something of files that are opened, or of a sheet for that.
     Opening(OnOpening),
+    /// Something in the chooser of a program.
+    Choosing(OnChoosing),
     /// The program with this number, which uses a drive that is to be
     /// ejected, has a window, or has none.
     HasWindow(u32, bool),
@@ -303,6 +306,11 @@ impl AtlasCommand {
         all.filter(|does| !does.keys().is_empty()).map(AtlasCommand::Key)
     }
 
+    /// The same for the window of a chooser.
+    pub fn keyed_in_chooser() -> impl Iterator<Item = AtlasCommand> {
+        AtlasCommand::keyed().filter(|key| key.does().is_some_and(Does::is_for_chooser))
+    }
+
     /// What it does, if it is something a person can ask for by name.
     fn does(&self) -> Option<&Does> {
         match self {
@@ -329,6 +337,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Names(_) => "atlas.names",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Opening(_) => "atlas.opening",
+            AtlasCommand::Choosing(_) => "atlas.choosing",
             AtlasCommand::Pane(..) => "atlas.pane",
             AtlasCommand::List(..) => "atlas.list",
             AtlasCommand::Tab(..) => "atlas.tab",
@@ -379,6 +388,10 @@ impl Commands for AtlasCommand {
                 let attributes = Attributes::new();
                 return if asks { attributes.icon("shield") } else { attributes };
             }
+            AtlasCommand::Choosing(OnChoosing::Cancel) => {
+                return Attributes::new().shortcuts(&["Escape"]);
+            }
+            AtlasCommand::Choosing(said) if said.words().is_some() => return Attributes::new(),
             _ => {}
         }
         let Some(does) = self.does() else { return Attributes::new().internal() };
@@ -408,6 +421,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Names(said) => said.words(),
             AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::Opening(said) => said.words(),
+            AtlasCommand::Choosing(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
@@ -442,6 +456,7 @@ impl SetsValue<String> for AtlasCommand {
             AtlasCommand::Opening(OnOpening::With(OnWith::Find(_))) => {
                 AtlasCommand::Opening(OnOpening::With(OnWith::Find(value)))
             }
+            AtlasCommand::Choosing(_) => AtlasCommand::Choosing(OnChoosing::Name(value)),
             other => other,
         }
     }
@@ -450,8 +465,8 @@ impl SetsValue<String> for AtlasCommand {
 impl SetsValue<bool> for AtlasCommand {
     fn with_value(self, value: bool) -> AtlasCommand {
         AtlasCommand::Opening(match self {
-            AtlasCommand::Opening(OnOpening::With(OnWith::Always(_))) => {
-                OnOpening::With(OnWith::Always(value))
+            AtlasCommand::Opening(OnOpening::With(OnWith::Always(_, words))) => {
+                OnOpening::With(OnWith::Always(value, words))
             }
             AtlasCommand::Opening(OnOpening::Install(OnInstall::Trash(_))) => {
                 OnOpening::Install(OnInstall::Trash(value))

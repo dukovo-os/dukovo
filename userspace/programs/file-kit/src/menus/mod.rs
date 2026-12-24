@@ -23,6 +23,7 @@
 //! `Around::refusal`.
 
 mod around;
+mod chooser;
 pub mod edited;
 pub mod made;
 pub mod templates;
@@ -518,7 +519,8 @@ fn plain_words(does: &Does) -> Text {
         | Does::Down(_)
         | Does::Group(_)
         | Does::ShowColumn(_)
-        | Does::Go(_) => Text::from(String::new()),
+        | Does::Go(_)
+        | Does::OpenWith(_) => Text::from(String::new()),
     }
 }
 

@@ -19,6 +19,7 @@ use file_kit::places::{Places, Where};
 use file_work::split;
 
 use crate::address::path;
+use crate::choosing;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::halves::Halves;
@@ -54,6 +55,7 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
         .opens_links(|link| {
             (own(link)? == "work").then(|| WorkWindow::by_hand(Shared::<Common>::of_app()))
         })
+        .opens_links(|link| (own(link)? == choosing::LINK).then(|| choosing::of_link(link))?)
         .on_open(AtlasCommand::Came)
         .stays_while(|common: &Common| common.asking().any_eject())
 }
