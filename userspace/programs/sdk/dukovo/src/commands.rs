@@ -13,7 +13,7 @@ use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
     check, completions, doctor, key, machine, outside, pack, packages, permissions, preview,
-    replay, run, test, words, work,
+    publish, replay, report, run, test, trace, words, work,
 };
 
 /// The first line of the list.
@@ -46,12 +46,15 @@ pub const COMMANDS: &[Command] = &[
     words::WORDS,
     test::TEST,
     check::CHECK,
+    trace::TRACE,
     replay::REPLAY,
     work::BUILD,
     pack::PACK,
+    publish::PUBLISH,
     key::KEY,
     machine::commands::MACHINE,
     packages::SDK,
+    report::REPORT,
     completions::COMPLETIONS,
 ];
 
@@ -227,9 +230,11 @@ Write
 Look closer
   test             run its tests
   check            what a compiler cannot see
+  trace            what it asked of the system, and when
   replay FILE      go back through a recording
 Hand it out
   pack             one signed file
+  publish          a page with updates, from your own site
 The kit
   machine          test machines and Dukovo computers
   sdk              versions of the SDK

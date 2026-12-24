@@ -28,6 +28,23 @@ pub fn read(path: &Path, most: u64) -> Result<String> {
     Ok(text)
 }
 
+/// The bytes of `path`, at most `most` of them.
+///
+/// # Errors
+///
+/// If it cannot be read, or is larger.
+pub fn read_bytes(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let context = || format!("reading {}", path.display());
+    let file = std::fs::File::open(path).context(context)?;
+    let mut bytes = Vec::new();
+    // One byte more than is allowed tells a larger file from one that fits.
+    file.take(most + 1).read_to_end(&mut bytes).context(context)?;
+    if bytes.len() as u64 > most {
+        return Err(Error::new(format!("{} is larger than {most} bytes", path.display())));
+    }
+    Ok(bytes)
+}
+
 /// The text of `path` as [`read`] gives it, or none if there is no such
 /// file.
 ///

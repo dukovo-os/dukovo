@@ -226,6 +226,21 @@ impl Say {
     ///
     /// If nobody is there to answer, and nothing was agreed beforehand.
     pub fn agree(self, question: &str) -> Result<bool, Error> {
+        self.yes_or_no(question, true)
+    }
+
+    /// Whether the person agrees to `question`, which takes a word: Return
+    /// alone does not, since what follows cannot be taken back.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::agree`].
+    pub fn confirm(self, question: &str) -> Result<bool, Error> {
+        self.yes_or_no(question, false)
+    }
+
+    /// The answer to `question`, which Return alone answers with `usual`.
+    fn yes_or_no(self, question: &str, usual: bool) -> Result<bool, Error> {
         if self.agreed {
             return Ok(true);
         }
@@ -236,14 +251,15 @@ impl Say {
         }
         let mut output = std::io::stdout().lock();
         loop {
-            let _ = write!(output, "{question} [Y/n] ");
+            let _ = write!(output, "{question} [{}] ", if usual { "Y/n" } else { "y/N" });
             let _ = output.flush();
             let mut line = String::new();
             let read = input.lock().read_line(&mut line);
             match (read, line.trim().to_lowercase().as_str()) {
                 // The terminal is gone.
                 (Ok(0) | Err(_), _) | (_, "n" | "no") => return Ok(false),
-                (_, "" | "y" | "yes") => return Ok(true),
+                (_, "") => return Ok(usual),
+                (_, "y" | "yes") => return Ok(true),
                 _ => {}
             }
         }

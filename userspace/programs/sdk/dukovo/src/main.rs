@@ -34,11 +34,14 @@ mod played;
 mod preview;
 mod problems;
 mod project;
+mod publish;
 mod replay;
+mod report;
 mod run;
 mod say;
 mod test;
 mod times;
+mod trace;
 mod words;
 mod work;
 
@@ -147,7 +150,8 @@ fn typed(line: &[String]) -> Result<(), Failed> {
     let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;
     let package = given.value("package").map(ToString::to_string);
     let env = Env { say, home: Home::find()?, here, package };
-    run(&env, &given).map_err(|mut error| {
+    let name = if let [command] = path.as_slice() { command.name } else { "" };
+    report::during(&env, name, || run(&env, &given)).map_err(|mut error| {
         if cli::takes_as_many(&path, &given) {
             return Failed::Work(error);
         }

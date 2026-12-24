@@ -1345,7 +1345,7 @@ jobs:
             # and crates, the target and the toolchain) or to `ob sdk`. What
             # else the packages hold, such as the C library, changes often
             # and seldom breaks them: the nightly run tries it.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|dkv|manifest|tuf|dukui|patches)/|userspace/targets/|ports/rust-|tools/xtask/src/sdk|rust-toolchain\.toml)')"
+            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|tuf|dukui|patches)/|userspace/targets/|ports/rust-|tools/xtask/src/sdk|rust-toolchain\.toml)')"
             # DukUI's renderer is tested on the other hosts and processors
             # for a change to it, to the crates it patches or how they are
             # patched, to the host lock or to the toolchain.
@@ -1859,8 +1859,11 @@ jobs:
             -p app-watch -p dukui-host --features dukui-host/window \
             --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
+      # The Action is used further down, as an app's own workflow does it.
       - name: Remove the source tree
-        run: rm -rf tree
+        run: |
+          mv tree/userspace/programs/sdk/setup-dukovo setup-dukovo
+          rm -rf tree
 
       - name: Set up the SDK
         run: |
@@ -1923,6 +1926,50 @@ jobs:
           name: sdk-counter-${{ matrix.name }}
           path: ${{ runner.temp }}/dkv/counter.dkv
           retention-days: 3
+
+      # From here on this is the job of an app's repository, as `dukovo new
+      # --github` writes it. This run signed the SDK with keys of its own, so
+      # none of it is kept for another job. The app is committed first: a
+      # version that is published is made of a commit.
+      - name: The counter as a repository, with the key it is published with
+        run: |
+          key=$(dukovo key --json | jq -r 'select(.public).public')
+          cd "$RUNNER_TEMP/apps/counter"
+          printf '\n[publish]\nto = "../site"\naddress = "https://example.org/counter/"\nkey = "%s"\n' \
+            "$key" >> bundle.toml
+          git init --quiet
+          git config user.name CI
+          git config user.email ci@example.org
+          git config core.autocrlf false
+          git add .
+          git commit --quiet --message Counter
+          git tag "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+
+      - uses: ./setup-dukovo
+        with:
+          folder: ${{ runner.temp }}/apps/counter
+          dukovo: ${{ runner.temp }}/bin/dukovo${{ runner.os == 'Windows' && '.exe' || '' }}
+          cache: false
+          machine: false
+
+      - name: Check and pack without the key
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          if [ "$RUNNER_OS" = Linux ]; then dukovo check; fi
+          dukovo pack
+
+      - uses: ./setup-dukovo/report
+        with:
+          folder: ${{ runner.temp }}/apps/counter
+
+      - name: Publish what was packed, with the key
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          echo 'The *first* one.' > ../notes.md
+          DUKOVO_KEY=$(cat "$RUNNER_TEMP/sdk/developer.key") \
+            dukovo publish --yes --notes ../notes.md --built "$RUNNER_TEMP/dukovo-gathered/built"
+          ls -R ../site
+          grep -q 'The <em>first</em> one.' ../site/index.html
 
   # The same sources, SDK and key pack to the same bytes on every host
   # (ADR 1241).

@@ -1041,6 +1041,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "bundle-feed"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dkv",
+ "manifest",
+ "serde_json",
+ "tuf",
+]
+
+[[package]]
 name = "by_address"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1190,6 +1200,7 @@ dependencies = [
 name = "catalog-repo"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "bundle-feed",
  "dkv",
  "manifest",
  "serde_json",
@@ -2284,6 +2295,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "app-build",
  "app-watch",
+ "bundle-feed",
  "crossterm",
  "dkv",
  "dukui-host",
@@ -2297,6 +2309,7 @@ dependencies = [
  "manifest",
  "object",
  "proc-macro2",
+ "pulldown-cmark",
  "russh",
  "rustix 1.1.5",
  "ruzstd",
@@ -2310,6 +2323,7 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
+ "trace-model",
  "tuf",
  "unic-langid",
  "zeroize",
@@ -6315,6 +6329,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8554,6 +8579,7 @@ dependencies = [
  "authenticode",
  "base64 0.22.1",
  "boringtun",
+ "bundle-feed",
  "bytes",
  "catalog-repo",
  "disk",
@@ -9001,6 +9027,15 @@ name = "tower-service"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
+
+[[package]]
+name = "trace-model"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dkv",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "tracing"

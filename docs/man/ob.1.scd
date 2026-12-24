@@ -246,8 +246,9 @@ _target/userspace/_).
 	(ADR 1243). It needs *qemu-img*. Whoever reaches such a system is in
 	it: never use it as a release.
 
-	*--index* signs the index of what is packed, and of the programs of
-	*dukovo* in _out/sdk/programs/_, into _out/sdk/repository/_, a folder
+	*--index* signs the index of what is packed, and of the builds of
+	*dukovo* and of its windows' programs in _out/sdk/programs/_, named as
+	_dukovo-preview-linux-x86_64_ is, into _out/sdk/repository/_, a folder
 	for each release of _dukovo-os/sdk_. The keys are in _folder_:
 	_root.json_, which a person signed, and _ROLE.key_ for each role whose
 	secret half is a file; *--serial* adds the release key of that YubiKey.
@@ -257,6 +258,12 @@ _target/userspace/_).
 	signed with keys made for it, for trying things, and prints the
 	variables that have *dukovo* take it. It makes the _rust_ and _dev_
 	packages first only when there are none.
+
+*sdk* *--action* _folder_
+	Lay the GitHub Action _dukovo-os/setup-dukovo_ out in _folder_, from
+	_userspace/programs/sdk/setup-dukovo_. A job that uses it runs the
+	builds of *dukovo* that are in _out/sdk/programs/_ now, and no other:
+	their SHA-256 are in its file _programs_.
 
 *app* _folder_ [*--no-open*] [*--released*]
 	Build the app in _folder_, one *dukui new* wrote (a Cargo package

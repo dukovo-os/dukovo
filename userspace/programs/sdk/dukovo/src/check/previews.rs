@@ -33,7 +33,7 @@ use crate::{Env, outside, work};
 /// What every clock says, so that the same project has the same findings on
 /// another day. The names of its weekday and month are the longest English
 /// has.
-const CLOCK: &str = "2026-09-30T10:08:00Z";
+pub const CLOCK: &str = "2026-09-30T10:08:00Z";
 /// The window of a phone held upright, or of half a small screen.
 const NARROW: Size = Size { width: 400, height: 700 };
 /// The variant in which the app is refused everything.

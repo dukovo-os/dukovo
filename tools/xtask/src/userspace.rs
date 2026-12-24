@@ -765,6 +765,7 @@ pub const HOST_TESTED: &[&str] = &[
     "app-watch",
     "audio",
     "authenticode",
+    "bundle-feed",
     "catalog-repo",
     "consent",
     "consoled",
@@ -2085,6 +2086,16 @@ mod tests {
                 "userspace/programs/Cargo.lock lists {name} {version} under [[patch.unused]], \
                  which no port patches"
             );
+        }
+        // Cargo takes one of two versions that could stand for each other. A
+        // lock put together from two others may hold both, the patched one
+        // and the newest, and then builds nowhere but on a host.
+        let mut kept = BTreeMap::new();
+        for (name, version, _) in &packages {
+            let numbers: Vec<&str> = version.split('.').collect();
+            let first = numbers.iter().position(|number| *number != "0").unwrap_or(2);
+            let other = kept.insert((name, numbers[..=first.min(2)].join(".")), version);
+            assert_eq!(other, None, "userspace/programs/Cargo.lock has {name} {version} as well");
         }
     }
 

@@ -71,15 +71,15 @@ pub(crate) struct Record {
     pub(crate) process: u64,
     pub(crate) thread: u64,
     pub(crate) time_ns: u64,
-    duration_ns: u64,
-    number: u32,
+    pub(crate) duration_ns: u64,
+    pub(crate) number: u32,
     pub(crate) label: u32,
     pub(crate) status: u64,
-    value: u64,
+    pub(crate) value: u64,
     pub(crate) args: [u64; 10],
-    results: [u64; 10],
+    pub(crate) results: [u64; 10],
     pub(crate) data_in: Vec<u8>,
-    data_out: Vec<u8>,
+    pub(crate) data_out: Vec<u8>,
     /// Where the call was made, as a trace with the `caller` flag says it:
     /// a TraceCaller and what follows it. rtrace asks for none.
     pub(crate) caller: Vec<u8>,
@@ -132,6 +132,23 @@ fn decode(bytes: &[u8]) -> Option<Record> {
     })
 }
 
+/// How many of the bytes of `pending` are whole records, from the front, and
+/// how many records those are. What is no record is all of the rest.
+pub(crate) fn whole_records(pending: &[u8]) -> (usize, u64) {
+    let (mut at, mut count) = (0, 0);
+    while pending.len() - at >= 8 {
+        let size = u32_at(pending, at) as usize;
+        if size < TraceRecord::SIZE {
+            return (pending.len(), count);
+        }
+        if pending.len() - at < size {
+            break;
+        }
+        (at, count) = (at + size, count + 1);
+    }
+    (at, count)
+}
+
 /// Splits whole records off the front of `pending`.
 pub(crate) fn split_records(pending: &mut Vec<u8>) -> Vec<Record> {
     let mut records = Vec::new();
@@ -156,7 +173,7 @@ pub(crate) fn split_records(pending: &mut Vec<u8>) -> Vec<Record> {
 }
 
 /// What a call is: its interface and description, by its number or label.
-fn call_of(r: &Record) -> Option<&'static Call> {
+pub(crate) fn call_of(r: &Record) -> Option<&'static Call> {
     if r.number as u64 == syscalls::CAP_CALL {
         catalog::method(r.label)
     } else {
@@ -165,7 +182,7 @@ fn call_of(r: &Record) -> Option<&'static Call> {
 }
 
 /// A call's name: `interface.method`, or the system call's.
-fn call_name(r: &Record) -> String {
+pub(crate) fn call_name(r: &Record) -> String {
     match call_of(r) {
         Some(call) if !call.interface.is_empty() => format!("{}.{}", call.interface, call.name),
         Some(call) => call.name.to_string(),

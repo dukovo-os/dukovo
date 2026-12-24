@@ -116,11 +116,7 @@ impl Judge {
     /// Notes the name `call` asks a resolver for, if it does, and gives
     /// it.
     fn note_lookup(&mut self, call: &Record) -> Option<String> {
-        let (_, port) = address(&call.data_in)?;
-        if call.label != file::SEND_TO || port != NAMES_PORT {
-            return None;
-        }
-        let name = asked_name(call.data_in.get(Address::SIZE..)?)?;
+        let name = looked_up(call)?;
         self.lookups.note(call.thread, call.time_ns, name.clone());
         Some(name)
     }
@@ -496,9 +492,18 @@ fn view_path(call: &Record) -> Option<PathBuf> {
     Some(path)
 }
 
+/// The name `call` asks a resolver for, if it does.
+pub(in crate::bundles) fn looked_up(call: &Record) -> Option<String> {
+    let (_, port) = address(&call.data_in)?;
+    if call.label != file::SEND_TO || port != NAMES_PORT {
+        return None;
+    }
+    asked_name(call.data_in.get(Address::SIZE..)?)
+}
+
 /// The address and port at the start of `data`, an Address of
 /// radix-network(2): one of IPv4 as itself, not as IPv6 maps it.
-fn address(data: &[u8]) -> Option<(IpAddr, u16)> {
+pub(in crate::bundles) fn address(data: &[u8]) -> Option<(IpAddr, u16)> {
     let field = |at: usize, len: usize| data.get(..Address::SIZE)?.get(at..at + len);
     let family = u32::from_le_bytes(field(Address::OFFSET_FAMILY, 4)?.try_into().ok()?);
     let port = u16::from_le_bytes(field(Address::OFFSET_PORT, 2)?.try_into().ok()?);

@@ -13,7 +13,9 @@ use std::time::Duration;
 use app_build::{Context, Error, Result};
 use sha2::{Digest, Sha256};
 
+use crate::Env;
 use crate::hash::hex;
+use crate::say::size_in_words;
 use tuf::Url;
 use tuf::fetch;
 
@@ -93,6 +95,25 @@ pub(crate) fn fetch(wanted: &Wanted<'_>, file: &Path, progress: &mut dyn FnMut(u
         .hint("Try again. If a mirror serves it, bring the mirror up to date."));
     }
     Ok(())
+}
+
+/// [`fetch`], showing how far it is.
+///
+/// # Errors
+///
+/// As for [`fetch`].
+pub(crate) fn fetch_saying(env: &Env, wanted: &Wanted<'_>, file: &Path) -> Result<()> {
+    let mut said = u64::MAX;
+    let fetched = fetch(wanted, file, &mut |have| {
+        let megabytes = have / 1_000_000;
+        if megabytes != said {
+            said = megabytes;
+            let (have, length) = (size_in_words(have), size_in_words(wanted.length));
+            env.say.progress(&format!("fetching {}  {have} of {length}", wanted.what));
+        }
+    });
+    env.say.progress("");
+    fetched
 }
 
 /// Hashes what `file` holds, and gives how much it is, leaving the position

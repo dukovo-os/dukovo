@@ -38,6 +38,7 @@ use crate::machine::{self, Machine, Stream, Wanted};
 use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
+use crate::report;
 use crate::say::{Tone, printable};
 use crate::times;
 use crate::work::{self, Ready};
@@ -74,6 +75,42 @@ pub const TEST: Command = Command {
     run: Some(test),
 };
 
+/// What the tests of an app that all passed were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ran {
+    /// How many ran.
+    tests: usize,
+    /// How many of them ran on a machine.
+    on_a_machine: usize,
+    /// How many golden pictures the app has, which they compare.
+    pictures: usize,
+}
+
+impl Ran {
+    /// `62 tests, 31 pictures, 9 on the test machine`.
+    #[must_use]
+    pub fn in_words(self) -> String {
+        let mut text = tests_in_words(self.tests);
+        if self.pictures > 0 {
+            let s = if self.pictures == 1 { "" } else { "s" };
+            text.push_str(&format!(", {} picture{s}", self.pictures));
+        }
+        if self.on_a_machine > 0 {
+            text.push_str(&format!(", {} on the test machine", self.on_a_machine));
+        }
+        text
+    }
+}
+
+/// Runs every test of the app at hand, as `dukovo test` does.
+///
+/// # Errors
+///
+/// If one fails, or they cannot be run.
+pub fn all(env: &Env) -> Result<Ran> {
+    run_tests(env, &Given::default(), None)
+}
+
 fn test(env: &Env, given: &Given) -> Result<()> {
     let name = match given.operands.as_slice() {
         [] => None,
@@ -87,6 +124,11 @@ fn test(env: &Env, given: &Given) -> Result<()> {
     if given.has("accept") {
         return pictures::accept(env, given, name, std::env::var_os("CI").is_some());
     }
+    run_tests(env, given, name).map(drop)
+}
+
+/// Runs the tests whose names contain `name`, or all of them.
+fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     let time = given.value("explore").map(explore::time).transpose()?;
     let ready = work::ready(env)?;
     // A name of a machine that there is not is said before the tests run.
@@ -114,10 +156,12 @@ fn test(env: &Env, given: &Given) -> Result<()> {
         .filter(|case| case.outcome == Outcome::Skipped && case.name.ends_with(ON_A_DUKOVO))
         .map(|case| case.name.clone())
         .collect();
+    let mut on_a_machine = 0;
     if !machine_tests.is_empty() {
         match wanted {
             Some(wanted) => {
                 machine_tests_run(env, &ready, &wanted, &machine_tests, &given.rest, &mut results)?;
+                on_a_machine = machine_tests.len();
             }
             None => env.say.news(
                 Tone::Notice,
@@ -129,7 +173,33 @@ fn test(env: &Env, given: &Given) -> Result<()> {
         }
     }
     pictures::say(env, &pictures)?;
-    finish(env, given, &ready, &results, began.elapsed())
+    report::leave("test", || Ok(json!(for_report(&results, on_a_machine, &pictures)?)))?;
+    finish(env, given, &ready, &results, began.elapsed())?;
+    let pictures = pictures.count().context(|| "counting the golden pictures".to_string())?;
+    Ok(Ran { tests: results.count(Outcome::Passed), on_a_machine, pictures })
+}
+
+/// What the report of a job says of `results`, of which `on_a_dukovo` ran on
+/// a machine, and of the pictures the tests left.
+fn for_report(
+    results: &Results,
+    on_a_dukovo: usize,
+    pictures: &Pictures,
+) -> Result<report::Tested> {
+    let failed = results.cases.iter().filter(|case| case.outcome == Outcome::Failed);
+    let failed = failed.map(|case| report::FailedTest {
+        name: shown(&case.name).to_string(),
+        output: case.output.clone(),
+    });
+    let (count, differing) = pictures::for_report(pictures)?;
+    Ok(report::Tested {
+        passed: results.count(Outcome::Passed),
+        on_a_dukovo,
+        failed: failed.collect(),
+        pictures: count,
+        differing,
+        is_fast: machine::is_fast(),
+    })
 }
 
 /// The test machine the tests that want a Dukovo run on, or none on a

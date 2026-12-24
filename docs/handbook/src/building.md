@@ -342,6 +342,15 @@ It is then `target/programs-host/release/dukovo`, one file to put in a
 folder of your `PATH`. With it and the two variables you write and run an
 app in any folder, with no more of the tree.
 
+`dukovo preview` opens a window of its own program. Add `-p dukovo-preview`
+to the line above and put it beside `dukovo`. In a release of the SDK
+`dukovo` fetches it from the index when it is first opened.
+
+The workflow `sdk-release.yml` makes all of a release in one run, for every
+system, and tries it by writing an app with it. It publishes nothing: a
+person signs the index of what it made and uploads it. `./ob sdk --action
+FOLDER` lays out the GitHub Action of that release.
+
 ## Configuration
 
 `dukovo.toml` at the top of the repository holds the choices a builder

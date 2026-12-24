@@ -37,6 +37,8 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle install* _file_*.dkv* [*--unsigned*] [*--for-everyone*] [*--yes*]
 
+*bundle install* _address_ [*--for-everyone*] [*--yes*]
+
 *bundle install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
 *bundle search* _word_...
@@ -79,7 +81,7 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 
-*bundle develop* _folder_ [*--news*] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
+*bundle develop* _folder_ [*--news*] [*--trace* [*--data*]] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
 
 *bundle develop --add-key* [*--from* _name_]
 
@@ -255,8 +257,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	which must be the one the files' manifests name in *update.key*.
 	The feed is good for _n_ days, 30 unless given, at most 180: run
 	*bundle feed* _folder_ again before then. Serve _folder_*/site* at
-	the address *update.feed* names; _folder_*/repository* holds what it
-	signed and _folder_*/store* the files, which are signed once each.
+	the address *update.feed* names. It is all there is of the feed: the
+	next run goes on from it, on any computer that has the key.
+	*dukovo publish* signs the same feed for an app of the Dukovo SDK, and
+	puts it on its site.
 	To publish a version again with other files, give it the next build
 	number, as in *1.1.0\_2* (*manifest.json*(5)); a file with no other
 	files than the build it follows is refused, and one of a version
@@ -288,6 +292,13 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	than this computer runs (*requires_os*, *manifest.json*(5)) is
 	refused, saying which. A file with no signature is refused, unless
 	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
+
+*install* _address_ [*--for-everyone*] [*--yes*]
+	Fetches a bundle's file from its publisher's own page, such as
+	_https://alex.example.org/notes/notes.dkv_, and installs it as a
+	file. Only an address that begins with _https://_ is taken: the key is
+	new to this computer, so nothing else says who sends the file. Later
+	versions come through the bundle's own feed (*update*).
 
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Fetches the newest version of _id_ from the first catalog that lists
@@ -369,7 +380,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	wave, why and how to take it now, and changes nothing. A row whose
 	installed and newest versions differ only in build ends with
 	*(rebuild)*, and, when the catalog gave a reason, *rebuilt:* and the
-	reason are printed under it (UPDATES).
+	reason are printed under it (UPDATES). So is what is new in the newest
+	version, after *new:*, when its publisher said: the first 300 characters
+	of it.
 
 *update* [_id_...] *--for-everyone* *--tonight* [*--yes*]
 	Asks, through *elevate*(8), that the update of each _id_ given, or of
@@ -625,6 +638,24 @@ _.dev_ app has; a command that runs with your access has yours.
 	reads the news any more, it ends the app first, which has five seconds
 	after *SIGTERM* and is then killed. *SIGUSR1* is the app's: the news
 	that it runs has in _process_ which process to send it to.
+
+*--trace*
+	Writes the news, and between its lines a trace of the app (ADR 1249):
+	every call that the app and the processes it starts make of the system,
+	with what each went to, how long it took, how much of that it waited
+	and where in the app's code it came from, and what an app made with
+	DukUI marks of itself. A piece of the trace is the byte 0x1e, its
+	length in 4 bytes, least first, and as many bytes; *dukovo trace*
+	reads it. What the app reads and writes is left out where the trace is
+	made. A trace that starts while the app runs would lack its beginning,
+	so what runs of the app ends first here too. Only an app that runs
+	from its folder, in the sandbox, is traced: an installed one never is,
+	and nobody's but your own. An app that is traced gets no advice about
+	its permissions in the same run.
+
+*--data*
+	With *--trace*: keeps the first bytes that each call reads and writes,
+	at most 256 of each. What is in your files is then in the trace.
 
 Of your environment an app in a sandbox has what an installed one has, and
 five settings of a developer's, which no sandbox of an installed app is
@@ -1274,8 +1305,9 @@ small TUF repository served by *https* or *http*, and the minisign key
 it is rooted in (*manifest.json*(5)); the sheet says *It updates from
 its own feed at* that address. *bundled*(8) reads the feed that the
 installed version names with the client it reads catalogs with,
-starting from the feed's first root, which must name that key alone for
-root and be signed by it, so a feed cannot name a new key for itself.
+starting from the feed's first root that names that key alone for root
+and is signed by it, so a feed cannot name a new key for itself; when its
+publisher moves to a new key, the key before signs that change too.
 From there TUF refuses an old feed served again, one past its time, and
 files other than those it signs. bundled fetches the newest version the
 feed lists of the bundle's ID and line, and installs it as any file is:
