@@ -111,8 +111,8 @@ fn book() -> Vec<u8> {
         ),
         (
             "o/c 1.xhtml",
-            b"<html><head><title>no</title></head><body><h1>One</h1><p>two\n   <em>three</em> \
-              <b>four</b>.</p></body></html>",
+            b"<html><head><title>no</title></head><body><h1>One</h1><p>two&nbsp;\n   <em>three</em> \
+              <b>four</b>.</p><p>caf&eacute;&mdash;&unheard;no</p></body></html>",
         ),
         ("cover.png", &png(2, 2, [0; 3])),
     ])
@@ -186,7 +186,7 @@ fn slides_open_documents_books_and_rtf_give_their_text() {
     assert_eq!(text, "Head\na  b\n1\t\t2");
     assert_eq!(parts, owned(&[("Head", What::Heading), ("b", What::Emphasis)]));
     let (text, parts) = lines("a.epub", &book());
-    assert_eq!(text, "One\ntwo three four.");
+    assert_eq!(text, "One\ntwo three four.\ncafé—no");
     let expected = [("One", What::Heading), ("three", What::Emphasis), ("four", What::Strong)];
     assert_eq!(parts, owned(&expected));
     assert!(picture(given("a.epub", &book()), 64).is_ok());

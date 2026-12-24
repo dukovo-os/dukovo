@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The XML of a document's parts, as a row of openings, texts and closings.
-//! No DTD is read, so of the references only XML's five and those by number
-//! say anything; others are dropped. Names are taken without their
-//! prefixes.
+//! No DTD is read, so of the references only those by number and by HTML's
+//! names, which books use, say anything; others are dropped. Names are taken
+//! without their prefixes.
 
 use quick_xml::Reader;
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 
 /// How deep elements may be in one another.
@@ -90,19 +91,17 @@ impl<'a> Xml<'a> {
                 Event::Text(text) => Node::Text(String::from_utf8_lossy(&text).into_owned()),
                 Event::CData(text) => Node::Text(String::from_utf8_lossy(&text).into_owned()),
                 Event::GeneralRef(name) => {
-                    let letter = match name.resolve_char_ref() {
-                        Ok(Some(letter)) => Some(letter),
-                        _ => match &*name {
-                            b"amp" => Some('&'),
-                            b"lt" => Some('<'),
-                            b"gt" => Some('>'),
-                            b"quot" => Some('"'),
-                            b"apos" => Some('\''),
-                            _ => None,
-                        },
+                    let letters = match name.resolve_char_ref() {
+                        Ok(Some(letter)) => letter.to_string(),
+                        _ => {
+                            let name = str::from_utf8(&name).ok();
+                            let Some(letters) = name.and_then(resolve_predefined_entity) else {
+                                continue;
+                            };
+                            letters.to_owned()
+                        }
                     };
-                    let Some(letter) = letter else { continue };
-                    Node::Text(letter.to_string())
+                    Node::Text(letters)
                 }
                 Event::Eof => return None,
                 _ => continue,
