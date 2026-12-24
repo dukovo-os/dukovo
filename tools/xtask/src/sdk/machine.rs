@@ -269,7 +269,7 @@ pub fn stage(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
     leave_out(system)?;
     add_programs(ctx, system)?;
     let put = |path: &str, bytes: &[u8]| write(ctx, &system.join(path), bytes, 0o644);
-    let version = format!("{VERSION}{VERSION_END}");
+    let version = version();
     put(MARKER, format!("The test machine of Dukovo's SDK {}, {version}.\n", number()).as_bytes())?;
     let service = ctx.root.join(SERVICE);
     put(SERVICE_AT, &std::fs::read(&service).context(|| format!("reading {SERVICE}"))?)?;
@@ -347,6 +347,13 @@ fn add_developer(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
     }
     write(ctx, &home.join(".ssh/authorized_keys"), b"", 0o600)?;
     Ok(Owned { path: Path::new("@users").join(DEVELOPER), owner, group })
+}
+
+/// The version of the machine's system. Its slot says it, and so does the
+/// startup image on its EFI system partition ([`image::ImageSpec`]).
+#[must_use]
+pub fn version() -> String {
+    format!("{VERSION}{VERSION_END}")
 }
 
 /// Gives the slot staged in `system` the version `version`, in every place
