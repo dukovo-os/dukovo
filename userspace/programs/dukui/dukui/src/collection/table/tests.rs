@@ -6,18 +6,20 @@
 //! header's edge, the app's own column layout, and what the screen reader
 //! hears of it.
 
+mod keyboard;
 mod moving;
 
 use std::cell::RefCell;
 
 use super::{ColumnLayout, Sorts, table, table_column};
 use crate::access::{Action, Role};
+use crate::controls::button;
 use crate::layout::{Align, Vector};
 use crate::testing::{Direction, Modifiers, TestApp};
 use crate::widget::Length;
 use crate::{
     Attributes, Commands, Component, Cx, Element, IntoElement, MarkKind, ScrollMark, Selection,
-    SelectionChange, Text, text,
+    SelectionChange, Text, col, text,
 };
 use reading::tree::Role as Reader;
 
@@ -88,6 +90,8 @@ struct Options {
     leaves: bool,
     /// Whether the table has the focus when the window opens.
     starts: bool,
+    /// Whether a button stands above the table.
+    beside: bool,
 }
 
 struct Folder {
@@ -214,6 +218,10 @@ impl Component for Folder {
             return grouped.accessible_name(Text::verbatim("Files")).id("files");
         }
         let files = files.accessible_name(Text::verbatim("Files")).id("files");
+        if self.options.beside {
+            let button = button(Files::Focus).accessible_name(Text::verbatim("Go to the files"));
+            return col([button, files]).into_element();
+        }
         if self.options.starts { files.initial_focus() } else { files }
     }
 

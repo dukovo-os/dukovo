@@ -264,6 +264,8 @@ pub enum OnAddress {
     Found(String, Vec<String>),
     /// Where the typed path leads, or why nowhere.
     Leads(Result<Arrived, Text>),
+    /// Why it leads nowhere was read. What was typed stays, to be mended.
+    Read,
 }
 
 /// Where a path that was typed leads.

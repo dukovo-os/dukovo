@@ -497,6 +497,44 @@ mod by_the_keys {
         vec![done(Some(1), vec![made])]
     }
 
+    /// An app whose address, opened by keys, holds `documents/wrok` and says
+    /// that it leads nowhere.
+    fn wrongly_typed(home: &Scratch) -> TestApp {
+        let mut app = atlas_of(home.common(), Where::Folder(home.path("music")));
+        app.press("ctrl+l");
+        app.type_text("~/documents/wrok");
+        app.press("Enter");
+        app.settle();
+        let said = app.announcements().pop().unwrap().text;
+        assert_eq!(said, "There is no “wrok” in Documents. Did you mean “work”?");
+        app
+    }
+
+    #[test]
+    fn a_path_is_typed_anew_over_one_that_leads_nowhere() {
+        let home = home();
+        let mut app = wrongly_typed(&home);
+        app.press("ctrl+l");
+        app.type_text("~/documents/work");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+    }
+
+    #[test]
+    fn a_path_that_leads_nowhere_stays_to_be_mended() {
+        let home = home();
+        let mut app = wrongly_typed(&home);
+        assert_eq!(app.focused().unwrap().value(), "~/documents/wrok");
+        for _ in 0..3 {
+            app.press("Backspace");
+        }
+        app.type_text("ork");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+    }
+
     #[test]
     fn a_folder_is_gone_to_and_one_is_made_there_and_named() {
         let home = home();

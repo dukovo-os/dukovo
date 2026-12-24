@@ -36,18 +36,24 @@ pub struct Field {
     pub found: Vec<String>,
     /// Why what was entered leads nowhere.
     pub wrong: Option<Text>,
+    /// How often it was opened again without being left. Each opening is a
+    /// widget of its own, since only a new one starts with its text chosen.
+    pub again: u32,
 }
 
 impl Field {
-    /// A field with the path `path`.
+    /// A field with the path `path`, in the place of `before` where one is
+    /// open.
     #[must_use]
-    pub fn of(path: String) -> Field {
-        Field { text: path, ..Field::default() }
+    pub fn opened(path: String, before: Option<&Field>) -> Field {
+        let again = before.map_or(0, |before| before.again.wrapping_add(1));
+        Field { text: path, again, ..Field::default() }
     }
 
     /// Something else was typed.
     pub fn typed(&mut self, text: String) {
-        *self = Field { found: std::mem::take(&mut self.found), ..Field::of(text) };
+        self.text = text;
+        self.wrong = None;
         // Those that no longer fit go at once, before the new ones are here.
         let text = &self.text;
         self.found.retain(|found| found.starts_with(text.as_str()));
@@ -234,17 +240,24 @@ fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
 }
 
 /// How many letters are to be added, taken away or changed to make `a` of
-/// `b`.
+/// `b`. Two neighbors that changed places count as one: "wrok" for "work".
 fn changes(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    // What it takes from the letters of `a` so far to each beginning of `b`,
+    // and what it took with one letter less.
     let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (at, letter) in a.chars().enumerate() {
-        let mut diagonal = std::mem::replace(&mut row[0], at + 1);
+    let mut before = Vec::new();
+    for (at, letter) in a.iter().enumerate() {
+        let mut next = vec![at + 1];
         for (place, other) in b.iter().enumerate() {
-            let changed = diagonal + usize::from(letter != *other);
-            diagonal = row[place + 1];
-            row[place + 1] = changed.min(diagonal + 1).min(row[place] + 1);
+            let changed = row[place] + usize::from(letter != other);
+            let mut least = changed.min(row[place + 1] + 1).min(next[place] + 1);
+            if at > 0 && place > 0 && *letter == b[place - 1] && a[at - 1] == *other {
+                least = least.min(before[place - 1] + 1);
+            }
+            next.push(least);
         }
+        before = std::mem::replace(&mut row, next);
     }
     row[b.len()]
 }
@@ -316,6 +329,10 @@ mod tests {
             wrong("~/documents/taxs/2026"),
             "There is no “taxs” in Documents. Did you mean “Taxes 2025”?"
         );
+        assert_eq!(
+            wrong("~/documents/txaes"),
+            "There is no “txaes” in Documents. Did you mean “Taxes 2025”?"
+        );
         assert_eq!(wrong("~/documents/zzz"), "There is no “zzz” in Documents");
         assert_eq!(wrong("smb://nas/media"), "The folders of nas are not attached here");
         assert_eq!(
@@ -326,7 +343,7 @@ mod tests {
 
     #[test]
     fn what_was_found_before_goes_as_more_is_typed() {
-        let mut field = Field::of("/a".into());
+        let mut field = Field::opened("/a".into(), None);
         field.found = vec!["/apps/".into(), "/art/".into()];
         field.wrong = Some(Text::verbatim("no"));
         field.typed("/ap".into());
@@ -339,5 +356,12 @@ mod tests {
         assert_eq!(changes("taxs", "taxes"), 1);
         assert_eq!(changes("", "abc"), 3);
         assert_eq!(changes("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn two_letters_that_changed_places_count_as_one_change() {
+        assert_eq!(changes("wrok", "work"), 1);
+        assert_eq!(changes("owrk", "work"), 1);
+        assert_eq!(changes("form", "morf"), 2, "two that are no neighbors are two");
     }
 }
