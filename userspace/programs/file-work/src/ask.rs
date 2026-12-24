@@ -9,11 +9,13 @@
 //! first line either way is a [`Hello`]. A mistake is answered with
 //! [`Answer::Refused`] and the connection stays; three in a row end it.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
+use crate::lines;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
 
@@ -125,6 +127,27 @@ pub struct Work {
     /// Whether each copy is read back from the drive and compared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check: bool,
+}
+
+impl Work {
+    /// The work with as many items as a line holds, and the rest in groups
+    /// for lines of their own ([`Ask::Items`]).
+    #[must_use]
+    pub fn in_lines(self) -> (Work, VecDeque<Items>) {
+        let size = |item: &Item| {
+            // What is around the paths: their names, and the numbers of `seen`.
+            300 + item.path.len() + item.to.as_ref().map_or(0, String::len)
+        };
+        let groups = lines::grouped(self.items.items, size);
+        let last = groups.len().saturating_sub(1);
+        let mut rest: VecDeque<Items> = groups
+            .into_iter()
+            .enumerate()
+            .map(|(at, items)| Items { items, more: at < last })
+            .collect();
+        let items = rest.pop_front().unwrap_or_default();
+        (Work { items, ..self }, rest)
+    }
 }
 
 /// Items of a work, as many as a line holds.

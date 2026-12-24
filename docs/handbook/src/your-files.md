@@ -91,6 +91,10 @@ asking. That cannot be taken back.
 to the Trash. **Ctrl+Y** does it again. After most things a line at the
 bottom of the window offers **Undo** for a few seconds too.
 
+In a terminal, `trash notes.txt` moves a file to the same Trash,
+`trash --list` shows what is there, and `trash --put-back notes.txt`
+brings it back. `rm` deletes for good at once.
+
 ## Drives
 
 A stick or a card that you plug in shows in the sidebar under **This

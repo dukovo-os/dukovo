@@ -10,8 +10,9 @@
 //! Atlas she makes a folder, gives a file another name, copies a folder's
 //! files into another one, undoes that and does it again, and throws them
 //! away and undoes that. After each the shell in the terminal says what is
-//! on the disk. A copy to a folder of root's opens the trusted prompt, and
-//! what comes after her password is root's.
+//! on the disk. What trash(1) throws away there she undoes in Atlas too. A
+//! copy to a folder of root's opens the trusted prompt, and what comes after
+//! her password is root's.
 //!
 //! Then the same for 2,000 files in 100 folders, against the clock: a copy,
 //! a way into the Trash and a delete for good may take [`SLOWER`] times as
@@ -43,7 +44,7 @@ const STICK: &str = "HOLIDAY";
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-files",
-    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
+    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says, and trash(1) shares both; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -176,7 +177,19 @@ fn small_work(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["ctrl-a", "delete"])?;
     on_the_disk(vm, "thrown away", empty, "ls .local/share/Trash/files | wc -l")?;
     keys(vm, &["ctrl-z"])?;
-    on_the_disk(vm, "back", copied, "true")
+    on_the_disk(vm, "back", copied, "true")?;
+
+    // The shell's trash(1) has the same Trash, and what it did Atlas undoes.
+    let throws = "trash w/to/two.txt";
+    let listed = "trash --list | grep -q /w/to/two.txt && echo listed";
+    on_the_disk(vm, "by command", throws, listed)?;
+    vm.expect("listed")?;
+    keys(vm, &["ctrl-z"])?;
+    on_the_disk(vm, "back again", copied, "true")?;
+    let puts_back = format!("{throws} && trash --put-back two.txt && {copied}");
+    on_the_disk(vm, "put back", &puts_back, "true")?;
+    on_the_disk(vm, "emptied", "trash --empty --yes", "trash --list")?;
+    vm.expect("The Trash is empty.")
 }
 
 /// A copy to a folder where only an administrator may write.

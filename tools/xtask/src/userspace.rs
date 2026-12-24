@@ -380,6 +380,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/top", "systools"),
     ("system/commands/traceroute", "systools"),
     ("system/commands/traceroute6", "systools"),
+    ("system/commands/trash", "systools"),
     ("system/commands/tree", "systools"),
     ("system/commands/troubleshoot", "systools"),
     ("system/commands/tune", "systools"),

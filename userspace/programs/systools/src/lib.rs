@@ -299,6 +299,7 @@ mod timerd;
 mod tls;
 mod top;
 mod traceroute;
+mod trash;
 mod tree;
 mod trial;
 mod troubleshoot;
@@ -520,6 +521,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("top", top::main),
     ("traceroute", traceroute::main),
     ("traceroute6", traceroute::main6),
+    ("trash", trash::main),
     ("tree", tree::main),
     ("troubleshoot", troubleshoot::main),
     ("tune", tune::main),
