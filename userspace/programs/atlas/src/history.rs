@@ -95,6 +95,19 @@ impl<L> History<L> {
     }
 }
 
+impl<L> History<L> {
+    /// Changes the places before and after with `change`.
+    pub fn others(&mut self, change: impl Fn(&mut Where)) {
+        self.before.iter_mut().chain(&mut self.after).for_each(|visit| change(&mut visit.place));
+    }
+
+    /// Changes every place with `change`, the one where the view is too.
+    pub fn all(&mut self, change: impl Fn(&mut Where)) {
+        change(&mut self.now);
+        self.others(change);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Along, History, KEPT, LISTED};

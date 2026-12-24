@@ -14,7 +14,8 @@ use file_work::plan::{Act, Item as Planned};
 use super::templates::Template;
 use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
 use crate::drives::Drive;
-use crate::list::Item;
+use crate::kinds;
+use crate::list::{Item, What};
 use crate::places::{Places, Where};
 use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
@@ -139,7 +140,7 @@ impl<'a> Around<'a> {
     pub fn line(&self, does: Does) -> Line {
         Line {
             words: self.words(&does),
-            icon: does.icon(),
+            icon: self.icon(&does),
             ticked: self.ticked(&does),
             refusal: self.refusal(&does),
             does,
@@ -278,6 +279,16 @@ impl<'a> Around<'a> {
             Does::Group(groups) => groups_words(*groups),
             _ => plain_words(does),
         }
+    }
+
+    /// A new file has the icon of its kind, one of the person's own templates
+    /// that of templates.
+    fn icon(&self, does: &Does) -> Option<&'static str> {
+        let Does::NewFrom(path) = does else { return does.icon() };
+        let template = self.templates.iter().find(|template| template.path == *path);
+        template.filter(|template| template.is_systems()).map_or(does.icon(), |template| {
+            Some(kinds::of(&template.name, What::File, None).icon())
+        })
     }
 
     /// The words of the folder `path` as a goal of Copy to and Move to.

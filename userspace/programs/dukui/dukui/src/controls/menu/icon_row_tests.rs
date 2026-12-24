@@ -146,12 +146,22 @@ fn in_a_menu_that_a_press_opened_the_arrows_begin_at_an_end_of_the_row() {
 }
 
 #[test]
+fn one_escape_closes_the_menu_and_the_tip_of_the_icon_it_is_on() {
+    let mut app = open();
+    app.press("Home");
+    app.advance(Duration::from_millis(600));
+    assert_eq!(app.surfaces().len(), 2, "the menu, and the tip over it");
+    app.press("Escape");
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
 fn an_icon_has_its_words_and_keys_as_its_tip_and_what_is_dimmed_its_reason() {
     let mut app = open();
     app.hover(Role::MenuItem, "Cut");
     app.advance(Duration::from_secs(2));
     assert_eq!(app.surfaces().len(), 2, "the menu and the tip");
-    app.expect(Role::Label, "Cut (Control+X)");
+    app.expect(Role::Label, "Cut (Ctrl+X)");
     app.hover(Role::MenuItem, "Move to Trash");
     app.advance(Duration::from_secs(2));
     app.expect(Role::Label, "It belongs to the system");

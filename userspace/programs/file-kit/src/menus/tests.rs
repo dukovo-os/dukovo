@@ -125,7 +125,10 @@ fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
     let menu = around.menu();
     assert_eq!(menu.name, "folder-empty-part");
     assert_eq!(line(&menu, &Does::NewFolder).refusal, None);
-    assert_eq!(said(&line(&menu, &Does::NewFrom(own.path)).words), "Letter");
+    let letter = line(&menu, &Does::NewFrom(own.path));
+    assert_eq!((&*said(&letter.words), letter.icon), ("Letter", Some("folder-templates")));
+    let text = line(&menu, &Does::NewFrom(templates[0].path.clone()));
+    assert_eq!((&*said(&text.words), text.icon), ("Text document", Some("text-x-generic")));
     assert!(line(&menu, &Does::Paste).refusal.is_some(), "the clipboard is empty");
     let menu = Around { pasting: 2, ..around }.menu();
     assert_eq!(line(&menu, &Does::Paste).refusal, None);

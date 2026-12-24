@@ -7,10 +7,12 @@
 
 use dukui::layout::Anchor;
 use dukui::prelude::*;
-use dukui::{RowEdit, RowState, icon, row_edit};
+use dukui::style::Token;
+use dukui::{RowEdit, RowState, Weight, icon, row_edit};
 use file_kit::list::{Item, What};
+use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
-use file_kit::order::Group;
+use file_kit::order::{Column, Group};
 use file_kit::{kinds, marks};
 use file_work::names::stem_and_ending;
 
@@ -19,7 +21,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{Inset, app_icon, sized};
+use crate::look::{Inset, app_icon, sized, toned};
 use crate::window::Atlas;
 use crate::words;
 
@@ -37,7 +39,8 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
     let corners = [Anchor::BottomStart, Anchor::BottomEnd];
     let picture = sized(icon::decorative(kinds::icon(item)), points);
     marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
-        picture.overlay(sized(icon::decorative(mark.icon()), size), corner)
+        // The reader hears the marks among the words of the row.
+        picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)
     })
 }
 
@@ -58,6 +61,28 @@ pub fn kind_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
         Some(_) => t!("atlas-kind-app"),
         None => words::kind(item, &common),
     }
+}
+
+/// The tip of `item` in the list `list`: its whole name, what it is and what
+/// its marks mean.
+pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
+    let common = atlas.common.get();
+    let what = match words::cell(item, Column::Size, &common, atlas.now) {
+        Some(size) => t!("atlas-tip-size", what = kind_of(atlas, list, item), size = size),
+        None => kind_of(atlas, list, item),
+    };
+    let when = words::cell(item, Column::Changed, &common, atlas.now);
+    let when = when.map(|when| t!("atlas-tip-changed", when = when));
+    let place = atlas.listed(list).and_then(|listed| {
+        let path = item.path(listed.path()?);
+        common.places().place(&path)?.line()
+    });
+    let lines = place.into_iter().chain([what]).chain(when).chain(marks::of(item).map(Mark::words));
+    let name = match atlas.app(&common, list, item) {
+        Some(app) => Text::data(&app.name),
+        None => Text::data(&names::shown(&item.name)),
+    };
+    lines.fold(name, |above, below| t!("atlas-tip", above = above, below = below))
 }
 
 /// What a reader says of the row `key`, and what typing finds it by: its
@@ -147,6 +172,7 @@ impl Atlas {
 
 /// The heading of the group `group`.
 pub fn group(group: &Group) -> Element<AtlasCommand> {
-    let words = text(group.words()).category().single_line();
+    let style = TextStyle::body().weight(Weight::Semibold);
+    let words = toned(group.words(), style, Token::Instruction);
     Inset { top: 7.0, end: 14.0, bottom: 3.0, start: 14.0 }.around(words)
 }

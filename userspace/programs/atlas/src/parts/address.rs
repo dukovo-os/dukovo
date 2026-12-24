@@ -43,6 +43,7 @@ fn written(pane: &Pane, text_now: &str, wrong: Option<&Text>) -> Element<AtlasCo
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
     text_field(text_now, typed)
+        .selected()
         .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
         .on_submit(said(pane, OnAddress::Enter))

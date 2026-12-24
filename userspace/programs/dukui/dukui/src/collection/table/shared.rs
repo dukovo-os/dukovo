@@ -80,6 +80,8 @@ pub(super) struct Shared {
     single_sort: Cell<bool>,
     /// Whether the headers open the menu of columns.
     menu: Cell<bool>,
+    /// Whether the header is small and muted.
+    quiet: Cell<bool>,
     /// The room around the rows, which the header leaves at its ends too.
     inset: Cell<Option<Gap>>,
     /// What the table's widget measured, which the header's row lays its
@@ -97,6 +99,7 @@ impl Shared {
             sorting: RefCell::default(),
             single_sort: Cell::new(false),
             menu: Cell::new(false),
+            quiet: Cell::new(false),
             inset: Cell::new(None),
             measured: RefCell::default(),
             dragged: Cell::new(None),
@@ -118,6 +121,14 @@ impl Shared {
 
     pub(super) fn offer_menu(&self) {
         self.menu.set(true);
+    }
+
+    pub(super) fn quiet_header(&self) {
+        self.quiet.set(true);
+    }
+
+    pub(super) fn is_quiet(&self) -> bool {
+        self.quiet.get()
     }
 
     /// Whether the table's widget keeps the layout, as the app does not.

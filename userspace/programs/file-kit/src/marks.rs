@@ -11,6 +11,7 @@
 
 use dukui::{Text, t};
 
+use crate::kinds::Kind;
 use crate::list::{Item, What};
 
 /// The most marks an icon has.
@@ -21,6 +22,8 @@ pub const MOST: usize = 2;
 pub enum Mark {
     /// It is a link: an arrow.
     Link,
+    /// It is a link that leads nowhere: a warning.
+    Broken,
     /// The person may not open it: a barred circle.
     Closed,
     /// It is a program that came from the network, and nobody allowed it to
@@ -38,6 +41,7 @@ impl Mark {
     pub fn icon(self) -> &'static str {
         match self {
             Mark::Link => "emblem-symbolic-link",
+            Mark::Broken => "dialog-warning",
             Mark::Closed => "dialog-blocked",
             Mark::Downloaded => "document-save",
             Mark::Locked => "emblem-locked",
@@ -50,6 +54,7 @@ impl Mark {
     pub fn words(self) -> Text {
         match self {
             Mark::Link => t!("file-kit-mark-link"),
+            Mark::Broken => t!("file-kit-mark-broken"),
             Mark::Closed => t!("file-kit-mark-closed"),
             Mark::Downloaded => t!("file-kit-mark-downloaded"),
             Mark::Locked => t!("file-kit-mark-locked"),
@@ -62,6 +67,7 @@ impl Mark {
 /// link are there once the row was on the screen.
 pub fn of(item: &Item) -> impl Iterator<Item = Mark> + use<> {
     let link = (item.what == What::Link).then_some(Mark::Link);
+    let broken = (item.kind == Kind::BrokenLink).then_some(Mark::Broken);
     let others = item.access().map(|access| {
         let may = access.may;
         [
@@ -72,7 +78,7 @@ pub fn of(item: &Item) -> impl Iterator<Item = Mark> + use<> {
             access.shared.then_some(Mark::Shared),
         ]
     });
-    link.into_iter().chain(others.into_iter().flatten().flatten()).take(MOST)
+    link.into_iter().chain(broken).chain(others.into_iter().flatten().flatten()).take(MOST)
 }
 
 #[cfg(test)]

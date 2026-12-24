@@ -118,6 +118,9 @@ file-kit-line-edit-path = Edit the path
 file-kit-line-open = Open
 file-kit-line-open-in-tab = Open in a new tab
 file-kit-line-open-in-window = Open in a new window
+# These two come after “Open”.
+file-kit-line-in-tab = In a new tab
+file-kit-line-in-window = In a new window
 file-kit-line-open-beside = Open on the other side
 file-kit-line-open-its-folder = Open its folder
 file-kit-line-open-in-terminal = Open in Terminal
@@ -348,6 +351,7 @@ file-kit-drive-failed-why = That did not work with { $drive }: { $why }
 
 ## Marks on an icon.
 file-kit-mark-link = A link
+file-kit-mark-broken = It leads nowhere
 file-kit-mark-closed = You may not open it
 file-kit-mark-downloaded = Downloaded, and not allowed to run yet
 file-kit-mark-locked = You may not change it

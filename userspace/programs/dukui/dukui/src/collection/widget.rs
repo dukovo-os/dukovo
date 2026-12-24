@@ -1128,6 +1128,10 @@ impl AnyWidget for ListWidget {
         if self.entries.len() > 0 { Focus::Stop } else { Focus::None }
     }
 
+    fn awaits_focus(&self) -> bool {
+        true
+    }
+
     fn seeks(&self, event: &Event) -> Option<Vec<usize>> {
         self.pressed_name(event)
     }

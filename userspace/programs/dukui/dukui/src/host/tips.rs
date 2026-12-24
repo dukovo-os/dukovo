@@ -13,10 +13,11 @@
 //! one shows or within 500 ms of one leaving). A tip leaves 100 ms (a card
 //! 300 ms) after the pointer and the focus leave its element, a press hides
 //! it until the pointer or the focus is on another element, and Escape
-//! closes it and does nothing else. A tip is a popup that never has the
-//! keyboard. A tooltip takes no pointer either, which goes through it to
-//! the window; a card takes the pointer, so the person moves into it and
-//! uses its controls, and it stays while the pointer is over it. From the
+//! closes it and does nothing else, but over a menu, which it closes too.
+//! A tip is a popup that never has the keyboard. A tooltip takes no pointer
+//! either, which goes through it to the window; a card takes the pointer,
+//! so the person moves into it and uses its controls, and it stays while
+//! the pointer is over it. From the
 //! keyboard its controls are reached from Show Details, which opens the
 //! card as a popup that grabs and takes the focus, as a popover does
 //! (`WindowHost::show_details`).
@@ -307,13 +308,14 @@ impl WindowHost {
         }
     }
 
-    /// Escape closes the tip that shows. Returns whether one showed, and
-    /// so took the key: one Escape hides a tooltip and closes nothing
-    /// under it.
+    /// Escape closes the tip that shows. Returns whether that is all it
+    /// does: one Escape hides a tooltip and closes nothing under it, but for
+    /// a menu, which a person closes with one Escape whether or not the item
+    /// they are on has its tip yet.
     pub(super) fn tip_escaped<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let shown = self.tips.shown.is_some();
         self.tip_pressed(app);
-        shown
+        shown && !self.a_menu_takes_input()
     }
 
     /// When the next change of the tips is due, if one is, on the host's

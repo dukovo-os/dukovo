@@ -8,7 +8,7 @@
 use dukui::Cx;
 use file_kit::list::News;
 
-use crate::commands::OnList;
+use crate::commands::{AtlasCommand, OnList, Said};
 use crate::listed::{ListId, Listed};
 use crate::pane::{Left, Pane, PaneId};
 use crate::window::Atlas;
@@ -62,8 +62,15 @@ impl Atlas {
 
     fn hear(&mut self, id: PaneId, list: ListId, news: News, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane_mut(id) else { return };
-        if pane.hear(list, news, cx) {
+        let is_read = pane.hear(list, news, cx);
+        let went = pane.went();
+        if is_read {
             self.mark_deleting();
+        }
+        if let Some(path) = went {
+            let docd = self.common.get().docd().clone();
+            let look = async move { docd.thrown(&path).await.map(|thrown| (path, thrown)) };
+            cx.spawn(look, move |found| AtlasCommand::Pane(id, Said::Thrown(found)));
         }
     }
 
