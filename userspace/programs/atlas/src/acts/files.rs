@@ -285,7 +285,9 @@ impl Atlas {
     /// Moves what is chosen to the Trash, after a question if the person
     /// wants one.
     pub(super) fn trash(&mut self, cx: &mut Cx<Atlas>) {
-        if *self.used().place() == Where::Trash {
+        if self.chosen_app().is_some() {
+            self.uninstall(cx);
+        } else if *self.used().place() == Where::Trash {
             // What is there goes for good.
             self.ask_to_delete(cx);
         } else if self.common.get().files().ask_trash {
@@ -300,8 +302,12 @@ impl Atlas {
     }
 
     /// Asks whether what is chosen is to go for good.
-    pub(super) fn ask_to_delete(&mut self, _cx: &mut Cx<Atlas>) {
-        self.question = self.about_chosen(Reply::Delete);
+    pub(super) fn ask_to_delete(&mut self, cx: &mut Cx<Atlas>) {
+        if self.chosen_app().is_some() {
+            self.uninstall(cx);
+        } else {
+            self.question = self.about_chosen(Reply::Delete);
+        }
     }
 
     pub(crate) fn delete_now(&mut self, cx: &mut Cx<Atlas>) {

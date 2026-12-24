@@ -39,8 +39,8 @@ pub fn icons(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 
 fn cell(atlas: &Atlas, id: PaneId, key: &Name, size: f64) -> Element<AtlasCommand> {
     let Some(item) = atlas.row(id, key) else { return Element::empty() };
-    let name = text(cells::name_of(atlas, item));
-    let picture = cells::icon_of(item, size);
+    let name = text(cells::name_of(atlas, id, item));
+    let picture = cells::icon_of(atlas, id, item, size);
     if size <= f64::from(BESIDE) {
         let line = row![picture, name.single_line()].spacing(6.0).align(Align::Center);
         return Inset::of(3.0, 6.0).around(line);

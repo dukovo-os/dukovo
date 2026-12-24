@@ -35,10 +35,10 @@ fn cell(atlas: &Atlas, id: PaneId, key: &Name, size: f64) -> Element<AtlasComman
     let common = atlas.common.get();
     let its_size = words::cell(item, Column::Size, &common, atlas.now);
     let lines = col![
-        text(cells::name_of(atlas, item)).single_line(),
-        text(words::kind(item, &common)).caption().single_line(),
+        text(cells::name_of(atlas, id, item)).single_line(),
+        text(cells::kind_of(atlas, id, item)).caption().single_line(),
         its_size.map(|words| text(words).caption().single_line()),
     ];
-    let tile = row![cells::icon_of(item, size), lines.spacing(0.0)];
+    let tile = row![cells::icon_of(atlas, id, item, size), lines.spacing(0.0)];
     Inset::of(6.0, 8.0).around(tile.spacing(10.0).align(Align::Center))
 }

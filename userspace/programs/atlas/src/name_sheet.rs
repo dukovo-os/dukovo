@@ -115,7 +115,7 @@ impl Atlas {
         match &self.sheet {
             Some(crate::window::Sheet::Name(sheet)) => sheet.is_ready(),
             Some(crate::window::Sheet::Rename(sheet)) => sheet.is_ready(),
-            None => true,
+            Some(crate::window::Sheet::Uninstall(_)) | None => true,
         }
     }
 }

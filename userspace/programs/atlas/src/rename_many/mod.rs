@@ -172,7 +172,7 @@ impl RenameMany {
 
     /// The sheet for `items`, which are in the order of the list.
     #[must_use]
-    pub fn new(items: &[Arc<Item>], _now: DateTime) -> RenameMany {
+    pub fn new(items: &[Arc<Item>]) -> RenameMany {
         let entry = |item: &Arc<Item>| Entry {
             name: item.name.to_string(),
             folder: item.is_folder(),
@@ -292,7 +292,7 @@ impl Atlas {
         let Some(folder) = pane.path().map(str::to_owned) else { return };
         let drive = names::rules(&folder, &self.common.get());
         let listed = pane.keys().iter().map(ToString::to_string).collect();
-        let sheet = RenameMany::new(chosen, self.now).of_folder(&folder, listed, drive);
+        let sheet = RenameMany::new(chosen).of_folder(&folder, listed, drive);
         let number = sheet.sheet;
         let chosen: HashSet<String> = chosen.iter().map(|item| item.name.to_string()).collect();
         cx.spawn_blocking(

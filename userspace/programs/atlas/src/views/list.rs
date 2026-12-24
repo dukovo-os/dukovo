@@ -32,7 +32,7 @@ pub fn list(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 
 fn cell(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let Some(item) = atlas.row(id, key) else { return Element::empty() };
-    let name = text(cells::name_of(atlas, item)).single_line();
-    let line = row![cells::icon_of(item, ICON), name].spacing(6.0).align(Align::Center);
+    let name = text(cells::name_of(atlas, id, item)).single_line();
+    let line = row![cells::icon_of(atlas, id, item, ICON), name].spacing(6.0).align(Align::Center);
     Inset::of(1.0, 6.0).around(line)
 }

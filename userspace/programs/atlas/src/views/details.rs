@@ -53,11 +53,16 @@ fn cell(atlas: &Atlas, id: PaneId, key: &Name, column: Column) -> Option<Element
     let pane = atlas.pane(id)?;
     let item = pane.get(key)?;
     if column == Column::Name {
-        let name = text(cells::name_of(atlas, item)).single_line();
-        return Some(row![cells::icon_of(item, ICON), name].spacing(6.0).align(Align::Center));
+        let name = text(cells::name_of(atlas, id, item)).single_line();
+        return Some(
+            row![cells::icon_of(atlas, id, item, ICON), name].spacing(6.0).align(Align::Center),
+        );
     }
     let common = atlas.common.get();
-    let said = words::cell(item, column, &common, atlas.now);
+    let said = match column {
+        Column::Kind => Some(cells::kind_of(atlas, id, item)),
+        _ => words::cell(item, column, &common, atlas.now),
+    };
     // A folder whose files are still counted has a dash.
     let said =
         said.or_else(|| (column == Column::Size && item.is_folder()).then(|| t!("atlas-dash")));

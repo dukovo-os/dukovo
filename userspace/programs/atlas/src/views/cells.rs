@@ -15,15 +15,22 @@ use file_kit::{kinds, marks};
 use file_work::names::stem_and_ending;
 
 use super::says;
+use crate::apps::Installed;
 use crate::commands::{AtlasCommand, Said};
-use crate::look::{Inset, sized};
+use crate::common::Common;
+use crate::look::{Inset, app_icon, sized};
 use crate::pane::PaneId;
 use crate::window::Atlas;
 use crate::words;
 
-/// The icon of `item`, `points` large, with its marks at the foot: the one
-/// that matters most at its start, a second one at its end.
-pub fn icon_of(item: &Item, points: f64) -> Element<AtlasCommand> {
+/// The icon of `item` in the pane `id`, `points` large, with its marks at
+/// the foot: the one that matters most at its start, a second one at its
+/// end.
+pub fn icon_of(atlas: &Atlas, id: PaneId, item: &Item, points: f64) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    if let Some(app) = atlas.app(&common, id, item) {
+        return app_icon(app.icon.as_ref(), points);
+    }
     // A mark can be read on the smallest icon, and stays a small part of a
     // large one.
     let size = (points / 3.0).clamp(9.0, 32.0);
@@ -34,16 +41,33 @@ pub fn icon_of(item: &Item, points: f64) -> Element<AtlasCommand> {
     })
 }
 
-/// The name of `item` as the settings show it.
-pub fn name_of(atlas: &Atlas, item: &Item) -> Text {
-    let endings = atlas.common.get().files().endings;
-    Text::data(&names::in_row(item, endings))
+/// The name of `item` in the pane `id` as the settings show it, or what
+/// people call the app that it is.
+pub fn name_of(atlas: &Atlas, id: PaneId, item: &Item) -> Text {
+    let common = atlas.common.get();
+    match atlas.app(&common, id, item) {
+        Some(app) => Text::data(&app.name),
+        None => Text::data(&names::in_row(item, common.files().endings)),
+    }
+}
+
+/// The kind of `item` in the pane `id`.
+pub fn kind_of(atlas: &Atlas, id: PaneId, item: &Item) -> Text {
+    let common = atlas.common.get();
+    match atlas.app(&common, id, item) {
+        Some(_) => t!("atlas-kind-app"),
+        None => words::kind(item, &common),
+    }
 }
 
 /// What a reader says of the row `key`, and what typing finds it by: its
 /// whole name.
 pub fn spoken(atlas: &Atlas, id: PaneId, key: &Name) -> Text {
-    atlas.row(id, key).map(|item| Text::data(&names::shown(&item.name))).unwrap_or_else(words::none)
+    let Some(item) = atlas.row(id, key) else { return words::none() };
+    match atlas.app(&atlas.common.get(), id, item) {
+        Some(app) => Text::data(&app.name),
+        None => Text::data(&names::shown(&item.name)),
+    }
 }
 
 /// How the row `key` stands: dimmed while it is cut or hidden, and with what
@@ -84,6 +108,12 @@ pub fn renaming(id: PaneId) -> RowEdit<Atlas, Name, AtlasCommand> {
 }
 
 impl Atlas {
+    /// The installed app that the row `item` of the pane `id` is, if it is
+    /// one.
+    fn app<'a>(&self, common: &'a Common, id: PaneId, item: &Item) -> Option<&'a Installed> {
+        common.apps().get(self.pane(id)?.path()?, &item.name)
+    }
+
     /// How much of `name`, that of the row `key` in the pane `id`, is marked
     /// to be typed over, in bytes: a file's before its ending, and a
     /// folder's whole.

@@ -7,6 +7,7 @@
 use dukui::prelude::*;
 use file_work::plan::Whom;
 
+use super::rights::PropertiesWhom;
 use super::{Properties, PropertiesCommand};
 use crate::questions::Question;
 
@@ -15,8 +16,8 @@ use crate::questions::Question;
 pub(super) enum Front {
     /// Which person or group is to be added.
     Add {
-        /// Which of `to_add` is picked.
-        picked: u64,
+        /// Who of `to_add` is picked.
+        picked: PropertiesWhom,
         /// Who can be added.
         to_add: Vec<Whom>,
     },
@@ -34,14 +35,16 @@ impl Properties {
     }
 
     /// Who is to be added to the list.
-    fn add_dialog(&self, picked: u64, to_add: &[Whom]) -> Dialog<PropertiesCommand> {
-        let words: Vec<Text> = to_add.iter().map(|&whom| self.whom_words(whom)).collect();
+    fn add_dialog(&self, picked: PropertiesWhom, to_add: &[Whom]) -> Dialog<PropertiesCommand> {
+        let offered =
+            to_add.iter().map(|&whom| (PropertiesWhom::from(whom), self.whom_words(whom)));
+        let offered: Vec<_> = offered.collect();
         let heading = t!("atlas-properties-add-who");
         let field = choice(picked, PropertiesCommand::Pick)
-            .of(0..words.len() as u64)
-            .label(move |&at| {
-                let at = usize::try_from(at).ok();
-                at.and_then(|at| words.get(at).cloned()).unwrap_or_else(crate::words::none)
+            .of(offered.iter().map(|(whom, _)| *whom).collect::<Vec<_>>())
+            .label(move |whom| {
+                let found = offered.iter().find(|(offered, _)| offered == whom);
+                found.map_or_else(crate::words::none, |(_, words)| words.clone())
             })
             .combo()
             .into_element()

@@ -10,7 +10,7 @@
 //! written to the disk behind it. When the disk does not take it, what the
 //! file holds counts again and [`Common::unwritten`] says so.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
 
 use dukui::Notification;
@@ -30,6 +30,7 @@ use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
 use settings_file::files::{Files, Look, When};
 
+use crate::apps::{self, Apps};
 use crate::asking::{self, Asked, Asking, At};
 use crate::pane::Pane;
 
@@ -41,6 +42,7 @@ pub struct Common {
     settings: Settings,
     views: Views,
     lately: Lately,
+    apps: Apps,
     drives: Drives,
     /// What the drives are asked for.
     asking: Asking,
@@ -55,6 +57,10 @@ pub struct Common {
     /// what a drag carries, which is no command: whoever is asked for the
     /// place under the pointer is only told the kinds of things that come.
     dragged: RefCell<Option<Dragged>>,
+    /// Whether the person asked for the window with the work, which then
+    /// stays when the work is done. It is noted as that window is made,
+    /// also where one is open and only comes forward.
+    work_asked_for: Cell<bool>,
     unwritten: Option<Text>,
     /// What is still to be written, one after the other: the first is being
     /// written.
@@ -119,6 +125,12 @@ pub enum CommonCommand {
     /// The person's own templates were read.
     #[command(internal)]
     Templates(Vec<Template>),
+    /// An app came, went or was updated.
+    #[command(internal)]
+    AppsChanged,
+    /// The installed apps were read.
+    #[command(internal)]
+    Apps(apps::News),
     /// These paths were cut, or, for none, are no longer.
     #[command(internal)]
     Cut(Vec<String>),
@@ -139,6 +151,7 @@ impl Common {
             settings: Settings::read(&places),
             views: Views::read(&places),
             lately: Lately::read(&places),
+            apps: Apps::new(places.home()),
             drives: Drives::new(uid),
             asking: Asking::default(),
             computer: sysapi::system::host_name().unwrap_or_default(),
@@ -150,6 +163,7 @@ impl Common {
             templates: Template::of_the_system().into(),
             cut: HashSet::new(),
             dragged: RefCell::new(None),
+            work_asked_for: Cell::new(false),
             unwritten: None,
             writes: VecDeque::new(),
         }
@@ -177,6 +191,12 @@ impl Common {
     #[must_use]
     pub fn language(&self) -> &Language {
         &self.language
+    }
+
+    /// The installed apps.
+    #[must_use]
+    pub fn apps(&self) -> &Apps {
+        &self.apps
     }
 
     /// The drives of this computer.
@@ -295,6 +315,17 @@ impl Common {
     #[must_use]
     pub fn dragged(&self) -> Option<Ref<'_, Dragged>> {
         Ref::filter_map(self.dragged.borrow(), Option::as_ref).ok()
+    }
+
+    /// Notes whether the person asked for the window with the work.
+    pub fn note_work_asked_for(&self, asked_for: bool) {
+        self.work_asked_for.set(asked_for);
+    }
+
+    /// Whether the person asked for the window with the work that is open.
+    #[must_use]
+    pub fn is_work_asked_for(&self) -> bool {
+        self.work_asked_for.get()
     }
 
     /// Why a change of the person's was not written, until they read it.
@@ -470,6 +501,8 @@ impl Model for Common {
             CommonCommand::Templates(own) => {
                 self.templates = Template::of_the_system().into_iter().chain(own).collect();
             }
+            CommonCommand::AppsChanged => self.read_apps(cx),
+            CommonCommand::Apps(news) => self.apps.hear(news),
             CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
             CommonCommand::Written(done) => self.written(done, cx),
             CommonCommand::Read => self.unwritten = None,
@@ -481,16 +514,20 @@ impl Model for Common {
         let jobs = subscription::stream("atlas.jobs", move || docd.jobs());
         let docd = self.docd.clone();
         let back = subscription::stream("atlas.back", move || docd.back());
-        subscriptions![
+        let all = subscriptions![
             self.settings.news(CommonCommand::Settings),
             self.drives.news(CommonCommand::Drives),
             jobs.map(CommonCommand::Jobs),
             back.map(CommonCommand::Back),
-        ]
+        ];
+        let apps = self.apps.folders();
+        let apps = apps.map(|folder| watch(folder, |_| CommonCommand::AppsChanged));
+        apps.fold(all, Subscriptions::add)
     }
 
     fn start(&self, cx: &mut ModelCx<Common>) {
         self.read_templates(cx);
+        self.read_apps(cx);
     }
 }
 
@@ -501,5 +538,10 @@ impl Common {
         // Most have none, and no folder for them.
         let read = move || own_templates(&places, &language).unwrap_or_default();
         cx.spawn_blocking(read, CommonCommand::Templates);
+    }
+
+    /// Reads the installed apps again.
+    fn read_apps(&self, cx: &mut ModelCx<Common>) {
+        cx.spawn_blocking(self.apps.look(), CommonCommand::Apps).replacing("apps");
     }
 }

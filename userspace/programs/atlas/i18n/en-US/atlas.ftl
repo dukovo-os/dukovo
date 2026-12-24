@@ -57,6 +57,7 @@ atlas-free = { $free } of { $all }
 # What a column says.
 atlas-dash = —
 atlas-size-so-far = { $size }…
+atlas-kind-app = App
 atlas-kind-link = Link to { $to }
 atlas-kind-link-gone = Link to { $to }, which is gone
 
@@ -129,6 +130,9 @@ atlas-stopped = Nothing was read, since you stopped waiting
 
 # Starting other programs.
 atlas-no-app = The app could not be started: { $why }
+atlas-app-of-terminal = { $app } has no window. In Terminal, type { $command } to use it.
+atlas-app-without-window = { $app } has no window to open. Other programs use it.
+atlas-app-unread = The files of this app are not whole, so it is not known what to uninstall. Install it again first.
 atlas-no-settings = Settings could not be opened: { $why }
 atlas-no-terminal = Terminal could not be opened: { $why }
 atlas-not-allowed-to-run = The program could not get the right to be run: { $why }
@@ -533,6 +537,11 @@ properties-level-change = Can change
 properties-level-look = Can look
 properties-level-nothing = Nothing
 properties-level-mixed = Mixed
+properties-who-owner = The owner
+properties-who-group = The file's group
+properties-who-others = Everyone else
+properties-who-person = A person
+properties-who-people = A group
 
 ## This computer and the Trash
 

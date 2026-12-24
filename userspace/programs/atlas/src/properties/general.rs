@@ -23,7 +23,7 @@ use super::facts::{self, Origin, Target, Thing};
 use super::parts::{Row, fact, facts, link, pressed};
 use super::work::After;
 use super::{Properties, PropertiesCommand, Sum, checksum};
-use crate::look::{Sign, sign, sized};
+use crate::look::{Sign, app_icon, sign, sized};
 use crate::pane::Left;
 use crate::window::Atlas;
 
@@ -365,6 +365,9 @@ pub(super) fn plain_day(day: Date, today: Date) -> Text {
 /// that name tells, with the link's mark on it.
 fn picture(thing: &Thing) -> Element<PropertiesCommand> {
     let large = |name| sized(icon::decorative(name), ICON);
+    if let Some(app) = &thing.app {
+        return app_icon(app.icon.as_ref(), ICON);
+    }
     if thing.what != What::Link {
         return large(thing.kind.icon());
     }

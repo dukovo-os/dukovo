@@ -75,6 +75,8 @@ pub struct WorkWindow {
     saw_work: bool,
     /// Whether the person did anything here: then it stays open.
     used: bool,
+    /// Whether the person asked for it, and not the work.
+    by_hand: bool,
 }
 
 impl WorkWindow {
@@ -90,8 +92,9 @@ impl WorkWindow {
     /// work is done.
     #[must_use]
     pub fn by_hand(common: Shared<Common>) -> Window<WorkWindow> {
+        common.get().note_work_asked_for(true);
         let docd = common.get().docd().clone();
-        WorkWindow { used: true, ..WorkWindow::new(common, docd) }.framed()
+        WorkWindow { by_hand: true, ..WorkWindow::new(common, docd) }.framed()
     }
 
     /// The window on the work of `common`, which says to `docd` what the
@@ -107,6 +110,7 @@ impl WorkWindow {
             trouble: None,
             saw_work: false,
             used: false,
+            by_hand: false,
         }
     }
 
@@ -124,7 +128,8 @@ impl WorkWindow {
             self.follow_job(row, cx);
         }
         self.keep_a_row_chosen(cx);
-        if self.jobs.is_empty() && self.saw_work && !self.used {
+        let is_kept = self.used || self.common.get().is_work_asked_for();
+        if self.jobs.is_empty() && self.saw_work && !is_kept {
             cx.close_window();
         }
     }
@@ -134,6 +139,9 @@ impl WorkWindow {
     fn follow_job(&mut self, row: &Row, cx: &mut Cx<WorkWindow>) {
         let job = row.doing.id;
         let note = self.notes.entry(job).or_default();
+        if row.state != State::Running {
+            note.speed.rest();
+        }
         match row.state {
             State::Clashes(count) if !note.asked => {
                 note.asked = true;
@@ -355,6 +363,9 @@ impl Component for WorkWindow {
     }
 
     fn start(&self, cx: &mut Cx<WorkWindow>) {
+        // Only a window that opens comes here, and not one that brought
+        // another forward: that one hears of it through `common`.
+        self.common.get().note_work_asked_for(self.by_hand);
         // What the list holds already is followed as each change is.
         cx.spawn(async {}, |()| WorkCommand::Jobs);
     }

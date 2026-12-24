@@ -30,6 +30,7 @@ use crate::questions::Question;
 use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
+use crate::uninstalling::Uninstalling;
 use crate::working::Working;
 
 /// How large a window opens, in points.
@@ -44,6 +45,8 @@ pub enum Sheet {
     Name(NameSheet),
     /// The names of several files.
     Rename(RenameMany),
+    /// Whether an app is to be uninstalled.
+    Uninstall(Uninstalling),
 }
 
 /// One window.
@@ -343,6 +346,7 @@ impl Component for Atlas {
             AtlasCommand::PointLink(path, to) => self.point_link(path, to, cx),
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
+            AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
@@ -357,6 +361,11 @@ impl Component for Atlas {
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
+        if let (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) =
+            (command, &self.sheet)
+        {
+            return sheet.state();
+        }
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
@@ -380,6 +389,10 @@ impl Component for Atlas {
             subscription::changes(&self.common, AtlasCommand::Shared),
             subscription::changes(&self.kept, AtlasCommand::Shared),
             subscription::at(names::next_day(self.now), AtlasCommand::Day),
+            match &self.sheet {
+                Some(Sheet::Uninstall(sheet)) => sheet.looks(),
+                _ => None,
+            },
         ];
         news.chain(self.sidebar.news()).fold(all, Subscriptions::add)
     }
@@ -395,6 +408,7 @@ impl Atlas {
             self.sheet.as_ref().map(|sheet| match sheet {
                 Sheet::Name(sheet) => sheet.dialog(),
                 Sheet::Rename(sheet) => sheet.dialog(),
+                Sheet::Uninstall(sheet) => sheet.dialog(),
             })
         })
     }

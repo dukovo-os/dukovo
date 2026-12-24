@@ -15,7 +15,7 @@ description = "Shows in Atlas what the link leads to."
 
 [commands.level]
 description = "What a line of the list may do."
-args = [{ name = "line", type = "u64", description = "The line." }, { name = "value", type = "properties-level", description = "What it may." }]
+args = [{ name = "whom", type = "properties-whom", description = "Whom the line is about." }, { name = "value", type = "properties-level", description = "What it may." }]
 value = "value"
 
 [commands.run]
@@ -38,7 +38,7 @@ description = "Asks who is to be added to the list."
 
 [commands.pick]
 description = "This one of those that can be added."
-args = [{ name = "value", type = "u64" }]
+args = [{ name = "value", type = "properties-whom" }]
 value = "value"
 
 [commands.add]
@@ -142,3 +142,9 @@ variants = ["change", "look", "nothing", "mixed"]
 
 [types.properties-page]
 variants = ["general", "rights"]
+
+[types.properties-who]
+variants = ["owner", "group", "others", "person", "people"]
+
+[types.properties-whom]
+fields = [{ name = "who", type = "properties-who" }, { name = "number", type = "u32" }]

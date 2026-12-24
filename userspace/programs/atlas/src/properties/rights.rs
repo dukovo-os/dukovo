@@ -25,6 +25,45 @@ const WHO_ICON: f64 = 22.0;
 /// The narrowest the box of a line's choice is, in points.
 const CHOICE: f64 = 150.0;
 
+/// Whom a line of the list is about, as a command names them. The line's
+/// place would not do: the list can change on the disk while its choice is
+/// open, and the place is another's then.
+#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PropertiesWhom {
+    /// The file's own, or somebody by their number.
+    who: PropertiesWho,
+    /// The number of the person or the group, and else 0.
+    number: u32,
+}
+
+/// What [`PropertiesWhom`] names.
+#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertiesWho {
+    /// The file's owner.
+    Owner,
+    /// The file's group.
+    Group,
+    /// Everyone else.
+    Others,
+    /// A person of the access list.
+    Person,
+    /// A group of the access list.
+    People,
+}
+
+impl From<Whom> for PropertiesWhom {
+    fn from(whom: Whom) -> PropertiesWhom {
+        let (who, number) = match whom {
+            Whom::Owner => (PropertiesWho::Owner, 0),
+            Whom::Group => (PropertiesWho::Group, 0),
+            Whom::Others => (PropertiesWho::Others, 0),
+            Whom::Person(uid) => (PropertiesWho::Person, uid),
+            Whom::People(gid) => (PropertiesWho::People, gid),
+        };
+        PropertiesWhom { who, number }
+    }
+}
+
 /// What a line of the list may do, as its box offers it.
 #[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropertiesLevel {
@@ -115,7 +154,7 @@ impl Properties {
         let sentences = col(self.sentences()).spacing(Space::Tight);
         let lines = self.lines();
         let rows = lines.iter().enumerate();
-        let list = framed(rows.map(|(at, line)| self.line_of(at, *line).key(at)));
+        let list = framed(rows.map(|(at, line)| self.line_of(*line).key(at)));
         let add = row![button(PropertiesCommand::AddPerson)];
         col![sentences, line(), list, add, line(), self.for_all(), self.detailed_rights()]
             .spacing(7.0)
@@ -182,7 +221,7 @@ impl Properties {
     }
 
     /// One line of the list: who, what they are, and what they may do.
-    fn line_of(&self, at: usize, line: Line) -> Element<PropertiesCommand> {
+    fn line_of(&self, line: Line) -> Element<PropertiesCommand> {
         let Some(read) = &self.read else { return Element::empty() };
         let items = self.owned();
         let first = items.first();
@@ -214,11 +253,11 @@ impl Properties {
         let value = if line.whom == Whom::Owner {
             text(level.words()).caption().into_element()
         } else {
-            let line_number = at as u64;
+            let whom = line.whom.into();
             let mut offered =
                 vec![PropertiesLevel::Change, PropertiesLevel::Look, PropertiesLevel::Nothing];
             offered.extend((level == PropertiesLevel::Mixed).then_some(PropertiesLevel::Mixed));
-            choice(level, move |value| PropertiesCommand::Level { line: line_number, value })
+            choice(level, move |value| PropertiesCommand::Level { whom, value })
                 .of(offered)
                 .label(|level| level.words())
                 .combo()
@@ -272,10 +311,16 @@ impl Properties {
         }
     }
 
-    /// The line `line` may do what `level` says.
-    pub(super) fn set_level(&mut self, line: u64, level: PropertiesLevel, cx: &mut Cx<Properties>) {
+    /// Whom the list has under `whom` may do what `level` says. Nothing
+    /// changes for one who is no longer in it.
+    pub(super) fn set_level(
+        &mut self,
+        whom: PropertiesWhom,
+        level: PropertiesLevel,
+        cx: &mut Cx<Properties>,
+    ) {
         let lines = self.lines();
-        let line = usize::try_from(line).ok().and_then(|line| lines.get(line));
+        let line = lines.iter().find(|line| PropertiesWhom::from(line.whom) == whom);
         if let (Some(line), Some(may)) = (line, level.may()) {
             self.change(access::give(line.whom, may, self.everything_inside), cx);
         }
@@ -331,22 +376,24 @@ impl Properties {
     /// Asks who is to be added, if anyone can be.
     pub(super) fn ask_whom(&mut self) {
         let to_add = self.to_add();
-        if !to_add.is_empty() {
-            self.front = Some(Front::Add { picked: 0, to_add });
+        if let Some(&first) = to_add.first() {
+            self.front = Some(Front::Add { picked: first.into(), to_add });
         }
     }
 
     /// Notes who is picked in the dialog.
-    pub(super) fn pick(&mut self, pick: u64) {
+    pub(super) fn pick(&mut self, pick: PropertiesWhom) {
         if let Some(Front::Add { picked, .. }) = &mut self.front {
             *picked = pick;
         }
     }
 
-    /// Adds the one who was picked, who may look.
+    /// Adds the one who was picked, who may look. One who came into the list
+    /// meanwhile keeps what they may do there.
     pub(super) fn add(&mut self, cx: &mut Cx<Properties>) {
-        let Some(Front::Add { picked, to_add }) = self.front.take() else { return };
-        if let Some(&whom) = usize::try_from(picked).ok().and_then(|at| to_add.get(at)) {
+        let Some(Front::Add { picked, .. }) = self.front.take() else { return };
+        let mut to_add = self.to_add().into_iter();
+        if let Some(whom) = to_add.find(|&whom| PropertiesWhom::from(whom) == picked) {
             self.change(access::give(whom, May::Read, self.everything_inside), cx);
         }
     }

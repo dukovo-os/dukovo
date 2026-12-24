@@ -33,13 +33,13 @@ fn wide(atlas: &Atlas, id: PaneId, key: &Name, size: f64) -> Element<AtlasComman
         text(words).caption().single_line()
     };
     let start = col![
-        text(cells::name_of(atlas, item)).single_line(),
-        text(words::kind(item, &common)).caption().single_line(),
+        text(cells::name_of(atlas, id, item)).single_line(),
+        text(cells::kind_of(atlas, id, item)).caption().single_line(),
     ];
     let when = if item.trashed.is_some() { Column::Deleted } else { Column::Changed };
     let end = col![fact(when), fact(Column::Size)].align(Align::End);
     let line = row![
-        cells::icon_of(item, size),
+        cells::icon_of(atlas, id, item, size),
         start.spacing(0.0).width(Length::Fill).shrink_priority(1),
         end.spacing(0.0),
     ];

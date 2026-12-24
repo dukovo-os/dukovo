@@ -29,6 +29,7 @@ use file_kit::views;
 use file_kit::work::{Failure, Step};
 use file_work::plan::Act;
 use settings_file::files::{Files, Look};
+use uninstall::Data;
 
 use crate::acts::Paste;
 use crate::address::beneath::Beneath;
@@ -39,6 +40,7 @@ use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
 use crate::sidebar::OnSidebar;
 use crate::tabs::TabId;
+use crate::uninstalling::OnUninstall;
 
 /// What reaches a window.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +90,8 @@ pub enum AtlasCommand {
     Sheet(OnSheet),
     /// Something with the names of several files.
     Names(OnNames),
+    /// Something in the sheet that uninstalls an app.
+    Uninstalling(OnUninstall),
     /// The program with this number, which uses a drive that is to be
     /// ejected, has a window, or has none.
     HasWindow(u32, bool),
@@ -286,6 +290,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Reply(..) => "atlas.reply",
             AtlasCommand::Sheet(_) => "atlas.sheet",
             AtlasCommand::Names(_) => "atlas.names",
+            AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Pane(..) => "atlas.pane",
             AtlasCommand::Tab(..) => "atlas.tab",
             AtlasCommand::Sidebar(_) => "atlas.sidebar",
@@ -323,6 +328,15 @@ impl Commands for AtlasCommand {
         ) {
             return Attributes::new();
         }
+        match self {
+            AtlasCommand::Uninstalling(OnUninstall::Go { everyones: true }) => {
+                return Attributes::new().icon("shield");
+            }
+            AtlasCommand::Uninstalling(OnUninstall::Go { .. } | OnUninstall::Leave) => {
+                return Attributes::new();
+            }
+            _ => {}
+        }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
         match does.icon() {
@@ -340,6 +354,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Done) => Some(t!("atlas-sheet-done")),
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),
+            AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
@@ -372,6 +387,12 @@ impl SetsValue<String> for AtlasCommand {
             }
             other => other,
         }
+    }
+}
+
+impl SetsValue<Data> for AtlasCommand {
+    fn with_value(self, value: Data) -> AtlasCommand {
+        AtlasCommand::Uninstalling(OnUninstall::Data(value))
     }
 }
 

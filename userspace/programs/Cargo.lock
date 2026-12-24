@@ -389,11 +389,18 @@ dependencies = [
 name = "atlas"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
+ "acl",
  "dukui",
  "file-kit",
  "file-work",
+ "libc",
+ "manifest",
+ "serde_json",
  "settings-file",
+ "sha2 0.10.9",
  "sysapi",
+ "uninstall",
 ]
 
 [[package]]

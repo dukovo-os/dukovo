@@ -43,7 +43,7 @@ use access::Bit;
 use facts::Thing;
 use front::Front;
 use people::People;
-use rights::PropertiesLevel;
+use rights::{PropertiesLevel, PropertiesWhom};
 
 /// What the window is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,8 +126,6 @@ pub struct Properties {
     /// By what the drives tell this window from the others.
     asker: Asker,
     accounts: Accounts,
-    /// The folders whose own folders are apps.
-    apps: Vec<String>,
     page: PropertiesPage,
     /// What was read, none before the first reading ended.
     read: Option<Read>,
@@ -231,8 +229,8 @@ pub enum PropertiesCommand {
     ShowTarget,
     /// What a line of the list may do.
     Level {
-        /// The line.
-        line: u64,
+        /// Whom the line is about.
+        whom: PropertiesWhom,
         /// What it may.
         #[value]
         value: PropertiesLevel,
@@ -255,7 +253,7 @@ pub enum PropertiesCommand {
     /// Asks who is to be added to the list.
     AddPerson,
     /// This one of those that can be added.
-    Pick(u64),
+    Pick(PropertiesWhom),
     /// Adds the one that was picked.
     Add,
     /// Closes the dialog in front.
@@ -283,10 +281,7 @@ impl Properties {
     pub fn window(common: Shared<Common>, of: Of, now: DateTime) -> Window<Properties> {
         let docd = common.get().docd().clone();
         let accounts = Accounts { passwd: accounts::PASSWD.into(), group: accounts::GROUP.into() };
-        let home = common.get().places().home().to_owned();
-        let apps = vec!["/applications".to_owned(), file_work::join(&home, "applications")];
-        let properties =
-            Properties::new(common, of, now, docd, sysapi::process::uid(), accounts, apps);
+        let properties = Properties::new(common, of, now, docd, sysapi::process::uid(), accounts);
         let (width, height) = properties.size();
         Window::new(properties).size(width, height).min_size(360.0, 320.0)
     }
@@ -298,7 +293,6 @@ impl Properties {
         docd: Docd,
         me: u32,
         accounts: Accounts,
-        apps: Vec<String>,
     ) -> Properties {
         let subject = match of {
             Of::Drive(device) => Subject::Drive(device),
@@ -315,7 +309,6 @@ impl Properties {
             me,
             asker: Asker::default(),
             accounts,
-            apps,
             page: PropertiesPage::General,
             read: None,
             reading: false,
@@ -370,7 +363,8 @@ impl Properties {
             return;
         }
         self.reading = true;
-        let (paths, apps, accounts) = (self.paths(), self.apps.clone(), self.accounts.clone());
+        let (paths, accounts) = (self.paths(), self.accounts.clone());
+        let home = self.common.get().places().home().to_owned();
         let trash = match &self.subject {
             Subject::Drive(device) => self.trash_folder(device),
             Subject::Files(_) => None,
@@ -382,7 +376,7 @@ impl Properties {
             };
             Box::new(Read {
                 beside: folder.map_or_else(Vec::new, facts::beside),
-                things: facts::read(&paths, &apps),
+                things: facts::read(&paths, &home),
                 people: People::read(&accounts.passwd, &accounts.group),
                 trash: trash.map_or(0, |folder| crate::paths::taken(&folder)),
             })
@@ -508,7 +502,7 @@ impl Properties {
 
     fn run_more(&mut self, command: PropertiesCommand, cx: &mut Cx<Properties>) {
         match command {
-            PropertiesCommand::Level { line, value } => self.set_level(line, value, cx),
+            PropertiesCommand::Level { whom, value } => self.set_level(whom, value, cx),
             PropertiesCommand::Run(run) => self.set_run(run, cx),
             PropertiesCommand::Inside(inside) => self.set_inside(inside, cx),
             PropertiesCommand::Detailed(detailed) => self.detailed = detailed,

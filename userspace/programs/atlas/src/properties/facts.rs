@@ -16,20 +16,17 @@ use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
 use file_work::plan::{Item, Moment, Seen};
-use file_work::{join, split};
+use file_work::{join, places, split};
 use sysapi::dir::Dir;
 use sysapi::fs::Link;
 
 use super::access::Owned;
+use crate::apps::{self, Installed};
 
 /// The attribute with the address a file was downloaded from.
 pub const ORIGIN: &str = "user.xdg.origin.url";
 /// The one with the zone it came from, as Windows writes it.
 pub const ZONE: &str = "user.Zone.Identifier";
-/// The file of an app's folder that says what the app is.
-const MANIFEST: &str = "manifest.json";
-/// The longest manifest that is read.
-const MANIFEST_MAX: u64 = 1 << 20;
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,15 +48,6 @@ pub enum Origin {
     Host(String),
     /// Some computer that the mark does not name.
     Network,
-}
-
-/// What the manifest of an app's folder says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct App {
-    /// Its version.
-    pub version: String,
-    /// Who publishes it.
-    pub publisher: String,
 }
 
 /// One file or folder as it is now.
@@ -90,7 +78,7 @@ pub struct Thing {
     /// Where it came from, for a download.
     pub origin: Option<Origin>,
     /// What app it is, for an app's folder.
-    pub app: Option<App>,
+    pub app: Option<Installed>,
 }
 
 impl Thing {
@@ -125,11 +113,11 @@ pub fn beside(folder: &str) -> Vec<(String, bool)> {
     entries.map(entry).collect()
 }
 
-/// What is at each of `paths`, but for those where nothing is. A folder right
-/// in one of `apps` can be an app.
+/// What is at each of `paths`, but for those where nothing is, for the person
+/// whose home is at `home`.
 #[must_use]
-pub fn read(paths: &[String], apps: &[String]) -> Vec<Thing> {
-    paths.iter().filter_map(|path| thing(path, apps)).collect()
+pub fn read(paths: &[String], home: &str) -> Vec<Thing> {
+    paths.iter().filter_map(|path| thing(path, home)).collect()
 }
 
 /// The time of a file, as docd is told it.
@@ -138,7 +126,7 @@ fn moment(seconds: i64, nanoseconds: i64) -> Moment {
 }
 
 /// What is at `path`, unless nothing is.
-fn thing(path: &str, apps: &[String]) -> Option<Thing> {
+fn thing(path: &str, home: &str) -> Option<Thing> {
     let meta = fs::symlink_metadata(path).ok()?;
     let name = split(path).map_or(path, |(_, name)| name).to_owned();
     let what = what(&meta);
@@ -160,8 +148,7 @@ fn thing(path: &str, apps: &[String]) -> Option<Thing> {
         modified: moment(meta.mtime(), meta.mtime_nsec()),
         changed: moment(meta.ctime(), meta.ctime_nsec()),
     };
-    let is_app = what == What::Folder
-        && split(path).is_some_and(|(above, _)| apps.iter().any(|folder| folder == above));
+    let is_app = what == What::Folder && places::is_app(path, home);
     Some(Thing {
         path: path.to_owned(),
         what,
@@ -173,7 +160,7 @@ fn thing(path: &str, apps: &[String]) -> Option<Thing> {
         changed: names::instant(seen.modified),
         opened: names::instant(moment(meta.atime(), meta.atime_nsec())),
         origin: (what == What::File).then(|| origin(path)).flatten(),
-        app: is_app.then(|| app(path)).flatten(),
+        app: is_app.then(|| apps::read(path)).flatten(),
         target,
         name,
     })
@@ -265,19 +252,6 @@ fn host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| names::shown(host).into_owned())
 }
 
-/// What the app in the folder `folder` says of itself.
-fn app(folder: &str) -> Option<App> {
-    let path = join(folder, MANIFEST);
-    if fs::metadata(&path).ok()?.len() > MANIFEST_MAX {
-        return None;
-    }
-    let manifest = manifest::bundle::from_json(&fs::read_to_string(path).ok()?).ok()?;
-    Some(App {
-        version: manifest.version.0,
-        publisher: names::shown(&manifest.publisher.name.0).into_owned(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -296,7 +270,7 @@ mod tests {
         std::os::unix::fs::symlink("docs", scratch.path("to docs")).unwrap();
         std::os::unix::fs::symlink("nowhere", scratch.path("broken")).unwrap();
         let paths = ["docs/a.txt", "to docs", "broken", "gone"].map(|name| scratch.path(name));
-        let all = read(&paths, &[]);
+        let all = read(&paths, "/");
         assert_eq!(all.len(), 3, "what is not there is left out");
         assert_eq!((all[0].what, all[0].kind, all[0].size()), (What::File, Kind::Text, 5));
         assert_eq!(all[1].kind, Kind::LinkToFolder);
@@ -311,7 +285,7 @@ mod tests {
         let scratch = Scratch::new();
         scratch.write("tool", "x");
         fs::set_permissions(scratch.path("tool"), fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(read(&[scratch.path("tool")], &[])[0].kind, Kind::Program);
+        assert_eq!(read(&[scratch.path("tool")], "/")[0].kind, Kind::Program);
     }
 
     #[test]
@@ -320,10 +294,10 @@ mod tests {
         let manifest = manifest::bundle::template("org.example.notes", "Notes", "Example", "MIT");
         scratch.write("applications/notes/manifest.json", &manifest);
         let folder = scratch.path("applications/notes");
-        let found = read(std::slice::from_ref(&folder), &[scratch.path("applications")]);
+        let found = read(std::slice::from_ref(&folder), &scratch.path(""));
         let app = found[0].app.as_ref().unwrap();
         assert_eq!((app.version.as_str(), app.publisher.as_str()), ("0.1.0", "Example"));
-        assert_eq!(read(&[folder], &[])[0].app, None, "elsewhere it is a folder like any");
+        assert_eq!(read(&[folder], "/")[0].app, None, "elsewhere it is a folder like any");
     }
 
     #[test]

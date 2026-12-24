@@ -6,7 +6,7 @@
 //! What a person can do with a file is the same in each view ([`files!`]);
 //! a view says only where the files stand and what is written beside them.
 
-mod cells;
+pub mod cells;
 pub mod columns;
 mod content;
 mod details;

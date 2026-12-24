@@ -157,8 +157,10 @@ impl Atlas {
             self.properties(&About::Chosen, cx);
             return;
         }
-        if self.is_app(item) {
-            self.trouble = programs::app(&item.name).err();
+        let folder = split(&path).map_or("/", |(folder, _)| folder);
+        let app = self.common.get().apps().get(folder, &item.name).cloned();
+        if let Some(app) = app {
+            self.trouble = programs::app(&app).err();
             return;
         }
         match opens(item, &path) {
@@ -182,13 +184,6 @@ impl Atlas {
                 self.question = Some(Question::NothingOpens { name, kind });
             }
         }
-    }
-
-    /// Whether the row `item` of the pane in use is an installed app, whose
-    /// folder has the name of its bundle.
-    fn is_app(&self, item: &Arc<Item>) -> bool {
-        let common = self.common.get();
-        self.around(&common, self.used(), std::slice::from_ref(item), &[]).is_app()
     }
 
     /// Opens the text at `path` in the editor.

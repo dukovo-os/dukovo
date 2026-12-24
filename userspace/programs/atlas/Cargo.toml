@@ -30,6 +30,8 @@ settings-file = { path = "../settings-file" }
 # RustCrypto's SHA-256 (MIT OR Apache-2.0), the checksum of a file.
 sha2 = { version = "0.10.9", default-features = false }
 sysapi = { path = "../sysapi" }
+# The question that uninstalls an app, which the Super menu asks too.
+uninstall = { path = "../uninstall" }
 
 [dev-dependencies]
 # What a docd that a test plays hears and answers.

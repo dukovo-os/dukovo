@@ -6,7 +6,6 @@
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
-use file_kit::kinds;
 use file_kit::list::Item;
 use file_kit::names;
 use file_kit::order::Column;
@@ -14,8 +13,9 @@ use file_kit::order::Column;
 use super::name_of;
 use crate::commands::AtlasCommand;
 use crate::look::{Ground, Inset, ground, sized};
-use crate::pane::Pane;
+use crate::pane::{Pane, PaneId};
 use crate::places;
+use crate::views::cells;
 use crate::window::Atlas;
 use crate::words;
 
@@ -29,7 +29,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
     let chosen = pane.chosen_items();
     let content = match &chosen[..] {
         [] => of_folder(atlas, pane),
-        [item] => of_item(atlas, item),
+        [item] => of_item(atlas, pane.id(), item),
         several => of_several(atlas, pane, several.len()),
     };
     let inside = Inset::of(6.0, 14.0).around(content);
@@ -46,6 +46,16 @@ fn strong() -> TextStyle {
 
 /// An icon, a name with a line under it, and facts in pairs.
 fn put(icon: &str, name: Text, below: Text, facts: Vec<(Text, Text)>) -> Element<AtlasCommand> {
+    beside(sized(icon::decorative(icon), ICON), name, below, facts)
+}
+
+/// The same beside the picture `icon`.
+fn beside(
+    icon: Element<AtlasCommand>,
+    name: Text,
+    below: Text,
+    facts: Vec<(Text, Text)>,
+) -> Element<AtlasCommand> {
     let title = col![text(name).style(strong()).single_line(), text(below).caption().single_line()];
     let pairs = facts.chunks(2).enumerate().map(|(at, pair)| {
         let labels = pair.iter().map(|(label, _)| text(label.clone()).caption().single_line());
@@ -53,9 +63,7 @@ fn put(icon: &str, name: Text, below: Text, facts: Vec<(Text, Text)>) -> Element
         row![keyed(labels), keyed(values)].spacing(Space::Related).key(at)
     });
     let title = title.spacing(Space::Tight).shrink_priority(1);
-    row![sized(icon::decorative(icon), ICON), title, row(pairs).spacing(12.0)]
-        .spacing(12.0)
-        .align(Align::Center)
+    row![icon, title, row(pairs).spacing(12.0)].spacing(12.0).align(Align::Center)
 }
 
 /// `lines` under each other.
@@ -63,15 +71,16 @@ fn keyed(lines: impl Iterator<Item = dukui::Words>) -> Element<AtlasCommand> {
     col(lines.enumerate().map(|(at, line)| line.key(at))).spacing(Space::Tight)
 }
 
-fn of_item(atlas: &Atlas, item: &Item) -> Element<AtlasCommand> {
+fn of_item(atlas: &Atlas, id: PaneId, item: &Item) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let name = Text::data(&names::shown(&item.name));
     let facts = [Column::Changed, Column::Size, Column::Made, Column::Rights];
     let facts = facts.into_iter().filter_map(|column| {
         let value = words::cell(item, column, &common, atlas.now)?;
         Some((words::label(column), value))
     });
-    put(kinds::icon(item), name, words::kind(item, &common), facts.collect())
+    let picture = cells::icon_of(atlas, id, item, ICON);
+    let kind = cells::kind_of(atlas, id, item);
+    beside(picture, cells::spoken(atlas, id, &item.key), kind, facts.collect())
 }
 
 fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand> {

@@ -39,6 +39,11 @@ impl Speed {
         self.last = Some((now, bytes));
     }
 
+    /// The job rests: the time until it goes on again is none of its speed.
+    pub(super) fn rest(&mut self) {
+        self.last = None;
+    }
+
     /// Bytes a second just now, once that can be told.
     pub(super) fn now(&self) -> Option<u64> {
         let count = self.all.len().min(NOW);
@@ -80,5 +85,19 @@ mod tests {
         }
         assert_eq!(speed.shares().len(), KEPT);
         assert_eq!(speed.now(), Some(0));
+    }
+
+    #[test]
+    fn a_rest_does_not_slow_it_down() {
+        let start = DateTime::from(std::time::SystemTime::UNIX_EPOCH);
+        let at = |seconds| start.plus(Duration::from_secs(seconds));
+        let mut speed = Speed::default();
+        speed.sample(at(0), 0);
+        speed.sample(at(1), 100);
+        speed.rest();
+        speed.sample(at(1000), 150);
+        assert_eq!(speed.now(), Some(100), "from now on it is measured again");
+        speed.sample(at(1001), 250);
+        assert_eq!(speed.shares(), [1.0, 1.0]);
     }
 }

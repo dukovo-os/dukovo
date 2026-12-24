@@ -20,7 +20,8 @@ use file_work::lines;
 use file_work::plan::{Act, May, Rights, Whom};
 use file_work::said::{Checked, Ended, How, Left, Why};
 
-use super::{Accounts, Of, Properties};
+use super::rights::PropertiesLevel;
+use super::{Accounts, Of, Properties, PropertiesCommand};
 use crate::common::Common;
 use crate::scratch::Scratch;
 
@@ -104,13 +105,11 @@ fn accounts(scratch: &Scratch) -> Accounts {
 fn window(scratch: &Scratch, of: Of, socket: &str) -> TestApp {
     let common = scratch.common();
     let (accounts, socket) = (accounts(scratch), socket.to_owned());
-    let apps = vec![scratch.path("applications")];
     let app = App::new("org.dukovo.atlas.test").model_with(move || common).window(move || {
         let common = Shared::<Common>::of_app();
         let now = Date::new(2026, 12, 23).unwrap().at(Time::new(21, 0));
         let docd = Docd::new(socket.clone());
-        Properties::new(common, of.clone(), now, docd, ME, accounts.clone(), apps.clone())
-            .into_window()
+        Properties::new(common, of.clone(), now, docd, ME, accounts.clone()).into_window()
     });
     let mut app = TestApp::new(app);
     app.resize(460, 800);
@@ -274,6 +273,29 @@ fn somebody_is_added_to_the_list_and_may_look() {
 }
 
 #[test]
+fn a_choice_for_who_left_the_list_meanwhile_gives_nobody_anything() {
+    let scratch = Scratch::new();
+    scratch.write("docs/a.txt", "a");
+    let docd = Played::new(&scratch, |_| vec![ended(Vec::new())]);
+    let of = Of::Folder(scratch.path("docs/a.txt"));
+    let mut app = window(&scratch, of, &docd.socket);
+    app.click(Role::Tab, "Who may use it");
+    let level =
+        |whom: Whom| PropertiesCommand::Level { whom: whom.into(), value: PropertiesLevel::Change };
+    app.run(level(Whom::Person(1001)));
+    // Nor is one added who cannot be, by now.
+    app.click(Role::Button, "Add a person or group…");
+    app.run(PropertiesCommand::Pick(Whom::Person(sysapi::process::uid()).into()));
+    app.click(Role::Button, "Add");
+    app.settle();
+    assert!(docd.was_left_alone());
+    app.run(level(Whom::Others));
+    let Ask::Do(Work { act, .. }) = docd.asked() else { panic!("no work was asked") };
+    let may = vec![(Whom::Others, May::Change)];
+    assert_eq!(act, Act::Rights(Rights { may, ..Rights::default() }));
+}
+
+#[test]
 fn a_folder_counts_what_it_holds() {
     let scratch = Scratch::new();
     scratch.write("docs/one", "123");
@@ -307,15 +329,8 @@ fn window_of_paths(scratch: &Scratch, paths: &[String]) -> TestApp {
         let common = Shared::<Common>::of_app();
         let now = Date::new(2026, 12, 23).unwrap().at(Time::new(21, 0));
         let of = Of::Folder(paths[0].clone());
-        let mut window = Properties::new(
-            common,
-            of,
-            now,
-            Docd::new(socket.clone()),
-            ME,
-            accounts.clone(),
-            Vec::new(),
-        );
+        let mut window =
+            Properties::new(common, of, now, Docd::new(socket.clone()), ME, accounts.clone());
         window.subject = super::Subject::Files(paths.clone());
         window.into_window()
     });

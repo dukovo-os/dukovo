@@ -208,9 +208,4 @@ impl Atlas {
             self.ask(Act::Point(to), vec![Planned::new(path)], cx);
         }
     }
-
-    /// Asks authd to uninstall the app that is chosen.
-    pub(super) fn uninstall(&mut self, _cx: &mut Cx<Atlas>) {
-        // The question comes with the app's own sheet.
-    }
 }

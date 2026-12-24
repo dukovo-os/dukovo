@@ -17,6 +17,7 @@
 mod acts;
 pub mod address;
 mod app;
+mod apps;
 mod asking;
 pub mod commands;
 pub mod common;
@@ -40,6 +41,7 @@ mod rename_many;
 mod scratch;
 mod sidebar;
 pub mod tabs;
+mod uninstalling;
 mod views;
 mod window;
 mod words;
