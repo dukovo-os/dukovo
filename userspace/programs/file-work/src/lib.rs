@@ -20,6 +20,7 @@ pub mod drives;
 pub mod ledger;
 pub mod lines;
 pub mod names;
+pub mod network;
 pub mod phones;
 pub mod places;
 pub mod plan;

@@ -23,6 +23,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::network::Secret;
+
 /// The descriptor of `/devices/fuse` a server answers through. The kernel's
 /// `INIT` has been answered, with [`DATA_MAX`].
 pub const CONNECTION: i32 = 3;
@@ -98,10 +100,47 @@ impl Folder {
     }
 }
 
+/// The first word of the names in a person's keyring that the server of
+/// `/network` may read, set and remove: the passwords of other computers, and
+/// the passphrases of SSH keys, which ssh(1) keeps there too (ADR 0395).
+pub const SECRETS: [&str; 2] = ["network ", "ssh "];
+
+/// What the server of [`Folder::Network`] asks authd, one thing at a time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Asked {
+    /// The secret of this name in the person's keyring: [`Told::Secret`].
+    Secret(String),
+    /// Keeping a secret there: [`Told::Done`].
+    Keep {
+        /// Its name, which begins with one of [`SECRETS`].
+        name: String,
+        /// The secret.
+        secret: Secret,
+    },
+    /// Removing the secret of this name, if there is one: [`Told::Done`].
+    Forget(String),
+    /// Starting the reader of the person's SSH keys: [`Told::Done`]. The
+    /// descriptor that comes with the line is its end of a connection, its
+    /// [`KEYS`].
+    Keys,
+}
+
+/// The descriptor by which the reader of SSH keys, `remote-files --keys`,
+/// is asked.
+pub const KEYS: i32 = 3;
+
 /// What authd tells a server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Told {
+    /// The secret that was asked for. None if there is none, or the keyring
+    /// is closed.
+    Secret(Option<Secret>),
+    /// What was asked for is done.
+    Done,
+    /// It was not, for this reason, in words for a log.
+    Refused(String),
     /// The person's last session ended. The server writes out what it holds
     /// and ends within [`END_SECONDS`].
     End,
