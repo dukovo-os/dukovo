@@ -1746,6 +1746,8 @@ jobs:
             # Dukovo and once for the tests, which take over 2 GB. dukovo
             # does not pass CARGO_TARGET_DIR on to the tests' build.
             echo "CARGO_BUILD_TARGET_DIR=$RUNNER_TEMP/apps-target"
+            # An app in Rust needs no C compiler (ADR 1241): there is none.
+            echo "DUKOVO_CLANG=/none"
           } >> "$GITHUB_ENV"
 
       - name: Take the developer key
