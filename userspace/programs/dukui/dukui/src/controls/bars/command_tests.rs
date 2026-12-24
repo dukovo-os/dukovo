@@ -188,7 +188,7 @@ impl Component for Files {
             ]
             .into_element(),
             Shape::Ends => command_bar![
-                submenu(Text::verbatim("Folder"), Files::folder_menu),
+                submenu(Text::verbatim("Folder"), |_: &Files| Files::folder_menu()),
                 item(Cmd::Organize),
                 item(Cmd::Share),
             ]
@@ -216,7 +216,7 @@ impl Component for Files {
 }
 
 impl Files {
-    fn folder_menu(&self) -> Menu<Cmd> {
+    fn folder_menu() -> Menu<Cmd> {
         menu![Text::verbatim("Folder"), item(Cmd::NewFolder), item(Cmd::Rename)]
     }
 }
