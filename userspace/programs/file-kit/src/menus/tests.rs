@@ -251,6 +251,22 @@ fn copy_to_offers_the_goals_and_another() {
 }
 
 #[test]
+fn a_menu_of_goals_says_what_it_does_and_its_last_line_how() {
+    let mut parts = Window::in_folder("/users/dana", [file("a.txt")]).around().menu().parts;
+    let mut named = Vec::new();
+    while let Some(part) = parts.pop() {
+        if let Part::More { id, words, parts: inner, .. } = part {
+            if let ("copy-to" | "move-to", Some(Part::Line(last))) = (id, inner.last()) {
+                named.push((said(&words), said(&last.words)));
+            }
+            parts.extend(inner);
+        }
+    }
+    let choose = || "Choose a folder…".to_owned();
+    assert_eq!(named, [("Move to".to_owned(), choose()), ("Copy to".to_owned(), choose())]);
+}
+
+#[test]
 fn the_trash_puts_back_and_empties() {
     let mut item = file("a.txt");
     item.key = "/users/dana/.local/share/Trash/files/a.txt".into();

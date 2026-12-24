@@ -120,8 +120,8 @@ impl Around<'_> {
     /// "More", with "Use as a template" for a file.
     fn more(&self, is_file: bool) -> Part {
         let mut parts = vec![
-            self.sent("copy-to", t!("file-kit-line-copy-to"), Does::CopyInto, Does::CopyTo),
-            self.sent("move-to", t!("file-kit-line-move-to"), Does::MoveInto, Does::MoveTo),
+            self.sent("copy-to", t!("file-kit-line-copy-to-one"), Does::CopyInto, Does::CopyTo),
+            self.sent("move-to", t!("file-kit-line-move-to-one"), Does::MoveInto, Does::MoveTo),
         ];
         parts.extend(self.parts([Does::Duplicate, Does::MakeLink]));
         if is_file {

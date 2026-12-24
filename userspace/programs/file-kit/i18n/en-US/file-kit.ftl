@@ -142,6 +142,9 @@ file-kit-line-copy = Copy
 file-kit-line-paste = Paste
 file-kit-line-paste-into = Paste into it
 file-kit-line-paste-link = Paste as a link
+# Two menus of folders, and the last line of each.
+file-kit-line-copy-to-one = Copy to
+file-kit-line-move-to-one = Move to
 file-kit-line-copy-to = Choose a folder…
 file-kit-line-move-to = Choose a folder…
 file-kit-line-copy-beside = Copy to the other side
