@@ -34,7 +34,9 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::badge;
-use super::look::{Shown, Touch, button_face, control_height, from_start, same_act};
+use super::look::{
+    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+};
 use crate::Choices;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
@@ -565,8 +567,9 @@ impl AnyWidget for ItemWidget {
             let direction = cx.direction();
             let x = from_start(bounds, direction, PADDING, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            let ink = if self.shown.available { Token::Text } else { Token::Muted };
-            laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+            let face = if self.kind.on { Face::Rest } else { self.touch.face() };
+            let ink = face_ink(cx, face, self.shown.available);
+            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
             if let Some(count) = &self.badge {
                 let start = PADDING + laid.size().width + badge::GAP;
                 let left = from_start(bounds, direction, start, badge::width(count));

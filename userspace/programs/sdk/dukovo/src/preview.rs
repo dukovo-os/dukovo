@@ -9,8 +9,9 @@
 //! given the project and closes when its input ends: when this one does, or
 //! at Ctrl+C.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::thread;
 
@@ -33,6 +34,8 @@ const WINDOW: &str = "dukovo-preview";
 const INTERRUPTED: i32 = 130;
 /// How many previews are named when none is called what the person typed.
 const NAMED_MOST: usize = 8;
+/// The longest name of a preview that is said, in characters.
+const NAME_MOST: usize = 100;
 /// The longest text that is said of a program's.
 const TEXT_MOST: usize = 400;
 
@@ -281,21 +284,37 @@ pub fn programs(
             env.say.progress(line.trim());
         }
     };
-    let built = match build_once(project, Wanted::Previews, stop, &news) {
+    let mut built = match build_once(project, Wanted::Previews, stop, &news) {
         Ok(Some(built)) => built,
         Ok(None) => return Ok(None),
         Err(problems) => return Ok(Some(Err(problems))),
     };
-    let mut programs = Vec::new();
+    // Cargo names them as each is done, which differs from run to run.
+    built.programs.sort();
+    let (mut programs, mut known) = (Vec::new(), Known::new());
     for path in built.programs {
         let resources = Some(resources.to_path_buf());
         let program = Program { path, project: project.folder.clone(), resources };
-        let Some(listed) = previews::list(&program, stop).context(running)? else {
+        let Some(mut listed) = previews::list(&program, stop).context(running)? else {
             return Ok(None);
         };
+        add_known(&mut listed, &mut known);
         programs.push((program, listed));
     }
     Ok(Some(Ok(programs)))
+}
+
+/// Previews by their tests and their places in the code.
+type Known = BTreeSet<(String, PathBuf, u32)>;
+
+/// Leaves of the previews `listed` those that are not `known` yet, with names
+/// that can be told. A module that is in the app's library and in its program
+/// has its previews in the tests of both.
+fn add_known(listed: &mut Vec<Listed>, known: &mut Known) {
+    listed.retain(|one| known.insert((one.test.clone(), one.file.clone(), one.line)));
+    for preview in listed {
+        preview.name = printable(&preview.name, NAME_MOST);
+    }
 }
 
 /// What fails when a program with previews does.
@@ -347,5 +366,19 @@ mod tests {
         assert_eq!(error.hint.as_deref(), Some("There are Long titles, Empty, Many notes."));
         let error = choose(&mut Vec::new(), None).unwrap_err();
         assert!(error.hint.unwrap().contains("#[dukui::preview]"));
+    }
+
+    #[test]
+    fn a_preview_in_two_programs_is_one_with_a_name_that_can_be_told() {
+        let listed = |name: &str, line: u32| Listed { line, ..listed("one", name) };
+        let mut known = Known::new();
+        let long = "x".repeat(NAME_MOST + 1);
+        let mut library = vec![listed("a\x1b[2J", 1), listed(&long, 5), listed(&long, 5)];
+        add_known(&mut library, &mut known);
+        let names: Vec<_> = library.iter().map(|one| &*one.name).collect();
+        assert_eq!(names, ["a [2J", &long[1..]]);
+        let mut program = vec![listed(&long, 5), listed(&long, 9)];
+        add_known(&mut program, &mut known);
+        assert_eq!(program.iter().map(|one| one.line).collect::<Vec<_>>(), [9]);
     }
 }

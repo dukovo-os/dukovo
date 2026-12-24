@@ -353,6 +353,8 @@ _~/.local/share/dukovo_
 	SDKs, toolchains and test machines on Linux and Dukovo;
 	_~/Library/Application Support/dukovo_ on macOS,
 	_%LOCALAPPDATA%\\dukovo_ on Windows.
+	The file _computer_ in it holds a number made up for this computer, which
+	tells whether times were taken on it. It is in no bundle.
 
 _~/.config/dukovo_
 	The developer key and the choices, and what was chosen in the preview

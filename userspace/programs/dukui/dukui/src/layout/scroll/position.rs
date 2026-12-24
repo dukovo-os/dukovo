@@ -43,6 +43,39 @@ pub(crate) fn next_page(from: f64, page: f64, stop: f64) -> f64 {
     ((from / page).round() + (stop - from).signum()) * page
 }
 
+/// Which part of what scrolls a check of a preview looks at after another.
+#[cfg(feature = "preview")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageTurn {
+    /// The one at its start.
+    First,
+    /// The one after, but for one far from the start.
+    Next,
+    /// The one at its end.
+    Last,
+}
+
+#[cfg(feature = "preview")]
+impl PageTurn {
+    /// How far from its start [`PageTurn::Next`] shows what scrolls, in
+    /// logical pixels: what comes after is mostly more of the same.
+    const FAR: f64 = 4000.0;
+
+    /// Where it goes along one axis from `at`, when the content scrolls as
+    /// far as `limit` and `view` of it shows. None when it stays.
+    pub(crate) fn from(self, at: f64, limit: f64, view: f64) -> Option<f64> {
+        // What an edge halved shows whole on the next page.
+        let next = at + 0.9 * view;
+        let to = match self {
+            PageTurn::First => 0.0,
+            PageTurn::Next if at + view < PageTurn::FAR => next.min(limit),
+            PageTurn::Next => at,
+            PageTurn::Last => limit,
+        };
+        ((to - at).abs() > super::SLACK).then_some(to)
+    }
+}
+
 /// Where the person has scrolled, as `.on_scroll` tells the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollPosition {

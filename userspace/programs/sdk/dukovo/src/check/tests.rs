@@ -270,10 +270,60 @@ fn fix_takes_away_the_line_of_a_version_that_nothing_reads() {
     assert_eq!(apply(&folder.0, &findings, &|_| ()).unwrap(), 1);
     assert_eq!(std::fs::read_to_string(folder.0.join("bundle.toml")).unwrap(), BUNDLE);
 
-    let bundle = BUNDLE.replace("icon =", "version = \"9.0.0\" # as the web site\nicon =");
-    let folder = project("version-word", &bundle, &[]);
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    let folder = project("version-crlf", &crlf(&bundle), &[]);
     let findings = of_project(&folder.0).unwrap().findings;
-    assert_eq!((findings.len(), &findings[0].edit), (1, &None), "the comment is somebody's");
+    assert_eq!(apply(&folder.0, &findings, &|_| ()).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(folder.0.join("bundle.toml")).unwrap(), crlf(BUNDLE));
+
+    let no_edit = |name: &str, line: &str, why: &str| {
+        let folder = project(name, &BUNDLE.replace("icon =", &format!("{line}\nicon =")), &[]);
+        let findings = of_project(&folder.0).unwrap().findings;
+        assert_eq!((findings.len(), &findings[0].edit), (1, &None), "{why}");
+    };
+    no_edit("version-word", "version = \"9.0.0\" # as the web site", "the comment is somebody's");
+    no_edit("version-long", "version = \"\"\"\n9.0.0\"\"\"", "the rest of it would stay");
+}
+
+#[cfg(unix)]
+#[test]
+fn fix_changes_no_file_through_a_link_and_leaves_the_link() {
+    let shared = BUNDLE.replace("name = ", "nmae = ");
+    let folder = project("link", "", &[("shared.toml", &shared)]);
+    let path = folder.0.join("bundle.toml");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("shared.toml", &path).unwrap();
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert!(findings[0].edit.is_some());
+    assert_eq!(apply(&folder.0, &findings, &|_| panic!("it is said")).unwrap(), 0);
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), shared);
+}
+
+#[test]
+fn fix_makes_no_key_that_is_there_already() {
+    let folder = project("twice", &format!("{BUNDLE}nmae = \"Clock\"\n"), &[]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!(rules(&findings), [("bundle", Level::Error)]);
+    assert_eq!(findings[0].fix.as_deref(), Some("Did you mean `name`?"));
+    assert_eq!(findings[0].edit, None);
+}
+
+#[test]
+fn a_finding_is_shown_without_what_would_steer_the_terminal() {
+    let folder = project("steer", BUNDLE, &[]);
+    let env = Env {
+        say: crate::say::Say::uncolored(crate::say::Form::Lines),
+        home: crate::home::Home::in_folder(&folder.0),
+        here: folder.0.clone(),
+        package: None,
+    };
+    let place = Place::new(&Path::new("src").join("a\x1b[2J.rs"), 3);
+    let finding = Finding::new(Level::Advice, "words", "it says \x07")
+        .at(place)
+        .fixed_by("Take it away:\n\x1b]0;b");
+    let wanted = "advice[words]: it says  \n  src/a [2J.rs:3\n  Take it away:\n   ]0;b";
+    assert_eq!(shown(&env, &finding), wanted);
 }
 
 #[test]

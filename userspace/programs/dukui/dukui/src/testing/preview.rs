@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the test beside each `#[dukui::preview]` does (ADR 1247): it opens
-//! the preview as [`TestApp`] opens an app, waits until it rests, and
-//! compares it with its golden pictures if it keeps any.
+//! the preview as [`TestApp`] opens an app, waits until it rests or only
+//! waits for something itself, and compares it with its golden pictures if
+//! it keeps any.
 //!
 //! With the feature `preview` and the variable `DUKUI_PREVIEW` set, the same
 //! test says what the preview is, runs it alive, or shows it in the variants
@@ -80,6 +81,8 @@ pub fn run_preview<P: Preview>(what: &Previewed, make: fn() -> P) {
         return;
     }
     let mut app = TestApp::new(make().into_app());
+    // It may show how the app waits for something that never comes.
+    app.idle = Some(0);
     app.settle();
     if what.golden {
         let mut golden = golden(Kind::Pictures);

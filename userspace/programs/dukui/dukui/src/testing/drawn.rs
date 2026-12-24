@@ -27,8 +27,10 @@ use reading::tree::{Node, State, Tree};
 
 use super::TestApp;
 use crate::controls::look::{LEAST_CONTRAST, contrast};
+use crate::host::WindowHost;
 use crate::inspector::check::{Culprit, Finding, Rule, called, is_control, named};
 use crate::inspector::read::as_read;
+use crate::layout::PageTurn;
 use crate::window_tree::WindowTree;
 use crate::window_tree::drawn::Seen;
 use crate::window_tree::paint;
@@ -61,12 +63,35 @@ const QUOTED: usize = 48;
 /// points: a few screens, which a picture of takes milliseconds.
 const TALLEST: u32 = 4000;
 
+/// How many pages of what scrolls are looked at between its start and its
+/// end.
+const PAGES_MOST: usize = 8;
+
+/// A finding to report.
+struct Broken {
+    culprit: Culprit,
+    /// Whether it is of something that scrolls.
+    scrolled: bool,
+    finding: report::Finding,
+}
+
 /// What is drawn on one surface: the window's own content, or a popup's or a
 /// dialog's.
 struct Drawing {
     scene: Scene,
     /// Where it is in the window, in logical pixels.
     place: Rect,
+}
+
+impl Drawing {
+    /// Whether all of it is of one color.
+    fn is_blank(&self) -> bool {
+        let (width, height) = (self.place.width(), self.place.height());
+        let picture = golden::draw(&self.scene, width, height, &Renderer::new(), &CallingThread);
+        let mut pixels = picture.data.as_chunks::<4>().0.iter();
+        let first = pixels.next();
+        pixels.all(|pixel| Some(pixel) == first)
+    }
 }
 
 /// Words that a person sees some of.
@@ -80,6 +105,7 @@ struct Said<'d> {
 
 /// What the rules of the picture read.
 struct Sight<'t> {
+    window: &'t WindowHost,
     tree: &'t WindowTree,
     reader: &'t Tree,
     /// The path of each element that shows, by its serial.
@@ -88,36 +114,64 @@ struct Sight<'t> {
 
 impl TestApp {
     /// What is wrong with the window, which is shown with `shown` and
-    /// `rests`: as it is, and as tall as what its scrolls hold, for what is
-    /// scrolled away.
+    /// `rests`: as it is, and with what is scrolled away.
     pub(crate) fn wrong(&mut self, shown: &Shown, rests: bool) -> Vec<report::Finding> {
         let mut found = self.wrong_as_it_is(shown);
-        let mut left_out = 0.0_f64;
-        let tree = self.engine_mut().host.shown_mut().tree_mut();
-        tree.each_scroll(|_, scroll| left_out = left_out.max(scroll.left_out()));
-        if left_out > 0.0 && rests {
+        if rests {
+            self.look_at_the_rest(shown, &mut found);
+        }
+        found.into_iter().map(|broken| broken.finding).collect()
+    }
+
+    /// Adds to `found` what is wrong with what is scrolled away. The window
+    /// is made as tall as what it scrolls, for one picture of it all, and
+    /// what a taller window shows no more of, such as a list of a fixed
+    /// height, goes on page by page, and then to its end. What does not
+    /// scroll is not looked at again: nobody has so tall a window.
+    fn look_at_the_rest(&mut self, shown: &Shown, found: &mut Vec<Broken>) {
+        let left_out = self.engine_mut().host.shown_mut().tree_mut().left_out();
+        if left_out > 0.0 {
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "bounded")]
             let more = (left_out * self.text_size()).ceil().min(f64::from(TALLEST)) as u32;
             self.size.1 = self.size.1.saturating_add(more).min(TALLEST.max(self.size.1));
-            self.apply_look();
-            for (culprit, finding) in self.wrong_as_it_is(shown) {
-                let known = |(at, other): &(Culprit, report::Finding)| {
-                    *at == culprit && other.rule == finding.rule
-                };
-                if !found.iter().any(known) {
-                    found.push((culprit, finding));
-                }
+            self.give_look();
+            if !self.look_again(shown, found) {
+                return;
             }
         }
-        found.into_iter().map(|(_, finding)| finding).collect()
+        let pages = [PageTurn::Next; PAGES_MOST];
+        for turn in [PageTurn::First].into_iter().chain(pages).chain([PageTurn::Last]) {
+            let turned = self.engine_mut().host.shown_mut().tree_mut().turn_pages(turn);
+            if turned && !self.look_again(shown, found) {
+                return;
+            }
+        }
     }
 
-    fn wrong_as_it_is(&mut self, shown: &Shown) -> Vec<(Culprit, report::Finding)> {
+    /// Adds to `found` what else is wrong with what scrolls, once the
+    /// window is at rest again. Returns whether it came to rest.
+    fn look_again(&mut self, shown: &Shown, found: &mut Vec<Broken>) -> bool {
+        if self.try_settle().is_err() {
+            return false;
+        }
+        for broken in self.wrong_as_it_is(shown) {
+            let known = |other: &Broken| {
+                other.culprit == broken.culprit && other.finding.rule == broken.finding.rule
+            };
+            if broken.scrolled && !found.iter().any(known) {
+                found.push(broken);
+            }
+        }
+        true
+    }
+
+    fn wrong_as_it_is(&mut self, shown: &Shown) -> Vec<Broken> {
         let mut found: Vec<(Finding, Level)> =
             self.broken_rules(1.0).into_iter().map(|broken| (broken, Level::Error)).collect();
         let drawings = self.drawings();
-        let tree = self.engine().host.shown().tree();
-        let sight = Sight { tree, reader: self.tree(), paths: tree.shown_paths() };
+        let window = self.engine().host.shown();
+        let tree = window.tree();
+        let sight = Sight { window, tree, reader: self.tree(), paths: tree.shown_paths() };
         let said: Vec<Vec<Said<'_>>> = drawings.iter().map(|drawing| sight.said(drawing)).collect();
         // What is cut only where there is little room is for the developer
         // to weigh; a language with longer words and larger text are for
@@ -132,7 +186,8 @@ impl TestApp {
         let all: Vec<&Said<'_>> = said.iter().flatten().collect();
         let controls = sight.controls();
         found.extend(sight.covered(&controls, &all).into_iter().map(|found| (found, Level::Error)));
-        if shown.allowed == Allowed::Nothing && all.is_empty() && controls.is_empty() {
+        let draws = || tree.has_drawing() && !drawings.iter().all(Drawing::is_blank);
+        if shown.allowed == Allowed::Nothing && all.is_empty() && controls.is_empty() && !draws() {
             found.push((nothing_shows(), Level::Error));
         }
         let numbers = tree.numbered_paths();
@@ -143,7 +198,7 @@ impl TestApp {
                 Culprit::Window => None,
             };
             let made = path.and_then(|path| tree.made_by_app(path));
-            let reported = report::Finding {
+            let told = report::Finding {
                 rule: finding.rule.name().to_owned(),
                 level,
                 what: finding.what,
@@ -151,7 +206,8 @@ impl TestApp {
                 place: path.and_then(|path| tree.place_in_points(path)),
                 made: made.map(|made| (made.file().into(), made.line())),
             };
-            (finding.culprit, reported)
+            let scrolled = path.is_some_and(|path| tree.is_scrolled(path));
+            Broken { culprit: finding.culprit, scrolled, finding: told }
         };
         found.into_iter().map(told).collect()
     }
@@ -195,11 +251,15 @@ impl Sight<'_> {
             }
             let lines = words.lines.iter().filter_map(|line| {
                 let (above, below) = (words.size * ABOVE, words.size * BELOW);
-                let top = line.bottom() - above;
-                let letters = Rect::from_points(
-                    Point::new(line.left(), top),
-                    Point::new(line.right(), line.bottom() + below),
-                );
+                let letters = if line.height() > above {
+                    // A line that is turned has its letters in its width.
+                    *line
+                } else {
+                    Rect::from_points(
+                        Point::new(line.left(), line.bottom() - above),
+                        Point::new(line.right(), line.bottom() + below),
+                    )
+                };
                 let within = |rect: Rect, clip: &Option<Rect>| match clip {
                     Some(clip) => rect.intersect(clip),
                     None => Some(rect),
@@ -249,15 +309,17 @@ impl Sight<'_> {
         let Said { words, path, lines } = said;
         let whole = as_read(&words.whole);
         let what = if let Some(left) = &words.trimmed {
-            if self.tree.tooltip_says(path, &words.whole) {
+            if self.window.tip_says(path, &words.whole) {
                 return None;
             }
-            format!(
-                "{} is all that shows of {}: give the words more room or let them wrap, or say \
-                 them whole in the tooltip",
-                quoted(&as_read(left)),
-                quoted(&whole)
-            )
+            // A text wraps, and the app says what is in its tooltip. The
+            // label of a control does neither.
+            let mend = if self.tree.node(path).is_some_and(|node| node.name == "text") {
+                "give the words more room or let them wrap, or say them whole in the tooltip"
+            } else {
+                "give it more room or shorter words"
+            };
+            format!("{} is all that shows of {}: {mend}", quoted(&as_read(left)), quoted(&whole))
         } else {
             let (line, seen) = lines.iter().find_map(|(line, seen)| match seen {
                 Seen::Cut(seen) => Some((line, seen)),
@@ -355,8 +417,7 @@ impl Sight<'_> {
         let covers = |one: &[usize], other: &[usize], places: [&Rect; 2]| {
             let [one_place, other_place] = places;
             let shared = one_place.intersect(other_place)?;
-            let small = shared.width() <= HAIR || shared.height() <= HAIR;
-            let meant = small
+            let meant = self.tree.apart((one, one_place), (other, other_place), HAIR)
                 || self.tree.end_of(one) != self.tree.end_of(other)
                 || self.tree.may_cover(one, other);
             (!meant).then_some(shared.size)

@@ -352,6 +352,7 @@ where
 /// # Panics
 ///
 /// As [`text_field`].
+#[track_caller]
 pub fn combo_field<C, G, T, M>(
     value: &str,
     make: impl Fn(String) -> G,

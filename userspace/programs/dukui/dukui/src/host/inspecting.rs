@@ -31,6 +31,8 @@ use super::opening::MadeWindow;
 use super::surfaces::FIRST;
 use super::windows::or_logged;
 use super::{AppHost, Beside, Common, News, WindowHost, look};
+use crate::controls::look::same_act;
+use crate::element::Act;
 use crate::ids::{Address, InstanceId};
 use crate::inspector::check::Window as Checked;
 use crate::inspector::record::{Recorder, SystemValue};
@@ -533,8 +535,10 @@ impl<P: Platform> AppHost<P> {
                     tree: &tree,
                     text_size: window.tree.env().text_size,
                     reachable: &window.tree.focusable_numbers(),
+                    parts: &window.tree.numbers_of_focusable_parts(),
                     rooms: &window.tree.rooms_for_a_finger(),
                     given: &window.tree.given_names(),
+                    alike: &window.controls_alike(&self.app),
                     rows: &window.tree.row_numbers(),
                     twinless: window.drags_without_twin(&mut self.app),
                 };
@@ -662,6 +666,23 @@ impl WindowHost {
             }
             _ => None,
         }
+    }
+
+    /// The numbers of the controls that send one command to one component
+    /// or model, those of each command together: such as Save in a bar and
+    /// at the foot of a page.
+    pub(super) fn controls_alike<P: Platform>(&self, app: &Common<P>) -> Vec<Vec<u32>> {
+        let Some(view) = &self.view else { return Vec::new() };
+        let mut found: Vec<(Act, Address, Vec<u32>)> = Vec::new();
+        for (number, path, act) in self.tree.senders() {
+            let Some(to) = app.runtime.address_of(self.root, view, &path, &act) else { continue };
+            let same = found.iter_mut().find(|(other, at, _)| *at == to && same_act(other, &act));
+            match same {
+                Some((_, _, numbers)) => numbers.push(number),
+                None => found.push((act, to, vec![number])),
+            }
+        }
+        found.into_iter().map(|(_, _, numbers)| numbers).collect()
     }
 
     /// The tree a screen reader has of the window, or of the dialog over
