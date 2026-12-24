@@ -26,7 +26,8 @@
 //! runs with the network only as its manifest asks, a clean environment,
 //! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
-//! (`bundles::desktop`, ADR 0841).
+//! (`bundles::desktop`, ADR 0841), and the files it is handed at
+//! `/documents` (`bundles::handed`, ADR 1225).
 //!
 //! A person's app is started so by authd, which `bundle run` asks and then
 //! waits for (`bundles::started`, ADR 1098): this is the runner's part,
@@ -1549,6 +1550,7 @@ mod sandbox {
 
 #[cfg(target_os = "radix")]
 pub(crate) mod sandbox {
+    use std::fs::File;
     use std::io::{BufReader, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
@@ -1557,16 +1559,22 @@ pub(crate) mod sandbox {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
+    use file_work::allow;
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line, tree};
+    use crate::bundles::handed::{self, Handed};
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring};
     use crate::notifyd;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
+    use crate::util;
+
+    /// What a program serves a filesystem by.
+    const FUSE: &str = "/devices/fuse";
 
     /// How long a program whose permission was taken away has to end
     /// after SIGTERM, before SIGKILL.
@@ -1602,11 +1610,12 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
+        let mut documents = files(plan);
         let spares = Spares::new(6).map_err(|e| format!("no slots: {e}"))?;
         let [base, view, given, scratch, child, network] =
             [0, 1, 2, 3, 4, 5].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network };
-        let number = build_and_start(plan, &slots, &links)?;
+        let number = build_and_start(plan, &slots, &links, &mut documents)?;
         drop(spares);
         // Only now: a connection taken while the spares were held could
         // land in one of their slots, which dropping them empties.
@@ -1616,6 +1625,10 @@ pub(crate) mod sandbox {
         if let Some(shown) = plan.shown {
             shown.follow();
         }
+        let documents = documents.map(|(files, root)| {
+            drop(root);
+            files.follow(number)
+        });
         let id = plan.sealed.manifest.full_id();
         let followed = Followed::start(watching, number, plan.given.names.clone(), id);
         let code = wait(number, plan.run.is_some());
@@ -1623,7 +1636,27 @@ pub(crate) mod sandbox {
             run.ended();
         }
         followed.ended();
+        drop(documents);
         Ok(code)
+    }
+
+    /// The filesystem in which the app finds the files it is handed, and the
+    /// folder at its root: for an app that authd started on a desktop.
+    fn files(plan: &Plan<'_>) -> Option<(Handed, OwnedFd)> {
+        plan.shown.and(plan.run)?;
+        let made = File::options().read(true).write(true).open(FUSE).and_then(|served| {
+            let connection = sysapi::kernel::slot_of(&served);
+            let root = sysapi::kernel::new_descriptor(|to| {
+                directory::serve_fuse(&SYS, startup::SLOT_ROOT, connection, to, 0)
+            });
+            let root = root.map_err(sysapi::kernel::io_error)?;
+            Ok((Handed::new(sysapi::process::uid(), served)?, root))
+        });
+        made.inspect_err(|why| no_files(&util::strip_os_error(why))).ok()
+    }
+
+    fn no_files(why: &str) {
+        eprintln!("bundle: the app can be handed no files: {why}");
     }
 
     /// A run that follows bundled, to stop the program when a permission
@@ -1766,6 +1799,7 @@ pub(crate) mod sandbox {
         plan: &Plan<'_>,
         s: &Slots,
         links: &[(String, Vec<u8>)],
+        documents: &mut Option<(Handed, OwnedFd)>,
     ) -> Result<u64, String> {
         // Without the bypass right or control, whatever this program's
         // root has: the view acts for whoever runs it, as the owners and
@@ -1873,13 +1907,35 @@ pub(crate) mod sandbox {
         let notices = std::fs::symlink_metadata(notifyd::APPS_FOLDER)
             .is_ok()
             .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT));
-        for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
+        let attach_folder = |folder: &str, at: &str| -> Result<(), String> {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
                 .map_err(failed(format!("opening {folder}")))?;
             let attached = directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false);
             let _ = capability::delete(&SYS, s.scratch);
-            attached.map_err(failed(format!("attaching {folder}")))?;
+            attached.map_err(failed(format!("attaching {folder}")))
+        };
+        for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
+            attach_folder(folder, at)?;
+        }
+        // The app's first process, by whose number bundled knows it from here
+        // on, and docd what files it has.
+        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
+            .map_err(failed("making its process".into()))?;
+        let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
+        let starting = plan.run.map(|run| run.starting(number)).transpose()?;
+        if let Some((files, root)) = documents {
+            match files.begin(number) {
+                Ok(()) => {
+                    attach_handed(s, handed::AT, root, true)?;
+                    let folder = allow::apps_folder(sysapi::process::uid());
+                    attach_folder(&folder, allow::APPS_AT)?;
+                }
+                Err(why) => {
+                    no_files(&why);
+                    *documents = None;
+                }
+            }
         }
         for (at, target) in links {
             // A name the view has already keeps what it has.
@@ -1889,8 +1945,6 @@ pub(crate) mod sandbox {
         capability::derive(&SYS, s.view, s.given, GIVEN, 0)
             .map_err(failed("narrowing its view".into()))?;
 
-        process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, s.child)
-            .map_err(failed("making its process".into()))?;
         let mut shares = vec![
             (s.given, startup::SLOT_ROOT),
             (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
@@ -1918,8 +1972,6 @@ pub(crate) mod sandbox {
             plan.env,
         );
         let program = sys::slot_of(plan.program.as_raw_fd());
-        let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
-        let starting = plan.run.map(|run| run.starting(number)).transpose()?;
         process::exec(&SYS, s.child, program, &block).map_err(failed("starting it".into()))?;
         drop(starting);
         Ok(number)
