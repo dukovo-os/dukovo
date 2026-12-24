@@ -61,6 +61,7 @@ pub mod procfs;
 pub mod shm;
 pub mod signal_file;
 pub mod socket;
+pub mod still_image;
 pub mod sysfs;
 pub mod timer_file;
 pub mod trace;
@@ -218,6 +219,8 @@ enum Special {
     SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
+    /// A phone's or camera's packets, `/devices/image0` and on (ADR 1232).
+    StillImage,
 }
 
 /// The most bytes of a path an [`Opened`] keeps.
@@ -524,6 +527,7 @@ impl FileObject {
                 Special::SupplyChanges
             }
             Kind::CharDevice if ipmi::is_ipmi(&at.node) => Special::Ipmi,
+            Kind::CharDevice if still_image::opened_of(&at.node).is_some() => Special::StillImage,
             _ => Special::No,
         };
         // The devices are the last kinds: one comparison for the others.
@@ -762,6 +766,15 @@ impl FileObject {
         self.special == Special::Ipmi
     }
 
+    /// The open phone or camera it is, if it is one.
+    pub fn still_image(&self) -> Option<&still_image::Opened> {
+        if self.special == Special::StillImage {
+            still_image::opened_of(&self.at.node)
+        } else {
+            None
+        }
+    }
+
     /// Whether its reads and writes are a pipe's, a socket's, a terminal's
     /// or a device's, not a node's: one comparison, for the paths that
     /// plain files take.
@@ -828,12 +841,16 @@ static ANY_DROPPED: AtomicBool = AtomicBool::new(false);
 /// last description going may hang the terminal up and send signals, and
 /// a display holder's file, whose going passes the front on and may draw
 /// a screen, and an input file, whose going takes the input hub's lock,
-/// are on `dev`, whose drops are light otherwise.
+/// and an open phone or camera, whose buffers go with it, are on `dev`,
+/// whose drops are light otherwise.
 pub fn release(file: FileRef) {
     // Its close is told to the watches of its file, which takes locks
     // and memory: later too.
     let tells = file.flags.load(Ordering::Relaxed) & OPEN_TOLD != 0 && notify::watched();
-    let light = file.tty_handle().is_none() && !file.is_display() && !file.is_input();
+    let light = file.tty_handle().is_none()
+        && !file.is_display()
+        && !file.is_input()
+        && file.still_image().is_none();
     if file.at.mount.light_drops() && light && !tells {
         drop(file);
     } else {

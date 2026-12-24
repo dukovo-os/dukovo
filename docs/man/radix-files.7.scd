@@ -281,7 +281,10 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	*reportd*(8) reads them (*radix-crashes*(4), ADR 0530). On a server
 	whose BMC the kernel reaches, _ipmi0_ takes Linux's IPMI ioctls, to
 	root alone (mode 0600): *bmc*(8) and *ipmitool*(1) use it
-	(*radix-ipmi*(4), ADR 0661). _display_ holds the
+	(*radix-ipmi*(4), ADR 0661). Each phone and camera on USB is
+	_image_*N*, whose reads and writes are the packets of the protocol
+	it speaks, to root alone (mode 0600) and to one program at a time:
+	*phone-files*(8) has it (*radix-image*(4), ADR 1232). _display_ holds the
 	display layer's files: _control_, by which a program draws on the
 	machine's screens, as *consoled*(8) does, root's and the *display*
 	group's (number 13, mode 0660), whose one member is *sessiond*(8)'s

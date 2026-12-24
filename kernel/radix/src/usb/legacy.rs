@@ -531,6 +531,14 @@ impl Legacy {
                 self.hcd.kind()
             );
         }
+        if let Some((image, _)) = plan.image {
+            warn!(
+                "USB: {}: interface {}: phones and cameras on {} controllers are not read yet",
+                Name(self.bus, path),
+                image.interface,
+                self.hcd.kind()
+            );
+        }
         Ok(())
     }
 

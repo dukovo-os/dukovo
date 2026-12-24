@@ -3303,6 +3303,25 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
                     fs::ipmi::control(file, a.request, a.size, copy_in, copy_out)?;
                     0
                 }
+                Target::StillImage(opened) => {
+                    // As the BMC's: a description opened to read only may
+                    // not ask anything of the device.
+                    found.cap.check(ObjectKind::File, Rights::WRITE).map_err(cap_error)?;
+                    let copy_in = |bytes: &mut [u8]| {
+                        if !Arch::copy_from_user(bytes, a.buffer) {
+                            return Err(error(Kernel::BadAddress));
+                        }
+                        Ok(())
+                    };
+                    let copy_out = |bytes: &[u8]| {
+                        if !Arch::copy_to_user(a.buffer, bytes) {
+                            return Err(error(Kernel::BadAddress));
+                        }
+                        Ok(())
+                    };
+                    let request = (a.request, a.argument);
+                    fs::still_image::control(opened, request, a.size, copy_in, copy_out)?
+                }
                 Target::Node if crate::backlight::is_device_file(&file.at.node) => {
                     found.cap.check(ObjectKind::File, Rights::WRITE).map_err(cap_error)?;
                     crate::backlight::control(a.request, a.argument)?;
@@ -4513,6 +4532,8 @@ enum Target<'a> {
     SupplyChanges,
     /// `/devices/ipmi0` (ADR 0661).
     Ipmi,
+    /// A phone's or camera's packets (ADR 1232).
+    StillImage(&'a fs::still_image::Opened),
     /// An event counter (ADR 0613).
     Counter(&'a fs::counter::Counter),
     /// A timer file (ADR 0613).
@@ -4558,6 +4579,8 @@ fn target(file: &FileObject) -> Target<'_> {
         Target::SupplyChanges
     } else if file.is_ipmi() {
         Target::Ipmi
+    } else if let Some(opened) = file.still_image() {
+        Target::StillImage(opened)
     } else if let Some(counter) = file.counter() {
         Target::Counter(counter)
     } else if let Some(timer) = file.timer_file() {
@@ -4672,6 +4695,7 @@ fn read_special(
         Target::Counter(counter) => counter.read(out, non_blocking).map(|n| n as u64),
         Target::TimerFile(timer) => timer.read(out, non_blocking).map(|n| n as u64),
         Target::SignalFile(signals) => signals.read(user, out, non_blocking).map(|n| n as u64),
+        Target::StillImage(opened) => fs::still_image::read(opened, out).map(|n| n as u64),
         Target::ProcessFile | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
         Target::Audio | Target::Node => Ok(0),
     }
@@ -4838,6 +4862,7 @@ fn write_special(
         | Target::SupplyChanges
         | Target::Watch
         | Target::Ipmi => Err(error(Kernel::InvalidArgument)),
+        Target::StillImage(opened) => fs::still_image::write(opened, data).map(|n| n as u64),
         Target::Counter(counter) => counter.write(data, non_blocking).map(|n| n as u64),
         Target::TimerFile(_) | Target::SignalFile(_) | Target::ProcessFile => {
             Err(error(Kernel::InvalidArgument))
