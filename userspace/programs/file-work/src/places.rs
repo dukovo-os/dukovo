@@ -76,6 +76,19 @@ pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     is_in(home, path).then_some(Keeper::Home)
 }
 
+/// The names in `folder` whose [`keeper`] is another than that of all else
+/// in there, which is one's or nobody's.
+#[must_use]
+pub fn names_apart<'a>(folder: &str, home: &'a str) -> Vec<&'a str> {
+    if folder == home_of(folder, home) {
+        return HOME_FOLDERS.to_vec();
+    }
+    // The home of the person who asks, or what it is in.
+    let below = home.strip_prefix(folder).map(|rest| rest.trim_start_matches('/'));
+    let next = below.filter(|_| is_in(home, folder)).and_then(|rest| rest.split('/').next());
+    next.into_iter().collect()
+}
+
 /// Whose `folder` is, for one who would put something in it, or change all
 /// that is in it; none when whoever has the right may.
 #[must_use]
@@ -153,7 +166,7 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keeper, closed, in_the_way, keeper};
+    use super::{HOME_FOLDERS, Keeper, closed, in_the_way, keeper, names_apart};
     use crate::plan::{Act, Item, Rights};
 
     const HOME: &str = "/users/dana";
@@ -246,6 +259,27 @@ mod tests {
         assert_eq!(keeper("/volumes/BIG/homes", home), Some(Keeper::Home));
         assert_eq!(keeper("/volumes/BIG/other", home), None);
         assert_eq!(keeper("/users/sam/documents", home), Some(Keeper::HomeFolder));
+    }
+
+    #[test]
+    fn one_name_tells_for_all_in_a_folder_but_for_a_few() {
+        let homes = [HOME, "/volumes/BIG/homes/dana"];
+        let folders = ["/", "/users", "/users/sam", "/users/sam/documents", "/volumes"];
+        let more = ["/volumes/BIG", "/volumes/BIG/homes", "/volumes/BI", "/shared", "/system"];
+        for home in homes {
+            for folder in folders.iter().chain(&more).copied().chain([home]) {
+                let apart = names_apart(folder, home);
+                let of = |name: &str| keeper(&crate::join(folder, name), home);
+                for name in ["documents", "dana", "sam", "homes", "BIG", "users", "volumes"] {
+                    if of(name) != of("any") {
+                        assert!(apart.contains(&name), "{name} in {folder} for {home}");
+                    }
+                }
+            }
+        }
+        assert_eq!(names_apart("/users/sam", HOME), HOME_FOLDERS);
+        assert_eq!(names_apart("/volumes/BIG", homes[1]), ["homes"]);
+        assert_eq!(names_apart("/shared", HOME), [""; 0]);
     }
 
     #[test]

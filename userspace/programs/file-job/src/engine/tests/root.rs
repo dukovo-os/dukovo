@@ -56,8 +56,13 @@ fn what_is_made_belongs_to_whoever_has_the_folder() {
 fn nobody_else_writes_to_what_root_copied() {
     let mut computer = computer(1);
     let lists = Lists { access: Some(b"access".to_vec()), inherited: Some(b"below".to_vec()) };
-    for path in ["/users/dana/open.toml", "/users/dana/open.d", "/users/dana/open.d/a.toml"] {
-        computer.put(path, if path.ends_with(".d") { folder() } else { file(path) });
+    let text = file("anyone's to write");
+    for (path, what) in [
+        ("/users/dana/open.toml", text.clone()),
+        ("/users/dana/open.d", folder()),
+        ("/users/dana/open.d/a.toml", text),
+    ] {
+        computer.put(path, what);
         computer.give(path, (1000, 1000), 0o777);
         computer.give_lists(path, lists.clone());
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dukui::{Text, t};
 use file_work::ask::Doing;
-use file_work::places::{HOME_FOLDERS, Keeper, closed, in_the_way, keeper};
+use file_work::places::{Keeper, closed, in_the_way, keeper, names_apart};
 use file_work::plan::{Act, Item as Planned};
 
 use super::templates::Template;
@@ -235,14 +235,13 @@ impl<'a> Around<'a> {
     ///
     /// The command bar asks this for each of its buttons, with a hundred
     /// thousand files chosen too. What is in one folder is all one keeper's
-    /// or nobody's, but for a home, where only the folders it was made with
-    /// have one: so a single file tells.
+    /// or nobody's, but for a few names: so a single file tells.
     fn keeper_of_chosen(&self, act: &Act) -> Option<Keeper> {
         let home = self.places.home();
         let folder = self.folder()?;
-        let may_have_one =
-            |item: &&Arc<Item>| folder != home || HOME_FOLDERS.contains(&&*item.name);
-        let item = self.chosen.iter().find(may_have_one)?;
+        let apart = names_apart(folder, home);
+        let is_apart = |item: &&Arc<Item>| apart.contains(&&*item.name);
+        let item = self.chosen.iter().find(is_apart).or(self.chosen.first())?;
         in_the_way(act, &Planned::new(item.path(folder)), home)
     }
 
