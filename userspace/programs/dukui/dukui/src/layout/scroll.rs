@@ -12,8 +12,8 @@
 //! direction leaves the wheel to the scroll around it.
 //!
 //! The bar is a 10 px track with a thumb drawn as a button is, from the
-//! `button.*` tokens; after a touchpad scrolls it is a slim thumb over the
-//! content.
+//! `button.*` tokens, which the pointer drags (`grab`); after a touchpad
+//! scrolls it is a slim thumb over the content.
 //!
 //! `.on_scroll` tells the app where the scroll is as it comes to rest and,
 //! while it moves, four times a second; `.anchor(Edge::Bottom)` keeps a
@@ -37,6 +37,7 @@ mod bar;
 mod coasting;
 mod edge;
 mod follow;
+mod grab;
 mod kinetic;
 mod layer;
 mod position;
@@ -68,6 +69,7 @@ pub(crate) use coasting::Coasting;
 pub(crate) use edge::edge_speed;
 pub(crate) use follow::Follow;
 use follow::Glide;
+use grab::Grab;
 use kinetic::{Kinetic, Released};
 pub(crate) use layer::{pixels, record, rows, thumb_layer};
 pub use position::{Edge, ScrollPosition, Snap};
@@ -209,6 +211,7 @@ impl ElementKind for ScrollKind {
             coasting: Coasting::default(),
             moving_to: None,
             returning: None,
+            grab: None,
             follow: self.follow.clone(),
             glide: None,
             still: false,
@@ -250,6 +253,8 @@ pub(crate) struct ScrollWidget {
     /// Where the window's last run left the scroll, while the content is
     /// too short to scroll there and nobody has scrolled it since.
     returning: Option<Vector>,
+    /// The thumb the pointer drags.
+    grab: Option<Grab>,
     /// What a following scroll's content says.
     follow: Option<Rc<Follow>>,
     /// The way a following scroll is on, while it glides.
@@ -414,7 +419,10 @@ impl AnyWidget for ScrollWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         if let Event::Pointer(pointer) = event {
-            return self.touched(cx, pointer);
+            return match self.bar_pointer(cx, pointer) {
+                Some(handled) => handled,
+                None => self.touched(cx, pointer),
+            };
         }
         let Event::Scroll(scroll) = event else { return Handled::No };
         if scroll.precise() != self.touchpad {
