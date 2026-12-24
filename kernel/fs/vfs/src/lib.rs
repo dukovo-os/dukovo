@@ -908,7 +908,8 @@ pub trait Node: Send + Sync + Any {
     }
 
     /// Makes `name` in this directory a snapshot of the subvolume whose
-    /// top directory is `source`, read-only if `read_only`.
+    /// top directory is `source`, read-only if `read_only`. Fails with
+    /// [`Error::InvalidArgument`] for any other `source`, as Linux does.
     fn snapshot(&self, _name: &str, _source: &NodeRef, _read_only: bool) -> Result<()> {
         Err(Error::NotSupported)
     }
@@ -925,12 +926,13 @@ pub trait Node: Send + Sync + Any {
         Err(Error::NotSupported)
     }
 
-    /// Compares the tree of the read-only subvolume it is in with that of
-    /// the read-only subvolume `parent` is in, on the same filesystem, or
-    /// with nothing (ADR 0462): gives `each` every item one has that the
-    /// other has not, or has with other data, for the keys in `range`, in
-    /// key order, until `each` returns false, which leaves that item for
-    /// the next call. Returns true once the range is done. Fails with
+    /// Compares the tree of the read-only subvolume whose top directory it is
+    /// with that of the read-only subvolume whose top is `parent`, on the same
+    /// filesystem, or with nothing (ADR 0462): gives `each` every item one has
+    /// that the other has not, or has with other data, for the keys in
+    /// `range`, in key order, until `each` returns false, which leaves that
+    /// item for the next call. Returns true once the range is done. Fails with
+    /// [`Error::InvalidArgument`] if either is not a subvolume's top, with
     /// [`Error::NotPermitted`] if either subvolume may change, and with
     /// [`Error::CrossMount`] if `parent` is on another filesystem; a
     /// filesystem with no subvolumes refuses.

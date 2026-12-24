@@ -70,7 +70,7 @@ two changes it, so each block must say who holds it, the way Linux and
   held. Its root item goes with the walk, so a power cut leaves the
   last commit: the subvolume, whole.
 - **The interface.** The directory interface gains `make_subvolume`,
-  `snapshot` (the subvolume that holds a directory, into another
+  `snapshot` (the subvolume whose top a directory is, into another
   directory of the same filesystem, read-only if asked) and
   `remove_subvolume`. `subvolume(8)` is Linux's `btrfs subvolume` with
   `create`, `snapshot [-r]` and `delete`, and its messages.

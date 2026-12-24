@@ -95,6 +95,25 @@ fn rewrite(root: &NodeRef, path: &str, data: Vec<u8>, model: &mut Model) {
 }
 
 #[test]
+fn a_snapshot_s_source_is_a_subvolume_s_top() {
+    let disk = writable(&mkfs_empty(&[]));
+    let fs = mount_rw(&disk);
+    let root = fs.root();
+    let folder = root.create("folder", Kind::Directory, DIR).unwrap();
+    let file = folder.create("file", Kind::File, FILE).unwrap();
+    root.make_subvolume("sub").unwrap();
+    let sub = root.lookup("sub").unwrap();
+    let inner = sub.create("inner", Kind::Directory, DIR).unwrap();
+    for source in [&folder, &file, &inner] {
+        assert_eq!(folder.snapshot("snap", source, false), Err(Error::InvalidArgument));
+        assert_eq!(root.snapshot("snap", source, true), Err(Error::InvalidArgument));
+    }
+    assert!(folder.lookup("snap").is_err() && root.lookup("snap").is_err());
+    folder.snapshot("snap", &sub, false).unwrap();
+    assert_eq!(node(&root, "/folder/snap/inner").kind(), Kind::Directory);
+}
+
+#[test]
 fn a_snapshot_keeps_what_its_source_held_while_both_change() {
     // Blocks of 4 KiB and hundreds of files: the two trees share nodes
     // above their leaves.
