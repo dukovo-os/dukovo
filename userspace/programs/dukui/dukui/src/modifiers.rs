@@ -80,8 +80,9 @@ pub(crate) struct Modifiers {
     pub(crate) popover: Option<crate::popover::Popover>,
     /// The card `.hover_card(..)` shows when the pointer rests.
     pub(crate) hover_card: Option<crate::popover::HoverCard>,
-    /// Whether the element's ground is the window's glass, translucent
-    /// unless the person reduces transparency (`.extend_glass()`).
+    /// Whether the element's ground goes on from the window's frame, in the
+    /// window color unless the person reduces transparency
+    /// (`.extend_glass()`).
     pub(crate) glass: bool,
     /// How changes to its place, size, opacity, offset, scale and rotation
     /// move (`.animate(..)`).

@@ -24,6 +24,8 @@ group-devices = Devices
 group-apps = Apps
 group-date-and-time = Date and time
 group-accessibility = Accessibility
+# What ends a sentence whose last word is a link to a page.
+sentence-end = .
 
 shows-at-once = Changes show at once.
 put-page-back = Put this page back as it was built
@@ -466,7 +468,7 @@ key-clipboard = Clipboard history
 key-half = Half of the screen
 key-notices = Notifications
 key-lock = Lock
-every-key = Every key is on the Shortcuts page
+every-key = See and change every key...
 hard-to-press = If keys are hard to press
 hard-to-press-note = Sticky keys, slow keys and moving the pointer by keyboard are under
 

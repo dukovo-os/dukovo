@@ -28,8 +28,8 @@ use dukui_tokens::Token;
 
 use super::badge;
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, from_start, in_the_middle, paint_icon,
-    same_act, spoken_shortcut, underline,
+    Face, LookState, Shown, Touch, button_face, control_height, from_start, in_the_middle,
+    paint_icon, same_act, spoken_shortcut, underline,
 };
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, Uses};
@@ -51,6 +51,7 @@ const PADDING: f64 = 10.0;
 pub struct Button<C, G> {
     command: G,
     primary: bool,
+    flat: bool,
     icon_only: bool,
     badge: Option<u32>,
     badge_label: Option<Text>,
@@ -67,6 +68,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
     Button {
         command,
         primary: false,
+        flat: false,
         icon_only: false,
         badge: None,
         badge_label: None,
@@ -83,6 +85,15 @@ impl<C, G: Commands> Button<C, G> {
     #[must_use]
     pub fn primary(mut self) -> Button<C, G> {
         self.primary = true;
+        self
+    }
+
+    /// Looks like the row of a list and not like a button, as high as its
+    /// `.content`: for the header of what opens under it in a list. One
+    /// that is `.primary` is the chosen row.
+    #[must_use]
+    pub fn flat(mut self) -> Button<C, G> {
+        self.flat = true;
         self
     }
 
@@ -138,6 +149,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
         let kind = ButtonKind {
             act: Act::new(Rc::new(self.command), C::route()),
             primary: self.primary,
+            flat: self.flat,
             icon_only: self.icon_only,
             badge: self.badge.filter(|count| *count > 0),
             badge_label: self.badge_label,
@@ -152,6 +164,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
 pub(crate) struct ButtonKind {
     act: Act,
     primary: bool,
+    flat: bool,
     icon_only: bool,
     /// The count its badge shows, which is never 0.
     badge: Option<u32>,
@@ -227,9 +240,10 @@ impl AnyWidget for ButtonWidget {
         let (label, available, reason) =
             (self.label.clone(), self.shown.available, self.shown.reason.clone());
         let changed = !same_act(&kind.act, &self.kind.act)
-            || (kind.primary, kind.icon_only, kind.badge, &kind.badge_label)
+            || (kind.primary, kind.flat, kind.icon_only, kind.badge, &kind.badge_label)
                 != (
                     self.kind.primary,
+                    self.kind.flat,
                     self.kind.icon_only,
                     self.kind.badge,
                     &self.kind.badge_label,
@@ -255,8 +269,10 @@ impl AnyWidget for ButtonWidget {
         self.badge = self.kind.badge.map(|count| badge::lay_out(cx, count));
         let badge = self.badge.as_ref().map_or(0.0, |laid| badge::GAP + badge::width(laid));
         if self.has_content {
-            let inner = Size::new((room.max.width - 2.0 * PADDING).max(0.0), height);
+            let most = if self.kind.flat { room.max.height } else { height };
+            let inner = Size::new((room.max.width - 2.0 * PADDING).max(0.0), most);
             let content = cx.measure(0, Constraints::loose(inner));
+            let height = if self.kind.flat { content.height.max(height) } else { height };
             let size = room.fit(Size::new((content.width + 2.0 * PADDING).max(least), height));
             let top = ((size.height - content.height) / 2.0).max(0.0);
             let start = ((size.width - content.width) / 2.0).max(0.0);
@@ -284,13 +300,20 @@ impl AnyWidget for ButtonWidget {
         let bounds = cx.bounds();
         let dim = if self.shown.available { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
-            button_face(
-                cx,
-                painter,
-                bounds,
-                self.face(),
-                self.kind.primary && self.shown.available,
-            );
+            if self.kind.flat {
+                let hovered = matches!(self.face(), Face::Hover | Face::Pressed);
+                let selected = self.kind.primary;
+                let look = LookState { hovered, selected, ..LookState::default() };
+                cx.item(painter, look, bounds);
+            } else {
+                button_face(
+                    cx,
+                    painter,
+                    bounds,
+                    self.face(),
+                    self.kind.primary && self.shown.available,
+                );
+            }
             if self.has_content {
                 cx.paint_children(painter);
                 return;

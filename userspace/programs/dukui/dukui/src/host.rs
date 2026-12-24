@@ -709,6 +709,10 @@ impl WindowHost {
             Event::Configure { size, state, scale, serial, .. } => {
                 self.configured(app, size, state, scale, serial);
             }
+            Event::Room { size, .. } => {
+                self.sizes.room = Some(size);
+                self.take_first_size(app);
+            }
             // A panel's screen is gone, whatever its Close command does.
             Event::Close(_) if self.panel.is_some() => self.close(app),
             Event::Close(_) | Event::Dismissed { .. } => {

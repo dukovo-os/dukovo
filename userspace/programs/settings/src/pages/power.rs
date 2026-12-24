@@ -26,9 +26,11 @@ use crate::store::{Changes, Store, StoreCommand};
 const LOCK_AFTER: Key = Windows("session.lock_after");
 const LOCK_ON_LID: Key = Windows("session.lock_on_lid");
 
-/// The column of the labels and of each of the two boxes beside it.
+/// The column of the labels, each of the two boxes beside it, and a box that
+/// stands there alone.
 const LABELS: f64 = 190.0;
 const BOX: f64 = 190.0;
+const WIDE: f64 = 240.0;
 const BETWEEN: f64 = 12.0;
 
 /// The element that says why the last change was not made.
@@ -274,14 +276,17 @@ fn words_of(of: Sets) -> &'static [&'static str] {
     }
 }
 
-/// A heading, with the shield beside it where it is the computer's.
+/// A heading, with the shield beside it where it is the computer's, and as
+/// much room over and under it as the other pages' headings have.
 pub(super) fn heading<C: Commands>(words: Text, shielded: bool) -> Element<C> {
     let style = TextStyle::body().weight(dukui::Weight::Semibold);
     let title = title(words, style, 2).into_element();
-    if !shielded {
-        return title;
-    }
-    row![title, decorative("shield")].spacing(7.0).align(Align::Center)
+    let title = if shielded {
+        row![title, decorative("shield")].spacing(7.0).align(Align::Center)
+    } else {
+        title
+    };
+    col![Element::empty().height(Length::Fixed(4.0)), title.min_height(24.0)].spacing(0.0)
 }
 
 /// `control` beside the column of the labels.
@@ -328,7 +333,7 @@ impl Power {
             .of(offered.iter().map(u64::to_string))
             .label(|value: &String| after(value.parse().unwrap_or(0)))
             .combo()
-            .width(Length::Fixed(BOX * 2.0));
+            .width(Length::Fixed(WIDE));
         let store = self.store.get();
         let fixed = store.is_fixed(LOCK_AFTER) || store.is_fixed(LOCK_ON_LID);
         // The key rules every sleep, so the box is there without a lid too.
@@ -410,11 +415,11 @@ impl Power {
                 })
             }),
             heading(if self.has.battery { t!("buttons-and-battery") } else { t!("buttons") }, true),
-            labeled(Some(t!("the-power-button")), Self::worded(said, Sets::PowerButton, BOX * 2.0)),
+            labeled(Some(t!("the-power-button")), Self::worded(said, Sets::PowerButton, WIDE)),
             // With 0 the machine does nothing then, whatever is chosen.
             (self.has.battery && percent > 0).then(|| labeled(
                 Some(t!("when-left", percent = percent as f64 / 100.0)),
-                Self::worded(said, Sets::BatteryCriticalDoes, BOX * 2.0),
+                Self::worded(said, Sets::BatteryCriticalDoes, WIDE),
             )),
             labeled(None, text(t!("shield-note")).caption().max_width(BOX * 4.0)),
         ]
@@ -439,7 +444,7 @@ impl Component for Power {
             let words = t!("not-changed", why = why);
             labeled(None, text(words).into_element()).id(REFUSED)
         });
-        col![self.lock(), computer, why].spacing(16.0)
+        col![self.lock(), computer, why].spacing(10.0)
     }
 
     fn command_state(&self, command: &PowerCommand) -> CommandState {

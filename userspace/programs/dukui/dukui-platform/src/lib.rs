@@ -579,6 +579,16 @@ pub enum Event {
         /// [`Platform::present`] takes every configure as it comes.
         serial: Option<u32>,
     },
+    /// The window server has room for a window of `size`, which the bars
+    /// at the screen's edges leave: an app that chooses the window's size
+    /// makes it no larger. It comes before the window's first configure,
+    /// and again when the room changes.
+    Room {
+        /// The window.
+        window: WindowId,
+        /// How large it is at the most, in points.
+        size: Size,
+    },
     /// The person asked to close the window.
     Close(WindowId),
     /// The window server placed the popup at `rect`, in its parent's

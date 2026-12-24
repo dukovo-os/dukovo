@@ -19,9 +19,10 @@ use crate::rows::{Owns, Row};
 use crate::search::{Found, found};
 use crate::store::{Store, StoreCommand};
 
-/// The window's size as it opens, and the least it is made.
-const SIZE: (f64, f64) = (1040.0, 690.0);
-const LEAST: (f64, f64) = (640.0, 480.0);
+/// The window's size as it opens, and the least it is made: low enough in
+/// the largest text for a screen of 600 points, since each page scrolls.
+const SIZE: (f64, f64) = (1026.0, 648.0);
+const LEAST: (f64, f64) = (640.0, 320.0);
 
 /// The width below which the tree is behind a button.
 const NARROW: f64 = 860.0;
@@ -409,10 +410,9 @@ impl Frame {
     fn path(&self) -> Element<WindowCommand> {
         let group = (!self.page.group.is_page()).then(|| self.page.group.title());
         let steps = [Some(t!("settings")), group, Some((self.page.title)())];
-        let steps = steps
-            .into_iter()
-            .flatten()
-            .map(|step| row![Step, text(step).single_line()].spacing(8.0).align(Align::Center));
+        let step = |step| row![Step, text(step).single_line()].spacing(8.0).align(Align::Center);
+        let steps = steps.into_iter().enumerate();
+        let steps = steps.filter_map(|(at, its)| Some(step(its?).key(at)));
         let path = row![decorative("preferences-system"), wrap(steps).spacing(9.0)]
             .spacing(8.0)
             .align(Align::Center)

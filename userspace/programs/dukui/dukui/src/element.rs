@@ -801,8 +801,8 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.hover_card = Some(card))
     }
 
-    /// Has the element's ground be the window's glass: translucent, and
-    /// solid when the person reduces transparency.
+    /// Has the element's ground go on from the window's frame over it: in
+    /// the window color, and plain when the person reduces transparency.
     #[track_caller]
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)

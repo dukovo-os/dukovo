@@ -909,7 +909,9 @@ impl AnyWidget for RowWidget {
         };
         self.kind = kind.clone();
         self.read(cx.env);
-        if words != self.words || icon != self.icon || tree != self.kind.tree {
+        // The row shown has its name in another weight in a pane with groups.
+        let weighed = selected != self.kind.meta.selected && self.kind.grouped;
+        if words != self.words || icon != self.icon || tree != self.kind.tree || weighed {
             cx.relayout();
             cx.accessibility_changed();
         } else if selected != self.kind.meta.selected || available != self.shown.available {

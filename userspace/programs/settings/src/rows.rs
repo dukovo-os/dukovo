@@ -107,7 +107,6 @@ enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choose {
     Box,
-    Under,
     Across,
 }
 
@@ -308,12 +307,6 @@ impl Row {
     #[must_use]
     pub fn dimmed_one(self, key: Key, why: fn(&Store) -> Option<Text>) -> Row {
         Row { dimmed_one: Some((key, why)), ..self }
-    }
-
-    /// A choice as round buttons under each other, for a few long answers.
-    #[must_use]
-    pub fn radio(self) -> Row {
-        self.chosen_as(Choose::Under)
     }
 
     /// A choice as buttons side by side, for a few short answers.
@@ -529,10 +522,11 @@ impl Row {
             }
             Kind::Note(words) => return text(words.clone()).caption().into_element(),
             Kind::Link { lead, words, page } => {
-                let lead = lead.clone().map(|lead| text(lead).into_element());
-                let link = press(Face::Link, words.clone(), WindowCommand::Go(page));
-                let line = lead.into_iter().chain([link.into_element()]);
-                return wrap(line).spacing(Space::Tight);
+                let lead = lead.clone().map(|lead| text(lead).into_element().key("lead"));
+                let end = lead.is_some().then(|| text(t!("sentence-end")));
+                let link = press(Face::Word, words.clone(), WindowCommand::Go(page));
+                let link = row![link, end].spacing(0.0).key("link");
+                return wrap(lead.into_iter().chain([link])).spacing(Space::Tight);
             }
             Kind::Own(own) => {
                 let own = (own.show)(owns).unwrap_or_else(Element::empty);
@@ -544,7 +538,7 @@ impl Row {
                 };
                 return match &self.label {
                     None => own,
-                    Some(label) => labeled(Some(label), own),
+                    Some(label) => labeled_at_the_top(label, own),
                 };
             }
             Kind::Flags { flags, switch } => shown_flags(flags, *switch, store, why.as_ref()),
@@ -565,11 +559,15 @@ impl Row {
         let fixed = self.keys().iter().any(|key| store.is_fixed(*key));
         let one = self.dimmed_one.and_then(|(_, why)| why(store));
         let said = if fixed { Some(t!("fixed")) } else { why.or(one) };
-        let control = match said {
-            Some(why) => col![control, text(why).caption()].spacing(Space::Tight),
-            None => control,
-        };
-        labeled(self.label.as_ref(), control)
+        let row = labeled(self.label.as_ref(), control);
+        match said {
+            // On a line of its own, so that the label stays in line with
+            // the control.
+            Some(why) => {
+                col![row, labeled(None, text(why).caption().into_element())].spacing(Space::Tight)
+            }
+            None => row,
+        }
     }
 
     fn shown_choice(
@@ -591,7 +589,6 @@ impl Row {
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
         match look {
-            Choose::Under => choice.radio().id(key.name()),
             Choose::Across => choice.segmented().id(key.name()),
             Choose::Box => choice.combo().id(key.name()).width(Length::Fixed(COMBO)),
         }
@@ -635,6 +632,14 @@ fn labeled(label: Option<&Text>, control: Element<WindowCommand>) -> Element<Win
     row![label.width(Length::Fixed(LABELS)), col![control].width(Length::Fill)]
         .spacing(BETWEEN)
         .align(Align::Center)
+}
+
+/// `own` beside its `label`, which stands in line with the first of what
+/// may be several lines.
+fn labeled_at_the_top(label: &Text, own: Element<WindowCommand>) -> Element<WindowCommand> {
+    let label = row![text(label.clone())].align(Align::Center).min_height(TARGET);
+    let own = col![row![own].align(Align::Center).min_height(TARGET)].width(Length::Fill);
+    row![label.width(Length::Fixed(LABELS)), own].spacing(BETWEEN).align(Align::Start)
 }
 
 /// Makes the command that gives `key` a value, from a control that is
@@ -717,7 +722,11 @@ fn unit(words: Text) -> Element<WindowCommand> {
 
 /// How many digits after the point tell values `step` apart.
 fn places(step: f64) -> u32 {
-    (0..4).find(|places| (step * 10_f64.powi(*places)).fract().abs() < 1e-9).unwrap_or(4) as u32
+    let whole = |places: &i32| {
+        let moved = step * 10_f64.powi(*places);
+        (moved - moved.round()).abs() < 1e-9
+    };
+    (0..4).find(whole).unwrap_or(4) as u32
 }
 
 impl Slide {
@@ -784,8 +793,9 @@ impl Slide {
         let field = if shows == Shows::Seconds {
             let of = |value: u32| f64::from(value) / 1000.0;
             let range = of(*range.start())..=of(*range.end());
+            let places = places(of(value)).min(2);
             number_field(of(value), move |value: f64| set(((value * 1000.0).round() as u32).into()))
-                .format(NumberFormat::decimal(2).range(range).step(of(step)))
+                .format(NumberFormat::decimal(places).range(range).step(of(step)))
                 .into_element()
         } else if shows == Shows::Percent {
             let of = |value: u32| f64::from(value) / 100.0;
@@ -825,7 +835,9 @@ impl Slide {
                 said(t!("number", value = value), near)
             });
         let set = make();
-        let format = NumberFormat::decimal(places(step)).range(range.clone()).step(step);
+        // "0" and not "0.0", as the slider's thumb says it.
+        let format = NumberFormat::decimal(places(value).min(places(step)));
+        let format = format.range(range.clone()).step(step);
         let field = number_field(value, move |value: f64| set(rounded(value))).format(format);
         (self.ended(track, dukui::Slider::ends), field.into_element())
     }

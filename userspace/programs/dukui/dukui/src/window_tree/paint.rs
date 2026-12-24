@@ -23,6 +23,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use dukui_platform::{Scheme, WindowColor};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Line, Path, Point, Rect, Shape, Size, Vector};
 use dukui_render::painter::Shadow;
@@ -357,20 +358,24 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
     widget.paint(&mut cx, painter);
 }
 
-/// How much of the pane's color the ground of `.extend_glass()` has, so the
-/// window's glass shows through.
-const GLASS_ALPHA: f32 = 0.55;
+/// How much of the window color's intensity the ground of `.extend_glass()`
+/// takes in the light theme, whose frames are paler.
+const GLASS_LIGHT: f32 = 0.7;
 
-/// Fills `place` with the pane's color: translucent over the window's
-/// glass, solid when the person reduces transparency.
+/// Fills `place` with the pane's color, tinted with the window color as
+/// the frame over it is, so that the two are one. It has no tint in high
+/// contrast and when the person reduces transparency.
 fn draw_glass(walk: &PaintWalk<'_>, painter: &mut Painter<'_>, place: Rect, tokens: &Resolved) {
-    let pane = color_named(tokens, Token::Pane.name());
-    let ground = if walk.env.reduce_transparency {
-        pane.with_alpha(1.0)
-    } else {
-        pane.with_alpha(GLASS_ALPHA)
+    let pane = color_named(tokens, Token::Pane.name()).with_alpha(1.0);
+    let WindowColor { rgb: [red, green, blue], intensity } = walk.env.window_color;
+    let share = f32::from(intensity) / 100.0;
+    let share = match walk.env.scheme {
+        _ if walk.env.reduce_transparency => 0.0,
+        Scheme::Dark => share,
+        Scheme::Light => share * GLASS_LIGHT,
+        Scheme::HighContrast => 0.0,
     };
-    painter.fill(&place, ground);
+    painter.fill(&place, Color::mix(pane, Color::rgb8(red, green, blue), share));
 }
 
 /// Draws `node`'s marker, in `color` lightened or darkened as far as 3:1

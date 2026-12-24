@@ -36,7 +36,8 @@ const SHADES: u16 = 20;
 /// How much of what the bar is painted with there is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cover {
-    /// How much of the solid ground lies over the glass, up to 1.
+    /// How much of the solid ground lies under the glass, over the picture
+    /// behind it, up to 1.
     pub solid: f32,
     /// How much of the glass's own shade, tint and light there is, up to 1.
     pub glass: f32,
@@ -98,18 +99,18 @@ impl Glass {
     /// What shows at `down` of the bar's height, from 0 to 1, of the
     /// `picture` that shows behind the glass.
     fn over(&self, cover: Cover, down: f32, picture: [f32; 3]) -> [f32; 3] {
-        let mut seen = picture;
+        let [top, bottom] = self.solid.map(Color::srgb_channels);
+        let solid = [0, 1, 2].map(|at| between(top[at], bottom[at], down));
+        let mut seen = lay(picture, solid, cover.solid);
         for (color, share) in [self.shade, self.tint] {
             seen = lay(seen, color.srgb_channels(), share * cover.glass);
         }
         let [top, middle, below, bottom] = self.shine;
-        seen = if down <= 0.5 {
+        if down <= 0.5 {
             lay(seen, [1.0; 3], between(top, middle, down * 2.0) * cover.glass)
         } else {
             lay(seen, [0.0; 3], between(below, bottom, down * 2.0 - 1.0) * cover.glass)
-        };
-        let [top, bottom] = self.solid.map(Color::srgb_channels);
-        lay(seen, [0, 1, 2].map(|at| between(top[at], bottom[at], down)), cover.solid)
+        }
     }
 }
 
@@ -333,6 +334,23 @@ mod tests {
         assert!(over(2, 100).shade > 0.0);
         for picture in 0..PICTURES.len() {
             assert_eq!(over(picture, 0), Read { ink: Ink::Light, shade: 0.0 }, "{picture}");
+        }
+    }
+
+    #[test]
+    fn a_solid_bar_looks_as_the_glass_does_over_the_solid_ground_whatever_is_behind_it() {
+        for light in [false, true] {
+            let glass = Glass::of(light, (Color::rgb8(29, 78, 148), 0.42));
+            for down in [0.0, 0.3, 0.7, 1.0] {
+                let [top, bottom] = glass.solid.map(Color::srgb_channels);
+                let ground = [0, 1, 2].map(|at| between(top[at], bottom[at], down));
+                let built = glass.over(Cover::of(25), down, ground);
+                for picture in [[0.0; 3], [1.0; 3]] {
+                    let solid = glass.over(Cover::of(0), down, picture);
+                    let near = |(a, b): (&f32, &f32)| (a - b).abs() < 0.001;
+                    assert!(solid.iter().zip(&built).all(near), "{solid:?} is not {built:?}");
+                }
+            }
         }
     }
 

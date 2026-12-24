@@ -26,7 +26,7 @@ use super::power::{heading, labeled};
 use super::{Group, Page};
 use crate::computer::{self, Computer, Outcome};
 use crate::key::Key::{self, Windows};
-use crate::look::{Face, Press, press, title};
+use crate::look::{Face, Press, press};
 use crate::rows::{Row, link, own};
 use crate::store::{Changes, Store, StoreCommand};
 use settings_file::desktop::Labels;
@@ -361,10 +361,10 @@ impl Component for Clock {
         let date = dukui::format::date(today, DateStyle::Full);
         let zone = self.zone.as_deref().map_or_else(|| "UTC".into(), city);
         let large = TextStyle::body().size(34.0);
-        let now = Self::time_in(None).map(|time| title(time, large, 2).into_element());
+        let now = Self::time_in(None).map(|time| text(time).style(large).into_element());
         let top = row![now, text(t!("date-and-city", date = date, city = zone)).caption()]
             .spacing(14.0)
-            .align(Align::Center);
+            .align(Align::Baseline);
         let search = dukui::search_field(&self.typed, ClockCommand::Typed)
             .placeholder(t!("find-zone"))
             .max_length(TYPED_MOST)
@@ -526,7 +526,7 @@ impl Clock {
         })
         .of(Hours::WORDS.map(|(word, _)| word.to_owned()))
         .label(|word: &String| if word == "12" { t!("hours-12") } else { t!("hours-24") })
-        .radio();
+        .segmented();
         let order = formats.date.unwrap_or(DateOrder::MonthFirst);
         let dates = dukui::choice(word_of(&DateOrder::WORDS, &order), |value: String| {
             ClockCommand::Read(DATE, value)

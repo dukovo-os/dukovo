@@ -615,7 +615,9 @@ impl Component for Screens {
             return Element::empty();
         }
         let span = self.store.get().desktop().wallpaper.span;
-        let tick = toggle(span, ScreensCommand::Span);
+        // In the column of the other rows' controls.
+        let before = Element::empty().width(Length::Fixed(190.0));
+        let tick = row![before, toggle(span, ScreensCommand::Span)].spacing(12.0);
         let own = self.screens.iter().enumerate().filter(|_| !span);
         let own = own.map(|(at, screen)| self.own(screen, at));
         col(std::iter::once(tick.into_element()).chain(own)).spacing(10.0)

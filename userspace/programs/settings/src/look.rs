@@ -11,10 +11,11 @@
 use dukui::access::{Action, Node, Role, State};
 use dukui::layout::{Circle, Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui::render::{Painter, Shadow, StrokeStyle};
-use dukui::style::{Color, Gradient, Scheme, Token};
+use dukui::style::{Color, Gradient, Outline, Scheme, Token};
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, KeyCode, KeyPhase,
-    LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase, TextLayout, UpdateCx, Widget,
+    LayoutCx, LookState, PaintCx, PointerButton, PointerEvent, PointerPhase, TextLayout, UpdateCx,
+    Widget,
 };
 use dukui::{Commands, Element, IntoElement, Text, TextStyle};
 use settings_file::desktop::Edge;
@@ -49,8 +50,10 @@ pub(crate) enum Face {
         /// Whether it goes forward.
         forward: bool,
     },
-    /// Words in the color of a link.
+    /// Small words in the color of a link.
     Link,
+    /// Words in the color of a link, as large as those of a sentence.
+    Word,
 }
 
 /// What one of several to choose from looks like.
@@ -213,7 +216,10 @@ impl<C: Commands> Press<C> {
 impl<C: Commands> IntoElement<C> for Press<C> {
     fn into_element(self) -> Element<C> {
         let why = self.dimmed.clone();
+        let orb = matches!(self.face, Face::Orb { .. });
         let pressed = <Pressed<C> as Widget<C>>::element(self);
+        // The window's focus ring follows the outline.
+        let pressed = if orb { pressed.clip(Outline::Circle) } else { pressed };
         match why {
             Some(why) => pressed.description(why),
             None => pressed,
@@ -285,7 +291,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             return;
         }
         self.press = element.clone();
-        if self.press.face == Face::Link {
+        if matches!(self.press.face, Face::Link | Face::Word) {
             cx.relayout();
         }
         cx.repaint();
@@ -295,12 +301,16 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let mut lay = |width| {
             let words = cx.words(&self.press.name);
-            let laid = Words::laid(cx, &words, &TextStyle::caption(), width);
+            let style = match self.press.face {
+                Face::Word => TextStyle::body(),
+                _ => TextStyle::caption(),
+            };
+            let laid = Words::laid(cx, &words, &style, width);
             self.words.insert(laid).size()
         };
         self.size = room.fit(match self.press.face {
             Face::Orb { .. } => Size::new(ORB, ORB),
-            Face::Link => lay(room.max_width()),
+            Face::Link | Face::Word => lay(room.max_width()),
         });
         self.size
     }
@@ -315,17 +325,13 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         let look = Look { lit: self.hovered && self.acts(), down: self.held, chosen: false };
         painter.opacity(dim, |painter| match self.press.face {
             Face::Orb { forward } => orb(cx, painter, bounds, look, forward, self.acts()),
-            Face::Link => {
+            Face::Link | Face::Word => {
                 if let Some(words) = &self.words {
                     let color = if look.lit { Token::LinkHover } else { Token::Link };
                     words.draw(cx, painter, bounds.origin, cx.color(color));
                 }
             }
         });
-        if cx.ringed() {
-            let corner = if matches!(self.press.face, Face::Orb { .. }) { ORB / 2.0 } else { 4.0 };
-            cx.focus_ring(painter, &RoundedRect::new(bounds, corner));
-        }
     }
 
     fn focusable(&self) -> bool {
@@ -353,7 +359,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         node.set_name(self.press.name.clone());
         node.set_role(match self.press.face {
             Face::Orb { .. } => Role::Button,
-            Face::Link => Role::Link,
+            Face::Link | Face::Word => Role::Link,
         });
         if self.acts() {
             node.add_action(Action::Default);
@@ -705,6 +711,9 @@ impl<C: Commands> Widget<C> for Ground {
             Ground::Edge | Ground::Line => {}
             Ground::Picked(chosen) => {
                 painter.fill(&RoundedRect::new(bounds, 4.0), cx.color(Token::Pane));
+                if *chosen {
+                    cx.item(painter, LookState::default().selected(), bounds);
+                }
                 let look = Look { lit: false, down: false, chosen: *chosen };
                 edge(cx, painter, bounds, look);
             }

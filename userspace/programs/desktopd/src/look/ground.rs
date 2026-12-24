@@ -137,21 +137,20 @@ fn bar(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, (edge, transpare
         Glass::of(light, shell::window_color(cx));
     let cover = Cover::of(if cx.reduce_transparency() { 0 } else { transparency });
     let part = cover.glass;
-    if cover.solid < 1.0 {
-        for (color, share) in [shade, tint] {
-            painter.fill(&rect, color.with_alpha(share * part));
-        }
-        let (white, black) = (|share| white(share * part), |share| black(share * part));
-        let shine = down(
-            &rect,
-            [(0.0, white(above)), (0.5, white(middle)), (0.52, black(below)), (1.0, black(bottom))],
-        );
-        painter.fill(&rect, shine);
-    }
+    // Under the glass, so that a solid bar looks as a clear one does.
     if cover.solid > 0.0 {
         let [top, bottom] = solid.map(|color| color.with_alpha(cover.solid));
         painter.fill(&rect, down(&rect, [(0.0, top), (1.0, bottom)]));
     }
+    for (color, share) in [shade, tint] {
+        painter.fill(&rect, color.with_alpha(share * part));
+    }
+    let (lit, dim) = (|share| white(share * part), |share| black(share * part));
+    let shine = down(
+        &rect,
+        [(0.0, lit(above)), (0.5, lit(middle)), (0.52, dim(below)), (1.0, dim(bottom))],
+    );
+    painter.fill(&rect, shine);
     let line =
         if light { white(0.35 * part) } else { Color::rgb8(150, 200, 255).with_alpha(0.25 * part) };
     painter.fill(&along(&rect, edge, 0.0, 1.0), line);

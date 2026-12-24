@@ -976,6 +976,9 @@ impl WindowHost {
                 self.surface_configured(app, window, size, state, serial);
                 None
             }
+            // A surface is as large as its content, which is never the
+            // whole room.
+            PlatformEvent::Room { window, .. } if window != self.id => None,
             PlatformEvent::Close(window) if window != self.id => {
                 if let Some(index) = self.layer_of(window) {
                     self.dismiss(app, index);

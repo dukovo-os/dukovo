@@ -570,16 +570,21 @@ fn close(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     if cx.scheme() == Scheme::HighContrast {
         return button(cx, painter, bounds, state);
     }
-    let shape = RoundedRect::new(bounds, 3.0);
+    // It hangs from the frame's edge, which cuts its upper corners off.
+    let above = Point::new(bounds.left(), bounds.top() - 4.0);
+    let whole = Rect::new(above, Size::new(bounds.width(), bounds.height() + 4.0));
+    let shape = RoundedRect::new(whole, 3.0);
     let line = StrokeStyle::new(1.0);
     let (top, bottom) = if state.lit { ("#ff9d88", "#d8432e") } else { ("#e8826f", "#c0392b") };
     let red = [(0.0, Color::hex(top)), (1.0, Color::hex(bottom))];
-    painter.fill(&shape, super::down(&bounds, red));
-    if state.down {
-        painter.fill(&shape, black(0.25));
-    }
-    painter.stroke(&RoundedRect::new(bounds.inset(1.5), 2.0), white(0.35), &line);
-    painter.stroke(&RoundedRect::new(bounds.inset(0.5), 3.0), black(0.6), &line);
+    painter.clip(&bounds, |painter| {
+        painter.fill(&shape, super::down(&bounds, red));
+        if state.down {
+            painter.fill(&shape, black(0.25));
+        }
+        painter.stroke(&RoundedRect::new(whole.inset(1.5), 2.0), white(0.35), &line);
+        painter.stroke(&RoundedRect::new(whole.inset(0.5), 3.0), black(0.6), &line);
+    });
 }
 
 fn button(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {

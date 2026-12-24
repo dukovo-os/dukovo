@@ -13,13 +13,14 @@ use dukui::menu::Menu;
 use dukui::prelude::*;
 use dukui::shell::{How, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
-use dukui::{Attributes, Commands, Weight, icon};
+use dukui::{Attributes, Commands, icon};
 
+use super::dialog::{framed, title_bar};
 use super::lay::{self, Over};
-use super::{EDGE, acts, app_icon, beside, lines, over, points};
+use super::{acts, app_icon, beside, lines, over, points};
 use crate::desk::{Desk, DeskCommand, OwnCommand, from_seconds};
 use crate::icons::Side;
-use crate::look::{Face, Ground, Stroke, cross, ground, link, plate, strokes, words};
+use crate::look::{Face, Ground, Stroke, ground, link, plate, strokes, words};
 use crate::menus::{self, Action, Line, OWN_PAGE};
 use crate::run::{Asked, Asker, Field, Folder, LINE_MOST, Offer, Wanted};
 use crate::super_menu::MARGIN;
@@ -27,7 +28,7 @@ use crate::super_menu::MARGIN;
 /// How wide the box is where the screen has the room, and how high its
 /// title is.
 const WIDE: f64 = 362.0;
-const TITLE: f64 = 22.0;
+const TITLE: f64 = 30.0;
 
 /// The room around the field and the rows, and between the two.
 const AROUND: (f64, f64) = (14.0, 12.0);
@@ -460,31 +461,18 @@ impl Run {
     /// The frame's strip: the picture of a terminal, what the box is called
     /// and what closes it.
     fn title(&self) -> Element<RunCommand> {
-        let style = TextStyle::body().weight(Weight::Semibold);
         let side = Length::Fixed(16.0);
-        let close = plate(Face::Close, t!("close"), RunCommand::Close)
-            .holds([cross()])
-            .width(Length::Fixed(44.0))
-            .height(Length::Fixed(18.0))
-            .align_self(Align::Start);
-        row![
-            beside(4.0),
-            icon::decorative("utilities-terminal").width(side).height(side),
-            beside(7.0),
-            words(t!("run")).style(style).halo().into_element().width(Length::Fill),
-            close,
-        ]
-        .spacing(0.0)
-        .align(Align::Center)
-        .width(Length::Fill)
-        .height(Length::Fixed(TITLE))
-        .scheme(self.desk.get().on_frame())
+        let picture = icon::decorative("utilities-terminal").width(side).height(side);
+        let title = row![beside(4.0), picture, beside(7.0), words(t!("run")).halo()];
+        let title = title.spacing(0.0).align(Align::Center);
+        title_bar(&self.desk.get(), title, TITLE, RunCommand::Close)
     }
 
     /// The field, with the rows under it.
     fn body(&self) -> Element<RunCommand> {
         let field = text_field(self.field.line(), RunCommand::Typed)
             .placeholder(t!("run-hint"))
+            .mono()
             .max_length(LINE_MOST)
             .error(self.field.wrong.clone())
             .initial_focus()
@@ -523,9 +511,7 @@ impl Component for Run {
         .width(Length::Fill);
         let sheet = col![self.body(), ground(Ground::Foot, foot).width(Length::Fill)];
         let sheet = ground(Ground::Sheet, sheet.spacing(0.0).width(Length::Fill));
-        let inside = col![self.title(), sheet.width(Length::Fill)].spacing(0.0);
-        let inside = inside.padding(EDGE).width(Length::Fill);
-        let frame = ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill);
+        let frame = framed(self.title(), sheet.width(Length::Fill));
         let escape = Stroke { code: KeyCode::Escape, control: false, shift: false };
         strokes(vec![(escape, RunCommand::Close)], frame)
             .width(Length::Fill)

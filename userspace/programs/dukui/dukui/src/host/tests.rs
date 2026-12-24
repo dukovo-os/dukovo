@@ -276,6 +276,30 @@ fn no_frame_is_built_before_the_window_server_configures_the_window() {
 }
 
 #[test]
+fn a_window_that_chooses_its_size_keeps_to_the_room_that_the_window_server_has() {
+    let (mut host, _) = opened(Size::default());
+    let window = host.windows[0].id;
+    drop(host.app.platform.events());
+    let size = |width, height| Size { width, height };
+    // The default of 640 by 480, in large text.
+    host.app.platform.push(Event::Look(Look { text_size: 150, ..Look::default() }));
+    host.app.platform.push(Event::Room { window, size: size(1270, 680) });
+    host.app.platform.push(Event::Configure {
+        window,
+        size: None,
+        state: WindowState::default(),
+        scale: 1.0,
+        serial: None,
+    });
+    host.turn().unwrap();
+    assert_eq!(host.windows[0].size, size(960, 680));
+    // Once it is open, its size is the person's.
+    host.app.platform.push(Event::Room { window, size: size(300, 200) });
+    host.turn().unwrap();
+    assert_eq!(host.windows[0].size, size(960, 680));
+}
+
+#[test]
 fn the_commands_are_asked_whether_they_can_run_only_after_a_batch_ran_or_the_view_changed() {
     let (mut host, _) = counter();
     let asked = ASKED.get();

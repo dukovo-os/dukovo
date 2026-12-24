@@ -991,6 +991,13 @@ impl WindowHost {
         {
             log::info(format_args!("the window's limits could not be told: {error}"));
         }
+        self.take_first_size(app);
+    }
+
+    /// Gives the window, which windowd has yet to size, the size that it
+    /// opens at.
+    pub(super) fn take_first_size<P: Platform>(&mut self, app: &mut Common<P>) {
+        let text_size = self.tree.env().text_size;
         if !self.configured {
             self.size = self.sizes.first(text_size, app.platform.screen());
         }
@@ -1037,6 +1044,7 @@ pub(super) fn hints_of(spec: &WindowSpec) -> Hints {
 fn window_of(event: &Event) -> Option<WindowId> {
     match event {
         Event::Configure { window, .. }
+        | Event::Room { window, .. }
         | Event::Placed { window, .. }
         | Event::Dismissed { window }
         | Event::Focus { window, .. }

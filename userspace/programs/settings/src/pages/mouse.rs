@@ -53,7 +53,7 @@ fn rows() -> Vec<Row> {
             t!("main-button"),
             [("left", t!("button-left")), ("right", t!("button-right"))],
         )
-        .radio(),
+        .across(),
         ticks([
             (Windows("pointer.locate"), t!("locate-pointer")),
             (Windows("pointer.middle_click_paste"), t!("middle-paste")),

@@ -425,6 +425,7 @@ impl LineKind<String> {
             shown,
             edits: Edits::Sent(Rc::new(move |plain: String| send.send(&plain))),
             look,
+            mono: false,
             placeholder,
             content: crate::widget::Content::Text,
             capitalize: None,

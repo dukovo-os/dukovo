@@ -1841,6 +1841,21 @@ fn the_edges_are_one_radio_group_whose_arrows_choose() {
     assert_eq!(stage.focused(), "Size");
 }
 
+/// The picture has the one ring, as round as the button.
+#[test]
+fn the_keyboard_comes_to_back_which_shows_it_with_a_ring_of_its_shape() {
+    let mut stage = Stage::new();
+    stage.go("Clipboard");
+    for _ in 0..8 {
+        if stage.focused() == "Back" {
+            break;
+        }
+        stage.app.press("Shift+Tab");
+    }
+    assert_eq!(stage.focused(), "Back");
+    stage.app.snapshot("back-ring");
+}
+
 #[test]
 fn a_color_to_choose_has_a_name_that_the_reader_says() {
     let mut stage = Stage::new();
@@ -2312,4 +2327,22 @@ fn a_machine_with_no_icon_to_hide_has_no_row_for_them() {
     for name in ["Network", "Volume", "Battery"] {
         stage.app.expect_none(Role::CheckBox, name);
     }
+}
+
+#[test]
+fn a_program_whose_file_names_an_icon_that_there_is_not_shows_with_another() {
+    let folder = Folder::with("", "");
+    own_programs(&folder);
+    let files = folder.files();
+    let mut own = launchers::own::read(&files.launchers.0).0.remove(0);
+    own.icon = "no-such-icon".into();
+    let its = format!("own/{}", own.file);
+    launchers::own::write(&files.launchers.0, &own).unwrap();
+    let keys = json!({"keys": {"own": [{"keys": "Super+F9", "launcher": its}]}});
+    fs::write(&files.windows.1, keys.to_string()).unwrap();
+    let mut stage = Stage::opened(folder);
+    stage.go("Shortcuts");
+    stage.app.expect(Role::Button, "Back up photos");
+    stage.go("Added by you");
+    stage.app.expect(Role::Button, "Back up photos");
 }

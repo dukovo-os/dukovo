@@ -10,10 +10,12 @@ use std::cell::RefCell;
 
 use super::{NavItem, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 use crate::access::Role;
+use crate::controls::tests::pixels;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Length, scroll};
+use crate::layout::{Length, Size, scroll};
 use crate::testing::TestApp;
-use crate::window_tree::env::Direction;
+use crate::window_tree::WindowTree;
+use crate::window_tree::env::{Direction, Env};
 use crate::{
     Attributes, CommandArg, CommandState, Commands, Component, Cx, Idiom, SetsValue, Text, row,
     text,
@@ -522,4 +524,23 @@ fn right_and_left_open_and_close_a_group_and_enter_shows_a_page() {
     assert_eq!(focused(&mut app).as_deref(), Some("System"));
     app.press("Enter");
     app.expect(Role::TreeItem, "Network");
+}
+
+#[test]
+fn the_page_that_is_gone_to_looks_as_if_the_pane_had_opened_on_it() {
+    let size = Size::new(320.0, 260.0);
+    let shows = |window: &mut WindowTree, place: Spot| {
+        let pane: Element<Cmd> = nav_pane(&place, Cmd::Go, groups());
+        window.show(&pane.node);
+        window.layout(size);
+    };
+    let mut fresh = WindowTree::new(Env::for_tests());
+    shows(&mut fresh, Spot::Reports);
+    let mut moved = WindowTree::new(Env::for_tests());
+    shows(&mut moved, Spot::Projects);
+    let before = pixels(&mut moved, 320, 260);
+    shows(&mut moved, Spot::Reports);
+    let after = pixels(&mut moved, 320, 260);
+    assert_ne!(after, before);
+    assert!(after == pixels(&mut fresh, 320, 260), "the names have the weights of the new place");
 }

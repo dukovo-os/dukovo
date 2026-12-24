@@ -21,7 +21,7 @@ const OVER: f64 = 2.0;
 
 /// What a cap says besides its keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Shows {
+pub(in crate::pages) enum Shows {
     /// Keys as they were built, or that the person gave to something.
     Plain,
     /// Keys that the person changed.
@@ -32,13 +32,13 @@ pub(super) enum Shows {
 
 /// Words in a cap.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Cap {
+pub(in crate::pages) struct Cap {
     words: Text,
     shows: Shows,
 }
 
 /// `words` in a cap that `shows` more.
-pub(super) fn cap(words: Text, shows: Shows) -> Cap {
+pub(in crate::pages) fn cap(words: Text, shows: Shows) -> Cap {
     Cap { words, shows }
 }
 

@@ -361,6 +361,11 @@ pub(crate) fn spoken_shortcut(command: &dyn AnyCommand) -> Option<String> {
     command.attributes().shortcuts.first().and_then(|keys| spoken(keys))
 }
 
+/// The first of `command`'s shortcuts as a menu shows it (`Ctrl+Up`).
+pub(crate) fn shown_shortcut(command: &dyn AnyCommand) -> Option<String> {
+    command.attributes().shortcuts.first().and_then(|keys| shown(keys))
+}
+
 /// One part of a shortcut: a modifier, by the short name a key cap shows
 /// and the whole name the screen reader says, or the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,6 +424,13 @@ pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
 pub(crate) fn spoken(shortcut: &str) -> Option<String> {
     let parts = shortcut_parts(shortcut)?;
     Some(parts.iter().map(ShortcutPart::spoken).collect::<Vec<_>>().join("+"))
+}
+
+/// `shortcut` with each modifier by its short name, as key caps and the
+/// rest of the desktop show it (`Ctrl+Up`).
+pub(crate) fn shown(shortcut: &str) -> Option<String> {
+    let parts = shortcut_parts(shortcut)?;
+    Some(parts.iter().map(ShortcutPart::cap).collect::<Vec<_>>().join("+"))
 }
 
 /// `options` for text in a region that reads `reading`, in the person's
@@ -638,7 +650,7 @@ impl PaintCx<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::spoken;
+    use super::{shown, spoken};
 
     #[test]
     fn a_shortcut_is_said_with_whole_modifier_names_and_a_capital_letter() {
@@ -647,6 +659,9 @@ mod tests {
         assert_eq!(spoken("Meta+Alt+Left").as_deref(), Some("Super+Alt+Left"));
         assert_eq!(spoken("Ctrl++").as_deref(), Some("Control++"));
         assert_eq!(spoken("F5").as_deref(), Some("F5"));
+        assert_eq!(shown("Control + Shift + z").as_deref(), Some("Ctrl+Shift+Z"));
+        assert_eq!(shown("Meta+Alt++").as_deref(), Some("Super+Alt++"));
+        assert_eq!(shown("Hyper+A"), None);
         assert_eq!(spoken("Hyper+A"), None);
         assert_eq!(spoken(""), None);
     }

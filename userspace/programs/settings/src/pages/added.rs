@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
 use dukui::Attributes;
-use dukui::icon::decorative;
+use dukui::icon::decorative_or;
 use dukui::image;
 use dukui::layout::{Path as Line, Point};
 use dukui::prelude::*;
@@ -44,9 +44,11 @@ const REST: Duration = Duration::from_millis(600);
 /// How long a removed program can be put back.
 const UNDO: Duration = Duration::from_secs(10);
 
-/// How wide the list is at the most, and the column of the form's labels.
+/// How wide the list is at the most, the column of the form's labels, and
+/// the fields beside it.
 const LIST: f64 = 680.0;
 const LABEL: f64 = 100.0;
+const FIELD: f64 = 330.0;
 /// How far the form stands in from the row's start.
 const INDENT: f64 = 28.0;
 
@@ -344,7 +346,7 @@ fn picture<C>(icon: &str) -> Element<C> {
         let drawn = image::decorative(ImageSource::file(&FileRef::at(name)));
         return drawn.fit(dukui::Fit::Contain).width(side).height(side);
     }
-    decorative(name).width(side).height(side)
+    decorative_or(name, ICONS[0]).width(side).height(side)
 }
 
 /// The arrow of a row, which points down while it is open.
@@ -598,7 +600,7 @@ impl List {
         let inside = row![
             chevron(open),
             picture(&draft.icon),
-            text(name.clone()).single_line().width(Length::Fixed(240.0)),
+            text(name.clone()).single_line().width(Length::Fixed(168.0)),
             text(Text::data(&draft.line))
                 .style(TextStyle::mono())
                 .single_line()
@@ -607,9 +609,9 @@ impl List {
         .spacing(12.0)
         .align(Align::Center)
         .width(Length::Fill)
-        .min_height(30.0);
+        .min_height(34.0);
         let turn = ListCommand::Turn(file.unwrap_or_default().to_owned());
-        let pressed = button(turn).content(inside);
+        let pressed = button(turn).content(inside).flat();
         let pressed = if open { pressed.primary() } else { pressed };
         pressed.expanded(open).accessible_name(name).width(Length::Fill)
     }
@@ -630,9 +632,9 @@ impl List {
             .label(|icon: &String| icon_name(icon))
             .drawn(|icon| {
                 let inside = col![picture(icon)]
-                    .padding(Space::Tight)
+                    .padding(5.0)
                     .align(Align::Center)
-                    .width(Length::Fixed(44.0));
+                    .width(Length::Fixed(32.0));
                 Ground::Picked(*icon == set).under(inside)
             });
         let icons = row![icons, button(ListCommand::More)].spacing(8.0).align(Align::Center);
@@ -647,16 +649,20 @@ impl List {
             .max_length(NAME_MAX)
             .on_focus_change(ListCommand::Focus)
             .on_submit(ListCommand::Typed)
-            .id(NAME_FIELD);
+            .id(NAME_FIELD)
+            .width(Length::Fixed(FIELD));
         let command = text_field(&draft.line, ListCommand::Line)
+            .mono()
             .on_focus_change(ListCommand::Focus)
-            .on_submit(ListCommand::Typed);
+            .on_submit(ListCommand::Typed)
+            .width(Length::Fixed(FIELD));
         let folder = row![
             text_field(&draft.folder, ListCommand::Folder)
+                .mono()
                 .on_focus_change(ListCommand::Focus)
                 .on_submit(ListCommand::Typed)
                 .placeholder(t!("own-home"))
-                .width(Length::Fill),
+                .width(Length::Fixed(FIELD)),
             button(ListCommand::Choose),
         ]
         .spacing(8.0);
@@ -665,9 +671,9 @@ impl List {
             .as_ref()
             .map(|why| text(t!("own-not-started", why = Text::data(why))).caption().into_element());
         let form = col![
-            field(Some(t!("own-name")), name.into_element()),
+            field(Some(t!("own-name")), row![name]),
             wrong(Field::Name),
-            field(Some(t!("own-command")), command.into_element()),
+            field(Some(t!("own-command")), row![command]),
             wrong(Field::Command),
             field(Some(t!("own-folder")), folder.into_element()),
             wrong(Field::Folder),
@@ -710,18 +716,19 @@ impl Component for List {
             let draft = open.cloned().unwrap_or_else(|| Draft::of(its));
             let form = open.map(|draft| self.form(draft));
             let header = self.header(file, &draft);
-            rows.push(col![header, form].spacing(0.0).width(Length::Fill).key(its.file.clone()));
+            let row = col![header, form].spacing(0.0).width(Length::Fill);
+            rows.push(Ground::Line.under(row).key(its.file.clone()));
         }
         if let Some(draft) = fresh {
             let header = self.header(draft.file.as_deref(), draft);
             let new = col![header, self.form(draft)].spacing(0.0).width(Length::Fill);
-            rows.push(new.key(NEW_ROW.to_owned()));
+            rows.push(Ground::Line.under(new).key(NEW_ROW.to_owned()));
         }
         let rows = if rows.is_empty() {
             text(t!("own-none")).into_element()
         } else {
-            let rows = dukui::col(rows).spacing(1.0).width(Length::Fill);
-            Ground::Edge.under(rows).width(Length::Fill).max_width(LIST)
+            // The line under the last row is a part of the list's edge.
+            Ground::Edge.under(dukui::col(rows).spacing(0.0)).max_width(LIST)
         };
         let gone = self.gone.as_ref().map(|gone| {
             row![

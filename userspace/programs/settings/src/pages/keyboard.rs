@@ -9,21 +9,24 @@ use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 
+use super::shortcuts::cap::{Shows, cap};
 use super::{Group, Page};
 use crate::computer::{self, Outcome};
 use crate::key::Key::Windows;
+use crate::look::Ground;
 use crate::rows::{Row, heading, link, note, own, slider};
 use crate::store::Store;
 
 /// How wide the list of the layouts and the field to try in are.
-const LAYOUTS: f64 = 340.0;
-const TRY: f64 = 460.0;
+const LAYOUTS: f64 = 240.0;
+const TRY: f64 = 362.0;
 
-/// How wide a column of the keys is.
-const COLUMN: f64 = 340.0;
+/// How wide a column of the keys is, and how high one of its lines.
+const COLUMN: f64 = 303.0;
+const LINE: f64 = 27.0;
 
 /// The room between the two columns of the keys.
-const BETWEEN: f64 = 48.0;
+const BETWEEN: f64 = 34.0;
 
 /// The element that says why the layout was not changed.
 const REFUSED: &str = "layout-refused";
@@ -285,10 +288,14 @@ impl Component for Keys {
     fn view(&self) -> Element<Nothing> {
         let keys = known(&self.0.get()).into_iter().map(|(does, keys)| {
             let does = text(does).width(Length::Fill);
-            let keys = text(Text::data(&keys)).caption();
-            row![does, keys].align(Align::Center).width(Length::Fixed(COLUMN))
+            let line = row![does, cap(Text::data(&keys), Shows::Plain)];
+            let line = line.align(Align::Center).min_height(LINE).width(Length::Fixed(COLUMN));
+            // The room is a part of each, as a wrap has one spacing for
+            // both ways.
+            let between = Element::empty().width(Length::Fixed(BETWEEN));
+            row![Ground::Line.under(line), between].spacing(0.0)
         });
-        wrap(keys).spacing(BETWEEN)
+        wrap(keys).spacing(0.0)
     }
 
     fn run(&mut self, command: Nothing, _: &mut Cx<Keys>) {

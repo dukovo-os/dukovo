@@ -266,6 +266,7 @@ pub struct Field<C, G, V> {
     value: V,
     command: G,
     look: Look,
+    mono: bool,
     placeholder: Option<Text>,
     content: Content,
     capitalize: Option<Capitalize>,
@@ -385,6 +386,7 @@ where
         value,
         command,
         look,
+        mono: false,
         placeholder: None,
         content,
         capitalize: None,
@@ -406,6 +408,14 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
     #[must_use]
     pub fn placeholder(mut self, text: impl Into<Text>) -> Field<C, G, V> {
         self.placeholder = Some(text.into());
+        self
+    }
+
+    /// Shows the text in the mono family, for a field that holds a command
+    /// or code. A field keeps the face it was first shown with.
+    #[must_use]
+    pub fn mono(mut self) -> Field<C, G, V> {
+        self.mono = true;
         self
     }
 
@@ -564,6 +574,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             shown: Act::new(Rc::new(self.command), route),
             edits: Edits::Sent(Rc::new(send)),
             look: self.look,
+            mono: self.mono,
             placeholder: self.placeholder,
             content: self.content,
             capitalize: self.capitalize,
@@ -599,6 +610,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) shown: Act,
     pub(super) edits: Edits<V>,
     pub(super) look: Look,
+    /// Whether its text is in the mono family.
+    pub(super) mono: bool,
     pub(super) placeholder: Option<Text>,
     pub(super) content: Content,
     pub(super) capitalize: Option<Capitalize>,
@@ -614,6 +627,13 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) numbers: Option<Rc<dyn Numbers>>,
     /// The method that makes the suggestions the field lists.
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
+}
+
+impl<V: Value> LineKind<V> {
+    /// The style of the text in the field.
+    fn style(&self) -> TextStyle {
+        if self.mono { TextStyle::mono() } else { TextStyle::body() }
+    }
 }
 
 impl<V: Value> ElementKind for LineKind<V> {
@@ -658,6 +678,7 @@ impl LineKind<String> {
             shown: Act::new(Rc::new(Standard::Rename), Route::Own),
             edits: Edits::Drafted,
             look: Look::Line,
+            mono: false,
             placeholder: None,
             content: Content::Text,
             capitalize: None,
@@ -752,7 +773,7 @@ impl<V: Value> LineWidget<V> {
             Some(numbers) => numbers.show(&kind.value.mirror(), &env.translations),
             None => value.mirror(),
         };
-        let input = Input::new(env.shaper.clone(), TextStyle::body(), env.device_scale());
+        let input = Input::new(env.shaper.clone(), kind.style(), env.device_scale());
         let mut widget = LineWidget {
             kind,
             value,
@@ -1129,7 +1150,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let line = cx.line("Ag", &TextStyle::body(), None).size().height;
+        let line = cx.line("Ag", &self.kind.style(), None).size().height;
         let width = room.fit(Size::new(NATURAL_WIDTH, 0.0)).width;
         let direction = cx.inherited.direction;
         let area = self.kind.look == Look::Area;

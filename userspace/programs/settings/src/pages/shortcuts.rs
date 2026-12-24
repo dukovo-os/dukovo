@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use desktop_keys::{Change, Group as Among, Keys, Row as Known};
-use dukui::icon::decorative;
+use dukui::icon::decorative_or;
 use dukui::prelude::*;
 use dukui::text::contains;
 use dukui::{Attributes, Weight};
@@ -33,7 +33,7 @@ use crate::look::{Face, Ground, press as link, title};
 use crate::rows::{Row, own};
 use crate::store::Store;
 
-mod cap;
+pub(super) mod cap;
 mod given;
 mod press;
 #[cfg(test)]
@@ -49,6 +49,10 @@ const BETWEEN: f64 = 10.0;
 const HIGH: f64 = 29.0;
 const ICONS: f64 = 22.0;
 const LINKS: f64 = 62.0;
+
+/// The icon where the file of a program of the person's own names one that
+/// the set lacks.
+const OWN_ICON: &str = "utilities-terminal";
 
 /// The least height of what is pressed.
 const TARGET: f64 = 24.0;
@@ -332,9 +336,9 @@ impl List {
             None => t!("shortcut-none"),
         };
         let given = self.given();
-        let picture = given
-            .icon(what)
-            .map(|icon| decorative(icon).width(Length::Fixed(ICONS)).height(Length::Fixed(19.0)));
+        let picture = given.icon(what).map(|icon| {
+            decorative_or(icon, OWN_ICON).width(Length::Fixed(ICONS)).height(Length::Fixed(19.0))
+        });
         let row = row![
             room(0.0),
             picture,
@@ -398,7 +402,7 @@ impl List {
         };
         let opens = match &adding.opens {
             Some(opens) => row![
-                decorative(self.given().icon_of(&opens.launcher))
+                decorative_or(self.given().icon_of(&opens.launcher), OWN_ICON)
                     .width(Length::Fixed(ICONS))
                     .height(Length::Fixed(19.0)),
                 text(self.given().opens(opens)),
@@ -440,7 +444,7 @@ impl List {
             self.given().offers().into_iter().map(|opens| (self.given().opens(&opens), opens));
         let found = named.filter(|(name, _)| finds(seeks, &[&name.in_english()]));
         let found = found.take(OFFERS_MOST).map(|(name, opens)| {
-            let picture = decorative(self.given().icon_of(&opens.launcher));
+            let picture = decorative_or(self.given().icon_of(&opens.launcher), OWN_ICON);
             let inside = row![
                 picture.width(Length::Fixed(ICONS)).height(Length::Fixed(19.0)),
                 text(name.clone()).single_line().width(Length::Fill),
