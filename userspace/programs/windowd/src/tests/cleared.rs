@@ -4,12 +4,12 @@
 //! The desk that is cleared: each window goes past the nearest edge of its
 //! screen and leaves some of itself there, and all of them come back.
 
-use input::abi::{KEY_D, KEY_LEFT, KEY_LEFTMETA};
+use input::abi::{KEY_A, KEY_D, KEY_LEFT, KEY_LEFTMETA};
 use window_frame::Rect;
 use window_protocols::shell::{Key, Phase};
 use window_test::Heard;
 
-use super::desks::active;
+use super::desks::{SUPER_CTRL, active};
 use super::desktopd::Desktopd;
 use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, pass, press, window_at};
 use super::{World, framed};
@@ -74,6 +74,30 @@ fn a_press_on_one_edge_brings_back_all_windows_over_one_another_as_they_were() {
     assert_eq!(world.desktop.titles_shown().len(), 3);
     assert_eq!(before, Shot::of(&mut world, 0), "the desk is not as it was");
     is_at_rest(&mut world);
+}
+
+#[test]
+fn a_desk_that_comes_back_gives_the_keyboard_to_no_window_of_a_desktop_that_does_not_show() {
+    let mut world = World::one_screen();
+    let program = window_at(&mut world, (40, 300), 7);
+    let before = Shot::of(&mut world, 0);
+    clear(&mut world);
+    press(&mut world, &SUPER_CTRL, KEY_D);
+    world.settle();
+    clear(&mut world);
+    world.settle();
+    assert!(world.desktop.titles_shown().is_empty());
+    assert!(!active(&mut world, &program));
+    world.tap(KEY_A);
+    // On its own desktop it is there, and has the keyboard.
+    press(&mut world, &SUPER_CTRL, KEY_LEFT);
+    world.settle();
+    assert_eq!(before, Shot::of(&mut world, 0));
+    assert!(active(&mut world, &program));
+    let told = world.told(&program);
+    let typed =
+        |heard: &Heard| matches!(heard, Heard::Key { code, .. } if *code == u32::from(KEY_A));
+    assert!(!told.iter().any(typed), "{told:?}");
 }
 
 #[test]

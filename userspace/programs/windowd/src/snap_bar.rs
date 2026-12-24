@@ -166,4 +166,13 @@ impl SnapBar {
             _ => None,
         }
     }
+
+    /// The name of the screen the bar shows on, and on no other: on its way
+    /// down it reaches past the top of that one, where another may lie.
+    pub fn screen(&self) -> Option<&str> {
+        match &self.state {
+            State::Down { screen, .. } => Some(screen),
+            _ => None,
+        }
+    }
 }

@@ -291,6 +291,8 @@ impl WindowTree {
     /// `Rc<Translations>`: the widgets are given the view they show once
     /// more, so each formats its words in the person's languages.
     pub(crate) fn set_env(&mut self, env: Env) {
+        #[cfg(any(test, feature = "shell"))]
+        let env = env.counting_with(&self.env);
         let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
         self.motion.reduce = env.reduce_motion;
         // Another text size, scale or direction moves every element: the
@@ -1404,7 +1406,7 @@ impl WindowTree {
         sent: &mut Vec<Act>,
         cursor: &mut Option<CursorShape>,
     ) -> Handled {
-        let reduce_motion = self.env.reduce_motion;
+        let (reduce_motion, ring_shown) = (self.env.reduce_motion, self.ring_shown());
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let target = target_place(root, path, below);
         let sought = sought_place(root, path, event);
@@ -1426,6 +1428,7 @@ impl WindowTree {
                 cursor,
                 now: self.time,
                 reduce_motion,
+                ring_shown,
                 below,
                 target,
                 sought,

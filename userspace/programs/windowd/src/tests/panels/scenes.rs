@@ -29,71 +29,80 @@ use crate::tests::screens::{pixel, to_second};
 use crate::tests::{Program, World, framed};
 
 /// Where the windows' frames have their corners, and where a view has them.
-const AT: (i32, i32) = (60, 60);
-const THERE: (i32, i32) = (600, 400);
+pub(super) const AT: (i32, i32) = (60, 60);
+pub(super) const THERE: (i32, i32) = (600, 400);
 
 /// A desktopd with a view of the first screen, which moves nothing yet.
 fn view(world: &mut World) -> (Desktopd, ShellScene) {
+    view_of(world, SceneKind::Spread)
+}
+
+/// The same, with a view of this `kind`.
+fn view_of(world: &mut World, kind: SceneKind) -> (Desktopd, ShellScene) {
     let desktopd = Desktopd::on(world);
     let output = world.ask(&desktopd.program, |client| client.outputs()[0].clone());
-    let scene = desktopd.shell.scene(&output, SceneKind::Spread).unwrap();
+    let scene = desktopd.shell.scene(&output, kind).unwrap();
     desktopd.catches_up(world);
     (desktopd, scene)
 }
 
 /// Has the desktop take in what desktopd asked for, and wait for nothing
 /// that comes of it.
-fn is_heard(world: &mut World, desktopd: &Desktopd) {
+pub(super) fn is_heard(world: &mut World, desktopd: &Desktopd) {
     world.ask(&desktopd.program, |client| client.caught_up().unwrap());
 }
 
 /// The number of the window whose title is `title`.
-fn number(world: &mut World, desktopd: &Desktopd, title: &str) -> u64 {
+pub(super) fn number(world: &mut World, desktopd: &Desktopd, title: &str) -> u64 {
     let list = desktopd.list(world);
     list.windows.iter().find(|window| window.title == title).unwrap().id
 }
 
 /// The place whose corner is at `corner` that a frame of a window fills at
 /// its own size.
-fn as_large(corner: (i32, i32)) -> (i32, i32, u32, u32) {
+pub(super) fn as_large(corner: (i32, i32)) -> (i32, i32, u32, u32) {
     let (layout, _) = framed(SIZE);
     (corner.0, corner.1, layout.frame.w as u32, layout.frame.h as u32)
 }
 
 /// A desktop with one window at [`AT`], and a view that has it at [`THERE`]
 /// with its next commit.
-struct Viewed {
-    world: World,
-    program: Program,
-    desktopd: Desktopd,
-    scene: ShellScene,
+pub(super) struct Viewed {
+    pub(super) world: World,
+    pub(super) program: Program,
+    pub(super) desktopd: Desktopd,
+    pub(super) scene: ShellScene,
 }
 
 impl Viewed {
     fn new() -> Viewed {
+        Viewed::of(SceneKind::Spread)
+    }
+
+    pub(super) fn of(kind: SceneKind) -> Viewed {
         let mut world = World::one_screen();
         let program = titled_at(&mut world, AT, 7, "One");
-        let (desktopd, scene) = view(&mut world);
+        let (desktopd, scene) = view_of(&mut world, kind);
         let mut viewed = Viewed { world, program, desktopd, scene };
         viewed.goes("One", as_large(THERE), WHOLE);
         viewed
     }
 
     /// Has the next commit take the window called `title` to `place`.
-    fn goes(&mut self, title: &str, place: (i32, i32, u32, u32), strength: u32) {
+    pub(super) fn goes(&mut self, title: &str, place: (i32, i32, u32, u32), strength: u32) {
         let window = number(&mut self.world, &self.desktopd, title);
         let target = SceneTarget { window, place, strength };
         self.scene.set_target(target, &self.desktopd.windows).unwrap();
     }
 
     /// Commits the view, and waits until it is where it goes.
-    fn commits(&mut self, duration_ms: u32) {
+    pub(super) fn commits(&mut self, duration_ms: u32) {
         self.scene.commit(duration_ms).unwrap();
         self.desktopd.catches_up(&mut self.world);
     }
 
     /// Leaves it, and waits until the windows are in their places.
-    fn leaves(&mut self, duration_ms: u32) {
+    pub(super) fn leaves(&mut self, duration_ms: u32) {
         self.scene.leave(duration_ms).unwrap();
         self.desktopd.catches_up(&mut self.world);
     }
@@ -104,12 +113,12 @@ impl Viewed {
         self.scene.told()
     }
 
-    fn shot(&mut self) -> Shot {
+    pub(super) fn shot(&mut self) -> Shot {
         Shot::of(&mut self.world, 0)
     }
 
     /// The name of the first screen.
-    fn screen(&mut self) -> String {
+    pub(super) fn screen(&mut self) -> String {
         self.world.desktop.shell().windows.screens()[0].0.clone()
     }
 }

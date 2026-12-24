@@ -8,7 +8,9 @@
 //! that is moved and scaled so that the window's frame fills the rectangle
 //! it is to show in ([`Onto::posed`]), and each piece is as faint as the
 //! window is. A window that a slow machine moves is a plate
-//! ([`crate::plates`]).
+//! ([`crate::plates`]), and so is a private one wherever a view of the
+//! desktop's has it ([`Placed::private`]): nothing that its program draws is
+//! looked at for that. desktopd says over the plate what it stands for.
 
 use smithay::backend::renderer::TextureFilter;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -17,7 +19,7 @@ use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Point, Rectangle};
-use window_frame::{Colour, Rect, Theme, Zoom};
+use window_frame::{Colour, Rect, Zoom};
 use window_protocols::shell::Layer;
 
 use super::{Behind, Onto, Piece, Preview, solid, window};
@@ -65,7 +67,7 @@ impl Onto {
 pub fn at_rest(screen: &Output, placed: &Placed<'_>) -> Option<Asked> {
     let (own, place) = (placed.framed.frame(), placed.pose.place.size);
     let whole = placed.framed.shows_within().is_none_or(|within| within == own);
-    if placed.moves || placed.plate || own.is_empty() || !whole {
+    if placed.moves || placed.plate || placed.private || own.is_empty() || !whole {
         return None;
     }
     let size = own.size.to_f64();
@@ -88,6 +90,13 @@ pub struct Desk<'a> {
 }
 
 impl Desk<'_> {
+    /// How pixels that show at another size are filled in on the screen named
+    /// `screen`, which has them so by `own`: smoothed while a view has its
+    /// windows at any size.
+    pub fn smoothing(&self, screen: &str, own: TextureFilter) -> TextureFilter {
+        if self.windows.views.scenes.lives(screen) { TextureFilter::Linear } else { own }
+    }
+
     /// Adds to `pieces` what `among` are drawn from on the screen `onto`,
     /// whose area of the desktop is `screen`, with the preview under one of
     /// them.
@@ -128,8 +137,14 @@ impl Desk<'_> {
             pieces.push(Piece::Own(plate.picture.laid_faint(renderer, on, there.strength)?));
             return Ok(());
         }
-        if placed.plate {
-            return plate(renderer, theme, framed, (onto, there), pieces);
+        if placed.plate && !placed.private {
+            title(renderer, framed, (onto, there), pieces)?;
+        }
+        if placed.plate || placed.private {
+            let colors = if placed.private { plates::hidden } else { plates::colors };
+            let colors = colors(theme, framed.is_elevated());
+            plate(framed, colors, (onto, there), pieces);
+            return Ok(());
         }
         // A window that fills a part of its screen is on that screen
         // alone: the line and the shadow around its frame do not fall on
@@ -152,6 +167,25 @@ impl Desk<'_> {
         Ok(())
     }
 
+    /// Adds what of `stack` lies over the panels: the windows that do, and
+    /// over them how the screen was, which fades out over whatever shows. With
+    /// no such window that lies under the panels ([`Desk::pieces`]).
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in pixels of windowd's own.
+    fn over(
+        &self,
+        renderer: &mut PixmanRenderer,
+        stack: &Stack<'_>,
+        (screen, onto): (Rectangle<i32, Logical>, Onto),
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let before = stack.before.filter(|_| !stack.over.is_empty());
+        pieces.extend(over_all(renderer, before, (screen, onto))?);
+        self.stack(renderer, &stack.over, (screen, onto), pieces)
+    }
+
     /// Adds the windows `stack` under the panels of `output`, the screen
     /// whose area of the desktop is `screen`, and what lies behind them all,
     /// from the front to the back.
@@ -168,7 +202,7 @@ impl Desk<'_> {
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
         // How the screen was shows the windows that a picture leaves out.
-        let before = stack.before.filter(|_| !onto.pictured);
+        let before = stack.before.filter(|_| stack.over.is_empty() && !onto.pictured);
         pieces.extend(over_all(renderer, before, (screen, onto))?);
         self.stack(renderer, &stack.peeked, (screen, onto), pieces)?;
         pieces.extend(over_all(renderer, stack.outlines, (screen, onto))?);
@@ -180,8 +214,9 @@ impl Desk<'_> {
         self.behind.pieces(renderer, self.windows, screen, onto, pieces)
     }
 
-    /// The picture of what `output`, the screen whose area of the desktop is
-    /// `screen`, shows under its panels at `zoom`.
+    /// The picture of all that `output`, the screen whose area of the desktop
+    /// is `screen`, shows at `zoom` but its panels: those show on by
+    /// themselves.
     ///
     /// # Errors
     ///
@@ -195,6 +230,7 @@ impl Desk<'_> {
         let onto = Onto::new(screen, zoom.number());
         let (seen, mut pieces) = (onto.rect(screen), Vec::new());
         let stack = self.windows.stack_on(&output.name());
+        self.over(renderer, &stack, (screen, onto), &mut pieces)?;
         self.pieces(renderer, &stack, (output, screen), onto, &mut pieces)?;
         let ground = (zoom.number(), glaze::solid(self.windows.theme().ground));
         let pixels = glaze::pixels_of(renderer, &pieces, ground, seen)?;
@@ -223,26 +259,36 @@ pub(super) fn filled(id: &Id, rect: Rectangle<i32, Physical>, colour: Colour, on
     Piece::Solid(SolidColorRenderElement::new(id.clone(), rect, commit, colour, Kind::Unspecified))
 }
 
-/// Adds the plate of `framed` where `there` has the window's frame, on the
-/// screen `onto`: its title is as large wherever the window goes, and is
-/// left out on a plate that has no room for it.
-fn plate(
+/// Adds the title in the middle of the plate of `framed`, which is where
+/// `there` has the window's frame, on the screen `onto`: it is as large
+/// wherever the window goes, and is left out on a plate that has no room for
+/// it.
+fn title(
     renderer: &mut PixmanRenderer,
-    theme: &Theme,
     framed: &Framed,
     (onto, there): (Onto, Onto),
     pieces: &mut Vec<Piece>,
 ) -> Result<(), PixmanError> {
     let on = there.rect(framed.frame());
-    if let Some(title) = framed.plate().title() {
-        let spare = on.size.to_point() - title.size_on(onto.zoom).to_point();
-        if spare.x >= 0 && spare.y >= 0 {
-            let at = on.loc + Point::from((spare.x / 2, spare.y / 2));
-            pieces.push(Piece::Own(title.laid_faint(renderer, (at, onto.zoom), there.strength)?));
-        }
+    let Some(title) = framed.plate().title() else { return Ok(()) };
+    let spare = on.size.to_point() - title.size_on(onto.zoom).to_point();
+    if spare.x >= 0 && spare.y >= 0 {
+        let at = on.loc + Point::from((spare.x / 2, spare.y / 2));
+        pieces.push(Piece::Own(title.laid_faint(renderer, (at, onto.zoom), there.strength)?));
     }
+    Ok(())
+}
+
+/// Adds the plate of `framed`, in the colors of the plate and of its line,
+/// where `there` has the window's frame, on the screen `onto`.
+fn plate(
+    framed: &Framed,
+    (color, line_color): (Colour, Colour),
+    (onto, there): (Onto, Onto),
+    pieces: &mut Vec<Piece>,
+) {
+    let on = there.rect(framed.frame());
     let (fill, line) = framed.plate().ids();
-    let (color, line_color) = plates::colors(theme, framed.is_elevated());
     // A point wide on every screen, so that it is seen.
     let wide = onto.zoom.round().max(1.0) as i32;
     let around = Rectangle::new(
@@ -251,14 +297,13 @@ fn plate(
     );
     pieces.push(filled(fill, on, color, there));
     pieces.push(filled(line, around, line_color, there));
-    Ok(())
 }
 
 impl super::Scene<'_> {
-    /// How pixels that show at another size are filled in, where the screen
-    /// has them so by `own`: smoothed while a view has windows at any size.
-    pub fn smoothing(&self, own: TextureFilter) -> TextureFilter {
-        if self.windows.views.scenes.any() { TextureFilter::Linear } else { own }
+    /// How pixels that show at another size are filled in on the screen named
+    /// `screen`, as [`Desk::smoothing`] says.
+    pub fn smoothing(&self, screen: &str, own: TextureFilter) -> TextureFilter {
+        self.desk().smoothing(screen, own)
     }
 
     /// The windows, and what lies behind them.
@@ -292,7 +337,7 @@ impl super::Scene<'_> {
         }
         let stack = self.windows.stack_on(&output.name());
         if layer == Layer::Top {
-            desk.stack(renderer, &stack.over, (screen, onto), pieces)?;
+            desk.over(renderer, &stack, (screen, onto), pieces)?;
             self.panels.pieces(renderer, Layer::Panel, (output, onto), pieces)?;
         }
         if let Some(help) = self.help {

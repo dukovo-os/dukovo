@@ -14,7 +14,8 @@
 //! A change in the middle of another goes on from where the strip is: back
 //! along it, or on to a desktop that is put at its end. Three or four fingers
 //! may have hold of the strip too, and then the desktop beside the one that
-//! shows comes in as far as they are.
+//! shows comes in as far as they are. Fingers that catch it on its way have
+//! it go on from there.
 //!
 //! The desktops are told apart by their lasting numbers
 //! ([`crate::windows::desks::Row::numbers`]), since their places in the row
@@ -56,20 +57,59 @@ struct Slide<W> {
     from: f64,
     to: f64,
     way: Way,
+    /// The place of the desktop that shows, which the screen goes back to if
+    /// the fingers that have hold of the strip let go of it.
+    back: f64,
+    /// How far those fingers were on their own way as they caught it.
+    caught: f64,
     /// The windows that show on both desktops, and stay where they are.
     stays: Vec<W>,
 }
 
 impl<W> Slide<W> {
+    /// The desktop `shown` in its place, with none beside it.
+    fn resting(shown: u32) -> Slide<W> {
+        Slide {
+            strip: vec![(shown, 0)],
+            from: 0.0,
+            to: 0.0,
+            way: Way::new(0, false),
+            back: 0.0,
+            caught: 0.0,
+            stays: Vec::new(),
+        }
+    }
+
     /// The place in the strip that the screen is at.
     fn at(&self) -> f64 {
         between(self.from, self.to, self.way.share())
     }
 
+    /// The place in the strip of the desktop `desk`, if it is there.
+    fn place(&self, desk: u32) -> Option<i32> {
+        self.strip.iter().find(|(there, _)| *there == desk).map(|(_, place)| *place)
+    }
+
+    /// The same, of one that is put at the strip's end if it is not there:
+    /// at the right one if it lies `onward`, and else at the left.
+    fn put(&mut self, desk: u32, onward: bool) -> i32 {
+        if let Some(place) = self.place(desk) {
+            return place;
+        }
+        let places = self.strip.iter().map(|(_, place)| *place);
+        let end = if onward {
+            places.max().map(|last| last + 1)
+        } else {
+            places.min().map(|first| first - 1)
+        };
+        let place = end.unwrap_or_default();
+        self.strip.push((desk, place));
+        place
+    }
+
     /// How far the desktop `desk` is from the screen, in places of the strip.
     fn offset(&self, desk: u32) -> Option<f64> {
-        let (_, place) = self.strip.iter().find(|(there, _)| *there == desk)?;
-        let offset = f64::from(*place) - self.at();
+        let offset = f64::from(self.place(desk)?) - self.at();
         (offset.abs() < 1.0).then_some(offset)
     }
 
@@ -78,21 +118,42 @@ impl<W> Slide<W> {
     fn turn(&mut self, to: u32, onward: bool, still: bool) {
         let at = self.at();
         self.strip.retain(|(_, place)| (f64::from(*place) - at).abs() < 1.0);
-        let known = self.strip.iter().find(|(there, _)| *there == to).map(|(_, place)| *place);
-        let places = self.strip.iter().map(|(_, place)| *place);
-        let place = known.unwrap_or_else(|| {
-            let end = if onward {
-                places.max().map(|last| last + 1)
-            } else {
-                places.min().map(|first| first - 1)
-            };
-            end.unwrap_or_default()
-        });
-        if known.is_none() {
-            self.strip.push((to, place));
-        }
-        (self.from, self.to) = (at, f64::from(place));
+        (self.from, self.to) = (at, f64::from(self.put(to, onward)));
         let far = (self.to - at).abs().min(1.0);
+        self.way = Way::new((SLIDE_NS as f64 * far) as u64, still);
+    }
+
+    /// Fingers have hold of the strip, and `share` of the screen's width, from
+    /// -1 to 1, behind them: from where it was as they caught it to the
+    /// desktop `beside` the one that shows, `shown`, or if there is none, a
+    /// little past that one.
+    fn follow(&mut self, share: f64, (shown, beside): (u32, Option<u32>), still: bool) {
+        if self.way.runs() {
+            (self.from, self.caught) = (self.at(), share.abs());
+        }
+        self.back = f64::from(self.place(shown).unwrap_or_default());
+        if still {
+            self.from = self.back;
+        }
+        let (from, onward) = (self.from, share >= 0.0);
+        // What was beside it on the other side cannot be seen from here.
+        self.strip.retain(|(desk, place)| *desk == shown || (f64::from(*place) - from).abs() < 1.0);
+        self.to = match beside {
+            Some(beside) => f64::from(self.put(beside, onward)),
+            None => self.back + if onward { GIVES } else { -GIVES },
+        };
+        self.way = Way::new(SLIDE_NS, still);
+        // Fingers that catch it at the end of their own way have none left,
+        // and what is no number moves nothing.
+        self.way.follow((share.abs() - self.caught) / (1.0 - self.caught));
+    }
+
+    /// The fingers let go of it, and the screen goes back to the desktop that
+    /// shows, in as much of the time as it is on its way to the one beside.
+    fn go_back(&mut self) {
+        let (at, still) = (self.at(), !self.way.moves());
+        let far = ((at - self.back) / (self.to - self.back)).abs().min(1.0);
+        (self.from, self.to) = (at, self.back);
         self.way = Way::new((SLIDE_NS as f64 * far) as u64, still);
     }
 }
@@ -122,13 +183,7 @@ impl<W: PartialEq> Slides<W> {
         stays: Vec<W>,
         still: bool,
     ) {
-        let slide = self.screens.entry(screen.to_owned()).or_insert_with(|| Slide {
-            strip: vec![(from, 0)],
-            from: 0.0,
-            to: 0.0,
-            way: Way::new(0, false),
-            stays: Vec::new(),
-        });
+        let slide = self.screens.entry(screen.to_owned()).or_insert_with(|| Slide::resting(from));
         slide.stays = stays;
         slide.turn(to, onward, still);
     }
@@ -137,7 +192,9 @@ impl<W: PartialEq> Slides<W> {
     /// of the screen, from -1 to 1: over 0 the one after it, `beside`, comes
     /// in from the right, and under 0 the one before it from the left. At an
     /// end of the row there is none, and the one that shows gives a little.
-    /// Nothing moves where the desktop is `still`, until they let go.
+    /// Nothing moves where the desktop is `still`, until they let go. Desktops
+    /// that slide by themselves go on from where they are, as far as the
+    /// fingers move from there.
     pub fn follow(
         &mut self,
         screen: &str,
@@ -145,21 +202,22 @@ impl<W: PartialEq> Slides<W> {
         (shown, beside): (u32, Option<u32>),
         stays: Vec<W>,
     ) {
-        let side = if share < 0.0 { -1 } else { 1 };
-        let mut way = Way::new(SLIDE_NS, still);
-        way.follow(share.abs());
-        let mut strip = vec![(shown, 0)];
-        strip.extend(beside.map(|beside| (beside, side)));
-        let to = if beside.is_some() { f64::from(side) } else { GIVES * f64::from(side) };
-        let slide = Slide { strip, from: 0.0, to, way, stays };
+        let slides = self.screens.remove(screen).filter(|slide| slide.place(shown).is_some());
+        let mut slide = slides.unwrap_or_else(|| {
+            let mut slide = Slide::resting(shown);
+            // Fingers have had hold of it from the start of their way.
+            slide.way.follow(0.0);
+            slide
+        });
+        slide.follow(share, (shown, beside), still);
+        slide.stays = stays;
         self.screens.insert(screen.to_owned(), slide);
     }
 
     /// The fingers let go, and the desktop that shows goes back to its place.
     pub fn go_back(&mut self, screen: &str) {
         if let Some(slide) = self.screens.get_mut(screen).filter(|slide| !slide.way.runs()) {
-            (slide.from, slide.to) = (slide.at(), slide.from);
-            slide.way = slide.way.let_go(false);
+            slide.go_back();
         }
     }
 
@@ -173,6 +231,11 @@ impl<W: PartialEq> Slides<W> {
     /// The desktops of `screen` are in their places at once.
     pub fn end(&mut self, screen: &str) {
         self.screens.remove(screen);
+    }
+
+    /// The screens whose desktops slide, by their names.
+    pub fn screens(&self) -> impl Iterator<Item = &String> {
+        self.screens.keys()
     }
 
     /// Whether the desktops of any screen slide.
@@ -332,6 +395,59 @@ mod tests {
         assert!(slides.step(START));
         assert!(!slides.step(into(50)));
         assert!(!slides.lives("s"));
+    }
+
+    #[test]
+    fn fingers_that_catch_the_desktops_on_their_way_have_them_go_on_from_there() {
+        // On to the third, and back to the first, which is seen still.
+        for (beside, side, to) in [(3, 1.0, 2.0), (1, -1.0, 0.0)] {
+            let mut slides = half(2, true);
+            slides.follow("s", (0.0 * side, false), (2, Some(beside)), Vec::new());
+            near(slides.offset("s", 1), -0.875);
+            near(slides.offset("s", 2), 0.125);
+            // No clock moves what fingers hold.
+            assert!(!slides.step(into(150)));
+            near(slides.offset("s", 2), 0.125);
+            slides.follow("s", (0.5 * side, false), (2, Some(beside)), Vec::new());
+            let at = f64::midpoint(0.875, to);
+            near(slides.offset("s", 2), 1.0 - at);
+            near(slides.offset("s", beside), to - at);
+            assert_eq!(slides.coming("s"), Some(beside));
+            // Let go of, the second goes to its place in as much of the time
+            // as it is away from there.
+            slides.go_back("s");
+            near(slides.offset("s", 2), 1.0 - at);
+            let takes = (200.0 * (1.0 - at).abs()) as u64;
+            assert!(slides.step(START) && slides.step(into(takes - 1)));
+            assert!(!slides.step(into(takes + 1)) && !slides.lives("s"), "{beside}");
+        }
+    }
+
+    #[test]
+    fn fingers_that_catch_the_desktops_late_on_their_own_way_move_them_from_there() {
+        let mut slides: Slides<char> = Slides::default();
+        slides.follow("s", (0.5, false), (1, Some(2)), Vec::new());
+        // A key has the second show meanwhile.
+        slides.turned("s", (1, 2), true, Vec::new(), false);
+        slides.follow("s", (0.6, false), (2, Some(3)), Vec::new());
+        near(slides.offset("s", 2), 0.5);
+        slides.follow("s", (0.8, false), (2, Some(3)), Vec::new());
+        near(slides.offset("s", 2), -0.25);
+        for (share, off) in [(1.0, 0.0), (0.2, 1.5), (f64::NAN, 1.5)] {
+            slides.follow("s", (share, false), (2, Some(3)), Vec::new());
+            near(slides.offset("s", 3).or(Some(1.5)), off);
+        }
+    }
+
+    #[test]
+    fn a_slide_caught_at_an_end_of_the_row_goes_a_little_past_the_last_desktop() {
+        let mut slides = half(2, true);
+        slides.follow("s", (0.0, false), (2, None), Vec::new());
+        near(slides.offset("s", 2), 0.125);
+        slides.follow("s", (1.0, false), (2, None), Vec::new());
+        near(slides.offset("s", 2), -0.06);
+        slides.go_back("s");
+        assert!(slides.step(START) && !slides.step(into(200)));
     }
 
     #[test]

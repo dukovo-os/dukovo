@@ -347,6 +347,11 @@ impl<W: Clone + PartialEq> Scenes<W> {
         self.views.contains_key(screen)
     }
 
+    /// The screens that have one, by their names.
+    pub fn screens(&self) -> impl Iterator<Item = &String> {
+        self.views.keys()
+    }
+
     /// Whether any screen has one.
     pub fn any(&self) -> bool {
         !self.views.is_empty()

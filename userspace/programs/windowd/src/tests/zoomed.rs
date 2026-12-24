@@ -13,10 +13,14 @@ use input::abi::{
 use window_frame::banner::{self, Run};
 use window_frame::letters::Fixed;
 use window_frame::{Bar, Button, Canvas, Layout, Rect, Shape, Theme, Zoom, tip};
+use window_protocols::client::SceneTarget;
+use window_protocols::shell::{SceneKind, WHOLE};
 
+use super::desktopd::Desktopd;
 use super::managed::{menu, on};
+use super::moving::{Shot, frames, is_at_rest};
 use super::notices::{banner_of, notice, notify};
-use super::screens::{pixel, placed, point_in, set};
+use super::screens::{pixel, placed, point_in, set, to_second};
 use super::snap::rest;
 use super::{World, look, wide};
 use crate::screens::BACKGROUND;
@@ -280,6 +284,68 @@ fn a_notice_is_drawn_anew_when_its_screen_s_zoom_changes() {
     shows(&mut world, zoom(2.0), 512);
     set(&mut world, r#"{"screens": {"virtio0/0": {"scale": 1.25}}}"#);
     shows(&mut world, zoom(1.25), 820);
+}
+
+#[test]
+fn a_view_of_one_screen_has_nothing_drawn_again_on_another() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    set(&mut world, r#"{"screens": {"virtio0/1": {"scale": 2}}}"#);
+    to_second(&mut world);
+    // Its pixels are four of the screen's each, with hard edges.
+    let program = world.program();
+    world.show(&program, SIZE, 5);
+    let desktopd = Desktopd::on(&mut world);
+    let output = world.ask(&desktopd.program, |client| client.outputs()[0].clone());
+    let scene = desktopd.shell.scene(&output, SceneKind::Spread).unwrap();
+    is_at_rest(&mut world);
+    let (before, from) = (Shot::of(&mut world, 1), world.showed());
+    scene.set_ground(WHOLE / 2).unwrap();
+    for leaves in [false, true] {
+        if leaves { scene.leave(100) } else { scene.commit(100) }.unwrap();
+        desktopd.catches_up(&mut world);
+        is_at_rest(&mut world);
+        let showed = world.showed_since(from);
+        assert!(showed.iter().all(|showed| showed.pipe == 0) && !showed.is_empty());
+        assert_eq!(before, Shot::of(&mut world, 1));
+    }
+}
+
+#[test]
+fn a_view_that_fades_away_has_its_windows_as_smooth_as_they_were_until_it_is_over() {
+    let mut world = World::one_screen();
+    let text = r#"{"look": {"motion": "reduced"}, "screens": {"virtio0/0": {"scale": 2}}}"#;
+    set(&mut world, text);
+    let program = world.program();
+    world.show(&program, SIZE, 5);
+    let desktopd = Desktopd::on(&mut world);
+    let output = world.ask(&desktopd.program, |client| client.outputs()[0].clone());
+    let scene = desktopd.shell.scene(&output, SceneKind::Spread).unwrap();
+    is_at_rest(&mut world);
+    let own = Shot::of(&mut world, 0);
+    // The view has the window in its own place: nothing but its pixels'
+    // edges is another there.
+    let window = desktopd.window(&mut world, 0).id;
+    let frame = world.desktop.shell().windows.opened()[0].frame();
+    let place = (frame.loc.x, frame.loc.y, frame.size.w as u32, frame.size.h as u32);
+    scene.set_target(SceneTarget { window, place, strength: WHOLE }, &desktopd.windows).unwrap();
+    scene.commit(0).unwrap();
+    desktopd.catches_up(&mut world);
+    is_at_rest(&mut world);
+    let smooth = Shot::of(&mut world, 0);
+    assert_ne!(own, smooth);
+    scene.leave(100).unwrap();
+    world.ask(&desktopd.program, |client| client.caught_up().unwrap());
+    let (shots, _) = frames(&mut world);
+    let [fades @ .., last] = &shots[..] else { panic!("no frames") };
+    assert!(fades.len() > 2 && *last == own, "{} frames", fades.len());
+    for (at, shot) in fades.iter().enumerate() {
+        // Within the window: at its edges its pixels fade into the frame.
+        for (x, y) in (320..500).flat_map(|y| (360..660).map(move |x| (x, y))) {
+            let (shows, was) = (shot.at(x, y), smooth.at(x, y));
+            let near = shows.iter().zip(was).all(|(shows, was)| shows.abs_diff(was) <= 3);
+            assert!(near, "frame {at} at ({x}, {y}): {shows:?}, which was {was:?}");
+        }
+    }
 }
 
 #[test]

@@ -159,7 +159,8 @@ impl WindowHost {
 
     /// The element a tip is wanted for now, and its tip: under the
     /// pointer, or else under the focus while its ring shows. An element
-    /// whose popover is open wants none.
+    /// whose popover is open wants none, and under an open menu only what
+    /// is in a menu does.
     fn tip_wanted(&self) -> Option<(NodeRef, Tip)> {
         if let Some(shown) = &self.tips.shown
             && self.hovers_card(shown)
@@ -174,11 +175,13 @@ impl WindowHost {
                 .is_some_and(|node| node.modifiers.popover.is_some())
                 || details.as_deref() == Some(path)
         };
+        let covered = self.under_menu();
+        let covered = |path: &[usize]| covered && !path.first().is_some_and(|&at| self.on_menu(at));
         let focused = self.tree.focus().filter(|_| self.tree.ring_shown());
         let hovered = self.hovered();
         let paths = hovered.iter().map(Vec::as_slice).chain(focused);
         paths
-            .filter(|path| !open(path))
+            .filter(|path| !open(path) && !covered(path))
             .find_map(|path| Some((self.tree.node_ref(path)?, self.tip_of(path)?)))
     }
 

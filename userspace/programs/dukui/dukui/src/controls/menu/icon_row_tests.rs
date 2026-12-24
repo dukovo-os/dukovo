@@ -137,6 +137,15 @@ fn left_and_right_go_along_the_row_and_down_leaves_it() {
 }
 
 #[test]
+fn in_a_menu_that_a_press_opened_the_arrows_begin_at_an_end_of_the_row() {
+    for (arrow, first) in [("Right", "Cut"), ("Left", "Copy"), ("Down", "Cut")] {
+        let mut app = open();
+        app.press(arrow);
+        assert_eq!(focused(&mut app), first, "{arrow}");
+    }
+}
+
+#[test]
 fn an_icon_has_its_words_and_keys_as_its_tip_and_what_is_dimmed_its_reason() {
     let mut app = open();
     app.hover(Role::MenuItem, "Cut");

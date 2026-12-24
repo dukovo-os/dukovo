@@ -7,10 +7,10 @@
 //! A tile is the window's icon and title over the place of a small
 //! picture of the window, which is a plain plate with the icon in its
 //! middle. The tile of an administrator's window has the shield for its
-//! icon and the word that says so under its picture (ADR 0875). [`fit`] says how many tiles of which width a place of a
-//! screen has room for, [`grid`] where they lie in their box, and
-//! [`draw`] draws the box. A canvas may hold several boxes, so [`draw`]
-//! clears nothing.
+//! icon and the word that says so under its picture (ADR 0875). [`fit`]
+//! says how many tiles of which width a place of a screen has room for,
+//! [`grid`] where they lie in their box, and [`draw`] draws the box. A
+//! canvas may hold several boxes, so [`draw`] clears nothing.
 
 use crate::canvas::{Canvas, Rect, all_round};
 use crate::draw::{ADMINISTRATOR, icon, shield};

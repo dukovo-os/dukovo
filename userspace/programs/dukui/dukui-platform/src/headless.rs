@@ -280,7 +280,8 @@ pub struct Headless {
 
     /// The app's drag, while one runs.
     drag: Option<drag::Drag>,
-    /// The window with the keyboard, which the app last brought forward.
+    /// The window with the keyboard, which the app last brought forward or
+    /// a popup grabbed.
     active: Option<WindowId>,
     /// On whose behalf each window came forward last.
     claims: BTreeMap<WindowId, Claim>,
@@ -870,8 +871,11 @@ impl Platform for Headless {
         };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
-        if let Role::Popup { placement, .. } = options.role {
+        if let Role::Popup { placement, grab, .. } = options.role {
             self.place_popup(window, &placement);
+            if grab {
+                self.grab_keyboard(window);
+            }
             return Ok(window);
         }
         if let Some(claim) = &options.claim {
@@ -890,6 +894,7 @@ impl Platform for Headless {
 
     fn close(&mut self, window: WindowId) {
         self.drag_window_closed(window);
+        self.return_keyboard(window);
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
         self.spots.remove(&window);

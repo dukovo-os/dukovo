@@ -249,12 +249,14 @@ impl Link {
     }
 
     /// Notes that the pointer moves on the item `index` of this menu at
-    /// `now`.
-    pub(crate) fn point(&self, index: usize, now: Duration) {
+    /// `now`. Returns whether it was on none or on another.
+    pub(crate) fn point(&self, index: usize, now: Duration) -> bool {
         self.enter();
-        if self.pointed().is_none_or(|(on, _)| on != index) {
+        let came = self.pointed().is_none_or(|(on, _)| on != index);
+        if came {
             self.pointed.set(Some((index, now)));
         }
+        came
     }
 
     /// Notes that the pointer is in this menu. The items of the menus it
@@ -278,6 +280,14 @@ impl Link {
     /// Forgets which item the pointer is on, until it moves.
     pub(crate) fn forget(&self) {
         self.pointed.set(None);
+    }
+
+    /// A key moved the focus: the items the pointer rests on, here and in
+    /// the menus above, are forgotten until it moves, so that none of them
+    /// takes the focus by opening its submenu.
+    pub(crate) fn keyed(&self) {
+        self.enter();
+        self.forget();
     }
 
     /// The item of this menu the pointer is on, and since when.

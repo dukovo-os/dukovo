@@ -11,6 +11,9 @@
 //! with plates shows the person where the windows go better than one that
 //! stumbles with pictures. The pictures are there again as soon as the
 //! windows rest.
+//!
+//! A private window is a plate in every view, a dark one ([`hidden`]) with no
+//! title of its own on it ([`crate::scene::Desk`]).
 
 use std::collections::BTreeMap;
 
@@ -118,11 +121,25 @@ impl Plate {
 }
 
 /// The colors of the plate of a window that is `elevated` or not, and of the
-/// line around it: those of the frame of the window the person works in, in
-/// the middle of its bar, over the desktop's own color where that shows
-/// through.
+/// line around it: those of the frame of the window the person works in.
 pub fn colors(theme: &Theme, elevated: bool) -> (Colour, Colour) {
-    let tone = theme.tone(true, elevated);
+    of_frame(theme, true, elevated)
+}
+
+/// The colors of the plate of a private window that is `elevated` or not, and
+/// of the line around it, which has the color of another window's frame, or
+/// that of the frame's own line where the frame is as black as the plate, as
+/// in high contrast.
+pub fn hidden(theme: &Theme, elevated: bool) -> (Colour, Colour) {
+    let (frame, line) = of_frame(theme, false, elevated);
+    (theme.hidden, if frame == theme.hidden { line } else { frame })
+}
+
+/// The color of the frame of a window that is `active`, `elevated` or not, in
+/// the middle of its bar, and of the line around it, over the desktop's own
+/// color where that shows through.
+fn of_frame(theme: &Theme, active: bool, elevated: bool) -> (Colour, Colour) {
+    let tone = theme.tone(active, elevated);
     let whole = |color: Colour| theme.ground.towards(color.covering(u8::MAX), color.cover);
     (whole(tone.fill.at(theme.bar / 2, ORDINARY_ROWS)), whole(tone.outline))
 }

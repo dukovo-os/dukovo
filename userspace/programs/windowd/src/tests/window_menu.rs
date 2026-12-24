@@ -71,7 +71,7 @@ pub(super) struct Line {
 impl World {
     /// The lines of the window's menu that has the keys, and its name.
     fn menu_lines(&self) -> Option<(&'static str, Vec<Line>)> {
-        let Some(Showing::Menu(panel, name)) = self.desktop.window_menu() else { return None };
+        let Some(Showing::Menu(panel, name, _)) = self.desktop.window_menu() else { return None };
         let lines = panel.rows().enumerate().filter_map(|(at, (row, area))| match row {
             Row::Choice { words, check, off, .. } => Some(Line {
                 words: words.clone(),
@@ -273,6 +273,11 @@ fn a_line_opens_its_menu_after_200_ms_under_the_pointer_and_another_line_closes_
     assert!(world.desktop.window_menu_is_open_beside());
     // The keys stay in the first menu until the pointer goes to the other.
     assert_eq!(world.menu_lines().unwrap().0, "Window menu");
+    // The screen reader is told which line's is open.
+    let read = world.desktop.window_menu();
+    let Some(Showing::Menu(panel, _, Some(open))) = read else { panic!("{read:?}") };
+    let (row, _) = panel.rows().nth(open).unwrap();
+    assert!(matches!(row, Row::Choice { words, .. } if words == "Move to desktop"), "{row:?}");
     let parent = world.menu_line("Move to desktop").at;
     // Across another line on the way there, it stays.
     world.points_at("Keep on top");

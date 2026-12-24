@@ -184,10 +184,10 @@ fn keys_move_the_choice_which_is_said_and_the_menu_key_opens_a_desktop_s_menu() 
     let mut stage = drawing();
     open(&mut stage);
     stage.app.press("Down");
-    assert_eq!(stage.said(), "Work");
+    assert_eq!(stage.said(), "Work, 3 windows, present");
     stage.app.window(2);
     stage.app.press("Right");
-    assert_eq!(stage.said(), "Server");
+    assert_eq!(stage.said(), "Server, 0 windows");
     stage.asked();
     stage.app.window(2);
     stage.app.press("Delete");
@@ -294,4 +294,95 @@ fn a_window_dragged_onto_a_desktop_moves_there() {
     stage.app.drag_by((from.x, from.y), to - from);
     let asked = requests(&mut stage);
     assert_eq!(asked[1], "MoveTo(1, ScreenId(1), 1)", "{asked:?}");
+}
+
+#[test]
+fn the_first_choice_is_said_and_so_is_a_desktop_that_takes_its_place_or_is_new() {
+    let mut stage = drawing();
+    open(&mut stage);
+    assert_eq!(stage.said(), "Terminal, Terminal");
+    stage.app.press("Down Right");
+    assert_eq!(stage.said(), "Server, 0 windows");
+    // Server is closed: the next has its place.
+    let rest = |stage: &mut Stage, row: Vec<u32>| {
+        let desktops = vec![ShellDesktops {
+            screen: ScreenId(1),
+            row,
+            shown: 0,
+            arranged: false,
+            layouts: Vec::new(),
+        }];
+        let list = ShellList { windows: three(), desktops };
+        stage.app.tell_shell(ShellEvent::Windows(Arc::new(list)));
+        stage.app.settle();
+    };
+    rest(&mut stage, vec![1, 3]);
+    assert_eq!(stage.said(), "Music, 0 windows");
+    rest(&mut stage, vec![1, 3, 4]);
+    assert_eq!(stage.said(), "Desktop 3, 0 windows");
+}
+
+#[test]
+fn a_private_window_in_the_overview_says_that_its_contents_are_hidden() {
+    let mut stage = drawing();
+    let mut windows = three();
+    windows[1].state = state::PRIVATE;
+    listed(&mut stage, windows, 3, 0);
+    open(&mut stage);
+    stage.app.expect(Role::ListItem, "Documents - Atlas, Photos, contents hidden");
+    stage.app.advance(std::time::Duration::from_secs(1));
+    stage.app.settle();
+    stage.app.snapshot("overview-private");
+}
+
+#[test]
+fn an_overview_that_takes_the_place_of_spread_ends_its_scenes_on_the_other_screens() {
+    let mut stage = drawing();
+    stage.app.set_screens(vec![screen(1), screen(2)]);
+    let mut windows = three();
+    windows[2].screen = Some(ScreenId(2));
+    listed(&mut stage, windows, 3, 0);
+    stage.key(ShellKeyKind::Spread, 0);
+    stage.app.settle();
+    stage.asked();
+    stage.key(ShellKeyKind::Overview, 0);
+    stage.app.settle();
+    let asked = stage.asked();
+    let ended = asked.iter().filter_map(|request| match request {
+        ShellRequest::EndScene(screen) => Some(screen.0),
+        _ => None,
+    });
+    assert_eq!(ended.collect::<Vec<_>>(), [2], "{asked:?}");
+}
+
+#[test]
+fn spread_of_an_empty_desktop_ends_the_scene_of_the_overview_before_it() {
+    let mut stage = drawing();
+    listed(&mut stage, Vec::new(), 3, 0);
+    open(&mut stage);
+    stage.asked();
+    stage.key(ShellKeyKind::Spread, 0);
+    stage.app.settle();
+    assert_eq!(requests(&mut stage), ["end"]);
+}
+
+#[test]
+fn two_steps_of_the_wheel_in_one_event_go_two_desktops_on_with_one_request() {
+    let mut stage = drawing();
+    let down = dukui::layout::Vector::new(0.0, 90.0);
+    stage.app.scroll(Role::Button, "Work, Super+Tab", down);
+    assert_eq!(requests(&mut stage), ["show 2"]);
+}
+
+#[test]
+fn a_desktop_s_menu_in_a_row_read_from_the_right_moves_it_the_way_it_says() {
+    let mut stage = drawing();
+    stage.look((Scheme::Dark, 100, Direction::RightToLeft));
+    open(&mut stage);
+    stage.app.right_click(Role::ListItem, "Server, 0 windows");
+    stage.app.settle();
+    stage.asked();
+    stage.app.click(Role::MenuItem, "Move it left");
+    stage.app.settle();
+    assert_eq!(requests(&mut stage), ["desktop 1 to 2"]);
 }
