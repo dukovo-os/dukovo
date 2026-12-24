@@ -58,7 +58,10 @@ lived for years, so each one is written in safe Rust or sandboxed.
   covers the box, else its largest, and a header gives the largest's size.
   A photo's orientation comes from a small reader of DukUI's own that
   reads the orientation tag of the first Exif directory and nothing else,
-  and a TIFF's from that tag of its page. A picture keeps its color profile, an ICC
+  and a TIFF's from that tag of its page. A decoder is safe Rust or
+  sandboxed: `jxl`, which reads JPEG XL, has `unsafe` code in how it holds
+  pixels, so no app reads such a file within itself. Only file-worker(8)
+  does, inside its walls. A picture keeps its color profile, an ICC
   profile or CICP code points, and is converted when it is drawn. A
   profile the converter cannot read is drawn as sRGB. `zune-jpeg` has no
   scaled decoding, so a JPEG is decoded whole and scaled down on the CPU

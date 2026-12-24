@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Pictures, by DukUI's readers (ADR 1054): each checks a file's size
-//! before it takes memory for the pixels.
+//! Pictures, by DukUI's readers (ADR 1054), and JPEG XL by
+//! [`jpeg_xl`](crate::jpeg_xl): each checks a file's size before it takes
+//! memory for the pixels.
 
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use file_inside::{Look, Pixels};
 use file_work::inside::{Fact, Nothing, PIXELS_MAX, Picture, Preview};
 
 use crate::given::Given;
+use crate::jpeg_xl;
 use crate::photo::Exif;
 
 /// The largest file of a picture that is read, in bytes. It is held whole
@@ -34,7 +36,8 @@ const READING: Duration = Duration::from_millis(2500);
 /// broken one.
 #[must_use]
 pub fn is_one(start: &[u8]) -> bool {
-    !matches!(probe(start), Err(ImageError::Unknown | ImageError::ExtraCodecs))
+    jpeg_xl::is_one(start)
+        || !matches!(probe(start), Err(ImageError::Unknown | ImageError::ExtraCodecs))
 }
 
 /// A picture of the file.
@@ -44,6 +47,9 @@ pub fn is_one(start: &[u8]) -> bool {
 /// Why there is none.
 pub fn picture(mut given: Given, side: u32) -> Result<Pixels, Nothing> {
     let file = given.whole(FILE_MAX)?;
+    if jpeg_xl::is_one(&file) {
+        return Ok(jpeg_xl::decode(&file, side)?.pixels);
+    }
     let header = header(&file)?;
     small_one(&file, header, side).map_or_else(|| decoded(&file, side), Ok)
 }
@@ -54,6 +60,9 @@ pub fn picture(mut given: Given, side: u32) -> Result<Pixels, Nothing> {
 ///
 /// Why there is none.
 pub fn of(file: &[u8], side: u32) -> Result<Pixels, Nothing> {
+    if jpeg_xl::is_one(file) {
+        return Ok(jpeg_xl::decode(file, side)?.pixels);
+    }
     header(file)?;
     decoded(file, side)
 }
@@ -65,6 +74,12 @@ pub fn of(file: &[u8], side: u32) -> Result<Pixels, Nothing> {
 /// Why there is none.
 pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
     let file = given.whole(FILE_MAX)?;
+    if jpeg_xl::is_one(&file) {
+        let jpeg_xl::Decoded { width, height, pixels } = jpeg_xl::decode(&file, side)?;
+        let facts = vec![Fact::Size { width, height }];
+        let preview = Preview { facts, picture: Some(pixels.picture), ..Preview::default() };
+        return Ok(Look { preview, pixels: pixels.bytes, names: Vec::new() });
+    }
     let header = header(&file)?;
     let mut facts = Vec::new();
     // One that is drawn from lines is of any size.
@@ -334,6 +349,17 @@ pub(crate) mod tests {
         // Texts that begin as a bitmap or an icon might.
         assert!(!super::is_one(b"BMX bikes of the year, and where to ride them"));
         assert!(!super::is_one(b"\0\0\x01\0\0\0"));
+    }
+
+    #[test]
+    fn jpeg_xl_files_are_pictures() {
+        let file = crate::jpeg_xl::tests::file(30, 10, 9, false);
+        assert!(super::is_one(&file));
+        assert_eq!(picture(given("a.jxl", &file), 15).unwrap().picture.width, 15);
+        assert_eq!(super::of(&file, 15).unwrap().picture.height, 5);
+        let look = preview(given("a.jxl", &file), 64).unwrap();
+        assert_eq!(look.preview.facts, [Fact::Size { width: 30, height: 10 }]);
+        assert_eq!(look.preview.picture.unwrap().width, 30);
     }
 
     #[test]

@@ -15,6 +15,9 @@ publish.workspace = true
 dukui-render = { path = "../dukui/dukui-render" }
 file-inside = { path = "../file-inside" }
 file-work = { path = "../file-work" }
+# Reads JPEG XL. It has `unsafe` code, so only this program uses it, within
+# its walls (ADR 1054); without its SIMD features, which add more.
+jxl = { version = "0.8.0", default-features = false }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070): the numbers of limits.
 libc = "0.2.191"
