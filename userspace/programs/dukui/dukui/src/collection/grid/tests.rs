@@ -185,16 +185,17 @@ fn card(_: &Cards, id: &u32) -> Element<Icon> {
     if *id == 2 {
         return text(Text::verbatim("Card\nof\nthree")).into_element();
     }
-    let hide = button(Icon::Hide(*id)).accessible_name(Text::from(format!("Hide {id}")));
-    hide.height(Length::Fill)
+    button(Icon::Hide(*id)).accessible_name(Text::verbatim("Hide")).height(Length::Fill)
 }
 
 impl Component for Cards {
     type Command = Icon;
 
     fn view(&self) -> Element<Icon> {
-        let cards = grid_list(Cards::ids, card).columns(GridColumns::Fill(100.0));
-        cards.accessible_name(Text::verbatim("Cards"))
+        grid_list(Cards::ids, card)
+            .columns(GridColumns::Fill(100.0))
+            .row_name(|_: &Cards, id: &u32| Text::from(format!("Card {id}")))
+            .accessible_name(Text::verbatim("Cards"))
     }
 
     fn run(&mut self, command: Icon, _cx: &mut crate::Cx<Cards>) {
@@ -208,14 +209,14 @@ impl Component for Cards {
 fn a_card_that_fills_its_column_is_as_tall_as_the_tallest_beside_it() {
     let mut app = TestApp::showing(Cards { ids: (1..=3).collect() });
     app.resize(400, 300);
-    let place = app.find(Role::GridCell, "Hide 1").place();
+    let place = app.find(Role::GridCell, "Card 1").place();
     let [x, y, width, height] = place.expect("the cell shows");
     assert!(height > 40, "the row is three lines high: {height}");
     let foot = (f64::from(x + width / 2), f64::from(y + height - 3));
     app.press_at(foot);
     app.release_at(foot);
-    app.expect_none(Role::GridCell, "Hide 1");
-    app.expect(Role::GridCell, "Hide 3");
+    app.expect_none(Role::GridCell, "Card 1");
+    app.expect(Role::GridCell, "Card 3");
 }
 
 #[test]
