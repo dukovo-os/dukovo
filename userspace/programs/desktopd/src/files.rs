@@ -19,6 +19,7 @@ use settings_file::files::{self, Files};
 
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod phones;
 pub mod room;
 pub mod work;
 
@@ -30,6 +31,10 @@ const HERE: &str = "here";
 
 /// The task that shows what takes the most room in it.
 const BY_SIZE: &str = "by-size";
+
+/// The task that shows the photos on the phone whose folder it is started
+/// in.
+const BRING_IN: &str = "bring-in";
 
 /// How many favorites the list has, which are more than a person picks from
 /// at a glance.
@@ -45,6 +50,8 @@ pub enum Opens {
     Folder(PathBuf),
     /// One with what takes the most room in it first.
     BySize(PathBuf),
+    /// The photos on the phone or camera that this folder is of.
+    BringIn(PathBuf),
     /// The window of the work that runs.
     Work,
     /// The question whether to empty the Trash.
@@ -58,6 +65,7 @@ impl Opens {
         let (task, folder) = match self {
             Opens::Folder(folder) => (Some(HERE), Some(folder)),
             Opens::BySize(folder) => (Some(BY_SIZE), Some(folder)),
+            Opens::BringIn(folder) => (Some(BRING_IN), Some(folder)),
             Opens::Work => (Some("work"), None),
             Opens::EmptyTrash => (Some("empty-trash"), None),
         };
@@ -69,6 +77,7 @@ impl Opens {
     pub fn icon(&self) -> &'static str {
         match self {
             Opens::Folder(_) | Opens::BySize(_) => "folder",
+            Opens::BringIn(_) => "folder-pictures",
             Opens::Work => "folder-copy",
             Opens::EmptyTrash => "user-trash-full",
         }
@@ -87,7 +96,7 @@ pub fn is_in_menus(task: &str) -> bool {
 /// started in. The search has none to give, so it leaves these out.
 #[must_use]
 pub fn is_about_a_folder(task: &str) -> bool {
-    matches!(task, HERE | BY_SIZE)
+    matches!(task, HERE | BY_SIZE | BRING_IN)
 }
 
 /// A folder as the list shows it.

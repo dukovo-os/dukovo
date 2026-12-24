@@ -443,6 +443,9 @@ pub(in crate::panels) fn press<T: Component>(
         Some(Does::OpenBySize(folder)) => {
             cx.send(desk, DeskCommand::Do(Opens::BySize(folder.into()).into()));
         }
+        Some(Does::BringInPhotos(phone)) => {
+            cx.send(desk, DeskCommand::Do(Opens::BringIn(phone.into()).into()));
+        }
         Some(Does::EmptyTrash) => {
             cx.send(desk, DeskCommand::Do(Opens::EmptyTrash.into()));
         }

@@ -133,7 +133,7 @@ impl Desk {
 }
 
 /// Asks notifyd, through the notifications' model.
-fn ask(requests: impl IntoIterator<Item = Request>, cx: &mut ModelCx<Desk>) {
+pub(super) fn ask(requests: impl IntoIterator<Item = Request>, cx: &mut ModelCx<Desk>) {
     for request in requests {
         cx.send(&Shared::<Notes>::of_app(), NotesCommand::Ask(request));
     }

@@ -29,7 +29,7 @@ use notifications::{
 use uninstall::bundle_of;
 
 use crate::apps::Apps;
-use crate::files::{room, work};
+use crate::files::{phones, room, work};
 use crate::log;
 use crate::menus::Icon;
 use crate::pictures::Portrait;
@@ -308,6 +308,9 @@ impl Notes {
             "Family" => "system-users",
             "Battery" => "battery",
             work::APP => "folder-copy",
+            phones::PHONE => "phone",
+            phones::CAMERA => "camera-photo",
+            phones::PLAYER => "music",
             room::APP => "drive-harddisk-solidstate",
             _ if note.urgency == Urgency::Critical => "dialog-warning",
             _ => "dialog-information",

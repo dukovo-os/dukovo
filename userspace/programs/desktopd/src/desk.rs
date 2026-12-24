@@ -51,11 +51,14 @@ use crate::views::View;
 use crate::wallpaper::{self, Painter, Shown};
 
 mod desktop_icons;
+mod phones;
 mod previews;
 mod views;
 mod work;
 
 pub use desktop_icons::{DesktopCommand, DesktopItem};
+use phones::AllPhones;
+pub use phones::PhonesCommand;
 pub use previews::PreviewCommand;
 pub use views::{SpreadInput, SwitcherInput, ViewCommand};
 use work::Work;
@@ -131,6 +134,8 @@ pub enum DeskCommand {
     Folders(Folders),
     /// Something of the work on files, or of the room for it.
     Work(WorkCommand),
+    /// Something of the phones and cameras that are plugged in.
+    Phones(PhonesCommand),
     /// Pictures for the screens were made.
     Wallpaper(Vec<Hung>),
     /// The machine's state is to be read.
@@ -249,6 +254,7 @@ impl Commands for DeskCommand {
             DeskCommand::Settings => "desk.settings",
             DeskCommand::Folders(_) => "desk.folders",
             DeskCommand::Work(_) => "desk.work",
+            DeskCommand::Phones(_) => "desk.phones",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
             DeskCommand::Look => "desk.look",
             DeskCommand::Machine(_) => "desk.machine",
@@ -330,6 +336,7 @@ pub struct Desk {
     /// Those of Atlas's list on the taskbar.
     folders: Folders,
     work: Work,
+    phones: AllPhones,
     apps: Apps,
     index: Index,
     usage: Usage,
@@ -416,6 +423,7 @@ impl Desk {
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
         let work = Work::new(person.uid);
+        let phones = AllPhones::new(person.uid);
         let [favorites, recent] = files::kept_in(&places.home);
         let beside = [Path::new(AUDIO), &favorites, &recent];
         let (mut preferences, wrong) = Preferences::new(places.settings.clone(), personal, &beside);
@@ -441,6 +449,7 @@ impl Desk {
             preferences,
             folders: Folders::default(),
             work,
+            phones,
             apps: Apps::default(),
             usage,
             icons: Icons::default(),
@@ -1233,6 +1242,7 @@ impl Model for Desk {
             DeskCommand::Settings => self.look_at_settings(cx),
             DeskCommand::Folders(folders) => self.folders = folders,
             DeskCommand::Work(command) => self.work_command(command, cx),
+            DeskCommand::Phones(command) => self.phones_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Look => {
                 if let Follows::Nothing(machine) = &self.follows {
@@ -1318,10 +1328,13 @@ impl Model for Desk {
         let times = [self.previews.due(), self.strip.due()];
         let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
         let [work, waits, room] = self.work_subscriptions();
+        let [phones, told] = self.phones_subscriptions();
         subscriptions![
             work,
             waits,
             room,
+            phones,
+            told,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),

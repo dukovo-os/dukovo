@@ -273,6 +273,9 @@ pub enum Does {
     OpenFolder(String),
     /// Opens the folder with what takes the most room in it first.
     OpenBySize(String),
+    /// Shows the photos on the phone or camera whose folder this is, the new
+    /// ones chosen to be brought in.
+    BringInPhotos(String),
     /// Asks whether to empty the Trash.
     EmptyTrash,
     /// Shows the work on files that runs, waits or ended (docd(8)).
