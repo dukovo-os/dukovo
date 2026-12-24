@@ -152,8 +152,7 @@ impl Disk {
             Ok(table) => table,
             Err(why) => return self.damaged(&mut last, &why),
         };
-        let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let marks = table.remove(MARKS).map_or_else(Vec::new, |marks| saved_marks(marks, &name));
+        let marks = self.take_marks(&mut table);
         let old = Value::Table(table);
         match decode::read::<T>(old.clone()) {
             Ok(value) => {
@@ -166,6 +165,38 @@ impl Disk {
             Err(Unread::Newer) => self.left_alone(&mut last, &Unread::Newer),
             Err(Unread::Damaged(why)) => self.damaged(&mut last, &why),
         }
+    }
+
+    /// Reads `text` as the file's content, and touches no file: a recording
+    /// says what the file held then. One that cannot be read is as one that
+    /// was not there.
+    pub(crate) fn load_text<T: DeserializeOwned>(
+        &self,
+        text: &str,
+        encode: impl FnOnce(&T) -> Tree,
+    ) -> Loaded<T> {
+        let Ok(mut table) = text.parse::<Table>() else { return Loaded::nothing() };
+        let marks = self.take_marks(&mut table);
+        let old = Value::Table(table);
+        let Ok(value) = decode::read::<T>(old.clone()) else { return Loaded::nothing() };
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.unknown = Unknown::of(old, encode(&value));
+        Loaded { value: Some(value), foreign: false, marks, set_aside: None }
+    }
+
+    /// Takes the file as it is now for what was last written, once the
+    /// recording of the app that wrote it was played. Returns whether there
+    /// is one.
+    pub(crate) fn take_over(&self) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.digest = read_bytes(&self.path).ok().map(|bytes| digest(&bytes));
+        last.digest.is_some()
+    }
+
+    /// The marks in `table`, which holds them no more.
+    fn take_marks(&self, table: &mut Table) -> Vec<SavedMark> {
+        let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        table.remove(MARKS).map_or_else(Vec::new, |marks| saved_marks(marks, &name))
     }
 
     /// Leaves the file as it is for as long as the app runs.

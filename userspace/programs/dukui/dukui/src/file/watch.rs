@@ -182,6 +182,8 @@ impl Stream for Changes {
     }
 }
 
+crate::recording::kept::own_variants!(FileChange { Changed, Removed; Renamed(file) });
+
 #[cfg(test)]
 mod tests {
     use std::fs;

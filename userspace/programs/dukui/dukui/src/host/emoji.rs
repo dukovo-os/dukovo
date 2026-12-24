@@ -31,6 +31,7 @@ use crate::emoji::{
 use crate::keymap;
 use crate::layout::{Point, Rect, Size};
 use crate::popover::with_gap;
+use crate::runtime::Asking;
 use crate::widget::{Edge, Event, SurfaceKind};
 use crate::window_tree::NodeRef;
 use crate::window_tree::env::Direction;
@@ -407,8 +408,11 @@ impl WindowHost {
     fn answer_ask<P: Platform>(&mut self, app: &mut Common<P>, ask: Pick, text: Option<String>) {
         let (to, command, chain) = ask.answer(text);
         if chain.origin().is_person() {
+            app.runtime.note_picked(self.root);
             self.send_to(app, to, command);
         } else {
+            let asked = Asking::Emoji { window: self.root };
+            app.runtime.note_answer(asked, to, &*command);
             app.runtime.send_answer(to, command, chain);
             self.run_batch(app);
         }

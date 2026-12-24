@@ -42,6 +42,7 @@ use crate::inspector::Switches;
 use crate::inspector::record::SystemValue;
 use crate::keep;
 use crate::log;
+use crate::recording::batch::OwnKind;
 use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
@@ -233,6 +234,7 @@ impl<P: Platform> AppHost<P> {
         let mut window = match WindowHost::open(&mut self.app, public, root, owner, (&base, spec)) {
             Ok(window) => window,
             Err(error) => {
+                self.app.runtime.note_close(root);
                 self.app.runtime.close_root(root);
                 context::window_gone(public);
                 self.windows_changed();
@@ -599,13 +601,13 @@ impl<P: Platform> AppHost<P> {
             match ask {
                 AppAsk::Quit => self.close_every_window(),
                 AppAsk::NewWindow => {
-                    or_logged(self.open_own(|own| Some(&own.first), Some(Claim::Person)));
+                    or_logged(self.open_own(OwnKind::First, Some(Claim::Person)));
                 }
                 AppAsk::Preferences => {
-                    or_logged(self.open_own(|own| own.preferences.as_ref(), Some(Claim::Person)));
+                    or_logged(self.open_own(OwnKind::Preferences, Some(Claim::Person)));
                 }
                 AppAsk::About => {
-                    or_logged(self.open_own(|own| Some(&own.about), Some(Claim::Person)));
+                    or_logged(self.open_own(OwnKind::About, Some(Claim::Person)));
                 }
                 AppAsk::Restore => self.restore_held(),
                 AppAsk::Restart => self.restart(),
@@ -616,9 +618,10 @@ impl<P: Platform> AppHost<P> {
 
     /// Opens, brings forward or closes a window as `call` asks, from a
     /// component of the window whose root is `from`.
-    fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
+    pub(super) fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
         match call {
             WindowCall::Open { id, make, spec, origin } => {
+                self.app.runtime.note_open_asked();
                 let root = make(&mut self.app.runtime);
                 let owner = spec.owned.then_some(from);
                 let claim = Some(claim_of(&origin));
@@ -634,7 +637,8 @@ impl<P: Platform> AppHost<P> {
             WindowCall::Close(None) => {
                 if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
                     window.enter();
-                    window.close(&mut self.app);
+                    // The app does so by itself when a recording is played.
+                    window.end(&mut self.app);
                 }
             }
             WindowCall::Close(Some(id)) => {

@@ -483,12 +483,10 @@ pub fn report_advice(say: Say, app: &str, asked: &[Asked], advice: &Advice) {
         }));
     }
     if !unused.is_empty() {
-        say.lines(&unused_report(say, app, &unused, advice.runs.len()));
+        say.lines(&unused_report(say, app, &unused));
     }
-    for name in unused {
-        say.object(&json!({
-            "kind": "unused", "permission": name, "runs": advice.runs.len(),
-        }));
+    for (name, runs) in unused {
+        say.object(&json!({"kind": "unused", "permission": name, "runs": runs}));
     }
 }
 
@@ -522,13 +520,15 @@ fn refused_report(say: Say, app: &str, asked: &[Asked], refused: &[&Refusal]) ->
     text
 }
 
-fn unused_report(say: Say, app: &str, unused: &[&str], runs: usize) -> String {
+fn unused_report(say: Say, app: &str, unused: &[(&str, usize)]) -> String {
+    // What is said of all of them is true of the one asked for last.
+    let runs = unused.iter().map(|(_, runs)| *runs).min().unwrap_or_default();
     let runs = if runs == 1 { "run".to_string() } else { format!("{runs} runs") };
     let mut text = format!(
         "\n{app} asks for {} it has not used in its last {runs}:\n",
         say.tone(Tone::Strong, &things(unused.len()))
     );
-    for name in unused {
+    for (name, _) in unused {
         text.push('\n');
         text.push_str(&entry(say, name, &[format!("dukovo permissions remove {name}")]));
     }
@@ -750,7 +750,7 @@ extra = \"data\"
              \x20                   ports = [8080]"
         );
         assert_eq!(
-            unused_report(say, "Notes", &["clipboard.read"], 5),
+            unused_report(say, "Notes", &[("clipboard.read", 5)]),
             "\nNotes asks for 1 thing it has not used in its last 5 runs:\n\n\
              \x20 clipboard.read    dukovo permissions remove clipboard.read"
         );

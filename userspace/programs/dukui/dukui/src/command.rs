@@ -26,6 +26,7 @@ use serde::{Deserializer, Serializer, ser};
 use crate::Text;
 use crate::actions::{Node, Treed};
 use crate::encoding::{Out, Value};
+use crate::recording::kept::{self, Unfit, Unkept};
 
 /// A group of commands: an enum whose variants are a component's or a
 /// model's verbs. `#[derive(Commands)]` writes it, with `Clone`, `Debug`
@@ -92,6 +93,33 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     {
         let _ = (id, from);
         None
+    }
+
+    /// The command as a recording keeps it: what it carries, which
+    /// [`Commands::read_down`] makes the command of again. The arguments of
+    /// one that is not internal; `#[derive(Commands)]` writes it for the
+    /// others in a debug build.
+    ///
+    /// # Errors
+    ///
+    /// When a field is of a type that no recording can hold.
+    #[doc(hidden)]
+    fn write_down(&self) -> Result<serde_json::Value, Unkept> {
+        kept::by_arguments(self)
+    }
+
+    /// The command `id` of this group of what [`Commands::write_down`]
+    /// gave.
+    ///
+    /// # Errors
+    ///
+    /// When the group has no such command, or it carries something else now.
+    #[doc(hidden)]
+    fn read_down(id: &str, kept: &serde_json::Value) -> Result<Self, Unfit>
+    where
+        Self: Sized,
+    {
+        kept::from_arguments(id, kept)
     }
 
     /// Whether this command carries anything in a field, which may be what
@@ -262,6 +290,8 @@ pub(crate) trait AnyCommand: Send + 'static {
     fn has_args(&self) -> bool;
     /// The arguments with what each is, none for an internal command.
     fn args_tree(&self) -> Option<Node>;
+    /// What it carries, as a recording keeps it.
+    fn write_down(&self) -> Result<serde_json::Value, Unkept>;
     fn clone_command(&self) -> Box<dyn AnyCommand>;
     fn same(&self, other: &dyn AnyCommand) -> bool;
     fn same_but_value(&self, other: &dyn AnyCommand) -> bool;
@@ -298,6 +328,10 @@ impl<C: Commands> AnyCommand for C {
 
     fn args_tree(&self) -> Option<Node> {
         Commands::write_args(self, Treed).ok()
+    }
+
+    fn write_down(&self) -> Result<serde_json::Value, Unkept> {
+        Commands::write_down(self)
     }
 
     fn clone_command(&self) -> Box<dyn AnyCommand> {

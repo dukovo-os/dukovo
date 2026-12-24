@@ -1,0 +1,12 @@
+format = 1
+prefix = "gate"
+
+[commands.let-in]
+description = "Lets one more in."
+
+[commands.look-out]
+description = "Asks for the camera."
+
+[internal.asked]
+args = [{ name = "value", type = "native" }]
+value = "value"

@@ -515,19 +515,32 @@ fn a_machine_that_is_late_is_waited_for_and_one_that_never_comes_ends_the_watch(
     let (code, said) = follow(&bench, Kind::App, true, &[Goes::Well], |hands| {
         hands.builds(&[]);
         let machine = Box::new(Shared(Arc::clone(&hands.desk)));
-        hands.events.send(Event::Opened(Ok(machine), vec!["started  it".into()])).unwrap();
+        hands.events.send(Event::Opened(Ok(machine))).unwrap();
         hands.runs();
         hands.stop();
     });
     assert_eq!(code.unwrap(), None);
-    assert_eq!(said[..2], ["waiting  for the test machine", "started  it"]);
-    assert!(said[2].starts_with("running  Counter"), "{said:?}");
+    assert_eq!(said[0], "waiting  for the test machine");
+    assert!(said[1].starts_with("running  Counter"), "{said:?}");
     let (code, _) = follow(&bench, Kind::App, true, &[], |hands| {
         hands.builds(&[]);
         let why = Err(Error::new("no QEMU"));
-        hands.events.send(Event::Opened(why, Vec::new())).unwrap();
+        hands.events.send(Event::Opened(why)).unwrap();
     });
     assert_eq!(code.unwrap_err().message, "no QEMU");
+}
+
+#[test]
+fn what_a_starting_machine_says_waits_for_the_first_build() {
+    let bench = Bench::new("watch-starting");
+    let said = by_hand(&bench, &[], |follower, _, _| {
+        follower.machine = None;
+        let starting = Arc::clone(&follower.starting);
+        starting.during(|| bench.env.say.news(Tone::Good, "starting", "it", &[]));
+        bench.env.say.news(Tone::Faint, "building", "it", &[]);
+        follower.hear(Event::News(built(bench.folder.path(), Vec::new()))).unwrap();
+    });
+    assert_eq!(said, ["building it", "starting it"], "and nothing says that it is waited for");
 }
 
 /// The machine of the test in a box of its own, as opening one gives it.

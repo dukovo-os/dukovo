@@ -142,11 +142,17 @@ fn build(ctx: &Ctx, app: &Project) -> Result<PathBuf> {
     let own_lock = app.folder.join("Cargo.lock");
     let patches = patched(ctx, &ports.toolchain)?;
     step("Resolving the app's crates");
-    let settled = patches::settle(&own_lock, name, (&[], &patches), &step, |subcommand| {
-        let mut cmd = process::cargo(ctx);
-        cmd.args([subcommand, "--manifest-path"]).arg(&manifest);
-        cmd
-    })?;
+    let settled = patches::settle(
+        &own_lock,
+        name,
+        (&[], &patches),
+        &|moved| step(&format!("Moved {moved}")),
+        |subcommand| {
+            let mut cmd = process::cargo(ctx);
+            cmd.args([subcommand, "--manifest-path"]).arg(&manifest);
+            cmd
+        },
+    )?;
     let used = settled.used;
     // The build has a lock of its own, in which Cargo puts the patched
     // crates in place of crates.io's.

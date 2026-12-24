@@ -10,14 +10,12 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use app_build::kit::Kit;
-use app_build::toolchain;
 use sdk_index::make::{self, Keys, Target};
 use sdk_index::{Channel, Entry, Number, Package, Program, Rust};
 
 use super::commands::{install_on, list_on, remove_all, remove_one, use_on};
 use super::outside::Outside;
-use super::{Part, bring, config, download, make_toolchain, store, update};
+use super::{Part, bring, config, download, store, update};
 use crate::Env;
 use crate::home::Home;
 use crate::say::{Form, Say};
@@ -240,12 +238,12 @@ fn the_nightly_comes_with_the_libraries_through_rustup() {
     let after = std::fs::read_to_string(scene.dir.join("rustup/asked")).unwrap();
     assert_eq!(after.matches("toolchain install").count(), 1);
     // Once the SDK's toolchain is made of it, rustup is not asked at all.
-    let kit = Kit::open(&scene.sdk("1.0/rust")).unwrap();
+    let kit = app_build::kit::Kit::open(&scene.sdk("1.0/rust")).unwrap();
     put(&scene.dir.join("nightly/bin/rustc"), b"rustc");
     put(&outside.program, b"dukovo");
     let made = scene.dir.join("home/toolchains/dukovo-1.0");
     std::fs::create_dir_all(made.parent().unwrap()).unwrap();
-    toolchain::make(&kit, &scene.dir.join("nightly"), &outside.program, &made).unwrap();
+    app_build::toolchain::make(&kit, &scene.dir.join("nightly"), &outside.program, &made).unwrap();
     bring(&env, &scene.outside(), one(), &[Part::Rust]).unwrap();
     // Of another package it has to be made again, which takes the nightly.
     put(&scene.sdk("1.0/rust/.whole"), "b".repeat(64).as_bytes());
@@ -263,12 +261,13 @@ fn several_at_once_make_one_toolchain_and_tell_rustup_once() {
     put(&scene.dir.join("nightly/bin/rustc"), b"rustc");
     put(&scene.dir.join("bin/dukovo"), b"dukovo");
     let rustup = scene.rustup(&format!("{NIGHTLY}-x\n"));
-    let kit = Kit::open(&scene.sdk("1.0/rust")).unwrap();
+    let kit = app_build::kit::Kit::open(&scene.sdk("1.0/rust")).unwrap();
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 let program = scene.dir.join("bin/dukovo");
-                let made = make_toolchain(&scene.env(true), &rustup, &kit, &program).unwrap();
+                let made =
+                    super::make_toolchain(&scene.env(true), &rustup, &kit, &program).unwrap();
                 assert!(made.join("bin/rustc").is_file());
             });
         }

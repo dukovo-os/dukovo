@@ -5,14 +5,15 @@
 //! `target/dukovo/advice.json` of the app's Cargo target folder.
 //!
 //! A run writes the file as it ends, as an [`Advice`] in JSON: what was
-//! refused, and which permissions each of the last [`RUNS_KEPT`] runs used.
+//! refused, and which permissions each of the last [`RUNS_KEPT`] runs asked
+//! for and used.
 //! `dukovo permissions` reads it.
 //!
 //! ```json
 //! {"refusals": [{"permission": "network.outbound",
 //!                "words": "connect to sync.example.org, port 443",
 //!                "count": 1, "place": {"file": "src/sync.rs", "line": 41}}],
-//!  "runs": [{"used": ["display", "network.outbound"]}]}
+//!  "runs": [{"asked": ["display", "files.folder"], "used": ["display"]}]}
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -88,6 +89,10 @@ impl Place {
 /// One run of the app.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
+    /// The permissions the app asked for then: a run says nothing about one
+    /// that came later.
+    #[serde(default)]
+    pub asked: Vec<String>,
     /// The permissions it used, and those it has of which a run cannot
     /// tell whether they are used.
     #[serde(default)]
@@ -138,21 +143,22 @@ impl Advice {
         }
         self.runs.drain(..self.runs.len().saturating_sub(RUNS_KEPT));
         for run in &mut self.runs {
+            run.asked.truncate(USED_MOST);
             run.used.truncate(USED_MOST);
         }
         self
     }
 
-    /// Those of `asked` that none of the kept runs used. Nothing before
-    /// the first run.
+    /// Those of `asked` that no run used, each with the number of kept runs
+    /// that asked for it. One that none asked for is not among them.
     #[must_use]
-    pub fn unused<'a>(&self, asked: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-        if self.runs.is_empty() {
-            return Vec::new();
-        }
+    pub fn unused<'a>(&self, asked: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, usize)> {
+        let has = |list: &[String], name: &str| list.iter().any(|one| one == name);
         asked
             .into_iter()
-            .filter(|name| !self.runs.iter().any(|run| run.used.iter().any(|used| used == name)))
+            .filter(|name| !self.runs.iter().any(|run| has(&run.used, name)))
+            .map(|name| (name, self.runs.iter().filter(|run| has(&run.asked, name)).count()))
+            .filter(|(_, runs)| *runs > 0)
             .collect()
     }
 }
@@ -162,14 +168,18 @@ mod tests {
     use super::*;
     use crate::outside::Scratch;
 
-    fn run(used: &[&str]) -> Run {
-        Run { used: used.iter().map(ToString::to_string).collect() }
+    fn run(asked: &[&str], used: &[&str]) -> Run {
+        let owned = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+        Run { asked: owned(asked), used: owned(used) }
     }
 
     #[test]
-    fn a_permission_is_unused_when_none_of_the_runs_used_it() {
-        let advice = Advice { refusals: Vec::new(), runs: vec![run(&["display"]), run(&[])] };
-        assert_eq!(advice.unused(["display", "clipboard.read"]), ["clipboard.read"]);
+    fn a_permission_is_unused_when_none_of_the_runs_that_asked_for_it_used_it() {
+        let both = ["display", "clipboard.read"];
+        let runs = vec![run(&both, &["display"]), run(&both, &[])];
+        let advice = Advice { refusals: Vec::new(), runs };
+        assert_eq!(advice.unused(both), [("clipboard.read", 2)]);
+        assert!(advice.unused(["files.home"]).is_empty(), "no run had it");
         assert!(Advice::default().unused(["display"]).is_empty(), "nothing has run");
     }
 
@@ -185,7 +195,7 @@ mod tests {
                 count: 1,
                 place: Some(Place { file: "src/remind.rs".into(), line: 18 }),
             }],
-            runs: vec![run(&["display"])],
+            runs: vec![run(&["display"], &["display"])],
         };
         folder.write("target/dukovo/advice.json", &serde_json::to_string(&advice).unwrap());
         assert_eq!(Advice::read(&folder.0.join("app"), None).unwrap(), Some(advice));
@@ -195,8 +205,9 @@ mod tests {
     #[test]
     fn only_the_last_runs_count_and_control_characters_are_taken_out() {
         let folder = Scratch::new("advice-bounds");
-        let mut runs = vec![run(&["clipboard.read"])];
-        runs.extend((0..RUNS_KEPT).map(|_| run(&[])));
+        let asked = ["clipboard.read"];
+        let mut runs = vec![run(&asked, &asked)];
+        runs.extend((0..RUNS_KEPT).map(|_| run(&asked, &[])));
         let refusal = Refusal {
             permission: "notifications".into(),
             words: "a\u{1b}[2J".into(),
@@ -206,7 +217,7 @@ mod tests {
         let advice = Advice { refusals: vec![refusal; REFUSALS_MOST + 1], runs };
         folder.write("target/dukovo/advice.json", &serde_json::to_string(&advice).unwrap());
         let read = Advice::read(&folder.0, None).unwrap().unwrap();
-        assert_eq!(read.unused(["clipboard.read"]), ["clipboard.read"]);
+        assert_eq!(read.unused(asked), [("clipboard.read", RUNS_KEPT)]);
         assert_eq!(read.refusals.len(), REFUSALS_MOST);
         assert_eq!(read.refusals[0].words, "a [2J");
     }

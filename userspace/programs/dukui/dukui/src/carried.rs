@@ -40,6 +40,15 @@ impl<T: Send + 'static> Carried<T> {
     }
 }
 
+impl<T> Carried<T> {
+    /// What `look` makes of the value, or none when it was taken already:
+    /// `#[derive(Commands)]` calls it to keep the value in a recording.
+    #[doc(hidden)]
+    pub fn look<R>(&self, look: impl FnOnce(&T) -> R) -> Option<R> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(look)
+    }
+}
+
 impl<T> Clone for Carried<T> {
     fn clone(&self) -> Carried<T> {
         Carried(Arc::clone(&self.0))

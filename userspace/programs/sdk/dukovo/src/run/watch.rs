@@ -33,7 +33,7 @@ use super::{
 };
 use crate::machine::{self, Machine, Stream};
 use crate::pack::Again;
-use crate::say::{self, Say, Tone, printable, shown_path};
+use crate::say::{self, Held, Say, Tone, printable, shown_path};
 use crate::{Env, key, pack, permissions, times, work};
 
 /// The events that wait to be shown at the most. Whoever has one more waits,
@@ -57,8 +57,8 @@ const TEXT_MOST: usize = 400;
 /// What the thread that shows everything hears.
 enum Event {
     News(News),
-    /// The machine, or why there is none, and what was said on the way.
-    Opened(Result<Box<dyn Machine>>, Vec<String>),
+    /// The machine, or why there is none.
+    Opened(Result<Box<dyn Machine>>),
     /// The next version of the app is on the machine, or cannot be.
     Sent,
     /// What the run that goes on wrote.
@@ -92,13 +92,14 @@ pub fn run(
     // does not reach.
     let last = Arc::clone(&watch);
     hear_ctrl_c(events.clone(), move || end(&last));
+    let starting = Held::new();
     if machine.is_none() {
         let (env, place, sdk) = (env.clone(), place.clone(), bundle.sdk.clone());
-        let events = events.clone();
+        let (events, starting) = (events.clone(), Arc::clone(&starting));
         std::thread::spawn(move || {
-            let (machine, said) = say::hold(|| place.open(&env, &sdk));
+            let machine = starting.during(|| place.open(&env, &sdk));
             // With nobody to hear it, the watch is over.
-            let _ = events.send(Event::Opened(machine, said));
+            let _ = events.send(Event::Opened(machine));
         });
     }
     let mut again = Again::new(project.clone(), &bundle.sdk);
@@ -118,6 +119,7 @@ pub fn run(
     let started = Watch::start(project, Wanted::ForDukovo, news)?;
     *watch.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
     let mut follower = Follower::new(env, options, folder, &mut stage, events, heard, machine);
+    follower.starting = starting;
     let ended = follower.follow();
     follower.end_run();
     // First, or the watch would wait for its last news to be heard.
@@ -226,6 +228,8 @@ struct Follower<'a> {
     held: VecDeque<Event>,
     /// None while it starts.
     machine: Option<Arc<dyn Machine>>,
+    /// What it says as it starts, which waits until the first build ended.
+    starting: Arc<Held>,
     /// The last program that was built.
     program: Option<PathBuf>,
     /// The files of the build that goes on.
@@ -270,6 +274,7 @@ impl<'a> Follower<'a> {
             heard,
             held: VecDeque::new(),
             machine,
+            starting: Held::new(),
             program: None,
             building: None,
             waiting: Change::default(),
@@ -322,8 +327,8 @@ impl<'a> Follower<'a> {
             // What becomes of the code is no matter any more.
             Event::News(_) if self.over => {}
             Event::News(news) => self.news(news)?,
-            Event::Opened(machine, said) => {
-                say::release(&said);
+            Event::Opened(machine) => {
+                self.starting.release();
                 self.machine = Some(Arc::from(machine?));
                 self.show()?;
             }
@@ -382,7 +387,9 @@ impl<'a> Follower<'a> {
             }
             News::Built { programs, took, warnings, .. } => {
                 let change = self.building.take().unwrap_or_default();
-                if self.program.is_none() && self.machine.is_none() {
+                // What it says from here on tells what is waited for.
+                let is_first = self.program.is_none();
+                if is_first && self.machine.is_none() && !self.starting.release() {
                     say.news(Tone::Faint, "waiting", "for the test machine", &[]);
                 }
                 say.object(&json!({ "kind": "built", "seconds": took.as_secs_f32() }));
@@ -496,7 +503,8 @@ impl<'a> Follower<'a> {
         let app = Arc::clone(app);
         let turn = Turn::take(&app.keep(), machine.name())?;
         let mut seen = self.seen.take().unwrap_or_else(|| seen_before(self.env, &app));
-        seen.again(app.program.as_deref().unwrap_or(Path::new("")));
+        let program = app.program.as_deref().unwrap_or(Path::new(""));
+        seen.again(program, app.asked.as_deref().unwrap_or_default());
         let command = app.kind == Kind::Command;
         let shown = Shown { machine: machine.name().to_string(), command, told: true };
         let log = Log::new(self.env.say, shown, seen);

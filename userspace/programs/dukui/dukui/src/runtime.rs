@@ -42,6 +42,8 @@ mod marks;
 
 pub(crate) use chooser::{Ask, Mode};
 use marks::{Changes, Ended, ModelMarks};
+pub(crate) use noting::Asking;
+use noting::Sending;
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -82,6 +84,7 @@ use crate::part::{OnCommand, PartNode, Reach};
 use crate::permission::{NoService, Permissions};
 use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
+use crate::recording::past::Past;
 use crate::rng::Rng;
 use crate::stored::StoredFile;
 use crate::stored::encode::Tree;
@@ -226,6 +229,8 @@ pub(crate) struct Runtime {
     signing_in: Option<sign_in::SigningIn>,
     /// What the app does, while an inspector is open.
     recorder: Option<Box<Recorder>>,
+    /// The app's past, while one is kept to be played again.
+    past: Option<Box<Past>>,
     /// How the command the host is about to send came, until the batch
     /// that runs it.
     arriving: Via,
@@ -710,6 +715,7 @@ impl Runtime {
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
+            past: None,
             arriving: Via::App,
             called: called::Called::default(),
             #[cfg(feature = "testing")]
@@ -839,10 +845,11 @@ impl Runtime {
     /// Reads the app's one model of the type `M` from its file, or makes it
     /// from its default, and keeps the file as the model changes.
     pub(crate) fn add_stored_model<M: Model + StoredFile>(&mut self) {
+        self.note_stored(M::NAME);
         let disk = self.store.disk(M::NAME);
         // A type whose value cannot be encoded says so at its first write.
         let tree = |value: &M| Tree::of(value).unwrap_or(Tree::List(Vec::new()));
-        let loaded = disk.load(tree);
+        let loaded = self.store.load(M::NAME, &disk, tree);
         if let Some(name) = loaded.set_aside {
             self.store.tell(Notice::SetAside(name));
         }
@@ -939,6 +946,7 @@ impl Runtime {
             peek: false,
         };
         self.roots.insert(id, root);
+        self.note_window::<C>(id);
         let instance = Instance::new(None, id, 0, std::any::type_name::<C>());
         // Those a window comes back with keep the numbers they had.
         let marks: Vec<Mark> = self.making.iter().map(|mark| mark.clone().numbered()).collect();
@@ -982,9 +990,11 @@ impl Runtime {
     /// changed and a view has read either, its views are built again.
     pub(crate) fn set_window_class(&mut self, root: InstanceId, class: SizeClass, idiom: Idiom) {
         let Some(found) = self.roots.get_mut(&root) else { return };
-        if std::mem::replace(&mut found.class, (class, idiom)) == (class, idiom)
-            || !crate::system::window_class_read()
-        {
+        if std::mem::replace(&mut found.class, (class, idiom)) == (class, idiom) {
+            return;
+        }
+        self.note_class(root, class, idiom);
+        if !crate::system::window_class_read() {
             return;
         }
         for instance in self.instances.values_mut() {
@@ -1006,6 +1016,10 @@ impl Runtime {
     /// The person used the window whose root is `root`, which a closed
     /// window's model steps join next.
     pub(crate) fn window_used(&mut self, root: InstanceId) {
+        if self.used.last() == Some(&root) {
+            return;
+        }
+        self.note_used(root);
         self.used.retain(|used| *used != root);
         self.used.push(root);
     }
@@ -1013,8 +1027,11 @@ impl Runtime {
     /// Hides or shows the window whose root is `root`. Shown again, its
     /// held changes run first in the next batch, then its views.
     pub(crate) fn set_hidden(&mut self, root: InstanceId, hidden: bool) {
-        if let Some(window) = self.roots.get_mut(&root) {
+        if let Some(window) = self.roots.get_mut(&root)
+            && window.hidden != hidden
+        {
             window.hidden = hidden;
+            self.note_hidden(root, hidden);
         }
         if hidden {
             self.rest_frames(root);
@@ -1035,6 +1052,15 @@ impl Runtime {
         origin: Origin,
     ) -> Arc<Chain> {
         let window = self.window_of(to);
+        self.note_sent(&Sending {
+            to,
+            command: &*command,
+            by: &origin,
+            via: self.arriving,
+            window,
+            edit: None,
+            opened: false,
+        });
         self.queue_new_chain(to, command, origin, window)
     }
 
@@ -1109,8 +1135,17 @@ impl Runtime {
             self.window_used(root);
         }
         let command = act.command.clone_command();
-        let chain = Arc::new(Chain::begun(origin, &*command));
         let via = self.arrives_from(view, path);
+        self.note_sent(&Sending {
+            to,
+            command: &*command,
+            by: &origin,
+            via,
+            window: Some(root),
+            edit: edit_by.as_ref(),
+            opened: false,
+        });
+        let chain = Arc::new(Chain::begun(origin, &*command));
         let queued = Queued { window: Some(root), edit_by, via, ..Queued::new(to, command, chain) };
         self.input.push_back(vec![queued]);
     }
@@ -1224,6 +1259,15 @@ impl Runtime {
         let Some(found) = self.instances.get(&instance) else { return };
         let Some(offer) = found.offers.get(index) else { return };
         let (to, command, window) = (offer.to, offer.command.clone_command(), found.window);
+        self.note_sent(&Sending {
+            to,
+            command: &*command,
+            by: &origin,
+            via: self.arriving,
+            window: Some(window),
+            edit: None,
+            opened: false,
+        });
         self.queue_new_chain(to, command, origin, Some(window));
     }
 
@@ -1258,11 +1302,11 @@ impl Runtime {
         command: Box<dyn AnyCommand>,
         asked: Arc<Chain>,
     ) {
+        let window = self.window_of(to);
         if asked.origin().is_person() {
-            self.send(to, command, Origin::Person);
+            self.queue_new_chain(to, command, Origin::Person, window);
             return;
         }
-        let window = self.window_of(to);
         let queued = Queued { window, reports: true, ..Queued::new(to, command, asked) };
         self.input.push_back(vec![queued]);
     }
@@ -1588,11 +1632,13 @@ impl Runtime {
     /// recorded, as one step of the person's, and what they record is the
     /// redo step.
     pub(crate) fn undo(&mut self, root: Option<InstanceId>) -> Undone {
+        self.note_undo(root, false);
         self.replay(root, false)
     }
 
     /// Redoes the step undone last in the window whose root is `root`.
     pub(crate) fn redo(&mut self, root: Option<InstanceId>) -> Undone {
+        self.note_undo(root, true);
         self.replay(root, true)
     }
 
@@ -1659,7 +1705,7 @@ impl Runtime {
         let step = self.take_step(at, redo);
         // The history changed under any run of edits: the next edit is a
         // step of its own.
-        self.end_run();
+        self.end_runs();
         let chain = Arc::new(Chain::new(
             Origin::Person,
             if redo { "redo" } else { "undo" },
@@ -1705,6 +1751,11 @@ impl Runtime {
     /// The focus moved in a window, which ends a run of edits (section
     /// 9.10): the next edit is a step of its own.
     pub(crate) fn end_run(&mut self) {
+        self.note_run_end();
+        self.end_runs();
+    }
+
+    fn end_runs(&mut self) {
         for step in &mut self.history {
             step.run = None;
         }
@@ -1730,9 +1781,10 @@ impl Runtime {
             record.batch_began();
         }
         self.now = (self.clock)();
-        self.batch_age = age_now();
-        let began = time::settings::begin_batch(self.now);
-        self.take_time(began);
+        if let Some(past) = &mut self.past {
+            past.batch_began(self.now, &self.rng);
+        }
+        self.begin_batch();
         self.clipboard.expire(self.now);
         self.show_due_notifications();
         self.recorded.clear();
@@ -1747,19 +1799,42 @@ impl Runtime {
         // What they sent beside their groups, such as the answer of a
         // dialog that does not open for a client.
         self.run_input();
-        self.views();
-        self.reread_outdated();
+        self.build_views();
         for _ in 0..subscriptions::TICK_ROUNDS {
             if !self.queue_first_ticks() {
                 break;
             }
             self.run_input();
-            self.views();
-            self.reread_outdated();
+            self.build_views();
         }
         self.check_parts_shown_once();
+        if let Some(past) = &mut self.past {
+            past.batch_ended();
+        }
+        self.end_batch();
+        self.take_unsaved_marks() || ran
+    }
+
+    /// Steps 0 of a batch at `self.now`: what the time itself changed.
+    fn begin_batch(&mut self) {
+        self.batch_age = age_now();
+        let began = time::settings::begin_batch(self.now);
+        self.take_time(began);
+    }
+
+    /// Step 3 of a batch, and the subscriptions its commands outdated.
+    fn build_views(&mut self) {
+        self.views();
+        self.reread_outdated();
+        if let Some(past) = &mut self.past {
+            past.views_built();
+        }
+    }
+
+    /// What follows a batch's views but for the frame, step 5, which is the
+    /// window host's.
+    fn end_batch(&mut self) {
         self.apply_ui();
-        // Step 5, the frame, is the window host's; step 6 runs here.
         for item in std::mem::take(&mut self.later) {
             self.input.push_back(vec![item]);
         }
@@ -1768,12 +1843,13 @@ impl Runtime {
         self.deliver(started);
         self.give_up_held();
         self.let_go_of_ended();
-        self.take_unsaved_marks() || ran
     }
 
     /// Runs what waits in the input, each group an undo step of its own.
     fn run_input(&mut self) {
-        while let Some(group) = self.input.pop_front() {
+        while !self.play_is_over()
+            && let Some(group) = self.input.pop_front()
+        {
             self.run_group(group);
         }
     }
@@ -1817,7 +1893,9 @@ impl Runtime {
         let around = std::mem::replace(&mut self.step, joins.unwrap_or_else(StepId::new));
         let opening = std::mem::take(&mut self.opening);
         let mut step = Vec::new();
-        while let Some(mut item) = queue.pop_front() {
+        while !self.play_is_over()
+            && let Some(mut item) = queue.pop_front()
+        {
             // Each lands by itself: what was held together may be of several
             // tasks, one of which may be canceled by the command before.
             match item.task {
@@ -1842,12 +1920,19 @@ impl Runtime {
     /// lets go of the undo steps tasks no longer hold.
     fn deliver(&mut self, mut outcome: Outcome) {
         self.called.tasks(&mut outcome);
+        for came in std::mem::take(&mut outcome.came) {
+            let delivery = came.delivery.and_then(|at| outcome.deliveries.get(at));
+            self.note_task(came, delivery.map(|delivery| &*delivery.command));
+        }
         for delivery in outcome.deliveries {
             let tasks::Delivery { owner, command, chain, priority, joins, task } = delivery;
             let window = self.window_of(owner);
             let chain = match chain {
                 tasks::Whose::Chain(chain) => chain,
-                tasks::Whose::Sent(sent) => self.chain_of_sent(sent, &*command),
+                tasks::Whose::Sent(sent) => {
+                    self.note_heard(owner, &*command, Via::Task, false);
+                    self.chain_of_sent(sent, &*command)
+                }
             };
             self.input.push_back(vec![Queued {
                 window,
@@ -2490,6 +2575,7 @@ impl Runtime {
         queue: &mut VecDeque<Queued>,
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
+        let counted = self.step_begins(&item);
         let Queued {
             to,
             command,
@@ -2569,7 +2655,9 @@ impl Runtime {
         chain.note_command(id);
         self.rng = rng;
         self.feedback.extend(feedback);
-        self.clipboard.serve(calls, self.now);
+        if !self.plays() {
+            self.clipboard.serve(calls, self.now);
+        }
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         chain.note_reads(&reads);
@@ -2593,6 +2681,21 @@ impl Runtime {
             let kept = if view || failed.is_some() { &[][..] } else { &inverses };
             recording.ended(self.type_name(to), via, &chain, kept, failed.as_ref())
         });
+        let ran = called::Ran {
+            to,
+            views: view,
+            is_heard: then.is_some(),
+            returns,
+            reply: reply.as_deref(),
+            failed: failed.as_ref(),
+            progress: &progress,
+            touched: &touched,
+            removed: &removed,
+        };
+        if let Some(counted) = counted {
+            self.step_ended(counted, &ran, &inverses);
+        }
+        self.called.ran(&chain, &ran);
         match &failed {
             None if view && !inverses.is_empty() => log::debug(format_args!(
                 "{id} is a view command, which records no undo; its inverses are dropped"
@@ -2606,20 +2709,6 @@ impl Runtime {
         if inverse && let Some(reason) = &failed {
             self.stop_replay(reason.clone(), None, queue);
         }
-        self.called.ran(
-            &chain,
-            &called::Ran {
-                to,
-                views: view,
-                is_heard: then.is_some(),
-                returns,
-                reply: reply.as_deref(),
-                failed: failed.as_ref(),
-                progress: &progress,
-                touched: &touched,
-                removed: &removed,
-            },
-        );
         // Its tasks start after the frame; while their results are coming,
         // they hold the step this command records into (section 9.10):
         // an undo's or a redo's, the other way's step.
@@ -2973,6 +3062,7 @@ impl Runtime {
 
     fn list_model(&mut self, model: &Rc<dyn AnyModel>) {
         let id = model.id();
+        self.note_model(id, model.type_name());
         self.models.insert(
             id,
             ModelEntry {
@@ -3006,6 +3096,7 @@ impl Runtime {
     }
 
     fn start_instance(&mut self, id: InstanceId) {
+        self.note_instance(id);
         let chain = Arc::new(Chain::of_app("start"));
         chain.note_instance(id);
         let core = self.core(Address::Instance(id), Arc::clone(&chain), None);
@@ -3159,6 +3250,7 @@ impl Runtime {
     /// Its marks stay for the chains that read it.
     fn end_model(&mut self, model: ModelId) {
         let Some(entry) = self.models.remove(&model) else { return };
+        self.note_end(Address::Model(model));
         if !entry.marks.is_empty() {
             self.asking.marks_changed();
         }
@@ -3178,6 +3270,7 @@ impl Runtime {
     fn end_instance(&mut self, instance: InstanceId) {
         self.keep_marks_of(instance);
         let Some(found) = self.instances.remove(&instance) else { return };
+        self.note_end(Address::Instance(instance));
         if !found.marks.is_empty() {
             self.asking.marks_changed();
         }
@@ -3729,8 +3822,22 @@ impl Runtime {
     /// app's own and carries their mark, with the link as its first
     /// command (section 7.7): the app never takes it for the person's.
     pub(crate) fn send_opened(&mut self, to: Address, command: Box<dyn AnyCommand>, by: Origin) {
+        self.note_sent(&Sending {
+            to,
+            command: &*command,
+            by: &by,
+            via: Via::App,
+            window: self.window_of(to),
+            edit: None,
+            opened: true,
+        });
+        self.queue_opened(to, command, by);
+    }
+
+    fn queue_opened(&mut self, to: Address, command: Box<dyn AnyCommand>, by: Origin) {
         if by.is_person() {
-            self.send(to, command, by);
+            let window = self.window_of(to);
+            self.queue_new_chain(to, command, by, window);
             return;
         }
         self.send_in(to, command, Arc::new(self.opened_by(by)));
@@ -3811,6 +3918,8 @@ mod looking;
 #[cfg(test)]
 mod marks_tests;
 mod notifications;
+mod noting;
+mod playing;
 #[cfg(test)]
 mod reach_tests;
 mod recording;

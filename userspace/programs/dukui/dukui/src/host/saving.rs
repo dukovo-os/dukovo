@@ -33,6 +33,7 @@ use dukui_platform::{Claim, NAME_MOST, Platform};
 use toml::Value;
 
 use super::notices::Told;
+use super::opening::MadeWindow;
 #[cfg(feature = "testing")]
 use super::windows::AppAsk;
 use super::windows::{Opening, nanos, or_logged};
@@ -44,6 +45,7 @@ use crate::ids::InstanceId;
 use crate::keep::{Here, Place};
 use crate::layout::Splits;
 use crate::log;
+use crate::recording::batch::Opened;
 use crate::restore::{
     self, Draft, Places, Reopened, Restorer, SavedWindow, SavedWindows, kind_name,
 };
@@ -52,7 +54,7 @@ use crate::stored::encode::{Tree, Unknown};
 use crate::stored::store::{FileId, OWN};
 #[cfg(feature = "testing")]
 use crate::testing::Ending;
-use crate::window::{WindowId as PublicId, WindowSpec};
+use crate::window::{MakeRoot, WindowId as PublicId, WindowSpec};
 
 /// How long after a command the windows are saved.
 const SAVE_AFTER: Duration = Duration::from_secs(30);
@@ -105,6 +107,8 @@ struct Ready {
     marks: Vec<SavedMark>,
     /// Its component, or none when it opens as a new window.
     reopened: Option<Reopened>,
+    /// What was saved of it, for the app's past, while one is kept.
+    noted: Option<String>,
 }
 
 /// The restore under way.
@@ -213,6 +217,17 @@ impl<P: Platform> AppHost<P> {
         self.restore(saved, WINDOWS, claim);
     }
 
+    /// Takes the files the windows are kept in without opening any: a
+    /// recording has those there were.
+    pub(super) fn keep_files(&mut self) {
+        self.app.runtime.load_emoji();
+        let store = self.app.runtime.store();
+        let places = store.disk(&format!("{OWN}/{PLACES}"));
+        let windows = store.disk(&format!("{OWN}/{WINDOWS}"));
+        self.saving.places = load(&places);
+        self.saving.files = Some((store.own(windows), store.own(places)));
+    }
+
     /// The marks on the windows of the last run, for an app that opens none
     /// of them yet. One with no number is on none the service knows.
     pub(super) fn saved_marks(&mut self) -> Vec<Mark> {
@@ -283,6 +298,7 @@ impl<P: Platform> AppHost<P> {
     /// of the app's first kind. An app of a single window has a new one only
     /// if this is the `only` window that was saved.
     fn ready(&mut self, saved: SavedWindow, list: &str, only: bool) -> Option<Ready> {
+        let noted = self.app.runtime.is_noted().then(|| toml::to_string(&saved).ok()).flatten();
         let SavedWindow { component: kind, name, options, place, marks, saved, .. } = saved;
         let Some(restorer) = self.saving.restorer(&kind) else {
             log::info(format_args!("the app no longer restores its {kind} windows, as {name}"));
@@ -305,7 +321,7 @@ impl<P: Platform> AppHost<P> {
                 None
             }
         };
-        Some(Ready { component, options: options.sound(), place, marks, reopened })
+        Some(Ready { component, options: options.sound(), place, marks, reopened, noted })
     }
 
     /// Opens `window`, which belongs to the window of `owner`, and returns
@@ -316,12 +332,16 @@ impl<P: Platform> AppHost<P> {
         owner: Option<InstanceId>,
         claim: Option<Claim>,
     ) -> Option<InstanceId> {
-        let Ready { component, options: spec, place, marks, reopened } = window;
+        let Ready { component, options: spec, place, marks, reopened, noted } = window;
         let Some(Reopened { make, unknown }) = reopened else {
             return self.open_afresh(component, claim);
         };
         let public = PublicId::new();
         context::window_asked(public, component, spec.unique.clone());
+        let belongs_to = owner.and_then(|owner| self.app.runtime.place_noted(owner));
+        if let Some(window) = noted {
+            self.app.runtime.note_open(Opened::Again { window, owner: belongs_to });
+        }
         let root = self.app.runtime.made_with(chain::window_marks(marks), make);
         let returning = Some(Returning { place, unknown });
         or_logged(self.open_window(public, root, &spec, Opening { owner, returning, claim }));
@@ -332,6 +352,18 @@ impl<P: Platform> AppHost<P> {
             restoring.windows.push(public);
         }
         Some(root)
+    }
+
+    /// The window that `saved`, of a recording, was kept of, and what it
+    /// returns to, or none if the app cannot open it again.
+    pub(super) fn window_again(&self, saved: SavedWindow) -> Option<(MadeWindow, Returning)> {
+        let SavedWindow { component: kind, options, place, marks, saved, .. } = saved;
+        let restorer = self.saving.restorer(&kind)?;
+        let Reopened { make, unknown } = (restorer.open)(saved).ok()?;
+        let marks = chain::window_marks(marks);
+        let make: MakeRoot = Box::new(move |runtime| runtime.made_with(marks, make));
+        let window = MadeWindow { component: restorer.component, make, spec: options.sound() };
+        Some((window, Returning { place, unknown }))
     }
 
     /// What the window of `root` is saved as, what it starts with, and the

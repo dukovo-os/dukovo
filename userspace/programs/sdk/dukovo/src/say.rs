@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use app_build::Error;
 use serde_json::{Map, Value};
@@ -261,14 +262,8 @@ impl Say {
     /// Writes a line. A reader that went away, as `head` does, wants no
     /// more of them.
     fn write(line: &str) {
-        let line = HELD.with_borrow_mut(|held| match held {
-            Some(held) => {
-                held.push(line.to_string());
-                None
-            }
-            None => Some(line),
-        });
-        if let Some(line) = line {
+        let kept = HELD.with_borrow(|held| held.as_ref().is_some_and(|held| held.keep(line)));
+        if !kept {
             let _ = writeln!(std::io::stdout().lock(), "{line}");
         }
     }
@@ -321,26 +316,59 @@ pub fn pass_on(line: &str) {
 }
 
 thread_local! {
-    /// The lines this thread's news is kept in while [`hold`] runs.
-    static HELD: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// Where this thread's news is kept while [`Held::during`] runs.
+    static HELD: RefCell<Option<Arc<Held>>> = const { RefCell::new(None) };
 }
 
-/// Does `work` and keeps what it says on standard output, for
-/// [`release`] to write later: news of one step that runs beside
-/// another is said after it, not in the middle. Only what this thread says
-/// is kept, and errors and questions are not.
-pub fn hold<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
-    let before = HELD.replace(Some(Vec::new()));
-    let done = work();
-    let held = HELD.replace(before).unwrap_or_default();
-    (done, held)
-}
+/// The news of one step that runs beside another, kept so that it does not
+/// come in the middle of the other's: none once it is let go.
+#[derive(Debug)]
+pub struct Held(Mutex<Option<Vec<String>>>);
 
-/// Writes the lines [`hold`] kept.
-pub fn release(lines: &[String]) {
-    for line in lines {
-        Say::write(line);
+impl Held {
+    /// Nothing yet.
+    #[must_use]
+    pub fn new() -> Arc<Held> {
+        Arc::new(Held(Mutex::new(Some(Vec::new()))))
     }
+
+    /// Does `work` and keeps what it says on standard output until
+    /// [`Self::release`]. Only what this thread says is kept, and errors and
+    /// questions are not.
+    pub fn during<T>(self: &Arc<Held>, work: impl FnOnce() -> T) -> T {
+        let before = HELD.replace(Some(Arc::clone(self)));
+        let done = work();
+        HELD.replace(before);
+        done
+    }
+
+    /// Writes what was kept, and has what comes later written at once. Says
+    /// whether there was any.
+    pub fn release(&self) -> bool {
+        // Held while the lines are written, so that a later one waits.
+        let mut kept = self.lines();
+        let lines = kept.take().unwrap_or_default();
+        lines.iter().for_each(|line| Say::write(line));
+        !lines.is_empty()
+    }
+
+    /// Keeps `line`, unless what is said is no longer kept.
+    fn keep(&self, line: &str) -> bool {
+        self.lines().as_mut().map(|lines| lines.push(line.to_string())).is_some()
+    }
+
+    fn lines(&self) -> MutexGuard<'_, Option<Vec<String>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Does `work` and gives what it said on standard output with what it gave.
+#[cfg(test)]
+pub fn hold<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let held = Held::new();
+    let done = held.during(work);
+    let lines = held.lines().take().unwrap_or_default();
+    (done, lines)
 }
 
 /// `text` from a file or a program as a terminal may show it: no control
@@ -465,6 +493,18 @@ mod tests {
         });
         assert_eq!(given, 5);
         assert_eq!(held, ["one", "done     two"]);
+    }
+
+    #[test]
+    fn what_is_said_after_the_release_is_said_at_once() {
+        let say = Say::new(Form::Lines, false);
+        let step = Held::new();
+        step.during(|| say.lines("one"));
+        let (any, said) = hold(|| step.release());
+        assert!(any);
+        assert_eq!(said, ["one"]);
+        assert!(!step.keep("two"), "it is written");
+        assert!(!step.release());
     }
 
     #[test]

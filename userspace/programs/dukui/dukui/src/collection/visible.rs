@@ -110,6 +110,8 @@ impl Reports {
     }
 }
 
+crate::recording::kept::own_record!(Visible<K: crate::encoding::Value, Clone, Eq> {; value keys, ahead });
+
 #[cfg(test)]
 mod tests {
     use super::*;

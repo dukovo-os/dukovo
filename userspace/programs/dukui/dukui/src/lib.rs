@@ -100,6 +100,7 @@ pub mod prelude;
 mod preview;
 mod query;
 mod reconcile;
+pub mod recording;
 pub mod render;
 mod restore;
 mod rng;
@@ -150,6 +151,7 @@ pub mod __private {
         Declared, DocumentPrompts, DocumentQueries, PromptArgs, Prompts, Queries, answer,
         answer_result, component_declared, model_declared, only_arguments, read_argument,
     };
+    pub use crate::recording::kept;
     pub use serde_json::{Map, Value as Json};
     /// What `#[derive(Stored)]` names.
     pub mod stored {
@@ -223,6 +225,7 @@ pub use permission::{
 pub use popover::{PopoverButton, popover_button};
 pub use power::{Power, PowerSource, Thermal};
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use recording::{Played, Recording};
 pub use restore::Restore;
 pub use secret::Secret;
 /// The version of serde that DukUI stores values with: an app's own field

@@ -171,7 +171,7 @@ impl<P: Platform> AppHost<P> {
         let made: Vec<MadeWindow> =
             new.flat_map(|screen| desktop.panels.iter().map(|make| make(screen))).collect();
         for panel in made {
-            or_logged(self.open_made(panel, None));
+            or_logged(self.open_made(panel, None, None));
         }
     }
 

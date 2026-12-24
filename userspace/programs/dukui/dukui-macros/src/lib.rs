@@ -21,6 +21,7 @@ mod commands;
 mod common;
 mod facts;
 mod fluent;
+mod kept;
 mod machine_test;
 mod preview;
 mod queries;

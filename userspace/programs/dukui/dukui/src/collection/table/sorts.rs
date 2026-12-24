@@ -10,6 +10,8 @@
 
 use std::cmp::Ordering;
 
+use crate::recording::kept::{Unkept, read, written};
+
 /// How many keys a table sorts by at most.
 pub const MOST_SORTS: usize = 4;
 
@@ -144,6 +146,27 @@ impl<K: PartialEq> Sorts<K> {
             (None, true) => next = next.then(key),
         }
         Some(next)
+    }
+}
+
+impl<K: crate::encoding::Value> crate::recording::kept::Own for Sorts<K> {
+    fn keep(&self) -> Result<serde_json::Value, crate::recording::kept::Unkept> {
+        let sorts = self.iter().map(|sort| Ok((written(&sort.key)?, sort.descending)));
+        serde_json::to_value(sorts.collect::<Result<Vec<_>, _>>()?)
+            .map_err(|_| Unkept::of::<Self>())
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Sorts<K>> {
+        let sorts: Vec<(serde_json::Value, bool)> = serde::Deserialize::deserialize(from).ok()?;
+        let mut sorts = sorts
+            .into_iter()
+            .map(|(key, descending)| read(&key).map(|key| Sort { key, descending }));
+        let first = sorts.next()??;
+        let mut later = [const { None }; MOST_SORTS - 1];
+        for (slot, sort) in later.iter_mut().zip(sorts) {
+            *slot = Some(sort?);
+        }
+        Some(Sorts { first, later })
     }
 }
 

@@ -209,7 +209,7 @@ impl<P: Platform> AppHost<P> {
         let asks = Rc::new(Asks::default());
         let made = MadeWindow::of(Inspector::window(Rc::clone(&asks)));
         let before = self.windows.len();
-        or_logged(self.open_made(made, Some(Claim::Person)));
+        or_logged(self.open_made(made, Some(Claim::Person), None));
         let Some(window) = self.windows.get(before) else { return false };
         let root = window.root;
         let public = window.public;
