@@ -792,6 +792,7 @@ pub const HOST_TESTED: &[&str] = &[
     "file-job",
     "file-kit",
     "file-types",
+    "folder-server",
     "file-work",
     "font-index",
     "game-kit",

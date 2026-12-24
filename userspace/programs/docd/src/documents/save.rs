@@ -22,11 +22,10 @@ use std::path::Path;
 use file_job::files::{Dress, Facts, Files, Held, Kind, reach};
 use file_job::system::System;
 use file_job::why::{error, is_unsupported};
-use file_types::marks::{URL, ZONE, mark_saved};
+use file_types::marks::mark_saved;
 use file_work::{names, split};
-use sysapi::fs::{set_xattr_of, xattr_names_of, xattr_of};
 
-use super::{NOTES, Place, Tree, open_file};
+use super::{Place, Tree, open_file};
 use crate::report::report;
 use crate::who::App;
 
@@ -34,7 +33,7 @@ use crate::who::App;
 const PIECE: usize = 1 << 20;
 
 /// Marks the parts that docd makes, as a job's have its own mark.
-const MARK: u32 = 0x64_6f_63_64;
+const MARK: u32 = 0x646f_6364;
 
 /// What a file in a run's folder is called that says where a part is.
 const PARTS: &str = "part-";
@@ -84,7 +83,7 @@ impl Tree {
     fn is_saved(&self, target: &Place) {
         let now = (self.common.now)();
         let _ = self.common.hands.use_again(&self.app, target.number, now);
-        self.common.recents.used(&[target.path.clone()], Some(&self.app.key.id), now);
+        self.common.recents.used(std::slice::from_ref(&target.path), Some(&self.app.key.id), now);
     }
 
     /// Copies `from` beside `target` and gives the copy its name.
@@ -137,7 +136,6 @@ impl Tree {
         } else {
             is_new(&self.app, &to);
         }
-        add_notes(from, &to);
         to.sync_all()?;
         drop(to);
         if old.is_some() {
@@ -187,21 +185,7 @@ fn write_over(from: &File, to: &File, size: u64) -> io::Result<()> {
 fn write_in_place(from: &File, size: u64, target: &Place) -> io::Result<()> {
     let to = open_file(&target.folder, &target.name, true)?;
     write_over(from, &to, size)?;
-    add_notes(from, &to);
     to.sync_all()
-}
-
-/// Gives `to` the notes the app made on `from`. One that the drive does not
-/// keep is lost, as it is with any copy.
-fn add_notes(from: &File, to: &File) {
-    for name in xattr_names_of(from).unwrap_or_default() {
-        let is_note = name.to_str().is_some_and(|name| {
-            name.starts_with(NOTES) && ![URL, ZONE].iter().any(|own| own.eq_ignore_ascii_case(name))
-        });
-        if is_note && let Ok(value) = xattr_of(from, &name) {
-            let _ = set_xattr_of(to, &name, Some(&value));
-        }
-    }
 }
 
 /// Takes that `app` made a file where there was none: one from an app that

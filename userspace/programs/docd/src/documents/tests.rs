@@ -9,11 +9,11 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::sync::mpsc::{Receiver, channel};
 
-use file_job::files::Kind;
 use file_work::plan::Moment;
+use folder_server::{Changes, FileType};
 
 use super::nodes::ROOT;
-use super::{Change, Common, Tree, tidy};
+use super::{Common, Tree, tidy};
 use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
@@ -92,8 +92,13 @@ impl World {
     }
 
     fn names(&mut self, ino: u64) -> Vec<String> {
-        let mut names: Vec<String> =
-            self.tree.list(ino, 0).unwrap().into_iter().map(|listed| listed.name).collect();
+        let mut names: Vec<String> = self
+            .tree
+            .list(ino)
+            .unwrap()
+            .into_iter()
+            .map(|listed| listed.name.into_string().unwrap())
+            .collect();
         names.sort();
         names
     }
@@ -148,16 +153,15 @@ fn what_is_only_to_be_read_stays_as_it_is() {
     let number = world.hand("home/work/a.txt", false);
     let file = world.walk(number, "a.txt").unwrap();
     let attr = world.tree.attr(file).unwrap();
-    assert_eq!((attr.mode & 0o222, attr.kind, attr.size), (0, Kind::File, 3));
+    assert_eq!((attr.perm & 0o222, attr.kind, attr.size), (0, FileType::RegularFile, 3));
     assert_eq!(refused(world.tree.open(file, true)), libc::EACCES);
     assert_eq!(refused(world.tree.create(number, ".a.tmp", 0o644)), libc::EACCES);
     assert_eq!(refused(world.tree.remove(number, "a.txt", false)), libc::EACCES);
     let number = world.hand("home/work/folder", false);
     let folder = world.walk(number, "folder").unwrap();
     let file = world.walk(folder, "b.txt").unwrap();
-    let size = Change { size: Some(0), ..Change::default() };
-    assert_eq!(refused(world.tree.change(file, size)), libc::EACCES);
-    assert_eq!(refused(world.tree.set_note(file, "user.x", Some(b"1"))), libc::EACCES);
+    let size = Changes { size: Some(0), ..Changes::default() };
+    assert_eq!(refused(world.tree.change(file, &size)), libc::EACCES);
     assert_eq!(refused(world.tree.make_folder(folder, "new", 0o755)), libc::EACCES);
     assert_eq!(refused(world.tree.create(folder, "new", 0o644)), libc::EACCES);
     assert_eq!(refused(world.tree.remove(folder, "b.txt", false)), libc::EACCES);
@@ -210,7 +214,7 @@ fn a_program_saves_as_it_does_anywhere() {
     world.tree.rename((number, "x"), (number, "a.txt"), true).unwrap();
     let file = world.walk(number, "a.txt").unwrap();
     let writes = world.tree.open(file, true).unwrap();
-    world.tree.change(file, Change { size: Some(1), ..Change::default() }).unwrap();
+    world.tree.change(file, &Changes { size: Some(1), ..Changes::default() }).unwrap();
     world.tree.write(writes, 1, b"!").unwrap();
     assert_eq!(
         (world.text("home/work/a.txt").as_str(), world.tree.attr(file).unwrap().size),
@@ -292,14 +296,14 @@ fn no_link_leads_out_of_a_folder() {
     let number = world.hand("home/work/folder", true);
     let folder = world.walk(number, "folder").unwrap();
     let link = world.walk(folder, "link").unwrap();
-    assert_eq!(world.tree.attr(link).unwrap().kind, Kind::Link);
+    assert_eq!(world.tree.attr(link).unwrap().kind, FileType::Symlink);
     assert_eq!(world.tree.target(link).unwrap(), world.path("home/secret"));
     assert_eq!(refused(world.tree.open(link, false)), libc::ELOOP);
     assert_eq!(refused(world.tree.open(link, true)), libc::ELOOP);
-    let size = Change { size: Some(0), ..Change::default() };
-    assert_eq!(refused(world.tree.change(link, size)), libc::EISDIR);
-    let mode = Change { mode: Some(0o777), ..Change::default() };
-    assert_eq!(refused(world.tree.change(link, mode)), libc::EOPNOTSUPP);
+    let size = Changes { size: Some(0), ..Changes::default() };
+    assert_eq!(refused(world.tree.change(link, &size)), libc::EISDIR);
+    let mode = Changes { mode: Some(0o777), ..Changes::default() };
+    assert_eq!(refused(world.tree.change(link, &mode)), libc::EOPNOTSUPP);
     let up = world.walk(folder, "up").unwrap();
     assert!(world.tree.look(up, "secret").is_err());
     // A folder on the way that becomes a link leads nowhere any more.
@@ -411,36 +415,27 @@ fn nothing_goes_from_one_thing_to_another() {
 }
 
 #[test]
-fn no_bit_and_no_note_does_more_than_a_program_may() {
-    let mut world = World::new("notes");
+fn no_bit_and_no_owner_does_more_than_a_program_may() {
+    let mut world = World::new("rights");
     world.write("home/work/a.sh", "x");
     let number = world.hand("home/work/a.sh", true);
     let file = world.walk(number, "a.sh").unwrap();
-    let mode = Change { mode: Some(0o6755), ..Change::default() };
-    assert_eq!(world.tree.change(file, mode).unwrap().mode, 0o755);
+    let mode = Changes { mode: Some(0o6755), ..Changes::default() };
+    assert_eq!(world.tree.change(file, &mode).unwrap().perm, 0o755);
     assert_eq!(fs::metadata(world.path("home/work/a.sh")).unwrap().mode() & 0o7777, 0o755);
-    for name in ["user.xdg.origin.url", "user.Zone.Identifier", "user.zone.identifier"] {
-        assert_eq!(refused(world.tree.set_note(file, name, None)), libc::EPERM);
-        assert_eq!(refused(world.tree.set_note(file, name, Some(b"x"))), libc::EPERM);
-    }
-    for name in ["security.capability", "system.posix_acl_access", "trusted.x"] {
-        assert_eq!(refused(world.tree.set_note(file, name, Some(b"x"))), libc::EPERM);
-        assert_eq!(refused(world.tree.note(file, name)), libc::ENODATA);
-    }
-    // Where the temporary folder keeps notes, what was there stays through a
-    // save, with where the file came from.
+    let given = Changes { uid: Some(12_345), ..Changes::default() };
+    assert_eq!(refused(world.tree.change(file, &given)), libc::EPERM);
+    // Where the temporary folder keeps notes, those of the file stay through
+    // a save, with where it came from.
     let folder = sysapi::dir::Dir::open(&world.path("home/work")).unwrap();
-    if folder.set_xattr_at("a.sh", "user.xdg.origin.url", Some(b"https://example.org")).is_err() {
+    let origin = "user.xdg.origin.url";
+    if folder.set_xattr_at("a.sh", origin, Some(b"https://example.org")).is_err() {
         return;
     }
-    world.tree.set_note(file, "user.note", Some(b"1")).unwrap();
     let _ = world.make(number, "x", "new");
-    let made = world.walk(number, "x").unwrap();
-    world.tree.set_note(made, "user.new", Some(b"2")).unwrap();
     world.tree.rename((number, "x"), (number, "a.sh"), true).unwrap();
-    let mut notes = world.tree.notes(made).unwrap();
-    notes.sort();
-    assert_eq!(notes, ["user.new", "user.note", "user.xdg.origin.url"]);
+    assert_eq!(world.text("home/work/a.sh"), "new");
+    assert_eq!(folder.xattr_at("a.sh", origin).unwrap(), b"https://example.org");
 }
 
 #[test]
@@ -477,7 +472,7 @@ fn what_a_crash_leaves_is_removed() {
     let world = World::new("tidy");
     let store = world.path("store/9");
     fs::create_dir(&store).unwrap();
-    let part = file_work::names::part("a.txt", 0x64_6f_63_64, 5);
+    let part = file_work::names::part("a.txt", 0x646f_6364, 5);
     let other = file_work::names::part("a.txt", 1, 5);
     for (known, name) in [("part-1", part.as_str()), ("part-2", &other), ("part-3", "a.txt")] {
         world.write(&format!("home/work/{name}"), "half");

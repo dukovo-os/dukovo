@@ -19,7 +19,8 @@
 //!   person's home, `~/.ssh` or `~/.config`, unless the person chose that
 //!   very folder, and never docd's own ([`Tree::is_hidden`]).
 //! - It sees no pipe, socket or device, sets no set-ID bit, and gives no file
-//!   to anybody else.
+//!   to anybody else. There are no extended attributes: what a file has of
+//!   them stays when it is saved, and with it where it came from.
 //!
 //! An app that was handed one file and not its folder still saves as programs
 //! do: it makes another file beside it and renames that one over it. The
@@ -27,20 +28,23 @@
 
 mod nodes;
 mod save;
+mod serve;
 
 pub use self::save::{remove_copy, tidy};
+pub use self::serve::serve;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use file_job::files::{Facts, Files, Held, Kind, reach};
 use file_job::system::System;
 use file_job::why::error;
-use file_types::marks::{URL, ZONE};
 use file_work::plan::Moment;
 use file_work::{is_in, join, split};
+use folder_server::{Changes, FileAttr, FileType, Listed, TimeOrNow, Who, dated, folder};
 use sysapi::dir::{Dir, c_name};
 use sysapi::fs::Time;
 
@@ -56,59 +60,9 @@ const READ_MAX: usize = 1 << 20;
 /// beside those it was handed.
 const OPEN_MAX: usize = 1_000;
 
-/// The start of the names of attributes that programs may use.
-const NOTES: &str = "user.";
-
 /// What the folder of a copy that docd made for an app is called, before its
 /// number.
 pub const COPY: &str = "copy-";
-
-/// What a file here is said to be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Attr {
-    /// Its node.
-    pub ino: u64,
-    /// What it is: a file, a folder or a link.
-    pub kind: Kind,
-    /// Its size.
-    pub size: u64,
-    /// How many bytes the drive holds for it.
-    pub held: u64,
-    /// Who may do what with it: nobody may change what the app may not.
-    pub mode: u16,
-    /// How many names it has.
-    pub links: u64,
-    /// When it was read last.
-    pub accessed: Moment,
-    /// When it was changed last.
-    pub modified: Moment,
-    /// When anything of it was changed last, its rights too.
-    pub changed: Moment,
-}
-
-/// What is to be another way of a file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Change {
-    /// Its permissions.
-    pub mode: Option<u32>,
-    /// Its size.
-    pub size: Option<u64>,
-    /// When it was read last.
-    pub accessed: Option<Time>,
-    /// When it was changed last.
-    pub modified: Option<Time>,
-}
-
-/// A name in a folder here.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Listed {
-    /// Where a listing goes on after it.
-    pub number: u64,
-    /// What it is.
-    pub kind: Kind,
-    /// The name.
-    pub name: String,
-}
 
 /// Where a node is on the disk.
 struct Place {
@@ -288,42 +242,28 @@ impl Tree {
         if place.entry.change { Ok(place) } else { Err(denied()) }
     }
 
-    /// What `place` is, with what an app may know of it.
-    fn facts(&self, place: &Place) -> io::Result<Facts> {
-        System
-            .facts(&place.folder, &place.name)?
-            .filter(|facts| facts.kind != Kind::Special)
-            .ok_or_else(missing)
-    }
-
-    fn attr_of(ino: u64, facts: &Facts, change: bool) -> Attr {
+    /// What the app is told of a file with `facts`: that nobody may change
+    /// what it may not.
+    fn attr_of(ino: u64, facts: &Facts, change: bool) -> FileAttr {
         let may = if change { 0o777 } else { 0o555 };
-        Attr {
+        FileAttr {
             ino,
-            kind: facts.kind,
             size: facts.seen.size,
-            held: facts.held,
-            mode: (facts.mode & may) as u16,
-            links: facts.links,
-            accessed: facts.accessed,
-            modified: facts.seen.modified,
-            changed: facts.seen.changed,
+            blocks: facts.held / 512,
+            atime: time(facts.accessed),
+            mtime: time(facts.seen.modified),
+            ctime: time(facts.seen.changed),
+            kind: kind(facts.kind),
+            perm: (facts.mode & may) as u16,
+            nlink: u32::try_from(facts.links).unwrap_or(u32::MAX),
+            ..folder(person(), 0)
         }
     }
 
-    /// A folder that is only here.
-    fn folder_attr(ino: u64, change: bool, at: Moment) -> Attr {
-        Attr {
-            ino,
-            kind: Kind::Folder,
-            size: 0,
-            held: 0,
-            mode: if change { 0o700 } else { 0o500 },
-            links: 2,
-            accessed: at,
-            modified: at,
-            changed: at,
-        }
+    /// What it is told of a folder that is only here.
+    fn folder_attr(ino: u64, change: bool, at: Moment) -> FileAttr {
+        let mode = if change { 0o700 } else { 0o500 };
+        FileAttr { ino, ..dated(folder(person(), mode), time(at)) }
     }
 
     // Looking.
@@ -334,7 +274,7 @@ impl Tree {
     /// # Errors
     ///
     /// ENOENT when it is not there for this app.
-    pub fn look(&mut self, parent: u64, name: &str) -> io::Result<Attr> {
+    pub fn look(&mut self, parent: u64, name: &str) -> io::Result<FileAttr> {
         if self.nodes.is(parent) == Some(&Is::Root) {
             let number = number(name).ok_or_else(missing)?;
             let entry = self.common.hands.sees(self.app.run, number).ok_or_else(missing)?;
@@ -342,7 +282,7 @@ impl Tree {
             return Ok(Self::folder_attr(ino, entry.change && !entry.folder, entry.used));
         }
         let place = self.place_in(parent, name)?;
-        let facts = self.facts(&place)?;
+        let facts = self::facts(&place)?;
         let is = if place.made { Is::Made(number(&place.name).unwrap_or(0)) } else { Is::Real };
         let ino = self.nodes.find(parent, name, is, facts.kind);
         Ok(Self::attr_of(ino, &facts, place.entry.change))
@@ -358,7 +298,7 @@ impl Tree {
     /// # Errors
     ///
     /// ESTALE when nothing is there any more, and what looking fails with.
-    pub fn attr(&self, ino: u64) -> io::Result<Attr> {
+    pub fn attr(&self, ino: u64) -> io::Result<FileAttr> {
         match self.nodes.is(ino) {
             Some(Is::Root) => Ok(Self::folder_attr(ino, false, Moment::default())),
             Some(Is::Number(number)) => {
@@ -374,7 +314,7 @@ impl Tree {
             }
             _ => {
                 let place = self.place(ino)?.ok_or_else(missing)?;
-                Ok(Self::attr_of(ino, &self.facts(&place)?, place.entry.change))
+                Ok(Self::attr_of(ino, &facts(&place)?, place.entry.change))
             }
         }
     }
@@ -389,55 +329,51 @@ impl Tree {
         System.target(&place.folder, &place.name)
     }
 
-    /// What is in the folder `ino`, from what comes after the number `after`.
+    /// What is in the folder `ino`.
     ///
     /// # Errors
     ///
     /// What reading it fails with.
-    pub fn list(&mut self, ino: u64, after: u64) -> io::Result<Vec<Listed>> {
-        let rows: Vec<(String, Kind)> = match self.nodes.is(ino) {
+    pub fn list(&self, ino: u64) -> io::Result<Vec<Listed>> {
+        let listed = |name: String, is| Listed { name: name.into(), kind: kind(is) };
+        match self.nodes.is(ino) {
             Some(Is::Root) => {
-                let seen = self.common.hands.seen(self.app.run);
-                seen.into_iter().map(|number| (number.to_string(), Kind::Folder)).collect()
+                let seen = self.common.hands.seen(self.app.run).into_iter();
+                Ok(seen.map(|number| listed(number.to_string(), Kind::Folder)).collect())
             }
             Some(&Is::Number(number)) => {
                 let entry = self.entry(number)?;
-                let handed = self.place_in(ino, entry.name()).and_then(|place| self.facts(&place));
-                let handed = handed.ok().map(|facts| (entry.name().to_owned(), facts.kind));
+                let handed = self.place_in(ino, entry.name()).and_then(|place| facts(&place));
+                let handed = handed.ok().map(|facts| listed(entry.name().to_owned(), facts.kind));
                 let made = self.made.range((number, String::new())..(number + 1, String::new()));
-                let made = made.map(|((_, name), _)| (name.clone(), Kind::File));
-                handed.into_iter().chain(made).collect()
+                let made = made.map(|((_, name), _)| listed(name.clone(), Kind::File));
+                Ok(handed.into_iter().chain(made).collect())
             }
             _ => {
                 let place = self.place(ino)?.ok_or_else(missing)?;
                 let folder = System.enter(&place.folder, &place.name)?;
-                let kinds = System.kinds(&folder)?.into_iter();
-                let kinds = kinds.filter_map(|(name, kind)| {
+                let shown = |(name, kind): (String, Option<Kind>)| {
                     let kind = match kind {
                         Some(kind) => kind,
                         None => System.facts(&folder, &name).ok()??.kind,
                     };
                     let path = join(&place.path, &name);
-                    (kind != Kind::Special && !self.is_hidden(&place.entry, &path))
-                        .then_some((name, kind))
-                });
-                kinds.collect()
+                    let is_shown = kind != Kind::Special && !self.is_hidden(&place.entry, &path);
+                    is_shown.then(|| listed(name, kind))
+                };
+                Ok(System.kinds(&folder)?.into_iter().filter_map(shown).collect())
             }
-        };
-        let listed = self.nodes.list(ino, rows, after).into_iter();
-        Ok(listed.map(|(number, name, kind)| Listed { number, kind, name }).collect())
+        }
     }
 
-    /// The room on the drive that the node `ino` is on.
+    /// The room on the drive of the person's home. A program asks for that of
+    /// `/documents`, and what it was handed can be on several.
     ///
     /// # Errors
     ///
-    /// None in practice for a drive that is there.
-    pub fn room(&self, ino: u64) -> io::Result<libc::statvfs> {
-        match self.place(ino) {
-            Ok(Some(place)) => place.folder.statvfs(),
-            _ => Dir::open(&self.common.home)?.statvfs(),
-        }
+    /// None in practice.
+    pub fn room(&self) -> io::Result<libc::statvfs> {
+        Dir::open(&self.common.home)?.statvfs()
     }
 
     // Open files.
@@ -527,7 +463,7 @@ impl Tree {
     ///
     /// EEXIST when something has the name, EACCES where the app may change
     /// nothing, and what making it fails with.
-    pub fn create(&mut self, parent: u64, name: &str, mode: u32) -> io::Result<(Attr, u64)> {
+    pub fn create(&mut self, parent: u64, name: &str, mode: u32) -> io::Result<(FileAttr, u64)> {
         let mode = mode & 0o777;
         let beside = match self.nodes.is(parent) {
             Some(&Is::Number(number)) => Some((number, self.entry(number)?)),
@@ -558,7 +494,7 @@ impl Tree {
         number: u64,
         name: &str,
         mode: u32,
-    ) -> io::Result<(Attr, u64)> {
+    ) -> io::Result<(FileAttr, u64)> {
         c_name(name)?;
         let key = (number, name.to_owned());
         if self.made.contains_key(&key) {
@@ -576,7 +512,7 @@ impl Tree {
     }
 
     /// Takes that `name` in `parent` was made and is open.
-    fn has_made(&mut self, parent: u64, name: &str, open: Open) -> io::Result<(Attr, u64)> {
+    fn has_made(&mut self, parent: u64, name: &str, open: Open) -> io::Result<(FileAttr, u64)> {
         let attr = self.look(parent, name)?;
         let opened = self.opened(Open { ino: attr.ino, ..open });
         let opened = opened.inspect_err(|_| self.nodes.forget(attr.ino, 1))?;
@@ -588,7 +524,7 @@ impl Tree {
     /// # Errors
     ///
     /// As [`Tree::create`]'s.
-    pub fn make_folder(&mut self, parent: u64, name: &str, mode: u32) -> io::Result<Attr> {
+    pub fn make_folder(&mut self, parent: u64, name: &str, mode: u32) -> io::Result<FileAttr> {
         // Beside a file that was handed over there is room for files alone.
         if !matches!(self.nodes.is(parent), Some(Is::Real)) {
             return Err(denied());
@@ -612,7 +548,7 @@ impl Tree {
             }
             System.remove_folder(&place.folder, &place.name)?;
         } else {
-            self.facts(&place)?;
+            facts(&place)?;
             System.remove(&place.folder, &place.name)?;
         }
         if place.made {
@@ -632,7 +568,7 @@ impl Tree {
     /// and what renaming fails with.
     pub fn rename(&mut self, from: (u64, &str), to: (u64, &str), replace: bool) -> io::Result<()> {
         let source = self.place_to_change(from.0, from.1)?;
-        let facts = self.facts(&source)?;
+        let facts = self::facts(&source)?;
         let is_beside = matches!(self.nodes.is(to.0), Some(Is::Number(_)));
         if !source.made {
             // The person's own file does not go away by being given another
@@ -706,7 +642,7 @@ impl Tree {
     /// # Errors
     ///
     /// EACCES where the app may change nothing, and what it fails with.
-    pub fn change(&mut self, ino: u64, change: Change) -> io::Result<Attr> {
+    pub fn change(&mut self, ino: u64, change: &Changes) -> io::Result<FileAttr> {
         if self.nodes.is(ino) == Some(&Is::Gone) {
             return self.change_open(ino, change);
         }
@@ -714,7 +650,11 @@ impl Tree {
         if !place.entry.change {
             return Err(denied());
         }
-        let facts = self.facts(&place)?;
+        let facts = self::facts(&place)?;
+        let (uid, gid) = facts.owner;
+        if change.uid.is_some_and(|to| to != uid) || change.gid.is_some_and(|to| to != gid) {
+            return Err(never());
+        }
         if let Some(size) = change.size {
             if facts.kind != Kind::File {
                 return Err(error(libc::EISDIR));
@@ -730,73 +670,29 @@ impl Tree {
             place.folder.set_mode_at(&place.name, mode)?;
         }
         if change.accessed.is_some() || change.modified.is_some() {
-            let [accessed, modified] =
-                [change.accessed, change.modified].map(|time| time.unwrap_or(Time::Keep));
+            let [accessed, modified] = [change.accessed, change.modified].map(|to| match to {
+                None => Time::Keep,
+                Some(TimeOrNow::Now) => Time::Now,
+                Some(TimeOrNow::SpecificTime(at)) => {
+                    // The kernel keeps no time before 1970.
+                    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+                    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+                    Time::At { seconds, nanoseconds: since.subsec_nanos() }
+                }
+            });
             place.folder.set_times_at(&place.name, accessed, modified)?;
         }
         self.attr(ino)
     }
 
     /// Changes a file that has lost its name, for whoever has it open.
-    fn change_open(&self, ino: u64, change: Change) -> io::Result<Attr> {
+    fn change_open(&self, ino: u64, change: &Changes) -> io::Result<FileAttr> {
         if let Some(size) = change.size {
             let open = self.opens.iter().find(|(_, open)| open.ino == ino && open.write);
             let (number, _) = open.ok_or_else(|| error(libc::ESTALE))?;
             self.is_open(*number, true)?.file.set_len(size)?;
         }
         self.attr(ino)
-    }
-
-    // Notes.
-
-    /// The attribute `name` of the node `ino`.
-    ///
-    /// # Errors
-    ///
-    /// ENODATA when it has none of the name.
-    pub fn note(&self, ino: u64, name: &str) -> io::Result<Vec<u8>> {
-        let place = self.place(ino)?.ok_or_else(|| error(libc::ENODATA))?;
-        self.facts(&place)?;
-        if !name.starts_with(NOTES) {
-            return Err(error(libc::ENODATA));
-        }
-        place.folder.xattr_at(&place.name, name)
-    }
-
-    /// The names of the attributes of the node `ino`.
-    ///
-    /// # Errors
-    ///
-    /// What reading them fails with.
-    pub fn notes(&self, ino: u64) -> io::Result<Vec<String>> {
-        let Some(place) = self.place(ino)? else { return Ok(Vec::new()) };
-        let held = match self.facts(&place)?.kind {
-            Kind::File => place.folder.open_at(&place.name, false)?,
-            Kind::Folder => place.folder.open_at(&place.name, true)?,
-            Kind::Link | Kind::Special => return Ok(Vec::new()),
-        };
-        let names = sysapi::fs::xattr_names_of(held)?.into_iter();
-        let names = names.filter_map(|name| name.into_string().ok());
-        Ok(names.filter(|name| name.starts_with(NOTES)).collect())
-    }
-
-    /// Gives the node `ino` the attribute `name` with `value`, or takes it
-    /// away.
-    ///
-    /// # Errors
-    ///
-    /// EPERM for one that programs do not set or that says where the file
-    /// came from, EACCES where the app may change nothing.
-    pub fn set_note(&self, ino: u64, name: &str, value: Option<&[u8]>) -> io::Result<()> {
-        let place = self.place(ino)?.ok_or_else(never)?;
-        if !place.entry.change {
-            return Err(denied());
-        }
-        self.facts(&place)?;
-        if !name.starts_with(NOTES) || is_origin(name) {
-            return Err(never());
-        }
-        place.folder.set_xattr_at(&place.name, name, value)
     }
 }
 
@@ -809,10 +705,28 @@ impl Drop for Tree {
     }
 }
 
-/// Whether the attribute `name` says where a file came from (ADR 1228): an
-/// app sees it and does not change it.
-fn is_origin(name: &str) -> bool {
-    [URL, ZONE].iter().any(|origin| origin.eq_ignore_ascii_case(name))
+fn person() -> Who {
+    Who { uid: sysapi::process::uid(), gid: sysapi::process::gid() }
+}
+
+fn time(at: Moment) -> SystemTime {
+    UNIX_EPOCH + Duration::new(u64::try_from(at.0).unwrap_or(0), at.1)
+}
+
+fn kind(kind: Kind) -> FileType {
+    match kind {
+        Kind::File => FileType::RegularFile,
+        Kind::Folder => FileType::Directory,
+        Kind::Link => FileType::Symlink,
+        // None is ever shown.
+        Kind::Special => FileType::Socket,
+    }
+}
+
+/// What `place` is, if an app may know of it.
+fn facts(place: &Place) -> io::Result<Facts> {
+    let facts = System.facts(&place.folder, &place.name)?;
+    facts.filter(|facts| facts.kind != Kind::Special).ok_or_else(missing)
 }
 
 /// Opens the file `name` in `folder`, if it is one.

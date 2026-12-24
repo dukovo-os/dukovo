@@ -8,7 +8,7 @@
 //! node stays while one of what is in it does, though the kernel has given it
 //! back, since the way to a file leads through it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use file_job::files::Kind;
 
@@ -44,17 +44,6 @@ struct Node {
     known: u64,
     /// How many nodes are in it.
     within: u64,
-    /// The numbers of the names in it, for a listing that goes on.
-    listing: Listing,
-}
-
-/// The numbers that a folder's names have in a listing. A program lists a
-/// folder a part at a time, and removes what it read before it reads on: a
-/// name keeps its number, so that none is passed over.
-#[derive(Debug, Default)]
-struct Listing {
-    numbers: HashMap<String, u64>,
-    last: u64,
 }
 
 /// The nodes.
@@ -72,14 +61,8 @@ impl Nodes {
     /// from that one.
     #[must_use]
     pub fn new(after: u64) -> Nodes {
-        let root = Node {
-            at: (0, String::new()),
-            is: Is::Root,
-            kind: Kind::Folder,
-            known: 1,
-            within: 0,
-            listing: Listing::default(),
-        };
+        let root =
+            Node { at: (0, String::new()), is: Is::Root, kind: Kind::Folder, known: 1, within: 0 };
         Nodes { all: HashMap::from([(ROOT, root)]), by_name: HashMap::new(), last: after.max(ROOT) }
     }
 
@@ -110,8 +93,7 @@ impl Nodes {
         self.leave(parent, name);
         self.last += 1;
         let ino = self.last;
-        let listing = Listing::default();
-        let node = Node { at: at.clone(), is, kind, known: 1, within: 0, listing };
+        let node = Node { at: at.clone(), is, kind, known: 1, within: 0 };
         self.all.insert(ino, node);
         self.by_name.insert(at, ino);
         if let Some(parent) = self.all.get_mut(&parent) {
@@ -136,7 +118,7 @@ impl Nodes {
             }
             ino = node.at.0;
             if let Some(parent) = self.all.get_mut(&ino) {
-                parent.within -= 1;
+                parent.within = parent.within.saturating_sub(1);
             }
         }
     }
@@ -166,35 +148,11 @@ impl Nodes {
         (node.at, node.is) = (at, is);
         for (folder, more) in [(to, true), (parent, false)] {
             if let Some(folder) = self.all.get_mut(&folder) {
-                folder.within = if more { folder.within + 1 } else { folder.within - 1 };
+                folder.within =
+                    if more { folder.within + 1 } else { folder.within.saturating_sub(1) };
             }
         }
         Some(ino)
-    }
-
-    /// `rows`, which are all that is in the folder `ino`, from the one after
-    /// the number `after`, each with its own number.
-    pub fn list<T>(
-        &mut self,
-        ino: u64,
-        rows: Vec<(String, T)>,
-        after: u64,
-    ) -> Vec<(u64, String, T)> {
-        let Some(node) = self.all.get_mut(&ino) else { return Vec::new() };
-        let Listing { numbers, last } = &mut node.listing;
-        let mut old = std::mem::take(numbers);
-        let mut listed = BTreeMap::new();
-        for (name, row) in rows {
-            let number = old.remove(&name).unwrap_or_else(|| {
-                *last += 1;
-                *last
-            });
-            numbers.insert(name.clone(), number);
-            if number > after {
-                listed.insert(number, (name, row));
-            }
-        }
-        listed.into_iter().map(|(number, (name, row))| (number, name, row)).collect()
     }
 }
 
@@ -241,21 +199,5 @@ mod tests {
         // What stands for something else, or is, is another node.
         assert_ne!(nodes.find(number, "a.txt", Is::Real, Kind::Folder), new);
         assert_ne!(nodes.find(number, "a.txt", Is::Made(8), Kind::File), new);
-    }
-
-    #[test]
-    fn a_listing_goes_on_after_what_was_removed() {
-        let mut nodes = Nodes::new(0);
-        let rows = |names: &[&str]| names.iter().map(|name| ((*name).to_owned(), ())).collect();
-        let names = |listed: Vec<(u64, String, ())>| {
-            listed.into_iter().map(|(number, name, ())| (number, name)).collect::<Vec<_>>()
-        };
-        let all = names(nodes.list(ROOT, rows(&["a", "b", "c", "d"]), 0));
-        assert_eq!(all.last(), Some(&(4, "d".into())));
-        // Two were read and removed, one came.
-        let on = names(nodes.list(ROOT, rows(&["e", "c", "d"]), 2));
-        assert_eq!(on, [(3, "c".into()), (4, "d".into()), (5, "e".into())]);
-        assert_eq!(nodes.list(ROOT, rows(&["e", "c", "d"]), 5), []);
-        assert_eq!(nodes.list(99, rows(&["a"]), 0), []);
     }
 }
