@@ -1353,6 +1353,39 @@ fn what_an_empty_list_shows_is_keyed_as_its_rows_are() {
     assert!(!said.iter().any(|line| line.contains("have no keys")), "{said:?}");
 }
 
+/// A list with a page for no items, under a line of text.
+struct Below(Emptied);
+
+impl Component for Below {
+    type Command = Many;
+
+    fn view(&self) -> Element<Many> {
+        let page = crate::status_page("folder", Text::verbatim("Nothing here"));
+        let items = list(
+            |below: &Below| Keys::from(below.0.items.clone()),
+            |_: &Below, item: &u32| text(format!("Item {item}")),
+        );
+        let items = items.empty(page).accessible_name(Text::verbatim("Items"));
+        col![text(Text::verbatim("Above")), items]
+    }
+
+    fn run(&mut self, _: Many, _: &mut Cx<Below>) {
+        self.0.items.clear();
+    }
+}
+
+#[test]
+fn an_empty_list_has_the_room_its_rows_had() {
+    let mut app = TestApp::showing(Below(Emptied { items: vec![1, 2] }));
+    app.resize(400, 300);
+    let with_rows = app.find(Role::List, "Items").place().expect("the list shows");
+    app.run(Many::Touch);
+    let empty = app.find(Role::List, "Items").place().expect("the empty list shows");
+    assert_eq!(empty, with_rows);
+    let page = app.find(Role::Heading, "Nothing here").place().expect("its page shows");
+    assert!(page[1] > empty[1] && page[3] > 0, "{page:?} within {empty:?}");
+}
+
 /// Two notes that both read "Untitled".
 struct Untitled;
 

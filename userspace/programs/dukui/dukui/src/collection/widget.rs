@@ -1000,11 +1000,15 @@ impl ListWidget {
         self.viewport
     }
 
-    /// Lays out what shows while there are no items.
+    /// Lays out what shows while there are no items, in the room the items
+    /// would have: a drop and a press go there too.
     fn layout_empty(&mut self, cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
-        let size = room.fit(Size::new(width, room.min.height));
-        if cx.len() > 0 {
-            let shown = cx.measure(0, Constraints::loose(size));
+        let within = Constraints::loose(Size::new(width, room.max.height));
+        let shown = (cx.len() > 0).then(|| cx.measure(0, within));
+        let wants = shown.map_or(0.0, |shown| shown.height);
+        let height = if room.max.height.is_finite() { room.max.height } else { wants };
+        let size = room.fit(Size::new(width, height));
+        if let Some(shown) = shown {
             let origin = Point::new((size.width - shown.width) / 2.0, 0.0);
             cx.place(0, origin, shown);
         }

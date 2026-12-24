@@ -437,8 +437,9 @@ fn note_overflow(node: &mut Retained) {
     }
     node.laid.overflow_logged = true;
     let has = node.laid.relative.size;
+    let made = node.made.place().map(|made| format!(", made at {made},")).unwrap_or_default();
     log::debug(format_args!(
-        "{} needs {:.1} by {:.1} px and has {:.1} by {:.1}; it is clipped",
+        "{}{made} needs {:.1} by {:.1} px and has {:.1} by {:.1}; it is clipped",
         node.name, wanted.width, wanted.height, has.width, has.height
     ));
 }
