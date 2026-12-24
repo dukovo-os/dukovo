@@ -204,6 +204,32 @@ fn a_device_that_falls_silent_is_taken_back_and_asked_again() {
 }
 
 #[test]
+fn an_answer_that_comes_late_is_not_taken_for_the_next() {
+    let mut fake = Fake::android();
+    let handle = fake.file(0, "a.jpg", b"abc");
+    fake.is_late = Some(mtp::operation::GET_PARTIAL_OBJECT_64);
+    let mut phone = open(fake);
+    phone.names(TOP_FOLDER).unwrap();
+    assert_eq!(whole(&mut phone, handle, 10), Err(Error::TimedOut));
+    assert_eq!(whole(&mut phone, handle, 10).unwrap(), b"abc");
+    assert_eq!(phone.pipe().resets, 0);
+}
+
+#[test]
+fn a_device_that_does_not_stop_is_reset_and_goes_on_in_a_new_session() {
+    let mut fake = Fake::android();
+    let handle = fake.file(0, "a.jpg", b"abc");
+    fake.babbles = Some(mtp::operation::GET_PARTIAL_OBJECT_64);
+    let mut phone = open(fake);
+    phone.names(TOP_FOLDER).unwrap();
+    assert_eq!(whole(&mut phone, handle, 10), Err(Error::Broken));
+    assert_eq!(phone.pipe().resets, 1);
+    assert_eq!(listed(&mut phone, TOP_FOLDER), ["a.jpg"]);
+    assert_eq!(whole(&mut phone, handle, 10).unwrap(), b"abc");
+    assert_eq!(phone.pipe().resets, 1);
+}
+
+#[test]
 fn what_the_phone_tells_of_is_followed() {
     let mut fake = Fake::android();
     let folder = fake.folder(0, "Camera");

@@ -83,6 +83,12 @@ pub struct Fake {
     pub fails: Option<(u16, u16)>,
     /// It never answers the operation of this number, once.
     pub is_silent: Option<u16>,
+    /// It answers the operation of this number, once, only when it is asked
+    /// the next, though it was taken back.
+    pub is_late: Option<u16>,
+    /// It sends nonsense from the operation of this number on, until it is
+    /// reset.
+    pub babbles: Option<u16>,
     /// The operations it was asked, in order.
     pub asked: Vec<u16>,
     /// The packets of events that wait.
@@ -90,6 +96,9 @@ pub struct Fake {
     /// How often it was reset.
     pub resets: usize,
     session: bool,
+    /// What it answers late.
+    late: Option<Header>,
+    is_babbling: bool,
     /// The packets that wait for the computer, and whether it halts then.
     out: VecDeque<Vec<u8>>,
     halt: bool,
@@ -146,10 +155,14 @@ impl Fake {
             free: 20 << 30,
             fails: None,
             is_silent: None,
+            is_late: None,
+            babbles: None,
             asked: Vec::new(),
             events: VecDeque::new(),
             resets: 0,
             session: false,
+            late: None,
+            is_babbling: false,
             out: VecDeque::new(),
             halt: false,
             into: Vec::new(),
@@ -256,8 +269,17 @@ impl Fake {
                 let mut reader = Reader::new(rest);
                 let asked: Vec<u32> = std::iter::from_fn(|| reader.u32()).collect();
                 self.asked.push(header.code);
+                if let Some(late) = self.late.take() {
+                    self.answer(late, response::OK, &[]);
+                }
                 if self.is_silent == Some(header.code) {
                     self.is_silent = None;
+                } else if self.is_late == Some(header.code) {
+                    self.is_late = None;
+                    self.late = Some(header);
+                } else if self.babbles == Some(header.code) {
+                    self.babbles = None;
+                    self.is_babbling = true;
                 } else {
                     self.operation(header, &asked);
                 }
@@ -507,6 +529,10 @@ impl Pipe for Fake {
         if std::mem::take(&mut self.halt) {
             return Err(Fault::Refused);
         }
+        if self.is_babbling {
+            into.fill(0xff);
+            return Ok(into.len());
+        }
         let mut length = 0;
         while length < into.len() {
             let Some(packet) = self.out.pop_front() else { return Err(Fault::TimedOut) };
@@ -541,6 +567,8 @@ impl Pipe for Fake {
             0x66 => {
                 self.resets += 1;
                 self.session = false;
+                self.late = None;
+                self.is_babbling = false;
             }
             _ => panic!("no request that sends: {number:#x}"),
         }
