@@ -13,13 +13,23 @@
 //! they are in a file of their own, [`FILE`] in the home folder, for the
 //! last [`FOLDERS_MOST`] folders. A file that cannot be read counts as none:
 //! nothing but the views is lost with it.
+//!
+//! Settings forgets them all while a window of Atlas is open, which that
+//! window hears by [`Views::news`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
+use dukui::{Commands, Subscription};
 use serde::{Deserialize, Serialize};
 use settings_file::change;
 use settings_file::files::{Files, Look};
+use tokio::sync::mpsc::UnboundedSender;
 
+use crate::bell::Bell;
+use crate::following::{Following, Watching, Woken};
 use crate::order::{Column, Groups, Order};
 use crate::places::{Place, Places, Where};
 
@@ -35,6 +45,10 @@ const BYTES_MOST: usize = 900 << 10;
 
 /// The smallest and the largest icon, in points.
 pub const POINTS: std::ops::RangeInclusive<u16> = 16..=256;
+
+/// How long the thread that follows the file waits for a change that is on
+/// its way into it.
+const UNWRITTEN: Duration = Duration::from_millis(500);
 
 /// How a folder is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +160,34 @@ struct Folders {
 pub struct Views {
     file: PathBuf,
     kept: Folders,
+    written: Arc<Written>,
+}
+
+/// How far the changes made here are written, which tells whether the file
+/// has all of them.
+#[derive(Debug, Default)]
+struct Written {
+    /// How many changes were begun and ended, of which each counts twice.
+    turns: AtomicU64,
+    /// How many are not written yet.
+    left: AtomicU64,
+}
+
+impl Written {
+    /// Nothing is left to be written: how many turns there were. None
+    /// while something is.
+    fn whole(&self) -> Option<u64> {
+        let turns = self.turns.load(Ordering::SeqCst);
+        (self.left.load(Ordering::SeqCst) == 0).then_some(turns)
+    }
+}
+
+/// The views as the file had them, for [`Views::hear`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct News {
+    /// How many turns there were before the file was read.
+    turns: u64,
+    kept: Arc<Folders>,
 }
 
 /// A change of the views that is still to be written.
@@ -155,6 +197,26 @@ pub struct Write {
     file: PathBuf,
     /// The view to keep, or none to forget them all.
     kept: Option<Kept>,
+    _under_way: UnderWay,
+}
+
+/// Counts a change as under way until it goes, written or not.
+#[derive(Debug)]
+struct UnderWay(Arc<Written>);
+
+impl UnderWay {
+    fn new(written: &Arc<Written>) -> UnderWay {
+        written.left.fetch_add(1, Ordering::SeqCst);
+        written.turns.fetch_add(1, Ordering::SeqCst);
+        UnderWay(Arc::clone(written))
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.turns.fetch_add(1, Ordering::SeqCst);
+        self.0.left.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Write {
@@ -163,9 +225,9 @@ impl Write {
     /// # Errors
     ///
     /// Why the file was not written, in words for the log: the view counts
-    /// in this window all the same.
+    /// in this window until the file changes.
     pub fn write(self) -> Result<(), String> {
-        let Write { file, kept } = self;
+        let Write { file, kept, _under_way } = self;
         change(&file, |before| {
             let mut folders = Folders::default();
             if let Some(kept) = kept {
@@ -179,6 +241,12 @@ impl Write {
 }
 
 impl Folders {
+    /// Those that `file` has. One that cannot be read has none.
+    fn in_file(file: &Path) -> Folders {
+        let text = settings_file::read(file).ok().flatten();
+        text.as_deref().map_or_default(Folders::of)
+    }
+
     fn of(text: &str) -> Folders {
         serde_json::from_str(text).unwrap_or_default()
     }
@@ -209,8 +277,36 @@ impl Views {
     /// The views that the file `file` holds.
     #[must_use]
     pub fn of(file: PathBuf) -> Views {
-        let text = settings_file::read(&file).ok().flatten();
-        Views { file, kept: text.as_deref().map_or_default(Folders::of) }
+        let kept = Folders::in_file(&file);
+        Views { file, kept, written: Arc::default() }
+    }
+
+    /// Whether no folder has a view of its own.
+    #[must_use]
+    pub fn are_none(&self) -> bool {
+        self.kept.folders.is_empty()
+    }
+
+    /// Tells what the file holds, at first and whenever it changed, for
+    /// [`Views::hear`].
+    #[must_use]
+    pub fn news<C: Commands>(&self, make: impl Fn(News) -> C + 'static) -> Subscription<C> {
+        let (file, written) = (self.file.clone(), Arc::clone(&self.written));
+        dukui::subscription::stream(("file-kit.views", file.clone()), move || {
+            start(file.clone(), Arc::clone(&written))
+        })
+        .map(make)
+    }
+
+    /// Takes what the file holds by now, and says whether it is something
+    /// else than was held. What was read before the last change made here
+    /// was written says nothing.
+    pub fn hear(&mut self, news: News) -> bool {
+        let is_new = self.written.whole() == Some(news.turns) && self.kept != *news.kept;
+        if is_new {
+            self.kept = Arc::unwrap_or_clone(news.kept);
+        }
+        is_new
     }
 
     /// The view of the place `at`.
@@ -231,13 +327,45 @@ impl Views {
     pub fn keep(&mut self, at: &Where, view: &View) -> Write {
         let kept = Kept::of(name_of(at), view);
         self.kept.keep(kept.clone());
-        Write { file: self.file.clone(), kept: Some(kept) }
+        self.write(Some(kept))
     }
 
     /// Forgets the views of all folders, and gives what writes that.
     pub fn forget(&mut self) -> Write {
         self.kept = Folders::default();
-        Write { file: self.file.clone(), kept: None }
+        self.write(None)
+    }
+
+    fn write(&self, kept: Option<Kept>) -> Write {
+        Write { file: self.file.clone(), kept, _under_way: UnderWay::new(&self.written) }
+    }
+}
+
+/// Follows the file `file`, of which `written` says how far what was changed
+/// here is in it.
+fn start(file: PathBuf, written: Arc<Written>) -> Following<News> {
+    Following::start("views.json", move |bell, to| follow(&file, &written, bell, to))
+}
+
+/// Tells what the file holds at first and whenever it changed, until nobody
+/// listens.
+fn follow(file: &Path, written: &Written, bell: &Bell, to: &UnboundedSender<News>) {
+    let mut watching = Watching::new([file]);
+    loop {
+        // Asked before the file is read, which then has all of them.
+        let turns = written.whole();
+        if let Some(turns) = turns {
+            let kept = Arc::new(Folders::in_file(file));
+            if to.send(News { turns, kept }).is_err() {
+                return;
+            }
+        }
+        // What is on its way into the file may be there before it counts
+        // as written, and nothing changes after that.
+        let again = turns.is_none().then(|| Instant::now() + UNWRITTEN);
+        if watching.wait(bell, to, again) == Woken::Alone {
+            return;
+        }
     }
 }
 
@@ -325,7 +453,7 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scratch::Scratch;
+    use crate::scratch::{Scratch, next};
 
     fn at(path: &str) -> Where {
         Where::Folder(path.to_owned())
@@ -372,6 +500,32 @@ mod tests {
         assert_eq!(read.view(&Where::Computer, &files, &places), large);
         views.forget().write().unwrap();
         assert_eq!(Views::of(file).view(&work, &files, &places), first(&work, &files, &places));
+    }
+
+    #[test]
+    fn what_another_program_does_to_the_views_is_heard_and_nothing_older() {
+        let scratch = Scratch::new();
+        let file = PathBuf::from(scratch.path("views.json"));
+        let (files, places) = (Files::default(), places());
+        let mut views = Views::of(file.clone());
+        let work = at("/users/dana/work");
+        let view = views.view(&work, &files, &places).looking(Look::Tiles);
+        let mut followed = start(file.clone(), Arc::clone(&views.written));
+        let empty = next(&mut followed);
+        // What was read before the view was kept does not take it away,
+        // neither while it is on its way nor once it is written.
+        let write = views.keep(&work, &view);
+        assert!(!views.hear(empty.clone()));
+        write.write().unwrap();
+        assert!(!views.hear(empty));
+        assert!(!views.are_none());
+        let written = next(&mut followed);
+        assert!(!views.hear(written), "it is what is held");
+        // Settings forgets them.
+        Views::of(file).forget().write().unwrap();
+        while !views.hear(next(&mut followed)) {}
+        assert!(views.are_none());
+        assert_eq!(views.view(&work, &files, &places), first(&work, &files, &places));
     }
 
     #[test]

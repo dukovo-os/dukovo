@@ -75,7 +75,7 @@ use crate::key::ElementKey;
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, StashKey, path_in, reconcile_keeping};
-use crate::render::{ElementLayer, Painter};
+use crate::render::Painter;
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
     AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyEvent, Loop,
