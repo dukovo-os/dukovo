@@ -112,6 +112,8 @@ pub(crate) struct Past {
     head: Arc<Head>,
     lines: Vec<Arc<str>>,
     bytes: usize,
+    /// The most bytes of lines it takes.
+    room: usize,
     /// There was more of it than a recording holds.
     full: bool,
     /// When the last batch began.
@@ -153,6 +155,7 @@ impl Past {
             head: Arc::new(head),
             lines: Vec::new(),
             bytes: 0,
+            room: MOST,
             full: false,
             last: at,
             before: Vec::new(),
@@ -239,20 +242,26 @@ impl Past {
         }
     }
 
-    /// Writes `line`, a batch as a recording has it.
+    /// Writes `line`, a batch as a recording has it. The commands of one
+    /// that there is no room for are no steps of the app's past. A recording
+    /// that is played is held already, so that all of it is taken.
     pub(crate) fn write_line(&mut self, line: Arc<str>) {
-        if self.full || self.bytes + line.len() > MOST {
+        if self.full {
+            return;
+        }
+        if self.player.is_none() && self.bytes + line.len() > self.room {
             self.full = true;
+            self.steps.truncate(self.began);
             return;
         }
         self.bytes += line.len() + 1;
         self.lines.push(line);
     }
 
-    /// A command ran, which did what `did` says. One that the recording has
-    /// no room for is no step of it.
+    /// A command ran, which did what `did` says. Once the recording is full,
+    /// none is a step of it.
     pub(crate) fn step(&mut self, step: Step, did: impl FnOnce(&mut Check)) {
-        if self.full && self.player.is_none() {
+        if self.full {
             return;
         }
         self.check.add(step.id.as_bytes());
@@ -287,6 +296,8 @@ impl Past {
 
     /// What was written down so far, of windows that show what `left` has.
     pub(crate) fn recording(&self, left: Left) -> Recording {
+        // What the windows show is of a time that a full one does not reach.
+        let left = if self.full { Left { more: true, ..Left::default() } } else { left };
         let mut batches = self.lines.clone();
         if !self.before.is_empty() && !self.full {
             // What came since the last batch, as if the next began now.
@@ -312,5 +323,43 @@ impl Past {
 
     pub(crate) fn has_head(&mut self, head: Arc<Head>) {
         self.head = head;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs a batch of `steps` commands in `past`.
+    fn run(past: &mut Past, steps: usize) {
+        past.batch_began(DateTime::UNIX_EPOCH, &Rng::seeded(1));
+        for _ in 0..steps {
+            let step = Step {
+                id: "add",
+                to: "Desk",
+                whose: Whose::Person,
+                via: Via::App,
+                at: DateTime::UNIX_EPOCH,
+                what: "Add".into(),
+                took: Duration::ZERO,
+            };
+            past.step(step, |_| {});
+        }
+        past.batch_ended();
+    }
+
+    #[test]
+    fn a_full_recording_has_the_steps_of_its_lines_and_says_there_was_more() {
+        let mut past = Past::new("org.example.notes", DateTime::UNIX_EPOCH, &Rng::seeded(1));
+        run(&mut past, 2);
+        past.room = past.bytes + 5;
+        assert!(!past.recording(Left::default()).has_more());
+        run(&mut past, 3);
+        run(&mut past, 1);
+        assert!(past.is_full());
+        assert_eq!(past.steps().len(), 2);
+        let recording = past.recording(Left::default());
+        let read = Recording::parse(&recording.text().unwrap()).unwrap();
+        assert_eq!((read.batches().count(), read.steps(), read.has_more()), (1, 2, true));
     }
 }

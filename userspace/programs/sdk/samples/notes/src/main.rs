@@ -121,6 +121,7 @@ impl Notes {
                 text_area(words, move |text| NotesCommand::SetText { note, text })
                     .max_length(MOST_CHARS)
                     .id("text")
+                    .width(Length::Fill)
                     .height(Length::Fill)
             }
             None => text(t!("notes-pick-one")).caption().center(),

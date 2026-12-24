@@ -11,6 +11,7 @@ use std::{fs, io};
 
 use dukui_host::serve::Voice;
 use dukui_host::wire::Say;
+use dukui_platform::files::write_private;
 
 use crate::Text;
 use crate::host::beside::{Beside, News, PlayedFile, test_text};
@@ -43,7 +44,7 @@ impl Copies {
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
-        fs::write(&file, text)?;
+        write_private(&file, text.as_bytes())?;
         Ok(file)
     }
 }

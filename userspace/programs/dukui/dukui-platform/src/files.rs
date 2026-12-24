@@ -156,6 +156,26 @@ pub fn write_whole_with(path: &Path, bytes: &[u8], name: &str, value: &[u8]) -> 
     })
 }
 
+/// Writes `bytes` as the whole file at `path`, which its owner alone may read,
+/// for another program that runs now: whoever opens it meanwhile has the old
+/// file or the new one, but neither is made to last through a power cut. A
+/// symbolic link at `path` is replaced.
+///
+/// # Errors
+///
+/// The system's error of the step that failed. The old file is whole then, and
+/// no copy is left behind.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (folder, name) = place_of(path)?;
+    let (mut copy, made) = create_beside(folder, name, true)?;
+    let written = copy.write_all(bytes).and_then(|()| fs::rename(&made, path));
+    if written.is_err() {
+        // As in `replace`.
+        let _ = fs::remove_file(&made);
+    }
+    written
+}
+
 /// The extended attribute `name` of the file at `path`: `Ok(None)` when it
 /// has none, and an error of the kind `Unsupported` when its filesystem
 /// keeps none.
@@ -167,15 +187,18 @@ pub fn attribute(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     system::attribute(path, name)
 }
 
+/// The folder of the file at `path`, and its name there.
+fn place_of(path: &Path) -> io::Result<(&Path, &OsStr)> {
+    let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty());
+    Ok((folder.unwrap_or(Path::new(".")), name))
+}
+
 /// [`write_whole`], with the copy's content put in by `fill`, which gets
 /// the copy and its path.
 fn replace(path: &Path, fill: impl FnOnce(&mut File, &Path) -> io::Result<()>) -> io::Result<()> {
     let path = link_end(path)?;
-    let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let folder = match path.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => folder,
-        _ => Path::new("."),
-    };
+    let (folder, name) = place_of(&path)?;
     let mode = match fs::metadata(&path) {
         Ok(old) if old.is_dir() => return Err(io::Error::from(io::ErrorKind::IsADirectory)),
         Ok(old) => Some(system::mode_of(&old)),
@@ -405,6 +428,24 @@ mod tests {
             write_whole(&file, b"new").unwrap();
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o7777, mode);
         }
+    }
+
+    #[test]
+    fn a_private_file_is_its_owners_alone_and_whole() {
+        let folder = Folder::new();
+        let file = folder.0.join("recording.jsonl");
+        fs::write(&file, b"old").unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        // Whoever reads the old one still has the whole of it.
+        let mut old = File::open(&file).unwrap();
+        write_private(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(io::read_to_string(&mut old).unwrap(), "old");
+
+        fs::create_dir(folder.0.join("taken")).unwrap();
+        write_private(&folder.0.join("taken"), b"bytes").unwrap_err();
+        assert_eq!(folder.names(), ["recording.jsonl", "taken"], "no copy is left");
     }
 
     #[test]

@@ -222,7 +222,7 @@ Begin
   doctor           what this computer still needs
 Write
   preview          see the app, in every theme and language
-  run              run it on a Dukovo
+  run              run it on a Dukovo (--watch follows the code)
   permissions      what it asks for, uses and was refused
 Look closer
   test             run its tests

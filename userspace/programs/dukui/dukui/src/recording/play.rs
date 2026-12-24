@@ -21,6 +21,22 @@ pub(crate) struct Player {
     pub(crate) stands: bool,
 }
 
+/// As what an app goes on that played a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoesOn {
+    /// As the next version of the app that left the recording: it has that
+    /// one's files, and hears the machine it runs on.
+    AsNext,
+    /// As an app of its own, for the recording may be of another computer
+    /// and another day: the stored files that are there hold what the
+    /// recording knows nothing of, and are never written.
+    Apart,
+    /// As a test's app: what surrounded the app that was recorded stays,
+    /// for the test says of nothing else what it is.
+    #[cfg(any(test, feature = "testing"))]
+    InTest,
+}
+
 /// What of a recording does not fit the app as it is now, which ends the
 /// playing before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +55,9 @@ pub(crate) enum Misfit {
     NotAsked(String),
     /// The app has no such window.
     NoWindow,
+    /// All of it fits, and the app that was recorded did more than a
+    /// recording holds.
+    NoRoom,
 }
 
 /// The name of the command `id` in the app's code, as far as its ID tells:
@@ -97,6 +116,7 @@ impl fmt::Display for Misfit {
             Misfit::NoTask(name) => write!(f, "`{name}` did not spawn that task"),
             Misfit::NotAsked(name) => write!(f, "nothing asked for what `{name}` answers"),
             Misfit::NoWindow => f.write_str("there is no such window any more"),
+            Misfit::NoRoom => f.write_str("the recording had no room for what came after"),
         }
     }
 }

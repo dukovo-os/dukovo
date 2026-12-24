@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -98,12 +98,37 @@ pub(super) struct Choosers {
     home: Option<PathBuf>,
     /// The choosers show no folder outside of that home.
     stay_home: bool,
+    /// The folder the developer last chose from in the inspector, or the one
+    /// its choosers open in first.
+    developers: Option<PathBuf>,
+}
+
+/// The folders a chooser begins with.
+struct Folders {
+    home: PathBuf,
+    /// It shows none outside of this one.
+    within: PathBuf,
+    /// The one it opens in.
+    first: PathBuf,
 }
 
 impl Choosers {
-    /// The folder a chooser shows none outside of.
-    fn within(&self, home: &Path) -> PathBuf {
-        if self.stay_home { home.to_path_buf() } else { PathBuf::from("/") }
+    /// The folders of a chooser of the app's.
+    fn of_app(&self) -> Folders {
+        let home = self.home();
+        let within = if self.stay_home { home.clone() } else { PathBuf::from("/") };
+        let first = self.last_folder.clone().unwrap_or_else(|| home.clone());
+        Folders { home, within, first }
+    }
+
+    /// The folders of a chooser of the inspector's. What is saved there is
+    /// the developer's to keep, so it is among their own files even where
+    /// the app has a home that goes with it.
+    fn of_developer(&self) -> Folders {
+        let own = std::env::home_dir().filter(|_| self.stay_home);
+        let home = own.unwrap_or_else(|| self.home());
+        let first = self.developers.clone().unwrap_or_else(|| home.clone());
+        Folders { home, within: PathBuf::from("/"), first }
     }
 
     /// The person last chose from `folder`, if one is named.
@@ -144,15 +169,16 @@ impl Runtime {
             self.send_in(by.asker, command, by.chain);
             return;
         }
-        let home = self.choosers.home();
+        let of_app = self.is_app_s_window(window);
+        let folders = if of_app { self.choosers.of_app() } else { self.choosers.of_developer() };
         let setup = Setup {
             mode: ask.mode,
             title: ask.title,
             kinds: ask.kinds,
             name: ask.name,
-            folder: self.choosers.last_folder.clone().unwrap_or_else(|| home.clone()),
-            within: self.choosers.within(&home),
-            home,
+            folder: folders.first,
+            within: folders.within,
+            home: folders.home,
         };
         let id = InstanceId::new();
         let root = Root {
@@ -185,7 +211,11 @@ impl Runtime {
         else {
             return;
         };
-        self.choosers.answered_in(folder.clone());
+        if self.is_app_s_window(window) {
+            self.choosers.answered_in(folder.clone());
+        } else if folder.is_some() {
+            self.choosers.developers.clone_from(&folder);
+        }
         if let Some(By { asker, chain, reply }) = self.end_chooser(window) {
             let command = chain.making(|| reply(files));
             self.note_answer(Asking::Files { window, folder }, asker, &*command);
@@ -194,6 +224,11 @@ impl Runtime {
         if let Some(root) = self.roots.get_mut(&window) {
             root.viewed = true;
         }
+    }
+
+    /// Whether `window` is one of the app's, and not the inspector's own.
+    fn is_app_s_window(&self, window: InstanceId) -> bool {
+        self.recorder.as_ref().is_none_or(|record| record.takes(Some(window)))
     }
 
     /// Ends the chooser over `window`, if there is one, and gives back who
@@ -247,6 +282,12 @@ impl Runtime {
     pub(crate) fn keep_choosers_within(&mut self, home: PathBuf) {
         self.choosers.stay_home = true;
         self.set_chooser_home(home);
+    }
+
+    /// Has the inspector's choosers open in `folder` first: the project's.
+    #[cfg(feature = "preview")]
+    pub(crate) fn open_developer_s_choosers_in(&mut self, folder: PathBuf) {
+        self.choosers.developers = Some(folder);
     }
 
     /// Answers the chooser over `window` as a test does. Returns false

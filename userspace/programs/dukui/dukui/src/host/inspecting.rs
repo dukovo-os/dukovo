@@ -35,10 +35,12 @@ use super::windows::or_logged;
 use super::{AppHost, Beside, Common, News, WindowHost, look};
 use crate::controls::look::same_act;
 use crate::element::Act;
+use crate::file::within::write_for_developer;
 use crate::ids::{Address, InstanceId};
 use crate::inspector::check::Window as Checked;
 use crate::inspector::record::{Recorder, SystemValue};
 use crate::inspector::seen::{Ask, Asks, Can, Key, Look, Panel, Seen, message};
+use crate::inspector::steps::key_of;
 use crate::inspector::{self, Around, Cache, Cmd, Inspector, LEVELS, Weight, Weights};
 use crate::network::Network;
 use crate::power::Power;
@@ -349,6 +351,8 @@ impl<P: Platform> AppHost<P> {
             }
             Ask::Go(step) => {
                 (inspecting.beside, inspecting.trouble) = (step, None);
+                // The inspector's window chooses the step's row as well.
+                inspecting.chosen = step.map(key_of);
                 self.show_beside(step);
             }
             Ask::MakeTest(step) => {
@@ -380,9 +384,10 @@ impl<P: Platform> AppHost<P> {
             inspecting.asked = true;
             match news {
                 News::Shown { trouble } => inspecting.trouble = trouble,
-                News::Closed => inspecting.beside = None,
+                News::Closed => inspecting.back_to_now(),
                 News::Failed(why) => {
-                    (inspecting.beside, inspecting.trouble) = (None, Some(why));
+                    inspecting.back_to_now();
+                    inspecting.trouble = Some(why);
                 }
             }
         }
@@ -402,7 +407,7 @@ impl<P: Platform> AppHost<P> {
             None => recording,
         };
         let text = recording.text().map_err(|error| failed(error.to_string()))?;
-        file.write_blocking(text.as_bytes()).map_err(|error| failed(error.to_string()))
+        write_for_developer(file, text.as_bytes()).map_err(failed)
     }
 
     /// How many announcements the app's windows have made, but for the
@@ -629,6 +634,14 @@ impl Inspecting {
     /// Shows the window `of` from now on.
     fn show(&mut self, of: PublicId) {
         if mem::replace(&mut self.of, of) != of {
+            self.chosen = None;
+        }
+    }
+
+    /// The second window is no more: neither is its step the chosen one.
+    fn back_to_now(&mut self) {
+        let step = self.beside.take();
+        if self.chosen == step.map(key_of) {
             self.chosen = None;
         }
     }

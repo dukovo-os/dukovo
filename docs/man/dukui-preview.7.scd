@@ -85,6 +85,7 @@ DukUI keeps it from your own files and accounts:
 
 - Its data folder, and the home that its choosers show, with a few sample
   files, are made for the preview and removed with it.
+  Only the inspector saves among your own files, first in the project.
 - A permission is asked for with the real card, and the answer is yours to
   pick each time.
 - A notification shows over the preview, with *Preview* on it.
@@ -125,9 +126,15 @@ written as an empty one. It stays in the app's memory, but for these files:
 - the one that an app leaves in its own data for its next build, under
   *dukovo run --watch*.
 
-*dukovo replay* starts the app from such a file. A test takes one with
-_TestApp::recording_, reads one with _Recording::read_ and plays it with
-_TestApp::replay_.
+*dukovo replay* starts the app from such a file. The app goes on from there,
+but never writes what it stores, for the recording may be someone else's. In
+a window of a computer that does not run Dukovo, DukUI's file calls then
+reach no file but those made for the run. What the app opens by itself, as
+with _std::fs_, is not held back there, so know what its commands do before
+you play a stranger's recording.
+
+A test takes a recording with _TestApp::recording_, reads one with
+_Recording::read_ and plays it with _TestApp::replay_.
 
 When a recording no longer fits the code, it is played as far as it does, and
 *dukovo* says why it ended there:
@@ -144,6 +151,8 @@ When a recording no longer fits the code, it is played as far as it does, and
 :  the type of a field has no *#[derive(CommandArg)]* and no serde
 |  _Load_ did not spawn that task
 :  the command no longer starts the task whose answer comes next
+|  the recording had no room for what came after
+:  nothing: the app did more than a recording holds
 |  not as it was from step 200 on
 :  the app asks the clock or chance by itself, and not through _cx_
 

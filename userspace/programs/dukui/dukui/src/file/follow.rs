@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::held::Held;
-use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, known, system};
+use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, known, system, within};
 
 /// Where a call reaches the file.
 pub(super) enum Located {
@@ -43,6 +43,7 @@ pub(super) enum Located {
 /// A handle on the regular file or folder at `path`, where it can be had.
 /// Opening a pipe would wait for its other end.
 pub(super) fn keep_open(path: &Path) -> Option<Held> {
+    within::reaches(path).ok()?;
     if system::waits(fs::metadata(path).ok()?.file_type()) {
         return None;
     }
@@ -118,7 +119,7 @@ impl FileRef {
     fn current_path(&self) -> Result<PathBuf, FileError> {
         let at = self.state().at.clone();
         match at {
-            At::Path(path) => Ok(path),
+            At::Path(path) => within::reaches(&path).map(|()| path),
             At::Under(folder, relative) => {
                 let base = folder.folder_path()?;
                 let full = base.join(relative);

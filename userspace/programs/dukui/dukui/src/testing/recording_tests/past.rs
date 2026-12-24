@@ -26,6 +26,8 @@ enum Asked {
 struct Told {
     asked: Rc<RefCell<Vec<Asked>>>,
     news: Rc<RefCell<Vec<News>>>,
+    /// Nothing here writes a test into the app's folder.
+    makes_none: bool,
 }
 
 impl Beside for Told {
@@ -42,7 +44,7 @@ impl Beside for Told {
     }
 
     fn can_make_tests(&self) -> bool {
-        true
+        !self.makes_none
     }
 
     fn make_test(&mut self, recording: &Recording, step: usize) -> Result<(), Text> {
@@ -55,8 +57,12 @@ impl Beside for Told {
 /// The app after three notes, with its inspector open at the commands, and
 /// what that asks.
 fn inspected() -> (TestApp, Told) {
-    let mut app = TestApp::new(ledger());
     let told = Told::default();
+    (inspected_with(&told), told)
+}
+
+fn inspected_with(told: &Told) -> TestApp {
+    let mut app = TestApp::new(ledger());
     app.show();
     app.engine_mut().host.shows_beside(told.clone());
     for what in ["Rent", "Food"] {
@@ -71,7 +77,7 @@ fn inspected() -> (TestApp, Told) {
     app.run(DeskCommand::Add);
     let _ = app.window(1);
     look(&mut app);
-    (app, told)
+    app
 }
 
 /// Has the inspector look at what there is to see.
@@ -104,8 +110,12 @@ fn the_commands_are_a_table_of_every_step_and_the_line_of_time_goes_to_each() {
     app.expect(Role::Label, "Step 8 of 9");
     app.click(Role::Button, "Step Back");
     look(&mut app);
+    // What is told below the table is of the step the line stands at.
+    app.expect(Role::Label, "recorded-desk.type");
     app.click(Role::Button, "Step Forward");
     look(&mut app);
+    app.expect_none(Role::Label, "recorded-desk.type");
+    app.expect(Role::Label, "recorded-desk.add");
     app.find(Role::Slider, "Line of time").perform(Action::Focus);
     app.press("Home");
     look(&mut app);
@@ -119,6 +129,7 @@ fn the_commands_are_a_table_of_every_step_and_the_line_of_time_goes_to_each() {
     app.expect(Role::Label, "Step 9 of 9");
     assert_eq!(told.asked.take(), [Asked::End]);
     assert!(!app.find(Role::Button, "Back to Now").is_enabled());
+    app.expect(Role::Label, "Choose a step to see what it changed.");
 }
 
 #[test]
@@ -137,6 +148,7 @@ fn the_inspector_says_what_came_of_the_second_window() {
     app.expect_none(Role::Status, "It went another way.");
     news(&mut app, News::Closed);
     app.expect(Role::Label, "Step 9 of 9");
+    app.expect(Role::Label, "Choose a step to see what it changed.");
     news(&mut app, News::Failed(Text::verbatim("It ended.")));
     app.expect(Role::Label, "Step 9 of 9");
     let _ = app.find_containing(Role::Status, "It ended.");
@@ -177,6 +189,23 @@ fn a_test_is_made_of_what_came_up_to_the_step() {
     assert!(played.is_whole(), "{played}");
     let shows = &state(&mut test)[0];
     assert!(shows.contains("typed: \"Food\"") && shows.contains("Rent"), "{shows}");
+}
+
+#[test]
+fn a_test_is_saved_of_the_step_that_its_file_is_named_for() {
+    let mut app = inspected_with(&Told { makes_none: true, ..Told::default() });
+    app.click(Role::Button, "Make a Test of This");
+    // The app goes on while the person chooses where the file goes.
+    let _ = app.window(0);
+    app.run(DeskCommand::Draw);
+    let _ = app.window(1);
+    look(&mut app);
+    let file = app.data_folder().join("step-9.jsonl");
+    app.answer_file_chooser([&file]);
+    app.settle();
+    assert_eq!(Recording::read(&file).unwrap().steps(), 9);
+    let copied = app.clipboard().unwrap();
+    assert!(copied.as_text().unwrap().contains("fn after_step_9()"));
 }
 
 /// The app as it was after `step` of three notes, and the time its steps
@@ -234,6 +263,24 @@ fn an_app_of_the_past_stands_still_and_says_so() {
     app.engine_mut().host.platform_mut().push(Event::Close(window));
     app.settle();
     assert_eq!(app.windows(), 0);
+}
+
+#[test]
+fn an_app_of_the_past_waits_for_no_write_as_it_ends() {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Load { fails: false });
+    app.settle();
+    let recording = app.recording();
+    assert_eq!(recording.steps(), 2, "it began and it ended");
+    drop(app);
+    let mut past = TestApp::new(ledger());
+    past.stands = true;
+    let _ = past.replay_to(&recording, Some(1));
+    let window = past.engine().window();
+    past.engine_mut().host.platform_mut().push(Event::Close(window));
+    past.settle();
+    assert_eq!(past.windows(), 0);
+    assert!(!past.engine().host.is_leaving());
 }
 
 #[test]

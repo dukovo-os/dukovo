@@ -20,8 +20,12 @@ pub(crate) enum Waited<'a> {
 }
 
 impl Runtime {
-    /// How many writes are not done.
+    /// How many writes are not done. An app that stands still waits for
+    /// none: one under way at its step ended in a later step.
     pub(crate) fn writes_left(&self) -> usize {
+        if self.is_still() {
+            return 0;
+        }
         self.tasks.writes().count() + self.store.left()
     }
 
