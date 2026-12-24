@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::image::Image;
@@ -106,9 +108,8 @@ impl Component for Pictures {
 
     fn view(&self) -> Element<PicturesCommand> {
         col![
-            row![
+            wrap![
                 button(PicturesCommand::Open),
-                spacer(),
                 button(PicturesCommand::ZoomOut),
                 text(t!("pictures-zoom", percent = ZOOMS[self.zoom])),
                 button(PicturesCommand::ZoomIn),

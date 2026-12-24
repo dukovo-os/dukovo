@@ -190,6 +190,9 @@ pub(crate) fn describe(
             card_words(&card.content, &mut words);
         }
         if written.role().is_some() {
+            // One that has the whole of words that are trimmed says to who
+            // hears them what they heard already.
+            words.retain(|word| Some(word) != written.name());
             written.add_to_description(words);
         } else if let Some(first) = children.first_mut() {
             // A wrapper with no role of its own, as a context menu's is,
