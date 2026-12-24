@@ -35,9 +35,11 @@ const REFUSED: &str = "layout-refused";
 type Says = fn() -> Text;
 
 /// The rows of the table that are worth knowing, with what each does.
-const WORTH_KNOWING: [(&str, Says); 6] = [
+const WORTH_KNOWING: [(&str, Says); 8] = [
     ("super_menu", || t!("key-super-menu")),
     ("switch", || t!("key-switch")),
+    ("spread", || t!("key-every-window")),
+    ("overview", || t!("key-desktops")),
     ("clipboard", || t!("key-clipboard")),
     ("center", || t!("key-center")),
     ("snap_left", || t!("key-half")),
@@ -290,12 +292,9 @@ impl Component for Keys {
             let does = text(does).width(Length::Fill);
             let line = row![does, cap(Text::data(&keys), Shows::Plain)];
             let line = line.align(Align::Center).min_height(LINE).width(Length::Fixed(COLUMN));
-            // The room is a part of each, as a wrap has one spacing for
-            // both ways.
-            let between = Element::empty().width(Length::Fixed(BETWEEN));
-            row![Ground::Line.under(line), between].spacing(0.0)
+            Ground::Line.under(line)
         });
-        wrap(keys).spacing(0.0)
+        wrap(keys).spacing(BETWEEN).line_spacing(0.0)
     }
 
     fn run(&mut self, command: Nothing, _: &mut Cx<Keys>) {
@@ -318,6 +317,7 @@ mod tests {
             .unwrap();
         let known = known(&Store::new(files, false));
         let keys: Vec<&str> = known.iter().map(|(_, keys)| keys.as_str()).collect();
-        assert_eq!(keys, ["Super", "Alt+Tab", "Super+V", "Super+Left", "Super+Q"]);
+        let left = ["Super", "Alt+Tab", "Super+W", "Super+Tab", "Super+V", "Super+Left", "Super+Q"];
+        assert_eq!(keys, left);
     }
 }

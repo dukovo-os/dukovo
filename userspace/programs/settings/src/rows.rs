@@ -353,7 +353,7 @@ impl Row {
         Row { dimmed_one: Some((key, why)), ..self }
     }
 
-    /// A choice as buttons side by side, for a few short answers.
+    /// A choice as radio buttons side by side, for a few short answers.
     #[must_use]
     pub fn across(self) -> Row {
         self.chosen_as(Choose::Across)
@@ -654,7 +654,7 @@ impl Row {
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
         let choice = match look {
-            Choose::Across => choice.segmented().id(key.name()),
+            Choose::Across => choice.radio_row().id(key.name()),
             Choose::Box => choice.combo().id(key.name()).width(Length::Fixed(COMBO)),
         };
         spoken_as(choice, self.spoken.as_ref())

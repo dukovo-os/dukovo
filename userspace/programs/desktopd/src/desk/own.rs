@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use launchers::own::{self, Own as Launch};
 use launchers::run::Command;
+use settings_file::desktop::Item;
 
 use super::*;
 use crate::run::{Asked, Known, Programs, Runs, Wanted};
@@ -25,6 +26,8 @@ pub struct Gone {
     places: [Option<usize>; 2],
     /// Whether it started at a sign-in.
     starts: bool,
+    /// Its icon on the desktop with its place in the list, if it had one.
+    icon: Option<(usize, Item)>,
 }
 
 /// What reaches the desk of the Run box and of the launchers.
@@ -217,7 +220,10 @@ impl Desk {
         let Some(own) = self.own.iter().find(|own| own.id() == id).cloned() else { return };
         let place = |pins: Pins| pins.of(self.settings()).iter().position(|pin| pin == id);
         let starts = self.settings().session.startup.iter().any(|app| app == id);
-        let gone = Gone { places: LISTS.map(place), starts, own };
+        let icons = &self.icon_settings().items;
+        let icon = icons.iter().position(|item| item.launcher == id);
+        let icon = icon.map(|at| (at, icons[at].clone()));
+        let gone = Gone { places: LISTS.map(place), starts, icon, own };
         let (folder, file) = (self.own_folder(), gone.own.file.clone());
         cx.spawn_blocking(
             move || own::remove(&folder, &file),
@@ -273,6 +279,11 @@ impl Desk {
                     let done = self.preferences.start_at_sign_in(&gone.own.id(), false);
                     self.changed(done, cx);
                 }
+                if gone.icon.is_some() {
+                    let off = IconChange::Remove(vec![gone.own.id()], Vec::new());
+                    let done = self.preferences.change_icons(off);
+                    self.changed(done, cx);
+                }
                 self.say(Said::Removed(gone));
                 self.changed(Ok(()), cx);
             }
@@ -284,6 +295,12 @@ impl Desk {
                 self.look_at_own(cx);
                 if gone.starts {
                     let done = self.preferences.start_at_sign_in(&id, true);
+                    self.changed(done, cx);
+                }
+                if let Some((at, item)) = gone.icon {
+                    // Its file may have got another name.
+                    let back = Item { launcher: id.clone(), ..item };
+                    let done = self.preferences.change_icons(IconChange::PutBack(vec![(at, back)]));
                     self.changed(done, cx);
                 }
                 for (pins, place) in LISTS.into_iter().zip(gone.places) {

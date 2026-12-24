@@ -381,9 +381,20 @@ fn removed() -> Stage {
     stage.app.press("Escape");
     stage.menu();
     stage.app.type_text("backup");
+    stage.app.click(Role::Button, "Add to the desktop");
+    stage.app.settle();
+    assert!(on_the_desktop(&mut stage));
+    stage.menu();
+    stage.app.type_text("backup");
     stage.app.click(Role::Button, "Remove");
     stage.app.settle();
     stage
+}
+
+/// Whether the launcher that [`added`] made has an icon on the desktop.
+fn on_the_desktop(stage: &mut Stage) -> bool {
+    let icons = stage.settings()["icons"]["items"].clone();
+    icons.as_array().is_some_and(|all| all.iter().any(|it| it["launcher"] == "own/backup-photos"))
 }
 
 #[test]
@@ -395,12 +406,14 @@ fn a_removed_launcher_takes_its_pins_with_it_and_undo_puts_all_back() {
         pins.as_array().unwrap().iter().position(|pin| pin == "own/backup-photos")
     };
     assert_eq!(pinned(&mut stage), None);
+    assert!(!on_the_desktop(&mut stage));
     assert_eq!(stage.open(), 3);
     stage.app.window(2);
     stage.app.snapshot("notice-removed");
     stage.app.click(Role::Button, "Undo");
     assert_eq!(own_of(&mut stage).len(), 1);
     assert!(pinned(&mut stage).is_some());
+    assert!(on_the_desktop(&mut stage));
     assert_eq!(stage.open(), 2);
 }
 

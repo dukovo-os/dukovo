@@ -232,9 +232,9 @@ with no row.
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which
 	ask for an administrator's password; then the hours of the clock, the
-	order of a date and the day the week starts on, and the clock as the
-	taskbar shows it. A zone is found by a city, a country or its name,
-	with or without accents.
+	order of a date and the day the week starts on, and whether the clock
+	on the taskbar shows the date and the seconds. A zone is found by a
+	city, a country or its name, with or without accents.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion, the

@@ -20,7 +20,7 @@ use crate::rows::{Row, TARGET, choice, heading, link, note, own, slider, ticks};
 use crate::store::{App, Store, StoreCommand};
 
 const SHOW: Key = Desktop("icons.show");
-const ITEMS: Key = Desktop("icons.items");
+pub(super) const ITEMS: Key = Desktop("icons.items");
 const SORT: Key = Desktop("icons.sort");
 const ARRANGE: Key = Desktop("icons.arrange");
 const STRIP: Key = Desktop("taskbar.show_desktop");
@@ -108,6 +108,27 @@ fn items_of(value: &Value) -> Vec<Item> {
         })
     };
     value.as_array().into_iter().flatten().filter_map(item).collect()
+}
+
+/// The icon of `launcher` on the desktop, with its place in the list.
+pub(super) fn icon_of(store: &Store, launcher: &str) -> Option<(usize, Item)> {
+    let is_its = |(_, item): &(usize, Item)| item.launcher == launcher;
+    items_of(&store.value(ITEMS)).into_iter().enumerate().find(is_its)
+}
+
+/// Has the desktop show `launcher`, or not.
+pub(super) fn put_icon(launcher: String, there: bool) -> StoreCommand {
+    StoreCommand::Edit(ITEMS, edit(move |items| put(items, &launcher, there)))
+}
+
+/// Puts `icon` back at the place `at` of the list.
+pub(super) fn icon_back(at: usize, icon: Item) -> StoreCommand {
+    let back = edit(move |items| {
+        if !items.iter().any(|item| item.launcher == icon.launcher) && items.len() < ICONS_MOST {
+            items.insert(at.min(items.len()), icon.clone());
+        }
+    });
+    StoreCommand::Edit(ITEMS, back)
 }
 
 /// The edit of the list that does `change` to the icons that the file has by
@@ -233,7 +254,7 @@ impl Component for Apps {
 
     fn run(&mut self, command: AppsCommand, cx: &mut Cx<Apps>) {
         let AppsCommand::On(id, on) = command;
-        cx.send(&self.store, StoreCommand::Edit(ITEMS, edit(move |items| put(items, id, on))));
+        cx.send(&self.store, put_icon(id.to_owned(), on));
     }
 }
 

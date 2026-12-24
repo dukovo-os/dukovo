@@ -741,12 +741,14 @@ fn a_program_is_added_once_it_has_a_name_and_a_command_that_is_there() {
 #[test]
 fn removing_a_program_takes_its_pins_and_startup_mark_and_undo_gives_them_back() {
     let settings = r#"{"taskbar": {"pinned": ["own/free-space", "help"]},
+        "icons": {"items": [{"launcher": "own/free-space", "name": "Room"}, {"launcher": "help"}]},
         "session": {"startup": ["own/free-space"]}}"#;
     let mut stage = Stage::with_programs(settings);
     stage.go("Added by you");
     stage.app.click(Role::Button, "Free space");
     assert!(stage.app.find(Role::CheckBox, "The taskbar").is_checked());
     assert!(stage.app.find(Role::CheckBox, "Start it when I sign in").is_checked());
+    assert!(stage.app.find(Role::CheckBox, "The desktop").is_checked());
     stage.app.click(Role::Button, "Remove");
     stage.app.settle();
     assert_eq!(stage.own().len(), 2);
@@ -754,12 +756,16 @@ fn removing_a_program_takes_its_pins_and_startup_mark_and_undo_gives_them_back()
     let startup = Key::Desktop("session.startup");
     assert_eq!(stage.folder.has(pinned), Some(json!(["help"])));
     assert_eq!(stage.folder.has(startup), Some(json!([])));
+    let icons = Key::Desktop("icons.items");
+    assert_eq!(stage.folder.has(icons), Some(json!([{"launcher": "help"}])));
     stage.app.click(Role::Button, "Undo");
     stage.app.settle();
     assert_eq!(stage.own().len(), 3);
     // Where it stood: the numbers of Super+1 to 9 do not move.
     assert_eq!(stage.folder.has(pinned), Some(json!(["own/free-space", "help"])));
     assert_eq!(stage.folder.has(startup), Some(json!(["own/free-space"])));
+    let room = json!({"launcher": "own/free-space", "name": "Room"});
+    assert_eq!(stage.folder.has(icons), Some(json!([room, {"launcher": "help"}])));
     // After ten seconds there is nothing to undo.
     stage.app.click(Role::Button, "Free space");
     stage.app.click(Role::Button, "Remove");
@@ -1739,24 +1745,20 @@ fn a_zone_that_something_else_sets_shows_with_its_country_s_hours() {
 }
 
 #[test]
-fn the_clock_on_the_taskbar_shows_as_the_bar_has_it() {
-    let line = |desktop: &str| {
-        let folder = Folder::with(desktop, "");
-        laptop(&folder, "exit 0");
-        let mut app = TestApp::new(app(folder.files(), false));
-        app.resize(1040, 690);
-        app.settle();
-        let mut stage = Stage { app, folder };
-        stage.go("Date and time");
-        stage.app.find_containing(Role::Group, "On the taskbar").text()
-    };
-    let usual = line("");
-    let seconds = line(r#"{"taskbar": {"seconds": true}}"#);
-    assert!(seconds.len() > usual.len(), "{usual} / {seconds}");
-    for no_date in [r#"{"taskbar": {"date": false}}"#, r#"{"taskbar": {"size": 28}}"#] {
-        let alone = line(no_date);
-        assert!(alone.len() < usual.len() && !alone.contains('/'), "{no_date}: {alone}");
-    }
+fn the_date_page_has_the_ticks_of_the_taskbar_s_clock_whose_home_is_the_taskbar() {
+    let date = Key::Desktop("taskbar.date");
+    let mut stage = Stage::on_machine("Date and time", "");
+    assert!(stage.app.find(Role::CheckBox, "Show the date").is_checked());
+    stage.app.click(Role::CheckBox, "Show the date");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(date), Some(json!(false)));
+    // The page of the bar has the same tick, and puts it back.
+    stage.go("Taskbar");
+    assert!(!stage.app.find(Role::CheckBox, "Show the date").is_checked());
+    stage.go("Date and time");
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(date), Some(json!(false)));
 }
 
 #[test]
