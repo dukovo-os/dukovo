@@ -14,15 +14,35 @@ publish.workspace = true
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
 measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:wire-times"]
+# Atlas and the docd it works with. Atlas is built with the parts of DukUI
+# that the desktop's own programs have, so a build with it makes these two
+# programs alone, and the other apps stay what a person's would be.
+atlas = ["dep:accounts", "dep:atlas", "dep:docd", "dep:file-kit", "dep:file-work"]
 
 [[bin]]
 name = "dukui-speed"
 path = "src/main.rs"
 required-features = ["measure"]
 
+[[bin]]
+name = "speed-atlas"
+path = "src/bin/speed-atlas.rs"
+required-features = ["atlas"]
+
+[[bin]]
+name = "speed-docd"
+path = "src/bin/speed-docd.rs"
+required-features = ["atlas"]
+
 [dependencies]
+# What docd asks of authd, whose part `speed-docd` plays.
+accounts = { path = "../../accounts", optional = true }
+# The file manager, which `speed-atlas` opens over files of the rows' own.
+atlas = { path = "../../atlas", optional = true }
 # Where the console lends its screen to a window server.
 display = { path = "../../display", optional = true }
+# The service that works on Atlas's files, which `speed-docd` runs.
+docd = { path = "../../docd", optional = true }
 dukui = { path = "../dukui" }
 # What an app and the service that AI clients use it through tell each other.
 dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
@@ -30,6 +50,10 @@ dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
 dukui-driver = { path = "../dukui-driver", optional = true }
 # The Notes app, which `speed-notes` opens over a million notes.
 dukui-notes = { path = "../dukui-notes" }
+# Where Atlas's places and its connection to docd are made.
+file-kit = { path = "../../file-kit", optional = true }
+# The words between docd and authd.
+file-work = { path = "../../file-work", optional = true }
 # The clock the frames' times are on.
 sysapi = { path = "../../sysapi" }
 # The signal that has the window server read its settings again.
