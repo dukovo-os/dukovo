@@ -833,6 +833,29 @@ fn main() {
         put("notification-lines", name, lines);
     }
 
+    // ws-discovery: a ProbeMatches answering the target's probe, and a
+    // computer's description.
+    for (name, text) in [
+        (
+            "probe-matches",
+            "<s:Envelope><s:Header><a:RelatesTo>urn:uuid:11111111-2222-4333-8444-555555555555\
+             </a:RelatesTo></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch>\
+             <a:EndpointReference><a:Address>urn:uuid:1234</a:Address></a:EndpointReference>\
+             <d:Types>wsdp:Device pub:Computer</d:Types>\
+             <d:XAddrs>http://192.168.1.5:5357/1234</d:XAddrs></d:ProbeMatch>\
+             </d:ProbeMatches></s:Body></s:Envelope>",
+        ),
+        (
+            "description",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<s:Envelope><s:Body>\
+             <wsdp:Host><wsdp:Types>pub:Computer</wsdp:Types>\
+             <pub:Computer>DESKTOP-4F/Workgroup:WORKGROUP</pub:Computer></wsdp:Host>\
+             </s:Body></s:Envelope>",
+        ),
+    ] {
+        put("ws-discovery", name, text.as_bytes());
+    }
+
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each
     // a byte naming it and the bytes of its arguments (see the target).
     for (name, seed) in [

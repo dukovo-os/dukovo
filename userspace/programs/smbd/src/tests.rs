@@ -11,74 +11,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use manifest::shares::{Share, Shares};
 use smb2::{ClientConfig, SmbClient};
 
-use crate::listener::{Finish, SignIn, Step};
-use crate::wire;
-use crate::worker::Worker;
-
-/// The sharing password the tests sign in with.
-const PASSWORD: &str = "correct horse battery staple";
-
-/// Serves one connection as smbd would, with the share `Docs` at `root`
-/// and authd's check of [`PASSWORD`] for alice made here.
-fn serve_one(listener: &TcpListener, root: &Path) {
-    let (stream, _) = listener.accept().unwrap();
-    let hash = accounts::ntlm::nt_hash(PASSWORD.as_bytes()).unwrap();
-    let mut sign_in = SignIn::new(
-        "127.0.0.1".into(),
-        [7; 16],
-        "testbox",
-        [1; 32],
-        42,
-        vec![[2; 8], [3; 8], [4; 8]],
-    );
-    loop {
-        let Some(frame) = wire::read_frame_max(&mut &stream, 64 * 1024).unwrap() else { return };
-        let pending = match sign_in.frame(&frame) {
-            Step::Answer(response) if response.is_empty() => continue,
-            Step::Answer(response) => {
-                wire::write_frame(&mut &stream, &response).unwrap();
-                continue;
-            }
-            Step::End(response, _) => {
-                if let Some(response) = response {
-                    let _ = wire::write_frame(&mut &stream, &response);
-                }
-                return;
-            }
-            Step::Check(pending) => pending,
-        };
-        let [negotiate, challenge, authenticate] = &pending.messages;
-        let answer = accounts::ntlm::check(&hash, negotiate, challenge, authenticate)
-            .map(|key| ("alice".to_string(), key))
-            .map_err(|why| why.to_string());
-        match sign_in.finish(&pending, answer) {
-            Finish::Again(response) => wire::write_frame(&mut &stream, &response).unwrap(),
-            Finish::End(response, _) => {
-                let _ = wire::write_frame(&mut &stream, &response);
-                return;
-            }
-            Finish::Accepted(handoff, response) => {
-                let mut worker = Worker::new(*handoff);
-                worker.catalog.shares = Shares {
-                    shares: vec![Share {
-                        name: "Docs".into(),
-                        folder: root.to_string_lossy().into_owned(),
-                        comment: "documents".into(),
-                        read_only: false,
-                        nfs: Vec::new(),
-                        nfs_sec: Vec::new(),
-                    }],
-                };
-                wire::write_frame(&mut &stream, &response).unwrap();
-                let _ = worker.serve(&stream);
-                return;
-            }
-        }
-    }
-}
+use crate::testing::{PASSWORD, connection};
 
 /// A folder of its own for a test.
 fn folder(name: &str) -> PathBuf {
@@ -99,7 +34,8 @@ fn serve_on(listener: TcpListener, root: &Path, connections: usize) -> String {
     let root = root.to_path_buf();
     thread::spawn(move || {
         for _ in 0..connections {
-            serve_one(&listener, &root);
+            let (stream, _) = listener.accept().unwrap();
+            connection(&stream, &root).unwrap();
         }
     });
     addr

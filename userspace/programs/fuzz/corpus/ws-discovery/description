@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/soap+xml
+
+<s:Envelope><s:Body><wsdp:Host><wsdp:Types>pub:Computer</wsdp:Types><pub:Computer>DESKTOP-4F/Workgroup:WORKGROUP</pub:Computer></wsdp:Host></s:Body></s:Envelope>

@@ -33,7 +33,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 31] = [
+pub const TARGETS: [&str; 33] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -65,6 +65,8 @@ pub const TARGETS: [&str; 31] = [
     "launchers",
     "notification-lines",
     "phone-device",
+    "sftp-replies",
+    "ws-discovery",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

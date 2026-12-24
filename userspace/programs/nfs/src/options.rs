@@ -17,7 +17,9 @@ pub const PORT: u16 = 2049;
 /// `nfs://server[:port]/path`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
+    /// The server's name or address.
     pub host: String,
+    /// The port, if the source names one.
     pub port: Option<u16>,
     /// Its path's names, from the server's root.
     pub names: Vec<String>,
@@ -25,6 +27,10 @@ pub struct Target {
 
 impl Target {
     /// Reads `source`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it, for a person.
     pub fn parse(source: &str) -> Result<Target, String> {
         let bad = || format!("{source}: not a server's folder (SERVER:/PATH)");
         let (host, port, path) = if let Some(rest) = source.strip_prefix("nfs://") {
@@ -75,6 +81,7 @@ impl Target {
 pub struct Options {
     /// The minor version of NFS 4 asked for: 4.2 then 4.1 if `None`.
     pub minor: Option<u32>,
+    /// The server's port.
     pub port: Option<u16>,
     /// The server's address, which its name is not looked up for.
     pub addr: Option<IpAddr>,
@@ -83,14 +90,22 @@ pub struct Options {
     pub hard: bool,
     /// How long a reply is waited for, in tenths of a second.
     pub timeo: u32,
+    /// The tries a `soft` call makes again.
     pub retrans: u32,
+    /// The most bytes a read carries.
     pub rsize: Option<u32>,
+    /// The most bytes a write carries.
     pub wsize: Option<u32>,
+    /// Whether nothing is to be changed.
     pub read_only: bool,
     /// How calls say who calls: AUTH_SYS's numbers (`sec=sys`), or
     /// Kerberos with one of RPCSEC_GSS's services (`sec=krb5`, `krb5i`,
     /// `krb5p`).
     pub sec: Option<Service>,
+    /// The most a call takes, after which it fails with `ETIMEDOUT` or
+    /// `ENOTCONN` and the next connects again, whatever `hard` says. No
+    /// option of mount.nfs says it: a program that must not wait sets it.
+    pub within: Option<Duration>,
 }
 
 impl Default for Options {
@@ -106,6 +121,7 @@ impl Default for Options {
             wsize: None,
             read_only: false,
             sec: None,
+            within: None,
         }
     }
 }
@@ -173,6 +189,10 @@ const LEFT_ALONE: &[&str] = &[
 
 impl Options {
     /// Adds the comma-separated options of `text`.
+    ///
+    /// # Errors
+    ///
+    /// The option that is not taken, and why.
     pub fn add(&mut self, text: &str) -> Result<(), String> {
         for option in text.split(',').filter(|o| !o.is_empty()) {
             let (key, value) = option.split_once('=').map_or((option, None), |(k, v)| (k, Some(v)));
@@ -247,6 +267,7 @@ impl Options {
     }
 
     /// How long a reply is waited for.
+    #[must_use]
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(u64::from(self.timeo) * 100)
     }

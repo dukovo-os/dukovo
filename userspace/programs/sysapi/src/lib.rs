@@ -7,7 +7,8 @@
 //! through this crate: signals, terminals, descriptors passed over a
 //! socket, a fork, folders reached without following links, the
 //! accounts' entries, local time, the C library's patterns, what is mounted where, a driver's
-//! card, the BMC's interface, mapped memory and accesses a test needs to
+//! card, the BMC's interface, a service offered on the local networks
+//! through discoverd(8), mapped memory and accesses a test needs to
 //! happen, memory shared with the kernel by a file, the kernel's own
 //! interface, who connected to a local socket and who started it, the
 //! sockets of a network space the program holds, the
@@ -34,6 +35,7 @@ pub mod clock;
 pub mod deadline;
 pub mod device;
 pub mod dir;
+pub mod discovery;
 pub mod domain;
 pub mod fd;
 pub mod fs;

@@ -12,6 +12,9 @@
 //! after it restarted or the lease ran out, gives a new client ID: the
 //! client's [`Client::generation`] counts them, so that files opened
 //! before are opened again.
+//!
+//! A client told to end each call in time ([`Timing::within`]) gives one up
+//! when that time is over, and connects again for the next.
 
 use std::fmt;
 use std::io;
@@ -22,7 +25,7 @@ use std::time::{Duration, Instant};
 use nfsd::nfs::{err, op};
 use nfsd::xdr::{self, Reader, Writer};
 
-use crate::rpc::{self, Auth, Conn, Cred};
+use crate::rpc::{self, Auth, Conn, Cred, timed_out};
 use crate::security::Kerberos;
 
 /// COMPOUND, NFS version 4's one procedure but NULL.
@@ -31,6 +34,10 @@ const COMPOUND: u32 = 1;
 /// How long a server's DELAY and GRACE are waited out before the call
 /// fails: Linux's server's grace period is 90 seconds.
 const WAIT_MAX: Duration = Duration::from_secs(180);
+
+/// How long what no call waits for may take: a renewal of the lease, and
+/// the goodbye.
+const ASIDE: Duration = Duration::from_secs(3);
 
 /// The most a COMPOUND carries besides a READ's or WRITE's data.
 const OVERHEAD: u32 = 4096;
@@ -58,6 +65,7 @@ impl Fail {
             Fail::Status(status) => errno(*status),
             Fail::Io(e) => match e.kind() {
                 io::ErrorKind::PermissionDenied => libc::EACCES,
+                io::ErrorKind::NotConnected => libc::ENOTCONN,
                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => libc::ETIMEDOUT,
                 _ => libc::EIO,
             },
@@ -132,6 +140,9 @@ pub struct Timing {
     pub retrans: u32,
     /// Whether calls are sent again for as long as the server is away.
     pub hard: bool,
+    /// The most a call takes, all its tries and waits together: it then
+    /// fails with `ETIMEDOUT` or `ENOTCONN`, `hard` or not.
+    pub within: Option<Duration>,
 }
 
 /// The operations of a COMPOUND, after its SEQUENCE.
@@ -232,7 +243,11 @@ struct Session {
 pub struct Client {
     addr: SocketAddr,
     /// How long replies are waited for, and how often calls are sent.
-    pub timing: Timing,
+    pub(crate) timing: Timing,
+    /// When the call under way is given up.
+    deadline: Option<Instant>,
+    /// Whether the last call was given up without an answer.
+    pub(crate) lost: bool,
     /// The minor version spoken: 2, or 1.
     minor: u32,
     /// Whether the minor version was given, and so is not stepped down.
@@ -246,14 +261,14 @@ pub struct Client {
     xid: u32,
     /// How many client IDs the server gave: opens of an earlier one are
     /// gone.
-    pub generation: u64,
+    pub(crate) generation: u64,
     /// The server's lease, which calls renew.
-    pub lease: Duration,
+    pub(crate) lease: Duration,
     /// The most bytes a READ asks for and a WRITE carries.
-    pub max_read: u32,
-    pub max_write: u32,
+    pub(crate) max_read: u32,
+    pub(crate) max_write: u32,
     /// When the server last answered.
-    pub last: Instant,
+    pub(crate) last: Instant,
     /// Whether the mount ended, and the client with it: the lease is not
     /// renewed, which would make a client ID again.
     ended: bool,
@@ -267,7 +282,7 @@ impl Client {
     /// is told apart by `owner` and the `verifier` of this mount; speaking
     /// minor version `minor`, or 4.2 then 4.1 if `None`. Nothing is sent
     /// yet.
-    pub fn new(
+    pub(crate) fn new(
         addr: SocketAddr,
         timing: Timing,
         minor: Option<u32>,
@@ -278,6 +293,8 @@ impl Client {
         Client {
             addr,
             timing,
+            deadline: None,
+            lost: false,
             minor: minor.unwrap_or(2),
             minor_given: minor.is_some(),
             machine: machine.to_vec(),
@@ -298,13 +315,19 @@ impl Client {
     }
 
     /// Calls go under each caller's Kerberos context from now on.
-    pub fn use_kerberos(&mut self, kerberos: Kerberos) {
+    pub(crate) fn use_kerberos(&mut self, kerberos: Kerberos) {
         self.kerberos = Some(kerberos);
     }
 
     /// The client ID, for open-owners.
-    pub fn client_id(&self) -> u64 {
+    pub(crate) fn client_id(&self) -> u64 {
         self.client.as_ref().map_or(0, |c| c.id)
+    }
+
+    /// What is sent from here on is for the call that began at `from`, and
+    /// is given up once that call's [`Timing::within`] is over.
+    pub(crate) fn begin(&mut self, from: Instant) {
+        self.deadline = self.timing.within.and_then(|within| from.checked_add(within));
     }
 
     /// Sends `ops` after a SEQUENCE, as `cred`: their results, once the
@@ -315,7 +338,7 @@ impl Client {
     /// # Errors
     ///
     /// SEQUENCE's status, or the connection's once it is given up on.
-    pub fn run(&mut self, cred: &Cred, ops: &Ops) -> Result<Results, Fail> {
+    pub(crate) fn run(&mut self, cred: &Cred, ops: &Ops) -> Result<Results, Fail> {
         self.run_as(Who::Person(cred), ops)
     }
 
@@ -327,6 +350,9 @@ impl Client {
             match self.attempt(who, ops) {
                 Ok(Ok(results)) => return Ok(results),
                 Ok(Err(wait)) => {
+                    if self.is_over_after(wait) {
+                        return Err(self.give_up(timed_out()));
+                    }
                     if started.elapsed() > WAIT_MAX {
                         return Err(Fail::Status(err::DELAY));
                     }
@@ -336,16 +362,45 @@ impl Client {
                     self.conn = None;
                     lost += 1;
                     let refused = e.kind() == io::ErrorKind::ConnectionRefused;
-                    if !self.timing.hard && lost > self.timing.retrans {
-                        return Err(Fail::Io(e));
+                    let pause = if refused || lost > 1 {
+                        Duration::from_secs(u64::from(lost.min(10)))
+                    } else {
+                        Duration::ZERO
+                    };
+                    let tries_again = self.timing.hard && self.deadline.is_none();
+                    let spent = !tries_again && lost > self.timing.retrans;
+                    if spent || self.is_over_after(pause) {
+                        return Err(self.give_up(e));
                     }
-                    if refused || lost > 1 {
-                        thread::sleep(Duration::from_secs(u64::from(lost.min(10))));
-                    }
+                    thread::sleep(pause);
                 }
                 Err(fail) => return Err(fail),
             }
         }
+    }
+
+    /// Whether the call's time is over once `wait` has passed.
+    fn is_over_after(&self, wait: Duration) -> bool {
+        self.deadline.is_some_and(|until| Instant::now() + wait >= until)
+    }
+
+    /// Gives a call up. Whether the server got it is not known, so the next
+    /// takes the slot's next number: with the same number the server would
+    /// answer it with what it kept for this one. A server that never got it
+    /// refuses the number, and a new session is made.
+    fn give_up(&mut self, e: io::Error) -> Fail {
+        if let Some(session) = &mut self.session {
+            session.sequence = session.sequence.wrapping_add(1);
+        }
+        self.lost = true;
+        let told = matches!(
+            e.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied
+        );
+        if self.timing.within.is_some() && !told {
+            return Fail::Io(io::Error::new(io::ErrorKind::NotConnected, e));
+        }
+        Fail::Io(e)
     }
 
     /// Sends `ops` once: their results, or how long to wait before they
@@ -404,6 +459,7 @@ impl Client {
                     r.u32()?;
                 }
                 self.last = Instant::now();
+                self.lost = false;
                 if status == err::DELAY || status == 10_013 {
                     // DELAY, or GRACE: the server is not ready yet.
                     return Ok(Err(Duration::from_secs(1)));
@@ -447,10 +503,12 @@ impl Client {
     /// context, set up again once if the server lost it.
     fn call(&mut self, who: Who<'_>, args: &[u8]) -> Result<Vec<u8>, Fail> {
         if self.conn.is_none() {
-            let conn = Conn::connect(self.addr, self.timing.timeout, self.xid).map_err(Fail::Io)?;
+            let conn = Conn::connect(self.addr, self.timing.timeout, self.deadline, self.xid)
+                .map_err(Fail::Io)?;
             self.conn = Some(conn);
         }
         let conn = self.conn.as_mut().ok_or(Fail::Status(err::IO))?;
+        conn.end_by(self.deadline);
         let root = Cred::default();
         let mut set_up_again = true;
         let reply = loop {
@@ -593,7 +651,7 @@ impl Client {
 
     /// Sets the most bytes READs and WRITEs carry to at most `read` and
     /// `write`, each a multiple of 4 KiB.
-    pub fn limit_io(&mut self, read: u64, write: u64) {
+    pub(crate) fn limit_io(&mut self, read: u64, write: u64) {
         let cut = |now: u32, most: u64| {
             if most == 0 {
                 return now;
@@ -606,17 +664,26 @@ impl Client {
     }
 
     /// A SEQUENCE alone, which renews the lease.
-    pub fn renew(&mut self) -> Result<(), Fail> {
+    pub(crate) fn renew(&mut self) -> Result<(), Fail> {
         if self.ended {
             return Ok(());
         }
-        self.run_as(Who::Machine, &Ops::new()).map(drop)
+        // Calls wait for the client while it renews, so never for long.
+        self.deadline = Some(Instant::now() + self.timing.within.unwrap_or(ASIDE).min(ASIDE));
+        let lost = self.lost;
+        let renewed = self.run_as(Who::Machine, &Ops::new()).map(drop);
+        // So short a wait does not show the server to be lost.
+        if renewed.is_err() {
+            self.lost = lost;
+        }
+        renewed
     }
 
     /// Ends the session and client ID, for the server to free what it
     /// kept of them; a failure is not this mount's to report.
-    pub fn goodbye(&mut self) {
+    pub(crate) fn goodbye(&mut self) {
         self.ended = true;
+        self.deadline = Some(Instant::now() + ASIDE);
         if let Some(session) = self.session.take() {
             let _ = self.bare(op::DESTROY_SESSION, &session.id);
         }
@@ -631,17 +698,24 @@ impl Client {
     /// Takes back the slot's last sequence number and the connection, as
     /// when a reply was lost on the way: for the tests.
     #[cfg(test)]
-    pub fn lose_reply(&mut self) {
+    pub(crate) fn lose_reply(&mut self) {
         if let Some(session) = &mut self.session {
             session.sequence = session.sequence.wrapping_sub(1);
         }
         self.conn = None;
     }
 
+    /// The number the slot's next call takes, which counts the calls the
+    /// server answered: for the tests.
+    #[cfg(test)]
+    pub(crate) fn sequence(&self) -> u32 {
+        self.session.as_ref().map_or(0, |session| session.sequence)
+    }
+
     /// Forgets the session and client ID, as a client that restarted: for
     /// the tests.
     #[cfg(test)]
-    pub fn forget(&mut self, verifier: [u8; 8]) {
+    pub(crate) fn forget(&mut self, verifier: [u8; 8]) {
         self.session = None;
         self.client = None;
         self.conn = None;

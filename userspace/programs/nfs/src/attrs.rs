@@ -27,8 +27,25 @@ pub const FILE: Attrs = Attrs::of(&[
     attr::TIME_MODIFY,
 ]);
 
-/// What a listing asks of each name: its kind and number.
-pub const LISTED: Attrs = Attrs::of(&[attr::TYPE, attr::RDATTR_ERROR, attr::FILEID]);
+/// What a listing asks of each name: what [`FILE`] does, to answer the
+/// looks that follow it, the filehandle, and why any of it is missing.
+pub const LISTED: Attrs = Attrs::of(&[
+    attr::TYPE,
+    attr::CHANGE,
+    attr::SIZE,
+    attr::RDATTR_ERROR,
+    attr::FILEHANDLE,
+    attr::FILEID,
+    attr::MODE,
+    attr::NUMLINKS,
+    attr::OWNER,
+    attr::OWNER_GROUP,
+    attr::RAWDEV,
+    attr::SPACE_USED,
+    attr::TIME_ACCESS,
+    attr::TIME_METADATA,
+    attr::TIME_MODIFY,
+]);
 
 /// What is asked of the mount's folder at first: how long a lease is,
 /// and the most a READ and a WRITE carry.
@@ -56,6 +73,8 @@ pub struct Attr {
     pub lease: u32,
     /// Why the attributes of a listed name could not be read.
     pub error: u32,
+    /// The filehandle of a listed name.
+    pub fh: Vec<u8>,
     pub fileid: u64,
     pub files_avail: u64,
     pub files_free: u64,
@@ -130,6 +149,7 @@ pub fn decode(r: &mut Reader) -> xdr::Result<Attr> {
             attr::SIZE => a.size = v.u64()?,
             attr::LEASE_TIME => a.lease = v.u32()?,
             attr::RDATTR_ERROR => a.error = v.u32()?,
+            attr::FILEHANDLE => a.fh = v.opaque(128)?.to_vec(),
             attr::FILEID => a.fileid = v.u64()?,
             attr::FILES_AVAIL => a.files_avail = v.u64()?,
             attr::FILES_FREE => a.files_free = v.u64()?,

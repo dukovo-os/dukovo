@@ -7,8 +7,10 @@
 # Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
 # 0692), of what actionsd(8) reads from apps and clients and writes for
 # the window server (ADRs 1048 and 1098), of the desktop's settings
-# file (ADR 1207) and launchers (ADR 1203), and of what phones and cameras
-# send (ADR 1232), run by `./ob test fuzz` with cargo-fuzz on the pinned
+# file (ADR 1207) and launchers (ADR 1203), of what an SFTP server sends
+# and what answers discoverd(8)'s WS-Discovery (ADR 1231), and of what
+# phones and cameras send (ADR 1232), run by `./ob test fuzz` with
+# cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
 # their own, apart from the programs' for Radix and from their host builds.
 
@@ -43,6 +45,7 @@ linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
 mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
+netproto = { path = "../netproto" }
 notifications = { path = "../notifications" }
 phone-files = { path = "../phone-files", features = ["fake"] }
 png = "0.18.1"
@@ -55,6 +58,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 settings-file = { path = "../settings-file" }
 slots = { path = "../slots" }
+sftp = { path = "../sftp" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 system-release = { path = "../system-release" }
 tuf = { path = "../tuf" }
@@ -272,6 +276,20 @@ bench = false
 [[bin]]
 name = "notification-lines"
 path = "fuzz_targets/notification-lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sftp-replies"
+path = "fuzz_targets/sftp-replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws-discovery"
+path = "fuzz_targets/ws-discovery.rs"
 test = false
 doc = false
 bench = false

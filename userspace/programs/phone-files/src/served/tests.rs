@@ -76,7 +76,7 @@ fn a_copy_to_the_phone_is_whole_before_it_has_its_name() {
     for (at, piece) in bytes.chunks(1 << 20).enumerate() {
         assert_eq!(files.write(handle, (at << 20) as u64, piece).unwrap(), 1 << 20);
     }
-    files.flush(handle).unwrap();
+    files.sync(handle).unwrap();
     files.close(handle).unwrap();
     files.rename(WHO, (music, name(".a.part")), (music, name("a.flac")), false).unwrap();
     assert_eq!(names(&mut files, music), ["a.flac"]);
