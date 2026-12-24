@@ -62,18 +62,18 @@ impl Timeline {
         self.records.push_back(record);
     }
 
-    /// The frame `number` showed at `time`.
-    pub(crate) fn presented(&mut self, number: u64, time: u64) {
-        if let Some(record) = self.find(number) {
-            record.presented = Some(time);
-        }
+    /// The frame `number`, if it is kept, showed at `time`.
+    pub(crate) fn presented(&mut self, number: u64, time: u64) -> Option<&Record> {
+        let record = self.find(number)?;
+        record.presented = Some(time);
+        Some(record)
     }
 
-    /// The frame `number` never showed.
-    pub(crate) fn discarded(&mut self, number: u64) {
-        if let Some(record) = self.find(number) {
-            record.discarded = true;
-        }
+    /// The frame `number`, if it is kept, never showed.
+    pub(crate) fn discarded(&mut self, number: u64) -> Option<&Record> {
+        let record = self.find(number)?;
+        record.discarded = true;
+        Some(record)
     }
 
     /// Its frames, oldest first.

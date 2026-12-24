@@ -1782,6 +1782,7 @@ impl Runtime {
         &mut self,
         calls: impl FnOnce(&mut Runtime, bool) -> bool,
     ) -> bool {
+        let _marked = crate::marks::turn();
         self.arriving = Via::App;
         if let Some(record) = &mut self.recorder {
             record.batch_began();
@@ -2824,7 +2825,9 @@ impl Runtime {
         priority: Option<Priority>,
         reports: bool,
     ) -> Option<(CxCore, Reads)> {
-        let _named = NamedPanic { of: self.type_name(to), running: Some(id) };
+        let of = self.type_name(to);
+        let _named = NamedPanic { of, running: Some(id) };
+        let _marked = crate::marks::command(of, id, chain.origin().is_person());
         let mut core = self.core(to, Arc::clone(chain), priority).running(&*command);
         core.clipboard.reports = reports;
         context::start_reads();
@@ -3378,7 +3381,9 @@ impl Runtime {
         context::set_memos(Some(std::mem::take(&mut found.memos)));
         context::start_view_reads();
         let named = NamedPanic { of: type_name, running: None };
+        let marked = crate::marks::view(type_name);
         let node = reach(&mut self.roots, &self.instances, id, |component| component.view());
+        drop(marked);
         drop(named);
         let reads = context::stop_reads();
         let mut memos = context::set_memos(None).unwrap_or_default();

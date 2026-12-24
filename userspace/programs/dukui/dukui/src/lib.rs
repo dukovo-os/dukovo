@@ -79,6 +79,8 @@ mod keys;
 mod launch;
 pub mod layout;
 mod log;
+#[doc(hidden)]
+pub mod marks;
 mod memory;
 mod model;
 mod modifiers;

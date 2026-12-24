@@ -1039,6 +1039,7 @@ impl WindowHost {
 
     /// Lays the window out, if something changed its layout or its size.
     fn lay_out<P: Platform>(&mut self, app: &mut Common<P>) {
+        let _marked = crate::marks::layout();
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
@@ -1182,6 +1183,7 @@ impl WindowHost {
         self.tree.set_motion_time(self.motion_time(shows));
         self.lay_out(app);
         let laid_out = (app.clock)();
+        let painting = crate::marks::paint();
         self.tree.set_layered(self.layered);
         self.tree.set_lifting(self.lifting());
         let scene = Arc::new(self.tree.paint());
@@ -1194,6 +1196,7 @@ impl WindowHost {
         let changes =
             self.layering.changes(self.tree.take_scroll_layers(), self.tree.take_element_layers());
         let end = (app.clock)();
+        drop(painting);
         #[cfg(feature = "testing")]
         {
             self.last_frame = Some((Arc::clone(&scene), (start, end)));

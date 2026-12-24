@@ -431,6 +431,7 @@ impl App {
     /// return: its process ends once its last writes have, and the new
     /// version starts.
     pub fn launch(self) -> Result {
+        crate::marks::start();
         #[cfg(feature = "preview")]
         if crate::preview::launches() {
             return crate::preview::launch(self);
