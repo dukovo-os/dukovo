@@ -57,6 +57,9 @@ pub const MOVE_MOST_MS: u32 = 1000;
 /// All of something, where a strength or a progress says how much of it.
 pub const WHOLE: u32 = 1000;
 
+/// The most pixels an app's icon in a title bar is wide and high.
+pub const ICON_SIDE_MOST: u32 = 512;
+
 /// The desktop that stands for all of a screen's, in `set_wallpaper`.
 pub const EVERY_DESKTOP: u32 = u32::MAX;
 
@@ -196,12 +199,15 @@ pub static WINDOWS: Interface = Interface {
         about("arrange", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
         message("show_group", &[Uint, Uint]),
         about("look_through", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
+        message("set_icon", &[Str(AllowNull::No), Uint, Fd]),
+        message("no_icon", &[Str(AllowNull::No)]),
     ],
     events: &[
         about("window", &[NewId], Some(&WINDOW), &[]),
         about("desktops", &[Object(AllowNull::No), Array, Uint], None, &[&WL_OUTPUT]),
         about("arranged", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
         message("done", &[]),
+        message("icon_wanted", &[Str(AllowNull::No), Uint]),
     ],
     c_ptr: None,
 };
@@ -411,6 +417,10 @@ pub mod windows {
     pub const SHOW_GROUP: u16 = 8;
     /// The request `look_through`: output, through.
     pub const LOOK_THROUGH: u16 = 9;
+    /// The request `set_icon`: app, side, picture.
+    pub const SET_ICON: u16 = 10;
+    /// The request `no_icon`: app.
+    pub const NO_ICON: u16 = 11;
     /// The event `window`: id.
     pub const WINDOW: u16 = 0;
     /// The event `desktops`: output, desktops, shown.
@@ -419,6 +429,8 @@ pub mod windows {
     pub const ARRANGED: u16 = 2;
     /// The event `done`.
     pub const DONE: u16 = 3;
+    /// The event `icon_wanted`: app, side.
+    pub const ICON_WANTED: u16 = 4;
 }
 
 /// The numbers of the requests, the events and the errors of a window.
@@ -1140,10 +1152,13 @@ mod tests {
         assert_eq!(WINDOWS.requests[usize::from(windows::ARRANGE)].name, "arrange");
         assert_eq!(WINDOWS.requests[usize::from(windows::SHOW_GROUP)].name, "show_group");
         assert_eq!(WINDOWS.requests[usize::from(windows::LOOK_THROUGH)].name, "look_through");
+        assert_eq!(WINDOWS.requests[usize::from(windows::SET_ICON)].name, "set_icon");
+        assert_eq!(WINDOWS.requests[usize::from(windows::NO_ICON)].name, "no_icon");
         assert_eq!(WINDOWS.events[usize::from(windows::WINDOW)].name, "window");
         assert_eq!(WINDOWS.events[usize::from(windows::DESKTOPS)].name, "desktops");
         assert_eq!(WINDOWS.events[usize::from(windows::ARRANGED)].name, "arranged");
         assert_eq!(WINDOWS.events[usize::from(windows::DONE)].name, "done");
+        assert_eq!(WINDOWS.events[usize::from(windows::ICON_WANTED)].name, "icon_wanted");
         assert_eq!(WINDOW.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(WINDOW.requests[usize::from(window::ACTIVATE)].name, "activate");
         assert_eq!(WINDOW.requests[usize::from(window::MINIMIZE)].name, "minimize");

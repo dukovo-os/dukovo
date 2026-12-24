@@ -65,10 +65,11 @@ pub use screens::ScreenNumbers;
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
     Area as ShellArea, AreaTold as ShellAreaTold, Caret as ShellCaret, Copy as ShellCopy,
-    Desktops as ShellDesktops, Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper,
-    PictureOf, Pictured, Pressed as ShellPressed, Run as ShellRun, Scene as ShellScene, SceneTold,
-    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
-    Target as SceneTarget, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+    Desktops as ShellDesktops, IconWanted, Keys as ShellKeys, Lies, List as ShellList,
+    Picture as Wallpaper, PictureOf, Pictured, Pressed as ShellPressed, Run as ShellRun,
+    Scene as ShellScene, SceneTold, Session as ShellSession, Shell, Surface as ShellSurface,
+    SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
+    Windows as ShellWindows,
 };
 pub use taskbar::Taskbar;
 pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};

@@ -31,6 +31,7 @@ pub mod desks;
 mod dialogs;
 pub mod glaze;
 mod groups;
+mod icons;
 mod known;
 pub mod layouts;
 mod shape;
@@ -63,10 +64,12 @@ use window_frame::draw::FADE_NS;
 use window_frame::letters::Letters;
 use window_frame::pill::Who;
 use window_frame::{
-    Bar, Beneath, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
+    AppIcon, Bar, Beneath, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape,
+    Theme, Zoom,
 };
 
 use desks::{Desk, Desks, Moved, Row};
+use icons::Icons;
 use resize::Resize;
 use shape::Lead;
 use work::Reserved;
@@ -280,6 +283,7 @@ struct Shown {
     drawn: Layout,
     title: String,
     acting: Option<(String, usize)>,
+    icon: Option<Rc<AppIcon>>,
     active: bool,
     edited: bool,
     kept: bool,
@@ -331,6 +335,10 @@ pub struct Framed {
     /// Where its frame shows the mark of that client, from the corner of
     /// the frame's box: a press there is windowd's.
     mark: Option<Rect>,
+    /// The ID of its app's launcher, whose icon its frame shows, and
+    /// whether that was looked for.
+    launcher: Option<String>,
+    named: bool,
     /// Whether its program is elevated: its frame says so (ADR 0843).
     elevated: bool,
     /// Where a maximized window goes when it is restored.
@@ -456,6 +464,13 @@ impl Framed {
     /// Whether its program is elevated: its frame says so.
     pub fn is_elevated(&self) -> bool {
         self.elevated
+    }
+
+    /// The icon of its app that its frame shows, `side` pixels wide and
+    /// high, if it shows one.
+    pub fn icon_at(&self, side: i32) -> Option<Rc<AppIcon>> {
+        let icon = self.shown.as_ref()?.icon.as_ref()?;
+        Some(if icon.side() == side { icon.clone() } else { Rc::new(icon.resized(side)) })
     }
 
     /// The window's title.
@@ -687,7 +702,7 @@ impl Framed {
     /// It is `now_ns`: the buttons are as far lit as a fade that is
     /// under way has them by now, and the frame is drawn so. Returns
     /// whether the fade goes on.
-    fn fade(&mut self, dress: &Dress, now_ns: u64) -> bool {
+    fn fade(&mut self, dress: &Dress, icons: &mut Icons, now_ns: u64) -> bool {
         let (Some(fade), Some(shown)) = (&mut self.fade, &self.shown) else { return false };
         let since = *fade.since_ns.get_or_insert(now_ns.saturating_sub(FADE_LEAD_NS));
         self.lit = fade.from.towards(fade.to, now_ns.saturating_sub(since));
@@ -695,7 +710,7 @@ impl Framed {
             self.fade = None;
         }
         let (zoom, active, pressed) = (shown.zoom, shown.active, shown.pressed);
-        self.draw(dress, zoom, active, pressed);
+        self.draw(dress, icons, zoom, active, pressed);
         self.fade.is_some()
     }
 
@@ -718,9 +733,17 @@ impl Framed {
 
     /// Draws the strips anew if they do not show the frame already as
     /// it is to look on a screen at `zoom`: of the window the person
-    /// works in or not, with its buttons as far lit as they are and
-    /// `pressed` held down. Returns whether they were drawn.
-    fn draw(&mut self, dress: &Dress, zoom: Zoom, active: bool, pressed: Option<Button>) -> bool {
+    /// works in or not, with its app's icon of `icons`, its buttons as far
+    /// lit as they are and `pressed` held down. Returns whether they were
+    /// drawn.
+    fn draw(
+        &mut self,
+        dress: &Dress,
+        icons: &mut Icons,
+        zoom: Zoom,
+        active: bool,
+        pressed: Option<Button>,
+    ) -> bool {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
@@ -728,6 +751,7 @@ impl Framed {
             let bar = TitleBar::of(&self.window);
             (bar.hints().edited, bar.above())
         };
+        let icon = self.launcher.as_ref().and_then(|app| icons.show(app, theme.icon_side, false));
         let title = self.title_shown();
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
@@ -736,6 +760,7 @@ impl Framed {
         let titled = before.is_some_and(|shown| shown.title == *title);
         let beside_as_before = before.is_some_and(|shown| {
             shown.acting == self.acting
+                && shown.icon == icon
                 && shown.edited == edited
                 && shown.kept == kept
                 && shown.lit == lit
@@ -745,7 +770,17 @@ impl Framed {
             return false;
         }
         let (title, acting) = (title.into_owned(), named(self.acting.as_ref()));
-        let look = Look { title: &title, acting, active, elevated, edited, kept, lit, pressed };
+        let look = Look {
+            title: &title,
+            acting,
+            active,
+            icon: icon.as_deref(),
+            elevated,
+            edited,
+            kept,
+            lit,
+            pressed,
+        };
         let anew = match (framed, beside_as_before) {
             (false, _) => Anew::Frame,
             // The mark of an AI client follows the title.
@@ -768,6 +803,7 @@ impl Framed {
                 title: "",
                 acting: None,
                 active,
+                icon: None,
                 elevated,
                 edited: false,
                 kept: false,
@@ -784,8 +820,18 @@ impl Framed {
         }
         self.keep_mark(mark);
         let acting = self.acting.clone();
-        self.shown =
-            Some(Shown { zoom, drawn: layout, title, acting, active, edited, kept, lit, pressed });
+        self.shown = Some(Shown {
+            zoom,
+            drawn: layout,
+            title,
+            acting,
+            icon,
+            active,
+            edited,
+            kept,
+            lit,
+            pressed,
+        });
         true
     }
 
@@ -801,6 +847,7 @@ impl Framed {
             title: &shown.title,
             acting: named(shown.acting.as_ref()),
             active,
+            icon: shown.icon.as_deref(),
             elevated: self.elevated,
             edited: shown.edited,
             kept: shown.kept,
@@ -823,6 +870,7 @@ impl Framed {
             title: "",
             acting: None,
             active,
+            icon: None,
             elevated,
             edited: false,
             kept: false,
@@ -936,6 +984,8 @@ pub struct Windows {
     arranged: BTreeMap<String, arrange::Arranged>,
     /// What has windows elsewhere than in their own places ([`views`]).
     pub views: views::Views,
+    /// The icons of the apps that have windows.
+    icons: Icons,
 }
 
 impl Windows {
@@ -1876,6 +1926,8 @@ impl Windows {
             title,
             acting: None,
             mark: None,
+            launcher: None,
+            named: false,
             elevated: elevated(&window),
             restore: Restore::default(),
             fills: if shape == Shape::Full { screen.1 } else { work },
@@ -1935,6 +1987,7 @@ impl Windows {
         self.space.unmap_elem(window);
         let parent = self.parent(window).cloned();
         self.framed.retain(|framed| framed.window != *window);
+        self.forget_icons();
         for orphan in self.orphaned(window, parent.as_ref()) {
             self.committed(&orphan);
         }
@@ -1950,7 +2003,10 @@ impl Windows {
             .filter(|framed| !framed.window.alive())
             .map(|framed| (framed.window.clone(), framed.parent.clone()))
             .collect();
-        self.framed.retain(|framed| framed.window.alive());
+        if !dead.is_empty() {
+            self.framed.retain(|framed| framed.window.alive());
+            self.forget_icons();
+        }
         // The window a dead one was a dialog of may be dead too.
         let alive = |parent: &Option<Window>| {
             let mut up = parent.clone();
@@ -2511,6 +2567,7 @@ impl Windows {
         let still = self.still;
         let screens = self.zoomed();
         let mut changed = self.settle_views();
+        let mut icons = std::mem::take(&mut self.icons);
         for framed in self.with_drawn_frames() {
             // A frame is drawn for the screen most of its window is
             // on, the screen its program is told to draw for.
@@ -2521,8 +2578,10 @@ impl Windows {
             let (hot, pressed) = (of(hot), of(pressed));
             let active = active == Some(&framed.window);
             framed.light(hot, still);
-            changed |= framed.draw(&dress, zoom, active, pressed) | framed.fade.is_some();
+            changed |=
+                framed.draw(&dress, &mut icons, zoom, active, pressed) | framed.fade.is_some();
         }
+        self.icons = icons;
         changed | self.settle_veils()
     }
 
@@ -2532,9 +2591,11 @@ impl Windows {
     pub fn fade(&mut self, now_ns: u64) -> bool {
         let dress = self.dress.clone();
         let mut fades = false;
+        let mut icons = std::mem::take(&mut self.icons);
         for framed in self.with_drawn_frames() {
-            fades |= framed.fade(&dress, now_ns);
+            fades |= framed.fade(&dress, &mut icons, now_ns);
         }
+        self.icons = icons;
         fades
     }
 }

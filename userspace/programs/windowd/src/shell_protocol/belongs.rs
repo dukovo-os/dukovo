@@ -49,6 +49,16 @@ pub struct Launchers {
     bundles: Vec<Launcher>,
 }
 
+impl Belongs {
+    /// The ID of the launcher it is of, if it is one's.
+    pub fn launcher(self) -> Option<String> {
+        match self {
+            Belongs::Launcher(id) => Some(id),
+            Belongs::Program { .. } => None,
+        }
+    }
+}
+
 impl Launchers {
     /// The system's own launchers are `system`.
     pub fn set_system(&mut self, system: Vec<System>) {
@@ -125,6 +135,18 @@ impl Owners {
             Kind::Elevated => Belongs::Program { application, elevated: true },
         }
     }
+
+    /// Who the window whose own surface is `surface` belongs to.
+    pub fn of_window(&self, surface: &WlSurface) -> Belongs {
+        let application = application_of(surface);
+        match surface.client() {
+            Some(client) => {
+                let who = &Peer::of(&client).who;
+                self.of(&who.kind, who.process, application)
+            }
+            None => Belongs::Program { application, elevated: false },
+        }
+    }
 }
 
 /// The application ID the program of the window `surface` gave it.
@@ -139,14 +161,7 @@ fn application_of(surface: &WlSurface) -> String {
 impl Shell {
     /// Who the window whose own surface is `surface` belongs to.
     pub fn belongs(&self, surface: &WlSurface) -> Belongs {
-        let application = application_of(surface);
-        match surface.client() {
-            Some(client) => {
-                let who = &Peer::of(&client).who;
-                self.desktopd.owners.of(&who.kind, who.process, application)
-            }
-            None => Belongs::Program { application, elevated: false },
-        }
+        self.desktopd.owners.of_window(surface)
     }
 }
 

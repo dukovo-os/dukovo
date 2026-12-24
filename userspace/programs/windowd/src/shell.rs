@@ -921,6 +921,9 @@ impl Shell {
             };
             self.windows.tell_at(surface, on);
             toplevel.send_configure();
+            if let Some(launcher) = self.belongs(surface).launcher() {
+                self.windows.expect_icon(&launcher, on);
+            }
             return;
         }
         self.waiting[at].on_commit();
@@ -1271,7 +1274,7 @@ impl XdgShellHandler for Shell {
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        self.desktopd.windows.owners_changed();
+        self.desktopd.owners_changed();
         if let Some(window) = self.window_with(surface.wl_surface()) {
             self.settle_bar(&window);
         }

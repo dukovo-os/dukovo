@@ -58,7 +58,8 @@ file of the system's. No text may hold a control character.
 *icon* = _"path"_
 	An SVG file, at most 255 bytes of path: in the bundle, its own icon
 	when left out; for the system's, below
-	_/system/resources/launchers_.
+	_/system/resources/launchers_. It shows on the taskbar, in the Super
+	menu and in the title bars of the app's windows.
 
 *keywords* = [_"word"_, ...]
 	Words it is found by besides its name, at most 16 of at most 32

@@ -200,7 +200,7 @@ impl Desktopd {
     pub fn launched(&mut self, token: u32, process: u64) {
         let Some(waiting) = self.launches.answered(token) else { return };
         self.owners.started.add(process, &waiting.launcher, Some(waiting.first));
-        self.windows.owners_changed();
+        self.owners_changed();
         if let Some(asked) = waiting.asked {
             self.tell(manager::LAUNCHED, [Argument::Uint(asked)]);
         }

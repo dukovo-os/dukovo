@@ -52,6 +52,11 @@ each screen; and for a
 connection to *notifyd*(8) that speaks for the person, on which it hears
 their notifications and answers them (ADR 1205).
 
+*windowd*(1) asks it for one thing: the icon of an app that has a window, so
+many pixels wide and high, for the title bar (ADR 1260). desktopd draws it
+as it does those of the taskbar, or says that the app has none, and gives it
+again when the app has another.
+
 Of *sessiond*(8), on _/system/live/sessiond/socket_, one line each:
 *lock*, *switch*, *sign-out*, *sleep*, *restart* or *shut-down*. It waits
 2 seconds at most for the answer, and shows the person the reason for a
