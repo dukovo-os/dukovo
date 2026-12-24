@@ -400,6 +400,7 @@ pub fn groups_words(groups: Groups) -> Text {
         Groups::Kind => t!("file-kit-groups-kind"),
         Groups::Day => t!("file-kit-groups-day"),
         Groups::Size => t!("file-kit-groups-size"),
+        Groups::Found => t!("file-kit-groups-found"),
     }
 }
 

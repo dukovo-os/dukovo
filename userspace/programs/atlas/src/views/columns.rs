@@ -51,6 +51,9 @@ pub fn width(column: Column) -> Length {
         Column::Size | Column::Ending => 72.0,
         Column::Owner => 88.0,
         Column::Rights | Column::Goes => 96.0,
+        Column::Folder => 200.0,
+        // An order and nothing to show: no table offers it.
+        Column::Best => 0.0,
     })
 }
 

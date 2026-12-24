@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use file_work::plan::{Item as Planned, Moment, Seen};
+use finding::lines::Line;
 
 use crate::kinds::{self, Kind};
 use crate::names::Name;
@@ -132,12 +133,38 @@ pub struct InTrash {
     pub drive: Option<String>,
 }
 
+/// Where a search found something, in the order in which that is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FoundIn {
+    /// By its name, in the very folder that is looked in.
+    Here,
+    /// By its name, in a folder below that.
+    Below,
+    /// By its name, where no folder is nearer than another.
+    Names,
+    /// By what is inside it.
+    Inside,
+    /// By a name that has one other letter, where nothing else fits.
+    Near,
+}
+
+/// Why something is among what a search found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Where it was found.
+    pub at: FoundIn,
+    /// Its place among the others that were found there.
+    pub(crate) rank: finding::order::Rank,
+    /// The line of the file with the words, once the row was on the screen.
+    pub line: Option<Line>,
+}
+
 /// One row of a folder. It is shared, never changed: a change to the file
 /// makes a new one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// What the row is known by, in the list, the selection and commands:
-    /// its name, or, in the Trash, its path there.
+    /// its name, or, in the Trash and in a search, its path.
     pub key: Name,
     /// Its name. [`names::shown`](crate::names::shown) makes it safe to
     /// show.
@@ -155,6 +182,8 @@ pub struct Item {
     pub inside: Option<Inside>,
     /// What the Trash knows of it, in the Trash.
     pub trashed: Option<Arc<InTrash>>,
+    /// Why a search found it, among what it found.
+    pub found: Option<Arc<Found>>,
     /// The place of the name in the person's language.
     pub(crate) sort_key: Arc<[u8]>,
 }
@@ -184,7 +213,7 @@ impl Item {
     /// Its path in `folder`.
     #[must_use]
     pub fn path(&self, folder: &str) -> String {
-        if self.trashed.is_some() {
+        if self.trashed.is_some() || self.found.is_some() {
             return self.key.to_string();
         }
         file_work::join(folder, &self.name)

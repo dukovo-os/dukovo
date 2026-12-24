@@ -49,6 +49,12 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
             let at = names::instant(goes);
             names::coming(at.date(), now.date())
         }),
+        Column::Folder => {
+            item.found.as_ref()?;
+            file_work::split(&item.key).map(|(folder, _)| before(folder, common))
+        }
+        // Nothing but the order says it.
+        Column::Best => None,
     }
 }
 

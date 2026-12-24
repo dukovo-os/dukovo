@@ -86,18 +86,34 @@ impl Eye {
         &self.mounts
     }
 
+    /// Whether `path` is on another computer.
+    pub(super) fn is_on_far(&self, path: &str) -> bool {
+        self.mounts.is_far(path)
+    }
+
     /// Whether `name` in the folder is not to be asked anything.
     pub(super) fn is_far(&self, name: &str) -> bool {
         self.far.contains(name)
     }
 
     /// The row of a file of which only this is known. `key` is its name, or
-    /// its path in the Trash.
+    /// its path in the Trash and in a search.
     pub(super) fn item(&self, key: Name, name: Name, what: What, hidden: bool) -> Item {
         let sort_key = self.language.sort_key(&name).into();
         let kind = kinds::of(&name, what, None);
         let hidden = hidden || name.starts_with('.');
-        Item { key, name, what, kind, hidden, facts: None, inside: None, trashed: None, sort_key }
+        Item {
+            key,
+            name,
+            what,
+            kind,
+            hidden,
+            facts: None,
+            inside: None,
+            trashed: None,
+            found: None,
+            sort_key,
+        }
     }
 
     /// What `name` in the folder `at` is and what is known of it; none if it

@@ -16,6 +16,7 @@
 //! - [`menus`]: every line of every menu and the key of each.
 //! - [`work`]: the client of docd(8), which does the work on files, and the
 //!   words for work that runs, waits, met trouble or ended.
+//! - [`search`]: what a window looks for, where, and how far that is.
 //! - [`drag`]: what a drop does.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
 //!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
@@ -41,6 +42,7 @@ pub mod order;
 pub mod places;
 #[cfg(test)]
 mod scratch;
+pub mod search;
 pub mod settings;
 pub mod sidebar;
 pub mod views;

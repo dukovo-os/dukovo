@@ -252,7 +252,7 @@ fn name_of(at: &Where) -> &str {
 }
 
 /// The words of the orders and the groups in the file.
-const COLUMN_WORDS: [(&str, Column); 11] = [
+const COLUMN_WORDS: [(&str, Column); 13] = [
     ("name", Column::Name),
     ("changed", Column::Changed),
     ("made", Column::Made),
@@ -264,13 +264,16 @@ const COLUMN_WORDS: [(&str, Column); 11] = [
     ("deleted", Column::Deleted),
     ("from", Column::From),
     ("goes", Column::Goes),
+    ("best", Column::Best),
+    ("folder", Column::Folder),
 ];
-const GROUPS_WORDS: [(&str, Groups); 5] = [
+const GROUPS_WORDS: [(&str, Groups); 6] = [
     ("no", Groups::No),
     ("name", Groups::Name),
     ("kind", Groups::Kind),
     ("day", Groups::Day),
     ("size", Groups::Size),
+    ("found", Groups::Found),
 ];
 
 /// The word of `value`. Each has one.

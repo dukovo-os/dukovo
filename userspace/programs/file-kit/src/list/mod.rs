@@ -39,6 +39,7 @@
 //! wrong place from [`order`](crate::order).
 
 mod by_docd;
+mod by_findd;
 mod changes;
 mod counting;
 mod fitting;
@@ -65,12 +66,13 @@ use crate::Language;
 use crate::drives::Room;
 use crate::names::Name;
 use crate::order::{Group, Order, Rank, Ranking};
+use crate::search::{Finder, Progress, Search};
 use crate::work::{Docd, Failure};
 
 pub(crate) use by_docd::local_time;
 pub use counting::inside;
 use fitting::Pattern;
-pub use item::{Access, Facts, InTrash, Inside, Item, Leads, May, There, What};
+pub use item::{Access, Facts, Found, FoundIn, InTrash, Inside, Item, Leads, May, There, What};
 use line::Line;
 pub use news::News;
 use news::Told;
@@ -171,6 +173,8 @@ pub(crate) enum Source {
     Administrator(String, Docd),
     /// The Trash of each drive, as docd knows it.
     Trash(Docd),
+    /// What findd finds.
+    Search(Finder),
 }
 
 /// The rows of a folder and their order. One tab has one, and makes a new
@@ -194,6 +198,7 @@ pub struct Folder {
     facts: Option<(usize, usize)>,
     may: May,
     room: Option<Room>,
+    progress: Progress,
     /// The rows that are being deleted for good, each with its job.
     deleting: HashMap<Name, Option<u64>>,
     /// Rows the window took out before the thread said that they are gone,
@@ -223,6 +228,32 @@ impl Folder {
         Folder::of(Source::Trash(docd), setup)
     }
 
+    /// The files that fit `search`, wherever they are. Hidden ones among
+    /// them are shown, since they were asked for.
+    #[must_use]
+    pub fn search(finder: Finder, search: Arc<Search>, setup: Setup) -> Folder {
+        let folder = Folder::of(Source::Search(finder), setup);
+        folder.line.look_for(search);
+        folder
+    }
+
+    /// Looks for something else from now on. The rows stay until the first
+    /// of those that fit are there.
+    pub fn look_for(&mut self, search: Arc<Search>) {
+        self.line.look_for(search);
+    }
+
+    /// Ends the search with what it found until now.
+    pub fn end_search(&self) {
+        self.line.end_search();
+    }
+
+    /// How far the search is.
+    #[must_use]
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
     fn of(source: Source, setup: Setup) -> Folder {
         let Setup { order, hidden, sizes, language, now } = setup;
         Folder {
@@ -240,18 +271,19 @@ impl Folder {
             facts: None,
             may: May { open: true, change: true },
             room: None,
+            progress: Progress::default(),
             deleting: HashMap::new(),
             left: HashMap::new(),
             expected: Vec::new(),
         }
     }
 
-    /// The path of the folder; none for the Trash.
+    /// The path of the folder; none for the Trash and a search.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
         match &self.source {
             Source::Folder(path) | Source::Administrator(path, _) => Some(path),
-            Source::Trash(_) => None,
+            Source::Trash(_) | Source::Search(_) => None,
         }
     }
 
@@ -277,6 +309,7 @@ impl Folder {
             Told::Phase(phase) => self.phase = phase.clone(),
             Told::About(may, room) => (self.may, self.room) = (*may, *room),
             Told::Facts(there, of) => self.facts = (there < of).then_some((*there, *of)),
+            Told::Search(progress) => self.progress = progress.clone(),
         }
         heard
     }

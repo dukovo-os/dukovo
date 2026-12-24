@@ -2283,6 +2283,7 @@ dependencies = [
  "dukui",
  "file-job",
  "file-work",
+ "finding",
  "futures-core",
  "icu_casemap",
  "icu_collator",

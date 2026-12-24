@@ -18,6 +18,7 @@ dukui = { path = "../dukui/dukui" }
 # a window met it.
 file-job = { path = "../file-job" }
 file-work = { path = "../file-work" }
+finding = { path = "../finding" }
 futures-core = "0.3.34"
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_collator = { version = "2.4.1", default-features = false, features = ["compiled_data"] }
