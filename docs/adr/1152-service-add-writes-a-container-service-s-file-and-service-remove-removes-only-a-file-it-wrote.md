@@ -33,6 +33,24 @@ form.
   into `files.read` or `files.read-write`, and a named volume adds nothing.
   `network.outbound = true` is set unless `--no-outbound` is given, since a
   first start pulls the image.
+- **A folder has to be in the service's reach.** The service acts as root
+  without the right to pass a file's permissions, so a person's folder that
+  others may not go through, as a home folder is, is out of its reach, and
+  the service would fail at every start. `service add` refuses a source in
+  one (CTR-110), and so does `--dry-run`, which the web console's review
+  reads. `containers run` takes such a source, since Hull opens it with
+  root's rights (ADR 1156).
+- **The file says who asked,** as `container.asker`. What a folder's path
+  leads to is the business of whoever may write on the way to it, long after
+  the file was checked: a program of the asker's, which is not elevated, may
+  put a link to the system's own files there. So at every start Spark opens
+  each volume's source a part at a time from `/`, follows no link, and
+  refuses a part that belongs to an account other than root and the asker, or
+  that its group or others may write. The service then does not start, and
+  its status names the part. It is the rule that Hull holds root's containers
+  to (ADR 1156), in one function of the manifest crate. A file with no
+  `asker`, as one written by hand, has its sources opened through no link
+  too.
 - **Written as `service new` writes.** The file is checked with `service
   check`'s code and created in `/system/settings/spark/services` with
   `create_new`, mode 0644, so it never takes the place of a file that is
@@ -44,8 +62,10 @@ form.
 - **`service remove NAME [--forget] [--json]`** removes only a version 3
   file with a `[container]` table that has the mark, so it cannot remove a
   file a person wrote. It stops the service, removes the file and its
-  override in `settings.d`, forgets Spark's last good copy and asks Spark
-  to reload, as removing a bundle does (ADR 0591). The service's state
+  override in `settings.d` and forgets Spark's last good copy. Spark keeps
+  what it read of a service, and starts no stopped one whose file is gone,
+  neither for a person nor for a service that names it, so it needs no word
+  of the removal. The service's state
   folder, which holds its Podman store, stays unless `--forget` is given.
   `--forget` removes that folder before the file, so that a removal that
   fails halfway can be asked for again, and removes what an earlier removal

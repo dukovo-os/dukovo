@@ -148,18 +148,25 @@ fn ipv6(header: &[u8]) -> Option<(usize, usize, u8)> {
 /// Whether the TCP or UDP checksum of `packet`, whose IP header is at `ip`,
 /// is right. A packet that has none is sound: one that is neither, or a UDP
 /// datagram over IPv4 sent without one. A fragment over IPv4 is not, for
-/// the sum in it is the whole datagram's. The rest of what may be wrong with
-/// a packet is for the stack to find.
+/// the sum in it is the whole datagram's, and neither is a UDP datagram cut
+/// short. The rest of what may be wrong with a packet is for the stack to
+/// find.
 pub fn is_sound(packet: &[u8], ip: usize) -> bool {
     let Some((headers, end)) = Headers::find(packet, ip) else {
         return !packet.get(ip..).is_some_and(is_fragment);
     };
-    let segment = &packet[usize::from(headers.transport)..end];
+    let transport = usize::from(headers.transport);
+    let mut segment = &packet[transport..end];
     if headers.protocol == Transport::Udp {
         let at = headers.sum_at();
         if packet[at..at + 2] == [0, 0] {
             return !headers.v6;
         }
+        // UDP has a length of its own, and what is in the packet past it is
+        // no part of the datagram.
+        let len = u16::from_be_bytes([packet[transport + 4], packet[transport + 5]]);
+        let Some(datagram) = segment.get(..usize::from(len)) else { return false };
+        segment = datagram;
     }
     sum::join(headers.pseudo(packet, segment.len()), sum::of(segment)) == 0xffff
 }

@@ -690,6 +690,8 @@ struct Card {
     /// The file in [`LEASES`] that keeps its lease.
     lease: String,
     carrier: bool,
+    /// How many times it was made, as the kernel says.
+    made: u32,
     how: How,
     /// What netd gave it: addresses, router, DNS servers and domain.
     given: Vec<Cidr>,
@@ -709,6 +711,15 @@ struct Card {
     /// Until when it keeps the addresses of its old settings while it asks
     /// DHCP for a lease ([`HOLD`]).
     held: Option<Instant>,
+}
+
+impl Card {
+    /// Whether `interface`, which has its name and number, is not the one
+    /// it was but one made again after that was taken away, with none of
+    /// its addresses.
+    fn made_again(&self, interface: &Interface) -> bool {
+        interface.made != self.made
+    }
 }
 
 /// A card's DHCPv6 client, on its socket, and what it got.
@@ -1131,6 +1142,7 @@ impl Netd {
         let known = self.cards.len();
         self.cards.retain(|card| {
             let found = interfaces.iter().find(|i| i.index == card.index && i.name == card.name);
+            let found = found.filter(|interface| !card.made_again(interface));
             match found.map(|interface| &interface.master) {
                 None => eprintln!("netd: {} went", card.name),
                 // A port has no addresses: its bridge or bond has them.
@@ -1190,6 +1202,7 @@ impl Netd {
             section_mac: settings_mac(interface),
             lease,
             carrier: interface.carrier,
+            made: interface.made,
             how: How::Alone,
             given: Vec::new(),
             router: None,
@@ -1938,7 +1951,9 @@ impl Netd {
         self.read_settings();
         self.links.forget();
         let now = Instant::now();
-        let cards = std::mem::take(&mut self.cards);
+        let mut cards = std::mem::take(&mut self.cards);
+        // One made again has none of what its card was given.
+        cards.retain(|card| Netd::interface(card.index).is_none_or(|now| !card.made_again(&now)));
         self.ipv6_before =
             cards.iter().filter_map(|card| Some((card.index, card.ipv6.clone()?))).collect();
         for mut card in cards {
@@ -2032,6 +2047,7 @@ fn placeholder() -> Card {
         section_mac: String::new(),
         lease: String::new(),
         carrier: false,
+        made: 1,
         how: How::Alone,
         given: Vec::new(),
         router: None,
@@ -2697,6 +2713,14 @@ mod tests {
     }
 
     #[test]
+    fn a_link_made_again_under_its_number_is_another() {
+        let card = Card { made: 1, ..placeholder() };
+        let now = |made| Interface { made, ..Interface::default() };
+        assert!(!card.made_again(&now(1)));
+        assert!(card.made_again(&now(2)));
+    }
+
+    #[test]
     fn lease_times_are_a_number_and_a_unit() {
         let secs = |text| lease_time(text).map(|time| time.as_secs());
         assert_eq!(secs("60s"), Some(60));
@@ -2807,6 +2831,7 @@ mod tests {
         Interface {
             name: name.to_string(),
             index: 2,
+            made: 1,
             mtu: 1500,
             mac: "52:54:00:12:34:56".to_string(),
             loopback: false,

@@ -81,7 +81,9 @@
 //!
 //! It answers `ok`, or `error` and why, and answers only the person it
 //! runs for (`socket_state`'s user). It starts linuxd again when it ends,
-//! with `--again`, at most [`RESTARTS`] times a minute. When process 1
+//! with `--again`, at most [`RESTARTS`] times a minute, and after that, or
+//! when it cannot start, answers for it: `/proc` and `/sys` give ENOTCONN
+//! and the calls linuxd took give ENOSYS (`linux::fallback`). When process 1
 //! has ended it stops the domain, so that what process 1 left running
 //! ends with it as a Linux namespace's processes end with its init, tells
 //! each `exec` how its process ended, and ends itself. Its messages are in
@@ -864,20 +866,21 @@ mod running {
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_CONTROL, KEEPER_ENDPOINT,
         KEEPER_FS_ROOT, KEEPER_IPC, KEEPER_LINUXD, KEEPER_LINUXD_ROOT, KEEPER_SHM, KEEPER_SPACE,
-        KEEPER_VIEW, Kernel, Made, Program, Spaces, System,
+        KEEPER_VIEW, Kernel, Made, Program, Spaces,
     };
-    use crate::hull::checkpoint::image::{self, Folder, Image};
+    use crate::hull::checkpoint::image::{self, Clocks, Folder, Image};
     use crate::hull::checkpoint::log::{self, Log};
     use crate::hull::checkpoint::restore::{self, Thawing};
     use crate::hull::checkpoint::{Keeping, save, stats as checkpoint_stats};
     use crate::hull::commands::{CONFIG, own_ids};
-    use crate::hull::lease::{self, Change, Lessee, Wire};
+    use crate::hull::lease::{self, Change, Lessee, Resolv, Wire};
     use crate::hull::network::{self, Join, Unpublish};
-    use crate::hull::plan::{self, Limits, Membership, Network, Publish};
+    use crate::hull::plan::{self, Membership, Network, Publish};
     use crate::hull::seccomp;
     use crate::hull::state::NOT_RUNNING;
     use crate::hull::stats;
     use crate::hull::top;
+    use crate::linux::fallback::Fallback;
     use crate::sys::{SYS, slot_of, status_name};
     use crate::util::{self, Fail, fail};
 
@@ -886,8 +889,8 @@ mod running {
     /// Why a checkpoint or a restore cannot reach linuxd's state.
     const LINUXD_GONE: &str = "linuxd has ended and was not started again";
     /// Why they cannot once a request to linuxd failed.
-    const LINUXD_CLOSED: &str = "the keeper closed linuxd's control socket after an answer that \
-                                 came late or cut short, and cannot read linuxd's state again";
+    const LINUXD_UNREADABLE: &str = "an answer of linuxd's came late or cut short, and the keeper \
+                                     cannot read linuxd's state again";
     /// How long the keeper, ending, waits for each `exec`'s process to
     /// end with the domain.
     const EXEC_END: Duration = Duration::from_secs(5);
@@ -925,10 +928,11 @@ mod running {
         /// linuxd's number now, and the file that says it ended.
         linuxd: u64,
         linuxd_end: Option<OwnedFd>,
-        /// The slot of the keeper's end of linuxd's control socket, or why
-        /// it has none: linuxd ended and was not started again, or the
-        /// keeper closed it after an answer that failed.
-        control: Result<u32, &'static str>,
+        /// The slot of the keeper's end of linuxd's control socket, which
+        /// stays open for as long as the keeper runs, as linuxd ends the
+        /// container when it closes; none once linuxd has ended and was
+        /// not started again.
+        control: Option<u32>,
         restarts: Restarts,
         /// Process 1, once `create` has asked for it, and once it runs
         /// the file that says it ended.
@@ -945,12 +949,22 @@ mod running {
         shm: Option<OwnedFd>,
         /// The processes `exec` started, which are the keeper's children.
         sessions: Vec<Session>,
+        /// Whether someone asked for the container to be killed, or for a
+        /// checkpoint that ended it: how process 1 ends says nothing then of
+        /// the memory limit ([`stats::memory_end`]).
+        kill_asked: bool,
         /// The DHCP clients of its places, once it has started in a
         /// network space of its own.
         leases: Option<Leases>,
         /// What a restore with `--frozen` left for `resume`.
         thawing: Option<Thawing>,
-        /// The descriptors linuxd is started from, kept open.
+        /// The pre-dump since which the processes' spaces note the pages
+        /// written ([`save::Request::noted_since`]).
+        noted_since: Option<Clocks>,
+        /// linuxd's connection, and what answers for linuxd once it is
+        /// given up.
+        fallback: Fallback,
+        /// The other descriptors linuxd is started from, kept open.
         _held: Vec<OwnedFd>,
         done: bool,
     }
@@ -996,7 +1010,7 @@ mod running {
         /// The container's space, as sockets are made in it.
         space: Space,
         /// The file the container reads as /etc/resolv.conf, if any.
-        resolv: Option<PathBuf>,
+        resolv: Option<Resolv>,
         /// The host name the clients give the servers.
         host_name: String,
         clients: Vec<Lessee<UdpWire>>,
@@ -1030,7 +1044,7 @@ mod running {
                 .mounts
                 .iter()
                 .find(|mount| mount.destination == "/etc/resolv.conf")
-                .map(|mount| PathBuf::from(&mount.source));
+                .map(|mount| Resolv::open(Path::new(&mount.source)));
             // Podman names a container with no host name of its own by
             // its short ID.
             let host_name = plan.hostname.clone().unwrap_or_else(|| id.chars().take(12).collect());
@@ -1160,13 +1174,10 @@ mod running {
             if servers == self.servers {
                 return;
             }
-            let Some(path) = &self.resolv else { return };
-            let written = fs::read_to_string(path).and_then(|text| {
-                fs::write(path, lease::resolv_with(&text, &self.servers, &servers))
-            });
-            match written {
+            let Some(resolv) = &mut self.resolv else { return };
+            match resolv.replace(&self.servers, &servers) {
                 Ok(()) => self.servers = servers,
-                Err(error) => eprintln!("hull keeper: {}: {error}", path.display()),
+                Err(why) => eprintln!("hull keeper: {why}"),
             }
         }
 
@@ -1267,6 +1278,7 @@ mod running {
             oom_score_adj: oom_score_adj(dir),
         };
         let view = fds.remove(2);
+        let fallback = Fallback::new(fds.remove(0));
         // Which files `create` gave it: a container whose plan cannot be
         // read is not started without the namespaces it joins.
         let namespaces = plan_in(dir).map_err(fail)?.namespaces;
@@ -1282,7 +1294,7 @@ mod running {
         let control = sysapi::fd::handed_down(KEEPER_CONTROL.cast_signed())
             .map_err(|error| fail(format!("descriptor {KEEPER_CONTROL}: {error}")))?;
         let mut kernel = Kernel::new();
-        let control = Ok(kernel.hold(control));
+        let control = Some(kernel.hold(control));
         let path = socket(dir);
         let listener =
             listen(&path).map_err(|error| fail(format!("{}: {error}", path.display())))?;
@@ -1302,8 +1314,11 @@ mod running {
             cgroup,
             shm,
             sessions: Vec::new(),
+            kill_asked: false,
             leases: None,
             thawing: None,
+            noted_since: None,
+            fallback,
             _held: fds,
             done: false,
         };
@@ -1311,6 +1326,9 @@ mod running {
         while !keeper.done {
             keeper.turn(&listener);
         }
+        // Before the keeper ends: process 1 is the monitor's to reap only
+        // once it has.
+        keeper.note_memory_end();
         let _ = fs::remove_file(&path);
         if let Some(leases) = &mut keeper.leases {
             leases.release(None);
@@ -1384,10 +1402,11 @@ mod running {
             }
         }
 
-        /// linuxd ended: it is started again unless it has too often.
+        /// linuxd ended: it is started again unless it has too often. One
+        /// that is not is given up for the container's life.
         fn linuxd_ended(&mut self) {
             self.linuxd_end = None;
-            if let Ok(control) = std::mem::replace(&mut self.control, Err(LINUXD_GONE)) {
+            if let Some(control) = self.control.take() {
                 self.kernel.close(control);
             }
             // The linuxd a keeper started is its child, to be waited for.
@@ -1397,9 +1416,10 @@ mod running {
             if !self.restarts.allow(Instant::now()) {
                 eprintln!(
                     "hull keeper: linuxd ended {} times in a minute; the container goes on \
-                     without it",
+                     without it, and what it asks of linuxd fails",
                     super::RESTARTS + 1
                 );
+                self.fallback.give_up(KEEPER_ENDPOINT);
                 return;
             }
             match assemble::start_linuxd(&mut self.kernel, &self.daemon, true) {
@@ -1408,9 +1428,12 @@ mod running {
                     eprintln!("hull keeper: linuxd ended; started it again as {number}");
                     self.linuxd = number;
                     self.linuxd_end = Kernel::process_file(number).ok();
-                    self.control = Ok(started.control);
+                    self.control = Some(started.control);
                 }
-                Err(why) => eprintln!("hull keeper: linuxd ended, and starting it again: {why}"),
+                Err(why) => {
+                    eprintln!("hull keeper: linuxd ended, and starting it again: {why}");
+                    self.fallback.give_up(KEEPER_ENDPOINT);
+                }
             }
         }
 
@@ -1441,14 +1464,22 @@ mod running {
                     }
                     Err(why) => Err(why),
                 },
-                Request::Signal(signal) => self.signal_first(signal).map(|()| String::new()),
-                Request::Kill(signal) => self.kill_all(signal).map(|()| String::new()),
-                Request::Stop => {
-                    self.stop();
-                    Ok(String::new())
+                Request::Stop => self.stop().map(|()| String::new()),
+                // Process 1 has not run, so nothing takes the signal.
+                Request::Signal(_) | Request::Kill(_) if !self.started => {
+                    self.stop().map(|()| String::new())
+                }
+                Request::Signal(signal) => {
+                    self.kill_asked |= signal == libc::SIGKILL;
+                    self.signal_first(signal).map(|()| String::new())
+                }
+                Request::Kill(signal) => {
+                    self.kill_asked |= signal == libc::SIGKILL;
+                    self.kill_all(signal).map(|()| String::new())
                 }
                 Request::Update(ref limits) => {
-                    update(&mut self.kernel, limits).map(|()| String::new())
+                    assemble::update(&mut self.kernel, startup::SLOT_DOMAIN, limits)
+                        .map(|()| String::new())
                 }
                 Request::Connect(ref join) => self.connect(join).map(|()| String::new()),
                 Request::Disconnect(ref name) => self.disconnect(name).map(|()| String::new()),
@@ -1539,7 +1570,7 @@ mod running {
         /// Stops publishing the machine's port.
         fn unpublish(&mut self, port: Unpublish) -> Result<(), String> {
             let space = self.own_space()?;
-            self.kernel.unpublish(space, port.protocol, port.host)
+            self.kernel.unpublish(space, port.protocol, port.host, port.address)
         }
 
         /// Where the container's space is on each of its segments, as a
@@ -1607,8 +1638,10 @@ mod running {
                 if let Err(why) = thawing.finish(&mut calls) {
                     // What was made of it cannot go on: it ends as a
                     // restore that failed does.
-                    self.stop();
-                    return Err(why);
+                    return Err(self
+                        .stop()
+                        .err()
+                        .map_or(why.clone(), |more| format!("{why}; {more}")));
                 }
                 let leases = Leases::of(&self.plan()?, &self.id())?;
                 self.leases = leases;
@@ -1621,15 +1654,13 @@ mod running {
                 .map_err(|status| format!("thawing: {}", status_name(status.0)))
         }
 
-        /// Notes that the keeper's end of linuxd's control socket is gone
-        /// after a checkpoint or restore that failed: its kernel closes it
-        /// when a request on it fails, so that an answer that comes late
-        /// reaches no later request.
-        fn note_closed_control(&mut self) {
-            let Some(closed) = self.kernel.take_failed_control() else { return };
-            if self.control == Ok(closed) {
-                eprintln!("hull keeper: {LINUXD_CLOSED}");
-                self.control = Err(LINUXD_CLOSED);
+        /// The slot of linuxd's control socket for a checkpoint or a
+        /// restore, or why linuxd's state cannot be read.
+        fn control(&self) -> Result<u32, &'static str> {
+            match self.control {
+                None => Err(LINUXD_GONE),
+                Some(control) if self.kernel.control_failed(control) => Err(LINUXD_UNREADABLE),
+                Some(control) => Ok(control),
             }
         }
 
@@ -1673,19 +1704,22 @@ mod running {
                 id: &id,
                 options: asked.options,
                 parent: parent.as_ref().map(|(path, read)| (*path, read)),
+                // None again if this checkpoint fails.
+                noted_since: self.noted_since.take(),
                 first: (first.slot, first.machine),
                 exec: &exec,
                 own_space: network::changeable(&plan.network).is_ok(),
                 in_space: plan.network != Network::Host,
                 namespaces: plan.namespaces,
-                linuxd: self.control?,
+                linuxd: self.control()?,
             };
             let mut calls = self.keeping();
             let done =
-                save::checkpoint(&mut calls, &request, &Folder::new(image), &Folder::new(work))
-                    .inspect_err(|_| self.note_closed_control())?;
+                save::checkpoint(&mut calls, &request, &Folder::new(image), &Folder::new(work))?;
+            self.noted_since = done.noted_since;
             if done.stopped {
                 eprintln!("hull keeper: checkpointed the container, and stopped it");
+                self.kill_asked = true;
                 self.done = true;
             } else {
                 eprintln!("hull keeper: checkpointed the container, which goes on");
@@ -1701,7 +1735,7 @@ mod running {
                 return Err("process 1 has been made already".into());
             }
             let plan = self.plan()?;
-            let filter = seccomp::program(plan.seccomp.as_ref())?;
+            let filter = seccomp::filter(plan.seccomp.as_ref(), plan.process.no_new_privileges)?;
             let mut fds = fds.into_iter();
             let mut next = || fds.next().ok_or("the restore's descriptors did not come");
             let folder = Dir::from(next()?);
@@ -1728,7 +1762,7 @@ mod running {
                 joined: &joined,
                 process: &plan.process,
                 id_maps: &plan.id_maps,
-                base_filter: filter.as_deref().unwrap_or_default(),
+                base_filter: filter.as_ref().map_or(&[], |filter| &filter.program),
                 sysctl: &plan.sysctl,
                 keeper: startup::SLOT_PROCESS,
                 stdio: stdio.each_ref().map(sysapi::kernel::slot_of),
@@ -1737,12 +1771,11 @@ mod running {
                 namespaces: plan.namespaces,
                 tcp_established: asked.tcp_established,
                 file_locks: asked.file_locks,
-                linuxd: self.control?,
+                linuxd: self.control()?,
                 linuxd_root: self.daemon.fs_root,
             };
             let mut calls = self.keeping();
-            let restored = restore::restore(&mut calls, &request, &mut log)
-                .inspect_err(|_| self.note_closed_control())?;
+            let restored = restore::restore(&mut calls, &request, &mut log)?;
             // The processes hold their own.
             drop(stdio);
             if let Err(why) = work.write(checkpoint_stats::RESTORE, &restored.stats.bytes()) {
@@ -1803,7 +1836,7 @@ mod running {
                 return Err("process 1 has been made already".into());
             }
             let plan = self.plan()?;
-            let filter = seccomp::program(plan.seccomp.as_ref())?;
+            let filter = seccomp::filter(plan.seccomp.as_ref(), plan.process.no_new_privileges)?;
             let descriptors: Vec<(u32, u32)> =
                 fds.iter().map(sysapi::kernel::slot_of).zip(numbers.iter().copied()).collect();
             let joined = self.joined(&plan);
@@ -1811,7 +1844,7 @@ mod running {
                 &mut self.kernel,
                 &joined,
                 &plan.process,
-                filter.as_deref(),
+                filter.as_ref(),
                 &descriptors,
             )?;
             // Process 1 holds its own.
@@ -1859,7 +1892,7 @@ mod running {
             let plan = self.plan()?;
             let process =
                 plan::process_from(request.process.clone()).map_err(|error| error.to_string())?;
-            let filter = seccomp::program(plan.seccomp.as_ref())?;
+            let filter = seccomp::filter(plan.seccomp.as_ref(), plan.process.no_new_privileges)?;
             let descriptors: Vec<(u32, u32)> = fds
                 .iter()
                 .map(sysapi::kernel::slot_of)
@@ -1870,7 +1903,7 @@ mod running {
                 &mut self.kernel,
                 &joined,
                 &process,
-                filter.as_deref(),
+                filter.as_ref(),
                 &descriptors,
             )?;
             // The process holds its own: the caller sees the end of its
@@ -1902,15 +1935,37 @@ mod running {
             Ok(())
         }
 
-        /// Stops the domain, drops process 1 if it never ran, and ends.
-        fn stop(&mut self) {
-            let _ = resource_domain::stop(&SYS, startup::SLOT_DOMAIN);
+        /// Leaves in the state folder whether memory ran short for the
+        /// container ([`stats::MEMORY_END`]).
+        fn note_memory_end(&self) {
+            let info = match resource_domain::info(&SYS, startup::SLOT_DOMAIN) {
+                Ok(info) => info,
+                Err(status) => {
+                    eprintln!("hull keeper: the domain: {}", status_name(status.0));
+                    return;
+                }
+            };
+            let end = stats::memory_end(info.oom_stops, info.refused, self.kill_asked);
+            if let Some(end) = end
+                && let Err(error) = fs::write(self.dir.join(stats::MEMORY_END), end)
+            {
+                eprintln!("hull keeper: {}: {error}", stats::MEMORY_END);
+            }
+        }
+
+        /// Stops the domain, drops process 1 if it never ran, and ends. A
+        /// keeper that cannot stop the domain holds the container on.
+        fn stop(&mut self) -> Result<(), String> {
+            resource_domain::stop(&SYS, startup::SLOT_DOMAIN)
+                .map_err(|status| format!("stopping the container: {}", status_name(status.0)))?;
+            self.kill_asked = true;
             if !self.started
                 && let Some(first) = self.first.take()
             {
                 self.kernel.close(first.slot);
             }
             self.done = true;
+            Ok(())
         }
 
         /// Tells each `exec` how its process ended, once the domain has
@@ -1995,28 +2050,6 @@ mod running {
         };
         kernel.set_place_address(KEEPER_SPACE, index, lease)
     }
-
-    /// Sets the domain's limits that `limits` has.
-    fn update(kernel: &mut Kernel, limits: &Limits) -> Result<(), String> {
-        let domain = startup::SLOT_DOMAIN;
-        let said = |what: &'static str| {
-            move |status: radix_abi::Status| format!("{what}: {}", status_name(status.0))
-        };
-        if let Some(weight) = limits.cpu_weight {
-            resource_domain::set_weight(&SYS, domain, weight).map_err(said("its CPU weight"))?;
-        }
-        if let Some(pages) = limits.memory_pages {
-            resource_domain::set_limit(&SYS, domain, pages).map_err(said("its memory limit"))?;
-        }
-        let (threads, io) = assemble::domain_settings(limits);
-        if let Some(threads) = threads {
-            kernel.set_threads(domain, threads)?;
-        }
-        if let Some((weight, rates)) = io {
-            kernel.set_io(domain, weight, rates)?;
-        }
-        assemble::apply_cpu(kernel, domain, &limits.cpu)
-    }
 }
 
 #[cfg(test)]
@@ -2077,7 +2110,11 @@ mod tests {
                 protocol: Protocol::Udp,
                 address: None,
             }),
-            Request::Unpublish(Unpublish { host: 8080, protocol: Protocol::Tcp }),
+            Request::Unpublish(Unpublish {
+                host: 8080,
+                protocol: Protocol::Tcp,
+                address: Some("127.0.0.1".parse().unwrap()),
+            }),
             Request::Address,
             Request::Stats,
             Request::Pause,
@@ -2101,9 +2138,13 @@ mod tests {
         assert_eq!(Request::Disconnect("lab".into()).line().unwrap(), "disconnect lab");
         assert_eq!(Request::Address.line().unwrap(), "address");
         assert!(
-            Request::line(&Request::Unpublish(Unpublish { host: 80, protocol: Protocol::Udp }))
-                .unwrap()
-                .starts_with("unpublish {")
+            Request::line(&Request::Unpublish(Unpublish {
+                host: 80,
+                protocol: Protocol::Udp,
+                address: None
+            }))
+            .unwrap()
+            .starts_with("unpublish {")
         );
         assert!(Request::parse("connect").is_err());
         assert!(Request::parse("connect {}").is_err());

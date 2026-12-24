@@ -74,7 +74,7 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
   network disconnect NAME ID
   network publish ID HOST:CONTAINER[/PROTO]
   network publish ID [ADDRESS:]HOST CONTAINER[/PROTO]
-  network unpublish ID HOST[/PROTO]";
+  network unpublish ID [ADDRESS:]HOST[/PROTO]";
 
 /// Why `events` without `--stats` fails.
 pub const STATS_ONLY: &str = "Hull gives a container's statistics only: use events --stats";
@@ -1243,7 +1243,7 @@ fn network(args: &mut Args) -> Result<NetworkCommand, Fail> {
             Ok(NetworkCommand::Publish { id, port })
         }
         "unpublish" => {
-            needs(2, "ID and HOST[/PROTO]")?;
+            needs(2, "ID and [ADDRESS:]HOST[/PROTO]")?;
             let id = operands.remove(0);
             let port = network::unpublication(&operands[0]).map_err(|why| wrong(&why))?;
             Ok(NetworkCommand::Unpublish { id, port })
@@ -2066,7 +2066,11 @@ mod tests {
             net(&["network", "unpublish", "web", "8080/udp"]),
             NetworkCommand::Unpublish {
                 id: "web".into(),
-                port: Unpublish { host: 8080, protocol: crate::hull::plan::Protocol::Udp },
+                port: Unpublish {
+                    host: 8080,
+                    protocol: crate::hull::plan::Protocol::Udp,
+                    address: None,
+                },
             }
         );
     }

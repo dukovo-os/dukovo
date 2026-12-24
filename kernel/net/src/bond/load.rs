@@ -27,9 +27,12 @@ const INTERVAL: u64 = 10_000_000_000;
 /// little more here or there moves none.
 const WORTH: i64 = 16;
 
-/// How long a machine that is not heard keeps its place from another. One
-/// that is spoken with is asked for its address every minute.
-const FORGET: u64 = 3_600_000_000_000;
+/// How long a machine whose ARP is not heard keeps its place from another,
+/// so that made-up machines fill the places no longer than this. With all
+/// of them taken, one that is only spoken with, which is not asked for its
+/// address meanwhile, can lose its own: if the port it was told then fails,
+/// nothing tells it so until it asks again, within some minutes.
+const FORGET: u64 = 180_000_000_000;
 /// How long after the bond's own question the machines are told again: when
 /// it has come to all of them.
 const AFTER_ASKED: u64 = 2_000_000_000;

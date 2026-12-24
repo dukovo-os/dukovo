@@ -49,13 +49,13 @@ use vello_common::pixmap::Pixmap;
 use vello_cpu::{RenderContext, RenderSettings, Resources};
 
 use crate::scene::Bounds;
+use crate::tuning::tuned;
 
 mod strike;
 
-/// Bytes of coverage the cache keeps at scale 1; at scale `s` it keeps
-/// `s²` times as many, since each glyph has that many more pixels. The
-/// speed gate tunes it.
-const BYTES_AT_SCALE_1: usize = 8 << 20;
+/// How many MiB of coverage the cache keeps at scale 1; at scale `s` it keeps
+/// `s²` times as many, since each glyph has that many more pixels.
+const MIB_AT_SCALE_1: u64 = 8;
 
 /// The scale past which the cache's budget grows no more.
 const LARGEST_SCALE: f32 = 4.0;
@@ -339,18 +339,22 @@ impl Run {
     /// grown by two pixels for rounding to the pixel grid and the LCD
     /// filter's reach.
     pub(crate) fn bounds(&self) -> Bounds {
-        let [left, top, right, bottom] = self.font.extent(self.size);
-        let mut out = Bounds::EMPTY;
-        for glyph in self.glyphs.iter() {
-            let rect = vello_common::kurbo::Rect::new(
-                f64::from(glyph.x + left) - 2.0,
-                f64::from(glyph.y + top) - 2.0,
-                f64::from(glyph.x + right) + 2.0,
-                f64::from(glyph.y + bottom) + 2.0,
-            );
-            out = out.union(Bounds::around(rect));
+        if self.glyphs.is_empty() {
+            return Bounds::EMPTY;
         }
-        out
+        // Where the glyphs begin, from the first to the last across and
+        // down: the box round them all is that of these four.
+        let from = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let [x0, y0, x1, y1] = self.glyphs.iter().fold(from, |[x0, y0, x1, y1], glyph| {
+            [x0.min(glyph.x), y0.min(glyph.y), x1.max(glyph.x), y1.max(glyph.y)]
+        });
+        let [left, top, right, bottom] = self.font.extent(self.size);
+        Bounds::around(vello_common::kurbo::Rect::new(
+            f64::from(x0 + left) - 2.0,
+            f64::from(y0 + top) - 2.0,
+            f64::from(x1 + right) + 2.0,
+            f64::from(y1 + bottom) + 2.0,
+        ))
     }
 }
 
@@ -523,7 +527,8 @@ impl Drop for PendingGuard<'_> {
 impl GlyphCache {
     /// A cache that rasterizes at the SIMD `level`.
     pub(crate) fn new(level: Level) -> Self {
-        Self::with_budget(level, BYTES_AT_SCALE_1)
+        let budget = tuned("glyphs", MIB_AT_SCALE_1) << 20;
+        Self::with_budget(level, usize::try_from(budget).unwrap_or(usize::MAX))
     }
 
     /// A cache that keeps `budget` bytes of coverage at scale 1.
@@ -708,6 +713,7 @@ impl GlyphCache {
 
     /// Rasterizes the glyph `key` names.
     fn rasterize(&self, font: &Font, key: &Key) -> Coverage {
+        measure!(crate::measure::glyph());
         let lcd = match key.antialias {
             Antialias::Gray => None,
             Antialias::Lcd(order) => Some(order),

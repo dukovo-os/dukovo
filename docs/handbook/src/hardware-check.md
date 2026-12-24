@@ -81,6 +81,9 @@ administrator, or because every check was skipped.
 | Network | Each card's link: its speed and duplex, and the receive errors it counted during the check |
 | Errors | The hardware errors the kernel has heard of since the start, from the processors and from the firmware (see "Hardware errors" below) |
 | RAID | Each RAID controller: whether it is in fault, whether each volume is optimal, whether a disk behind it has failed or is expected to, and whether its battery holds. The disks area reads the health of those disks too, as `raid0:bay4` |
+| BMC | On a server with a BMC, from what `metricsd` last read of it: that it answers, that its event log has room and, run as root, that no account keeps the factory password |
+| Power | On a server with a BMC, each power supply and whether the supplies cover each other |
+| Population | On a machine with two processors or a board Dukovo knows (today the Dell PowerEdge R740), how the memory is spread over the slots |
 | Screens | Only when named: shows each screen plain pictures and asks you what you saw ("The screens, by eye" below) |
 
 To check only some areas, name them: `elevate hardware check memory disks`.
@@ -330,6 +333,8 @@ waits.
 | HW-101 | The memory controller corrected errors | Replace the memory module if the count keeps rising |
 | HW-102 | The memory gave wrong data | Back up and replace the module |
 | HW-103 | The memory test read back a wrong value | Do not trust the machine's data; confirm with *Test the memory* |
+| HW-104 | The memory test at the start did not finish | Ask for it again; if the machine stops while it runs, test one module at a time |
+| HW-105 | The next start is taken already, so no memory test was asked for it | Finish or drop what holds the next start, then ask again |
 | HW-111 | A disk says it is failing | Back up now, and replace the disk |
 | HW-112 | A disk's self-test failed | Back up now, and replace the disk |
 | HW-113 | Sectors that cannot be read | Back up now, and replace the disk |
@@ -404,7 +409,7 @@ reference is hardware(8).
 | `hardware share` says RPT-106 or RPT-107 | The reports server takes no profiles, or `report.toml` keeps them on the machine; the page of the ID says what to do |
 | A line says `skipped` and why | It is not a fault: the machine has no such part, or the part keeps no record, or a self-test was already running; the line says which |
 | Every check says `skipped` and the status is 3 | Nothing could be checked: the lines say why |
-| It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery, network, raid and screens; `--disk` takes a name from `lsblk` |
+| It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery, network, errors, raid, screens, bmc, power and population; `--disk` takes a name from `lsblk` |
 | The screens' line says `skipped` and to start a desktop | The pictures show in a desktop: run `desktop`, and the check in its terminal |
 | The check ends at once with `not run: a full check was not confirmed` | A full check asks; answer `y`, or give `--yes` |
 | A disk's self-test line says it was aborted or interrupted | A reset or another program stopped it: run the check again |

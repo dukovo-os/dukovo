@@ -143,7 +143,7 @@ fn place(enclosures: usize, index: Option<u32>, slot: Option<u32>, direct: bool)
     }
 }
 
-fn parse_disks(text: &str) -> Vec<Disk> {
+pub(super) fn parse_disks(text: &str) -> Vec<Disk> {
     let mut disks: Vec<Disk> = text
         .lines()
         .filter_map(|line| {

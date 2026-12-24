@@ -63,7 +63,9 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
   - A host name, with the read right, goes in the process's `SLOT_HOST`
     with the rights it has: occupied if that slot holds anything. Its
     programs change the name only if those include the write right and
-    they have CAP_SYS_ADMIN inside their user map.
+    they have CAP_SYS_ADMIN over the user map that owns the host name, so
+    that a program in a map it made below changes nothing of its
+    container's.
   - Anything else is wrong_kind.
 
 ### The exec filter
@@ -95,15 +97,13 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
   user namespace's root (`standard_init_linux.go`). With the flag, the
   exec gives no program's set-ID bits, as Linux's with `no_new_privs`. A
   refused exec leaves the filter waiting.
-- **Waiting.** A second call replaces the waiting filter. The waiting
-  filters are kept beside the processes, by machine number, not in them,
-  as a process object has no room left on the stack it is built on (ADR
-  0058): at most 64 at once (`EXEC_FILTERS_MAX`, radix-linux's
-  `ExecFilters`), past which the call is would_block. The exec takes its
-  process's for the first thread, and a process's end drops it, so none
-  outlives its process. The first thread installs it only when it starts
-  with no filter of its own, which is the case for a thread a native
-  program started.
+- **Waiting.** A second call replaces the waiting filter. It waits in the
+  process's own Linux state, which is on the heap, so that no other
+  process's filter can keep it out and a process object grows by nothing
+  on the stack it is built on (ADR 0058). The exec takes it for the first
+  thread, and a process's end drops it, so none outlives its process. The
+  first thread installs it only when it starts with no filter of its own,
+  which is the case for a thread a native program started.
 
 ### System V IPC
 
@@ -180,7 +180,8 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
   whose parent is out of the caller's sight. `setns` with one is 0 for a
   namespace the caller is in, and EINVAL for any other.
 - **`namespace_of`.** radix-process(2)'s `namespace_of` (method 75) puts
-  in a slot a capability, with the read and write rights, to the number
+  in a slot a capability, with the read, write, copy and transfer rights,
+  the last two for the processes a runtime makes, to the number
   space, user map or host name (`NamespaceKind`: `numbers`, `users`,
   `host`) process `pid`, as the caller numbers it, is in:
   no_such_process, invalid_argument for a process in none of that kind,
@@ -254,13 +255,12 @@ and a Linux filter could be installed only by a Linux thread (ADR 0623).
   `join` and `set_credentials` in a map, and numbers.c, which waited for
   `join`, now runs its process 1 case.
 - A container's first program starts under its profile, with nothing
-  unfiltered run in between. radix-linux's host tests check the table of
-  waiting filters (one a process, replaced, taken, and at most 64) and
-  the rule of who may take one. users.c checks `exec_filter`'s refusals,
+  unfiltered run in between. radix-linux's host tests check the rule of
+  who may take one. users.c checks `exec_filter`'s refusals,
   its flags, an exec of a Dukovo program refused while one waits, the
   exec of a Linux program refused in no map without `no_new_privs` and
   run with it, and run in a map without it by a process with no
-  capabilities, and the table filled and emptied by its processes' ends;
+  capabilities, and a hundred filters waiting at once;
   linux-core's `exec_filter` case, run only when named, with
   `--no-files`, under a profile that refuses `mkdir`, checks it on
   Dukovo and passes on Linux.

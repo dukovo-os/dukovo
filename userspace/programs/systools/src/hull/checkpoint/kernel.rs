@@ -29,6 +29,7 @@ use radix_abi::process::{self, ClockKind, CounterFlags, MemoryFileFlags, PipeFla
 use radix_abi::{Status, network_space, resource_domain, startup, terminal};
 use radix_checkpoint::file::QueueWatch;
 use radix_checkpoint::memory::{read_region, read_run};
+use sysapi::dir::Dir;
 use sysapi::kernel::{new_descriptor, slot_of};
 
 use super::image::{Clocks, NameAccess, copy_range};
@@ -207,6 +208,9 @@ impl Calls for Keeping<'_> {
         network_space::set_quiet(&SYS, KEEPER_SPACE, quiet).map_err(failed("quieting its network"))
     }
 
+    fn sync(&mut self, image: &Dir) -> Result<(), Failed> {
+        image.sync().map_err(|error| format!("the image's disk: {}", strip_os_error(&error)))
+    }
     fn stop(&mut self) {
         // It ends what it holds; a domain that has stopped already says so.
         let _ = resource_domain::stop(&SYS, startup::SLOT_DOMAIN);
@@ -512,24 +516,21 @@ impl Calls for Keeping<'_> {
         file: BorrowedFd<'_>,
         offset: u64,
         written_only: bool,
-    ) -> Result<Vec<PageRun>, Failed> {
+    ) -> Result<Option<Vec<PageRun>>, Failed> {
         let flags = if written_only { SaveFlags::WRITTEN_ONLY } else { SaveFlags::NONE };
         let (end, file) = (start + size, slot_of(file));
         let mut runs = Vec::new();
         let mut buffer = vec![0u8; BATCH * PageRun::SIZE];
         let (mut at, mut offset) = (start, offset);
         while at < end {
-            let done = address_space::save_pages(
-                &SYS,
-                space,
-                at,
-                end - at,
-                file,
-                offset,
-                &mut buffer,
-                flags,
-            )
-            .map_err(failed(&format!("saving its pages at {at:#x}")))?;
+            let size = end - at;
+            let done =
+                address_space::save_pages(&SYS, space, at, size, file, offset, &mut buffer, flags);
+            // What it answers of its flags alone.
+            if written_only && done == Err(KernelError::InvalidArgument.status(5)) {
+                return Ok(None);
+            }
+            let done = done.map_err(failed(&format!("saving its pages at {at:#x}")))?;
             for run in buffer.as_chunks::<{ PageRun::SIZE }>().0.iter().take(done.count as usize) {
                 runs.push(read_run(run).map_err(|_| "saving its pages: a run that is not one")?);
             }
@@ -539,7 +540,7 @@ impl Calls for Keeping<'_> {
             }
             at = done.next;
         }
-        Ok(runs)
+        Ok(Some(runs))
     }
 
     fn track_writes(&mut self, space: u32) -> Result<(), Failed> {
@@ -650,15 +651,12 @@ impl Calls for Keeping<'_> {
         let none = PipeFlags::NONE;
         match how {
             Make::Open { path, rights, directory } => {
-                let flags = OpenFlags::NO_TERMINAL.bits()
-                    | OpenFlags::NON_BLOCKING.bits()
-                    | if *directory { OpenFlags::DIRECTORY.bits() } else { 0 };
+                let flags = opening_flags(*directory);
                 let text = String::from_utf8_lossy(path);
                 let view = self.view_slot();
                 self.kernel.make(&format!("opening {text}"), |to| {
                     let path = relative(&text);
-                    directory::open(&SYS, view, path, OpenFlags(flags), Rights(*rights), to, 0)
-                        .map(drop)
+                    directory::open(&SYS, view, path, flags, Rights(*rights), to, 0).map(drop)
                 })
             }
             Make::Console { side, rights } => {
@@ -708,8 +706,10 @@ impl Calls for Keeping<'_> {
             Make::Queue => self
                 .kernel
                 .make("making an event queue", |to| process::event_queue(&SYS, me, to, none)),
+            // Charged to the container, as the one its process made was.
             Make::MemoryFile { name } => self.kernel.make("making a memory file", |to| {
-                process::memory_file(&SYS, me, name, to, MemoryFileFlags::ALLOW_SEALING)
+                let flags = MemoryFileFlags::ALLOW_SEALING;
+                process::memory_file(&SYS, me, name, to, flags, startup::SLOT_DOMAIN)
             }),
         }
     }
@@ -935,5 +935,21 @@ pub(super) fn ghost_name(path: &str, stamp: u64) -> String {
         format!(".hull-restore-{stamp:016x}")
     } else {
         format!("{folder}/.hull-restore-{stamp:016x}")
+    }
+}
+
+/// The flags a file, or a `directory`, the container had open is opened
+/// with again: a directory with those its C library and the Linux table
+/// open every directory with, or whoever the program sends it to could
+/// write through it for the program's user.
+pub(super) fn opening_flags(directory: bool) -> OpenFlags {
+    let flags = OpenFlags::NO_TERMINAL.union(OpenFlags::NON_BLOCKING);
+    if directory {
+        flags
+            .union(OpenFlags::DIRECTORY)
+            .union(OpenFlags::ABSOLUTE_LINKS_LEAVE)
+            .union(OpenFlags::WRITES_BY_USER)
+    } else {
+        flags
     }
 }

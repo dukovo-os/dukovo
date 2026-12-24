@@ -13,13 +13,13 @@
 //! status, a directory's entries) writes it into the program's own buffer,
 //! which then gets the Linux record in its place.
 
-use radix_abi::capability::{self, Rights};
+use radix_abi::capability::{self, Rights, SlotFlags};
 use radix_abi::directory::{self, FileKind, FileStatus, OpenFlags, PathFlags};
 use radix_abi::errors::Kernel;
 use radix_abi::process::{self, LimitKind};
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_PROCESS};
 use radix_abi::{Status, UserBuffer, file};
-use radix_cap::ObjectKind;
+use radix_cap::{Derivation, ObjectKind, SlotRef};
 use radix_hal::UserMode;
 use radix_linux::errno::{
     EACCES, EBADF, EFAULT, EINVAL, EISDIR, EMFILE, ENODEV, ENOENT, ENOTDIR, EOPNOTSUPP, ERANGE,
@@ -34,21 +34,19 @@ use super::namespaces::{self, Subject};
 use super::paths::{self, Place};
 use super::{Error, Result, copy_in, copy_out, fail, is, method, results};
 use crate::Arch;
+use crate::caps;
 use crate::sched::ThreadRef;
-use crate::user::UserRef;
-use crate::user::files::{self as native, Buffers, Paths, directory_call, free_slot};
+use crate::user::files::{self as native, Buffers, Paths, SlotClaim, claim_slot, directory_call};
+use crate::user::memory::cap_rights;
 use crate::user::methods::Answer;
 use crate::user::objects;
+use crate::user::{UserRef, cap_error};
 
 /// `creat`'s flags: O_CREAT | O_WRONLY | O_TRUNC.
 pub const CREAT_FLAGS: u64 = 0o1101;
 
 /// AT_SYMLINK_NOFOLLOW, which `lstat` is `newfstatat` with.
 pub const NO_FOLLOW: u64 = flags::AT_SYMLINK_NOFOLLOW as u64;
-
-/// How many times a new descriptor is looked for again when another
-/// thread took the one found first.
-pub(super) const TAKEN_TRIES: usize = 8;
 
 /// `user`'s process's soft RLIMIT_NOFILE, as it was set.
 pub(super) fn file_limit(user: &UserRef) -> u64 {
@@ -61,14 +59,11 @@ pub(super) fn descriptor_limit(user: &UserRef) -> u32 {
     u32::try_from(file_limit(user)).unwrap_or(u32::MAX).min(process::MAX_SLOTS - SLOT_FD_BASE)
 }
 
-/// The lowest free descriptor of `user`'s process from `min`, below its
-/// RLIMIT_NOFILE: its slot, or EMFILE.
-pub fn free_descriptor(user: &UserRef, min: u32) -> Result<u32> {
+/// Claims the lowest free descriptor of `user`'s process from `min`, below
+/// its RLIMIT_NOFILE, or fails with EMFILE.
+pub(super) fn claim_descriptor(user: &UserRef, min: u32) -> Result<SlotClaim<'_>> {
     let end = SLOT_FD_BASE + descriptor_limit(user);
-    match free_slot(user, SLOT_FD_BASE.saturating_add(min), end) {
-        Some(slot) => Ok(slot),
-        None => fail(EMFILE),
-    }
+    claim_slot(user, SLOT_FD_BASE.saturating_add(min), end).ok_or(Error::Errno(EMFILE))
 }
 
 /// Grows `user`'s capability space to reach `slot`, as the C library does
@@ -91,6 +86,23 @@ pub(super) fn rights_of(me: &ThreadRef, user: &UserRef, slot: u32) -> Result<Rig
     }
 }
 
+/// Puts a copy of the capability in `from` with `rights` in the empty slot
+/// `to`, closed on exec if `close_on_exec`. The flag comes with the copy,
+/// so that no `fork` of another thread gives a child one without it.
+pub(super) fn derive(
+    user: &UserRef,
+    from: u32,
+    to: u32,
+    rights: Rights,
+    close_on_exec: bool,
+) -> Result<()> {
+    let (from, to) = (SlotRef::new(user.cspace, from), SlotRef::new(user.cspace, to));
+    let how = Derivation::with_rights(cap_rights(rights));
+    let flags = if close_on_exec { SlotFlags::CLOSE_ON_EXEC } else { SlotFlags::NONE };
+    caps::derive_flagged(from, to, how, flags.bits() as u8)
+        .map_err(|err| Error::Native(cap_error(err)))
+}
+
 /// Whether a call failed with `status` because its capability is of
 /// another kind than the call is for: a file's method on a directory, or
 /// the other way round (`no_such_method`, radix-ipc(7)).
@@ -103,24 +115,17 @@ pub(super) fn descriptor(slot: u32) -> u64 {
     u64::from(slot - SLOT_FD_BASE)
 }
 
-/// Runs `f` on a new descriptor's slot, again on another if a thread of
-/// the process took the first in the meantime (the method fails with
-/// `occupied`), as Linux hands out descriptors one at a time.
+/// Runs `f` on a new descriptor's slot, which no other call of the process
+/// fills meanwhile, however long `f` waits: Linux sets a call's descriptor
+/// aside before the call does its work too, so that a file is not made, nor
+/// a connection taken, for a descriptor another thread has by then.
 pub(super) fn into_free<T>(
     user: &UserRef,
     min: u32,
-    mut f: impl FnMut(u32) -> Result<T>,
+    f: impl FnOnce(u32) -> Result<T>,
 ) -> Result<T> {
-    let mut tries = 0;
-    loop {
-        let slot = free_descriptor(user, min)?;
-        match f(slot) {
-            Err(Error::Native(status)) if is(status, Kernel::Occupied) && tries < TAKEN_TRIES => {
-                tries += 1;
-            }
-            done => return done,
-        }
-    }
+    let claim = claim_descriptor(user, min)?;
+    f(claim.slot())
 }
 
 /// The kind of object in `user`'s slot `slot`.
@@ -464,18 +469,9 @@ fn open_descriptor(me: &ThreadRef, user: &UserRef, fd: u64, open: &Opening) -> R
         return fail(EACCES);
     }
     let keep = Rights(rights.0 & !access.0).union(asked);
-    let slot = into_free(user, 0, |slot| {
-        let args = capability::DeriveArgs { to: slot, rights: keep, badge: 0 };
-        method(me, user, from, capability::DERIVE, args.encode()).map(|_| slot)
-    })?;
-    if open.native.close_on_exec {
-        let args = capability::FlagsArgs { set: true, flags: capability::SlotFlags::CLOSE_ON_EXEC };
-        if let Err(err) = method(me, user, slot, capability::FLAGS, args.encode()) {
-            delete(me, user, slot);
-            return Err(err);
-        }
-    }
-    Ok(slot)
+    into_free(user, 0, |slot| {
+        derive(user, from, slot, keep, open.native.close_on_exec).map(|()| slot)
+    })
 }
 
 /// Opens `path`, from `dirfd`, as `openat` with the Linux flags
@@ -798,45 +794,51 @@ pub fn fstat(me: &ThreadRef, user: &UserRef, fd: u64, buffer: u64) -> Result<u64
     put_stat(buffer)
 }
 
-/// `fstatfs`: the filesystem of what the descriptor holds, as Dukovo's C
-/// library's `fstatvfs` asks: a directory's `info`, or a file's
-/// `filesystem_info`, written as `struct statfs`.
-pub fn fstatfs(me: &ThreadRef, user: &UserRef, fd: u64, buffer: u64) -> Result<u64> {
-    let slot = paths::slot_of(fd)?;
-    let info = if kind_of(user, slot)? == ObjectKind::Directory {
-        let words = results(me, user, slot, directory::INFO, [0; 8])?;
-        let r = directory::InfoResults::decode(&words)?;
-        (r.filesystem, r.flags, r.block_size, r.blocks, r.free, r.files, r.free_files)
-    } else {
-        let words = results(me, user, slot, file::FILESYSTEM_INFO, [0; 8])?;
-        let r = file::FilesystemInfoResults::decode(&words)?;
-        (r.filesystem, r.flags, r.block_size, r.blocks, r.free, r.files, r.free_files)
-    };
-    let (kind, mount, block_size, blocks, free, files, free_files) = info;
+/// `fstatfs`: the filesystem of what the descriptor holds.
+pub fn fstatfs(user: &UserRef, fd: u64, buffer: u64) -> Result<u64> {
+    put_statfs(&filesystem_in(user, paths::slot_of(fd)?)?, buffer)
+}
+
+/// `statfs`: the filesystem of what the path leads to, which is looked up
+/// and not opened, as Linux does: a file need not be the caller's to read,
+/// and nothing hears of a pipe or a device being opened.
+pub fn statfs(me: &ThreadRef, user: &UserRef, address: u64, buffer: u64) -> Result<u64> {
+    let path = paths::read(address)?;
+    let info = following(
+        user,
+        paths::AT_FDCWD,
+        &path,
+        false,
+        |fd| filesystem_in(user, linked_slot(user, fd)?),
+        |subject, namespace| {
+            namespaces::with_file(me, user, subject, namespace, |slot| filesystem_in(user, slot))
+        },
+        |place| {
+            on_object(user, place.slot, |found| native::filesystem_of(found, Some(&place.path)))
+        },
+    )?;
+    put_statfs(&info, buffer)
+}
+
+/// The filesystem of what `slot` holds.
+fn filesystem_in(user: &UserRef, slot: u32) -> Result<directory::InfoResults> {
+    on_object(user, slot, |found| native::filesystem_of(found, None))
+}
+
+/// Writes `info` as Linux's `struct statfs` at `buffer`.
+fn put_statfs(info: &directory::InfoResults, buffer: u64) -> Result<u64> {
     let info = records::FsInfo {
-        kind: kind as u8,
-        read_only: mount.contains(directory::MountFlags::READ_ONLY),
-        block_size,
-        blocks,
-        free,
-        files,
-        free_files,
+        kind: info.filesystem as u8,
+        read_only: info.flags.contains(directory::MountFlags::READ_ONLY),
+        block_size: info.block_size,
+        blocks: info.blocks,
+        free: info.free,
+        files: info.files,
+        free_files: info.free_files,
     };
     let mut out = [0u8; records::STATFS_SIZE];
     records::put_statfs(&info, &mut out);
     super::copy_out(buffer, &out).map(|()| 0)
-}
-
-/// `statfs`: [`fstatfs`] of what the path names, opened for the length of
-/// the call to read without waiting, as Dukovo's C library's `statvfs`
-/// opens it.
-pub fn statfs(me: &ThreadRef, user: &UserRef, address: u64, buffer: u64) -> Result<u64> {
-    let path = paths::read(address)?;
-    let how = flags::O_NONBLOCK | flags::O_NOCTTY | flags::O_CLOEXEC;
-    let slot = open_path(me, user, paths::AT_FDCWD, &path, how)?;
-    let done = fstatfs(me, user, descriptor(slot), buffer);
-    delete(me, user, slot);
-    done
 }
 
 /// Writes the status of what `slot` holds into the program's `buffer`,
@@ -1029,7 +1031,12 @@ pub fn getdents64(user: &UserRef, fd: u64, buffer: u64, size: u64) -> Result<u64
     if *offset == DOTDOT_CURSOR && out.put(b"..", LISTING_CURSOR, records::DT_DIR) {
         *offset = LISTING_CURSOR;
     }
-    if *offset != DOTDOT_CURSOR {
+    if *offset == DOTDOT_CURSOR {
+        // An empty answer would read as the end.
+        if out.used == 0 {
+            return fail(EINVAL);
+        }
+    } else {
         let from = if *offset == LISTING_CURSOR { 0 } else { *offset };
         let (mut next, mut full) = (None, false);
         let listed = crate::user::files::list_with(user, slot, from, &mut |after, name, kind| {

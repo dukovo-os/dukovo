@@ -258,6 +258,17 @@ where
         self
     }
 
+    /// Takes a drop onto a row or onto the list as a whole, never between
+    /// two rows, for a list whose order is not the person's, as files by
+    /// name are. A row takes it over all its height where `.accepts` says
+    /// so; else, and beside the rows, it goes to `Place::End` and the
+    /// whole list is outlined.
+    #[must_use]
+    pub fn unordered_drops(mut self) -> Self {
+        self.source.drag.unordered();
+        self
+    }
+
     /// The operations the list supports as a drop target; all three when
     /// not given.
     #[must_use]

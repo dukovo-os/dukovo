@@ -13,6 +13,12 @@
 //! full are dropped and the next receive fails with ENOBUFS, unless the
 //! socket asked for NETLINK_NO_ENOBUFS.
 //!
+//! All the sockets together hold at most [`HELD_MAX`], and there are at
+//! most [`SOCKETS_MAX`]: linuxd has little memory that a container at its
+//! limit cannot take. Past that, the socket that holds the most loses what
+//! it holds, as if its own buffer had been full, so that programs that ask
+//! and never receive cost no other its answers.
+//!
 //! The rules of `bind`, `connect` and the options follow
 //! `net/netlink/af_netlink.c` and `net/core/sock.c`; where a rule is
 //! Linux's alone, the function says which.
@@ -20,7 +26,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use super::answer::{Dump, Reply, Sender};
+use super::answer::{Dump, Reply, Sender, cost};
 use super::space::Space;
 
 pub(super) mod checkpoint;
@@ -39,6 +45,13 @@ const RCVBUF_MIN: i32 = 2_304;
 /// bookkeeping of a datagram (SKB_WITH_OVERHEAD(32768)).
 const DATAGRAM_MIN: usize = 3_776;
 const DATAGRAM_MAX: usize = 32_448;
+
+/// The most the sockets hold together, by [`cost`]: with the texts of open
+/// files (`fs::handles`), well below the memory a container's domain sets
+/// aside for linuxd.
+const HELD_MAX: usize = 1 << 20;
+/// The most sockets open at once.
+const SOCKETS_MAX: usize = 1024;
 
 /// SOL_SOCKET and SOL_NETLINK.
 const SOL_SOCKET: i32 = 1;
@@ -123,6 +136,8 @@ pub(super) struct Caller {
     /// The process's machine number, which names its files in
     /// `/processes`; 0 where it is not known.
     pub machine: u64,
+    /// Whether it is the machine's root, which no process of a container
+    /// is.
     pub root: bool,
 }
 
@@ -211,6 +226,20 @@ impl Socket {
             return;
         }
         self.push(datagram);
+    }
+
+    /// What the socket holds of its answers counts as.
+    fn held(&self) -> usize {
+        // Each queued datagram costs what `cost` says.
+        self.queued
+            + self.queue.len() * cost([&Vec::new()])
+            + self.dump.as_ref().map_or(0, Dump::held)
+    }
+
+    /// Lets go of the answers it holds, which the next receive is told.
+    fn lose(&mut self) {
+        (self.queue, self.queued, self.dump) = (VecDeque::new(), 0, None);
+        self.overrun = true;
     }
 
     fn push(&mut self, datagram: Vec<u8>) {
@@ -345,10 +374,10 @@ fn buffer(requested: i32, minimum: i32) -> i32 {
 pub(super) struct Prepared {
     /// Who the answers go to.
     pub sender: Sender,
-    /// The machine number of the process whose `/processes/<n>/net` lists
-    /// the routes of the socket's space: the caller's, else the one that
-    /// made the socket.
-    pub process: u64,
+    /// The machine numbers of the processes most likely to be in the
+    /// socket's space, whose routes and counters are read from the files of
+    /// one that is: the caller, and the one that made the socket.
+    pub processes: [u64; 2],
     /// The largest datagram the socket may send, with Linux's 32 bytes
     /// of overhead left out.
     pub sndbuf: usize,
@@ -362,19 +391,49 @@ pub(super) struct Prepared {
 pub(super) struct Table {
     sockets: BTreeMap<u64, Socket>,
     last: u64,
+    /// What the sockets hold together ([`Socket::held`]).
+    held: usize,
 }
 
 impl Table {
     /// Makes a socket of `kind` (SOCK_RAW or SOCK_DGRAM) that was made as
-    /// `origin` says, and gives its number, which is never used again.
-    pub fn create(&mut self, kind: i32, origin: Origin) -> u64 {
+    /// `origin` says, and gives its number, which is never used again:
+    /// ENFILE when there are too many.
+    pub fn create(&mut self, kind: i32, origin: Origin) -> Result<u64, i32> {
+        if self.sockets.len() >= SOCKETS_MAX {
+            return Err(libc::ENFILE);
+        }
         self.last += 1;
         self.sockets.insert(self.last, Socket::new(kind, origin));
-        self.last
+        Ok(self.last)
     }
 
     pub fn remove(&mut self, id: u64) {
-        self.sockets.remove(&id);
+        if let Some(socket) = self.sockets.remove(&id) {
+            self.held -= socket.held();
+        }
+    }
+
+    /// Has `change` act on the answers socket `id` holds, and then takes
+    /// away those of the sockets that hold the most until all of them hold
+    /// no more than they may.
+    fn answers<T>(&mut self, id: u64, change: impl FnOnce(&mut Socket) -> T) -> Result<T, i32> {
+        let socket = self.get(id)?;
+        let before = socket.held();
+        let changed = change(socket);
+        self.held = self.held - before + self.get(id)?.held();
+        self.lose_most();
+        Ok(changed)
+    }
+
+    fn lose_most(&mut self) {
+        while self.held > HELD_MAX {
+            let Some(most) = self.sockets.values_mut().max_by_key(|socket| socket.held()) else {
+                return;
+            };
+            self.held -= most.held();
+            most.lose();
+        }
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -469,12 +528,14 @@ impl Table {
 
     /// What `netlink_connect` and `netlink_sendmsg` make of a
     /// destination: only the kernel is there to talk to. Whoever may not
-    /// change the network is refused anything else with EPERM, as Linux
-    /// refuses it without CAP_NET_ADMIN; for whoever may, a number that
-    /// no socket has is refused as Linux refuses it at the send. Gives
-    /// whether the kernel is the destination, and not a group.
-    fn check_destination(caller: &Caller, to: NlAddress) -> Result<bool, i32> {
-        if (to.pid != 0 || to.groups != 0) && !caller.root {
+    /// change the socket's network is refused anything else with EPERM, as
+    /// Linux refuses it without CAP_NET_ADMIN over it; for whoever may, a
+    /// number that no socket has is refused as Linux refuses it at the
+    /// send. Gives whether the kernel is the destination, and not a group.
+    fn check_destination(&mut self, id: u64, caller: &Caller, to: NlAddress) -> Result<bool, i32> {
+        let space = self.get(id)?.origin.space.as_ref();
+        let may = space.map_or(caller.root, |space| space.control());
+        if (to.pid != 0 || to.groups != 0) && !may {
             return Err(libc::EPERM);
         }
         if to.pid != 0 {
@@ -486,8 +547,7 @@ impl Table {
     /// connect(2): to the kernel, which is the only peer; a socket not
     /// bound yet is bound.
     pub fn connect(&mut self, id: u64, caller: &Caller, to: NlAddress) -> Result<(), i32> {
-        self.get(id)?;
-        Table::check_destination(caller, to)?;
+        self.check_destination(id, caller, to)?;
         self.autobind(id, caller)
     }
 
@@ -514,7 +574,7 @@ impl Table {
             return Err(libc::ENETDOWN);
         }
         let delivers = match destination {
-            Some(to) => Table::check_destination(caller, to)?,
+            Some(to) => self.check_destination(id, caller, to)?,
             None => true,
         };
         self.autobind(id, caller)?;
@@ -527,21 +587,17 @@ impl Table {
                 cap_ack: socket.has(NETLINK_CAP_ACK),
                 dump_running: socket.dump.is_some(),
             },
-            process: if caller.machine != 0 { caller.machine } else { socket.origin.process },
+            processes: [caller.machine, socket.origin.process],
             // A buffer is never smaller than SNDBUF_MIN.
             sndbuf: socket.sndbuf.saturating_sub(32) as usize,
             delivers,
         })
     }
 
-    /// Queues the answers of a send on socket `id`, and starts the list
-    /// one asks for.
-    pub fn deliver(&mut self, id: u64, replies: Vec<Reply>) -> Result<(), i32> {
-        let socket = self.get(id)?;
-        for reply in replies {
-            socket.apply(reply);
-        }
-        Ok(())
+    /// Queues an answer to a send on socket `id`, or starts the list it
+    /// asked for.
+    pub fn deliver(&mut self, id: u64, reply: Reply) -> Result<(), i32> {
+        self.answers(id, |socket| socket.apply(reply))
     }
 
     /// The next datagram of socket `id`: the queue's first, which stays
@@ -550,21 +606,22 @@ impl Table {
     /// never waits; a datagram dropped for want of room is ENOBUFS,
     /// once.
     pub fn receive(&mut self, id: u64, offered: usize, peek: bool) -> Result<Vec<u8>, i32> {
-        let socket = self.get(id)?;
-        if std::mem::take(&mut socket.overrun) {
-            return Err(libc::ENOBUFS);
-        }
-        let datagram = if peek {
-            socket.queue.front().cloned()
-        } else {
-            let taken = socket.queue.pop_front();
-            socket.queued -= taken.as_ref().map_or(0, Vec::len);
-            taken
-        };
-        let datagram = datagram.ok_or(libc::EAGAIN)?;
-        socket.max_receive = socket.max_receive.max(offered).min(DATAGRAM_MAX);
-        socket.pump();
-        Ok(datagram)
+        self.answers(id, |socket| {
+            if std::mem::take(&mut socket.overrun) {
+                return Err(libc::ENOBUFS);
+            }
+            let datagram = if peek {
+                socket.queue.front().cloned()
+            } else {
+                let taken = socket.queue.pop_front();
+                socket.queued -= taken.as_ref().map_or(0, Vec::len);
+                taken
+            };
+            let datagram = datagram.ok_or(libc::EAGAIN)?;
+            socket.max_receive = socket.max_receive.max(offered).min(DATAGRAM_MAX);
+            socket.pump();
+            Ok(datagram)
+        })?
     }
 
     /// setsockopt(2) with the int `value` the call gave, if its length
@@ -618,6 +675,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::netlink::space::FakeSpace;
 
     fn caller(process: u64) -> Caller {
         Caller { process, machine: 0, root: false }
@@ -630,7 +688,7 @@ mod tests {
     #[test]
     fn a_socket_binds_to_its_process_number() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         table.bind(id, &caller(4242), kernel(0)).unwrap();
         assert_eq!(table.name(id), Ok(kernel_named(4242, 0)));
     }
@@ -642,9 +700,9 @@ mod tests {
     #[test]
     fn a_second_socket_of_a_process_takes_a_number_counting_down_from_minus_4096() {
         let mut table = Table::default();
-        let first = table.create(3, Origin::default());
-        let second = table.create(3, Origin::default());
-        let third = table.create(3, Origin::default());
+        let first = table.create(3, Origin::default()).unwrap();
+        let second = table.create(3, Origin::default()).unwrap();
+        let third = table.create(3, Origin::default()).unwrap();
         for id in [first, second, third] {
             table.bind(id, &caller(100), kernel(0)).unwrap();
         }
@@ -655,10 +713,10 @@ mod tests {
     #[test]
     fn a_number_is_free_again_when_its_socket_is_gone() {
         let mut table = Table::default();
-        let first = table.create(3, Origin::default());
+        let first = table.create(3, Origin::default()).unwrap();
         table.bind(first, &caller(100), kernel(0)).unwrap();
         table.remove(first);
-        let second = table.create(3, Origin::default());
+        let second = table.create(3, Origin::default()).unwrap();
         table.bind(second, &caller(100), kernel(0)).unwrap();
         assert_eq!(table.name(second).unwrap().pid, 100);
     }
@@ -666,8 +724,8 @@ mod tests {
     #[test]
     fn a_number_that_is_asked_for_and_taken_is_in_use() {
         let mut table = Table::default();
-        let first = table.create(3, Origin::default());
-        let second = table.create(3, Origin::default());
+        let first = table.create(3, Origin::default()).unwrap();
+        let second = table.create(3, Origin::default()).unwrap();
         table.bind(first, &caller(1), NlAddress { pid: 77, groups: 0 }).unwrap();
         let taken = table.bind(second, &caller(1), NlAddress { pid: 77, groups: 0 });
         assert_eq!(taken, Err(libc::EADDRINUSE));
@@ -677,7 +735,7 @@ mod tests {
     #[test]
     fn a_bound_socket_keeps_its_number_and_takes_new_groups() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         table.bind(id, &caller(5), kernel(0)).unwrap();
         assert_eq!(table.bind(id, &caller(5), NlAddress { pid: 6, groups: 0 }), Err(libc::EINVAL));
         // Binding with number 0 to a socket that has one is also a
@@ -690,7 +748,7 @@ mod tests {
     #[test]
     fn connecting_binds_and_only_the_kernel_is_there_to_connect_to() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         table.connect(id, &caller(9), kernel(0)).unwrap();
         assert_eq!(table.name(id).unwrap().pid, 9);
         let someone = NlAddress { pid: 5, groups: 0 };
@@ -698,6 +756,13 @@ mod tests {
         let root = Caller { process: 9, machine: 0, root: true };
         assert_eq!(table.connect(id, &root, someone), Err(libc::ECONNREFUSED));
         assert_eq!(table.connect(id, &root, kernel(1)), Ok(()));
+        // In a network space, whoever made the socket with the right to
+        // change it.
+        for (control, refused) in [(true, libc::ECONNREFUSED), (false, libc::EPERM)] {
+            let space: Arc<dyn Space> = Arc::new(FakeSpace::new(control));
+            let id = table.create(3, Origin { space: Some(space), process: 9 }).unwrap();
+            assert_eq!(table.connect(id, &caller(9), someone), Err(refused));
+        }
     }
 
     #[test]
@@ -713,6 +778,12 @@ mod tests {
         table.get_option(id, level, name, room)
     }
 
+    fn deliver(table: &mut Table, id: u64, replies: Vec<Reply>) {
+        for reply in replies {
+            table.deliver(id, reply).unwrap();
+        }
+    }
+
     fn datagrams(bytes: &[u8], count: usize) -> Vec<Reply> {
         (0..count).map(|_| Reply::Datagram(bytes.to_vec())).collect()
     }
@@ -724,7 +795,7 @@ mod tests {
     #[test]
     fn socket_options_report_what_the_socket_is() {
         let mut table = Table::default();
-        let id = table.create(2, Origin::default());
+        let id = table.create(2, Origin::default()).unwrap();
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_TYPE, 4)), 2);
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_PROTOCOL, 4)), 0);
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_DOMAIN, 4)), 16);
@@ -736,7 +807,7 @@ mod tests {
     #[test]
     fn a_socket_option_is_cut_to_the_room_it_is_given() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         assert_eq!(get(&mut table, id, SOL_SOCKET, SO_TYPE, 8), Ok(3i32.to_ne_bytes().to_vec()));
         assert_eq!(get(&mut table, id, SOL_SOCKET, SO_TYPE, 1), Ok(vec![3u8]));
         assert_eq!(get(&mut table, id, SOL_SOCKET, SO_TYPE, 0), Ok(Vec::new()));
@@ -745,7 +816,7 @@ mod tests {
     #[test]
     fn buffer_sizes_are_set_and_forced_by_whoever_may() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         let root = Caller { process: 1, machine: 0, root: true };
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
@@ -763,7 +834,7 @@ mod tests {
     #[test]
     fn an_int_option_with_no_int_is_invalid_for_a_socket_and_off_for_netlink() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         assert_eq!(table.set_option(id, SOL_SOCKET, SO_PASSCRED, None, &user), Err(libc::EINVAL));
         assert_eq!(table.set_option(id, SOL_SOCKET, 999, None, &user), Err(libc::EINVAL));
@@ -774,7 +845,7 @@ mod tests {
     #[test]
     fn netlink_flags_are_remembered_and_the_rest_are_not_options() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         for name in NETLINK_FLAGS {
             assert_eq!(number(get(&mut table, id, SOL_NETLINK, name, 4)), 0);
@@ -793,7 +864,7 @@ mod tests {
     #[test]
     fn a_membership_is_a_group_from_one_to_the_last() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         table.bind(id, &user, kernel(0)).unwrap();
         for group in [0, GROUPS + 1, -1] {
@@ -813,7 +884,7 @@ mod tests {
     #[test]
     fn options_every_socket_takes_are_taken_and_read_as_zero() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         for name in IGNORED {
             table.set_option(id, SOL_SOCKET, name, Some(1), &caller(1)).unwrap();
             assert_eq!(number(get(&mut table, id, SOL_SOCKET, name, 4)), 0);
@@ -823,12 +894,12 @@ mod tests {
     #[test]
     fn what_cannot_be_queued_is_dropped_and_the_next_receive_fails_once() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
         let datagram = vec![7u8; 1_500];
         // The queue takes datagrams while it is not over the buffer.
-        table.deliver(id, datagrams(&datagram, 3)).unwrap();
+        deliver(&mut table, id, datagrams(&datagram, 3));
         assert_eq!(table.get(id).unwrap().queue.len(), 2);
         assert_eq!(table.receive(id, 4096, false), Err(libc::ENOBUFS));
         assert_eq!(table.receive(id, 4096, false), Ok(datagram.clone()));
@@ -838,21 +909,21 @@ mod tests {
     #[test]
     fn a_socket_that_wants_no_enobufs_loses_the_answer_without_an_error() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
         table.set_option(id, SOL_NETLINK, NETLINK_NO_ENOBUFS, Some(1), &user).unwrap();
-        table.deliver(id, datagrams(&[7u8; 1_500], 3)).unwrap();
+        deliver(&mut table, id, datagrams(&[7u8; 1_500], 3));
         assert_eq!(table.receive(id, 4096, false).map(|datagram| datagram.len()), Ok(1_500));
     }
 
     #[test]
     fn the_error_of_a_drop_is_read_and_cleared_by_so_error() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         let user = caller(1);
         table.set_option(id, SOL_SOCKET, SO_RCVBUF, Some(1), &user).unwrap();
-        table.deliver(id, datagrams(&[7u8; 1_500], 3)).unwrap();
+        deliver(&mut table, id, datagrams(&[7u8; 1_500], 3));
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_ERROR, 4)), libc::ENOBUFS);
         assert_eq!(number(get(&mut table, id, SOL_SOCKET, SO_ERROR, 4)), 0);
     }
@@ -860,9 +931,9 @@ mod tests {
     #[test]
     fn an_empty_queue_is_eagain_and_a_peek_leaves_the_datagram() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         assert_eq!(table.receive(id, 100, false), Err(libc::EAGAIN));
-        table.deliver(id, vec![Reply::Datagram(vec![1, 2, 3])]).unwrap();
+        table.deliver(id, Reply::Datagram(vec![1, 2, 3])).unwrap();
         assert_eq!(table.receive(id, 100, true), Ok(vec![1, 2, 3]));
         assert_eq!(table.receive(id, 100, false), Ok(vec![1, 2, 3]));
         assert_eq!(table.receive(id, 100, false), Err(libc::EAGAIN));
@@ -870,9 +941,51 @@ mod tests {
     }
 
     #[test]
+    fn the_answers_of_all_sockets_are_bounded_and_whoever_holds_the_most_loses_theirs() {
+        let mut table = Table::default();
+        let patient = table.create(3, Origin::default()).unwrap();
+        deliver(&mut table, patient, datagrams(&[1u8; 4096], 1));
+        // A hundred that are sent as much as their buffers take and never
+        // receive, in datagrams and in lists.
+        let mut greedy = Vec::new();
+        for turn in 0..100 {
+            let id = table.create(3, Origin::default()).unwrap();
+            greedy.push(id);
+            if turn % 2 == 0 {
+                deliver(&mut table, id, datagrams(&[7u8; 1_500], 100));
+            } else {
+                let dump = Dump::from_parts(vec![vec![7u8; 384]; 1_000].into(), None);
+                table.deliver(id, Reply::Dump { dump, busy: Vec::new() }).unwrap();
+            }
+            let held: usize = table.sockets.values().map(Socket::held).sum();
+            assert_eq!(table.held, held);
+            assert!(held <= HELD_MAX, "{held}");
+        }
+        assert_eq!(table.receive(patient, 4096, false), Ok(vec![1u8; 4096]));
+        // What was taken away is told once, as an answer that found no room.
+        let lost = |table: &mut Table, id| table.receive(id, 4096, false) == Err(libc::ENOBUFS);
+        let losers: Vec<u64> = greedy.iter().copied().filter(|&id| lost(&mut table, id)).collect();
+        assert!(losers.len() > 90, "{}", losers.len());
+        assert_eq!(table.receive(losers[0], 4096, false), Err(libc::EAGAIN));
+        greedy.iter().for_each(|&id| table.remove(id));
+        assert_eq!(table.held, 0);
+    }
+
+    #[test]
+    fn there_are_only_so_many_sockets() {
+        let mut table = Table::default();
+        for _ in 0..SOCKETS_MAX {
+            table.create(3, Origin::default()).unwrap();
+        }
+        assert_eq!(table.create(3, Origin::default()), Err(libc::ENFILE));
+        table.remove(1);
+        assert_eq!(table.create(3, Origin::default()), Ok(SOCKETS_MAX as u64 + 1));
+    }
+
+    #[test]
     fn a_socket_that_is_not_there_is_not_a_socket() {
         let mut table = Table::default();
-        let id = table.create(3, Origin::default());
+        let id = table.create(3, Origin::default()).unwrap();
         assert!(table.contains(id));
         table.remove(id);
         assert!(!table.contains(id));

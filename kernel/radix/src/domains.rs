@@ -30,8 +30,9 @@
 //!   disk: a thread waits before a request until the slowest allows it.
 //!   While any domain has a weight other than the default, each disk
 //!   serves the domains whose requests wait for it in proportion to their
-//!   weights, flattened along the tree ([`Domain::flat_io_weight`]), as
-//!   `io.weight` shares a disk out;
+//!   weights, level by level down the tree ([`Domain::io_path`]), as
+//!   `io.weight` shares a disk out: a weight counts among the domains
+//!   beside it alone;
 //! - a CPU quota (ADR 0940), as Linux's `cpu.max` and `cpu.max.burst`:
 //!   at most a quota of CPU time in each period for its threads and those
 //!   of the domains below it together ([`radix_sched::bandwidth`]); a CPU
@@ -79,7 +80,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use radix_block::share::Rate;
 use radix_cap::ObjectId;
-use radix_mm::{FRAMES, Flags, HEAP, Kmalloc, MAX_NODES};
+use radix_mm::{FRAMES, Flags, HEAP, Kmalloc, MAX_NODES, PAGE_SIZE};
 use radix_sched::bandwidth::{
     Bandwidth, Counts, PERIOD_DEFAULT_NS, PERIOD_MAX_NS, PERIOD_MIN_NS, Quota, QuotaError,
 };
@@ -87,6 +88,7 @@ use radix_sched::cpuset::{WORDS, narrow_mask};
 use radix_sched::{CpuSet, DOMAIN_WEIGHT_DEFAULT, DOMAIN_WEIGHT_MAX, NICE_0_WEIGHT};
 use radix_sync::{Once, SpinLock};
 
+use crate::fs::procfs::{LINE_SPECIAL, write_escaped_str};
 use crate::sched::Name;
 
 /// A domain, shared.
@@ -96,7 +98,28 @@ pub type DomainRef = Arc<Domain, Kmalloc>;
 pub const MAX_DEPTH: u8 = 4;
 
 /// Most domains at once.
-pub const MAX_DOMAINS: usize = 256;
+pub const MAX_DOMAINS: usize = 512;
+
+/// How far below the root a service's or a person's own domain is:
+/// `services/NAME`, `people/NAME`. What is deeper, whoever holds that
+/// domain made by dividing it.
+const OWN_DEPTH: u8 = 2;
+
+/// How many of [`MAX_DOMAINS`] what is deeper than [`OWN_DEPTH`] never
+/// takes, so that a service starts and a person signs in whatever others
+/// have made.
+const OWN_KEPT: usize = 128;
+
+/// Most domains below one child of `people`, at every depth together: a
+/// person makes them without asking anybody (ADR 0630).
+const MAX_BELOW_PERSON: usize = radix_abi::resource_domain::PERSON_MAX as usize;
+
+/// How many pages past its limit a domain's server may take it (ADR 0953):
+/// 16 MiB, which Hull's linuxd keeps itself well within, so that a
+/// container whose programs have used all its limit still has its `/proc`.
+/// The rest of the domain is refused as at the limit, whatever the server
+/// has of this.
+pub(crate) const SERVER_RESERVE: u64 = (16 << 20) / PAGE_SIZE as u64;
 
 /// The heaviest disk I/O weight.
 pub const IO_WEIGHT_MAX: u32 = 10_000;
@@ -268,7 +291,7 @@ pub enum DomainError {
     /// A weight out of range, a class more protected than the parent's,
     /// or a tree deeper than [`MAX_DEPTH`].
     InvalidArgument,
-    /// No memory, or [`MAX_DOMAINS`] domains exist already.
+    /// No memory, or as many domains as there is room for ([`has_room`]).
     NoMemory,
 }
 
@@ -285,6 +308,8 @@ impl fmt::Display for DomainError {
 /// A resource domain.
 pub struct Domain {
     id: u32,
+    /// When it was made, in nanoseconds since boot.
+    made_ns: u64,
     /// The id a Linux program in it sees as its cgroup namespace's (ADR
     /// 0634), from the count of the spaces' ids; 0 for the root, whose
     /// programs see Linux's fixed id of the machine's. It is another's
@@ -533,7 +558,8 @@ impl Domain {
     /// Writes its path from the root, whose own name is left out:
     /// `services/sshd`, `people/alice/linux-7`; `system` for the root
     /// itself. A leaf's name alone says little once people's domains hold
-    /// domains of their own (ADR 0630).
+    /// domains of their own (ADR 0630). A name's newline or backslash is
+    /// written escaped, as `/processes` escapes them.
     pub fn write_path(&self, out: &mut dyn fmt::Write) -> fmt::Result {
         if self.depth == 0 {
             return out.write_str(self.name.as_str());
@@ -548,9 +574,15 @@ impl Domain {
             if i > 0 {
                 out.write_char('/')?;
             }
-            out.write_str(domain.name.as_str())?;
+            write_escaped_str(out, domain.name.as_str(), LINE_SPECIAL)?;
         }
         Ok(())
+    }
+
+    /// Writes what tells it from every other domain, one of the same path
+    /// and one of an earlier boot too: its number and when it was made.
+    pub fn write_identity(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        write!(out, "{}-{}", self.id, self.made_ns)
     }
 
     /// Its out-of-memory class.
@@ -631,21 +663,11 @@ impl Domain {
         self.io_weight.load(Ordering::Relaxed)
     }
 
-    /// Its disk I/O weight as the disks share them out: its own, made a
-    /// hundredth larger or smaller for each hundredth that each domain's
-    /// above it is over or under the default. Domains below one parent so
-    /// share in proportion to their own weights, and the domains below
-    /// one of twice the weight have twice as much between them as those
-    /// below its sibling, when as many of each use the disk.
-    pub fn flat_io_weight(&self) -> u64 {
-        let mut weight = u64::from(self.io_weight());
-        let mut above = self.parent.as_deref();
-        while let Some(domain) = above {
-            weight =
-                weight.saturating_mul(u64::from(domain.io_weight())) / u64::from(IO_WEIGHT_DEFAULT);
-            above = domain.parent.as_deref();
-        }
-        weight.max(1)
+    /// The number and the disk I/O weight of each domain from the root down
+    /// to it: what the disks share themselves out by, level by level
+    /// ([`radix_block::share::Shares::arrive`]).
+    pub fn io_path(&self) -> impl Iterator<Item = (u32, u64)> {
+        self.chain_from_root().map(|domain| (domain.id, u64::from(domain.io_weight())))
     }
 
     /// The rates its requests keep to across all disks together.
@@ -769,13 +791,28 @@ impl Domain {
         false
     }
 
+    /// The child of `people` that it is or is below.
+    fn persons(&self) -> Option<&Domain> {
+        self.chain().find(|domain| domain.parent.as_ref().is_some_and(is_people))
+    }
+
     /// Charges `pages` to it and every domain above it, unless that would
     /// pass one of their limits; then nothing is charged.
     pub fn charge(&self, pages: u64) -> Result<(), DomainError> {
+        self.charge_for(pages, false)
+    }
+
+    /// As [`Domain::charge`], for its server's own memory if `server`: that
+    /// may take the domain [`SERVER_RESERVE`] past its own limit, though
+    /// not past the limit of one above it.
+    pub(crate) fn charge_for(&self, pages: u64, server: bool) -> Result<(), DomainError> {
+        let mut past = if server { SERVER_RESERVE } else { 0 };
         let mut at = Some(self);
         while let Some(domain) = at {
             let before = domain.usage.fetch_add(pages, Ordering::AcqRel);
-            if before.saturating_add(pages) > domain.limit.load(Ordering::Relaxed) {
+            let limit = domain.limit.load(Ordering::Relaxed).saturating_add(past);
+            past = 0;
+            if before.saturating_add(pages) > limit {
                 domain.usage.fetch_sub(pages, Ordering::AcqRel);
                 // Undo the domains below this one.
                 let mut undo = Some(self);
@@ -930,8 +967,12 @@ impl Domain {
     /// last one (`sched::queue`). Returns the grant, 0 when the quota is
     /// spent, which throttles it, or `None` if it has no quota.
     pub fn take_grant(&self, now: u64, overrun_ns: u64) -> Option<u64> {
-        let grant = self.cpu.lock_irq().bandwidth.take(now, overrun_ns)?;
+        let mut cpu = self.cpu.lock_irq();
+        let grant = cpu.bandwidth.take(now, overrun_ns)?;
         if grant == 0 {
+            // With the lock held, so that a quota taken away meanwhile
+            // (`set_cpu`) takes the mark with it: left on a domain with no
+            // period to end, it would hold its threads for good.
             self.hold.fetch_or(THROTTLED, Ordering::AcqRel);
         }
         Some(grant)
@@ -960,7 +1001,8 @@ impl Domain {
     /// Gives it the CPU settings `settings` (radix-resource-domain(2)'s
     /// `set_cpu`): a quota or none, and idle or not. Returns whether its
     /// threads may run on, unthrottled: the caller then wakes those its
-    /// throttle held (`user::hold::release`).
+    /// throttle held (`user::hold::release`). It has the CPUs that run its
+    /// threads take their grants anew too (`sched::renew_grants`).
     ///
     /// # Errors
     ///
@@ -1205,6 +1247,7 @@ fn new_domain(
 ) -> Domain {
     Domain {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        made_ns: crate::sched::now_ns(),
         namespace: AtomicU64::new(match &parent {
             None => 0,
             Some(above) if above.shares.load(Ordering::Acquire) => {
@@ -1293,6 +1336,20 @@ pub fn root() -> DomainRef {
     ROOT.get().expect("domains::init runs before anything asks for the root").clone()
 }
 
+/// Whether `list`, the domains there are, has room for one more below
+/// `parent`.
+fn has_room(list: &[DomainRef], parent: &Domain) -> bool {
+    if parent.depth < OWN_DEPTH {
+        return list.len() < MAX_DOMAINS;
+    }
+    let made = list.iter().filter(|domain| domain.depth > OWN_DEPTH).count();
+    let person_has_room = parent.persons().is_none_or(|person| {
+        let below = |domain: &&DomainRef| domain.depth > OWN_DEPTH && domain.is_within(person);
+        list.iter().filter(below).count() < MAX_BELOW_PERSON
+    });
+    made < MAX_DOMAINS - OWN_KEPT && person_has_room
+}
+
 /// Makes a domain below `parent`, named by capability object `object` if
 /// a capability is made for it.
 pub(crate) fn create(
@@ -1313,7 +1370,7 @@ pub(crate) fn create(
     )
     .map_err(|_| DomainError::NoMemory)?;
     let mut list = DOMAINS.lock_irq();
-    let list = list.as_mut().ok_or(DomainError::NoMemory)?;
+    let list = list.as_mut().filter(|list| has_room(list, parent)).ok_or(DomainError::NoMemory)?;
     list.push_within_capacity(domain.clone()).map_err(|_| DomainError::NoMemory)?;
     Ok(domain)
 }

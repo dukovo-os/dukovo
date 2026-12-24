@@ -13,7 +13,8 @@
 //! they are heard while the UI thread runs a long command. Both threads
 //! wait on the one connection: the backend lets one of them read only
 //! once every thread that prepared to read has read or let go, and the
-//! reader puts each event in its object's queue.
+//! reader puts each event in its object's queue. So a thread looks at its
+//! queue once it has prepared to read, and only then waits (`begin_read`).
 //!
 //! Each buffer is a memory file and a pool of its own (ADR 1079). Where
 //! windowd maps pools read-only (version 2 of the frame clock), the file
@@ -34,7 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sysapi::memory::{MemoryFile, SealedMapping};
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
-use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool, wl_surface};
+use wayland_client::protocol::{wl_buffer, wl_region, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
@@ -42,7 +43,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_surface;
 use window_protocols::client::SurfaceAcks;
 
-use super::{dispatching, gone};
+use super::{begin_read, dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
 use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
 use crate::{Event, Interest, PlatformError, Rect, WindowId};
@@ -177,6 +178,8 @@ pub(super) type Doors = Arc<Mutex<BTreeMap<WindowId, Surfaces>>>;
 #[derive(Debug)]
 pub(super) struct Offered {
     pub(super) shm: wl_shm::WlShm,
+    /// All of any surface: what a window whose frames are opaque covers.
+    pub(super) whole: wl_region::WlRegion,
     pub(super) single_pixels:
         Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
     /// The presentation global, where its times are of the monotonic
@@ -235,6 +238,9 @@ struct Drawing {
     reserve: Option<(u32, u32)>,
     /// The buffer of one color the window shows, if it does.
     single: Option<wl_buffer::WlBuffer>,
+    /// Whether the window server was told that the window covers all
+    /// under it.
+    covers: Cell<bool>,
     /// The slot of the last canvas, until its commit.
     lent: Option<usize>,
     /// The slot of the last spare, until it caught up.
@@ -253,6 +259,7 @@ impl Drawing {
             picture_behind: false,
             reserve: None,
             single: None,
+            covers: Cell::new(false),
             lent: None,
             spare: None,
             waiting: false,
@@ -444,14 +451,7 @@ fn span(rows: &std::ops::Range<u32>, stride: usize) -> std::ops::Range<usize> {
 impl Presenter for WaylandPresenter {
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
         self.reading = None;
-        let reading = loop {
-            self.queue.dispatch_pending(&mut self.drawn).map_err(dispatching)?;
-            // A queue that holds events cannot be read until they are
-            // dispatched.
-            if let Some(reading) = self.queue.prepare_read() {
-                break reading;
-            }
-        };
+        let reading = begin_read(&mut self.queue, &mut self.drawn)?;
         let sent = match self.connection.flush() {
             Ok(()) => true,
             Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => false,
@@ -523,6 +523,7 @@ impl Presenter for WaylandPresenter {
     fn commit(&mut self, window: WindowId, commit: &Commit<'_>) -> Result<(), PlatformError> {
         let handle = self.queue.handle();
         let presentation = self.drawn.offered.presentation.clone();
+        let whole = self.drawn.offered.whole.clone();
         let drawing = self.drawing(window)?;
         let slot = drawing.lent.take().ok_or_else(|| refused("no canvas was given to commit"))?;
         let shape =
@@ -533,6 +534,7 @@ impl Presenter for WaylandPresenter {
         if let (Memory::Written(file), Some((picture, _))) = (&buffer.memory, &drawing.picture) {
             let bytes = span(&drawing.ledger.to_send(slot, commit.damage), shape.stride);
             file.write_all_at(&picture[bytes.clone()], bytes.start as u64)?;
+            measure!(crate::measure::copied(bytes.len()));
         }
         // Noted only once nothing can fail: a frame that did not go leaves
         // the buffers as they were.
@@ -543,6 +545,7 @@ impl Presenter for WaylandPresenter {
         for [x, y, width, height] in rects {
             surfaces.surface.damage_buffer(x, y, width, height);
         }
+        cover(drawing, commit.covers, &whole);
         finish(drawing, shape.size, commit, presentation.as_ref(), &handle, window);
         drop(turn);
         if let Some(single) = drawing.single.take() {
@@ -560,6 +563,7 @@ impl Presenter for WaylandPresenter {
     ) -> Result<bool, PlatformError> {
         let handle = self.queue.handle();
         let presentation = self.drawn.offered.presentation.clone();
+        let whole = self.drawn.offered.whole.clone();
         let Some(colors) = self.drawn.offered.single_pixels.clone() else { return Ok(false) };
         let drawing = self.drawing(window)?;
         // Without a viewport a buffer of one pixel shows as one pixel.
@@ -575,6 +579,7 @@ impl Presenter for WaylandPresenter {
         let turn = drawing.surfaces.turn.take();
         drawing.surfaces.surface.attach(Some(&buffer), 0, 0);
         drawing.surfaces.surface.damage_buffer(0, 0, 1, 1);
+        cover(drawing, alpha == u32::MAX, &whole);
         finish(drawing, size, commit, presentation.as_ref(), &handle, window);
         drop(turn);
         if let Some(before) = drawing.single.replace(buffer) {
@@ -620,6 +625,7 @@ impl Presenter for WaylandPresenter {
         let buffer = drawing.buffers[slot].as_ref().ok_or_else(|| refused("the spare is gone"))?;
         if let (Memory::Written(file), Some((picture, _))) = (&buffer.memory, &drawing.picture) {
             file.write_all_at(&picture[..shape.bytes()], 0)?;
+            measure!(crate::measure::copied(shape.bytes()));
         }
         drawing.ledger.caught_up(slot);
         Ok(())
@@ -735,6 +741,15 @@ fn damage_rects(damage: &[Rect], size: (u32, u32)) -> Result<Vec<[i32; 4]>, Plat
             ])
         })
         .collect()
+}
+
+/// Tells the window server whether the frame about to be committed covers
+/// all under it, if that is news. `whole` is all of any surface, so that
+/// it stays true as the window changes its size.
+fn cover(drawing: &Drawing, covers: bool, whole: &wl_region::WlRegion) {
+    if drawing.covers.replace(covers) != covers {
+        drawing.surfaces.surface.set_opaque_region(covers.then_some(whole));
+    }
 }
 
 /// Ends a commit of a frame of `size`: the size it shows at, the

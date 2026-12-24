@@ -157,3 +157,21 @@ test('the search finds each slot and processor, and Reliability the days with er
   assert.equal(events.length, 7);
   assert.deepEqual([events[0].sub, events.at(-1).sub], ['A1: 1', 'A1: 31']);
 });
+
+test('a minute that brings nothing new leaves the BMC\'s list open and the memory map as it is, with the focus', async (context) => {
+  const world = await openHardware(context, { world: { reads: serverReads() } });
+  await settle();
+  const sensorsList = world.card('bmc').querySelector('details');
+  sensorsList.open = true;
+  const summary = sensorsList.querySelector('summary');
+  const slot = world.card('memorymap').querySelectorAll('button').find((one) => one.getAttribute('data-slot'));
+  slot.click();
+  const close = world.card('memorymap').querySelectorAll('button').find((one) => one.textContent === 'Close');
+  close.focus();
+  await world.tick(60_000);
+  // Compared with ===, since a failing assert.equal of two nodes takes all memory to print them.
+  assert.ok(world.card('bmc').querySelector('details') === sensorsList);
+  assert.ok(world.card('bmc').querySelector('summary') === summary);
+  assert.ok(world.document.activeElement === close);
+  assert.ok(close.isConnected);
+});

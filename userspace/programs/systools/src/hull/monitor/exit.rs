@@ -12,9 +12,9 @@
 //! - `PERSIST-DIR/exit` and `EXIT-DIR/CID` hold the status as decimal text
 //!   with no newline, the first written before the second, both made as
 //!   `g_file_set_contents` makes a file: whole, by a rename.
-//! - `PERSIST-DIR/oom` and `BUNDLE/oom` are empty files, made when the
-//!   cgroup's `memory.events` counts a new `oom` or `oom_kill`
-//!   ([`OomWatch`]).
+//! - `PERSIST-DIR/oom` and `BUNDLE/oom` are empty files, made before the
+//!   exit files when the container ran out of memory
+//!   ([`crate::hull::stats::ran_out_of_memory`]).
 //! - The exit command runs once the files are written, after the exit
 //!   delay, with no arguments but its own ([`exit_command`]).
 //!
@@ -82,57 +82,6 @@ pub fn oom_files(options: &Options) -> Vec<String> {
         .filter(|folder| !folder.is_empty())
         .map(|folder| join(folder, "oom"))
         .collect()
-}
-
-/// What the cgroup's `memory.events` has said so far, to tell a new out-of-
-/// memory event from one already reported. Both counters start at 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OomWatch {
-    last_oom: i64,
-    last_oom_kill: i64,
-}
-
-impl OomWatch {
-    /// Reads the text of `memory.events`. For each counter that is above 0
-    /// and has changed since the last look, `create` is called to make the
-    /// oom files; the counter is remembered only when it gave `true`. The
-    /// result is whether any counter was taken in, and when it is `false`
-    /// conmon stops watching.
-    ///
-    /// A line is `oom_kill N` or `oom N`, and is skipped if it is too short
-    /// to hold a number, a newline counted, or has no number.
-    pub fn observe(&mut self, memory_events: &str, mut create: impl FnMut() -> bool) -> bool {
-        let mut taken = false;
-        for line in memory_events.split_inclusive('\n') {
-            let (rest, counter) =
-                if line.len() >= "oom_kill N\n".len() && line.starts_with("oom_kill ") {
-                    (&line["oom_kill ".len()..], &mut self.last_oom_kill)
-                } else if line.len() >= "oom N\n".len() && line.starts_with("oom ") {
-                    (&line["oom ".len()..], &mut self.last_oom)
-                } else {
-                    continue;
-                };
-            let Some(value) = leading_number(rest) else { continue };
-            if value != 0 && value != *counter && create() {
-                *counter = value;
-                taken = true;
-            }
-        }
-        taken
-    }
-}
-
-/// `strtol` in base 10: white space, a sign, digits, and anything after.
-fn leading_number(text: &str) -> Option<i64> {
-    let trimmed = text.trim_start_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r']);
-    let unsigned = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
-    let length = unsigned.bytes().take_while(u8::is_ascii_digit).count();
-    if length == 0 {
-        return None;
-    }
-    let digits = &unsigned[..length];
-    let value = digits.parse::<i64>().unwrap_or(i64::MAX);
-    Some(if trimmed.starts_with('-') { -value } else { value })
 }
 
 /// The program the monitor runs after the container's end.
@@ -273,44 +222,6 @@ mod tests {
             vec![String::from("/run/persist/ctr1/oom"), String::from("/run/ctr1/oom")]
         );
         assert_eq!(oom_files(&options(&[])), vec![String::from("/run/ctr1/oom")]);
-    }
-
-    fn watch(text: &str, watch: &mut OomWatch) -> (bool, u32) {
-        let mut made = 0;
-        let taken = watch.observe(text, || {
-            made += 1;
-            true
-        });
-        (taken, made)
-    }
-
-    #[test]
-    fn a_counter_that_rises_makes_the_oom_files_once() {
-        let mut oom = OomWatch::default();
-        let events = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n";
-        assert_eq!(watch(events, &mut oom), (false, 0));
-        let killed = "low 0\nhigh 0\nmax 1\noom 1\noom_kill 1\n";
-        assert_eq!(watch(killed, &mut oom), (true, 2));
-        assert_eq!(watch(killed, &mut oom), (false, 0));
-        let again = "oom 1\noom_kill 2\n";
-        assert_eq!(watch(again, &mut oom), (true, 1));
-    }
-
-    #[test]
-    fn the_counters_are_remembered_only_when_the_files_were_made() {
-        let mut oom = OomWatch::default();
-        assert!(!oom.observe("oom_kill 1\n", || false));
-        assert!(oom.observe("oom_kill 1\n", || true));
-        assert!(!oom.observe("oom_kill 1\n", || panic!("already reported")));
-    }
-
-    #[test]
-    fn lines_that_are_too_short_or_not_numbers_are_skipped() {
-        let mut oom = OomWatch::default();
-        // The last line lacks its newline, which conmon counts in the length.
-        assert_eq!(watch("oom_kill x\noom_kill\noom_kill \noom_kill 1", &mut oom), (false, 0));
-        assert_eq!(watch("oomkill 1\nmax 1\n", &mut oom), (false, 0));
-        assert_eq!(watch("oom 7 trailing\n", &mut oom), (true, 1));
     }
 
     #[test]

@@ -108,7 +108,7 @@ pub struct Summary {
 pub struct Limits {
     /// The largest segment, in bytes.
     pub segment_bytes: u64,
-    /// The most pages the filesystem's files and segments hold together.
+    /// The most pages the segments' room holds.
     pub pages: u64,
 }
 

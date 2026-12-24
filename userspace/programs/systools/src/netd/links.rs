@@ -334,6 +334,8 @@ fn leaving(sections: &[(String, Setup)], made: &Made) -> Vec<String> {
 /// Makes `interfaces`, as they are now, those of a moment later, when netd
 /// has read `sections`: without what it made, as `made` ([`MADE`]'s text)
 /// says, and they no longer have, and with the ports of their bonds.
+/// `made` is read before the interfaces: read after them, it may lack a
+/// link that netd took away in between, which then seems another's.
 pub(crate) fn settle(interfaces: &mut Vec<Interface>, sections: &[(String, Setup)], made: &str) {
     for gone in leaving(sections, &Made::parse(made)) {
         interfaces.retain(|interface| {

@@ -13,7 +13,6 @@
 
 use radix_abi::checkpoint::RecordKind;
 use radix_posix::ipc::{IPCMNI, Perm, SEMAEM, SEMMSL, SEMVMX};
-use radix_posix::numbers::NUMBER_LIMIT;
 
 use crate::tags::ipc as tag;
 use crate::{Field, RecordError, Writer, each_field, read};
@@ -117,9 +116,7 @@ pub fn write_values(writer: &mut Writer<'_>, values: &[u16]) {
 /// Writes the machine number of the process that last changed each of a
 /// set's `count` semaphores.
 pub fn write_pids(writer: &mut Writer<'_>, count: usize, pids: impl Iterator<Item = u64>) {
-    // Machine numbers are below NUMBER_LIMIT, which fits.
-    let pids = pids.map(|pid| u32::try_from(pid).unwrap_or(u32::MAX).to_le_bytes());
-    writer.parts(tag::PIDS, count * 4, pids);
+    writer.parts(tag::PIDS, count * 8, pids.map(u64::to_le_bytes));
 }
 
 /// Writes process `pid`'s undo adjustments, one for each of a set's
@@ -157,16 +154,11 @@ impl<'a> Undo<'a> {
         let mut word = [0u8; 8];
         word.copy_from_slice(pid);
         let undo = Undo { pid: u64::from_le_bytes(word), adjust };
-        if !valid_pid(undo.pid) || undo.adjustments().any(|a| !(-SEMAEM..=SEMAEM).contains(&a)) {
+        if undo.pid == 0 || undo.adjustments().any(|a| !(-SEMAEM..=SEMAEM).contains(&a)) {
             return Err(RecordError::Invalid(field.tag));
         }
         Ok(undo)
     }
-}
-
-/// Whether `pid` may be a process's machine number.
-fn valid_pid(pid: u64) -> bool {
-    pid != 0 && pid < u64::from(NUMBER_LIMIT)
 }
 
 /// A System V object's record, read and checked.
@@ -182,7 +174,7 @@ pub struct IpcRecord<'a> {
     pub pages: Option<u64>,
     /// A set's values, as 16-bit numbers.
     values: &'a [u8],
-    /// A set's last changers, as 32-bit numbers.
+    /// A set's last changers, as 64-bit numbers.
     pids: &'a [u8],
 }
 
@@ -229,7 +221,9 @@ impl<'a> IpcRecord<'a> {
                         locked: yes(locked)?,
                         removed: yes(removed)?,
                     };
-                    if !valid_pid(creator_pid) || (last_pid != 0 && !valid_pid(last_pid)) {
+                    // A machine number, which counts up for as long as the
+                    // machine runs, whatever a container's own numbers are.
+                    if creator_pid == 0 {
                         return Err(invalid);
                     }
                     segment = Some(state);
@@ -246,17 +240,8 @@ impl<'a> IpcRecord<'a> {
                     values = Some(field.value);
                 }
                 tag::PIDS => {
-                    let (pids_of, rest) = field.value.as_chunks::<4>();
-                    if !rest.is_empty() {
+                    if !field.value.len().is_multiple_of(8) {
                         return Err(RecordError::Size(field.tag));
-                    }
-                    // 0 for a semaphore no process changed yet.
-                    let bad = |pid: &[u8; 4]| {
-                        let pid = u64::from(u32::from_le_bytes(*pid));
-                        pid != 0 && !valid_pid(pid)
-                    };
-                    if pids_of.iter().any(bad) {
-                        return Err(invalid);
                     }
                     pids = Some(field.value);
                 }
@@ -297,7 +282,7 @@ impl<'a> IpcRecord<'a> {
                 if values.len() as u64 != size * 2 {
                     return Err(RecordError::Size(tag::VALUES));
                 }
-                if pids.len() as u64 != size * 4 {
+                if pids.len() as u64 != size * 8 {
                     return Err(RecordError::Size(tag::PIDS));
                 }
                 let segment = SegmentState::default();
@@ -335,7 +320,7 @@ impl<'a> IpcRecord<'a> {
     /// For each of a set's semaphores, the machine number of the process
     /// that last changed it, 0 for none.
     pub fn pids(&self) -> impl Iterator<Item = u64> + 'a {
-        self.pids.as_chunks::<4>().0.iter().map(|bytes| u64::from(u32::from_le_bytes(*bytes)))
+        self.pids.as_chunks::<8>().0.iter().map(|bytes| u64::from_le_bytes(*bytes))
     }
 
     /// A set's undo entries, in order.
