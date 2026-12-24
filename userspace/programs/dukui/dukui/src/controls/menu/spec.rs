@@ -241,12 +241,14 @@ impl Link {
     }
 
     /// Notes that the pointer moves on the item `index` of this menu at
-    /// `now`.
-    pub(crate) fn point(&self, index: usize, now: Duration) {
+    /// `now`. Returns whether it was on none or on another.
+    pub(crate) fn point(&self, index: usize, now: Duration) -> bool {
         self.enter();
-        if self.pointed().is_none_or(|(on, _)| on != index) {
+        let came = self.pointed().is_none_or(|(on, _)| on != index);
+        if came {
             self.pointed.set(Some((index, now)));
         }
+        came
     }
 
     /// Notes that the pointer is in this menu. The items of the menus it

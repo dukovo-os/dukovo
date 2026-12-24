@@ -175,7 +175,7 @@ enum Hold {
     },
     /// The box over a window whose program does not answer shows
     /// ([`crate::stuck`]).
-    Stuck(stuck::Sheet),
+    Stuck(Box<stuck::Sheet>),
     /// The arrow keys move a window, or resize it, from where its
     /// frame's corner was at `start`; `by` is how far they have.
     Keys { window: Window, size: bool, start: Point<i32, Logical>, by: Point<i32, Logical> },
@@ -1369,7 +1369,7 @@ impl Manager {
         let screen = shell.windows.on_at(middle.to_f64());
         let of = (window.clone(), title.as_str(), elevated(window));
         let sheet = stuck::Sheet::over_window(shell.windows.dress(), of, frame, screen, passed);
-        self.hold = Hold::Stuck(sheet);
+        self.hold = Hold::Stuck(Box::new(sheet));
         shell.changed.windows = true;
     }
 

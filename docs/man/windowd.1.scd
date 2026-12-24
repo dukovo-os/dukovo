@@ -628,7 +628,8 @@ A program that has not answered within 5 seconds is stuck. The title of
 each of its windows is followed by *(not answering)*, in the list of
 windows and to the screen reader too, their contents are darker by a
 quarter, and *desktopd*(8) is told so with the state *stuck*. All of it
-ends with the answer.
+ends with the answer. A window whose program draws a part of the title bar
+itself has no title there, and so shows it by its darker contents alone.
 
 When the person closes a window of a stuck program, windowd shows a box
 over it that says for how long the program has not answered. *Wait*, which

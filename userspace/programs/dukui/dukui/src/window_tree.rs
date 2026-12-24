@@ -1295,7 +1295,7 @@ impl WindowTree {
         sent: &mut Vec<Act>,
         cursor: &mut Option<CursorShape>,
     ) -> Handled {
-        let reduce_motion = self.env.reduce_motion;
+        let (reduce_motion, ring_shown) = (self.env.reduce_motion, self.ring_shown());
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let target = target_place(root, path, below);
         let mut dirty = Dirty::default();
@@ -1316,6 +1316,7 @@ impl WindowTree {
                 cursor,
                 now: self.time,
                 reduce_motion,
+                ring_shown,
                 below,
                 target,
                 part,

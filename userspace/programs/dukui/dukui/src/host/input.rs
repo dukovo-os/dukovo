@@ -313,6 +313,7 @@ impl WindowHost {
                     self.pointer.lent = Lent::Pressed;
                 }
                 self.tree.show_ring(false);
+                self.keys.used = false;
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
                 let pressed = self.pointer.pressed.take();
@@ -386,6 +387,7 @@ impl WindowHost {
     ) {
         self.lay_out(app);
         self.tree.show_ring(false);
+        self.keys.used = false;
         let kept = if down { None } else { self.pointer.touched.take() };
         let mut sent = Vec::new();
         let (chain, landed) = match kept {
