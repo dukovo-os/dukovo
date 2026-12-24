@@ -7,6 +7,7 @@
 // for. The page reads this file once its other cards are drawn.
 
 import { fill, h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { button, setOff } from './cards.js';
 import {
@@ -26,8 +27,8 @@ const tableOf = ({ columns, rows }) => h('div', { class: 'tbl-box' }, h('table',
 /** The body of `card`, made by cards.js, drawn from `ctx` (see page.js). Gives `{read}`, which reads the profile and draws it. */
 export function makeUse(ctx, card) {
   const { view } = ctx;
+  const set = stable(card.body);
   let report = null;
-  let drawn = null;
   let latest = 0;
   // What was counted stays while the profile above it is read again.
   const found = h('div', { class: 'hw-body', 'aria-live': 'polite' });
@@ -48,29 +49,34 @@ export function makeUse(ctx, card) {
     try {
       const usage = await view.api.get(USAGE);
       const programs = programsOf(usage);
-      fill(card.errors);
       fill(found,
         usageWords(usage).map((words) => h('p', {}, words)),
         programs.rows.length === 0 ? h('p', {}, NO_PROGRAMS) : [tableOf(programs), h('p', { class: 'small muted' }, SHARE)]);
     } catch (error) {
+      // Why the count failed goes where its result would, which no read of the profile clears.
       fill(found);
-      view.problem(error, { slot: card.errors });
+      view.problem(error, { slot: found });
     } finally {
       counting = false;
       setOff(one, false);
     }
   };
   const show = button('Show what uses power', count);
+  show.setAttribute('data-focus', 'count');
 
   function draw() {
     card.head(pillOf(report));
-    const now = report && nowWords(report);
-    fill(card.body,
-      now && h('p', {}, now),
-      report ? h('dl', { class: 'rows' }, profileRows(report).flatMap(([label, words]) => [h('dt', {}, label), h('dd', {}, words)]))
-        : h('p', { class: 'muted' }, UNREAD),
-      ctx.admin ? h('div', { class: 'btns' }, show, report && button('Change…', change)) : h('p', { class: 'muted' }, READER),
-      found);
+    set([report, ctx.admin], () => {
+      const now = report && nowWords(report);
+      const other = report && button('Change…', change);
+      if (other) other.setAttribute('data-focus', 'change');
+      return [
+        now && h('p', {}, now),
+        report ? h('dl', { class: 'rows' }, profileRows(report).flatMap(([label, words]) => [h('dt', {}, label), h('dd', {}, words)]))
+          : h('p', { class: 'muted' }, UNREAD),
+        ctx.admin ? h('div', { class: 'btns' }, show, other) : h('p', { class: 'muted' }, READER),
+        found];
+    });
   }
 
   /** Reads the profile; only the last read to ask is drawn. */
@@ -86,11 +92,6 @@ export function makeUse(ctx, card) {
       if (mine !== latest || view.signal.aborted) return;
       view.problem(error, { slot: card.errors });
     }
-    // The page reads it again on a timer: the card stays as it is until
-    // something differs, with the focus on whatever button has it.
-    const words = JSON.stringify(report);
-    if (words === drawn) return;
-    drawn = words;
     draw();
   }
 

@@ -156,8 +156,12 @@ fn service(port: &Port) {
         let source = requester(segment, (sources >> 16) as u16);
         let handle = &mut |entry: &EntryRef| {
             let had = uncorrected(entry, &port.entry);
-            recover::after_fatal(entry);
-            had
+            // One that failed before, and was not brought back then, is
+            // left alone when another function reports an error.
+            if had == Some(Severity::Fatal) {
+                recover::after_fatal(entry);
+            }
+            had.is_some()
         };
         each_below(port, source, handle, "an uncorrected");
     }
@@ -188,7 +192,10 @@ fn each_below(
     for entry in &others {
         told |= handle(entry);
     }
-    if !told {
+    // An error that came just as the message before was handled is read with
+    // that one, and its own message finds nothing: in a flood of errors that
+    // is most messages.
+    if !told && may_say(here.address()) {
         match &named {
             Some(named) if named.aer.is_none() => warn!(
                 "PCIe: {source} ({:04x}:{:04x}) sent {kind} error message, but has no AER \
@@ -300,15 +307,15 @@ fn corrected(entry: &Entry, via: &Entry) -> bool {
 const ADVISORY: u32 = 1 << 13;
 
 /// Handles `entry`'s uncorrected errors, if it has any: a fatal one marks
-/// it failed. Returns whether it had. Also [`super::dpc`]'s, for a port's
-/// own errors.
-pub(super) fn uncorrected(entry: &Entry, via: &Entry) -> bool {
-    let Some((aer, counters)) = entry.aer.as_ref() else { return false };
+/// it failed. Returns how bad the worst was. Also [`super::dpc`]'s, for a
+/// port's own errors.
+pub(super) fn uncorrected(entry: &Entry, via: &Entry) -> Option<Severity> {
+    let (aer, counters) = entry.aer.as_ref()?;
     let function = &entry.function;
     let status = function.read32(aer + regs::UNCORRECTABLE_STATUS);
     let bits = status & !function.read32(aer + regs::UNCORRECTABLE_MASK);
     if status == u32::MAX || bits == 0 {
-        return false;
+        return None;
     }
     let severity = function.read32(aer + regs::UNCORRECTABLE_SEVERITY);
     let first = regs::first_error(function.read32(aer + regs::CONTROL));
@@ -340,7 +347,7 @@ pub(super) fn uncorrected(entry: &Entry, via: &Entry) -> bool {
             report(entry, via, Severity::Recoverable, &what, "");
         }
     }
-    true
+    Some(if bits & severity == 0 { Severity::Recoverable } else { Severity::Fatal })
 }
 
 /// The part a PCIe error names in the record, as the firmware's records
@@ -353,6 +360,27 @@ impl fmt::Display for Part {
     }
 }
 
+/// What the record keys the function at `address` by, among PCIe functions
+/// or ports.
+fn number(address: radix_hw::pci::Address) -> u64 {
+    u64::from(address.segment) << 16
+        | u64::from(address.bus) << 8
+        | u64::from(address.device & 0x1f) << 3
+        | u64::from(address.function & 0x7)
+}
+
+/// Whether the log has room for a line about the port at `address` that is
+/// no error's (and logs how many were left out).
+pub(super) fn may_say(address: radix_hw::pci::Address) -> bool {
+    let Log::Line { left_out, over } = ras::limit(ras::KEY_PORT | number(address)) else {
+        return false;
+    };
+    if left_out > 0 {
+        warn!("PCIe: {left_out} more lines about {address} in {over} were left out of the log");
+    }
+    true
+}
+
 /// Records an error of the function at `address` in `/kernel/ras`, and
 /// says whether the log has room for its line (and logs how many the
 /// last minute left out).
@@ -361,11 +389,6 @@ pub(super) fn record(
     severity: Severity,
     what: &dyn fmt::Display,
 ) -> bool {
-    let key = ras::KEY_PCIE
-        | u64::from(address.segment) << 16
-        | u64::from(address.bus) << 8
-        | u64::from(address.device & 0x1f) << 3
-        | u64::from(address.function & 0x7);
     let log = ras::record(&Report {
         source: Source::Pcie,
         severity,
@@ -375,7 +398,7 @@ pub(super) fn record(
         package: None,
         part: &Part(address),
         what,
-        key,
+        key: ras::KEY_PCIE | number(address),
     });
     let Log::Line { left_out, over } = log else { return false };
     if left_out > 0 {

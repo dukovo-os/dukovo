@@ -38,7 +38,7 @@ use radix_abi::process::{LimitKind, MAX_SLOTS, UNLIMITED};
 use radix_abi::signal::SIGXFSZ;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_ROOT};
 use radix_abi::{UserBuffer, file, terminal};
-use radix_cap::{CapError, ObjectKind, Rights, SlotRef, SpaceId};
+use radix_cap::{CapError, Capability, ObjectKind, Rights, SlotRef, SpaceId};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
@@ -580,17 +580,57 @@ fn filesystem_info(at: &Location) -> directory::InfoResults {
     }
 }
 
+/// What the filesystem of what `found` designates says of itself, or, with
+/// `path`, that of what the path leads to beneath it, a directory. The
+/// path is only looked up, which needs no more than searching the
+/// directories on the way: nothing is opened.
+pub(super) fn filesystem_of(found: &Found, path: Option<&[u8]>) -> Result<directory::InfoResults> {
+    let Some(path) = path else {
+        return Ok(filesystem_info(&itself(found, Rights::NONE)?.at));
+    };
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::READ)?;
+    let path = radix_vfs::path::parse(path).map_err(fs::status)?;
+    let who = who(&me, found.cap.rights(), dir)?;
+    Ok(filesystem_info(&resolve(&who, &dir.at, path, PathFlags::NONE)?))
+}
+
 /// The rights a directory capability's `open` hands on, besides copy and
 /// transfer.
 const OPEN_RIGHTS: Rights = Rights::READ.union(Rights::WRITE).union(Rights::CONTROL);
 
-/// The rights `make_view` gives the view's root, besides the bypass right
-/// (ADR 0215).
+/// The most rights `make_view` gives the view's root, besides the bypass
+/// right (ADR 0215): [`view_rights`] says which it gives.
 const VIEW_RIGHTS: Rights = Rights::READ
     .union(Rights::WRITE)
     .union(Rights::CONTROL)
     .union(Rights::COPY)
     .union(Rights::TRANSFER);
+
+/// The rights of a directory's capability that change what is beneath it,
+/// or what is mounted or attached there.
+const CHANGING: Rights = Rights::WRITE.union(Rights::CONTROL);
+
+/// The rights of `cap`, a capability to the directory `dir`, that the
+/// calling process may use: all of them, or none that changes anything if
+/// `dir` was opened to be written through for one user alone and the
+/// process acts for another. What a call hands on of a directory's rights,
+/// or makes in its name, it takes from here, never from `cap`, or whoever
+/// was sent the directory would write in its sender's name through what
+/// the call made.
+pub(super) fn usable_rights(cap: &Capability, dir: &FileObject) -> Rights {
+    if dir.may_write_through() { cap.rights() } else { cap.rights().difference(CHANGING) }
+}
+
+/// The rights of a view's root made in the name of `dir`, from its
+/// capability `cap`: all of a view's, with the bypass right if `cap` has
+/// it, but the write right only if the caller may write through `cap`. A
+/// place that is attached to be read only stops no write to a device, a
+/// pipe or a System V object there, so the root's own right has to.
+fn view_rights(cap: &Capability, dir: &FileObject) -> Rights {
+    let handed = Rights::WRITE.union(Rights::BYPASS);
+    VIEW_RIGHTS.difference(handed).union(usable_rights(cap, dir).intersection(handed))
+}
 
 /// The status a view's error becomes: as a file's, but what cannot be
 /// attached, or is no view, is not_supported rather than an argument the
@@ -602,14 +642,48 @@ fn view_status(err: radix_vfs::Error) -> radix_abi::Status {
     }
 }
 
+/// Checks that the caller may use the rights `needs`, which `cap` has, on
+/// its directory `dir`. Only a call that changes something looks at `dir`.
+fn usable(cap: &Capability, dir: &FileObject, needs: Rights) -> Result<()> {
+    if !needs.intersection(CHANGING).is_empty() && !usable_rights(cap, dir).contains(needs) {
+        return Err(fs::status(radix_vfs::Error::Denied));
+    }
+    Ok(())
+}
+
 /// The directory `found` designates, if its capability has the rights
-/// `needs`: `found` is what the system call found in the slot the caller
-/// named, so the slot is not looked at again.
+/// `needs` and the caller may use them ([`usable_rights`]): `found` is what
+/// the system call found in the slot the caller named, so the slot is not
+/// looked at again.
 fn directory_of(found: &Found, needs: Rights) -> Result<&FileRef> {
     found.cap.check(ObjectKind::Directory, needs).map_err(cap_error)?;
     match &found.object {
-        Some(Object::Directory(dir)) => Ok(dir),
+        Some(Object::Directory(dir)) => {
+            usable(&found.cap, dir, needs)?;
+            Ok(dir)
+        }
         _ => Err(error(Kernel::Gone)),
+    }
+}
+
+/// The directory in the caller's slot `slot`, as [`directory_of`] has it,
+/// for a call that takes another beside its own, and the rights of its
+/// capability that the caller may use.
+fn other_directory(cspace: SpaceId, slot: u32, needs: Rights) -> Result<(Rights, FileRef)> {
+    let (cap, dir) = objects::directory(cspace, slot, needs)?;
+    usable(&cap, &dir, needs)?;
+    Ok((usable_rights(&cap, &dir), dir))
+}
+
+/// What a view's `attach` or `attach_over` is given in the caller's slot
+/// `slot`, a directory or a file, as [`other_directory`] has it.
+fn attached(cspace: SpaceId, slot: u32) -> Result<(Rights, FileRef)> {
+    match objects::find_object(cspace, slot) {
+        Some(Object::File(_)) => {
+            let (cap, file) = objects::file(cspace, slot, Rights::READ)?;
+            Ok((cap.rights(), file))
+        }
+        _ => other_directory(cspace, slot, Rights::READ),
     }
 }
 
@@ -662,6 +736,11 @@ fn file_of(found: &Found, needs: Rights) -> Result<&FileRef> {
         Some(Object::File(file)) => Ok(file),
         _ => Err(error(Kernel::Gone)),
     }
+}
+
+/// The size of the file `found` designates, as `stat` has it.
+pub(super) fn file_size(found: &Found) -> Result<u64> {
+    Ok(file_of(found, Rights::NONE)?.at.node.stat().size)
 }
 
 /// Whether `terminal::READABLE` has an answer for `file`: any pipe or
@@ -721,6 +800,7 @@ fn clone_range(user: &UserRef, file: &FileRef, range: [u64; 4]) -> Result<()> {
     let slot = u32::try_from(range[0]).map_err(|_| error(Kernel::NoSuchSlot))?;
     let (_, source) = objects::file(user.cspace, slot, Rights::READ)?;
     file.at.writable().map_err(fs::status)?;
+    changes_contents(file)?;
     // A filesystem that cannot clone is EOPNOTSUPP, as on Linux.
     file.at.node.clone_range(&source.at.node, range[1], range[2], range[3]).map_err(|err| match err
     {
@@ -792,6 +872,7 @@ fn display_control(
         }
         file.at.writable().map_err(fs::status)?;
         grows_within_file_size(user, &file.at.node, size)?;
+        changes_contents(file)?;
         file.at.node.set_size(size).map_err(fs::status)
     };
     let call = crate::display::Call {
@@ -888,13 +969,14 @@ pub(super) fn allocate_of(user: &UserRef, found: &Found, end: u64, keep_size: bo
         return Err(FileError::TooBig.status(0));
     }
     file.at.writable().map_err(fs::status)?;
+    if keep_size || end <= file.at.node.stat().size {
+        return changes_contents(file);
+    }
     // Like the C library's posix_fallocate, it looks at the size and then
     // sets it: a write that makes the file longer in between is cut back
     // to `end` (docs/deferred.md).
-    if keep_size || end <= file.at.node.stat().size {
-        return Ok(());
-    }
     grows_within_file_size(user, &file.at.node, end)?;
+    changes_contents(file)?;
     file.at.node.set_size(end).map_err(fs::status)?;
     if notify::watched() {
         notify::of_file(file, IN_MODIFY);
@@ -976,10 +1058,10 @@ fn rename(
 ) -> Result<()> {
     let a = directory::RenameArgs::decode(args)?;
     let dir = directory_of(found, Rights::WRITE)?;
-    let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
+    let (to_rights, to_dir) = other_directory(cspace, a.to_dir, Rights::WRITE)?;
     let (mut from, mut to) = (Path::Empty, Path::Empty);
     let (from, to) = (from.take(a.from, paths)?, to.take(a.to, paths)?);
-    let (who, to_who) = (who(me, found.cap.rights(), dir)?, who(me, to_cap.rights(), &to_dir)?);
+    let (who, to_who) = (who(me, found.cap.rights(), dir)?, who(me, to_rights, &to_dir)?);
     let (from, to) = (from.as_str()?, to.as_str()?);
     let moving = if notify::watched() {
         let sides = ((&who, &dir.at, from), (&to_who, &to_dir.at, to));
@@ -1074,12 +1156,15 @@ pub(super) fn directory_call(
                 non_blocking: a.flags.contains(OpenFlags::NON_BLOCKING),
                 absolute_links_leave: kind == Kind::Directory
                     && a.flags.contains(OpenFlags::ABSOLUTE_LINKS_LEAVE),
+                writes_by_user: kind == Kind::Directory
+                    && a.flags.contains(OpenFlags::WRITES_BY_USER)
+                    && user.process.user() == dir.name.user,
             };
             let close_on_exec = a.flags.contains(OpenFlags::CLOSE_ON_EXEC);
             let object_kind =
                 if kind == Kind::Directory { ObjectKind::Directory } else { ObjectKind::File };
             let wanted = asked.intersection(object_kind.rights());
-            let missing = wanted.difference(found.cap.rights());
+            let missing = wanted.difference(usable_rights(&found.cap, dir));
             if !missing.is_empty() {
                 return Err(cap_error(CapError::MissingRights(missing)));
             }
@@ -1106,8 +1191,12 @@ pub(super) fn directory_call(
             let rights = wanted.union(Rights::COPY).union(Rights::TRANSFER).union(bypass);
             // The bytes the VFS took as a path above.
             let from = Some((&dir.opened, path.bytes()));
+            let own = a.flags.contains(OpenFlags::CHANGES_BY_OWNER)
+                && found.cap.rights().contains(Rights::WRITE);
+            let opener = if own { user.process.number() } else { 0 };
+            let name = dir.name.clone();
             let mut object =
-                FileObject::opened_as(at, known, description, from, dir.name.clone(), writer)
+                FileObject::opened_as(at, known, description, from, name, writer, opener)
                     .ok_or(error(Kernel::NoMemory))?;
             if let Some(opening) = opening {
                 let cut = a.flags.contains(OpenFlags::TRUNCATE) && kind == Kind::File;
@@ -1189,9 +1278,9 @@ pub(super) fn directory_call(
         }
         directory::SET_TIMES => {
             let a = directory::SetTimesArgs::decode(args)?;
-            let dir = directory_of(found, Rights::WRITE)?;
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
+            let dir = directory_of(found, needs_to_change(user, found, path.as_str()? == "."))?;
             let who = who(&me, found.cap.rights(), dir)?;
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
             set_times(&who, &at, a.accessed, a.modified)?;
@@ -1202,9 +1291,9 @@ pub(super) fn directory_call(
         }
         directory::SET_ACCESS => {
             let a = directory::SetAccessArgs::decode(args)?;
-            let dir = directory_of(found, Rights::WRITE)?;
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
+            let dir = directory_of(found, needs_to_change(user, found, path.as_str()? == "."))?;
             let who = who(&me, found.cap.rights(), dir)?;
             let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
             set_access(&me, &who, &at, a.owner, a.group, a.mode)?;
@@ -1233,6 +1322,7 @@ pub(super) fn directory_call(
             // while programs share the file's pages (ADR 0658).
             let writer = Writer::of(&at.node).map_err(fs::status)?;
             grows_within_file_size(user, &at.node, a.size)?;
+            at.contents_change(who.inside.is_some()).map_err(fs::status)?;
             at.node.set_size(a.size).map_err(fs::status)?;
             drop(writer);
             if notify::watched() {
@@ -1258,12 +1348,11 @@ pub(super) fn directory_call(
         directory::LINK => {
             let a = directory::LinkArgs::decode(args)?;
             let dir = directory_of(found, Rights::READ)?;
-            let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
+            let (to_rights, to_dir) = other_directory(cspace, a.to_dir, Rights::WRITE)?;
             let (mut from, mut to) = (Path::Empty, Path::Empty);
             let (from, to) = (from.take(a.path, paths)?, to.take(a.to, paths)?);
             let follow = a.flags.contains(LinkFlags::FOLLOW);
-            let (who, to_who) =
-                (who(&me, found.cap.rights(), dir)?, who(&me, to_cap.rights(), &to_dir)?);
+            let (who, to_who) = (who(&me, found.cap.rights(), dir)?, who(&me, to_rights, &to_dir)?);
             vfs()?
                 .link(&who, &dir.at, from.as_str()?, &to_who, &to_dir.at, to.as_str()?, follow)
                 .map_err(refused_as_not_permitted)?;
@@ -1309,11 +1398,10 @@ pub(super) fn directory_call(
         directory::SNAPSHOT => {
             let a = directory::SnapshotArgs::decode(args)?;
             let dir = directory_of(found, Rights::READ)?;
-            let (to_cap, to_dir) = objects::directory(cspace, a.to_dir, Rights::WRITE)?;
+            let (to_rights, to_dir) = other_directory(cspace, a.to_dir, Rights::WRITE)?;
             let (mut from, mut to) = (Path::Empty, Path::Empty);
             let (from, to) = (from.copy(a.path)?, to.copy(a.to)?);
-            let (who, to_who) =
-                (who(&me, found.cap.rights(), dir)?, who(&me, to_cap.rights(), &to_dir)?);
+            let (who, to_who) = (who(&me, found.cap.rights(), dir)?, who(&me, to_rights, &to_dir)?);
             let (from, to) = (from.as_str()?, to.as_str()?);
             vfs()?
                 .snapshot(&who, &dir.at, from, &to_who, &to_dir.at, to, a.read_only)
@@ -1645,23 +1733,7 @@ pub(super) fn directory_call(
             answer(label, directory::SendDatagramResults::WORDS, results.encode())
         }
         directory::CHECK_ACCESS => {
-            let a = directory::CheckAccessArgs::decode(args)?;
-            let dir = directory_of(found, Rights::READ)?;
-            let asked = [
-                (directory::READ_OK, want::READ),
-                (directory::WRITE_OK, want::WRITE),
-                (directory::EXECUTE_OK, want::EXECUTE),
-            ];
-            if a.want & !asked.iter().fold(0, |all, (bit, _)| all | bit) != 0 {
-                return Err(Kernel::InvalidArgument.status(2));
-            }
-            let wanted =
-                asked.iter().filter(|(bit, _)| a.want & bit != 0).fold(0, |w, (_, b)| w | b);
-            let mut path = Path::Empty;
-            let path = path.take(a.path, paths)?;
-            let who = who(&me, found.cap.rights(), dir)?;
-            let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
-            check_access(&who, &at, wanted)?;
+            check_access_as(&me, found, args, paths)?;
             answer(label, 0, [0; 8])
         }
         directory::MAKE_VIEW
@@ -1683,7 +1755,7 @@ pub(super) fn directory_call(
         | file::GET_ATTRIBUTE
         | file::SET_ATTRIBUTE
         | file::LIST_ATTRIBUTES
-        | file::REMOVE_ATTRIBUTE => attribute_method(found, label, args),
+        | file::REMOVE_ATTRIBUTE => attribute_method(user, found, label, args),
         directory::IPC_GET
         | directory::IPC_STATUS
         | directory::IPC_SET
@@ -2299,7 +2371,7 @@ fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> R
         if compress || discard_hibernation {
             return Err(Kernel::InvalidArgument.status(3));
         }
-        let (_, from) = objects::directory(cspace, a.source, rw)?;
+        let (_, from) = other_directory(cspace, a.source, rw)?;
         let mount =
             vfs()?.bind(&who, &dir.at, path.as_str()?, &from.at, read_only).map_err(fs::status)?;
         mounted(mount, true);
@@ -2357,13 +2429,14 @@ fn mount_fuse_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
 /// `serve_fuse` (ADR 0619): the filesystem a program serves through a
 /// connection of `/devices/fuse`, on a mount of its own in no tree, as a
 /// resource domain's `/processes` is, with a capability to its root for a
-/// view to attach. It needs no right: what it makes is reached through
+/// view to attach. It needs the write right, as files are made there in
+/// the directory's name, and no other: what it makes is reached through
 /// that capability alone, and covers nothing of anyone else's. Out of
 /// line, as `mount_fuse` is.
 #[inline(never)]
 fn serve_fuse_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let a = directory::ServeFuseArgs::decode(args)?;
-    let dir = directory_of(found, Rights::NONE)?;
+    let dir = directory_of(found, Rights::WRITE)?;
     let to = SlotRef::new(user.cspace, a.to);
     // Checked first: a connection that is served is used up, even if its
     // root's capability then has nowhere to go.
@@ -2374,7 +2447,14 @@ fn serve_fuse_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
     }
     let (_, file) = objects::file(user.cspace, a.connection, Rights::READ.union(Rights::WRITE))?;
     let conn = fs::fuse::channel_of(&file.at.node).ok_or(error(Kernel::WrongKind))?.connection();
-    let made = radix_fuse::FuseFs::mount(conn, false).map_err(fs::status)?;
+    let maker = match a.map {
+        0 => None,
+        slot => {
+            let map = super::users::map_in(user, slot, Rights::WRITE)?;
+            Some((map.map.owner, map.map.owner_group))
+        }
+    };
+    let made = radix_fuse::FuseFs::serve(conn, maker).map_err(fs::status)?;
     let root = radix_vfs::FileSystem::root(&*made);
     let mount = Mount::apart(made, "fuse").map_err(|_| error(Kernel::NoMemory))?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
@@ -2398,14 +2478,14 @@ fn map_owners_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
     let name = dir.name.clone().with_map(Some(map));
     let object = FileObject::stamped(dir, name).ok_or(error(Kernel::NoMemory))?;
     let to = SlotRef::new(user.cspace, a.to);
-    let rights = found.cap.rights().difference(Rights::BYPASS);
+    let rights = usable_rights(&found.cap, dir).difference(Rights::BYPASS);
     install_file(user, to, ObjectKind::Directory, rights, object, false)?;
     answer(label, 0, [0; 8])
 }
 
 /// `memory_filesystem`: a memory filesystem of its own, on a mount in no
 /// tree, with a capability to its root for a view to attach, as
-/// `serve_fuse`'s (`fs::shm::apart`). It needs no right, for the same
+/// `serve_fuse`'s (`fs::shm::apart`), with the write right for the same
 /// reason. Out of line, as `serve_fuse` is.
 ///
 /// The capability has the bypass right: the filesystem is new and its
@@ -2423,14 +2503,15 @@ fn memory_filesystem_method(
     args: &[u64; 8],
 ) -> Result<Answer> {
     let a = directory::MemoryFilesystemArgs::decode(args)?;
-    let dir = directory_of(found, Rights::NONE)?;
+    let dir = directory_of(found, Rights::WRITE)?;
     let to = SlotRef::new(user.cspace, a.to);
     match caps::get(to) {
         Err(radix_cap::CapError::Empty) => {}
         Ok(_) => return Err(error(Kernel::Occupied)),
         Err(err) => return Err(cap_error(err)),
     }
-    let (root, mount) = fs::shm::apart().map_err(fs::status)?;
+    let domain = super::domain::to_charge(user, a.domain)?;
+    let (root, mount) = fs::shm::apart(a.size, domain).map_err(fs::status)?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
         .ok_or(error(Kernel::NoMemory))?;
     // Never control: nothing is mounted on it.
@@ -2445,8 +2526,8 @@ fn memory_filesystem_method(
 
 /// `pts_instance`: a folder of pseudo-terminals of its own (ADR 0957),
 /// on a mount in no tree, with a capability to it for a view to attach at
-/// a container's `/dev/pts`, as `memory_filesystem` gives one. It needs no
-/// right, for the same reason.
+/// a container's `/dev/pts`, as `memory_filesystem` gives one, with the
+/// write right for the same reason.
 #[inline(never)]
 fn pts_instance_method(
     user: &UserRef,
@@ -2455,7 +2536,7 @@ fn pts_instance_method(
     args: &[u64; 8],
 ) -> Result<Answer> {
     let a = directory::PtsInstanceArgs::decode(args)?;
-    let dir = directory_of(found, Rights::NONE)?;
+    let dir = directory_of(found, Rights::WRITE)?;
     let to = SlotRef::new(user.cspace, a.to);
     match caps::get(to) {
         Err(radix_cap::CapError::Empty) => {}
@@ -2523,19 +2604,16 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
         directory::ATTACH => {
             let a = directory::AttachArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
-            let (what_cap, what) = match objects::find_object(cspace, a.what) {
-                Some(Object::File(_)) => objects::file(cspace, a.what, Rights::READ)?,
-                _ => objects::directory(cspace, a.what, Rights::READ)?,
-            };
+            let (what_rights, what) = attached(cspace, a.what)?;
             let mut path = Path::Empty;
             let path = path.copy(a.path)?;
-            let read_only = !what_cap.rights().contains(Rights::WRITE);
+            let read_only = !what_rights.contains(Rights::WRITE);
             vfs()?
                 .attach(
                     &dir.at,
                     path.as_str()?,
                     &what.at,
-                    &who(&me, what_cap.rights(), &what)?,
+                    &who(&me, what_rights, &what)?,
                     AttachFlags { read_only, locked: a.locked },
                 )
                 .map_err(view_status)?;
@@ -2544,7 +2622,7 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
         directory::ATTACH_NAMES => {
             let a = directory::AttachNamesArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
-            let (what_cap, what) = objects::directory(cspace, a.what, Rights::READ)?;
+            let (what_rights, what) = other_directory(cspace, a.what, Rights::READ)?;
             let mut path = Path::Empty;
             let path = path.copy(a.path)?;
             let bytes = view_names(a.names)?;
@@ -2560,13 +2638,13 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
             if bytes.last().is_some_and(|&b| b != 0) {
                 return Err(error(Kernel::InvalidArgument));
             }
-            let read_only = !what_cap.rights().contains(Rights::WRITE);
+            let read_only = !what_rights.contains(Rights::WRITE);
             vfs()?
                 .attach_names(
                     &dir.at,
                     path.as_str()?,
                     &what.at,
-                    &who(&me, what_cap.rights(), &what)?,
+                    &who(&me, what_rights, &what)?,
                     AttachFlags { read_only, locked: a.locked },
                     &names[..count],
                 )
@@ -2576,16 +2654,16 @@ fn view_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Re
         directory::ATTACH_UNDER => {
             let a = directory::AttachUnderArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
-            let (what_cap, what) = objects::directory(cspace, a.what, Rights::READ)?;
+            let (what_rights, what) = other_directory(cspace, a.what, Rights::READ)?;
             let mut path = Path::Empty;
             let path = path.copy(a.path)?;
-            let read_only = !what_cap.rights().contains(Rights::WRITE);
+            let read_only = !what_rights.contains(Rights::WRITE);
             vfs()?
                 .attach_under(
                     &dir.at,
                     path.as_str()?,
                     &what.at,
-                    &who(&me, what_cap.rights(), &what)?,
+                    &who(&me, what_rights, &what)?,
                     AttachFlags { read_only, locked: a.locked },
                 )
                 .map_err(view_status)?;
@@ -2614,7 +2692,7 @@ fn make_view(user: &UserRef, found: &Found, to: u32, id: u64) -> Result<()> {
     let who = who(&me, found.cap.rights(), dir)?;
     let at = vfs()?.make_view(&who, id, caller_map(user)).map_err(fs::status)?;
     let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
-    let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
+    let rights = view_rights(&found.cap, dir);
     install_file(user, SlotRef::new(user.cspace, to), ObjectKind::Directory, rights, object, false)
 }
 
@@ -2654,7 +2732,7 @@ fn view_stack_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
             let id = super::memberships::next_id();
             let at = vfs()?.copy_view(&dir.at, caller != owner, id, caller).map_err(view_status)?;
             let object = FileObject::new(at, dir.name.clone()).ok_or(error(Kernel::NoMemory))?;
-            let rights = VIEW_RIGHTS.union(found.cap.rights().intersection(Rights::BYPASS));
+            let rights = view_rights(&found.cap, dir);
             let to = SlotRef::new(cspace, a.to);
             install_file(user, to, ObjectKind::Directory, rights, object, false)?;
             answer(label, 0, [0; 8])
@@ -2670,15 +2748,12 @@ fn view_stack_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
         directory::ATTACH_OVER => {
             let a = directory::AttachOverArgs::decode(args)?;
             let dir = directory_of(found, Rights::CONTROL)?;
-            let (what_cap, what) = match objects::find_object(cspace, a.what) {
-                Some(Object::File(_)) => objects::file(cspace, a.what, Rights::READ)?,
-                _ => objects::directory(cspace, a.what, Rights::READ)?,
-            };
+            let (what_rights, what) = attached(cspace, a.what)?;
             let mut path = Path::Empty;
             let path = path.copy(a.path)?;
             let flags = AttachFlags {
                 read_only: a.flags.contains(AttachOverFlags::READ_ONLY)
-                    || !what_cap.rights().contains(Rights::WRITE),
+                    || !what_rights.contains(Rights::WRITE),
                 locked: a.flags.contains(AttachOverFlags::LOCKED),
             };
             vfs()?
@@ -2686,7 +2761,7 @@ fn view_stack_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
                     &dir.at,
                     path.as_str()?,
                     &what.at,
-                    &who(&me, what_cap.rights(), &what)?,
+                    &who(&me, what_rights, &what)?,
                     flags,
                 )
                 .map_err(view_status)?;
@@ -2713,7 +2788,7 @@ fn view_stack_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
 /// as fgetxattr(2) on a directory has it. The rules of each namespace
 /// are the VFS's ([`attributes`]).
 #[inline(never)]
-fn attribute_method(found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer> {
+fn attribute_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let me = Caller::new();
     match label {
         directory::GET_ATTRIBUTE => {
@@ -2786,7 +2861,7 @@ fn attribute_method(found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer
         }
         file::SET_ATTRIBUTE => {
             let a = file::SetAttributeArgs::decode(args)?;
-            let file = itself(found, Rights::WRITE)?;
+            let file = itself(found, needs_to_change(user, found, true))?;
             let name = AttributeName::copy(a.name)?;
             let value = attribute_value(a.value)?;
             if a.flags.contains(AttributeFlags::NO_FOLLOW) {
@@ -2810,7 +2885,7 @@ fn attribute_method(found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer
         }
         file::REMOVE_ATTRIBUTE => {
             let a = file::RemoveAttributeArgs::decode(args)?;
-            let file = itself(found, Rights::WRITE)?;
+            let file = itself(found, needs_to_change(user, found, true))?;
             let name = AttributeName::copy(a.name)?;
             let who = who(&me, found.cap.rights(), file)?;
             attributes::remove(&who, &file.at, name.bytes()).map_err(attribute_status)?;
@@ -2820,6 +2895,25 @@ fn attribute_method(found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer
             answer(label, 0, [0; 8])
         }
         _ => Err(error(Kernel::NoSuchMethod)),
+    }
+}
+
+/// The right that `found`'s capability needs for `user`'s process to change
+/// the owner, mode, times or attributes of what it designates, or of what
+/// is beneath it unless `itself`: the write right, or the read right for
+/// what the process opened to change so ([`FileObject::is_own`]). The
+/// change is checked as any other after that.
+fn needs_to_change(user: &UserRef, found: &Found, itself: bool) -> Rights {
+    let opened = match &found.object {
+        Some(Object::File(object) | Object::Directory(object)) if itself => object,
+        _ => return Rights::WRITE,
+    };
+    if !found.cap.rights().contains(Rights::WRITE)
+        && opened.is_own(user.process.number(), user.process.user())
+    {
+        Rights::READ
+    } else {
+        Rights::WRITE
     }
 }
 
@@ -3102,7 +3196,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         }
         file::SET_TIMES => {
             let a = file::SetTimesArgs::decode(args)?;
-            let file = file_of(found, Rights::WRITE)?;
+            let file = file_of(found, needs_to_change(user, found, true))?;
             set_times(&who(&me, found.cap.rights(), file)?, &file.at, a.accessed, a.modified)?;
             if notify::watched() {
                 notify::of_file(file, IN_ATTRIB);
@@ -3111,7 +3205,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         }
         file::SET_ACCESS => {
             let a = file::SetAccessArgs::decode(args)?;
-            let file = file_of(found, Rights::WRITE)?;
+            let file = file_of(found, needs_to_change(user, found, true))?;
             set_access(
                 &me,
                 &who(&me, found.cap.rights(), file)?,
@@ -3130,6 +3224,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             let file = file_of(found, Rights::WRITE)?;
             file.at.writable().map_err(fs::status)?;
             grows_within_file_size(user, &file.at.node, a.size)?;
+            changes_contents(file)?;
             file.at.node.set_size(a.size).map_err(fs::status)?;
             if notify::watched() {
                 notify::of_file(file, IN_MODIFY);
@@ -3629,7 +3724,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
         file::GET_ATTRIBUTE
         | file::SET_ATTRIBUTE
         | file::LIST_ATTRIBUTES
-        | file::REMOVE_ATTRIBUTE => attribute_method(found, label, args),
+        | file::REMOVE_ATTRIBUTE => attribute_method(user, found, label, args),
         file::TIMER_SET | file::TIMER_GET | file::SET_SIGNAL_MASK | file::PROCESS_OF => {
             kernel_file_method(user, found, label, args)
         }
@@ -4303,7 +4398,8 @@ fn install_received(
             continue;
         }
         let installed = loop {
-            let Some(slot) = free_slot(user, from, end) else { break None };
+            let Some(claim) = claim_slot(user, from, end) else { break None };
+            let slot = claim.slot();
             let to = SlotRef::new(user.cspace, slot);
             match install_file(
                 user,
@@ -4314,7 +4410,8 @@ fn install_received(
                 close_on_exec,
             ) {
                 Ok(()) => break Some(slot),
-                // Another thread took it first.
+                // Another thread's C library took it, which claims nothing
+                // here.
                 Err(status) if status == error(Kernel::Occupied) => from = slot + 1,
                 Err(_) => break None,
             }
@@ -4333,17 +4430,72 @@ fn install_received(
     Ok((put, lost))
 }
 
-/// The lowest free slot of the caller's space from `from` below `end`,
-/// growing the space when every slot it has is taken, as the C library
-/// does for a new descriptor (radix-posix(7)).
-pub(super) fn free_slot(user: &UserRef, mut from: u32, end: u32) -> Option<u32> {
+/// A slot that a call under way is to fill. No new descriptor of another
+/// call of the Linux table's, nor a file received, goes in it until this is
+/// dropped.
+pub(super) struct SlotClaim<'a> {
+    user: &'a UserRef,
+    slot: u32,
+}
+
+impl<'a> SlotClaim<'a> {
+    /// Claims `slot`, empty or not, for a call that named it; none if it is
+    /// to be another call's new descriptor.
+    ///
+    /// # Errors
+    ///
+    /// no_memory.
+    pub(super) fn of_named(user: &'a UserRef, slot: u32) -> Result<Option<SlotClaim<'a>>> {
+        let claimed = user.process.linux.claims.lock().claim_named(slot);
+        // One made without a claim would give up the other call's.
+        if claimed.map_err(|_| error(Kernel::NoMemory))? {
+            Ok(Some(SlotClaim { user, slot }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The slot.
+    pub(super) fn slot(&self) -> u32 {
+        self.slot
+    }
+}
+
+impl Drop for SlotClaim<'_> {
+    fn drop(&mut self) {
+        self.user.process.linux.claims.lock().give_up(self.slot);
+    }
+}
+
+/// Claims the lowest free slot of the caller's space from `from` below
+/// `end` ([`free_slot`]): none if there is none, or no memory to note the
+/// claim.
+pub(super) fn claim_slot(user: &UserRef, from: u32, end: u32) -> Option<SlotClaim<'_>> {
+    loop {
+        let slot = free_slot(user, from, end)?;
+        if !user.process.linux.claims.lock().claim(slot).ok()? {
+            continue;
+        }
+        let claim = SlotClaim { user, slot };
+        // Another call may have filled it and given its claim up since it
+        // was found free.
+        if crate::caps::get(SlotRef::new(user.cspace, slot)) == Err(CapError::Empty) {
+            return Some(claim);
+        }
+    }
+}
+
+/// The lowest free slot of the caller's space from `from` below `end` that
+/// no call has claimed, growing the space when every slot it has is taken,
+/// as the C library does for a new descriptor (radix-posix(7)).
+fn free_slot(user: &UserRef, mut from: u32, end: u32) -> Option<u32> {
     while from < end {
         let (used, slots) = caps::store()
             .and_then(|store| Ok((store.used_slots(user.cspace, from)?, store.slots(user.cspace)?)))
             .ok()?;
         if from < slots {
             // Only the slots the space has count as free.
-            let mut free = !used;
+            let mut free = !(used | user.process.linux.claims.lock().among(from));
             if slots - from < 64 {
                 free &= (1 << (slots - from)) - 1;
             }
@@ -4687,6 +4839,9 @@ fn write_from(
     file.at.writable().map_err(fs::status)?;
     let node = &file.at.node;
     let len = data.len();
+    if len > 0 {
+        changes_contents(file)?;
+    }
     let written = if offset != file::CURRENT {
         let starts_at = || if offset == file::APPEND { node.stat().size } else { offset };
         write_within(node, offset, data, within_file_size(user, len, starts_at)?)?
@@ -4714,6 +4869,13 @@ fn write_from(
         notify::of_file(file, IN_MODIFY);
     }
     Ok(written)
+}
+
+/// What each change of `file`'s contents or size makes first
+/// ([`Location::contents_change`]).
+#[inline]
+pub(super) fn changes_contents(file: &FileObject) -> Result<()> {
+    file.at.contents_change(file.name.map.is_some()).map_err(fs::status)
 }
 
 /// Writes the first `room` bytes of `data` to `node` at `offset`.
@@ -5123,6 +5285,33 @@ fn put_scrub(counts: &radix_vfs::Scrub, mut out: UserOut) -> Result<()> {
     }
     bytes[P::OFFSET_FSID..P::OFFSET_FSID + 16].copy_from_slice(&counts.fsid);
     out.put(0, &bytes).map_err(fs::status)
+}
+
+/// The directory's `check_access` with `args`, for the caller `me`: its own
+/// credentials, or [`Caller::real`], as Linux's `access` asks.
+#[inline(never)]
+pub(super) fn check_access_as(
+    me: &Caller,
+    found: &Found,
+    args: &[u64; 8],
+    paths: Paths<'_>,
+) -> Result<()> {
+    let a = directory::CheckAccessArgs::decode(args)?;
+    let dir = directory_of(found, Rights::READ)?;
+    let asked = [
+        (directory::READ_OK, want::READ),
+        (directory::WRITE_OK, want::WRITE),
+        (directory::EXECUTE_OK, want::EXECUTE),
+    ];
+    if a.want & !asked.iter().fold(0, |all, (bit, _)| all | bit) != 0 {
+        return Err(Kernel::InvalidArgument.status(2));
+    }
+    let wanted = asked.iter().filter(|(bit, _)| a.want & bit != 0).fold(0, |w, (_, b)| w | b);
+    let mut path = Path::Empty;
+    let path = path.take(a.path, paths)?;
+    let who = who(me, found.cap.rights(), dir)?;
+    let at = resolve(&who, &dir.at, path.as_str()?, a.flags)?;
+    check_access(&who, &at, wanted)
 }
 
 /// `check_access` of `at`, which `who` resolved: whether it may do what

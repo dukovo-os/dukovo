@@ -20,6 +20,7 @@
 //!   and the slot is switched off.
 //! - *Give up*: the card is gone. Its disks go as a USB disk's that was
 //!   pulled out do (ADR 0163).
+//! - *Switch off*: the power failed with no card running.
 //! - *Look*: the link was down for a moment. If the same card is there its
 //!   drivers set it up again.
 //!
@@ -36,7 +37,7 @@ use radix_hal::Devices;
 use radix_hw::Mmio;
 use radix_hw::pci::card::{self, Windows};
 use radix_hw::pci::{Address, CONFIG_SIZE, Function, command};
-use radix_hw::pcie::slot::{Action, Happened, Has, Light, Refused, Seen, State, register, status};
+use radix_hw::pcie::slot::{Action, Events, Has, Light, Refused, Seen, State, register, status};
 use radix_hw::pcie::{aer as aer_regs, express, slot};
 use radix_klog::{TextBuf, error, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -74,8 +75,8 @@ pub(super) struct Socket {
     has: Has,
     /// What tells it from another slot of the same number.
     copy: AtomicU16,
-    /// The status bits collected since the thread last looked.
-    happened: AtomicU16,
+    /// What the status register said since the thread last looked.
+    events: Events,
     machine: SpinLock<slot::Slot>,
     /// Held while the control register is written.
     control: Mutex<()>,
@@ -107,7 +108,7 @@ pub enum Refusal {
     Busy,
     /// The card is not let go.
     Kept(Kept),
-    /// The card did not start; the log says why.
+    /// The card did not start, or something else failed; the log says why.
     Failed,
 }
 
@@ -144,7 +145,7 @@ impl Socket {
             express: entry.express,
             has,
             copy: AtomicU16::new(0),
-            happened: AtomicU16::new(0),
+            events: Events::new(),
             machine: SpinLock::new(slot::Slot::new(false)),
             control: Mutex::new(()),
             functions: Once::new(),
@@ -156,30 +157,40 @@ impl Socket {
     /// Has the slot of the port `function` tell of what happens to it,
     /// with interrupts if the port has a vector.
     pub(super) fn watch(&self, function: &Function, interrupts: bool) {
+        // A fault from before the card had its power; one that lasts sets
+        // the bit again.
+        function.write16(self.express + register::STATUS, status::POWER_FAULT);
         self.write_control(function, |control| {
             let all = self.has.interrupts() | slot::control::COMMAND_COMPLETED;
             if interrupts { control & !all | self.has.interrupts() } else { control & !all }
         });
     }
 
-    /// Takes what the slot's status register says happened, and clears it
-    /// so that the port can interrupt again: it does only once every bit
-    /// was clear. Returns whether anything did. From the port's interrupt
-    /// handler, or the thread.
+    /// Takes what the slot's status register says happened, and returns
+    /// whether there is news ([`Events::collect`]). From the port's
+    /// interrupt handler, or the thread.
     pub(super) fn collect(&self, function: &Function) -> bool {
         let at = self.express + register::STATUS;
-        let mut all = 0;
-        for _ in 0..8 {
-            let now = function.read16(at);
-            // All ones: the port itself has gone.
-            if now == u16::MAX || now & status::EVENTS == 0 {
-                break;
+        self.events.collect(|| function.read16(at), |bits| function.write16(at, bits))
+    }
+
+    /// Clears the bit of a power fault that is known, once the slot's power
+    /// is off. A bit that stays set is masked, since the port would tell of
+    /// nothing else as long as it interrupts.
+    fn clear_fault(&self, function: &Function) {
+        let at = self.express + register::STATUS;
+        let clear =
+            self.events.power_is_off(|| function.read16(at), |bits| function.write16(at, bits));
+        let enable = self.has.interrupts() & slot::control::POWER_FAULT;
+        self.write_control(function, |control| {
+            if control & slot::control::INTERRUPT == 0 {
+                control
+            } else if clear {
+                control | enable
+            } else {
+                control & !enable
             }
-            function.write16(at, now & status::EVENTS);
-            all |= now & status::EVENTS;
-        }
-        self.happened.fetch_or(all, Ordering::AcqRel);
-        all != 0
+        });
     }
 
     /// Changes the slot control register of the port `function`, and waits
@@ -215,6 +226,7 @@ impl Socket {
     fn switch_on(&self, function: &Function) {
         self.show(function);
         if self.has.power() {
+            self.clear_fault(function);
             self.write_control(function, |control| control & !slot::control::POWER_OFF);
         }
         // Its link may have been turned off by the firmware, with no card
@@ -236,6 +248,7 @@ impl Socket {
         };
         if !self.has.power() {
             self.write_control(function, dark);
+            self.clear_fault(function);
             return;
         }
         self.write_control(function, |control| dark(control) | slot::control::POWER_OFF);
@@ -245,11 +258,13 @@ impl Socket {
             out |= !self.is_present(function);
             sched::sleep_ns(READY_NS / 10);
         }
+        // The fault first: the port tells of what comes next only once
+        // every bit was clear.
+        self.clear_fault(function);
         self.collect(function);
-        let quiet = status::PRESENCE_CHANGED | status::LINK_CHANGED;
-        self.happened.fetch_and(!quiet, Ordering::AcqRel);
+        self.events.drop_bits(status::PRESENCE_CHANGED | status::LINK_CHANGED);
         if out {
-            self.happened.fetch_or(status::PRESENCE_CHANGED, Ordering::AcqRel);
+            self.events.add(status::PRESENCE_CHANGED);
         }
     }
 
@@ -388,17 +403,26 @@ impl Slot {
         }
     }
 
-    /// Its card's functions the kernel lists.
-    fn listed(self) -> Vec<Address, Kmalloc> {
+    /// Its card's functions the kernel lists, with all that is behind a
+    /// bridge of the card, as their drivers let go of them; `None` without
+    /// memory for the list.
+    fn listed(self) -> Option<Vec<Address, Kmalloc>> {
         let mut listed = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
-        let first = self.address();
+        let mut room = true;
+        let port = &self.port.entry;
         disk::pci_functions(|function| {
-            let at = function.address;
-            if (at.segment, at.bus) == (first.segment, first.bus) && listed.try_reserve(1).is_ok() {
-                let _ = listed.push_within_capacity(at);
+            if slot::is_behind(function.address, port.address(), port.below) {
+                room &= listed.try_reserve(1).is_ok();
+                let _ = listed.push_within_capacity(function.address);
             }
         });
-        listed
+        slot::deepest_first(&mut listed);
+        room.then_some(listed)
+    }
+
+    /// Whether the kernel lists a function of its card, or cannot tell.
+    fn has_listed(self) -> bool {
+        self.listed().is_none_or(|listed| !listed.is_empty())
     }
 
     /// Does what there is to do in the slot, until there is nothing more;
@@ -415,10 +439,10 @@ impl Slot {
         let function = &port.entry.function;
         let mut outcome = Ok(());
         loop {
-            if port.polled() {
+            if port.polled() || socket.events.is_failed() {
                 socket.collect(function);
             }
-            let happened = Happened::of(socket.happened.swap(0, Ordering::AcqRel));
+            let happened = socket.events.take();
             let seen = socket.seen(port);
             let (before, action, state) = {
                 let mut machine = socket.machine.lock();
@@ -447,14 +471,17 @@ impl Slot {
                     socket.machine.lock().started(runs);
                 }
                 Action::LetGo => {
-                    let kept = self.let_go();
-                    socket.machine.lock().let_go(kept.is_ok());
-                    outcome = kept.map_err(Refusal::Kept);
+                    outcome = self.let_go();
+                    socket.machine.lock().let_go(outcome.is_ok());
                 }
                 Action::GiveUp => {
                     self.give_up();
                     outcome = Err(Refusal::Failed);
                     socket.machine.lock().gone(sched::now_ns());
+                }
+                Action::SwitchOff => {
+                    socket.switch_off(port);
+                    outcome = Err(Refusal::Failed);
                 }
                 Action::Look => {
                     let same = port.wait_for_link(true) && {
@@ -512,8 +539,7 @@ impl Slot {
     /// whose functions has a driver runs too.
     fn start(self) -> bool {
         let Slot { port, socket } = self;
-        let stuck = self.listed().len();
-        if stuck > 0 {
+        if self.has_listed() {
             error!(
                 "PCIe: slot {self}: the driver of the card that was in it still has it; another \
                  card can be used there once the machine restarts"
@@ -619,14 +645,12 @@ impl Slot {
 
     /// Has the drivers of the slot's card let go of it, and switches the
     /// slot off.
-    fn let_go(self) -> Result<(), Kept> {
-        let functions = self.listed();
-        let kept = functions.iter().find_map(|&address| disk::keeps(address));
-        let done = match kept {
-            Some(kept) => Err(kept),
-            None => functions.iter().try_for_each(|&address| disk::let_go(address)),
+    fn let_go(self) -> Result<(), Refusal> {
+        let Some(functions) = self.listed() else {
+            warn!("PCIe: slot {self}: its card is not let go: out of memory");
+            return Err(Refusal::Failed);
         };
-        if let Err(kept) = done {
+        if let Err(kept) = disk::let_go(&functions) {
             match &kept {
                 Kept::InUse(name) => {
                     warn!("PCIe: slot {self}: its card is not let go: {name} is in use");
@@ -636,7 +660,7 @@ impl Slot {
                      device while the machine runs"
                 ),
             }
-            return Err(kept);
+            return Err(Refusal::Kept(kept));
         }
         for entry in super::entries(|entry| entry.is_below(&self.port.entry)) {
             let off = command::IO | command::MEMORY | command::BUS_MASTER;
@@ -652,10 +676,15 @@ impl Slot {
     /// up on it, and the slot is switched off.
     fn give_up(self) {
         warn!("PCIe: slot {self}: its card is gone while it was in use");
-        let functions = self.listed();
+        let Some(functions) = self.listed() else {
+            // They stay listed, so another card is not started in the slot.
+            error!("PCIe: slot {self}: out of memory; its drivers do not give up on its card");
+            self.socket.switch_off(self.port);
+            return;
+        };
         for &address in &functions {
             disk::give_up(address);
-            if !disk::revives(address)
+            if !disk::leaves(address)
                 && let Some(entry) = super::entry(address)
             {
                 entry.failed.store(true, Ordering::Relaxed);
@@ -668,7 +697,7 @@ impl Slot {
     /// Takes `functions` off the lists, but for those whose driver cannot
     /// let go.
     fn forget(functions: &[Address]) {
-        for &address in functions.iter().filter(|&&address| disk::revives(address)) {
+        for &address in functions.iter().filter(|&&address| disk::leaves(address)) {
             disk::remove_function(address);
             super::remove(address);
         }
@@ -726,10 +755,10 @@ pub(super) fn start() {
         }
         // What the scan found runs. A card it did not find has no power
         // yet, or came since.
-        let runs = !slot.listed().is_empty();
+        let runs = slot.has_listed();
         *socket.machine.lock() = slot::Slot::new(runs);
         if slot.has_card() != runs {
-            socket.happened.fetch_or(status::PRESENCE_CHANGED, Ordering::AcqRel);
+            socket.events.add(status::PRESENCE_CHANGED);
         }
         socket.show(&port.entry.function);
         count += 1;

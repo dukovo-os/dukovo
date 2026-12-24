@@ -149,7 +149,8 @@ impl Supervisor {
                 // Its verdict says that it has no file.
                 continue;
             };
-            if wanted == Wanted::Boot && self.left_off(&pull.name).is_some() {
+            let left_off = wanted == Wanted::Boot && self.left_off(&pull.name).is_some();
+            if left_off || self.file_gone(&pull.name) {
                 continue;
             }
             let service = &mut self.services[at];
@@ -168,9 +169,11 @@ impl Supervisor {
     /// The links of service `name`, for a start: its file is read again
     /// if it is about to start, unless Spark has just read it (`fresh`),
     /// and read for the first time if Spark has not read it since boot,
-    /// as a start request does. None when there is no such service.
+    /// as a start request does. None when there is no such service, or no
+    /// file of it any more.
     fn links_for_start(&mut self, name: &str, fresh: bool) -> Option<Vec<(String, Link)>> {
         let at = match self.services.iter().position(|s| s.spec.name == name) {
+            Some(_) if self.file_gone(name) => return None,
             Some(at) => {
                 if !fresh && matches!(self.services[at].state, State::Stopped | State::Failed) {
                     self.reread(at);
@@ -241,6 +244,10 @@ impl Supervisor {
             self.refuse(index, why.clone(), None);
             return true;
         }
+        if self.file_gone(&service.spec.name) {
+            self.refuse(index, String::from("its service file is gone"), None);
+            return true;
+        }
         let links = service.spec.links();
         let links: Vec<(&str, Link)> =
             links.iter().map(|(name, link)| (name.as_str(), *link)).collect();
@@ -295,6 +302,9 @@ impl Supervisor {
             State::Running(_) | State::Done | State::Listening(_) => Peer::Ready,
             State::Pending | State::Starting(_) | State::Waiting(_) | State::Draining(..) => {
                 Peer::Coming
+            }
+            State::Failed | State::Stopped if self.file_gone(name) => {
+                Peer::Off("has no service file")
             }
             State::Failed => Peer::Off("Spark gave up on"),
             State::Stopped if service.held => Peer::Off("was stopped"),

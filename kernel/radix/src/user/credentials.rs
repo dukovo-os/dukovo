@@ -93,8 +93,10 @@ pub struct Credentials {
     /// The name it acts for (ADR 0214), which `create` gives a process from
     /// its maker's and radix-names(2)'s `name_process` before it starts.
     pub identity: Identity,
-    /// Its place in a user map, which `fork` passes on and `exec` keeps,
-    /// changing the Linux credentials there; `None` for a process in none.
+    /// Its place in a user map, which `fork` and `create` pass on and
+    /// `exec` keeps, changing the Linux credentials there; `None` for a
+    /// process in none. A process leaves its map in no way: outside every
+    /// map it would act for the person with none of the map's limits.
     pub inside: Option<Inside>,
 }
 
@@ -107,20 +109,6 @@ impl Credentials {
     pub fn record(identity: Identity, inside: Option<Inside>) -> Result<CredentialsRef> {
         Arc::try_new_in(Credentials { identity, inside }, &RECORDS)
             .map_err(|_| error(Kernel::NoMemory))
-    }
-
-    /// The credentials of a process `create` makes for a maker with
-    /// `maker`'s: the name it acts for and no place in a user map, which
-    /// only `fork` passes on. The maker's own record when it is in no map.
-    ///
-    /// # Errors
-    ///
-    /// no_memory.
-    pub fn of_made(maker: &CredentialsRef) -> Result<CredentialsRef> {
-        if maker.inside.is_none() {
-            return Ok(maker.clone());
-        }
-        Credentials::record(maker.identity.clone(), None)
     }
 }
 

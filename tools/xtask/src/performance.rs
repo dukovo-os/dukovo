@@ -276,7 +276,7 @@ fn maker_name(model: &str) -> String {
 }
 
 /// Today's date in UTC, as YYYY-MM-DD.
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());

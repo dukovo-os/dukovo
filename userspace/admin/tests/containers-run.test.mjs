@@ -323,3 +323,11 @@ test('the dialog closes when the page is left', async (context) => {
   world.leave();
   assert.equal(world.dialog(), undefined);
 });
+
+test('a copy is not run with a secret left empty, and says which to give', async (context) => {
+  const world = await open(context, { owner: OWNERS.mine, like: detail() });
+  assert.match(world.dialog().textContent, /The values of the secrets do not come over: give DB_PASSWORD again\./);
+  await world.submit();
+  assert.deepEqual(world.ran, []);
+  assert.match(world.dialog().textContent, /Give the value of the secret DB_PASSWORD\./);
+});

@@ -83,8 +83,8 @@ pub(super) struct Keys {
     pub(super) used: bool,
     /// Which keys reach which commands.
     pub(super) keymap: Keymap,
-    /// Alt was pressed and nothing else since, so letting go opens the
-    /// menu bar.
+    /// Alt was pressed with no other key held, and nothing else since, so
+    /// letting go opens the menu bar.
     pub(super) alt_alone: bool,
     /// The buttons' access keys: each with the path of the first button
     /// of its command in the window's view that shows.
@@ -310,13 +310,15 @@ impl WindowHost {
         code: KeyCode,
     ) -> bool {
         let alt = key.key == Key::Named(Named::Alt);
+        let held = key.modifiers;
         if key.pressed {
             if alt && !key.repeat {
-                self.keys.alt_alone = true;
+                // Ctrl and Alt begin chords of the desktop's, whose other
+                // key this window is not told of.
+                self.keys.alt_alone = !(held.control || held.logo || held.shift);
             } else if !alt {
                 self.keys.alt_alone = false;
             }
-            let held = key.modifiers;
             let plain = !(held.control || held.alt || held.logo || held.shift);
             if key.key == Key::Named(Named::F(10))
                 && plain
@@ -473,6 +475,11 @@ impl WindowHost {
             sent.extend(self.tree.event(&Event::Key(cancel)).sent);
         }
         self.send(app, &sent);
+    }
+
+    /// Whether the key `code` went down in the window and has not come up.
+    pub(super) fn holds_key(&self, code: u32) -> bool {
+        self.keys.down.contains(KeyCode::from_evdev(code))
     }
 
     /// The widget whose serial is `serial` lost the focus: each key held

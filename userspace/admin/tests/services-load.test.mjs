@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const MODULES = {
-  'cards.js': ['copyBox', 'frameOf', 'makeCard', 'quiet', 'rowsList', 'stable'],
+  'cards.js': ['copyBox', 'frameOf', 'makeCard', 'quiet', 'rowsList'],
   'container-card.js': ['makeContainerCard', 'servicePort'],
   'container-more.js': ['containerRows', 'makeMore'],
   'controls.js': ['makeControls'],

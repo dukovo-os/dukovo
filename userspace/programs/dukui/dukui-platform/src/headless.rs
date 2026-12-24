@@ -79,11 +79,14 @@ pub struct Shown {
     /// The scale its commit named, if it was committed through the
     /// presenter.
     pub scale: Option<f64>,
+    /// Whether its commit said that every pixel is opaque.
+    pub covers: bool,
 }
 
 /// A window with no screen to be on.
 #[derive(Debug)]
 struct Screenless {
+    app_id: String,
     title: String,
     name: Option<String>,
     cursor: CursorShape,
@@ -557,6 +560,11 @@ impl Headless {
         self.claims.get(&window)
     }
 
+    /// The ID of the app the window says it is of, if it is open.
+    pub fn app_id(&self, window: WindowId) -> Option<&str> {
+        self.windows.get(&window).map(|screenless| screenless.app_id.as_str())
+    }
+
     /// The window's title, if it is open.
     pub fn title(&self, window: WindowId) -> Option<&str> {
         self.windows.get(&window).map(|screenless| screenless.title.as_str())
@@ -577,7 +585,7 @@ impl Headless {
     /// from an empty tree, as on windowd.
     pub fn listen(&mut self, window: WindowId, listening: bool) {
         let Some(screenless) = self.windows.get_mut(&window) else { return };
-        if screenless.listener.listen(listening) {
+        if screenless.listener.listen(listening, false) {
             screenless.tree = Tree::default();
             self.events.push_back(Event::TreeWanted { window, wanted: listening });
         }
@@ -746,6 +754,7 @@ impl Platform for Headless {
         let window = WindowId(self.next_window);
         self.next_window += 1;
         let screenless = Screenless {
+            app_id: options.app_id.clone(),
             title: options.title.clone(),
             name: options.name.clone(),
             cursor: CursorShape::default(),
@@ -917,6 +926,7 @@ impl Platform for Headless {
             pixels: frame.pixels.to_vec(),
             damage: frame.damage.to_vec(),
             scale: None,
+            covers: false,
         };
         if let Some(number) = glass.hand_over(shown, None) {
             screen.told.push_back(Event::Discarded { window, frame: number });
@@ -1143,6 +1153,7 @@ impl Presenter for HeadlessPresenter {
                 pixels: words(&glass.buffers[slot], shape.stride, shape.size),
                 damage: commit.damage.to_vec(),
                 scale: Some(commit.scale),
+                covers: commit.covers,
             };
             if let Some(number) = glass.hand_over(shown, Some(slot)) {
                 told.push_back(Event::Discarded { window, frame: number });
@@ -1173,6 +1184,7 @@ impl Presenter for HeadlessPresenter {
                 pixels,
                 damage: commit.damage.to_vec(),
                 scale: Some(commit.scale),
+                covers: commit.covers,
             };
             if let Some(number) = glass.hand_over(shown, None) {
                 told.push_back(Event::Discarded { window, frame: number });
@@ -1658,7 +1670,7 @@ mod tests {
     }
 
     fn commit(number: u64, damage: &[Rect]) -> Commit<'_> {
-        Commit { number, damage, configure: None, scale: 1.0 }
+        Commit { number, damage, configure: None, scale: 1.0, covers: false }
     }
 
     #[test]

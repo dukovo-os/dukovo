@@ -122,11 +122,17 @@ fn first_disk_dies(_case: &Case, disks: &[DiskImage]) -> Result<(), String> {
 /// The second boot, from the second disk alone, in the first's place: the
 /// firmware starts its own GRUB, which starts the kernel with the root's
 /// UUID (its menu hidden, ADR 0426, so it prints nothing of its own), the
-/// root mounts from it with a warning, and alice signs in, finds the
-/// install's settings and swap, and writes a file to her home.
+/// root mounts from it with a warning, and the screen says so before
+/// anyone signs in. alice signs in, finds the install's settings and
+/// swap, and writes a file to her home.
 fn from_the_second(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("Command line: root=UUID=")?;
     vm.expect_anywhere(ONE_MISSING)?;
+    // The alert stays on the screen's last line, over the prompt's own,
+    // until a key is pressed. It comes some seconds into the start, so
+    // wait for it, then press a key that types nothing.
+    wait_for_screen(vm, "dukovo-root is missing 1 of its 2 disks", 120)?;
+    vm.press(&["shift"])?;
     signed_in(vm)?;
     answer_prompt(
         vm,

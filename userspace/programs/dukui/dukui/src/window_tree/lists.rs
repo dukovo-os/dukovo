@@ -14,7 +14,7 @@ use crate::collection::ListWidget;
 use crate::reconcile::Retained;
 use crate::widget::Dirty;
 
-use super::{WindowTree, mark_path};
+use super::{WindowTree, mark_path, node_at_mut};
 
 impl WindowTree {
     /// The list widget at `path`, if the node there shows a list and its
@@ -33,22 +33,11 @@ impl WindowTree {
     /// Calls `visit` with each list widget of the window and its path, in
     /// view order.
     pub(crate) fn each_list(&mut self, mut visit: impl FnMut(&[usize], &mut ListWidget)) {
-        fn walk(
-            node: &mut Retained,
-            path: &mut Vec<usize>,
-            visit: &mut dyn FnMut(&[usize], &mut ListWidget),
-        ) {
-            if let Some(list) = as_list(node) {
+        let Some(root) = self.root.as_mut() else { return };
+        for path in &self.paths.lists {
+            if let Some(list) = node_at_mut(root, path).and_then(as_list) {
                 visit(path, list);
             }
-            for (index, child) in node.children.iter_mut().enumerate() {
-                path.push(index);
-                walk(child, path, visit);
-                path.pop();
-            }
-        }
-        if let Some(root) = self.root.as_mut() {
-            walk(root, &mut Vec::new(), &mut visit);
         }
     }
 
@@ -132,7 +121,7 @@ impl WindowTree {
 }
 
 /// `node`'s widget, if it is a list's.
-fn as_list(node: &mut Retained) -> Option<&mut ListWidget> {
+pub(super) fn as_list(node: &mut Retained) -> Option<&mut ListWidget> {
     let widget: &mut dyn Any = node.state.as_mut()?.as_mut();
     widget.downcast_mut::<ListWidget>()
 }

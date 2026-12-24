@@ -110,9 +110,16 @@ const CARD: &str = "8086:100e";
 const STICK: &str = "46f4:0001";
 const READER: &str = "08e6:4433";
 
-/// How long a profile that waited may take to reach the server: reportd
-/// tries again a minute after the first try, at the next half minute.
+/// How long a profile that is due may take to reach the server: reportd
+/// looks every half minute.
 const RETRY_SECONDS: u64 = 150;
+
+/// Makes the profile that waits due now, as reportd holds it for up to 3
+/// hours, longer than a test waits.
+const DUE_SCRIPT: &str = r#"f=$(echo /system/state/reports/profiles/waiting/*.json)
+sed "s/\"next\": [0-9]*/\"next\": $(date +%s)/" "$f" > /tmp/due.json
+cat /tmp/due.json > "$f"
+"#;
 
 /// What the shell is told: the kernel's files, a draft and its hash, a
 /// part's number, and every serial number and address the machine's files
@@ -181,6 +188,7 @@ fn hardware_profile(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         ("hardware.sh", SHELL_FUNCTIONS),
         ("name.sh", &name_script()),
         ("off.sh", OFF_SCRIPT),
+        ("due.sh", DUE_SCRIPT),
         ("on.sh", ON_SCRIPT),
     ] {
         host.put_file(name, text)?;
@@ -253,6 +261,13 @@ fn the_kernel_says_what_the_profile_reads(vm: &mut Vm) -> Result<(), String> {
         "echo \"closing $(hardware devices | grep -c 'developers whic[h]')\"",
         30,
         &["closing 1"],
+    )?;
+    // The monitors' serial numbers are root's alone.
+    run(
+        vm,
+        "f=/kernel/class/display/serials; echo \"serials $(stat -c %a $f)\"; cat $f; echo \"read $?\"",
+        30,
+        &["serials 400", "read 1"],
     )
 }
 
@@ -475,6 +490,7 @@ fn a_profile_waits_for_the_server(vm: &mut Vm, host: &mut Host) -> Result<(), St
         &["waits 1"],
     )?;
     host.start_server()?;
+    as_root(vm, host, "due.sh")?;
     let deadline = Instant::now() + Duration::from_secs(RETRY_SECONDS);
     while profiles(host)?.is_empty() {
         if Instant::now() >= deadline {

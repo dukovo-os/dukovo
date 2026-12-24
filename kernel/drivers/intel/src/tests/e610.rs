@@ -6,11 +6,12 @@
 
 use std::sync::Arc;
 
-use radix_nic::{Error, Jack, Light, Nic};
+use radix_nic::{Error, Jack, Light, Link, Nic};
 
 use super::ixgbe::{Card, start_with};
 use super::no_delay;
 use crate::ixgbe::{Mac, Port};
+use crate::jack::UNANSWERED;
 use crate::{Interrupt, Jack as CardJack};
 
 /// The link status's speed bits.
@@ -100,4 +101,22 @@ fn a_firmware_that_takes_no_commands_fails_the_start() {
     set(&card, |aci| aci.off = true);
     let failed = start_with(&card, Interrupt::Polled, &mut |_| false).err();
     assert!(matches!(failed, Some(Error::Device(_))));
+}
+
+#[test]
+fn a_port_whose_firmware_stays_silent_has_no_link() {
+    let card = card(Port::Fixed);
+    set(&card, |aci| aci.speed = Some(AT_10000));
+    let (_nic, mut jack) = start(&card);
+    let up = jack.tend(&mut no_delay).0;
+    assert!(up.unwrap().up);
+    set(&card, |aci| aci.off = true);
+    for _ in 1..UNANSWERED {
+        assert_eq!(jack.tend(&mut no_delay).0, up, "it may be busy");
+    }
+    for _ in 0..3 {
+        assert_eq!(jack.tend(&mut no_delay).0, Some(Link::default()));
+    }
+    set(&card, |aci| aci.off = false);
+    assert_eq!(jack.tend(&mut no_delay).0, up);
 }

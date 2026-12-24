@@ -1,0 +1,166 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# DukUI's speed gate
+
+This page is for people who change DukUI, the window server or what they
+stand on. CI counts what DukUI's apps cost, step by step, and fails a
+change that costs more than the budget in the tree
+([ADR 1050](https://github.com/dukovo-os/dukovo/blob/main/docs/adr/1050-dukui-s-speed-is-held-to-counts-of-instructions-in-a-file-and-times-are-reported.md)).
+
+## Running it
+
+```sh
+./ob bench --dukui              # every counted row against its budget
+./ob bench --dukui typing hover # only these rows
+./ob bench --dukui --gate       # fail as CI does
+```
+
+`./ob bench --dukui --timed` measures the rows by the clock instead, under
+KVM on 4 CPUs at two screen sizes, and gates nothing. `./ob bench --dukui
+--since TAG` says how each budget moved since that release, with the
+reasons given for raising them, and boots nothing. It also says how the
+lab's times moved, from the files of
+[`docs/dukui/speed`](https://github.com/dukovo-os/dukovo/blob/main/docs/dukui/speed/README.md):
+for a release, `./ob bench --dukui --keep office-desktop LOG...` writes one
+from the logs of the lab's runs on that class of machine.
+
+Counting needs QEMU and no KVM: the counts are of instructions, the same on any
+machine with the same QEMU. A counted run writes the report to `out/bench/dukui.md`
+and what this build costs, in the budgets' form, to
+`out/bench/dukui-counts.toml`. The rows and what each one does are listed
+by `dukui-speed list`, the program that plays them
+(`userspace/programs/dukui/dukui-speed`).
+
+## Reading a failed gate
+
+The command names each thing that broke:
+
+| What it says | What it means |
+| --- | --- |
+| `ROW NAME: N instructions, +3.0% over its budget` | The count is more than 2 percent over the budget, in both of two runs. For a row at rest, which counts none, one wake-up is over. The counts of `clocks` may be 10 percent over |
+| `ROW could not be measured: WHY` | A step found no window or control, or the app or window server still ran 35 seconds after the last step. The latter is work that never ends: a timer that is armed again and again |
+| `ROW NAME has no budget` | A new row or number: bless it |
+| `ROW NAME was not measured` | A budget whose row or number is gone: bless the whole file |
+
+In the report's table, `window` is the app with the window server and
+`machine` is the whole machine, each for one step. A `machine` that grew
+while `window` did not points at the kernel or a service. "Over since
+main, not by this change" means that main's newest counts are already
+over the budget and the change adds under half a percent. It passes, and
+main is what needs the fix. "Lower its budget" means that a count fell by
+over 2 percent: bless it, so that the gain is kept.
+
+## Finding what grew
+
+1. **Which thread.** Under the table the report names the threads that
+   took the most of each step. Run the row on main and on your change and
+   compare. The kernel's log of the run,
+   `out/bench/boot-dukui-speed.log`, also has the other processes that ran,
+   as `SPEED-OTHER` lines beside the `SPEED-THREAD` lines.
+2. **Whether it is real.** `./ob bench --dukui --runs 5 ROW` boots five
+   times and prints how far each count spreads. A spread near the limit is
+   a fault to fix in the row or in what it measures, not a budget to raise.
+3. **What was done.** `./ob bench --dukui --frames ROW` writes every frame
+   of the row's steps to `out/bench/dukui-frames.txt`, from the measuring
+   build. Each line is one frame: when its input came, when it was built,
+   drawn, committed and shown, the pixels it drew, and counters that only
+   grow (views called, elements compared, nodes laid out, paragraphs
+   shaped, glyphs rasterized, pixels drawn, bytes copied, allocations,
+   waiting for the pools' locks, the pools' jobs, pictures decoded). The
+   difference between two lines of a counter says what a step did that it
+   did not before. A step that draws two frames where it drew one is the
+   usual find.
+
+## Raising a budget
+
+A change that costs more for a reason says what the reason is:
+
+```sh
+./ob bench --dukui --bless --why "the list tells screen readers each row's place" typing
+```
+
+This writes the counts into
+`userspace/programs/dukui/dukui-speed/budgets.toml` with the reason
+beside each raised row. Name the rows to raise: the others keep their
+counts. Without rows named, the whole file is written from this run.
+Never edit the file by hand. Settle a conflict in it by blessing again on
+the merged tree. A new QEMU or toolchain moves many counts and blesses the
+file in a change of its own.
+
+## The measuring build
+
+An app built with DukUI's feature `measure` and started with
+`DUKUI_MEASURE=PATH` sends a line for each frame to the Unix stream
+socket at `PATH`: the frame's times, damage, buffers and layers, and the
+counters above. A line that does not fit into the socket is dropped, and
+the next says how many were lost (`lost=N`). `DUKUI_POOL_CPUS=N` makes
+the pools and the renderer behave as on `N` CPUs. With
+`DUKUI_CALLED_BY_OWN` set, the app takes a connection of its own user's
+programs for the service that brings the calls of AI clients, so that a
+row can call it. None of these does anything in an app as it ships. The
+times come from the clock, so they
+differ from machine to machine, and no timed row gates.
+
+## Beside other toolkits
+
+`./ob twins` boots Linux with the same small apps written in GTK 4, Qt 6
+Widgets and Electron, and plays the rows on them. A number that has the
+same name in two reports is of the same steps, so they are read side by
+side. The counted rows' `window` is of steps of their own (smaller files,
+fewer steps) and has no partner.
+
+What answers a step is read off the wire for all of them, by a relay
+between the app and its window server (`wire-times`), and no toolkit's own
+word is taken for it. `wire` is the time from the moment an input went to
+the app to the last frame it committed before 300 ms without one, or from
+a new size to the frame that acknowledged it. `--timed` gives DukUI's rows
+the same number, from its apps as they ship. It stands beside `response`,
+which an app of the measuring build tells itself and which starts earlier,
+at the input's stamp in the window server.
+
+`wire_first` ends at the first frame of the answer instead. The two are one
+where a step is drawn at once. They are far apart for Electron's wheel,
+which glides to the new place over many frames: `wire_first` says when the
+person sees it move, `wire` when it stands still.
+
+`cpu` is the CPU time of a step in the app and its window server together,
+which is windowd here and labwc there. `private` is the memory that one more
+app of the kind takes: pages with no file behind them, and those of a file
+that were written. `program` is its share of the pages of its files, and
+`windows` the pictures of its windows and what else its processes share.
+
+`answered`, `unanswered` and `dropped` say how many of the steps had an
+answer, how many had none within 2 seconds, and how many came while a
+frame was still under way. A comparison with many in the last two says
+little.
+
+On a real machine the lab runs both: `./ob lab run dukui/speed --machine M`
+times DukUI's rows, and `./ob lab run dukui/toolkits --machine M` boots Linux
+on it with the other toolkits. That one takes an hour and runs by name only,
+and `./ob lab` makes its kit once `./ob twins` was run there.
+
+After a change to a twin, run `tools/twins/check.sh` on a machine that has
+the toolkits, which starts every app of all three and looks for warnings. No
+CI job does.
+
+## Adding a row
+
+A row is in `dukui-speed/src/rows/`: its name, what it is, and either
+steps (which are counted, timed or both) or a measurement of its own. It
+finds windows and controls before it measures, waits for what it can see
+rather than for a time, and leaves no step's work to run into the next.
+Then bless it.
+
+## Troubleshooting
+
+- "the budgets were counted by QEMU X and this is QEMU Y": use the
+  version the file names, or bless it in a change of its own.
+- "the app's program is not shared": the program's file has write bits, so
+  each copy of it counts as private memory.
+- A row that fails only in CI: take `dukui-frames.txt` of the row on both
+  builds and compare the frames of one step.
+- The boot does not end: `out/bench/boot-dukui-speed.log` shows the last
+  row that reported.

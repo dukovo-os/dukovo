@@ -19,6 +19,7 @@ mod desktopd;
 mod dialogs;
 mod direct;
 mod dragged;
+mod drawn;
 mod dukui;
 mod dukui_panels;
 mod feedback;
