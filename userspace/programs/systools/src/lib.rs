@@ -263,6 +263,7 @@ mod rgrub;
 mod rtrace;
 mod script;
 mod scrub;
+mod search;
 mod secureboot;
 mod selftest;
 mod sendmail;
@@ -491,6 +492,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("rtrace", rtrace::main),
     ("script", script::main),
     ("scrub", scrub::main),
+    ("search", search::main),
     ("secureboot", secureboot::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
@@ -568,6 +570,7 @@ const USAGE_TWO: &[&str] = &[
     "pgrep",
     "ping",
     "pkill",
+    "search",
     "session",
     "setfacl",
     "update",

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "does": "waits",
+  "waits_for": "saving",
+  "names": 0,
+  "read": 0,
+  "unread": 0,
+  "bytes": 0,
+  "folders": ["/users/ana"],
+  "left_out": [],
+  "unwatched": 0,
+  "damaged": "1970-01-02T00:00:00Z"
+}

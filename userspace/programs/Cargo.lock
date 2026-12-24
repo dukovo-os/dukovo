@@ -7171,6 +7171,7 @@ dependencies = [
  "dkv",
  "file-job",
  "file-work",
+ "finding",
  "getrandom 0.4.3",
  "gimli",
  "http",
