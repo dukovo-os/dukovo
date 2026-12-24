@@ -95,7 +95,7 @@ pub(crate) struct Opens {
     /// Makes the window of one file (`App::opens_files`).
     file: Option<Box<dyn Fn(FileRef) -> MadeWindow>>,
     /// Makes the window of one link, if it has one (`App::opens_links`).
-    link: Option<Box<dyn Fn(&Url) -> Option<MadeWindow>>>,
+    link: Option<Box<MakeOfLink>>,
     /// Makes a command of the rest, of the group of this type
     /// (`App::on_open`).
     command: Option<(TypeId, Box<MakeCommand>)>,
@@ -107,6 +107,9 @@ pub(crate) struct Opens {
 /// Makes the command that says what became of a notification, and gives the
 /// type of its group.
 type MakeNotified = dyn Fn(NotificationEvent) -> (TypeId, Box<dyn AnyCommand>);
+
+/// Makes the window of a link, if it has one.
+type MakeOfLink = dyn Fn(&Url) -> Option<MadeWindow>;
 
 /// Makes the command that says what the app was opened with.
 type MakeCommand = dyn Fn(Opened) -> Box<dyn AnyCommand>;
@@ -266,7 +269,7 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn open_request(&mut self, mut request: Request) {
         let claim = request.claim();
         let own = self.own.as_ref();
-        let windows = own.map(|own| own.opens.windows_of(&mut request.opened)).unwrap_or_default();
+        let windows = own.map_or_default(|own| own.opens.windows_of(&mut request.opened));
         let opened = !windows.is_empty();
         self.open_each(windows, &request.by, claim.as_ref());
         if !request.opened.is_empty()

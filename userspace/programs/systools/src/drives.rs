@@ -258,7 +258,7 @@ impl Listed {
         let part = format!("{PATH}.new");
         std::fs::write(&part, now.write())?;
         std::fs::rename(&part, PATH)?;
-        let changed = self.0.as_ref().map(|before| changed(before, &now)).unwrap_or_default();
+        let changed = self.0.as_ref().map_or_default(|before| changed(before, &now));
         self.0 = Some(now);
         Ok(changed)
     }
