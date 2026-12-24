@@ -30,7 +30,6 @@ pub mod machine;
 pub mod pages;
 pub mod rows;
 pub mod search;
-mod standing;
 pub mod store;
 pub mod window;
 

@@ -22,7 +22,7 @@ use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::time::Time;
 use serde_json::{Value, json};
-use settings_file::screens::{Area, ModeSet, Turn};
+use settings_file::screens::{Area, ModeSet, Turn, kept};
 
 use super::{Group, Page};
 use crate::arrange::{self, Placed, SCALES, Side};
@@ -31,7 +31,6 @@ use crate::host::{self, Screen};
 use crate::key::Key::{self, Desktop, Windows};
 use crate::look::title;
 use crate::rows::{Row, heading, own, slider};
-use crate::standing;
 use crate::store::{Changes, Store, StoreCommand};
 
 mod board;
@@ -654,10 +653,9 @@ impl Screens {
         let built = store.built(LAYOUTS);
         let layouts = arrange::layouts_of([&built, &store.value(LAYOUTS)]);
         let mut after = arrange::placed(&self.found, &entries, &layouts);
-        let sizes: Vec<(i32, i32)> =
-            used(&after).iter().map(|area| (area.width, area.height)).collect();
-        // The one place where how the screens stand is kept.
-        let kept = standing::kept(&used(placed), &sizes);
+        let changed = placed[..at].iter().filter(|one| one.used).count();
+        let size = after[at].area;
+        let kept = kept(&used(placed), changed, (size.width, size.height));
         if arrange::cornered(&kept) == arrange::cornered(&used(&after)) {
             return None;
         }

@@ -25,7 +25,7 @@
 //! ends it.
 
 use super::super::*;
-use super::app_data::{ALL_FILES, install};
+use super::app_data::{ALL_FILES, install_script};
 
 /// The test.
 pub const CASE: Case = Case {
@@ -94,7 +94,7 @@ fn desktop_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
     vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
     vm.expect_anywhere("asks for passwords on the consoles")?;
-    answer_prompt(vm, "$", &install("tidy", TIDY, ALL_FILES))?;
+    answer_prompt(vm, "$", &install_script("tidy", TIDY, ALL_FILES))?;
     vm.expect_screen(&["installed org.example.tidy 0.1.0, for you"])?;
 
     // Her home has none of the files yet.

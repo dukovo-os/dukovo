@@ -122,12 +122,23 @@ const LEFT: &str = "clear; cd; mkdir -p app-data/mail app-data/.snapshots/mail/0
 /// `script` and whose permissions are `permissions`, with appdatatest
 /// beside its command, and to install it for herself.
 pub(super) fn install(name: &str, script: &str, permissions: &str) -> String {
+    let test = format!("cp /system/tests/posix/appdatatest {name}/bin/; ");
+    installs(name, script, permissions, &test)
+}
+
+/// As [`install`], with nothing beside its command, for a home in memory:
+/// it has room for a script and not for a program.
+pub(super) fn install_script(name: &str, script: &str, permissions: &str) -> String {
+    installs(name, script, permissions, "")
+}
+
+/// What makes and installs the app, with `beside` run before it is packed.
+fn installs(name: &str, script: &str, permissions: &str, beside: &str) -> String {
     format!(
         "clear; cd; bundle new org.example.{name} > /dev/null; printf '{script}' > \
-         {name}/bin/{name}; chmod 755 {name}/bin/{name}; cp /system/tests/posix/appdatatest \
-         {name}/bin/; sed -i 's/\"permissions\": {{}}/\"permissions\": {permissions}/' \
-         {name}/manifest.json; bundle pack {name} -o {name}.dkv > /dev/null; bundle install --yes \
-         {name}.dkv | tail -1; rm -r {name} {name}.dkv"
+         {name}/bin/{name}; chmod 755 {name}/bin/{name}; {beside}sed -i 's/\"permissions\": \
+         {{}}/\"permissions\": {permissions}/' {name}/manifest.json; bundle pack {name} -o \
+         {name}.dkv > /dev/null; bundle install --yes {name}.dkv | tail -1; rm -r {name} {name}.dkv"
     )
 }
 
