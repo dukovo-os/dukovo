@@ -14,6 +14,7 @@ use crate::cx::{Cx, CxCore};
 use crate::element::{Element, Node};
 use crate::folder::{PromptSchema, QuerySchema, Types};
 use crate::query::{NameOf, Names, OfferedPrompts, OfferedQueries, Offering, Prompts, Queries};
+use crate::recording::kept::Unfit;
 use crate::subscription::{ErasedSubscription, Subscriptions};
 use crate::{CommandArg, CommandState, Commands, Text, TrimLevel};
 
@@ -299,6 +300,8 @@ pub(crate) trait AnyComponent: 'static {
         id: &str,
         arguments: &dukui_actions_protocol::Arguments,
     ) -> Option<Result<Box<dyn AnyCommand>, String>>;
+    /// The command `id` of its group of what a recording kept of it.
+    fn read_down(&self, id: &str, kept: &serde_json::Value) -> Result<Box<dyn AnyCommand>, Unfit>;
     /// `command` as one of its group, if the group has it.
     #[cfg(any(test, feature = "unstable-dynamic"))]
     fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read>;
@@ -384,6 +387,11 @@ impl<T: Component> AnyComponent for T {
         arguments: &dukui_actions_protocol::Arguments,
     ) -> Option<Result<Box<dyn AnyCommand>, String>> {
         crate::command::read_called::<T::Command>(id, arguments)
+    }
+
+    fn read_down(&self, id: &str, kept: &serde_json::Value) -> Result<Box<dyn AnyCommand>, Unfit> {
+        <T::Command as Commands>::read_down(id, kept)
+            .map(|command| Box::new(command) as Box<dyn AnyCommand>)
     }
 
     #[cfg(any(test, feature = "unstable-dynamic"))]

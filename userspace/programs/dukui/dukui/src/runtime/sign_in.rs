@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use super::{Address, Runtime};
+use super::{Address, Asking, Runtime};
 use crate::chain::{Chain, DialogKind, WorkOf};
 use crate::command::uses;
 use crate::sign_in::SignInCall;
@@ -66,11 +66,18 @@ impl Runtime {
         self.signing_in.as_ref()
     }
 
+    /// Who asked for the sign-in that waits, and in which chain, which waits
+    /// no more.
+    pub(super) fn take_signing_in(&mut self) -> Option<(Address, Arc<Chain>)> {
+        self.signing_in.take().map(|asked| (asked.owner, asked.chain))
+    }
+
     /// Ends the sign-in that waits with `answer`, which the person gave, or
     /// the system for them. Returns whether one waited.
     pub(crate) fn answer_sign_in(&mut self, answer: Result<String, Text>) -> bool {
         let Some(SigningIn { call, owner, chain }) = self.signing_in.take() else { return false };
         let command = chain.making(|| (call.answer)(answer));
+        self.note_answer(Asking::SignIn, owner, &*command);
         self.send_answer(owner, command, chain);
         true
     }

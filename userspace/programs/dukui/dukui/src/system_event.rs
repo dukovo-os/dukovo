@@ -43,3 +43,8 @@ pub enum SystemEvent {
     /// `Standard::Restart`.
     Updated(String),
 }
+
+crate::recording::kept::own_variants!(SystemEvent {
+    ClockChanged, Power, Network, Sleep, Wake;
+    DayChanged(day), Permission(kind), Updated(version)
+});

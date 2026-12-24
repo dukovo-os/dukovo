@@ -35,3 +35,5 @@ impl Opened {
         self.files.is_empty() && self.links.is_empty()
     }
 }
+
+crate::recording::kept::own_record!(Opened { files, links });

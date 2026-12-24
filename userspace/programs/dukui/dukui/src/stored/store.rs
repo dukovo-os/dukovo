@@ -16,13 +16,16 @@
 //! for its `.latest` tasks.
 
 use std::any::TypeId;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
+
 use super::StoredStatus;
-use super::disk::Disk;
+use super::disk::{Disk, Loaded};
 use super::encode::{NoForm, Tree};
 use crate::chain::SavedMark;
 use crate::pool::{self, BlockingKind};
@@ -107,6 +110,8 @@ pub(crate) struct Store {
     hurried: bool,
     /// The failure a test gives every write.
     refuse: Option<FileErrorKind>,
+    /// While a recording is played, what the app's files held as it began.
+    played: Option<BTreeMap<String, String>>,
 }
 
 fn nanos(time: Duration) -> u64 {
@@ -151,6 +156,7 @@ impl Store {
             quitting: false,
             hurried: false,
             refuse: None,
+            played: None,
         }
     }
 
@@ -161,6 +167,38 @@ impl Store {
     /// The file `name.toml`, before it is read or written.
     pub(crate) fn disk(&self, name: &str) -> Arc<Disk> {
         Arc::new(Disk::new(self.folder.join(format!("{name}.toml"))))
+    }
+
+    /// Has each stored model begin with what `files` says of its file, by
+    /// its name, whatever the file holds: a recording is played, and no
+    /// file is touched until that has ended.
+    pub(crate) fn begin_with(&mut self, files: BTreeMap<String, String>) {
+        self.played = Some(files);
+    }
+
+    /// Reads the file `name.toml`, kept in `disk`, as a `T`, whose tree
+    /// `encode` gives.
+    pub(crate) fn load<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        disk: &Disk,
+        encode: impl FnOnce(&T) -> Tree,
+    ) -> Loaded<T> {
+        match self.played.as_ref().map(|files| files.get(name)) {
+            Some(Some(text)) => disk.load_text(text, encode),
+            Some(None) => Loaded::nothing(),
+            None => disk.load(encode),
+        }
+    }
+
+    /// The recording was played: the files are as the app that made it left
+    /// them, and each is written again once its model changes.
+    pub(crate) fn was_played(&mut self) {
+        self.played = None;
+        for file in &mut self.files {
+            // A test's app has none of them yet.
+            file.changed = !file.disk.take_over();
+        }
     }
 
     /// Keeps the stored model of the type `model`, which `copy` copies, in

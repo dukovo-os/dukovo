@@ -50,6 +50,15 @@ pub(super) struct Listeners {
     readers: BTreeSet<Address>,
 }
 
+impl Listeners {
+    /// Passes over what the subscribers have yet to hear, while a recording
+    /// says what they heard.
+    pub(super) fn pass_over(&mut self) {
+        self.events.clear();
+        self.shell.clear();
+    }
+}
+
 /// A command a subscription made, and what it may hold something of: what
 /// `make` read, and what the subscription is made of.
 pub(super) struct Made {
@@ -408,6 +417,7 @@ impl Runtime {
             _ => Origin::App,
         };
         let Some(made) = self.make(owner, identity, delivery) else { return };
+        self.note_heard(owner, &*made.command, via, origin.is_person());
         let chain = Chain::begun(origin, &*made.command);
         let command = made.within(&chain);
         self.input.push_back(vec![Queued {

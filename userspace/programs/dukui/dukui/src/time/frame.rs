@@ -7,6 +7,8 @@
 use std::ops::{Add, Sub};
 use std::time::Duration;
 
+use crate::recording::kept::Own;
+
 /// A moment on the clock frames are shown by, which never jumps, whatever
 /// becomes of the time of day. A test's clock drives it.
 ///
@@ -64,6 +66,16 @@ impl Frame {
     #[must_use]
     pub fn since_last(self) -> Duration {
         self.since_last
+    }
+}
+
+impl Own for FrameTime {
+    fn keep(&self) -> Result<serde_json::Value, crate::recording::kept::Unkept> {
+        self.0.keep()
+    }
+
+    fn back(from: &serde_json::Value) -> Option<FrameTime> {
+        u64::back(from).map(FrameTime)
     }
 }
 

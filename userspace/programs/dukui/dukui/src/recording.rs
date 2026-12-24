@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What entered an app while it ran, written down so that the same app can
+//! be brought to the same state again (section 24.4 of the design).
+//!
+//! Every change an app makes goes through `run`, and what comes from outside
+//! reaches `run` as a command or through `cx`. A [`Recording`] holds what
+//! came: what the person did, what tasks and timers brought, the time and
+//! what the system said of itself. Played, the app runs the same commands
+//! again and ends in the same state, with nothing done outside of it: no
+//! task starts, no file is written and nothing is sent.
+//!
+//! An app keeps one in a debug build with `DUKUI_RECORD=1`, as `dukovo run
+//! --watch` and `dukovo preview` set it, and each
+//! [`TestApp`](crate::testing::TestApp) keeps its own.
+//!
+//! A recording holds what the person typed and opened. It is written
+//! nowhere but where the developer says, and a
+//! [`Secret`](crate::Secret) is kept as an empty one.
+
+mod around;
+pub(crate) mod batch;
+#[doc(hidden)]
+pub mod kept;
+mod names;
+pub(crate) mod past;
+pub(crate) mod play;
+
+use std::fs;
+use std::io::{self, Read as _};
+use std::path::Path;
+use std::sync::Arc;
+
+use batch::{Batch, FORMAT, Head};
+pub(crate) use names::is_own_window;
+pub use play::Played;
+
+use crate::DateTime;
+
+/// The largest file read as a recording: twice what one holds.
+const LARGEST: u64 = 128 << 20;
+
+/// What entered an app while it ran, by which the app is brought to the
+/// same state again.
+///
+/// A test takes the one of its app with `TestApp::recording`, reads one
+/// that was saved with [`Recording::read`], and plays it with
+/// `TestApp::replay`.
+#[derive(Clone)]
+pub struct Recording {
+    head: Arc<Head>,
+    /// The batches, each a line of the file.
+    batches: Vec<Arc<str>>,
+    steps: usize,
+}
+
+impl Recording {
+    /// Reads the recording at `path`.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or is no recording that this version
+    /// knows.
+    pub fn read(path: impl AsRef<Path>) -> io::Result<Recording> {
+        let mut text = String::new();
+        fs::File::open(path)?.take(LARGEST + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > LARGEST {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Recording::parse(&text).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))
+    }
+
+    fn parse(text: &str) -> Result<Recording, String> {
+        let mut lines = text.lines();
+        let head: Head = serde_json::from_str(lines.next().unwrap_or_default())
+            .map_err(|_| "the file is no recording".to_owned())?;
+        if head.format != FORMAT {
+            return Err(format!(
+                "the recording is of version {}, and this DukUI reads version {FORMAT}",
+                head.format
+            ));
+        }
+        let mut batches: Vec<Arc<str>> = Vec::new();
+        let mut steps = 0;
+        for (index, line) in lines.enumerate() {
+            let batch: Batch = serde_json::from_str(line)
+                .map_err(|why| format!("line {} of the recording is damaged: {why}", index + 2))?;
+            steps += batch.steps as usize;
+            batches.push(line.into());
+        }
+        Ok(Recording { head: Arc::new(head), batches, steps })
+    }
+
+    /// Writes the recording to `path`, as text: a JSON object to a line.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let mut text = serde_json::to_string(&*self.head)?;
+        for line in &self.batches {
+            text.push('\n');
+            text.push_str(line);
+        }
+        text.push('\n');
+        fs::write(path, text)
+    }
+
+    /// How many commands the app ran.
+    #[must_use]
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
+    /// The ID of the app it is of.
+    #[must_use]
+    pub fn app(&self) -> &str {
+        &self.head.app
+    }
+
+    /// The time it ends.
+    pub(crate) fn last_at(&self) -> DateTime {
+        let last = self.batches.last().and_then(|line| serde_json::from_str::<Batch>(line).ok());
+        last.map_or(self.head.at, |batch| batch.at)
+    }
+
+    pub(crate) fn head(&self) -> &Arc<Head> {
+        &self.head
+    }
+
+    /// Its batches, in order, each with its line of the file. One of a
+    /// recording made in this process or read by [`Recording::read`] is
+    /// always a whole one.
+    pub(crate) fn batches(&self) -> impl Iterator<Item = (Batch, &Arc<str>)> {
+        self.batches.iter().filter_map(|line| Some((serde_json::from_str(line).ok()?, line)))
+    }
+}
+
+impl std::fmt::Debug for Recording {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recording")
+            .field("app", &self.head.app)
+            .field("steps", &self.steps)
+            .finish_non_exhaustive()
+    }
+}

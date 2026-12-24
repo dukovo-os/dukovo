@@ -29,6 +29,7 @@ use crate::image::DEFAULT_BUDGET;
 use crate::log;
 use crate::model::Model;
 use crate::opened::Opened;
+use crate::recording::Recording;
 use crate::restore::{Restore, Restorer};
 use crate::rng::Rng;
 use crate::runtime::Runtime;
@@ -71,6 +72,21 @@ pub struct App {
     restorers: Vec<Restorer>,
     /// The panels each screen has, in the desktop's app.
     pub(crate) panels: Vec<MakePanel>,
+    /// What it has of a past as it starts.
+    pub(crate) begin: Begin,
+}
+
+/// What an app has of a past as it starts, and whether it keeps what comes.
+#[derive(Default)]
+pub(crate) enum Begin {
+    /// It has none, and none is kept.
+    #[default]
+    Plain,
+    /// What enters it is written down.
+    Recorded,
+    /// It begins with what entered it as this was made, up to the command
+    /// of this number, and goes on writing from there.
+    Played(Recording, Option<usize>),
 }
 
 /// Makes one of the app's models in its runtime.
@@ -192,6 +208,7 @@ impl App {
             image_cache: DEFAULT_BUDGET,
             restorers: Vec::new(),
             panels: Vec::new(),
+            begin: Begin::Plain,
         }
     }
 
@@ -441,6 +458,11 @@ impl App {
     ) -> Runtime {
         log::name_app(&self.id);
         let mut runtime = Runtime::new(clock, rng, folders);
+        match self.begin {
+            Begin::Plain => {}
+            Begin::Recorded => runtime.keep_past(&self.id),
+            Begin::Played(recording, until) => runtime.begin_play(recording.head(), until),
+        }
         for stored in self.stored {
             (stored.make)(&mut runtime);
         }

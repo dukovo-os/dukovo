@@ -25,6 +25,7 @@ use std::borrow::Cow;
 
 use crate::collate;
 use crate::i18n::Translations;
+use crate::recording::kept::{Own, Unkept};
 
 thread_local! {
     /// What the log and an MCP client read.
@@ -413,6 +414,52 @@ impl<R: Reason + ?Sized> Reason for &R {
 pub fn contains(haystack: &str, needle: &str) -> bool {
     let language = crate::i18n::locale();
     collate::fold(haystack, &language).contains(&collate::fold(needle, &language))
+}
+
+impl Own for Text {
+    fn keep(&self) -> Result<serde_json::Value, Unkept> {
+        match &self.0 {
+            Words::Message { id, args, .. } => {
+                let args = args.iter().map(|(name, value)| (name.clone().into_owned(), value));
+                let args = args.map(|(name, value)| Ok(serde_json::json!([name, value.keep()?])));
+                let args = args.collect::<Result<Vec<_>, Unkept>>()?;
+                Ok(serde_json::json!({ "message": id, "args": args }))
+            }
+            Words::Data(words) => Ok(words.clone().into()),
+            Words::Verbatim(words) => Ok((*words).into()),
+        }
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Text> {
+        if let Some(words) = from.as_str() {
+            return Some(Text::data(words));
+        }
+        let mut text = Text::message(from.get("message")?.as_str()?.to_owned());
+        for arg in from.get("args")?.as_array()? {
+            text = text.arg(arg.get(0)?.as_str()?.to_owned(), Arg::back(arg.get(1)?)?);
+        }
+        Some(text)
+    }
+}
+
+impl Own for Arg {
+    fn keep(&self) -> Result<serde_json::Value, Unkept> {
+        Ok(match self {
+            Arg::Text(text) => serde_json::json!({ "text": text.keep()? }),
+            Arg::Integer(number) => (*number).into(),
+            Arg::Number(number) => serde_json::json!({ "number": number }),
+        })
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Arg> {
+        if let Some(text) = from.get("text") {
+            return Text::back(text).map(Arg::Text);
+        }
+        if let Some(number) = from.get("number") {
+            return number.as_f64().map(Arg::Number);
+        }
+        from.as_i64().map(Arg::Integer)
+    }
 }
 
 #[cfg(test)]

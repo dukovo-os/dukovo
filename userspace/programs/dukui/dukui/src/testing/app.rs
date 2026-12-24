@@ -45,11 +45,12 @@ use dukui_platform::{
 };
 use dukui_render::scene::Scene;
 
-use crate::app::Folders;
+use crate::app::{Begin, Folders};
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
+use crate::recording::Played;
 use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
@@ -214,6 +215,8 @@ pub(super) struct Engine {
     /// by number, kept as they come, since its timeline keeps the recent
     /// ones only.
     pub(super) recording: Option<BTreeMap<u64, Record>>,
+    /// How the recording went that the app started with.
+    pub(super) played: Option<Played>,
 }
 
 impl TestApp {
@@ -793,6 +796,13 @@ impl TestApp {
     pub(super) fn start(&mut self) {
         let Some(mut app) = self.waiting.take() else { return };
         let panels = std::mem::take(&mut app.panels);
+        let recording = match &app.begin {
+            Begin::Played(recording, _) => Some(recording.clone()),
+            _ => None,
+        };
+        if panels.is_empty() && recording.is_none() {
+            app.begin = Begin::Recorded;
+        }
         let clock = Rc::clone(&self.clock);
         let folders = Folders::in_data(self.data_folder());
         let (id, mut runtime, windows) =
@@ -833,7 +843,11 @@ impl TestApp {
         if let Some(ready) = self.ready.take() {
             ready(&mut host);
         }
+        let mut played = None;
         let opened = match windows {
+            Some(windows) if let Some(recording) = &recording => {
+                host.play(windows, recording).map(|how| played = Some(how))
+            }
             Some(windows) if panels.is_empty() => {
                 host.open_first(windows, self.asked.take().unwrap_or_default())
             }
@@ -862,6 +876,7 @@ impl TestApp {
             animation: 0,
             builds: None,
             recording: None,
+            played,
         });
         self.show();
     }

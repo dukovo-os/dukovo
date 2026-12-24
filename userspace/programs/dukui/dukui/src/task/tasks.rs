@@ -27,6 +27,7 @@ use crate::ids::{Address, StepId};
 use crate::key::ElementKey;
 use crate::pool::{self, BlockingKind, JobId};
 use crate::power::Background;
+use crate::recording::batch::Brought;
 use crate::stored::store::FileId;
 use crate::subscription::stream::{Flowed, unboxed};
 use crate::{DateTime, FileError, Origin, Text, log};
@@ -72,6 +73,20 @@ pub(crate) struct Outcome {
     pub(crate) stopped: Vec<(Arc<Chain>, Option<Text>)>,
     /// What tasks of clients' calls reported of their progress.
     pub(crate) told: Vec<(Arc<Chain>, Report)>,
+    /// What tasks brought, for the app's past, while one is kept.
+    pub(crate) came: Vec<Came>,
+}
+
+/// What a task brought, and which task it is: of those that commands of the
+/// ID `spawned` spawned in `owner`, the `nth`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Came {
+    pub(crate) owner: Address,
+    pub(crate) spawned: &'static str,
+    pub(crate) nth: u32,
+    pub(crate) brought: Brought,
+    /// Which of the [`Outcome::deliveries`] is the command it made.
+    pub(crate) delivery: Option<usize>,
 }
 
 impl Outcome {
@@ -144,6 +159,13 @@ struct Live {
     state: State,
     /// Its commands on their way: items and reports handed on, not run yet.
     coming: usize,
+    /// How many tasks its owner had before it that commands of the same ID
+    /// spawned, while the app's past is kept.
+    nth: Option<u32>,
+    /// How many items of its stream its owner has had already, from the
+    /// recording that was played: they come once more as it starts, and are
+    /// passed over.
+    had: usize,
 }
 
 /// A task whose work is over and whose last commands have not run yet: it
@@ -190,6 +212,12 @@ pub(crate) struct Tasks {
     /// The time tasks were last started at.
     now: DateTime,
     quitting: bool,
+    /// How many tasks the commands of each ID spawned in each owner, while
+    /// the app's past is kept.
+    spawned: Option<HashMap<(Address, &'static str), u32>>,
+    /// While a recording is played: no task runs, and those that would are
+    /// here, to start once it was played.
+    put_off: Option<Vec<TaskId>>,
 }
 
 impl Live {
@@ -199,6 +227,24 @@ impl Live {
         self.priority == Priority::Background
             && matches!(self.make, Make::Once(_))
             && !matches!(self.key, Some((_, KeyMode::Latest)))
+    }
+
+    /// What it hands its owner, as the task `id`: `command`, which records
+    /// into the step `joins`.
+    fn delivery(
+        &self,
+        id: TaskId,
+        command: Box<dyn AnyCommand>,
+        joins: Option<StepId>,
+    ) -> Delivery {
+        Delivery {
+            owner: self.owner,
+            command,
+            chain: Whose::Chain(Arc::clone(&self.chain)),
+            priority: Some(self.priority),
+            joins,
+            task: Some(id),
+        }
     }
 }
 
@@ -267,6 +313,8 @@ impl Tasks {
             held: Held::default(),
             now: DateTime::UNIX_EPOCH,
             quitting: false,
+            spawned: None,
+            put_off: None,
         }
     }
 
@@ -322,6 +370,12 @@ impl Tasks {
         }
         let priority = task_priority(asked, priority);
         let id = TaskId::new();
+        // What a subscription's stream brings is its owner's to tell apart.
+        let nth = self.spawned.as_mut().filter(|_| !matches!(make, Make::Flow)).map(|spawned| {
+            let count = spawned.entry((owner, work.id)).or_default();
+            *count += 1;
+            *count - 1
+        });
         let state = State::Waiting(begin);
         let live = Live {
             owner,
@@ -336,6 +390,8 @@ impl Tasks {
             label,
             state,
             coming: 0,
+            nth,
+            had: 0,
         };
         self.live.insert(id, live);
         self.to_start.push(id);
@@ -400,6 +456,10 @@ impl Tasks {
 
     /// Starts a task, or has it wait for power.
     fn run_or_hold(&mut self, id: TaskId) {
+        if let Some(put_off) = &mut self.put_off {
+            put_off.push(id);
+            return;
+        }
         let spares = self.live.get(&id).is_some_and(Live::spares);
         if spares && !self.held.is_free() {
             self.held.push(id, self.now);
@@ -613,8 +673,10 @@ impl Tasks {
         }
         if keyed.running == Some(id) {
             keyed.running = keyed.waiting.take();
-            if let Some(next) = keyed.running {
-                self.run(next);
+            match (keyed.running, &mut self.put_off) {
+                (Some(next), Some(put_off)) => put_off.push(next),
+                (Some(next), None) => self.run(next),
+                (None, _) => {}
             }
         }
         if self
@@ -631,6 +693,9 @@ impl Tasks {
     pub(crate) fn owner_ended(&mut self, owner: Address, out: &mut Outcome) {
         if let Some(life) = self.lives.remove(&owner) {
             life.store(false, Ordering::Release);
+        }
+        if let Some(spawned) = &mut self.spawned {
+            spawned.retain(|(its, _), _| *its != owner);
         }
         let ending: Vec<TaskId> = self
             .live
@@ -743,13 +808,12 @@ impl Tasks {
                 Event::Finished { task, output } => self.finished(task, output, out),
                 Event::Item { task, item } => self.item(task, item, out),
                 Event::Ended { task } => {
-                    let Some(mut live) = self.live.remove(&task) else { continue };
+                    let Some(live) = self.live.remove(&task) else { continue };
                     if matches!(live.make, Make::Flow) {
                         out.flowed.push((task, Flowed::Ended));
                     }
-                    self.forget_key(&live, task);
-                    out.released.extend(live.joins.take());
-                    self.land(task, live);
+                    came(&live, Brought::End, None, out);
+                    self.stream_ended(task, live, out);
                 }
                 Event::Reported { task } => self.reported(task, out),
                 Event::Panicked(panic) => std::panic::resume_unwind(panic),
@@ -790,20 +854,33 @@ impl Tasks {
             }
             _ => None,
         };
+        came(&live, Brought::Result, made.is_some().then_some(out.deliveries.len()), out);
+        self.has_result(task, live, made, out);
+    }
+
+    /// The task `task`, whose work is over, hands its owner `made`.
+    fn has_result(
+        &mut self,
+        task: TaskId,
+        mut live: Live,
+        made: Option<Box<dyn AnyCommand>>,
+        out: &mut Outcome,
+    ) {
         match made {
             Some(command) => {
                 live.coming += 1;
-                out.deliveries.push(Delivery {
-                    owner: live.owner,
-                    command,
-                    chain: Whose::Chain(Arc::clone(&live.chain)),
-                    priority: Some(live.priority),
-                    joins: live.joins,
-                    task: Some(task),
-                });
+                let joins = live.joins;
+                out.deliveries.push(live.delivery(task, command, joins));
             }
             None => out.released.extend(live.joins.take()),
         }
+        self.land(task, live);
+    }
+
+    /// The stream of the task `task` came to its end.
+    fn stream_ended(&mut self, task: TaskId, mut live: Live, out: &mut Outcome) {
+        self.forget_key(&live, task);
+        out.released.extend(live.joins.take());
         self.land(task, live);
     }
 
@@ -828,17 +905,16 @@ impl Tasks {
         if !alive {
             return;
         }
+        if live.had > 0 {
+            live.had -= 1;
+            return;
+        }
         match &mut live.make {
             Make::Each(make) => {
                 live.coming += 1;
-                out.deliveries.push(Delivery {
-                    owner: live.owner,
-                    command: live.chain.making(|| make(item)),
-                    chain: Whose::Chain(Arc::clone(&live.chain)),
-                    priority: Some(live.priority),
-                    joins: None,
-                    task: Some(task),
-                });
+                let command = live.chain.making(|| make(item));
+                came(live, Brought::Item, Some(out.deliveries.len()), out);
+                out.deliveries.push(live.delivery(task, command, None));
             }
             Make::Flow => out.flowed.push((task, unboxed(item))),
             Make::Once(_) | Make::Made => {}
@@ -858,15 +934,79 @@ impl Tasks {
             && alive
         {
             live.coming += 1;
-            out.deliveries.push(Delivery {
-                owner: live.owner,
-                command: live.chain.making(|| make(report)),
-                chain: Whose::Chain(Arc::clone(&live.chain)),
-                priority: Some(live.priority),
-                joins: None,
-                task: Some(task),
-            });
+            let command = live.chain.making(|| make(report));
+            came(live, Brought::Report, Some(out.deliveries.len()), out);
+            out.deliveries.push(live.delivery(task, command, None));
         }
+    }
+
+    // A recording that is played.
+
+    /// Counts the tasks each command spawns from now on, by which the app's
+    /// past names them.
+    pub(crate) fn count_spawned(&mut self) {
+        self.spawned = Some(HashMap::new());
+    }
+
+    /// Runs no task from now on, until [`Tasks::start_put_off`].
+    pub(crate) fn put_off(&mut self) {
+        self.put_off = Some(Vec::new());
+    }
+
+    /// Starts the tasks that were put off and have not ended since.
+    pub(crate) fn start_put_off(&mut self, now: DateTime) {
+        self.now = now;
+        for id in self.put_off.take().unwrap_or_default() {
+            self.run_or_hold(id);
+        }
+    }
+
+    /// Has a task bring what it `brought` as the recording was made, with
+    /// `command` for its owner: the one that is named by its owner, the ID
+    /// of the commands that spawned it, and its number among those (see
+    /// [`Came`]). Returns false when there is no such task.
+    pub(crate) fn brings(
+        &mut self,
+        (owner, spawned, nth): (Address, &str, u32),
+        brought: Brought,
+        command: Option<Box<dyn AnyCommand>>,
+        out: &mut Outcome,
+    ) -> bool {
+        let is_it =
+            |live: &Live| live.owner == owner && live.work.id == spawned && live.nth == Some(nth);
+        let Some(task) = self.live.iter().find(|(_, live)| is_it(live)).map(|(id, _)| *id) else {
+            return false;
+        };
+        match (brought, command) {
+            (Brought::Result, command) => {
+                let Some(live) = self.live.remove(&task) else { return false };
+                self.forget_key(&live, task);
+                if command.is_none() {
+                    out.refreshed.push(live.owner);
+                }
+                self.has_result(task, live, command, out);
+            }
+            (Brought::End, _) => {
+                let Some(live) = self.live.remove(&task) else { return false };
+                self.stream_ended(task, live, out);
+            }
+            (Brought::Item | Brought::Report, Some(command)) => {
+                let Some(live) = self.live.get_mut(&task) else { return false };
+                live.coming += 1;
+                live.had += usize::from(brought == Brought::Item);
+                out.deliveries.push(live.delivery(task, command, None));
+            }
+            (Brought::Item | Brought::Report, None) => {}
+        }
+        true
+    }
+}
+
+/// Notes that the task `live` brought `brought`, for the app's past.
+fn came(live: &Live, brought: Brought, delivery: Option<usize>, out: &mut Outcome) {
+    if let Some(nth) = live.nth {
+        let (owner, spawned) = (live.owner, live.work.id);
+        out.came.push(Came { owner, spawned, nth, brought, delivery });
     }
 }
 

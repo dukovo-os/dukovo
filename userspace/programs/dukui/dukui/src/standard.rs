@@ -979,5 +979,16 @@ impl Commands for Standard {
     }
 }
 
+/// Its ID.
+impl crate::recording::kept::Own for Standard {
+    fn keep(&self) -> Result<serde_json::Value, crate::recording::kept::Unkept> {
+        Ok(self.entry().id.into())
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Standard> {
+        Standard::from_id(from.as_str()?)
+    }
+}
+
 #[cfg(test)]
 mod tests;

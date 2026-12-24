@@ -1,0 +1,500 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Recordings: an app that takes in all there is to take in is brought to
+//! the same state again by what was written down, and says so where it
+//! cannot be.
+
+use std::cell::Cell;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use futures_core::Stream;
+use serde::{Deserialize, Serialize};
+
+use super::{Ending, TestApp};
+use crate::access::Role;
+use crate::element::IntoElement;
+use crate::{
+    App, Commands, Component, Cx, DateTime, Element, FileRef, FileRequest, Model, ModelCx,
+    PermissionRequest, PermissionState, Recording, Restore, Secret, Shared, Stored, Subscriptions,
+    Text, col, every, subscription, subscriptions, text, text_field,
+};
+
+thread_local! {
+    /// Whether the app reads something by itself, and not through `cx`.
+    static SLIPS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The app's own type, which goes into a recording as serde writes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    id: u64,
+    what: String,
+    at: DateTime,
+}
+
+/// What reading the entries may fail with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum Unread {
+    Empty { looked: u32 },
+}
+
+#[derive(Stored, Clone, Debug, Default, PartialEq)]
+#[stored(name = "ledger")]
+struct Ledger {
+    entries: Vec<Entry>,
+}
+
+#[derive(Commands)]
+#[commands(model = Ledger, prefix = "recorded-ledger")]
+enum LedgerCommand {
+    #[command(internal)]
+    Add { what: String },
+    #[command(internal)]
+    Remove(u64),
+    #[command(internal)]
+    Put(Entry),
+}
+
+impl Model for Ledger {
+    type Command = LedgerCommand;
+
+    fn run(&mut self, command: LedgerCommand, cx: &mut ModelCx<Ledger>) {
+        match command {
+            LedgerCommand::Add { what } => {
+                let entry = Entry { id: cx.new_id(), what, at: cx.now() };
+                cx.undo(LedgerCommand::Remove(entry.id));
+                self.entries.push(entry);
+            }
+            LedgerCommand::Remove(id) => {
+                if let Some(at) = self.entries.iter().position(|entry| entry.id == id) {
+                    cx.undo(LedgerCommand::Put(self.entries.remove(at)));
+                }
+            }
+            LedgerCommand::Put(entry) => {
+                cx.undo(LedgerCommand::Remove(entry.id));
+                self.entries.push(entry);
+            }
+        }
+    }
+}
+
+/// A window that takes in all there is to take in.
+#[derive(Debug, Default, Clone, PartialEq, Stored)]
+struct Seen {
+    name: String,
+    typed: String,
+    ticks: u32,
+    heard: Vec<String>,
+    told: Vec<String>,
+}
+
+struct Desk {
+    seen: Seen,
+    ledger: Shared<Ledger>,
+    looking: bool,
+}
+
+#[derive(Commands)]
+#[commands(prefix = "recorded-desk")]
+enum DeskCommand {
+    #[command(internal)]
+    Type(String),
+    #[command(internal)]
+    Add,
+    #[command(internal)]
+    Load { fails: bool },
+    #[command(internal)]
+    Loaded(Result<Vec<Entry>, Unread>),
+    #[command(internal)]
+    Look(bool),
+    #[command(internal)]
+    Tick(DateTime),
+    #[command(internal)]
+    Heard(String),
+    #[command(internal)]
+    Choose,
+    #[command(internal)]
+    Chosen(Option<FileRef>),
+    #[command(internal)]
+    Locate,
+    #[command(internal)]
+    Located(PermissionState),
+    #[command(internal)]
+    Pick,
+    #[command(internal)]
+    Picked(Option<String>),
+    #[command(internal)]
+    Tell(Secret),
+    #[command(internal)]
+    Another(String),
+    #[command(internal)]
+    Leave,
+    #[command(internal)]
+    Draw,
+}
+
+/// A stream that gives nothing by itself.
+struct Silent;
+
+impl Stream for Silent {
+    type Item = String;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<String>> {
+        Poll::Pending
+    }
+}
+
+impl Desk {
+    fn new(name: &str) -> Desk {
+        let seen = Seen { name: name.to_owned(), ..Seen::default() };
+        Desk { seen, ledger: Shared::of_app(), looking: false }
+    }
+
+    #[expect(clippy::needless_pass_by_value, reason = "an app is handed each file")]
+    fn file(file: FileRef) -> Desk {
+        Desk::new(&format!("of {}", file.name()))
+    }
+}
+
+impl Component for Desk {
+    type Command = DeskCommand;
+
+    fn view(&self) -> Element<DeskCommand> {
+        let ledger = self.ledger.get().clone();
+        col![
+            text(Text::data(&format!("{:?} {ledger:?}", self.seen))),
+            text_field(&self.seen.typed, DeskCommand::Type)
+                .accessible_name(Text::verbatim("Note"))
+                .id("note"),
+        ]
+        .into_element()
+    }
+
+    fn subscriptions(&self) -> Subscriptions<DeskCommand> {
+        subscriptions![
+            self.looking.then(|| every(Duration::from_secs(1), DeskCommand::Tick)),
+            self.looking
+                .then(|| { subscription::stream("prices", || Silent).map(DeskCommand::Heard) }),
+        ]
+    }
+
+    fn run(&mut self, command: DeskCommand, cx: &mut Cx<Desk>) {
+        let told = &mut self.seen.told;
+        match command {
+            DeskCommand::Type(typed) => {
+                cx.undo(DeskCommand::Type(std::mem::replace(&mut self.seen.typed, typed)));
+            }
+            DeskCommand::Add => {
+                let mut what = std::mem::take(&mut self.seen.typed);
+                if SLIPS.get() {
+                    what.push_str("by itself");
+                }
+                cx.send(&self.ledger, LedgerCommand::Add { what });
+            }
+            DeskCommand::Load { fails } => {
+                let entry = Entry { id: 7, what: "read".to_owned(), at: cx.now() };
+                let read =
+                    move || if fails { Err(Unread::Empty { looked: 3 }) } else { Ok(vec![entry]) };
+                cx.spawn_blocking(read, DeskCommand::Loaded);
+            }
+            DeskCommand::Loaded(entries) => told.push(format!("{entries:?}")),
+            DeskCommand::Look(looking) => self.looking = looking,
+            DeskCommand::Tick(at) => {
+                self.seen.ticks += 1;
+                told.push(format!("{at}"));
+            }
+            DeskCommand::Heard(what) => self.seen.heard.push(what),
+            DeskCommand::Choose => cx.choose_file(FileRequest::open(), DeskCommand::Chosen),
+            DeskCommand::Chosen(file) => {
+                told.push(format!("{:?}", file.map(|file| file.name())));
+            }
+            DeskCommand::Locate => cx.request_permission(
+                PermissionRequest::location().reason(Text::verbatim("To know where.")),
+                DeskCommand::Located,
+            ),
+            DeskCommand::Located(state) => told.push(format!("{state:?}")),
+            DeskCommand::Pick => cx.pick_emoji(DeskCommand::Picked),
+            DeskCommand::Picked(emoji) => told.push(format!("{emoji:?}")),
+            DeskCommand::Tell(secret) => told.push(format!("{}", secret.expose_secret().len())),
+            DeskCommand::Another(name) => {
+                cx.open_window(Desk::new(&name));
+            }
+            DeskCommand::Leave => cx.close_window(),
+            DeskCommand::Draw => told.push(format!("{}", cx.random())),
+        }
+    }
+}
+
+impl Restore for Desk {
+    type Saved = Seen;
+
+    fn name(&self) -> String {
+        self.seen.name.clone()
+    }
+
+    fn save(&self) -> Seen {
+        self.seen.clone()
+    }
+
+    fn restore(saved: Seen) -> Desk {
+        Desk { seen: saved, ledger: Shared::of_app(), looking: false }
+    }
+}
+
+fn ledger() -> App {
+    App::new("org.example.ledger")
+        .stored::<Ledger>()
+        .window(|| Desk::new("first"))
+        .opens_files(Desk::file)
+        .restores::<Desk>()
+}
+
+/// What each window shows of the app's state.
+fn state(app: &mut TestApp) -> Vec<String> {
+    (0..app.windows())
+        .map(|n| {
+            let _ = app.window(n);
+            app.find_containing(Role::Label, "Seen {").text()
+        })
+        .collect()
+}
+
+/// `recording`, written to a file and read again.
+fn saved(recording: &Recording) -> Recording {
+    edited(recording, |text| text)
+}
+
+/// `recording`, written to a file, which `edit` changes, and read again.
+fn edited(recording: &Recording, edit: impl Fn(String) -> String) -> Recording {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("dukui-recording-{}-{number}.jsonl", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    recording.save(&path).unwrap();
+    std::fs::write(&path, edit(std::fs::read_to_string(&path).unwrap())).unwrap();
+    let read = Recording::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    read
+}
+
+/// Plays what `app` recorded in another, which must stand as `app` does.
+/// That one goes on from there, since a thread has one app at a time.
+#[track_caller]
+fn plays_as_it_was(mut app: TestApp) -> TestApp {
+    let stood = state(&mut app);
+    // The one that plays a recording has it as its own past.
+    for _ in 0..2 {
+        let recording = saved(&app.recording());
+        drop(app);
+        app = TestApp::new(ledger());
+        let played = app.replay(&recording);
+        assert!(played.is_whole(), "{played}");
+        assert_eq!(state(&mut app), stood);
+    }
+    app
+}
+
+#[test]
+fn what_the_person_does_is_done_again() {
+    let mut app = TestApp::new(ledger());
+    app.click(Role::TextField, "Note");
+    app.type_text("Rent");
+    app.run(DeskCommand::Add);
+    app.advance(Duration::from_secs(40));
+    app.type_text("Food");
+    app.run(DeskCommand::Add);
+    app.press("Ctrl+Z");
+    app.run(DeskCommand::Draw);
+    app.type_text("Taxi");
+    app.press("Ctrl+Z");
+    app.press("Ctrl+Shift+Z");
+    let recording = app.recording();
+
+    // It goes on as the first would: the same IDs and the same undo.
+    let goes_on = |mut app: TestApp| {
+        let undone = app.undo_names();
+        app.run(DeskCommand::Add);
+        app.run(DeskCommand::Draw);
+        app.press("Ctrl+Z");
+        (undone, state(&mut app))
+    };
+    let first = goes_on(app);
+    let mut again = TestApp::new(ledger());
+    assert!(again.replay(&recording).is_whole());
+    assert_eq!(goes_on(again), first);
+}
+
+#[test]
+fn what_tasks_timers_and_streams_brought_comes_again() {
+    let mut app = TestApp::new(ledger());
+    app.stream("prices");
+    app.run(DeskCommand::Load { fails: false });
+    app.settle();
+    app.run(DeskCommand::Load { fails: true });
+    app.settle();
+    app.run(DeskCommand::Look(true));
+    app.stream("prices").send("12".to_owned());
+    app.advance(Duration::from_secs(3));
+    app.stream("prices").send("13".to_owned());
+    app.run(DeskCommand::Look(false));
+    app.advance(Duration::from_secs(5));
+    plays_as_it_was(app);
+}
+
+#[test]
+fn what_was_asked_is_answered_again() {
+    let mut app = TestApp::new(ledger());
+    let folder = app.test_folder();
+    let file = folder.file("Plan.txt", "a plan");
+    app.set_home(folder.path());
+    app.run(DeskCommand::Choose);
+    app.answer_file_chooser([file.path()]);
+    app.run(DeskCommand::Choose);
+    app.cancel_file_chooser();
+    app.run(DeskCommand::Locate);
+    app.answer_permission(PermissionState::Denied);
+    app.run(DeskCommand::Pick);
+    app.answer_emoji_picker("\u{1f389}");
+    let mut again = plays_as_it_was(app);
+    assert_eq!(again.permission_question(), None);
+}
+
+#[test]
+fn a_question_that_waits_waits_again() {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Locate);
+    let mut again = plays_as_it_was(app);
+    assert!(again.permission_question().is_some());
+    again.answer_permission(PermissionState::Granted);
+    assert!(state(&mut again)[0].contains("Granted"));
+}
+
+#[test]
+fn windows_open_and_close_again() {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Another("second".to_owned()));
+    app.run(DeskCommand::Another("third".to_owned()));
+    let file = app.test_folder().file("Plan.txt", "a plan");
+    app.open_files([&file]);
+    let _ = app.window(1);
+    app.press("Ctrl+W");
+    let _ = app.window(0);
+    app.run(DeskCommand::Leave);
+    app.press("Ctrl+Shift+N");
+    app.run(DeskCommand::Draw);
+    assert_eq!(app.windows(), 3, "{:?}", state(&mut app));
+    plays_as_it_was(app);
+}
+
+#[test]
+fn windows_of_the_last_run_and_stored_models_are_as_they_were() {
+    let mut app = TestApp::new(ledger());
+    app.click(Role::TextField, "Note");
+    app.type_text("Rent");
+    app.run(DeskCommand::Add);
+    app.run(DeskCommand::Another("second".to_owned()));
+    app.run(DeskCommand::Draw);
+    let mut app = app.restarted(Ending::SignOut, ledger());
+    assert_eq!(app.windows(), 2);
+    app.run(DeskCommand::Add);
+    let kept = app.stored::<Ledger>();
+    assert_eq!(kept.entries.len(), 2);
+    // It writes what the first left, though it read no file.
+    assert_eq!(plays_as_it_was(app).stored::<Ledger>(), kept);
+}
+
+#[test]
+fn a_task_that_had_not_ended_starts_once_the_recording_has() {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Load { fails: false });
+    app.settle();
+    // As if the app had been left before the task ended.
+    let of_no_task = |line: &&str| !line.contains(r#"{"task":"#);
+    let cut = |text: String| text.lines().filter(of_no_task).collect::<Vec<_>>().join("\n");
+    let (cut, ended) = (edited(&app.recording(), cut), state(&mut app));
+    drop(app);
+    let mut again = TestApp::new(ledger());
+    assert_eq!(again.replay(&cut).steps(), 1);
+    again.settle();
+    assert_eq!(state(&mut again), ended);
+}
+
+#[test]
+fn a_secret_is_written_nowhere() {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Tell(Secret::new("hunter2")));
+    let recording = saved(&app.recording());
+    drop(app);
+    let text = format!("{:?}", recording.batches().map(|(batch, _)| batch).collect::<Vec<_>>());
+    assert!(!text.contains("hunter2"), "{text}");
+    let mut again = TestApp::new(ledger());
+    assert_eq!(again.replay(&recording).steps(), 1);
+}
+
+#[test]
+fn a_recording_is_played_up_to_a_step() {
+    let mut app = TestApp::new(ledger());
+    let mut states = vec![state(&mut app)];
+    for _ in 0..5 {
+        app.run(DeskCommand::Draw);
+        states.push(state(&mut app));
+    }
+    let recording = app.recording();
+    drop(app);
+    for (step, then) in states.iter().enumerate() {
+        let mut again = TestApp::new(ledger());
+        let played = again.replay_to(&recording, Some(step));
+        assert_eq!((played.steps(), &state(&mut again)), (step, then));
+    }
+}
+
+/// What playing an app's recording says, after `edit` changed it as if the
+/// app were another now, and what the app shows then.
+fn played_as(edit: impl Fn(String) -> String) -> (String, String) {
+    let mut app = TestApp::new(ledger());
+    app.run(DeskCommand::Draw);
+    app.run(DeskCommand::Load { fails: true });
+    app.settle();
+    app.run(DeskCommand::Draw);
+    let recording = edited(&app.recording(), edit);
+    drop(app);
+    let mut again = TestApp::new(ledger());
+    let played = again.replay(&recording);
+    assert!(!played.is_whole());
+    (played.to_string(), state(&mut again).concat())
+}
+
+#[test]
+fn a_command_that_changed_ends_the_playing_before_it() {
+    let takes_more = played_as(|text| text.replace(r#"{"fails":true}"#, "{}"));
+    assert_eq!(takes_more.0, "Kept up to step 1 of 4: `Load` takes one thing more");
+    assert!(takes_more.1.contains("told: [\""), "the first is kept: {}", takes_more.1);
+
+    let gone = played_as(|text| text.replace("recorded-desk.loaded", "recorded-desk.was-read"));
+    assert_eq!(gone.0, "Kept up to step 2 of 4: there is no `WasRead` any more");
+
+    let other = played_as(|text| text.replace(r#""looked""#, r#""sought""#));
+    assert_eq!(other.0, "Kept up to step 2 of 4: `Loaded` takes something else now");
+
+    let nobody = played_as(|text| text.replace(r#""Desk""#, r#""Table""#));
+    assert_eq!(nobody.0, "Kept up to step 0 of 4: there is no such `Table` to run `Draw`");
+}
+
+#[test]
+fn an_app_that_reads_chance_by_itself_goes_another_way() {
+    let mut app = TestApp::new(ledger());
+    SLIPS.set(true);
+    for _ in 0..70 {
+        app.run(DeskCommand::Add);
+    }
+    let recording = app.recording();
+    assert_eq!(recording.steps(), 140);
+    drop(app);
+    SLIPS.set(false);
+    let played = TestApp::new(ledger()).replay(&recording);
+    assert_eq!((played.steps(), played.differs_from()), (140, Some(100)));
+    assert_eq!(played.to_string(), "Kept all 140 steps. It went another way before step 100");
+}

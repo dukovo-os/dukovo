@@ -281,11 +281,16 @@ fn linked_zone() -> TimeZone {
     name.and_then(TimeZone::named).unwrap_or(TimeZone::UTC)
 }
 
-#[cfg(any(test, feature = "testing"))]
 thread_local! {
-    /// The settings a test sets on this thread, which win over the process's.
-    static TEST_SETTINGS: std::cell::Cell<Option<TimeSettings>> =
-        const { std::cell::Cell::new(None) };
+    /// The settings a test, or a recording that is played, has on this
+    /// thread, which win over the process's.
+    static GIVEN: std::cell::Cell<Option<TimeSettings>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has this thread's settings be `settings`, or the process's again with
+/// none.
+pub(crate) fn give(settings: Option<TimeSettings>) {
+    GIVEN.set(settings);
 }
 
 /// What the runtime of this thread knows of the batch it runs.
@@ -305,11 +310,7 @@ thread_local! {
 /// A view that reads them is built again when any of them changes.
 #[must_use]
 pub fn time_settings() -> TimeSettings {
-    #[cfg(any(test, feature = "testing"))]
-    if let Some(settings) = TEST_SETTINGS.get() {
-        return settings;
-    }
-    TimeSettings::default()
+    GIVEN.get().unwrap_or_default()
 }
 
 /// The instant the current batch began (`system::now()`), the same for every
@@ -382,17 +383,39 @@ pub(crate) fn forget_batches() {
 /// Sets the zone a test sees on this thread.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_zone_for_test(zone: TimeZone) {
-    TEST_SETTINGS.set(Some(TimeSettings { zone, ..time_settings() }));
+    GIVEN.set(Some(TimeSettings { zone, ..time_settings() }));
 }
 
 /// Sets the first day of the week a test sees on this thread.
 #[cfg(test)]
 pub(crate) fn set_first_day_for_test(first_day: Weekday) {
-    TEST_SETTINGS.set(Some(TimeSettings { first_day, ..time_settings() }));
+    GIVEN.set(Some(TimeSettings { first_day, ..time_settings() }));
 }
 
 /// Sets the hour cycle a test sees on this thread.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_hour_cycle_for_test(hour_cycle: HourCycle) {
-    TEST_SETTINGS.set(Some(TimeSettings { hour_cycle, ..time_settings() }));
+    GIVEN.set(Some(TimeSettings { hour_cycle, ..time_settings() }));
 }
+
+crate::recording::kept::own_variants!(HourCycle { H12, H23 });
+crate::recording::kept::own_variants!(Measurement { Metric, Us, Uk });
+crate::recording::kept::own_variants!(Temperature { Celsius, Fahrenheit });
+crate::recording::kept::own_variants!(DateOrder { Month, Day, Year });
+crate::recording::kept::own_variants!(Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday
+});
+crate::recording::kept::own_record!(TimeSettings {
+    hour_cycle,
+    first_day,
+    date_order,
+    zone,
+    measurement,
+    temperature
+});

@@ -138,3 +138,14 @@ impl FromStr for TimeZone {
 }
 
 as_text!(TimeZone, "the IANA name of a time zone (America/Denver)");
+
+/// Its name.
+impl crate::recording::kept::Own for TimeZone {
+    fn keep(&self) -> Result<serde_json::Value, crate::recording::kept::Unkept> {
+        Ok(self.name().into())
+    }
+
+    fn back(from: &serde_json::Value) -> Option<TimeZone> {
+        TimeZone::named(from.as_str()?)
+    }
+}

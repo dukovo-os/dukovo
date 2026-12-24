@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::{Instance, Root, Runtime};
+use super::{Asking, Instance, Root, Runtime};
 use crate::chain::{Chain, DialogKind};
 use crate::chooser::{Chooser, Cmd, Setup};
 use crate::command::{AnyCommand, Commands, Route};
@@ -45,8 +45,8 @@ pub(crate) struct Ask {
 
 /// Who asked, in which chain, and what becomes of the answer.
 pub(super) struct By {
-    asker: Address,
-    chain: Arc<Chain>,
+    pub(super) asker: Address,
+    pub(super) chain: Arc<Chain>,
     reply: Reply,
 }
 
@@ -104,6 +104,13 @@ impl Choosers {
     /// The folder a chooser shows none outside of.
     fn within(&self, home: &Path) -> PathBuf {
         if self.stay_home { home.to_path_buf() } else { PathBuf::from("/") }
+    }
+
+    /// The person last chose from `folder`, if one is named.
+    pub(super) fn answered_in(&mut self, folder: Option<PathBuf>) {
+        if folder.is_some() {
+            self.last_folder = folder;
+        }
     }
 
     fn home(&self) -> PathBuf {
@@ -178,11 +185,10 @@ impl Runtime {
         else {
             return;
         };
-        if folder.is_some() {
-            self.choosers.last_folder = folder;
-        }
+        self.choosers.answered_in(folder.clone());
         if let Some(By { asker, chain, reply }) = self.end_chooser(window) {
             let command = chain.making(|| reply(files));
+            self.note_answer(Asking::Files { window, folder }, asker, &*command);
             self.send_answer(asker, command, chain);
         }
         if let Some(root) = self.roots.get_mut(&window) {

@@ -126,6 +126,9 @@ pub(crate) fn hold(network: Network) -> Option<Network> {
     (before != network).then_some(before)
 }
 
+crate::recording::kept::own_variants!(Connectivity { Offline, Local, CaptivePortal, Online });
+crate::recording::kept::own_record!(Network { connectivity, metered, constrained });
+
 #[cfg(test)]
 mod tests {
     use super::*;

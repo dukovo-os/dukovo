@@ -118,6 +118,9 @@ mod query;
 #[cfg(test)]
 mod reconnect_tests;
 mod recorded;
+mod recording;
+#[cfg(test)]
+mod recording_tests;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;

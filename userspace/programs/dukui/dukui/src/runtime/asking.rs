@@ -368,8 +368,21 @@ impl Runtime {
     pub(crate) fn card_answered(&mut self, ask: AskNumber, answer: Answer) {
         let asking = &mut self.asking;
         match asking.cards.iter().position(|card| card.number == Some(ask)) {
-            Some(at) => asking.answered.push((asking.cards.remove(at), answer)),
+            Some(at) => {
+                let card = asking.cards.remove(at);
+                self.note_card(at, &answer);
+                self.asking.answered.push((card, answer));
+            }
             None => log::debug(format_args!("the answer to the card {ask} comes too late")),
+        }
+    }
+
+    /// The person answered the `at`th of the cards that wait, in a recording
+    /// that is played.
+    pub(super) fn play_card(&mut self, at: usize, answer: &Answer) {
+        let asking = &mut self.asking;
+        if at < asking.cards.len() {
+            asking.answered.push((asking.cards.remove(at), answer.clone()));
         }
     }
 

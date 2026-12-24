@@ -56,6 +56,8 @@ impl fmt::Debug for Error {
 
 impl std::error::Error for Error {}
 
+crate::recording::kept::own_record!(Error { message, cause });
+
 #[cfg(test)]
 mod tests {
     use super::Error;

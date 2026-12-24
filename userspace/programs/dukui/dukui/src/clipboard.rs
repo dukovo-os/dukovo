@@ -393,6 +393,11 @@ thread_local! {
     static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The MIME types the clipboard holds.
+pub(crate) fn held() -> Vec<String> {
+    HELD.with_borrow(Clone::clone)
+}
+
 /// Takes the MIME types the platform says the clipboard holds.
 pub(crate) fn hold(mimes: Vec<String>) {
     HELD.with_borrow_mut(|held| *held = mimes);
@@ -449,3 +454,5 @@ pub fn current() -> Clipboard {
     });
     Clipboard { kinds }
 }
+
+crate::recording::kept::own_variants!(PasteError { NotAsked, NothingFits, TooLarge, Unreadable });

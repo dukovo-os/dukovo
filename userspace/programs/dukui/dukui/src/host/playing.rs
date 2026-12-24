@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The app's windows while a recording is played (section 24.4 of the
+//! design). None is on the screen, laid out or drawn: each is its root
+//! component and how it is to open, and those the recording leaves open
+//! are opened as it ends. Thousands of commands play in the time of one
+//! frame so.
+//!
+//! The runtime plays what its components and its models took in
+//! (`runtime/playing.rs`), and here are the windows that open and close. A
+//! window a command of the app's asked for waits, as it did then, for the
+//! app host to come to it: the recording has a mark there.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use dukui_platform::{Claim, Platform, PlatformError};
+
+use super::AppHost;
+use super::opening::{MadeWindow, OwnWindows};
+use super::windows::Opening;
+use crate::context;
+use crate::ids::InstanceId;
+use crate::recording::Recording;
+use crate::recording::batch::{Batch, Input, Opened};
+use crate::recording::kept::Own as _;
+use crate::recording::play::{Misfit, Played};
+use crate::window::{WindowCall, WindowId as PublicId, WindowSpec};
+use crate::{FileRef, Origin};
+
+/// A window that is open in the recording.
+struct Shown {
+    public: PublicId,
+    root: InstanceId,
+    spec: WindowSpec,
+    opening: Opening,
+}
+
+/// The windows of the app as far as the recording was played.
+#[derive(Default)]
+struct Playing {
+    windows: Vec<Shown>,
+    /// What the app asked of its windows and the app host has not come to,
+    /// each with the root of the window that asked.
+    calls: VecDeque<(InstanceId, WindowCall)>,
+}
+
+impl Playing {
+    /// Closes the windows that closed themselves, up to the next one that
+    /// is to open, which waits for its mark in the recording.
+    fn close_asked<P: Platform>(&mut self, host: &mut AppHost<P>) {
+        while let Some((from, call)) = self.calls.pop_front() {
+            match call {
+                WindowCall::Open { .. } => {
+                    self.calls.push_front((from, call));
+                    return;
+                }
+                WindowCall::Close(None) => self.close(host, from),
+                // The recording has what the other window did then.
+                WindowCall::Close(Some(_))
+                | WindowCall::Focus { .. }
+                | WindowCall::TakeKeyboard { .. } => {}
+            }
+        }
+    }
+
+    fn close<P: Platform>(&mut self, host: &mut AppHost<P>, root: InstanceId) {
+        let Some(at) = self.windows.iter().position(|window| window.root == root) else { return };
+        let window = self.windows.remove(at);
+        host.app.runtime.close_root(root);
+        context::window_gone(window.public);
+    }
+
+    /// Makes the window `call` asks for, from the window of `from`.
+    fn open_asked<P: Platform>(
+        &mut self,
+        host: &mut AppHost<P>,
+        (from, call): (InstanceId, WindowCall),
+    ) {
+        let WindowCall::Open { id, make, spec, origin: _ } = call else { return };
+        let root = make(&mut host.app.runtime);
+        let owner = spec.owned.then_some(from);
+        self.windows.push(Shown {
+            public: id,
+            root,
+            spec,
+            opening: Opening { owner, ..Opening::default() },
+        });
+    }
+
+    fn made<P: Platform>(&mut self, host: &mut AppHost<P>, made: MadeWindow, opening: Opening) {
+        let MadeWindow { component, make, spec } = made;
+        let public = PublicId::new();
+        context::window_asked(public, component, spec.unique.clone());
+        let root = make(&mut host.app.runtime);
+        self.windows.push(Shown { public, root, spec, opening });
+    }
+
+    /// Takes in `input`, from before a batch.
+    fn take_in<P: Platform>(&mut self, host: &mut AppHost<P>, input: &Input) -> Result<(), Misfit> {
+        match input {
+            Input::Open(opened) => {
+                let (made, opening) = host.window_as(opened)?;
+                self.made(host, made, opening);
+            }
+            Input::OpenAsked => {
+                let asked = self.calls.pop_front().ok_or(Misfit::NoWindow)?;
+                self.open_asked(host, asked);
+            }
+            Input::Close(window) => {
+                let root = host.app.runtime.root_of(*window)?;
+                self.close(host, root);
+            }
+            _ => host.app.runtime.play(input)?,
+        }
+        Ok(())
+    }
+
+    /// Plays `batch`, and what came before it. What does not fit the app
+    /// ends the playing; what came before that is played.
+    fn play<P: Platform>(
+        &mut self,
+        host: &mut AppHost<P>,
+        batch: &Batch,
+        line: &Arc<str>,
+    ) -> Result<(), Misfit> {
+        self.close_asked(host);
+        for (at, input) in batch.before.iter().enumerate() {
+            let Err(why) = self.take_in(host, input) else {
+                self.close_asked(host);
+                continue;
+            };
+            let before = batch.before[..at].to_vec();
+            // Nothing is left of it that could not fit.
+            let cut = Batch { before, rounds: Vec::new(), steps: 0, check: None, ..batch.clone() };
+            let line = serde_json::to_string(&cut).unwrap_or_default().into();
+            let _ = host.app.runtime.play_batch(&cut, &line);
+            self.calls.extend(host.app.runtime.take_window_calls());
+            return Err(why);
+        }
+        let played = host.app.runtime.play_batch(batch, line);
+        self.calls.extend(host.app.runtime.take_window_calls());
+        played
+    }
+}
+
+impl<P: Platform> AppHost<P> {
+    /// Plays `recording` in the app, which has just started and whose
+    /// runtime was told of it, and opens the windows it leaves open. `own`
+    /// is the app's own windows, which open at its commands from then on.
+    ///
+    /// # Errors
+    ///
+    /// When the window server lacks what a window needs.
+    pub(crate) fn play(
+        &mut self,
+        own: OwnWindows,
+        recording: &Recording,
+    ) -> Result<Played, PlatformError> {
+        self.take_own(own);
+        self.keep_files();
+        let mut playing = Playing::default();
+        let mut misfit = None;
+        for (batch, line) in recording.batches() {
+            // One that runs nothing changes no more than what is shown. The
+            // first opens the window, before any command.
+            let runs = batch.steps > 0 && !playing.windows.is_empty();
+            if runs && self.app.runtime.play_is_over() {
+                break;
+            }
+            misfit = playing.play(self, &batch, line).err();
+            if misfit.is_some() {
+                break;
+            }
+        }
+        let steps = self.app.runtime.steps_run();
+        let differs = self.app.runtime.end_play();
+        // They open in the order they did then, for one may belong to
+        // another, with the one used last in front.
+        let Playing { windows, calls } = playing;
+        let used = self.app.runtime.used_last();
+        let front = used.or_else(|| windows.last().map(|window| window.root));
+        for Shown { public, root, spec, mut opening } in windows {
+            if front != Some(root) {
+                opening.claim = Some(Claim::Nobody);
+            }
+            self.open_window(public, root, &spec, opening)?;
+        }
+        // What the app asked for last, and had no batch for any more.
+        for (from, call) in calls {
+            self.carry_out(from, call);
+        }
+        Ok(Played { steps, of: recording.steps(), misfit, differs })
+    }
+
+    /// The window that opened with what `opened` says, and how.
+    fn window_as(&mut self, opened: &Opened) -> Result<(MadeWindow, Opening), Misfit> {
+        let made = match opened {
+            Opened::Own(which) => {
+                let own = self.own.as_ref().and_then(|own| own.of(*which));
+                own.ok_or(Misfit::NoWindow)?.window()
+            }
+            Opened::File { path, by } => {
+                let file = FileRef::back(path).ok_or(Misfit::NoWindow)?;
+                let by = by.origin().unwrap_or(Origin::App);
+                self.window_of_file(file, &by).ok_or(Misfit::NoWindow)?
+            }
+            Opened::Again { window, owner } => {
+                let owner = match owner {
+                    Some(owner) => Some(self.app.runtime.root_of(*owner)?),
+                    None => None,
+                };
+                let saved = toml::from_str(window).map_err(|_| Misfit::NoWindow)?;
+                let (made, returning) = self.window_again(saved).ok_or(Misfit::NoWindow)?;
+                let returning = Some(returning);
+                return Ok((made, Opening { owner, returning, claim: None }));
+            }
+        };
+        Ok((made, Opening::default()))
+    }
+}

@@ -1,0 +1,61 @@
+format = 1
+prefix = "kept"
+
+[internal.nothing]
+
+[internal.loaded]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.named]
+args = [{ name = "note", type = "native" }, { name = "shared", type = "native" }, { name = "boxed", type = "native" }, { name = "maybe", type = "native" }]
+
+[internal.by-alias]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.typed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.ended]
+args = [{ name = "value", type = "task-end" }]
+value = "value"
+
+[internal.heard]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.values]
+args = [{ name = "keys", type = "keys", of = "u32" }, { name = "url", type = "url" }, { name = "at", type = "date-time" }, { name = "wait", type = "duration" }, { name = "all", type = "native" }]
+
+[internal.file]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.bytes]
+args = [{ name = "value", type = "list", of = "u8" }]
+value = "value"
+
+[internal.failed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.said]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.hidden]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.moved]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.held]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.held-or]
+args = [{ name = "value", type = "native" }]
+value = "value"

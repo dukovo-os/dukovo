@@ -70,6 +70,7 @@ mod notifications;
 mod opening;
 mod palette;
 mod plan;
+mod playing;
 mod popup;
 mod power;
 mod quit_window;
@@ -150,6 +151,12 @@ pub(crate) use notices::Answer as NoticeAnswer;
 #[cfg(any(test, feature = "shell"))]
 pub(crate) use opening::MadeWindow;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
+
+/// The components of the windows that are DukUI's own and not the app's.
+pub(crate) const OWN_WINDOWS: [fn() -> std::any::TypeId; 2] = [
+    std::any::TypeId::of::<quit_window::QuitWindow>,
+    std::any::TypeId::of::<crate::inspector::Inspector>,
+];
 
 /// What every window of an app shares: the connection to the window
 /// server, the runtime its components run in, the loop that waits for
@@ -880,8 +887,14 @@ impl WindowHost {
         self.title = title;
     }
 
-    /// The person closed the window: it and its components end.
+    /// The person closed the window, or the window it belongs to closed.
     fn close<P: Platform>(&mut self, app: &mut Common<P>) {
+        app.runtime.note_close(self.root);
+        self.end(app);
+    }
+
+    /// The window closes: it and its components end.
+    fn end<P: Platform>(&mut self, app: &mut Common<P>) {
         self.close_surfaces(app);
         // A drag windowd has over the window goes on without it.
         if let Some(drag) = &mut app.drag

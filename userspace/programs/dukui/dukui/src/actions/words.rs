@@ -26,6 +26,7 @@ mod tree;
 #[cfg(test)]
 pub(super) mod tests;
 
+use std::cell::LazyCell;
 use std::rc::Rc;
 
 use dukui_actions_protocol::{Digest, Item, Line, Piece, Shown};
@@ -148,15 +149,18 @@ impl std::fmt::Debug for ActsOn {
 pub(crate) struct Words {
     person: Rc<Translations>,
     /// The app's English, for a message that the person's languages lack
-    /// and that carries none of its own.
-    english: Rc<Translations>,
+    /// and that carries none of its own. It is read for the first that
+    /// needs it: a test makes these for each command.
+    english: Rc<English>,
 }
+
+type English = LazyCell<Translations, Box<dyn FnOnce() -> Translations>>;
 
 impl Words {
     pub(crate) fn current() -> Words {
         let (person, catalog) = pieces::current();
-        let english = Rc::new(Translations::new(&["en-US"], &catalog));
-        Words { person, english }
+        let english = move || Translations::new(&["en-US"], &catalog);
+        Words { person, english: Rc::new(LazyCell::new(Box::new(english))) }
     }
 
     /// The message `id`, or its attribute, filled with `vars`.

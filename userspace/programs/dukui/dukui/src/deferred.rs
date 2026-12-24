@@ -194,5 +194,8 @@ pub(crate) fn is_deferred(node: &Node) -> bool {
     }
 }
 
+crate::recording::kept::own_variants!(SizeClass { Compact, Regular, Expanded });
+crate::recording::kept::own_variants!(Idiom { Desk, Couch });
+
 #[cfg(test)]
 mod tests;

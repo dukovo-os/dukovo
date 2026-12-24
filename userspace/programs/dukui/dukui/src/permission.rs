@@ -27,7 +27,7 @@ use std::sync::Arc;
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
-use crate::runtime::Runtime;
+use crate::runtime::{Asking, Runtime};
 #[cfg(feature = "testing")]
 use crate::system_event::SystemEvent;
 use crate::{Component, Cx, Model, ModelCx, Text, log};
@@ -256,7 +256,7 @@ pub fn current(kind: PermissionKind) -> PermissionState {
 }
 
 /// Records that `kind` stands at `state`, and says whether that is news.
-fn hold(kind: PermissionKind, state: PermissionState) -> bool {
+pub(crate) fn hold(kind: PermissionKind, state: PermissionState) -> bool {
     STATES.with_borrow_mut(|states| states.insert(kind, state)) != Some(state)
 }
 
@@ -280,6 +280,9 @@ pub(crate) struct Permissions {
     service: Box<dyn PermissionService>,
     /// The requests, the first of them the one the person is asked.
     waiting: VecDeque<PermissionAsk>,
+    /// While a recording is played: a question is put to nobody, and waits
+    /// for the answer it had then.
+    held: bool,
     /// The Settings pages asked for, for a test.
     #[cfg(feature = "testing")]
     opened: Vec<SettingsPage>,
@@ -294,9 +297,22 @@ impl Permissions {
         Permissions {
             service,
             waiting: VecDeque::new(),
+            held: false,
             #[cfg(feature = "testing")]
             opened: Vec::new(),
         }
+    }
+
+    /// Whether questions are put to nobody from now on.
+    pub(crate) fn hold_questions(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// Who asked for `kind` first of those that wait, and in which chain,
+    /// which waits no more.
+    pub(crate) fn take_waiting(&mut self, kind: PermissionKind) -> Option<(Address, Arc<Chain>)> {
+        let at = self.waiting.iter().position(|ask| ask.kind == kind)?;
+        self.waiting.remove(at).map(|ask| (ask.to, ask.chain))
     }
 
     /// The question the person is asked: its kind and the app's reason.
@@ -361,11 +377,19 @@ impl Runtime {
         self.send_in(ask.to, command, ask.chain);
     }
 
+    /// Puts the question of the first request that waits, once the app has
+    /// played a recording.
+    pub(crate) fn ask_first(&mut self) {
+        self.ask_next();
+    }
+
     /// Puts the question of the first request that still needs one.
     fn ask_next(&mut self) {
         while let Some(ask) = self.permissions.waiting.front() {
             let (kind, settled) = (ask.kind, current(ask.kind) != PermissionState::NotAsked);
-            if !settled && self.permissions.service.ask(kind, &ask.reason) {
+            if !settled
+                && (self.permissions.held || self.permissions.service.ask(kind, &ask.reason))
+            {
                 return;
             }
             let Some(ask) = self.permissions.waiting.pop_front() else { return };
@@ -427,6 +451,7 @@ impl Runtime {
         self.permissions.waiting = kept;
         for ask in answered {
             let command = ask.chain.making(|| (ask.make)(state));
+            self.note_answer(Asking::Permission(kind), ask.to, &*command);
             self.send_answer(ask.to, command, ask.chain);
         }
         // The question of another kind that is open stays the open one.
@@ -495,3 +520,23 @@ macro_rules! permission_calls {
 
 permission_calls!(Cx, Component);
 permission_calls!(ModelCx, Model);
+
+crate::recording::kept::own_variants!(PermissionState {
+    NotAsked,
+    Granted,
+    GrantedOnce,
+    Denied,
+    Restricted
+});
+
+crate::recording::kept::own_variants!(PermissionKind {
+    Camera,
+    Microphone,
+    ScreenCapture,
+    Location,
+    Contacts,
+    Calendar,
+    Notifications,
+    Background,
+    Fonts
+});
