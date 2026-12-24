@@ -141,11 +141,15 @@ impl Computer {
             notifyd: at("notifyd.sock"),
             terminal: at("terminal"),
             window_server: at("wayland.sock"),
-            // The room is always the same, for pictures of the window.
+            // The room is always the same, for pictures of the window, but
+            // on a drive that has a file "free", which says how much it is.
             drives: Source {
                 list: at("drives.json"),
                 room: |path| {
-                    let (free, total) = if path == Path::new("/") {
+                    let said = std::fs::read_to_string(path.join("free")).ok();
+                    let (free, total) = if let Some(free) = said.and_then(|it| it.parse().ok()) {
+                        (free, 59_600_000_000)
+                    } else if path == Path::new("/") {
                         (198_000_000_000, 476_000_000_000)
                     } else {
                         (1_100_000_000, 59_600_000_000)

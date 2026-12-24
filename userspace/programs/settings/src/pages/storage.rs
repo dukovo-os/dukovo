@@ -75,6 +75,8 @@ fn rows() -> Vec<Row> {
 enum StorageCommand {
     /// The drives or their room changed.
     Drives(drives::News),
+    /// The system changed, or the person came back to Settings.
+    System(SystemEvent),
     /// Something more is known of the Trash.
     Trash(list::News),
     /// The work of docd changed.
@@ -114,6 +116,7 @@ impl Commands for StorageCommand {
     fn id(&self) -> &'static str {
         match self {
             StorageCommand::Drives(_) => "storage.drives",
+            StorageCommand::System(_) => "storage.system",
             StorageCommand::Trash(_) => "storage.trash",
             StorageCommand::Jobs(_) => "storage.jobs",
             StorageCommand::UsesSpace(_) => "storage.uses-space",
@@ -136,6 +139,7 @@ impl Commands for StorageCommand {
     fn attributes(&self) -> Attributes {
         match self {
             StorageCommand::Drives(_)
+            | StorageCommand::System(_)
             | StorageCommand::Trash(_)
             | StorageCommand::Jobs(_)
             | StorageCommand::Opened(_)
@@ -326,6 +330,7 @@ impl Component for Storage {
         let jobs = self.docd.clone();
         subscriptions![
             self.drives.news(StorageCommand::Drives),
+            system::events(StorageCommand::System),
             self.trash.news(StorageCommand::Trash),
             subscription::stream("storage.jobs", move || jobs.jobs()).map(StorageCommand::Jobs),
         ]
@@ -349,12 +354,21 @@ impl Component for Storage {
                 self.drives.hear(news);
                 self.check_question();
             }
+            // Another program may have filled a drive or emptied it.
+            StorageCommand::System(SystemEvent::Returned | SystemEvent::Wake) => {
+                self.drives.ask_room();
+            }
+            StorageCommand::System(_) => {}
             StorageCommand::Trash(news) => {
                 self.trash.hear(news, cx);
+                self.drives.ask_room();
                 self.kept = Kept::of(&self.trash);
                 self.check_question();
             }
-            StorageCommand::Jobs(news) => self.jobs.hear(news),
+            StorageCommand::Jobs(news) => {
+                self.jobs.hear(news);
+                self.drives.ask_room();
+            }
             StorageCommand::UsesSpace(path) => self.uses_space(path, cx),
             StorageCommand::Opened(Ok(())) => {}
             StorageCommand::Opened(Err(why)) => {

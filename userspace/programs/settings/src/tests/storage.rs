@@ -244,6 +244,25 @@ fn authd(stage: &Stage, answer: &'static str) -> std::thread::JoinHandle<String>
 }
 
 #[test]
+fn the_free_room_is_asked_for_again_as_the_person_comes_back() {
+    let stick = Folder::with("", "");
+    let free = stick.path().join("free");
+    fs::write(&free, "50000000000").unwrap();
+    let place = stick.path().to_str().unwrap();
+    let (mut stage, _docd) =
+        on_drives([drive(Some("SANDISK"), place, Kind::Usb, Is::Open)], "", |_| Vec::new());
+    let line = |app: &mut TestApp| app.find_containing(Role::Label, "60 GB").text();
+    stage.until(|app| line(app) == "50 GB free of 60 GB");
+    // What asked as the page opened can account for the first answer, and for
+    // no more.
+    for left in [40, 30, 20] {
+        fs::write(&free, format!("{left}000000000")).unwrap();
+        stage.app.go_and_come_back();
+        stage.until(|app| line(app) == format!("{left} GB free of 60 GB"));
+    }
+}
+
+#[test]
 fn the_page_of_the_storage_as_it_is_drawn() {
     let (mut stage, _docd) = on_storage("", five);
     stage.until_trash("5 items, 1.2 GB of it on SANDISK");
