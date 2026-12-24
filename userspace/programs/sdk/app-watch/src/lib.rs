@@ -20,6 +20,7 @@ mod job;
 mod kept;
 mod kind;
 mod notices;
+mod once;
 pub mod previews;
 mod problem;
 mod steps;
@@ -34,6 +35,7 @@ use std::time::{Duration, SystemTime};
 use app_build::cargo::{Cargo, Package};
 use app_build::kit::Kit;
 
+pub use once::{Built, build_once};
 pub use problem::{Level, Problem};
 pub use watch::Watch;
 
