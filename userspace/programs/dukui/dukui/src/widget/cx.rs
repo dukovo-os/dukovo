@@ -28,7 +28,7 @@ use dukui_tokens::Token;
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::{AnyCommand, Commands, Route, label_message};
-use crate::controls::look::{spoken_shortcut, text_options};
+use crate::controls::look::{LEAST_CONTRAST, apart, spoken_shortcut, text_options};
 use crate::element::{Act, RunMark};
 use crate::key::ElementKey;
 use crate::layout::{Align, Gap, Point, Rect, Size, Space};
@@ -496,12 +496,19 @@ impl PaintCx<'_> {
 
     /// The color for words of `token`, and for lines like them, that the
     /// widget draws over whatever is behind it: the token's own, and on a
-    /// selected item in high contrast, whose ground is the accent color,
-    /// the one that reads there. What a widget draws on a ground of its
-    /// own is in [`PaintCx::color`].
+    /// selected item one that reads there. In high contrast that is the
+    /// color for words on the accent, which is the ground; else it is the
+    /// token's, as much lighter or darker as reading it takes, so that a
+    /// caption stays fainter than its row's title. What a widget draws on a
+    /// ground of its own is in [`PaintCx::color`].
     pub fn ink(&self, token: Token) -> Color {
-        let on_accent = self.inherited.on_selected && self.high_contrast();
-        self.color(if on_accent { Token::OnAccent } else { token })
+        if !self.inherited.on_selected {
+            return self.color(token);
+        }
+        if self.high_contrast() {
+            return self.color(Token::OnAccent);
+        }
+        apart(self.color(token), self.color_named("selection"), LEAST_CONTRAST)
     }
 
     /// The color of the color token `name` in this region's scheme.

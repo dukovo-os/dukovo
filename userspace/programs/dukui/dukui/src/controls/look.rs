@@ -232,6 +232,9 @@ impl Shown {
     }
 }
 
+/// The least contrast that words have with their ground, as WCAG 2.2 has it.
+pub(crate) const LEAST_CONTRAST: f64 = 4.5;
+
 /// `color`, a color from the person's data, with its lightness changed as
 /// far as 3:1 contrast with `ground` needs and its hue kept (section 15.3):
 /// lighter on a dark ground, darker on a light one.
