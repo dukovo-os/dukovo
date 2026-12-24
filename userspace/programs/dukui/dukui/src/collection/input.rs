@@ -256,7 +256,7 @@ impl ListWidget {
         }
         let entry = self.step_lands(self.entries.entry(target), step);
         self.cursor = Some(entry);
-        self.reveal(entry);
+        self.bring_into_sight(entry);
         if let Entry::Item(row) = entry
             && !held.control
         {
@@ -499,7 +499,7 @@ impl ListWidget {
     /// the change that selects it alone, as an arrow would.
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
         let entry = self.put_cursor(index)?;
-        self.reveal(entry);
+        self.bring_into_sight(entry);
         self.source.select(self.snapshot.as_ref()?, Gesture::Only(index))
     }
 }

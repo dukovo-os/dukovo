@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::ops::Range;
+
 use parley::PositionedLayoutItem;
 
 use super::{Context, Item, Shaping, break_lines, build, items, line_of};
-use crate::{Direction, Fonts, Options, Shaper, TextStyle};
+use crate::{Direction, Fonts, Options, Shaper, TextStyle, Weight};
 
 /// Glyph IDs and the places of their origins.
 type Glyphs = Vec<(u32, f32, f32)>;
@@ -13,13 +15,14 @@ type Glyphs = Vec<(u32, f32, f32)>;
 /// `line_of` makes from Parley's lines place it.
 fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
     let fonts = Fonts::for_tests();
-    let stack = fonts.prepare(text, style, None);
+    let stack = fonts.prepare(text, style, &Options::default());
     let mut cx = Context::new(&fonts);
     let shaping = Shaping {
         text,
         families: &stack.families,
         style,
         options: &Options::default(),
+        weights: &[],
         scale: 1.0,
         generation: fonts.generation(),
     };
@@ -95,4 +98,65 @@ fn a_text_that_is_kept_shaped_is_set_as_one_shaped_anew() {
             }
         }
     }
+}
+
+/// The fonts for tests, and a bold face of their Noto Sans: the regular one,
+/// which says of itself that it is bold.
+fn with_bold() -> Fonts {
+    let mut bold = include_bytes!("../../../dukui-render/testdata/NotoSans-Ascii.ttf").to_vec();
+    let entry = bold.windows(4).position(|tag| tag == b"OS/2").expect("the font has the table");
+    let table: [u8; 4] = bold[entry + 8..entry + 12].try_into().expect("four bytes");
+    let weight = u32::from_be_bytes(table) as usize + 4;
+    bold[weight..weight + 2].copy_from_slice(&700_u16.to_be_bytes());
+    let fonts = Fonts::for_tests();
+    assert_eq!(fonts.add(bold.into()), ["Noto Sans"]);
+    fonts
+}
+
+#[test]
+fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
+    let fonts = with_bold();
+    // The ranges of "Move to Receipts" that have a face each.
+    let faces = |weights: &[(Range<usize>, Weight)]| {
+        let (text, style) = ("Move to Receipts", TextStyle::body());
+        let options = Options { weights: weights.to_vec(), ..Options::default() };
+        let stack = fonts.prepare(text, &style, &options);
+        let shaping = Shaping {
+            text,
+            families: &stack.families,
+            style: &style,
+            options: &options,
+            weights: &options.weights,
+            scale: 1.0,
+            generation: fonts.generation(),
+        };
+        let mut layout = build(&mut Context::new(&fonts), shaping);
+        break_lines(&mut layout, None, None, false);
+        let line = layout.lines().next().expect("a line");
+        let mut faces: Vec<(Range<usize>, u64)> = Vec::new();
+        for run in line.runs() {
+            let (range, face) = (run.text_range(), run.font().data.id());
+            match faces.last_mut() {
+                Some((last, of)) if *of == face => last.end = range.end,
+                _ => faces.push((range, face)),
+            }
+        }
+        faces.into_iter().map(|(range, _)| range).collect::<Vec<_>>()
+    };
+    assert_eq!(faces(&[]), [0..16]);
+    assert_eq!(faces(&[(8..16, Weight::Bold)]), [0..8, 8..16]);
+    assert_eq!(faces(&[(0..4, Weight::Bold), (8..11, Weight::Bold)]), [0..4, 4..8, 8..11, 11..16]);
+    assert_eq!(faces(&[(8..99, Weight::Bold)]), [0..16], "a range past the end is none");
+}
+
+#[test]
+fn a_text_is_shaped_again_for_other_weights() {
+    let shaper = Shaper::new(with_bold());
+    let set = |weights: &[(Range<usize>, Weight)]| {
+        let options = Options { weights: weights.to_vec(), ..Options::default() };
+        format!("{:?}", shaper.layout("Receipts", &TextStyle::body(), &options, None, 1.0))
+    };
+    let plain = set(&[]);
+    assert_ne!(set(&[(0..8, Weight::Bold)]), plain);
+    assert_eq!(set(&[]), plain);
 }

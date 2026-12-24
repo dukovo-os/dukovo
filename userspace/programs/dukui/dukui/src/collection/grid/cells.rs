@@ -21,6 +21,7 @@ use crate::widget::{
 };
 
 use super::super::busy::{over_cell, room_in_cell};
+use super::super::checks::CHECK_ROOM;
 use super::super::rename::first_text;
 use super::super::state::Apart;
 use super::Shape;
@@ -142,6 +143,8 @@ pub(super) struct CellKind {
     pub(super) name: Option<Vec<usize>>,
     /// Whether what it holds is as wide as the cell.
     pub(super) fills: bool,
+    /// Whether it leaves room at its start for a check box.
+    pub(super) checks: bool,
 }
 
 impl CellKind {
@@ -199,7 +202,8 @@ impl AnyWidget for CellWidget {
         if let Some(kind) = element.downcast_ref::<CellKind>()
             && *kind != self.kind
         {
-            if kind.name != self.kind.name || kind.fills != self.kind.fills {
+            let own = &self.kind;
+            if (&kind.name, kind.fills, kind.checks) != (&own.name, own.fills, own.checks) {
                 cx.relayout();
             }
             self.kind = kind.clone();
@@ -213,12 +217,15 @@ impl AnyWidget for CellWidget {
         if cx.len() == 0 {
             return room.fit(Size::new(width, 0.0));
         }
-        let least = if self.kind.fills { width } else { 0.0 };
+        let lead = if self.kind.checks { CHECK_ROOM } else { 0.0 };
+        let rest = (width - lead).max(0.0);
+        let least = if self.kind.fills { rest } else { 0.0 };
         let content = cx.measure(
             0,
-            Constraints { min: Size::new(least, 0.0), max: Size::new(width, f64::INFINITY) },
+            Constraints { min: Size::new(least, 0.0), max: Size::new(rest, f64::INFINITY) },
         );
-        cx.place(0, Point::new(((width - content.width) / 2.0).max(0.0), 0.0), content);
+        let start = lead + ((rest - content.width) / 2.0).max(0.0);
+        cx.place(0, Point::new(start, 0.0), content);
         let size = room.fit(Size::new(width, content.height));
         if cx.len() > 1 {
             let name = self.kind.name.as_ref().and_then(|path| cx.place_below(path));

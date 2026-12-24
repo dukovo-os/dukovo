@@ -276,6 +276,7 @@ impl ListWidget {
         self.scrolling = kind.scrolling.clone();
         self.look = kind.look;
         self.on_nothing.clone_from(&kind.on_nothing);
+        self.note_checks();
         let fresh =
             self.snapshot.as_ref().is_none_or(|last| !Rc::ptr_eq(&last.held, &snapshot.held));
         if fresh {

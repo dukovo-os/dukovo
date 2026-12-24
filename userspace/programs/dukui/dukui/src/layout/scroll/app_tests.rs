@@ -3,14 +3,16 @@
 
 //! `cx.scroll_to` on a scroll and on a list in an app's window: it moves
 //! them to an edge after the views the command rebuilds, as
-//! `cx.scroll_into_sight` moves the scroll around what it names, and the
-//! wheel moves a scroll by lines.
+//! `cx.scroll_into_sight` moves the scroll around what it names, the wheel
+//! moves a scroll by lines, and the pointer drags its bars.
+
+use dukui_platform::PointerKind;
 
 use crate::access::{Action, Role};
 use crate::collection::list;
 use crate::element::{Element, IntoElement};
 use crate::layout::{Arrangement, Edge, arrange, scroll};
-use crate::testing::TestApp;
+use crate::testing::{Direction, Modifiers, TestApp};
 use crate::{Attributes, Commands, Component, Cx, Keys, Text, button, text};
 
 /// How many lines the pane holds.
@@ -305,4 +307,86 @@ fn what_fills_the_view_is_in_sight_wherever_it_starts() {
     assert!((0..200).contains(&there), "the row the reader went to shows: {there}");
     app.run(Pane::Sight(0));
     assert_eq!(row_top(&mut app, 50), there);
+}
+
+/// Lines in a scroll that runs across, or both ways where they are many.
+struct Wide {
+    lines: usize,
+}
+
+impl Component for Wide {
+    type Command = Pane;
+
+    fn view(&self) -> Element<Pane> {
+        let line = |line: usize| {
+            let words = (0..30).map(|at| text(format!("Word {line}.{at}")).into_element());
+            arrange(Arrangement::Row, words)
+        };
+        let lines = arrange(Arrangement::Col, (0..self.lines).map(line));
+        if self.lines == 1 { scroll(lines).horizontal() } else { scroll(lines).both() }
+            .into_element()
+    }
+
+    fn run(&mut self, _: Pane, _: &mut Cx<Wide>) {}
+}
+
+/// Where the word `number` of the line `line` is in the window.
+fn word(app: &mut TestApp, line: usize, number: usize) -> [i32; 4] {
+    app.find(Role::Label, &format!("Word {line}.{number}")).place().expect("the word has a place")
+}
+
+#[test]
+fn the_thumb_takes_the_content_along_and_a_press_on_the_track_goes_a_page() {
+    let mut app = pane(true);
+    let first = line_top(&mut app, 0);
+    app.press_at((295.0, 6.0));
+    app.drag_to((295.0, 100.0));
+    let halfway = line_top(&mut app, LINES / 2);
+    assert!((0..200).contains(&halfway), "the middle of it shows: {halfway}");
+    // The pointer leaves the bar and goes past its end.
+    app.drag_to((200.0, 400.0));
+    let last = line_top(&mut app, LINES - 1);
+    assert!((100..200).contains(&last), "the end shows: {last}");
+    app.release_at((200.0, 400.0));
+    app.pointer(PointerKind::Move, (295.0, 6.0), Modifiers::NONE);
+    app.settle();
+    assert_eq!(line_top(&mut app, LINES - 1), last, "the thumb was let go");
+    app.press_at((295.0, 6.0));
+    app.release_at((295.0, 6.0));
+    assert_eq!(line_top(&mut app, LINES - 1), last + 200, "a page toward the press");
+    app.press_at((295.0, 6.0));
+    app.release_at((295.0, 6.0));
+    assert_eq!(line_top(&mut app, LINES - 1), last + 400);
+    app.press_at((100.0, 6.0));
+    app.release_at((100.0, 6.0));
+    assert_eq!(line_top(&mut app, LINES - 1), last + 400, "the content is no bar");
+    app.run(Pane::ScrollTo(Edge::Top));
+    assert_eq!(line_top(&mut app, 0), first);
+}
+
+#[test]
+fn the_thumb_of_a_bar_across_runs_from_where_reading_does() {
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        for lines in [1, 60] {
+            let mut app = TestApp::showing(Wide { lines });
+            app.set_direction(direction);
+            app.resize(300, 200);
+            // How far from the side that reading starts at.
+            let from = |x: f64| if direction == Direction::RightToLeft { 300.0 - x } else { x };
+            // The down bar's track takes the start of a bar across that
+            // begins on its side.
+            let top = word(&mut app, 0, 0)[1];
+            app.press_at((from(20.0), 195.0));
+            app.drag_to((from(320.0), 150.0));
+            app.release_at((from(320.0), 150.0));
+            let [x, y, width, _] = word(&mut app, 0, 29);
+            let (left, right) = (f64::from(x), f64::from(x + width));
+            assert!(left >= 0.0 && right <= 300.0, "{direction:?}, {lines}: {left} to {right}");
+            assert_eq!(y, top, "the bar across moves nothing down");
+            app.press_at((from(20.0), 195.0));
+            app.release_at((from(20.0), 195.0));
+            let paged = f64::from(word(&mut app, 0, 29)[0]);
+            assert!((from(paged) - from(left)) > 200.0, "a page back: {paged} after {left}");
+        }
+    }
 }

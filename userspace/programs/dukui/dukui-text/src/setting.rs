@@ -129,6 +129,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
         families: &stack.families,
         style: &key.style,
         options,
+        weights: &options.weights,
         scale,
         generation: fonts.generation(),
     };
@@ -173,7 +174,7 @@ fn spaced(text: &str) -> Cow<'_, str> {
 }
 
 fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
-    let Shaping { text, families, style, options, scale, .. } = shaping;
+    let Shaping { text, families, style, options, weights, scale, .. } = shaping;
     let names: Vec<FontFamilyName<'_>> =
         families.iter().map(|family| FontFamilyName::Named(Cow::Borrowed(&**family))).collect();
     let digits = if style.tabular() { b"tnum" } else { b"pnum" };
@@ -184,18 +185,24 @@ fn build(cx: &mut Context, shaping: Shaping<'_>) -> Layout<()> {
     builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(names))));
     builder.push_default(StyleProperty::FontSize(style.text_size()));
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(style.line_height())));
-    builder
-        .push_default(StyleProperty::FontWeight(FontWeight::new(f32::from(style.weight_value()))));
+    builder.push_default(StyleProperty::FontWeight(font_weight(style.weight_value())));
     builder.push_default(StyleProperty::FontFeatures(FontFeatures::List(Cow::Borrowed(&features))));
     builder.push_default(StyleProperty::Locale(language));
     // A word longer than the line breaks where it must, so text stays
     // within its width.
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
+    for (range, weight) in weights.iter().filter(|(range, _)| text.get(range.clone()).is_some()) {
+        builder.push(StyleProperty::FontWeight(font_weight(weight.value())), range.clone());
+    }
     builder.set_base_direction(match options.direction {
         Direction::LeftToRight => BaseDirection::Ltr,
         Direction::RightToLeft => BaseDirection::Rtl,
     });
     builder.build(text)
+}
+
+fn font_weight(weight: u16) -> FontWeight {
+    FontWeight::new(f32::from(weight))
 }
 
 /// Breaks lines at `room` (none: at paragraphs alone), and at most
@@ -373,7 +380,7 @@ fn ellipsis_place(keeps: &[bool], truncate: Truncate, direction: Direction) -> u
 /// three full stops where the font has no U+2026, or U+2026 in the first
 /// of the text's families that has it.
 fn ellipsis(cx: &mut Context, family: Option<&str>, line: Shaping<'_>) -> Option<Ellipsis> {
-    let line = Shaping { text: ELLIPSIS, ..line };
+    let line = Shaping { text: ELLIPSIS, weights: &[], ..line };
     kept::ellipsis(cx, line, family, |cx| {
         let own: Vec<Arc<str>> = family.map(Arc::from).into_iter().collect();
         let tries = [(ELLIPSIS, &own[..]), ("...", &own[..]), (ELLIPSIS, line.families)];
