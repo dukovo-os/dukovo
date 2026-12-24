@@ -5,12 +5,13 @@
 //! each with its room, Open and Eject. It closes with the last of them.
 
 use dukui::prelude::*;
-use dukui::shell::{How, ScreenId, ShellRequest};
+use dukui::shell::ScreenId;
 use dukui::{Attributes, Weight};
 use volumes::{Kind, Volume};
 
 use super::{ABOVE, EDGE, banners, over, points};
 use crate::desk::{Desk, DeskCommand};
+use crate::files::Opens;
 use crate::look::{Ground, aside, ground};
 use crate::quick::{Quick, QuickCommand};
 
@@ -20,13 +21,10 @@ const WIDE: f64 = 330.0;
 /// How high the row of a volume is.
 const HIGH: f64 = 72.0;
 
-/// The launcher that opens a volume, until there is a file manager.
-const TERMINAL: &str = "terminal";
-
 /// What reaches the list.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ListCommand {
-    /// Open a terminal in the volume of this name.
+    /// Open the volume of this name in Atlas.
     Open(String),
     /// Make the volume of this name safe to pull out.
     Eject(String),
@@ -90,17 +88,16 @@ pub(super) fn high(count: usize) -> f64 {
     2.0 * EDGE + count as f64 * HIGH + lines
 }
 
-/// Opens a terminal in the volume `name` of `quick`, if it is still there.
-pub(super) fn open<T: Component>(name: &str, quick: &Shared<Quick>, cx: &mut Cx<T>) {
+/// Opens the volume `name` of `quick` in Atlas, if it is still there.
+pub(super) fn open<T: Component>(
+    name: &str,
+    quick: &Shared<Quick>,
+    desk: &Shared<Desk>,
+    cx: &mut Cx<T>,
+) {
     let place = quick.get().volumes().iter().find(|volume| volume.name == name).map(Volume::place);
     if let Some(place) = place {
-        cx.ask_shell(ShellRequest::Launch {
-            token: 0,
-            launcher: TERMINAL.into(),
-            task: None,
-            folder: Some(place.into()),
-            how: How::Person,
-        });
+        cx.send(desk, DeskCommand::Do(Opens::Folder(place.into()).into()));
     }
 }
 
@@ -167,7 +164,7 @@ impl Component for Volumes {
     fn run(&mut self, command: ListCommand, cx: &mut Cx<Volumes>) {
         match command {
             ListCommand::Open(name) => {
-                open(&name, &self.quick, cx);
+                open(&name, &self.quick, &self.desk, cx);
                 cx.close_window();
             }
             ListCommand::Eject(name) => {

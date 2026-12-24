@@ -1023,6 +1023,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="center" value="13"
              summary="the center, with quick settings and notifications:
                       Super+N, and a tap of four fingers"/>
+      <entry name="files" value="14"
+             summary="a window of the file manager: Super+E"/>
     </enum>
 
     <enum name="phase">

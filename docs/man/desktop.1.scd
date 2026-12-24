@@ -392,6 +392,12 @@ keyboard, shows a menu. A line that cannot be done is left out.
   a new window; *Run as administrator*, unless a task of the app's says the
   same; *Pin to the taskbar* or *Unpin from the taskbar*; *App details*;
   *Close window*, or *Close all* _N_ *windows*.
+- The button of Atlas, the file manager: up to ten of the person's
+  favorites that are folders, under *Pinned*; the last five folders they
+  opened, under *Recent folders*; *Show running work* and *Empty the
+  Trash...*, under *Tasks*; and *New window* with the other lines of a
+  button. The favorites are the sidebar's of its windows
+  (*files.json*(5)).
 - An empty part of the taskbar: *See every window*; *Show the desktop*;
   *Arrange the windows*, with the layouts that suit the screen
   (*SNAPPING*). One lays the windows that show there into its zones, the
@@ -643,7 +649,7 @@ left. The volume, the power mode and the eject of a volume are asked of
 A USB stick or disk, a memory card or a disc that is put in is mounted and
 told of in a notification with *Open* and *Eject* (*volumed*(8)). While one
 is there, its sign in the notification area lists them, each with its free
-room, *Open*, which opens a terminal in its folder, and *Eject*. A
+room, *Open*, which opens its folder in Atlas, and *Eject*. A
 notification says when it can be pulled out, or which programs still use
 it.
 
@@ -1030,9 +1036,13 @@ These keys are the desktop's own and reach no program:
 	digits' by their place in the row, whatever the layout types with
 	them; the number pad's are not.
 
+*Super+E*
+	Opens a window of Atlas, the file manager, another one each time.
+
 *Super+T*, *Super+B*
 	Gives the keyboard to the taskbar's buttons; to the desktop's own
-	notice, while one shows, and else to the notification area. These, *Super+S*, *Super+X*, *Super+N* and the digits are the
+	notice, while one shows, and else to the notification area. These,
+	*Super+S*, *Super+X*, *Super+E*, *Super+N* and the digits are the
 	program's that has the keyboard while no shell takes them.
 
 *Super+D*

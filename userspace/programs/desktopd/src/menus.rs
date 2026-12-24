@@ -21,6 +21,7 @@ use window_protocols::shell::{How, Layout, ScreenId};
 pub use desktop::IconsAct;
 
 use crate::apps::{App, Apps};
+use crate::files::{self, ATLAS, Folders, Opens};
 use crate::pictures::Own;
 use crate::preferences::{Part, Pins};
 use crate::session::Ask;
@@ -118,6 +119,8 @@ pub enum Action {
     Session(Ask),
     /// Something of the icons on the desktop.
     Icons(IconsAct),
+    /// Open Atlas.
+    Files(Opens),
     /// Ask notifyd.
     Notes(NoteAsk),
 }
@@ -138,6 +141,12 @@ pub enum NoteAsk {
     Clear(Vec<u64>),
     /// Be done with all.
     ClearAll,
+}
+
+impl From<Opens> for Action {
+    fn from(opens: Opens) -> Action {
+        Action::Files(opens)
+    }
 }
 
 /// The icon of a line.
@@ -173,6 +182,7 @@ impl Action {
             // A task has its app's icon.
             Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
             Action::Icons(act) => return act.icon().map(Icon::Set),
+            Action::Files(opens) => opens.icon(),
             Action::Raise(_)
             | Action::Close(_)
             | Action::ClearRecent
@@ -247,7 +257,7 @@ impl From<Line> for Entry {
     }
 }
 
-fn line(id: &str, words: Text, action: Action) -> Line {
+pub(crate) fn line(id: &str, words: Text, action: Action) -> Line {
     Line {
         id: id.to_owned(),
         words,
@@ -277,18 +287,22 @@ fn start(app: &App, how: How) -> Action {
 }
 
 fn administrator_line(app: &App, rules: Rules) -> Option<Line> {
-    // Only a program of the system's runs as the administrator.
+    // Only a program of the system's runs as the administrator, and Atlas
+    // never does: it asks for each job that needs one.
+    let may = rules.administrator && app.systems && app.launcher.id != ATLAS;
     let action = start(app, How::Administrator);
     let mut run = line("run-as-administrator", t!("run-as-administrator"), action);
     run.icon = Some(Icon::Set(SHIELD));
-    (rules.administrator && app.systems).then_some(run)
+    may.then_some(run)
 }
 
 /// The tasks of `app`'s launcher. A system program's task "administrator"
 /// starts it as the administrator, and shows only to one who may.
 fn tasks(app: &App, rules: Rules) -> Vec<Line> {
-    let tasks = app.launcher.tasks.iter().take(TASKS_MOST);
+    let has_line = |id: &str| app.launcher.id != ATLAS || files::is_in_menus(id);
+    let tasks = app.launcher.tasks.iter().filter(|task| has_line(&task.id));
     tasks
+        .take(TASKS_MOST)
         .filter_map(|task| {
             let asks = app.systems && task.id == ADMINISTRATOR;
             if asks && !rules.administrator {
@@ -466,9 +480,16 @@ pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
     ])
 }
 
-/// The menu of an app's button on the taskbar, pinned or running.
+/// The menu of an app's button on the taskbar, pinned or running. Atlas's
+/// has the `folders` too.
 #[must_use]
-pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+pub fn button(
+    button: &Button,
+    apps: &Apps,
+    desktop: &Desktop,
+    folders: &Folders,
+    rules: Rules,
+) -> Vec<Entry> {
     let close = button.open().then(|| {
         let words = t!("close-windows", count = button.windows.len());
         line("close", words, Action::Close(button.windows.clone()))
@@ -478,24 +499,24 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     };
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
-    let more = Line {
-        icon: Some(Icon::App(id.clone())),
-        ..line("open", Text::data(&app.launcher.name), start(app, own))
-    };
+    let is_atlas = id == ATLAS;
+    let words = if is_atlas { t!("new-window") } else { Text::data(&app.launcher.name) };
+    let more = Line { icon: Some(Icon::App(id.clone())), ..line("open", words, start(app, own)) };
     let asks = app.systems && app.launcher.tasks.iter().any(|task| task.id == ADMINISTRATOR);
     // The app's own task says the same, where it has one.
     let run = administrator_line(app, rules).filter(|_| !button.key.elevated && !asks);
-    let mut menu = joined([
-        tasks(app, rules),
-        [Some(more), run, pin_line(id, Pins::Taskbar, desktop), Some(details(app))]
-            .into_iter()
-            .flatten()
-            .collect(),
-        close.into_iter().collect(),
-    ]);
-    if !app.launcher.tasks.is_empty() {
-        menu.insert(0, Entry::Heading(t!("tasks")));
+    let mut menu = if is_atlas {
+        files::list(folders)
+    } else {
+        let tasks = tasks(app, rules);
+        let heading = (!tasks.is_empty()).then_some(Entry::Heading(t!("tasks")));
+        heading.into_iter().chain(tasks.into_iter().map(Entry::Line)).collect()
+    };
+    if !menu.is_empty() {
+        menu.push(Entry::Separator);
     }
+    let own = [Some(more), run, pin_line(id, Pins::Taskbar, desktop), Some(details(app))];
+    menu.extend(joined([own.into_iter().flatten().collect(), close.into_iter().collect()]));
     menu
 }
 

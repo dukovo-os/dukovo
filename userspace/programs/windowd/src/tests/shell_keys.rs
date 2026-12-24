@@ -79,6 +79,7 @@ fn each_key_of_the_desktop_s_goes_to_desktopd_and_to_no_program() {
         (Key::Taskbar, 0),
         (Key::Area, 0),
         (Key::Center, 0),
+        (Key::Files, 0),
         (Key::NewWindow, 2),
         (Key::Spread, 0),
         (Key::SpreadApp, 0),

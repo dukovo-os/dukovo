@@ -245,16 +245,17 @@ fn update_asked(stage: &mut Stage) -> Option<(String, How)> {
 }
 
 #[test]
-fn a_folder_opens_in_a_terminal_that_starts_there() {
+fn a_folder_opens_in_atlas() {
     let mut stage = Stage::new(&[]);
     came(&mut stage, does("CAMERA is ready", &[("Open", Does::OpenFolder("/volumes/A".into()))]));
     center(&mut stage);
     stage.app.click(Role::Button, "Open");
     let started = stage.asked().into_iter().find_map(|request| match request {
-        ShellRequest::Launch { launcher, folder, .. } => Some((launcher, folder)),
+        ShellRequest::Launch { launcher, task, folder, .. } => Some((launcher, task, folder)),
         _ => None,
     });
-    assert_eq!(started, Some(("terminal".to_owned(), Some("/volumes/A".into()))));
+    let here = Some("here".to_owned());
+    assert_eq!(started, Some(("atlas".to_owned(), here, Some("/volumes/A".into()))));
 }
 
 #[test]

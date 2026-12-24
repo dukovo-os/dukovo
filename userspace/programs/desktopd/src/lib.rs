@@ -32,6 +32,7 @@ pub mod apps;
 pub mod desk;
 pub mod desktop_icons;
 pub mod desktops;
+pub mod files;
 pub mod first_time;
 pub mod icons;
 pub mod log;

@@ -263,7 +263,7 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
             administrator: true,
         };
         let list = buttons(&inputs, ScreenId(1), 0);
-        button(&list[0], &apps, &Desktop::default(), rules())
+        button(&list[0], &apps, &Desktop::default(), &Folders::default(), rules())
     };
     let menu = menu_of(Some("a/x"), 3);
     assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "close"]);
@@ -371,12 +371,48 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
     let inputs =
         Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
     let pinned = buttons(&inputs, ScreenId(1), 0);
-    let menu = button(&pinned[0], &apps, &desktop, rules());
+    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
     assert!(!ids(&menu).contains(&"run-as-administrator"));
     let asks = found(&menu, "task:administrator");
     assert_eq!(asks.icon, Some(Icon::Set("shield")));
     assert!(matches!(&asks.action, Some(Action::Start { how: How::Administrator, .. })));
     let standard = Rules { administrator: false, ..rules() };
-    let menu = button(&pinned[0], &apps, &desktop, standard);
+    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), standard);
     assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
+}
+
+#[test]
+fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
+    let tasks = ["window", "home", "here", "work", "empty-trash"];
+    let tasks = tasks.map(|id| Task { id: id.into(), name: id.into() }).to_vec();
+    let atlas = System {
+        launcher: Launcher {
+            id: ATLAS.into(),
+            name: "Atlas".into(),
+            listed: true,
+            everyones: true,
+            tasks,
+            ..Launcher::default()
+        },
+        program: "/system/commands/atlas".into(),
+        arguments: vec![],
+        task_arguments: BTreeMap::new(),
+    };
+    let apps = Apps::join(&[], &[atlas], &Language::new("en"));
+    let desktop = Desktop::default();
+    let menu = app(ATLAS, &apps, &desktop, rules());
+    let shown = menu.iter().filter_map(|entry| match entry {
+        Entry::Line(line) => line.id.strip_prefix("task:"),
+        _ => None,
+    });
+    assert_eq!(shown.collect::<Vec<_>>(), ["work", "empty-trash"]);
+    assert!(!ids(&menu).contains(&"run-as-administrator"));
+    let history = History::default();
+    let pins = vec![ATLAS.to_owned()];
+    let inputs =
+        Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
+    let pinned = buttons(&inputs, ScreenId(1), 0);
+    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
+    assert_eq!(ids(&menu), ["work", "empty-trash", "-", "open", "pin-taskbar", "details"]);
+    assert_eq!(english(&found(&menu, "open").words), "New window");
 }

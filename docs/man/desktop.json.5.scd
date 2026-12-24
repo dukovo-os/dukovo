@@ -28,14 +28,14 @@ Each is one JSON object, which has no comments:
 ```
 {
   "taskbar": {
-    "pinned": ["terminal"],
+    "pinned": ["atlas", "terminal"],
     "hidden_icons": [],
     "date": true,
     "seconds": false
   },
   "main_screen": "DEL U2720Q",
   "super_menu": {
-    "pinned": ["terminal", "help"],
+    "pinned": ["atlas", "terminal", "help"],
     "show_pinned": true,
     "show_recent": true,
     "show_all": true,
@@ -88,7 +88,7 @@ monitor's maker and model, or by its name.
 *taskbar.pinned*
 	The launchers that are always on the taskbar, in their order, 256 at
 	the most, each ID of 256 bytes at the most. A launcher written twice
-	counts once. *["terminal"]* as built.
+	counts once. *["atlas", "terminal"]* as built.
 
 *taskbar.hidden_icons*
 	The signs beside the clock that do not show, 32 at the most:
@@ -114,7 +114,7 @@ The menu that the Super button and the Super key open.
 
 *super_menu.pinned*
 	The launchers pinned in it, in their order, with the same bounds as
-	*taskbar.pinned*. *["terminal", "help"]* as built.
+	*taskbar.pinned*. *["atlas", "terminal", "help"]* as built.
 
 *super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
 	Whether it shows what is pinned, what was used last, and the list

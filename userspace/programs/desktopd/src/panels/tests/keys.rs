@@ -102,6 +102,16 @@ fn an_apps_number_presses_its_button() {
 }
 
 #[test]
+fn the_key_of_the_files_opens_another_window_of_atlas_each_time() {
+    let mut stage = Stage::new(&["terminal"]);
+    stage.windows(vec![with(window(1, "atlas"), state::ACTIVE)]);
+    stage.asked();
+    stage.key(ShellKeyKind::Files, 0);
+    stage.key(ShellKeyKind::Files, 0);
+    assert_eq!(stage.launched(), [launch("atlas"), launch("atlas")]);
+}
+
+#[test]
 fn the_leave_key_asks_before_shutting_down() {
     let mut stage = Stage::new(&[]);
     stage.key(ShellKeyKind::Leave, 0);

@@ -811,6 +811,8 @@ pub enum Key {
     /// The center, with quick settings and notifications: Super+N, and a tap of four
     /// fingers.
     Center = 13,
+    /// A window of the file manager: Super+E.
+    Files = 14,
 }
 
 impl Key {
@@ -831,6 +833,7 @@ impl Key {
             11 => Some(Key::Overview),
             12 => Some(Key::Desk),
             13 => Some(Key::Center),
+            14 => Some(Key::Files),
             _ => None,
         }
     }
@@ -922,6 +925,7 @@ mod tests {
             ("kind.overview", Key::Overview as u32),
             ("kind.desk", Key::Desk as u32),
             ("kind.center", Key::Center as u32),
+            ("kind.files", Key::Files as u32),
             ("phase.pressed", Phase::Pressed as u32),
             ("phase.held", Phase::Held as u32),
             ("phase.let_go", Phase::LetGo as u32),
@@ -1047,10 +1051,10 @@ mod tests {
         assert_eq!(SceneKind::of(SceneKind::Overview as u32), Some(SceneKind::Overview));
         assert_eq!(Progress::of(Progress::Busy as u32), Some(Progress::Busy));
         assert_eq!(Phase::of(Phase::Canceled as u32), Some(Phase::Canceled));
-        assert_eq!(Key::of(Key::Center as u32), Some(Key::Center));
+        assert_eq!(Key::of(Key::Files as u32), Some(Key::Files));
         assert_eq!((Shot::of(Shot::Screen as u32), Shot::of(3)), (Some(Shot::Screen), None));
         assert_eq!((SceneKind::of(2), Progress::of(5), Phase::of(4)), (None, None, None));
-        assert_eq!(Key::of(14), None);
+        assert_eq!(Key::of(15), None);
         for (number, layout) in (1..).zip(Layout::ALL) {
             assert_eq!((Layout::of(number), layout.bit()), (Some(layout), 1 << number));
         }

@@ -32,6 +32,7 @@ use crate::apps::{self, Apps, Follow};
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
+use crate::files::{self, ATLAS, Folders};
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -123,6 +124,8 @@ pub enum DeskCommand {
     Portrait(Result<Portrait, String>),
     /// The settings' files are to be looked at.
     Settings,
+    /// The folders of Atlas's list were read.
+    Folders(Folders),
     /// Pictures for the screens were made.
     Wallpaper(Vec<Hung>),
     /// The machine's state is to be read.
@@ -239,6 +242,7 @@ impl Commands for DeskCommand {
             DeskCommand::Icons(_) => "desk.icons",
             DeskCommand::Portrait(_) => "desk.portrait",
             DeskCommand::Settings => "desk.settings",
+            DeskCommand::Folders(_) => "desk.folders",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
             DeskCommand::Look => "desk.look",
             DeskCommand::Machine(_) => "desk.machine",
@@ -317,6 +321,8 @@ pub struct Desk {
     /// Lets the thread that waits on the settings' files wait again.
     settings_looked: Option<mpsc::Sender<Waited>>,
     preferences: Preferences,
+    /// Those of Atlas's list on the taskbar.
+    folders: Folders,
     apps: Apps,
     index: Index,
     usage: Usage,
@@ -402,8 +408,9 @@ impl Desk {
     #[must_use]
     pub fn new(person: Person, places: Places, follows: Follows) -> Desk {
         let personal = places.home.join(settings_file::desktop::PERSONAL);
-        let (mut preferences, wrong) =
-            Preferences::new(places.settings.clone(), personal, &[Path::new(AUDIO)]);
+        let [favorites, recent] = files::kept_in(&places.home);
+        let beside = [Path::new(AUDIO), &favorites, &recent];
+        let (mut preferences, wrong) = Preferences::new(places.settings.clone(), personal, &beside);
         log_all(wrong);
         log_all(preferences.trouble());
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
@@ -424,6 +431,7 @@ impl Desk {
             follow: None,
             settings_looked: None,
             preferences,
+            folders: Folders::default(),
             apps: Apps::default(),
             usage,
             icons: Icons::default(),
@@ -616,6 +624,12 @@ impl Desk {
         named.or_else(largest).map(|screen| screen.id)
     }
 
+    /// The folders of Atlas's list on the taskbar.
+    #[must_use]
+    pub fn folders(&self) -> &Folders {
+        &self.folders
+    }
+
     /// What the menus go by.
     #[must_use]
     pub fn rules(&self) -> Rules {
@@ -757,12 +771,15 @@ impl Desk {
         }
     }
 
-    /// The keys that reach a taskbar's buttons by their number. The panels
-    /// have the others.
+    /// The keys that reach a taskbar's buttons by their number, and the one
+    /// that opens Atlas. The panels have the others.
     fn key(&mut self, key: ShellKey, cx: &mut ModelCx<Desk>) {
         let how = match key.kind {
             ShellKeyKind::App => Press::Plain,
             ShellKeyKind::NewWindow => Press::Another,
+            ShellKeyKind::Files => {
+                return self.start_app(ATLAS, None, None, How::Person, "", cx);
+            }
             _ => return,
         };
         let numbered = |button: &Button| button.number.map(i32::from) == Some(key.number);
@@ -842,6 +859,11 @@ impl Desk {
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
+            Action::Files(opens) => {
+                let (task, folder) = opens.start();
+                self.start_app(ATLAS, task, folder, How::Person, "", cx);
+                Ok(())
+            }
             Action::Icons(act) => {
                 if let Some(command) = DesktopCommand::of(act) {
                     self.desktop_command(command, cx);
@@ -1081,9 +1103,17 @@ impl Desk {
             self.draw_desktop(cx);
             self.hang(cx);
         }
-        // The volume is among the files.
+        // The volume is among the files, and so are Atlas's folders.
         cx.run_next(DeskCommand::Look);
+        self.read_folders(cx);
         self.wait_on_settings();
+    }
+
+    /// Reads the folders of Atlas's list, off the thread that draws: one may
+    /// be on a drive that is slow to answer.
+    fn read_folders(&self, cx: &mut ModelCx<Desk>) {
+        let home = self.places.home.clone();
+        cx.spawn_blocking(move || Folders::read(&home), DeskCommand::Folders).latest("folders");
     }
 
     /// Has the thread wait on the settings' files. It ends when they cannot
@@ -1109,6 +1139,7 @@ impl Desk {
         if let Some(path) = self.person.shown.picture.clone().filter(|_| !self.plain) {
             cx.spawn_blocking(move || Portrait::read(&path), DeskCommand::Portrait);
         }
+        self.read_folders(cx);
         if self.follows != Follows::TheSystem {
             return Ok(());
         }
@@ -1176,6 +1207,7 @@ impl Model for Desk {
             DeskCommand::Portrait(Ok(portrait)) => self.portrait = Some(portrait),
             DeskCommand::Portrait(Err(why)) => log::say(&why),
             DeskCommand::Settings => self.look_at_settings(cx),
+            DeskCommand::Folders(folders) => self.folders = folders,
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Look => {
                 if let Follows::Nothing(machine) = &self.follows {

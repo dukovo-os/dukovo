@@ -157,6 +157,7 @@ In a graphical session, with the taskbar at the foot of the screen:
 | See every window side by side | Press Super+W, or move three fingers up on the touchpad. Type to find one by its title or its app, and click it or press Enter. |
 | See the desktops | Press Super+Tab, or move four fingers up. Drag a window onto a desktop to take it there, and click a desktop's name to change it. |
 | See the windows of one app | Rest the pointer on its button on the taskbar. Rest it on one of the pictures, and the window itself shows, with the others as outlines. |
+| Look at your files | Press Super+E, or click Atlas on the taskbar. A right click on its button lists your pinned folders and the ones you opened last. |
 | Get at the desktop | Press Super+D, or move three fingers down. The windows slide out past the edges of the screen, and the same again brings them back. Hold Super+Space to look through the windows without moving them. |
 
 A window whose program has it so, as one that shows a password does, has
