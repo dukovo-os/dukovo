@@ -6,7 +6,7 @@
 //! out.
 
 use dukui::{Text, t};
-use file_kit::drives::Drives;
+use file_kit::drives::{Drive, Drives};
 use file_kit::list::Folder;
 use file_kit::names::{self, Units};
 
@@ -68,7 +68,7 @@ impl Kept {
         let items = t!("trash-holds", count = self.count);
         let words = |place: &str| {
             let drive = drives.all().iter().find(|drive| drive.path() == Some(place));
-            drive.map_or_else(|| Text::data(place), |drive| drive.words())
+            drive.map_or_else(|| Text::data(place), Drive::words)
         };
         match self.elsewhere.as_slice() {
             _ if self.count == 0 => t!("trash-nothing"),
