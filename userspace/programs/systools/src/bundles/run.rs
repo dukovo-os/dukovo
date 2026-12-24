@@ -1641,9 +1641,13 @@ pub(crate) mod sandbox {
     }
 
     /// The filesystem in which the app finds the files it is handed, and the
-    /// folder at its root: for an app that authd started on a desktop.
+    /// folder at its root: for an app that authd started and that shows
+    /// windows or names what it opens, as a program of a terminal may.
     fn files(plan: &Plan<'_>) -> Option<(Handed, OwnedFd)> {
-        plan.shown.and(plan.run)?;
+        plan.run?;
+        if plan.shown.is_none() && plan.sealed.manifest.opens().is_empty() {
+            return None;
+        }
         let made = File::options().read(true).write(true).open(FUSE).and_then(|served| {
             let connection = sysapi::kernel::slot_of(&served);
             let root = sysapi::kernel::new_descriptor(|to| {
