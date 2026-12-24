@@ -405,9 +405,28 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
     let desk = Desk::new();
     let address = desk.on_github();
     fs::write(desk.at("github/pages"), "").unwrap();
+    // The weekly job has nothing to do before the first version.
+    desk.write("app/bundle.toml", "id = \"org.example.dunes\"\nname = \"Dunes\"\nkind = \"files\"\n\
+                                   version = \"1.0.0\"\nsdk = \"1.0\"\n");
+    let left = said(&desk.job(&["publish", "--renew"]));
+    assert!(left.contains("the app is not published from this repository"), "{left}");
     desk.version("1.0.0", "github", &address);
+    let left = said(&desk.job(&["publish", "--renew"]));
+    assert!(left.contains("nothing is published at"), "{left}");
+
     let built = desk.at("app/target/dukovo").display().to_string();
-    desk.dukovo(&["pack"]);
+    let report = |arguments: &[&str]| {
+        let mut dukovo = desk.command(PROGRAM);
+        said(&dukovo.env("DUKOVO_REPORT", desk.at("report")).args(arguments).output().unwrap())
+    };
+    report(&["check"]);
+    report(&["pack", "--yes"]);
+    let gathered = report(&["report", "--gather", "../gathered", "--mark", "pr12"]);
+    let package = desk.at("app/../gathered/dunes-1.0.0-pr12.dkv");
+    assert_eq!(gathered, format!("package={}\n", package.display()));
+    let text = report(&["report", "--package-at", "https://example.org/1", "--mark", "pr12"]);
+    assert!(text.contains("<b>dunes-1.0.0-pr12.dkv</b>"), "{text}");
+    assert!(text.contains("Nothing to look at."), "{text}");
     desk.git(&["push", "--quiet", "origin", "main"]);
 
     let refused = desk.job(&["publish", "--built", &built]);

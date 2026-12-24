@@ -60,6 +60,9 @@ pub struct Weight {
     pub computer: String,
     /// The times.
     pub openings: Openings,
+    /// The bytes of the package, once it is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed: Option<u64>,
 }
 
 impl Weight {
@@ -238,7 +241,7 @@ mod tests {
     fn weight(sizes: &[(&str, u64)], ms: u64) -> Weight {
         let opening = Opening { name: "Empty".into(), ms };
         let openings = [("empty::dukui_preview".to_string(), opening)].into();
-        Weight { version: "1.2.0".into(), parts: parts(sizes), computer: "a".into(), openings }
+        Weight { version: "1.2.0".into(), parts: parts(sizes), computer: "a".into(), openings, packed: None }
     }
 
     const MB: u64 = 1_000_000;

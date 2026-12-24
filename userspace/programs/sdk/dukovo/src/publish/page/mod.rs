@@ -32,7 +32,7 @@ mod words;
 
 pub use pictures::PICTURES;
 pub use taken::take;
-use words::escaped;
+pub use words::escaped;
 
 /// The page's file.
 pub const FILE: &str = "index.html";
@@ -124,7 +124,7 @@ impl Bundle {
 }
 
 /// An address that holds `bytes`, which are of `kind`.
-fn held(kind: &str, bytes: &[u8]) -> String {
+pub fn held(kind: &str, bytes: &[u8]) -> String {
     format!("data:{kind};base64,{}", base64::encode(bytes))
 }
 

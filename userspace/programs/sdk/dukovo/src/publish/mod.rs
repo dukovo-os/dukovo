@@ -478,11 +478,25 @@ fn withdraw(env: &Env, given: &Given, folder: &Path, version: &str) -> Result<()
 
 /// `dukovo publish --renew`: signs the app's feeds again.
 fn renew(env: &Env, given: &Given, folder: &Path) -> Result<()> {
+    // The weekly job is there from the first day of a project.
+    let nothing = |why: String| match is_a_job() {
+        true => {
+            env.say.news(Tone::Faint, "left", &why, &[]);
+            Ok(())
+        }
+        false => Err(Error::new(why)),
+    };
+    if is_a_job() {
+        let to = Project::read(folder)?.bundle.publish.map(|publish| publish.to);
+        if to.as_deref() != Some(app_build::bundle::GITHUB) {
+            return nothing("the app is not published from this repository".to_string());
+        }
+    }
     let git = Git::of(folder)?;
     let (project, publish) = published(folder)?;
     let site = Site::open(env, given.value("key"), project, publish, git.as_ref(), "")?;
     if site.feed.is_none() {
-        return Err(Error::new(format!("nothing is published at {} yet", site.address())));
+        return nothing(format!("nothing is published at {} yet", site.address()));
     }
     sign_again(env, site)
 }

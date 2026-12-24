@@ -377,7 +377,13 @@ impl GitHub {
     pub fn build_pages(&self) -> Result<()> {
         let path = format!("repos/{}/pages/builds", self.repository);
         let mut gh = self.gh(["api", "--silent", "--method", "POST", &path]);
-        GitHub::done(&mut gh, None, "GitHub did not take in the pages")
+        GitHub::done(&mut gh, None, "GitHub did not take in the pages").map_err(|error| {
+            error.hint(format!(
+                "A job may not turn the pages on. If they are off, choose the branch {BRANCH} for \
+                 them in the settings of {}, or publish once from your own computer.",
+                self.repository
+            ))
+        })
     }
 
     /// The names of the files of the release `tag`; none when there is no

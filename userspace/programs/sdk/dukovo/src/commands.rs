@@ -13,7 +13,7 @@ use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
     check, completions, doctor, key, machine, outside, pack, packages, permissions, preview,
-    publish, replay, run, test, words, work,
+    publish, replay, report, run, test, words, work,
 };
 
 /// The first line of the list.
@@ -53,6 +53,7 @@ pub const COMMANDS: &[Command] = &[
     key::KEY,
     machine::commands::MACHINE,
     packages::SDK,
+    report::REPORT,
     completions::COMPLETIONS,
 ];
 

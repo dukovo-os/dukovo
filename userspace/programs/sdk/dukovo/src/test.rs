@@ -38,6 +38,7 @@ use crate::machine::{self, Machine, Stream, Wanted};
 use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
+use crate::report;
 use crate::say::{Tone, printable};
 use crate::times;
 use crate::work::{self, Ready};
@@ -172,9 +173,33 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
         }
     }
     pictures::say(env, &pictures)?;
+    report::leave("test", || Ok(json!(for_report(&results, on_a_machine, &pictures)?)))?;
     finish(env, given, &ready, &results, began.elapsed())?;
     let pictures = pictures.count().context(|| "counting the golden pictures".to_string())?;
     Ok(Ran { tests: results.count(Outcome::Passed), on_a_machine, pictures })
+}
+
+/// What the report of a job says of `results`, of which `on_a_dukovo` ran on
+/// a machine, and of the pictures the tests left.
+fn for_report(
+    results: &Results,
+    on_a_dukovo: usize,
+    pictures: &Pictures,
+) -> Result<report::Tested> {
+    let failed = results.cases.iter().filter(|case| case.outcome == Outcome::Failed);
+    let failed = failed.map(|case| report::FailedTest {
+        name: shown(&case.name).to_string(),
+        output: case.output.clone(),
+    });
+    let (count, differing) = pictures::for_report(pictures)?;
+    Ok(report::Tested {
+        passed: results.count(Outcome::Passed),
+        on_a_dukovo,
+        failed: failed.collect(),
+        pictures: count,
+        differing,
+        is_fast: machine::is_fast(),
+    })
 }
 
 /// The test machine the tests that want a Dukovo run on, or none on a

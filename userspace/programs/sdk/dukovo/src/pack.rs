@@ -33,6 +33,7 @@ use crate::cli::{Command, Given, Group, flag};
 use crate::outside;
 use crate::packages::{self, Part};
 use crate::publish::page;
+use crate::report;
 use crate::say::{Tone, size_in_words};
 use crate::times;
 use crate::{key, work};
@@ -396,6 +397,7 @@ impl Staged {
             // An app without previews has no times that are of a computer.
             computer: if openings.is_empty() { String::new() } else { check::computer(env)? },
             openings,
+            packed: None,
         };
         if let Some(last) = Weight::last(&self.builds, id) {
             let mut heavier: Vec<_> =
@@ -418,6 +420,24 @@ impl Staged {
         keep(&check::packed(&self.builds, id), &self.manifest)?;
         weight.keep(&self.builds, id)
     }
+
+    /// What the report of a job says of the package `file` of `bytes`, which
+    /// asks for `more` than the version before, if there was one.
+    fn for_report(&self, file: &Path, bytes: u64, more: Option<Vec<String>>) -> report::Packed {
+        let permissions = &self.project.bundle.permissions;
+        let is_compared = more.is_some();
+        // Every app with windows has this one.
+        let all = || permissions.keys().filter(|name| *name != "display").cloned().collect();
+        let why = |name: &String| permissions.get(name).and_then(|asked| asked.why.clone());
+        let named = |name: String| (name.clone(), why(&name).unwrap_or_default());
+        report::Packed {
+            file: file.to_path_buf(),
+            bytes,
+            before: Weight::last(&self.builds, &self.project.bundle.id).and_then(|last| last.packed),
+            is_compared,
+            asks: more.unwrap_or_else(all).into_iter().map(named).collect(),
+        }
+    }
 }
 
 /// The name of the file `version` of `project` is packed into.
@@ -430,7 +450,7 @@ pub fn file_name(project: &Project, version: &str) -> String {
 fn pack(env: &Env, given: &Given) -> Result<()> {
     let staged = stage_app(env, Profile::Release, For::Pack)?;
     let (id, version) = (&staged.project.bundle.id, staged.project.version()?);
-    let weight = staged.weigh(env)?;
+    let mut weight = staged.weigh(env)?;
     let key = key::of_app(env, &staged.project)?;
     let out = match given.value("out") {
         Some(file) => env.here.join(file),
@@ -438,16 +458,23 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     };
     sign_and_pack(&staged.folder, id, key.secret(), &out)?;
 
-    if let Some(before) = &staged.before
-        && let Some(text) = asks(&stage::asks_more(before, &staged.manifest)?)
-    {
-        env.say.news(Tone::Notice, "asks", &text, &[]);
-    }
+    let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
+    let more = match &staged.before {
+        Some(before) => {
+            let more = stage::asks_more(before, &staged.manifest)?;
+            if let Some(text) = asks(&more) {
+                env.say.news(Tone::Notice, "asks", &text, &[]);
+            }
+            Some(more)
+        }
+        None => None,
+    };
+    report::leave("pack", || Ok(json!(staged.for_report(&out, size, more))))?;
+    weight.packed = Some(size);
     staged.remember(&weight)?;
     // A job of CI that publishes the package takes them with it.
     page::take(env, &staged.project, &staged.builds)?;
 
-    let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
     let file = out.file_name().map(|name| name.to_string_lossy().into_owned());
     env.say.news(
         Tone::Good,

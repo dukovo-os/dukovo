@@ -238,6 +238,22 @@ app's name, version and SDK.
 	anew. After them computers keep the version they have and take no other.
 	*doctor* warns a week before.
 
+*report* [*--package-at* _url_] [*--pictures-at* _url_] [*--than* _words_] [*--mark* _word_]
+	Prints what the last *check*, *test* and *pack* found, as Markdown for the
+	page of a job's run: how each ended, what is to fix, the tests that
+	failed with what they wrote, the golden pictures that differ, what the
+	app asks for that it did not before, and its size. The commands leave it
+	in the folder _DUKOVO_REPORT_ names, and the GitHub Action does all of
+	this by itself. The two addresses are where people get the package and
+	see the pictures, and _words_ say what the size is compared with, such as
+	*"on main"*.
+
+*report* *--gather* _folder_ [*--mark* _word_]
+	Copies the package into _folder_, and the pictures that differ as one
+	page for a browser, each beside the one before it, and prints where each
+	is, as *package=*_file_ and *pictures=*_file_. _word_ goes into both
+	names, as in _notes-1.3.0-pr12.dkv_.
+
 *key*
 	Shows the developer key, which signs what you pack: its public half,
 	when it was made and whether there is a copy.
@@ -377,6 +393,10 @@ Every command takes these, before or after its words. *--* ends them.
 *DUKOVO_KEY*, *DUKOVO_KEY_PASSWORD*
 	The text of the key's file that *publish* signs with, and its password
 	if it has one, for a job of CI.
+
+*DUKOVO_REPORT*
+	The folder in which *check*, *test* and *pack* leave what they find, for
+	*report*.
 
 *DUKOVO_CLANG*
 	The Clang that compiles C code inside an app.
