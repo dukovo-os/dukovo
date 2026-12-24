@@ -226,6 +226,31 @@ fn a_newer_question_ends_the_older() {
 }
 
 #[test]
+fn lines_are_said_while_a_folder_is_looked_through() {
+    let mut trial = Trial::new("lines");
+    trial.write("notes.txt", "one\nthe tax papers\n");
+    // More than are said together, so there is a pause in which to say them.
+    for at in 0..2_100 {
+        trial.write(&format!(".hidden/tax {at}.txt"), "");
+    }
+    trial.start();
+    let mut client = trial.connect();
+    let (question, paths) = (Question::read("tax"), vec![trial.home("notes.txt")]);
+    let lines = client.asks.ask(Ask::Lines { question, paths }).unwrap();
+    let hidden = vec![trial.home(".hidden")];
+    client.asks.ask(Ask::Find(find("tax", hidden, Inside::No))).unwrap();
+    loop {
+        match client.answer() {
+            (id, Answer::Lines(said)) if id == lines => {
+                assert_eq!(said[0].as_ref().unwrap().text, "the tax papers");
+                break;
+            }
+            (_, answer) => assert!(!matches!(answer, Answer::Done(_)), "the lines come too late"),
+        }
+    }
+}
+
+#[test]
 fn a_folder_around_the_home_is_looked_through_but_for_what_is_in_the_index() {
     let mut trial = Trial::new("around");
     trial.write("documents/tax.txt", "due in april");

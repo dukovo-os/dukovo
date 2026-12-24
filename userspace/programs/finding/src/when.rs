@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sysapi::time::{Civil, from_local, local};
 
 /// When a file was changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum When {
     /// Since midnight.
@@ -32,7 +32,7 @@ pub enum When {
 }
 
 /// A day, a month without a day, or a year without either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Date {
     year: u16,
     month: Option<u8>,
@@ -53,6 +53,12 @@ impl Span {
 }
 
 impl Date {
+    /// The year, the month and the day, as far as it says them.
+    #[must_use]
+    pub fn parts(self) -> (u16, Option<u8>, Option<u8>) {
+        (self.year, self.month, self.day)
+    }
+
     fn read(typed: &str) -> Option<Date> {
         let mut parts = typed.split('-');
         let mut number = |digits: usize, among: std::ops::RangeInclusive<u16>| match parts.next() {

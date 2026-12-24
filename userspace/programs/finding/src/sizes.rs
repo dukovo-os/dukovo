@@ -27,7 +27,7 @@ const UNITS: [(&str, u64); 14] = [
 ];
 
 /// The sizes between two, both among them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Sizes {
     /// The smallest, in bytes.
     pub least: u64,

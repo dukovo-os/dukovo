@@ -45,7 +45,7 @@ struct Desk {
 #[derive(Default)]
 struct Waiting {
     find: Option<(u32, Find)>,
-    lines: Option<(u32, Question, Vec<String>)>,
+    lines: Option<AskedLines>,
     /// Answers that are ready.
     ready: VecDeque<Answered>,
     /// The question for the state of the index, and whether that is another
@@ -55,10 +55,17 @@ struct Waiting {
     is_over: bool,
 }
 
+/// A question for lines.
+struct AskedLines {
+    id: u32,
+    question: Question,
+    paths: Vec<String>,
+}
+
 /// What there is to do next for a program.
 enum Next {
     Find(u32, Find),
-    Lines(u32, Question, Vec<String>),
+    Lines(AskedLines),
     Say(Answered),
     Status(u32),
 }
@@ -101,8 +108,8 @@ impl Desk {
             if let Some((id, find)) = waiting.find.take() {
                 return Some(Next::Find(id, find));
             }
-            if let Some((id, question, paths)) = waiting.lines.take() {
-                return Some(Next::Lines(id, question, paths));
+            if let Some(asked) = waiting.lines.take() {
+                return Some(Next::Lines(asked));
             }
             let due =
                 said.map_or(Duration::ZERO, |said| STATUS_EVERY.saturating_sub(said.elapsed()));
@@ -176,7 +183,8 @@ fn hear(stream: UnixStream, desk: &Desk, tells: &Tells<Word>) -> io::Result<()> 
         match ask {
             Ask::Find(find) => desk.put(|waiting| waiting.find = Some((id, find))),
             Ask::Lines { question, paths } if paths.len() <= LINES_MOST => {
-                desk.put(|waiting| waiting.lines = Some((id, question, paths)));
+                let asked = AskedLines { id, question, paths };
+                desk.put(|waiting| waiting.lines = Some(asked));
             }
             Ask::Status => desk.put(|waiting| {
                 (waiting.status, waiting.status_is_new) = (Some(id), true);
@@ -230,7 +238,9 @@ impl Answers {
                     self.say(id, Answer::Status(status))?;
                 }
                 Next::Find(id, find) => self.find(id, &find)?,
-                Next::Lines(id, question, paths) => self.lines(id, &question, &paths)?,
+                Next::Lines(asked) => {
+                    say_lines(&mut self.stream, &self.desk, &self.shared, &asked)?;
+                }
             }
         }
         Ok(())
@@ -302,7 +312,12 @@ impl Answers {
                 if desk.is_past_find() {
                     return ControlFlow::Break(());
                 }
-                last = lines::write(stream, &Answered { id, answer });
+                // Folders may be looked through for minutes, while what was
+                // found in them is on the screen.
+                let asked = desk.waiting().lines.take();
+                last = lines::write(stream, &Answered { id, answer }).and_then(|()| {
+                    asked.map_or(Ok(()), |asked| say_lines(stream, desk, &shared, &asked))
+                });
                 if last.is_ok() { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
             });
             found.unwrap_or_else(|why| {
@@ -319,20 +334,28 @@ impl Answers {
         self.shared.note_asked();
         if self.desk.is_past_find() { Ok(()) } else { self.say(id, answer) }
     }
+}
 
-    fn lines(&mut self, id: u32, question: &Question, paths: &[String]) -> io::Result<()> {
-        let rules = self.shared.rules();
-        let asker = Asker { rules: &rules, reads: &*self.shared.reads, index: None };
-        let mut found = Vec::new();
-        let wanted = finding::lines::Wanted::new(question);
-        for path in paths {
-            if self.desk.is_past_lines() {
-                return Ok(());
-            }
-            found.push(asker.line(&wanted, Path::new(path)));
+/// Reads the files that `asked` names for their lines and says those,
+/// unless a newer question comes meanwhile.
+fn say_lines(
+    stream: &mut UnixStream,
+    desk: &Desk,
+    shared: &Shared,
+    asked: &AskedLines,
+) -> io::Result<()> {
+    let rules = shared.rules();
+    let asker = Asker { rules: &rules, reads: &*shared.reads, index: None };
+    let AskedLines { id, question, paths } = asked;
+    let wanted = finding::lines::Wanted::new(question);
+    let mut found = Vec::new();
+    for path in paths {
+        if desk.is_past_lines() {
+            return Ok(());
         }
-        self.say(id, Answer::Lines(found))
+        found.push(asker.line(&wanted, Path::new(path)));
     }
+    lines::write(stream, &Answered { id: *id, answer: Answer::Lines(found) })
 }
 
 /// The time now, in seconds from 1970.

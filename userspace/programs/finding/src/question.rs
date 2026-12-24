@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::class::{Class, ending};
 use crate::letters::Part;
+use crate::names::plain;
 use crate::sizes::Sizes;
 use crate::when::When;
 
@@ -26,7 +27,7 @@ pub const WORDS_MOST: usize = 16;
 pub const TYPED_MOST: usize = 1024;
 
 /// Which files are asked for.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Question {
     /// The words, in the order they were typed.
@@ -42,7 +43,7 @@ pub struct Question {
 }
 
 /// A word of a question.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Word {
     /// As it was typed, without the signs around it.
     pub text: String,
@@ -55,7 +56,7 @@ pub struct Word {
 }
 
 /// A kind of file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// All files that are for this.
@@ -95,6 +96,17 @@ impl fmt::Display for Kind {
             Kind::Ending(ending) => f.write_str(ending),
         }
     }
+}
+
+/// What a question says of files beside their words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// `kind:`, with a minus too.
+    Kind,
+    /// `changed:`.
+    Changed,
+    /// `size:`.
+    Size,
 }
 
 /// A piece of what is typed: what is between two spaces, or quotes.
@@ -138,12 +150,38 @@ impl Question {
         while let Some(piece) = next_piece(&mut typed) {
             let field = piece.text.split_once(':').filter(|_| !piece.exact);
             let taken = field.is_some_and(|(key, value)| question.field(key, value, piece.not));
-            if !taken && !piece.text.trim().is_empty() && question.words.len() < WORDS_MOST {
+            // Signs that nobody sees, as a soft hyphen, are no word.
+            let is_word = !taken && !plain(piece.text).is_empty();
+            if is_word && question.words.len() < WORDS_MOST {
                 let text = piece.text.trim().to_owned();
                 question.words.push(Word { text, exact: piece.exact, not: piece.not });
             }
         }
         question
+    }
+
+    /// `typed` without what it says of `field`, for a button that says it
+    /// from now on.
+    #[must_use]
+    pub fn typed_without(typed: &str, field: Field) -> String {
+        let mut rest = typed;
+        let mut kept: Vec<&str> = Vec::new();
+        loop {
+            let before = rest.trim_start();
+            let Some(piece) = next_piece(&mut rest) else { break };
+            let mut one = Question::default();
+            let says = piece.text.split_once(':').filter(|_| !piece.exact);
+            let taken = says.is_some_and(|(key, value)| one.field(key, value, piece.not));
+            let is_it = match field {
+                Field::Kind => !(one.kinds.is_empty() && one.not_kinds.is_empty()),
+                Field::Changed => one.changed.is_some(),
+                Field::Size => one.size.is_some(),
+            };
+            if !(taken && is_it) {
+                kept.push(&before[..before.len() - rest.len()]);
+            }
+        }
+        kept.join(" ")
     }
 
     /// Takes `key:value` for one of the fields, if it is one.
@@ -283,7 +321,7 @@ impl fmt::Display for Question {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Question, TYPED_MOST, WORDS_MOST};
+    use super::{Field, Kind, Question, TYPED_MOST, WORDS_MOST};
     use crate::class::Class;
     use crate::sizes::Sizes;
     use crate::when::When;
@@ -305,6 +343,20 @@ mod tests {
     }
 
     #[test]
+    fn a_field_is_taken_out_of_what_is_typed() {
+        let typed = "tax  kind:pdf -\"old one\" changed:week -kind:archive size:soon";
+        let without = |field| Question::typed_without(typed, field);
+        assert_eq!(without(Field::Kind), "tax -\"old one\" changed:week size:soon");
+        assert_eq!(without(Field::Changed), "tax kind:pdf -\"old one\" -kind:archive size:soon");
+        assert_eq!(
+            without(Field::Size),
+            "tax kind:pdf -\"old one\" changed:week -kind:archive size:soon"
+        );
+        assert_eq!(Question::typed_without("\"kind:pdf\" \"a", Field::Kind), "\"kind:pdf\" \"a");
+        assert_eq!(Question::typed_without("size:>1mb", Field::Size), "");
+    }
+
+    #[test]
     fn what_only_looks_like_a_field_is_a_word() {
         for typed in
             ["re:plan", "size:small", "changed:soon", "kind:", "kind:a/b", "-size:>1", "12:30"]
@@ -323,7 +375,7 @@ mod tests {
         assert_eq!(words(&Question::read("\"due in")), ["\"due in\""]);
         assert_eq!(words(&Question::read("\"\" x\"y")), ["x\"y"]);
         assert_eq!(words(&Question::read("-\"a b\"c")), ["-\"a b\"", "c"]);
-        for nothing in ["", "   ", "\"", "\"  \"", "-\"\"", "-draft", "-kind:pdf"] {
+        for nothing in ["", "   ", "\"", "\"  \"", "-\"\"", "-draft", "-kind:pdf", "\u{ad}"] {
             assert!(Question::read(nothing).is_empty(), "{nothing}");
         }
         assert!(!Question::read("size:empty").is_empty());

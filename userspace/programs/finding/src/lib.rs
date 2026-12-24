@@ -10,7 +10,7 @@
 //! - [`letters`]: text as a search sees it, and cut into words.
 //! - [`names`]: which of many names hold the words, and where. The names
 //!   of the index and those of a folder that is not in it go through the
-//!   same few lines.
+//!   same few lines. [`hits`]: where in one name they are, to mark them.
 //! - [`order`]: which file stands before which.
 //! - [`walk`]: looking through folders that are in no index, and [`text`]
 //!   what is read inside the files there.
@@ -27,6 +27,7 @@
 pub mod ask;
 pub mod class;
 pub mod client;
+pub mod hits;
 pub mod letters;
 pub mod lines;
 pub mod names;

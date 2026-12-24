@@ -42,6 +42,12 @@ const APART: [&str; 4] = ["/devices", "/kernel", "/processes", "/snapshots"];
 /// there only if it begins there.
 const FAR: [&str; 2] = ["/network", "/phones"];
 
+/// Whether `path` is on another computer or a phone.
+#[must_use]
+pub fn is_far(path: &str) -> bool {
+    FAR.iter().any(|far| file_work::is_in(path, far))
+}
+
 /// Reads the words inside files.
 pub trait Inside {
     /// The text of the file `name` at `path`, or none when it has none or

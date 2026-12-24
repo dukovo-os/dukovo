@@ -135,10 +135,14 @@ impl Names {
         None
     }
 
-    /// Where each name has `word`, which is folded and not empty.
+    /// Where each name has `word`, which is folded. A word of no letter is
+    /// nowhere.
     #[must_use]
     pub fn places(&self, word: &str) -> Vec<Place> {
         let mut places = vec![Place::None; self.len()];
+        if word.is_empty() {
+            return places;
+        }
         let finder = memmem::Finder::new(word);
         let (mut number, mut from) = (0, 0);
         while let Some(at) = finder.find(&self.text[from..]) {
@@ -153,6 +157,20 @@ impl Names {
             from = if place == Place::Word { end + 1 } else { at + 1 };
         }
         places
+    }
+
+    /// Every place in the names where `word` is, which is folded, as bytes
+    /// of them together. Where it starts a word, those places alone.
+    #[must_use]
+    pub(crate) fn all_places(&self, word: &str) -> Vec<std::ops::Range<usize>> {
+        if word.is_empty() {
+            return Vec::new();
+        }
+        let places: Vec<usize> = memmem::find_iter(&self.text, word).collect();
+        let is_start = |at: &&usize| self.is_start(**at);
+        let starts = places.iter().any(|at| is_start(&at));
+        let places = places.iter().filter(|at| !starts || is_start(at));
+        places.map(|&at| at..at + word.len()).collect()
     }
 
     /// Where each name has the typed word `typed`, folded: as it was typed,
@@ -358,6 +376,7 @@ mod tests {
         assert_eq!(names.places("zzz"), [Place::None; 7]);
         // Nothing is found across two names.
         assert!(names.places("odssyn").iter().all(|&place| place == Place::None));
+        assert_eq!(names.places(""), [Place::None; 7]);
     }
 
     #[test]
