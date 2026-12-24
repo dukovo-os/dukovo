@@ -3259,9 +3259,9 @@ impl Authd {
         console::removed(name);
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255), and its apps', what it
-        // allowed AI clients, and the index of its files; its sign-in records stay, root's to read.
-        // What its apps keep (ADR 1099) goes as its home does, by
-        // `user remove`.
+        // allowed AI clients, and the index of its files; its sign-in
+        // records stay, root's to read. What its apps keep (ADR 1099) goes
+        // as its home does, by `user remove`.
         for place in [signin::TMP, signin::APPS_TMP, ai_store::FOLDER, allow::STATE] {
             let folder = format!("{place}/{}", user.uid);
             if let Err(err) = fs::remove_dir_all(&folder)
