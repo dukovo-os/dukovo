@@ -8,9 +8,10 @@
 //! name, of a keyword or as initials; failing that anywhere in a word; and
 //! failing that, for a word of four letters or more, with one letter wrong,
 //! missing or swapped with its neighbor. Results come by the kind of match,
-//! then by how often the person opened them after typing that text, by how
-//! often and how lately at all, apps before windows before actions, by name
-//! and by ID, so that the order is the same each time. A page of Settings is
+//! then by how often the person opened them after typing that text, what is
+//! called just that before the rest, by how often and how lately at all, apps
+//! before windows before actions, by name and by ID, so that the order is the
+//! same each time. A page of Settings is
 //! never the best match while an app matches as well as it does, and one that
 //! has the words in its title comes before one that has them on it.
 //!
@@ -337,6 +338,11 @@ impl Entry {
         }
     }
 
+    /// Whether its name is `typed` and no more.
+    fn is_called(&self, typed: &[Vec<char>]) -> bool {
+        self.phrase.words.iter().map(|word| self.phrase.word(word)).eq(typed.iter())
+    }
+
     /// How well every word of `typed` matches, and which letters of the
     /// name.
     fn matched(&self, typed: &[Vec<char>]) -> Option<(Kind, Vec<usize>)> {
@@ -382,6 +388,8 @@ impl Entry {
 struct Found<'a> {
     kind: Kind,
     score: Score,
+    /// Whether its name is what was typed and no more.
+    whole: bool,
     entry: &'a Entry,
     letters: Vec<usize>,
 }
@@ -397,6 +405,7 @@ impl Found<'_> {
         self.kind
             .cmp(&other.kind)
             .then_with(|| other.score.typed.cmp(&self.score.typed))
+            .then_with(|| other.whole.cmp(&self.whole))
             .then_with(|| self.is_on_a_page().cmp(&other.is_on_a_page()))
             .then_with(|| other.score.weight.total_cmp(&self.score.weight))
             // A window is often found by its app's name alone, where the
@@ -554,7 +563,7 @@ impl Index {
             .filter_map(|entry| {
                 let (kind, letters) = entry.matched(typed)?;
                 let score = usage.score(&entry.id, text, now);
-                Some(Found { kind, score, entry, letters })
+                Some(Found { kind, score, whole: entry.is_called(typed), entry, letters })
             })
             .collect();
         found.sort_by(Found::order);
