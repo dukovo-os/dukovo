@@ -39,7 +39,7 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
         Column::Made => facts?.made.map(day),
         Column::Kind => Some(kind(item, common)),
         Column::Size => size(item, common),
-        Column::Owner => facts.map(|facts| Text::data(&*facts.owner_name)),
+        Column::Owner => facts.map(|facts| Text::data(&facts.owner_name)),
         Column::Rights => facts.map(|facts| Text::data(&rights(facts))),
         Column::Ending => ending(item),
         Column::Deleted => trashed?.deleted.map(day),
@@ -87,7 +87,7 @@ fn ending(item: &Item) -> Option<Text> {
 
 /// The folder that something in the Trash was in.
 fn before(from: &str, common: &Common) -> Text {
-    split(from).map(|(above, _)| common.places().words(above)).unwrap_or_else(none)
+    split(from).map_or_else(none, |(above, _)| common.places().words(above))
 }
 
 /// `rwxr-xr-x`, as `ls -l` writes the rights.

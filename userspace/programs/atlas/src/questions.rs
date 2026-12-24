@@ -250,7 +250,7 @@ impl Question {
     #[must_use]
     pub fn broken(item: &Item, path: String) -> Question {
         let leads = item.facts.as_ref().and_then(|facts| facts.leads.as_ref());
-        let to = leads.map(|leads| leads.to.clone()).unwrap_or_default();
+        let to = leads.map_or_default(|leads| leads.to.clone());
         Question::Broken { path, name: item.name.clone(), to }
     }
 
@@ -335,8 +335,11 @@ impl Question {
                 say(drive_icon(drive, common), large, Some(below), replies)
             }
             Question::DriveTrash(TrashOn { drive, bytes }) => {
-                let size = names::size(*bytes, common.units());
-                let large = t!("atlas-drive-trash", drive = drive.clone(), size = size);
+                let size = bytes.map(|bytes| names::size(bytes, common.units()));
+                let large = match size {
+                    Some(size) => t!("atlas-drive-trash", drive = drive.clone(), size = size),
+                    None => t!("atlas-drive-trash-files", drive = drive.clone()),
+                };
                 let below = Some(t!("atlas-drive-trash-ask"));
                 say("user-trash", large, below, vec![Reply::Eject, Reply::EmptyAndEject])
             }
@@ -400,10 +403,10 @@ impl Atlas {
             }
             (Reply::Properties, _) => self.properties(&About::Chosen, cx),
             (Reply::ShowProgram(process, _), _) => cx.show_window_of(u64::from(*process)),
-            (Reply::Eject, Question::DriveInUse { drive, .. })
-            | (Reply::Eject, Question::DriveTrash(TrashOn { drive, .. })) => {
-                self.eject_now(drive, cx);
-            }
+            (
+                Reply::Eject,
+                Question::DriveInUse { drive, .. } | Question::DriveTrash(TrashOn { drive, .. }),
+            ) => self.eject_now(drive, cx),
             (Reply::EjectWhenDone, Question::DriveWorks { drive, .. }) => {
                 self.eject_after_work(drive, false, cx);
             }

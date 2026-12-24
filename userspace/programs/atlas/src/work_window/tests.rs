@@ -226,7 +226,7 @@ fn each_state_of_a_job_has_its_own_words_and_buttons() {
         Limits { too_large: vec![("/a/film.mkv".into(), 5)], too_large_of: 1, ..Limits::default() };
     let cases = [
         (State::Running, "About 20 seconds left", vec!["Pause", "Stop"]),
-        (State::Waiting, "Waits for the work above", vec!["Do this first", "Stop"]),
+        (State::Waiting, "Waits for the one above", vec!["Do this first", "Stop"]),
         (State::Paused, "Paused", vec!["Go on", "Stop"]),
         (held(), "does not answer", vec!["Try now", "Stop"]),
         (State::Before(Box::new(limits)), "film.mkv", vec!["Leave it out", "Stop"]),
@@ -412,8 +412,12 @@ fn names_that_are_taken_are_asked_about_and_answered() {
     assert_eq!(stage.title(1), "Copying 14 items to SANDISK");
     stage.other().find_containing(Role::Heading, "3 files are there already");
     stage.other().click(Role::Button, "Go on");
-    let choices =
-        Choices { rows: vec![(1, Choice::Replace)], others: Choice::KeepBoth, leave_same: true };
+    let choices = Choices {
+        rows: Vec::new(),
+        unchosen: vec![(1, Choice::Replace)],
+        others: Choice::KeepBoth,
+        leave_same: true,
+    };
     stage.says(&[(4, Saying::Answer(choices))]);
     stage.until(|stage| stage.app.windows() == 1);
 }
@@ -424,8 +428,12 @@ fn replace_older_ones_and_a_choice_of_ones_own_go_into_the_answer() {
     stage.other().click(Role::Button, "Replace older ones");
     stage.other().click(Role::CheckBox, "Leave out files that are the same");
     stage.other().click(Role::Button, "Go on");
-    let choices =
-        Choices { rows: vec![(2, Choice::LeaveOut)], others: Choice::Replace, leave_same: false };
+    let choices = Choices {
+        rows: Vec::new(),
+        unchosen: vec![(2, Choice::LeaveOut)],
+        others: Choice::Replace,
+        leave_same: false,
+    };
     stage.says(&[(4, Saying::Answer(choices))]);
 }
 
@@ -435,6 +443,11 @@ fn one_taken_name_is_a_small_question_and_escape_leaves_it_out() {
     stage.other().find_containing(Role::Heading, "Replace");
     stage.other().find_containing(Role::Label, "It would go to the Trash.");
     stage.other().press("Escape");
-    let choices = Choices { rows: Vec::new(), others: Choice::LeaveOut, leave_same: false };
+    let choices = Choices {
+        rows: Vec::new(),
+        unchosen: Vec::new(),
+        others: Choice::LeaveOut,
+        leave_same: false,
+    };
     stage.says(&[(4, Saying::Answer(choices))]);
 }

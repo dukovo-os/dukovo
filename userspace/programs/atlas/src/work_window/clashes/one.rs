@@ -10,6 +10,7 @@ use file_kit::names;
 use file_work::said::{Choice, Clash};
 use file_work::split;
 
+use super::rows::muted;
 use super::{ClashCommand, Clashes};
 
 /// How large the question's sign is, in points.
@@ -26,8 +27,7 @@ impl Clashes {
             .height(Length::Fixed(SIGN));
         let words = col![
             text(t!("atlas-clash-one", name = names::shown(name).into_owned())).heading(),
-            text(self.compared(clash)),
-            text(fate(clash)),
+            muted(t!("atlas-clash-one-below", compared = self.compared(clash), fate = fate(clash))),
         ]
         .spacing(Space::Tight)
         .width(Length::Fill);
@@ -44,7 +44,7 @@ impl Clashes {
             (both.primary().into_element(), replace.accessible_name(for_good))
         };
         col![
-            row![sign, words].spacing(Space::Unrelated),
+            row![sign, words].spacing(Space::Unrelated).align(Align::Start),
             spacer(),
             row![spacer(), leave, both, replace].spacing(Space::Related),
         ]

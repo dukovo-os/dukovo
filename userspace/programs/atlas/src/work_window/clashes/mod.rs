@@ -6,14 +6,15 @@
 //! leaves it waiting, and its row has a button that brings this back.
 //!
 //! `choices` keeps what was chosen and makes the answer of it, `rows` draws
-//! the list of the two files with each name, and `one` the small question
-//! when there is only one.
+//! the list of the two files with each name, `same` finds those that hold
+//! the same, and `one` is the small question when there is only one.
 
 mod choices;
 mod one;
 mod rows;
+mod same;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dukui::Attributes;
 use dukui::prelude::*;
@@ -106,6 +107,8 @@ pub(super) struct Clashes {
 pub(super) enum ClashCommand {
     /// The names were read, or were not.
     Found(Result<Vec<Clash>, Failure>),
+    /// The names were found whose two files hold the same.
+    Same(HashSet<u32>),
     /// The list of jobs changed.
     Jobs,
     /// One name is to be handled so.
@@ -130,6 +133,7 @@ impl Commands for ClashCommand {
     fn id(&self) -> &'static str {
         match self {
             ClashCommand::Found(_) => "atlas-clash.found",
+            ClashCommand::Same(_) => "atlas-clash.same",
             ClashCommand::Jobs => "atlas-clash.jobs",
             ClashCommand::Set(..) => "atlas-clash.set",
             ClashCommand::All(_) => "atlas-clash.all",
@@ -215,6 +219,8 @@ impl Clashes {
                 let at = ids.iter().enumerate().map(|(at, &id)| (id, at)).collect();
                 if ids.len() > 1 {
                     cx.focus(rows::LIST);
+                    let pairs = same::pairs(&all);
+                    cx.spawn_blocking(move || same::among(&pairs), ClashCommand::Same);
                 }
                 self.found = Found::Read(all, ids, at);
             }
@@ -283,6 +289,7 @@ impl Component for Clashes {
     fn run(&mut self, command: ClashCommand, cx: &mut Cx<Clashes>) {
         match command {
             ClashCommand::Found(found) => self.found(found, cx),
+            ClashCommand::Same(same) => self.choices.same = same,
             ClashCommand::Jobs => self.follow(cx),
             ClashCommand::Set(id, choice) => self.choices.set(id, choice.into()),
             ClashCommand::All(choice) => self.choices.set_all(choice),

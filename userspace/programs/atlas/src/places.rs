@@ -11,7 +11,7 @@ use file_kit::drives::Drive;
 use file_kit::menus::{Around, Does};
 use file_kit::names::{self, Name, Units};
 
-use crate::commands::{About, AtlasCommand, Said};
+use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
 use crate::look::{Face, Ground, Inset, ground, press, room, sized, toned};
 use crate::menu::context;
@@ -28,22 +28,22 @@ const GAP: f64 = 8.0;
 
 /// The drives of this computer.
 pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
-    let id = pane.id();
-    let says = move |said| AtlasCommand::Pane(id, said);
+    let (id, list) = (pane.id(), pane.list());
+    let says = move |said| AtlasCommand::List(list, said);
     let one_press = atlas.common.get().files().one_press;
     let cards = grid_list(Atlas::drives, move |atlas: &Atlas, key: &Name| card(atlas, id, key))
         .columns(GridColumns::Fill(CARD))
         .gap(GAP)
         .single()
-        .selection(&pane.chosen, move |change| says(Said::Select(change)))
+        .selection(pane.chosen(), move |change| says(OnList::Select(change)))
         .selecting(Selecting::new().one_press(one_press))
-        .on_activate(move |key| says(Said::Open(key)))
-        .on_middle_press(move |key| Some(says(Said::OpenBehind(key))))
+        .on_activate(move |key| says(OnList::Open(key)))
+        .on_middle_press(move |key| Some(says(OnList::OpenBehind(key))))
         .row_name(|atlas: &Atlas, key: &Name| {
             atlas.common.get().drive(key).map_or_else(words::none, Drive::words)
         })
         .inset(12.0);
-    let cards = cards.id(pane.list()).context_menu(Atlas::computer_menu);
+    let cards = cards.id(list).context_menu(Atlas::computer_menu);
     if id == atlas.used().id() { cards.initial_focus() } else { cards }
 }
 
@@ -68,7 +68,7 @@ impl Atlas {
 fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let Some(drive) = common.drive(key) else { return Element::empty() };
-    let chosen = atlas.pane(id).is_some_and(|pane| pane.chosen.contains(key));
+    let chosen = atlas.pane(id).is_some_and(|pane| pane.chosen().contains(key));
     let around = Around { drive: Some(drive), ..atlas.around(&common, atlas.used(), &[], &[]) };
     let does = |does| AtlasCommand::line(&around.line(does), &About::Drive(key.to_string()));
     let leaves = common.on_its_way(drive);

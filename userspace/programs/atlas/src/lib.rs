@@ -25,6 +25,7 @@ mod every_key;
 mod halves;
 pub mod history;
 mod kept;
+mod listed;
 pub mod look;
 mod menu;
 mod name_sheet;

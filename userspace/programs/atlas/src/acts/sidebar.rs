@@ -4,18 +4,25 @@
 //! What is done in the sidebar: going to a place, folding, putting the rows
 //! in another order, and dropping files on them.
 
+use std::fs;
+use std::io::ErrorKind;
+
 use dukui::prelude::*;
 use file_kit::places::Where;
 use file_kit::settings::Change;
+use file_kit::sidebar::of_home;
 
-use crate::commands::About;
+use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::Left;
 use crate::questions::Question;
-use crate::sidebar::{OnSidebar, Row, favorite_words, group, of_home, place_of};
+use crate::sidebar::{OnSidebar, Row, favorite_words, group, place_of};
 use crate::tabs::Beside;
 use crate::window::Atlas;
+
+/// The name of the look whether a favorite is there: only the last counts.
+const FAVORITE: &str = "favorite";
 
 impl Atlas {
     /// Something was done in the sidebar, or found for it.
@@ -65,11 +72,13 @@ impl Atlas {
         match (row, place) {
             (Row::Favorite(path), Some(place)) => {
                 // Whether it is there is asked apart: its drive may be slow.
-                let path = path.to_string();
-                cx.spawn_blocking(
-                    move || matches!(std::fs::metadata(&path), Err(why) if why.kind() == std::io::ErrorKind::NotFound),
-                    move |is_gone| crate::commands::AtlasCommand::ToFavorite(place, is_gone),
-                );
+                let (path, from) = (path.to_string(), self.used().list());
+                let is_gone = move || {
+                    let there = fs::metadata(&path);
+                    there.is_err_and(|why| why.kind() == ErrorKind::NotFound)
+                };
+                let then = move |is_gone| AtlasCommand::ToFavorite { place, from, is_gone };
+                cx.spawn_blocking(is_gone, then).replacing(FAVORITE);
             }
             (_, Some(place)) => self.use_goes(place, Left::default(), cx),
             (Row::Drive(device), None) => self.open_drive(device, cx),
@@ -79,7 +88,7 @@ impl Atlas {
 
     /// Goes to the favorite `place`, or, when it `is_gone`, asks whether it
     /// is to be one still.
-    pub(crate) fn to_favorite(&mut self, place: Where, is_gone: bool, cx: &mut Cx<Atlas>) {
+    pub(crate) fn go_to_favorite(&mut self, place: Where, is_gone: bool, cx: &mut Cx<Atlas>) {
         match place {
             Where::Folder(path) if is_gone => {
                 let words = favorite_words(&path, &self.common.get());
@@ -136,7 +145,9 @@ impl Atlas {
     fn order_with(&self, path: &str, before: Option<&str>) -> Option<Vec<String>> {
         let common = self.common.get();
         let folders = self.sidebar.folders(common.places().home())?;
-        let mut order = of_home(folders, &common, &self.kept.get());
+        // Those that do not show keep their place among the others.
+        let all = of_home(folders, &common.files().sidebar, common.places());
+        let mut order: Vec<String> = all.into_iter().map(|its| its.path).collect();
         let from = order.iter().position(|one| one == path)?;
         let moved = order.remove(from);
         let to =
@@ -157,7 +168,7 @@ impl Atlas {
                 }
             }
             Place::Before(Row::Favorite(before)) => {
-                self.keep_dropped(data, Some(before.to_string()), cx);
+                self.keep_dropped(data, Some(&*before), cx);
             }
             Place::Before(Row::Home) => self.keep_dropped(data, None, cx),
             Place::Before(_) | Place::EndOf(()) | Place::End => {}
@@ -165,10 +176,10 @@ impl Atlas {
     }
 
     /// Makes favorites of the folders that were dropped.
-    fn keep_dropped(&mut self, data: &DropData, before: Option<String>, cx: &mut Cx<Atlas>) {
+    fn keep_dropped(&mut self, data: &DropData, before: Option<&str>, cx: &mut Cx<Atlas>) {
         let files = data.files().unwrap_or_default();
         for path in files.iter().filter_map(crate::paths::of) {
-            let change = Change::Favorite { path, before: before.clone() };
+            let change = Change::Favorite { path, before: before.map(str::to_owned) };
             cx.send(&self.common, CommonCommand::Change(change));
         }
     }

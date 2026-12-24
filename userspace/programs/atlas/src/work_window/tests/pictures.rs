@@ -4,6 +4,7 @@
 //! Pictures of the window with the work and of the questions about taken
 //! names, compared with those under `tests/golden`.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use dukui::DateTime;
@@ -15,6 +16,7 @@ use file_work::plan::{Act, Moment};
 use file_work::said::{Clash, Side};
 
 use super::{Played, Stage, clashing_at, held, progress, row};
+use crate::work_window::clashes::ClashCommand;
 
 /// The evening the pictures are taken on.
 const NOW: &str = "2026-12-23T21:41:00Z";
@@ -95,7 +97,10 @@ fn four_taken_names_look_as_drawn() {
         clash(3, "Letters/to Dana.txt", (1_798_016_400, 3_000), (1_796_126_400, 3_000)),
         clash(4, "lease.pdf", (1_796_126_400, 80_000), (1_796_126_400, 80_000)),
     ]);
-    stage.app.window(1);
+    // The files are nowhere: what a look into them finds is said here.
+    stage.app.settle();
+    stage.other().run(ClashCommand::Same(HashSet::from([4])));
+    stage.app.settle();
     stage.app.resize(842, 482);
     stage.app.snapshot("clashes");
     let large = Variants::one(Scheme::Light, 200, Direction::LeftToRight);

@@ -99,6 +99,12 @@ fn to_show(path: String) -> (Where, Left) {
     (Where::Folder(path), Left::default())
 }
 
+/// Somebody asked from outside for `opened`: looks at what it is, apart from
+/// the window, since a drive may be slow.
+pub(crate) fn came(opened: Opened, cx: &mut Cx<Atlas>) {
+    cx.spawn_blocking(move || asked(&opened), AtlasCommand::Show);
+}
+
 impl Atlas {
     /// The window that Atlas's name alone opens.
     fn first() -> Atlas {
@@ -121,12 +127,6 @@ impl Atlas {
             }
             _ => return None,
         })
-    }
-
-    /// Somebody asked from outside for `opened`: looks at what it is, apart
-    /// from the window, since a drive may be slow.
-    pub(crate) fn came(&mut self, opened: Opened, cx: &mut Cx<Atlas>) {
-        cx.spawn_blocking(move || asked(&opened), AtlasCommand::Show);
     }
 
     /// Opens what was asked for from outside.

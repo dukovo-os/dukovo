@@ -127,7 +127,7 @@ impl Atlas {
                 }
             }
             OnAddress::Leads(Ok(there)) => {
-                let coming = there.chosen.map(Left::on).unwrap_or_default();
+                let coming = there.chosen.map_or_default(Left::on);
                 self.go(id, there.at, coming, cx);
             }
             OnAddress::Leads(Err(wrong)) => {

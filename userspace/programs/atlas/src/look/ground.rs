@@ -27,6 +27,10 @@ pub enum Ground {
     Head,
     /// The pane at the bottom of the window: a line over it.
     Foot,
+    /// The foot of a window with its buttons: a line over it.
+    Area,
+    /// The heads of the columns of a list: a line over it and one under it.
+    Heads,
     /// The field of the address, on the frame's glass. It cuts what is on
     /// it.
     Field,
@@ -56,7 +60,7 @@ impl Laid {
     /// of.
     fn edge(&self) -> f64 {
         match self.0 {
-            Ground::Head | Ground::Foot | Ground::Card { .. } => 0.0,
+            Ground::Head | Ground::Foot | Ground::Area | Ground::Heads | Ground::Card { .. } => 0.0,
             Ground::Field => 1.0,
             Ground::Half { .. } => HALF_EDGE,
         }
@@ -89,6 +93,16 @@ impl<C: Commands> Widget<C> for Laid {
         match self.0 {
             Ground::Head => head(cx, painter, bounds),
             Ground::Foot => foot(cx, painter, bounds),
+            Ground::Area => {
+                painter.fill(&bounds, cx.color(Token::Area));
+                painter.fill(&line(&bounds, bounds.top()), cx.color(Token::AreaBorder));
+            }
+            Ground::Heads => {
+                painter.fill(&bounds, cx.color(Token::Pane));
+                for top in [bounds.top(), bounds.bottom() - 1.0] {
+                    painter.fill(&line(&bounds, top), cx.color(Token::Border));
+                }
+            }
             Ground::Field => {
                 field(cx, painter, bounds);
                 painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));

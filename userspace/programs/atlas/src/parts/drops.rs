@@ -12,8 +12,8 @@ use file_kit::names::Name;
 use file_kit::places::Where;
 
 use crate::commands::AtlasCommand;
+use crate::listed::ListId;
 use crate::look::sized;
-use crate::pane::PaneId;
 use crate::window::Atlas;
 
 /// How many files a drag shows at the pointer.
@@ -33,23 +33,27 @@ pub(super) fn onto(element: Element<AtlasCommand>, to: &Where) -> Element<AtlasC
         })
 }
 
-/// What a drag of `keys` from the pane `id` carries. It notes them for the
+/// What a drag of `keys` from the list `list` carries. It notes them for the
 /// places it comes over.
-pub(crate) fn carried(atlas: &Atlas, id: PaneId, keys: &Keys<Name>) -> DragData {
+pub(crate) fn carried(atlas: &Atlas, list: ListId, keys: &Keys<Name>) -> DragData {
     let common = atlas.common.get();
-    let Some(pane) = atlas.pane(id) else { return DragData::files(Vec::<FileRef>::new()) };
-    let folder = pane.path().unwrap_or("/");
-    let paths = keys.iter().filter_map(|key| Some(pane.get(key)?.path(folder)));
+    let Some(listed) = atlas.listed(list) else { return DragData::files(Vec::<FileRef>::new()) };
+    let folder = listed.path().unwrap_or("/");
+    let paths = keys.iter().filter_map(|key| Some(listed.get(key)?.path(folder)));
     let paths: Vec<String> = paths.collect();
-    let may_leave = pane.rows().is_none_or(|rows| rows.may().change);
+    let may_leave = listed.rows().is_none_or(|rows| rows.may().change);
     common.drags(Dragged::new(paths.clone(), may_leave, common.places()));
     DragData::files(paths.iter().map(FileRef::at)).and(DragData::own(paths))
 }
 
 /// The pictures at the pointer: the icons of the first of them, and how many
 /// there are.
-pub(crate) fn drag_preview(atlas: &Atlas, id: PaneId, keys: &Keys<Name>) -> Element<AtlasCommand> {
-    let items = keys.iter().filter_map(|key| atlas.pane(id)?.get(key));
+pub(crate) fn drag_preview(
+    atlas: &Atlas,
+    list: ListId,
+    keys: &Keys<Name>,
+) -> Element<AtlasCommand> {
+    let items = keys.iter().filter_map(|key| atlas.listed(list)?.get(key));
     let icons = items.map(|item| kinds::icon(item)).chain(std::iter::repeat("text-x-generic"));
     let icons = icons.take(keys.len().min(SHOWN));
     drag_stack(icons.map(|name| sized(icon::decorative(name), ICON)))

@@ -279,10 +279,8 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             (_, Some(_)) => Role::PopupButton,
             _ => Role::Button,
         });
-        if let Face::Tab { shown } = self.press.face {
-            if shown {
-                node.set_state(State::Selected);
-            }
+        if let Face::Tab { shown: true } = self.press.face {
+            node.set_state(State::Selected);
         }
         if let Some(open) = self.press.opens {
             node.set_state(if open { State::Expanded } else { State::Collapsed });

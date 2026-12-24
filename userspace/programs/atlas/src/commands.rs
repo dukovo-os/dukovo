@@ -35,6 +35,7 @@ use crate::acts::Paste;
 use crate::address::beneath::Beneath;
 use crate::app::Asked;
 use crate::history::Along;
+use crate::listed::ListId;
 use crate::pane::PaneId;
 use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
@@ -56,14 +57,24 @@ pub enum AtlasCommand {
     Came(Opened),
     /// That is this.
     Show(Asked),
-    /// Something in a folder, or about where it is.
+    /// Something about where a pane is.
     Pane(PaneId, Said),
+    /// Something in a list of files.
+    List(ListId, OnList),
     /// Something with a tab.
     Tab(TabId, OnTab),
     /// Something in the sidebar.
     Sidebar(OnSidebar),
-    /// The place of a favorite that was pressed, and whether it is gone.
-    ToFavorite(Where, bool),
+    /// A favorite was looked for that was pressed.
+    ToFavorite {
+        /// Its place.
+        place: Where,
+        /// The list that the person looked at then: at another one they
+        /// have gone elsewhere meanwhile.
+        from: ListId,
+        /// Whether it is not there.
+        is_gone: bool,
+    },
     /// Files were dropped for this place.
     Dropped(Where, DropData),
     /// A tab is to open at this place, behind the one in front.
@@ -178,19 +189,39 @@ pub enum Notice {
     Trouble,
 }
 
-/// What is said in a folder.
+/// What is said of a pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
+    /// The icons are to have this size, in points.
+    Sized(f64),
+    /// It is to go there.
+    Go(Where),
+    /// It is to go so many places along its history.
+    Walk(Along, usize),
+    /// The folder does not answer, and the person waits no longer.
+    Stop,
+    /// Its address is to be written, or was.
+    Address(OnAddress),
+}
+
+/// What is said in a list of files.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnList {
     /// Its reader found something.
     News(News),
+    /// These rows are on the screen.
+    Seen(Visible<Name>),
+    /// The person turned to it.
+    Turned,
+    /// The arrow key toward the column before it was pressed, or toward the
+    /// one behind it.
+    Across(bool),
     /// Other rows were chosen.
     Select(SelectionChange<Name>),
     /// A row was opened.
     Open(Name),
     /// A row was pressed with the middle button.
     OpenBehind(Name),
-    /// These rows are on the screen.
-    Seen(Visible<Name>),
     /// The order was changed with a header.
     Sorted(Sorts<Column>),
     /// The columns were moved, taken away or made wider.
@@ -203,16 +234,6 @@ pub enum Said {
     Dropped(DropData),
     /// The wheel was turned with Ctrl held, by so many steps.
     Zoomed(i32),
-    /// The icons are to have this size, in points.
-    Sized(f64),
-    /// It is to go there.
-    Go(Where),
-    /// It is to go so many places along its history.
-    Walk(Along, usize),
-    /// The folder does not answer, and the person waits no longer.
-    Stop,
-    /// Its address is to be written, or was.
-    Address(OnAddress),
 }
 
 /// What is said in the field of the address.
@@ -292,9 +313,10 @@ impl Commands for AtlasCommand {
             AtlasCommand::Names(_) => "atlas.names",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Pane(..) => "atlas.pane",
+            AtlasCommand::List(..) => "atlas.list",
             AtlasCommand::Tab(..) => "atlas.tab",
             AtlasCommand::Sidebar(_) => "atlas.sidebar",
-            AtlasCommand::ToFavorite(..) => "atlas.to-favorite",
+            AtlasCommand::ToFavorite { .. } => "atlas.to-favorite",
             AtlasCommand::Dropped(..) => "atlas.dropped",
             AtlasCommand::OpenTab(_) => "atlas.open-tab",
             AtlasCommand::StopWork(_) => "atlas.stop-work",
@@ -339,8 +361,12 @@ impl Commands for AtlasCommand {
         }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
-        match does.icon() {
+        let attributes = match does.icon() {
             Some(icon) => attributes.icon(icon),
+            None => attributes,
+        };
+        match does.standard() {
+            Some(standard) => attributes.standard(standard.id()),
             None => attributes,
         }
     }

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the person chose for the names that are taken, and the answer docd
-//! gets. Until they choose, each name has what is most likely meant: a newer
-//! file replaces the older one, and else both stay.
+//! gets. Until they choose, each name has what is most likely meant: a file
+//! that holds the same is left out, a newer one replaces the older one, and
+//! else both stay.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use file_work::said::{Answer, Choice, Clash};
 
@@ -18,19 +19,24 @@ pub(in crate::work_window) struct Choices {
     own: HashMap<u32, Choice>,
     /// Whether files that hold the same are left out first.
     pub(super) leave_same: bool,
+    /// The names whose files are known to.
+    pub(super) same: HashSet<u32>,
 }
 
 impl Default for Choices {
     fn default() -> Choices {
-        Choices { all: None, own: HashMap::new(), leave_same: true }
+        Choices { all: None, own: HashMap::new(), leave_same: true, same: HashSet::new() }
     }
 }
 
 impl Choices {
     /// What is chosen for `clash`: one of the three a row offers.
     pub(super) fn of(&self, clash: &Clash) -> Choice {
-        let choice = self.own.get(&clash.id).copied().or(self.all);
-        match choice {
+        if let Some(&choice) = self.own.get(&clash.id) {
+            return choice;
+        }
+        match self.all {
+            _ if self.leave_same && self.same.contains(&clash.id) => Choice::LeaveOut,
             Some(Choice::ReplaceOlder) => {
                 if is_newer(clash) {
                     Choice::Replace
@@ -55,24 +61,29 @@ impl Choices {
         self.own.clear();
     }
 
-    /// The answer to `clashes`, as short as it can be said: what most have,
-    /// and the others one by one.
+    /// The answer to `clashes`, as short as it can be said: what the person
+    /// chose for single ones, what most of the rest have, and the others of
+    /// them one by one.
     pub(super) fn answer(&self, clashes: &[Clash]) -> Answer {
-        let chosen: Vec<(u32, Choice)> =
-            clashes.iter().map(|clash| (clash.id, self.of(clash))).collect();
+        let (own, rest): (Vec<&Clash>, Vec<&Clash>) =
+            clashes.iter().partition(|clash| self.own.contains_key(&clash.id));
+        let chosen = |clashes: Vec<&Clash>| -> Vec<(u32, Choice)> {
+            clashes.into_iter().map(|clash| (clash.id, self.of(clash))).collect()
+        };
+        let (rows, chosen) = (chosen(own), chosen(rest));
         let count = |of: Choice| chosen.iter().filter(|(_, choice)| *choice == of).count();
         let others = [Choice::LeaveOut, Choice::KeepBoth, Choice::Replace]
             .into_iter()
             .max_by_key(|&choice| count(choice))
             .unwrap_or(Choice::LeaveOut);
-        let rows = chosen.into_iter().filter(|(_, choice)| *choice != others).collect();
-        Answer { rows, others, leave_same: self.leave_same }
+        let unchosen = chosen.into_iter().filter(|(_, choice)| *choice != others).collect();
+        Answer { rows, unchosen, others, leave_same: self.leave_same }
     }
 }
 
 /// The answer that handles all names alike.
 pub(super) fn for_all(choice: Choice) -> Answer {
-    Answer { rows: Vec::new(), others: choice, leave_same: false }
+    Answer { rows: Vec::new(), unchosen: Vec::new(), others: choice, leave_same: false }
 }
 
 /// Whether the file that comes was changed after the one that is there.
@@ -82,6 +93,8 @@ fn is_newer(clash: &Clash) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use file_work::plan::Moment;
     use file_work::said::{Choice, Clash, Side};
 
@@ -119,13 +132,30 @@ mod tests {
         let mut choices = Choices::default();
         let answer = choices.answer(&clashes);
         assert_eq!(answer.others, Choice::KeepBoth);
-        assert_eq!(answer.rows, [(3, Choice::Replace)]);
+        assert_eq!((answer.rows, answer.unchosen), (Vec::new(), vec![(3, Choice::Replace)]));
         assert!(answer.leave_same);
         choices.set(1, Choice::LeaveOut);
+        assert_eq!(choices.answer(&clashes).rows, [(1, Choice::LeaveOut)]);
         choices.set_all(Choice::Replace);
         choices.leave_same = false;
         let answer = choices.answer(&clashes);
         assert_eq!((answer.others, answer.rows), (Choice::Replace, Vec::new()));
-        assert!(!answer.leave_same);
+        assert!(!answer.leave_same && answer.unchosen.is_empty());
+    }
+
+    #[test]
+    fn what_holds_the_same_is_left_out_unless_the_person_says_otherwise() {
+        let (one, other) = (clash(1, 9, 5, true), clash(2, 9, 5, true));
+        let mut choices = Choices { same: HashSet::from([1, 2]), ..Choices::default() };
+        choices.set(2, Choice::KeepBoth);
+        assert_eq!(
+            [&one, &other].map(|clash| choices.of(clash)),
+            [Choice::LeaveOut, Choice::KeepBoth]
+        );
+        // What is said for all is about what differs, while the box is ticked.
+        choices.set_all(Choice::Replace);
+        assert_eq!(choices.of(&one), Choice::LeaveOut);
+        choices.leave_same = false;
+        assert_eq!(choices.of(&one), Choice::Replace);
     }
 }

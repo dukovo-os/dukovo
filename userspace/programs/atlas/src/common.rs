@@ -121,7 +121,7 @@ pub enum CommonCommand {
     Jobs(JobsNews),
     /// What Undo and Redo do changed.
     #[command(internal)]
-    Back(Back),
+    Back(Box<Back>),
     /// The person's own templates were read.
     #[command(internal)]
     Templates(Vec<Template>),
@@ -220,7 +220,7 @@ impl Common {
     /// The drive that is chosen in `pane`, if that shows the drives.
     #[must_use]
     pub fn drive_chosen(&self, pane: &Pane) -> Option<&Drive> {
-        let chosen = pane.chosen.first().filter(|_| *pane.place() == Where::Computer)?;
+        let chosen = pane.chosen().first().filter(|_| *pane.place() == Where::Computer)?;
         self.drive(chosen)
     }
 
@@ -388,8 +388,10 @@ impl Common {
                 cx.spawn(drives::ask(ask), move |done| CommonCommand::DriveAnswered(name, done));
             }
             At::AfterEmptying => {
-                let place = self.drives.get(&name).and_then(Drive::path).map(str::to_owned);
-                let told = self.docd.empty_trash(place);
+                // One that was taken out meanwhile has its Trash with it, and
+                // without a drive docd would empty that of every one.
+                let Some(place) = self.drives.get(&name).and_then(Drive::path) else { return };
+                let told = self.docd.empty_trash(Some(place.to_owned()));
                 cx.stream(told, move |step| CommonCommand::Emptied(name.clone(), step));
             }
             At::AfterWork(_) | At::Refused(_) => {}
@@ -423,7 +425,7 @@ impl Common {
 
     /// Ejects the drive `name` once its Trash is empty. Whatever is left
     /// there takes room and does no other harm.
-    fn emptied(&mut self, name: &str, step: Step, cx: &mut ModelCx<Common>) {
+    fn emptied(&mut self, name: &str, step: &Step, cx: &mut ModelCx<Common>) {
         if let Some(asked) = self.asking.of(name).cloned()
             && !matches!(step, Step::Job(_))
         {
@@ -490,14 +492,14 @@ impl Model for Common {
             CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
             CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
             CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
-            CommonCommand::Emptied(name, step) => self.emptied(&name, step, cx),
+            CommonCommand::Emptied(name, step) => self.emptied(&name, &step, cx),
             CommonCommand::Jobs(news) => {
                 self.jobs.hear(news);
                 for asked in self.asking.whose_work_ended(&self.jobs) {
                     self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
                 }
             }
-            CommonCommand::Back(back) => self.back = back,
+            CommonCommand::Back(back) => self.back = *back,
             CommonCommand::Templates(own) => {
                 self.templates = Template::of_the_system().into_iter().chain(own).collect();
             }
@@ -518,7 +520,7 @@ impl Model for Common {
             self.settings.news(CommonCommand::Settings),
             self.drives.news(CommonCommand::Drives),
             jobs.map(CommonCommand::Jobs),
-            back.map(CommonCommand::Back),
+            back.map(|back| CommonCommand::Back(Box::new(back))),
         ];
         let apps = self.apps.folders();
         let apps = apps.map(|folder| watch(folder, |_| CommonCommand::AppsChanged));

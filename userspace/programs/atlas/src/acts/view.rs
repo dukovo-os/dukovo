@@ -27,6 +27,10 @@ impl Atlas {
         let view = change(pane.view().clone());
         if view != *pane.view() {
             let place = pane.place().clone();
+            if view.look != pane.view().look {
+                // The list of another view is another one to the keyboard.
+                cx.focus(pane.list());
+            }
             pane.show_as(view.clone(), cx);
             cx.send(&self.common, CommonCommand::Keep(place, view));
         }
@@ -53,8 +57,8 @@ impl Atlas {
     }
 
     /// A header was pressed.
-    pub(crate) fn sorted(&mut self, id: PaneId, sorts: &Sorts<Column>, cx: &mut Cx<Atlas>) {
-        self.order(id, |order| order.with_sorts(sorts), cx);
+    pub(crate) fn sorted(&mut self, id: PaneId, sorts: Sorts<Column>, cx: &mut Cx<Atlas>) {
+        self.order(id, |order| order.with_sorts(&sorts), cx);
     }
 
     /// The columns were moved, taken away or made wider.
@@ -123,15 +127,16 @@ impl Atlas {
 
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {
         let pane = self.halves_mut().used_mut();
-        pane.chosen.select_keys(pane.keys().iter().cloned());
+        let all = pane.keys();
+        pane.chosen_mut().select_keys(all.iter().cloned());
         cx.focus(pane.list());
     }
 
     /// Chooses the rows that are not chosen, and no others.
     pub(super) fn select_others(&mut self) {
         let pane = self.halves_mut().used_mut();
-        let others = others(pane, &pane.chosen);
-        pane.chosen.select_keys(others);
+        let others = others(pane, pane.chosen());
+        pane.chosen_mut().select_keys(others);
     }
 }
 

@@ -9,8 +9,9 @@ use file_kit::names::Name;
 use file_kit::order::{Column, Group};
 
 use super::{cells, columns, files, grouped, says};
-use crate::commands::{AtlasCommand, Said};
-use crate::pane::{Pane, PaneId};
+use crate::commands::{AtlasCommand, OnList};
+use crate::listed::ListId;
+use crate::pane::Pane;
 use crate::parts;
 use crate::window::Atlas;
 use crate::words;
@@ -22,22 +23,22 @@ const BAR: (f64, f64) = (56.0, 6.0);
 
 /// The rows of `pane` as a table.
 pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
-    let id = pane.id();
+    let id = pane.list();
     let layout = columns::layout(pane.view(), pane.place(), &atlas.kept.get());
     let columns = columns::offered(pane.place()).iter().enumerate();
     let columns = columns.map(|(at, &column)| described(id, column, at));
     let table = table(move |atlas: &Atlas| atlas.keys(id), columns)
-        .sort(pane.view().order.sorts(), move |sorts| says(id, Said::Sorted(sorts)))
+        .sort(pane.view().order.sorts(), move |sorts| says(id, OnList::Sorted(sorts)))
         .single_sort()
-        .columns(&layout, move |layout| says(id, Said::Columns(layout)))
+        .columns(&layout, move |layout| says(id, OnList::Columns(layout)))
         .column_menu();
     let table = files!(table, atlas, pane).inset(Gap::from(4.0));
-    grouped!(table, pane)
+    grouped!(table, pane.own())
 }
 
 /// The column `column`, which leaves the table when it has no room for it
 /// the earlier the later it stands among all, `at`.
-fn described(id: PaneId, column: Column, at: usize) -> dukui::TableColumn<Atlas, Name> {
+fn described(id: ListId, column: Column, at: usize) -> dukui::TableColumn<Atlas, Name> {
     let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)
     });
@@ -49,9 +50,8 @@ fn described(id: PaneId, column: Column, at: usize) -> dukui::TableColumn<Atlas,
     }
 }
 
-fn cell(atlas: &Atlas, id: PaneId, key: &Name, column: Column) -> Option<Element<AtlasCommand>> {
-    let pane = atlas.pane(id)?;
-    let item = pane.get(key)?;
+fn cell(atlas: &Atlas, id: ListId, key: &Name, column: Column) -> Option<Element<AtlasCommand>> {
+    let item = atlas.row(id, key)?;
     if column == Column::Name {
         let name = text(cells::name_of(atlas, id, item)).single_line();
         return Some(
@@ -67,7 +67,7 @@ fn cell(atlas: &Atlas, id: PaneId, key: &Name, column: Column) -> Option<Element
     let said =
         said.or_else(|| (column == Column::Size && item.is_folder()).then(|| t!("atlas-dash")));
     let words = text(said?).caption().single_line();
-    match pane.part_of_whole(item).filter(|_| column == Column::Size) {
+    match atlas.part_of_whole(id, item).filter(|_| column == Column::Size) {
         Some(part) => Some(with_bar(words, part)),
         None => Some(words.into_element()),
     }

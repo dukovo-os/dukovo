@@ -11,6 +11,7 @@ use file_kit::list::Count;
 use file_kit::menus::Part;
 use file_kit::names;
 use file_kit::places::Where;
+use settings_file::files::Look;
 
 use super::{address, drops, name_of, trouble};
 use crate::commands::{About, AtlasCommand, MenuOf};
@@ -41,7 +42,9 @@ fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         return special::computer(atlas, pane);
     }
     let Some(rows) = pane.rows() else { return Element::empty() };
-    trouble::instead(atlas, pane, rows).unwrap_or_else(|| views::shown(atlas, pane))
+    // In Columns only the folder's own column has what is the matter.
+    let instead = trouble::instead(atlas, pane, rows).filter(|_| pane.view().look != Look::Columns);
+    instead.unwrap_or_else(|| views::shown(atlas, pane))
 }
 
 /// The thin bar while the order waits for what is not known yet.
@@ -92,9 +95,9 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     };
     let count = rows.count();
     let units = common.units();
-    let chosen = pane.chosen.len();
+    let chosen = pane.chosen().len();
     if chosen > 0 {
-        let of = rows.count_of(pane.chosen.keys().iter());
+        let of = rows.count_of(pane.chosen().keys().iter());
         let size = of.whole.then(|| names::size(of.bytes, units));
         return match size {
             Some(size) => {

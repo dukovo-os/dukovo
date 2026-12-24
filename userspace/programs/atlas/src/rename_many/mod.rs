@@ -334,7 +334,7 @@ impl Atlas {
             }
             OnNames::Done(_) => {
                 if sheet.is_ready() {
-                    self.ask(Act::Rename, sheet.planned(), cx);
+                    self.ask(&Act::Rename, sheet.planned(), cx);
                 } else {
                     self.sheet = Some(Sheet::Rename(sheet));
                 }

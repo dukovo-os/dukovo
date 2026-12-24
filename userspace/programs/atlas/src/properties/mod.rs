@@ -37,7 +37,8 @@ use file_kit::work::{Docd, Failure, Step};
 
 use crate::asking::Asker;
 use crate::common::Common;
-use crate::look::{Ground, Inset, ground};
+use crate::look::Inset;
+use crate::paths;
 use crate::questions::Reply;
 use access::Bit;
 use facts::Thing;
@@ -104,8 +105,8 @@ pub struct Read {
     people: People,
     /// The names in the folder of the one file that is shown.
     beside: Vec<(String, bool)>,
-    /// What the Trash of the drive takes, in bytes.
-    trash: u64,
+    /// What the Trash of the drive takes, in bytes, if that was soon known.
+    trash: Option<u64>,
 }
 
 /// The files of the accounts.
@@ -378,7 +379,7 @@ impl Properties {
                 beside: folder.map_or_else(Vec::new, facts::beside),
                 things: facts::read(&paths, &home),
                 people: People::read(&accounts.passwd, &accounts.group),
-                trash: trash.map_or(0, |folder| crate::paths::taken(&folder)),
+                trash: trash.map_or(Some(0), |folder| paths::taken(vec![folder], paths::SOON)),
             })
         };
         cx.spawn_blocking(work, PropertiesCommand::Read);
@@ -531,8 +532,7 @@ impl Properties {
 fn foot() -> Element<PropertiesCommand> {
     let note = text(t!("atlas-properties-at-once")).caption().width(Length::Fill);
     let close = button(PropertiesCommand::Close).primary();
-    let row = row![note, close].spacing(Space::Related).align(Align::Center);
-    ground(Ground::Foot, Inset::of(9.0, 13.0).around(row)).width(Length::Fill)
+    crate::look::foot(row![note, close].spacing(Space::Related).align(Align::Center))
 }
 
 impl Component for Properties {

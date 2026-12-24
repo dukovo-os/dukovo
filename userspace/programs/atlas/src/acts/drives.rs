@@ -24,8 +24,8 @@ use crate::window::{Atlas, Sheet};
 pub struct TrashOn {
     /// The drive's name.
     pub drive: String,
-    /// What its files take there, in bytes.
-    pub bytes: u64,
+    /// What its files take there, in bytes, if that was soon known.
+    pub bytes: Option<u64>,
 }
 
 impl Atlas {
@@ -84,7 +84,7 @@ impl Atlas {
             self.eject_now(name, cx);
         } else {
             let ask = move || {
-                let bytes = trash.iter().map(|path| paths::taken(path)).sum();
+                let bytes = paths::taken(trash, paths::SOON);
                 Question::DriveTrash(TrashOn { drive: name, bytes })
             };
             cx.spawn_blocking(ask, AtlasCommand::Ask);

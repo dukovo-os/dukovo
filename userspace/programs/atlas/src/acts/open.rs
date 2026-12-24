@@ -100,8 +100,8 @@ impl Atlas {
 
     pub(super) fn open(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         if let About::Chosen = about {
-            if self.used().chosen.len() > AT_ONCE {
-                let count = self.used().chosen.len();
+            if self.used().chosen().len() > AT_ONCE {
+                let count = self.used().chosen().len();
                 self.question = Some(Question::OpenMany { count });
             } else {
                 self.open_chosen(cx);
@@ -129,7 +129,7 @@ impl Atlas {
     /// The row `key` of the pane `id` was opened.
     pub(crate) fn open_row(&mut self, id: PaneId, key: &Name, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane(id) else { return };
-        if pane.chosen.contains(key) || *pane.place() == Where::Computer {
+        if pane.chosen().contains(key) || *pane.place() == Where::Computer {
             self.open(&About::Chosen, cx);
             return;
         }

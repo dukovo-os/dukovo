@@ -23,7 +23,7 @@ use crate::pane::Pane;
 use crate::window::Atlas;
 
 pub(crate) use drops::{carried, drag_preview};
-pub(crate) use trouble::nothing_here;
+pub(crate) use trouble::{instead, nothing_here};
 
 /// How narrow a window is, in points, whose sidebar is a menu in the command bar.
 const NARROW: f64 = 720.0;

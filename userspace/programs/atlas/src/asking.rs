@@ -200,7 +200,7 @@ mod tests {
             back: false,
             administrator: false,
             check: false,
-            began: Default::default(),
+            began: Moment::default(),
             state,
             progress: None,
             left: 0,

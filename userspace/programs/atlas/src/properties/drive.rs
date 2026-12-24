@@ -80,13 +80,20 @@ impl Properties {
             fact(t!("atlas-properties-used"), size(room.total.saturating_sub(room.free))),
             fact(t!("atlas-properties-free"), size(room.free)),
         ]);
-        let trash = self.read.as_ref().map_or(0, |read| read.trash);
-        if trash > 0 {
+        let trash = self.trash();
+        if trash != Some(0) {
+            let large = trash.map(|bytes| text(size(bytes)));
             let empty = link(t!("atlas-properties-empty"), PropertiesCommand::AskEmpty);
-            let value = row![text(size(trash)), empty].spacing(Space::Related).align(Align::Center);
+            let value = row![large, empty].spacing(Space::Related).align(Align::Center);
             rows.push(Row::Fact(t!("atlas-properties-its-trash"), value.into_element()));
         }
         rows
+    }
+
+    /// What the Trash takes, in bytes: nothing until something is read, and
+    /// unknown where it holds more than can soon be counted.
+    fn trash(&self) -> Option<u64> {
+        self.read.as_ref().map_or(Some(0), |read| read.trash)
     }
 
     /// The folder of the person's Trash on the drive `device`.
@@ -147,11 +154,11 @@ impl Properties {
         let Some(drive) = common.drive(device) else { return };
         let work = work_on_drive(drive, common.jobs()).next().cloned();
         drop(common);
-        let bytes = self.read.as_ref().map_or(0, |read| read.trash);
+        let bytes = self.trash();
         if let Some(row) = work {
             self.front =
                 Some(Front::Asks(Question::DriveWorks { drive: name, row: Box::new(row) }));
-        } else if bytes > 0 {
+        } else if bytes != Some(0) {
             self.front = Some(Front::Asks(Question::DriveTrash(TrashOn { drive: name, bytes })));
         } else {
             self.eject_at(At::UnderWay, cx);

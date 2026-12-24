@@ -5,14 +5,20 @@
 //! to it, and what folds out under it.
 
 use dukui::prelude::*;
+use dukui::style::Token;
 use file_kit::work::{self, words};
 use file_work::ask::{Row, Saying, State};
 use file_work::said::{Limits, Why};
 
 use super::block::Block;
 use super::left::LeftOut;
-use super::{Note, WorkCommand, WorkWindow, bar, details, left, separator_line};
+use super::{Note, WorkCommand, WorkWindow, details, left, separator_line};
 use crate::common::Common;
+use crate::look::{Inset, toned};
+
+/// The most a bar shows of work that is not over: it is full only when the
+/// work is done, and then it is gone.
+pub(super) const MOST: f64 = 0.99;
 
 impl WorkWindow {
     /// The row of `job`.
@@ -21,25 +27,28 @@ impl WorkWindow {
         let Some(row) = common.jobs().get(job) else { return Element::empty() };
         let unknown = Note::default();
         let note = self.notes.get(&job).unwrap_or(&unknown);
-        let state = text(words::state(row, common.places())).group_header();
-        let bar = bar_of(row).map(|(done, held)| bar::bar(done, held));
+        let state = words::state(row, common.places());
+        let state = toned(state, TextStyle::body().size(13.5), Token::Instruction);
+        let bar = bar_of(row).map(|(done, held)| {
+            progress(done.min(MOST)).paused(held).into_element().width(Length::Fill)
+        });
         let middle =
             col![state, limits(row, &common), bar].spacing(Space::Label).width(Length::Fill);
         let buttons = buttons(row, &note.left).enumerate();
         let buttons = buttons.map(|(at, command)| button(command).key(at));
         let buttons = dukui::prelude::row(buttons).spacing(Space::Related);
         let doing = words::doing(row, common.places());
+        // The names of the files and folders stand out. What is undone is
+        // said in one piece.
+        let line = text(doing.clone());
+        let line = if row.back { line } else { line.filled_in(Token::Link) };
         let content = col![
-            col![
-                text(doing.clone()),
-                row![middle, buttons].spacing(Space::Unrelated).align(Align::Center),
-                under(row, note, &common),
-            ]
-            .spacing(Space::Label)
-            .padding(Space::Margin),
-            separator_line(),
-        ]
-        .spacing(0.0);
+            col![line, row![middle, buttons].spacing(12.0).align(Align::Center)]
+                .spacing(Space::Tight),
+            under(row, note, &common),
+        ];
+        let content = Inset::of(10.0, 14.0).around(content.spacing(Space::Related));
+        let content = col![content, separator_line()].spacing(0.0);
         Block::holding(job, doing, content)
     }
 }

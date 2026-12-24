@@ -57,6 +57,8 @@ atlas-free = { $free } of { $all }
 # What a column says.
 atlas-dash = —
 atlas-size-so-far = { $size }…
+# What a chosen file is, in Columns.
+atlas-kind-size = { $kind } · { $size }
 atlas-kind-app = App
 atlas-kind-link = Link to { $to }
 atlas-kind-link-gone = Link to { $to }, which is gone
@@ -168,6 +170,7 @@ atlas-drive-in-use-ask = Close it there, or go to it now. What Atlas had open on
 atlas-drive-works = { $what } is not finished
 atlas-drive-works-ask = { $left }. The drive can be pulled out once all of it is written.
 atlas-drive-trash = The Trash of { $drive } holds { $size }
+atlas-drive-trash-files = The Trash of { $drive } holds files
 atlas-drive-trash-ask = Those files take space on the drive until its Trash is emptied.
 
 # The answers.
@@ -297,12 +300,12 @@ atlas-work-left-title = What was left out
 atlas-work-left-reading = Reading the list…
 atlas-work-left-unread = The list could not be read.
 atlas-work-check = Check it after
-atlas-work-speed = Speed now: { $size } a second
+atlas-work-speed = Speed now: { $speed }
+atlas-work-a-second = { $size } a second
 atlas-work-now = Now: { $name }
 atlas-work-counts = { $done } of { $of } items
 atlas-work-counts-bytes = { $done } of { $of } items, { $bytes } of { $all }
 atlas-work-graph = Speed over time
-atlas-work-held-bar = Held at { $percent }%
 atlas-work-stop-question = Stop this work?
 atlas-work-stop-question-below = What is whole stays. The file it is at is not kept.
 atlas-work-leave-question = Leave this work unfinished?
@@ -325,6 +328,10 @@ atlas-clash-others-done = { $count ->
     [one] The other one is done.
    *[other] The other { $count } are done.
 }
+atlas-clash-joined = { $count ->
+    [one] Two folders named { $name } became one.
+   *[other] { $count } folders became one with those of the same name.
+}
 atlas-clash-for-all = For all of them:
 atlas-clash-replace = Replace
 atlas-clash-replace-for-good = Replace for good
@@ -338,6 +345,7 @@ atlas-clash-there = There already in { $folder }
 atlas-clash-there-unknown = There already
 atlas-clash-newer = newer
 atlas-clash-larger = larger
+atlas-clash-same-inside = The same inside
 atlas-clash-row = { $name }: { $answer }
 atlas-clash-same = Leave out files that are the same
 atlas-clash-stop-copy = Stop the copy
@@ -348,6 +356,7 @@ atlas-clash-one = Replace { $name }?
 atlas-clash-one-older = The one in { $folder } is older, from { $when }, and has { $size }.
 atlas-clash-one-newer = The one in { $folder } is newer, from { $when }, and has { $size }.
 atlas-clash-one-as-old = The one in { $folder } is from { $when } too, and has { $size }.
+atlas-clash-one-below = { $compared } { $fate }
 atlas-clash-one-trash = It would go to the Trash.
 atlas-clash-one-gone = It would be gone for good.
 row-choice-replace = Replace

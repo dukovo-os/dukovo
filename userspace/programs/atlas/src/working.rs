@@ -64,7 +64,7 @@ impl Asked {
             id: 0,
             act: act.clone(),
             count: items.len() as u64,
-            first: named.and_then(split).map(|(_, name)| name.to_owned()).unwrap_or_default(),
+            first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
             from: first.and_then(|item| above(&item.path)),
             to: to.and_then(|to| if *act == Act::Rename { Some(to.to_owned()) } else { above(to) }),
         };
@@ -111,7 +111,7 @@ impl Asked {
 
     /// The same once more, as an administrator.
     #[must_use]
-    pub fn as_administrator(self) -> Asked {
+    pub fn by_administrator(self) -> Asked {
         Asked { job: None, administrator: true, ..self }
     }
 
@@ -175,10 +175,8 @@ impl Working {
     /// Dims the rows of `halves` that are being deleted for good.
     pub fn mark(&self, halves: &mut Halves) {
         for (_, asked) in self.all.iter().filter(|(_, asked)| asked.deletes()) {
-            for pane in halves.iter_mut().filter(|pane| *pane.place() == asked.place) {
-                if let Some(rows) = pane.rows_mut() {
-                    rows.begin_deleting(asked.job, asked.rows.iter().cloned());
-                }
+            for rows in halves.rows_of(&asked.place) {
+                rows.begin_deleting(asked.job, asked.rows.iter().cloned());
             }
         }
     }
@@ -189,10 +187,8 @@ impl Asked {
     /// do.
     pub fn unmark(&self, halves: &mut Halves) {
         if self.deletes() {
-            for pane in halves.iter_mut().filter(|pane| *pane.place() == self.place) {
-                if let Some(rows) = pane.rows_mut() {
-                    rows.end_deleting_of(&self.rows);
-                }
+            for rows in halves.rows_of(&self.place) {
+                rows.end_deleting_of(&self.rows);
             }
         }
     }
@@ -220,7 +216,7 @@ mod tests {
             back: false,
             administrator: false,
             check: false,
-            began: Default::default(),
+            began: Moment::default(),
             state,
             progress: None,
             left: 0,
@@ -270,6 +266,6 @@ mod tests {
         let copy = asked(&Act::Copy);
         assert!(copy.needs_administrator(&end(Why::Denied)));
         assert!(!copy.needs_administrator(&end(Why::Unreadable)));
-        assert!(!copy.as_administrator().needs_administrator(&end(Why::Denied)));
+        assert!(!copy.by_administrator().needs_administrator(&end(Why::Denied)));
     }
 }

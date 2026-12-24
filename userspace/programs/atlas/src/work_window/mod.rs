@@ -7,12 +7,11 @@
 //!
 //! The window holds nothing of a job but what only it knows: which row is
 //! unfolded, how fast the bytes went by, and what was left out. `row` draws
-//! a job, `details` what folds out under it, `left` what it left out, `bar`
-//! its bar, and `clashes` is the window that asks about names that are
+//! a job, `details` what folds out under it, `left` what it left out, and
+//! `clashes` is the window that asks about names that are
 //! taken. When nothing happens to a job, `log docd` says what docd made of
 //! it.
 
-mod bar;
 mod block;
 mod clashes;
 mod command;
@@ -32,6 +31,7 @@ use file_kit::work::{self, Docd, Step, words};
 use file_work::ask::{Row, Saying, State};
 
 use crate::common::Common;
+use crate::look;
 use block::Block;
 pub use command::WorkCommand;
 use left::LeftOut;
@@ -280,7 +280,7 @@ impl WorkWindow {
         let what = short(first, &common);
         match work::jobs::progress(first) {
             Some(done) => {
-                let percent = (f64::from(done).min(bar::MOST) * 100.0).floor() as u64;
+                let percent = (f64::from(done).min(row::MOST) * 100.0).floor() as u64;
                 t!("atlas-work-title", what = what, percent = percent)
             }
             None => what,
@@ -299,13 +299,11 @@ impl WorkWindow {
 
     /// The line at the foot: that closing loses nothing, and the button.
     fn foot() -> Element<WorkCommand> {
-        row![
+        let row = row![
             text(t!("atlas-work-closing")).caption().width(Length::Fill),
             button(WorkCommand::Close),
-        ]
-        .align(Align::Center)
-        .spacing(Space::Unrelated)
-        .padding(Space::Margin)
+        ];
+        look::foot(row.align(Align::Center).spacing(Space::Unrelated))
     }
 
     /// The question before a stop that loses something.
@@ -355,7 +353,7 @@ impl Component for WorkWindow {
 
     fn view(&self) -> Element<WorkCommand> {
         let trouble = self.trouble.clone().map(|why| info_bar(InfoKind::Error, why));
-        col![trouble, self.rows().height(Length::Fill), separator_line(), WorkWindow::foot()]
+        col![trouble, self.rows().height(Length::Fill), WorkWindow::foot()]
             .spacing(0.0)
             .window_title(self.title())
             .dialog(self.question())

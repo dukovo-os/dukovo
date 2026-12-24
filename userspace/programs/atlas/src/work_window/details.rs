@@ -25,16 +25,19 @@ const GRAPH: (f64, f64) = (300.0, 52.0);
 /// The details of `row`.
 pub(super) fn of(row: &Row, note: &Note, common: &Common) -> Element<WorkCommand> {
     let units = common.units();
-    let mut lines: Vec<Text> = Vec::new();
+    // What is new each moment stands out from what says what it is.
+    let named = |words| text(words).caption().filled_in(Token::Text).into_element();
+    let mut lines: Vec<Element<WorkCommand>> = Vec::new();
     if let Some(speed) = note.speed.now() {
-        lines.push(t!("atlas-work-speed", size = names::size(speed, units)));
+        let speed = t!("atlas-work-a-second", size = names::size(speed, units));
+        lines.push(named(t!("atlas-work-speed", speed = speed)));
     }
     if let Some(progress) = &row.progress {
         if let Some((_, name)) = progress.now.as_deref().and_then(split) {
-            lines.push(t!("atlas-work-now", name = names::shown(name).into_owned()));
+            lines.push(named(t!("atlas-work-now", name = names::shown(name).into_owned())));
         }
         let (done, of) = (progress.done, progress.of);
-        lines.push(match progress.bytes_of {
+        let count = match progress.bytes_of {
             0 => t!("atlas-work-counts", done = done, of = of),
             all => t!(
                 "atlas-work-counts-bytes",
@@ -43,13 +46,13 @@ pub(super) fn of(row: &Row, note: &Note, common: &Common) -> Element<WorkCommand
                 bytes = names::size(progress.bytes, units),
                 all = names::size(all, units)
             ),
-        });
+        };
+        lines.push(text(count).caption().into_element());
     }
-    let lines = col(lines.into_iter().map(|line| text(line).caption().into_element()));
-    let lines =
-        col![lines.spacing(Space::Tight), check(row)].spacing(Space::Label).min_width(LINES);
+    let lines = col(lines).spacing(Space::Tight);
+    let lines = col![lines, check(row)].spacing(Space::Label).min_width(LINES);
     let graph = (!note.speed.shares().is_empty()).then(|| graph(&note.speed));
-    wrap![graph, lines].spacing(Space::Unrelated).into_element()
+    wrap![graph, lines].spacing(14.0).into_element()
 }
 
 /// The box that has each further copy read back, for work that copies.

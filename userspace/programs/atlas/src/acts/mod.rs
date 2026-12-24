@@ -7,6 +7,7 @@
 mod drives;
 mod files;
 mod go;
+mod lists;
 mod open;
 mod places;
 mod sidebar;
@@ -23,6 +24,7 @@ pub use files::Paste;
 pub use go::FieldId;
 
 use crate::commands::About;
+use crate::every_key::EveryKey;
 use crate::history::Along;
 use crate::window::Atlas;
 
@@ -71,13 +73,13 @@ impl Atlas {
             Does::PasteLink => self.paste(true, cx),
             Does::PasteInto => self.paste_into_chosen(cx),
             Does::CopyPath => self.copy_path(about, cx),
-            Does::CopyInto(folder) => self.send_to(Act::Copy, &folder, cx),
-            Does::MoveInto(folder) => self.send_to(Act::Move, &folder, cx),
-            Does::CopyTo => self.ask_where(Act::Copy, cx),
-            Does::MoveTo => self.ask_where(Act::Move, cx),
-            Does::PutBackTo => self.ask_where(Act::PutBack, cx),
-            Does::CopyBeside => self.send_beside(Act::Copy, cx),
-            Does::MoveBeside => self.send_beside(Act::Move, cx),
+            Does::CopyInto(folder) => self.send_to(&Act::Copy, &folder, cx),
+            Does::MoveInto(folder) => self.send_to(&Act::Move, &folder, cx),
+            Does::CopyTo => Atlas::ask_where(Act::Copy, cx),
+            Does::MoveTo => Atlas::ask_where(Act::Move, cx),
+            Does::PutBackTo => Atlas::ask_where(Act::PutBack, cx),
+            Does::CopyBeside => self.send_beside(&Act::Copy, cx),
+            Does::MoveBeside => self.send_beside(&Act::Move, cx),
             Does::Duplicate => self.duplicate(cx),
             Does::MakeLink => self.make_links(cx),
             Does::NewFolder => self.new_folder(cx),
@@ -129,8 +131,10 @@ impl Atlas {
             Does::EditMenu => self.edit_menu(cx),
             Does::ShowWork => self.show_work(cx),
             Does::Settings => self.settings(cx),
-            Does::EveryKey => self.every_key(cx),
-            Does::FindCommand => self.find_command(cx),
+            Does::EveryKey => {
+                cx.open_window(EveryKey::window());
+            }
+            Does::FindCommand => cx.show_palette(),
             Does::Handbook => self.handbook(cx),
         }
     }

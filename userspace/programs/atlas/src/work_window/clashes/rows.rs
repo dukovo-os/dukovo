@@ -5,8 +5,11 @@
 //! the one that is there, with which is newer and which larger, and what is
 //! to happen.
 
+use std::collections::BTreeSet;
+
 use dukui::prelude::*;
-use dukui::{Room, Truncate, Weight, icon};
+use dukui::style::Token;
+use dukui::{Room, Truncate, Weight, Words, icon};
 use file_kit::kinds;
 use file_kit::list::What;
 use file_kit::names;
@@ -16,11 +19,16 @@ use file_work::said::{Choice, Clash, Side};
 use file_work::{is_in, split};
 
 use super::{ClashCommand, Clashes, RowChoice};
+use crate::look::{self, Ground, Inset};
 
 /// The name of the list, for the focus.
 pub(super) const LIST: &str = "atlas.clashes";
-/// How wide the three choices are, about, in points.
+/// How wide the three choices are, in points.
 const CHOICES: f64 = 300.0;
+/// The room at both sides of the window, in points.
+const SIDE: f64 = 14.0;
+/// The room between the two files and the choices.
+const APART: f64 = 10.0;
 /// How narrow a window is, in points, whose choices stand under the files.
 const NARROW: f64 = 640.0;
 /// How low a window is, in points, that scrolls as a whole.
@@ -39,10 +47,9 @@ impl Clashes {
         let narrow = room.width() < NARROW;
         let common = self.common.get();
         let row = common.jobs().get(self.job);
+        let above = col![self.heading(row), self.for_all()].spacing(9.0);
         let top = col![
-            col![self.heading(row), self.for_all()]
-                .spacing(Space::Unrelated)
-                .padding(Space::Margin),
+            Inset { top: 12.0, ..Inset::of(9.0, SIDE) }.around(above),
             columns(row, &common, narrow),
         ]
         .spacing(0.0);
@@ -50,11 +57,7 @@ impl Clashes {
             .row_name(|window: &Clashes, &id| window.clash_name(id))
             .accessible_name(t!("atlas-clash-list"))
             .id(LIST);
-        let foot = col![
-            crate::work_window::separator_line(),
-            self.foot(row.map(|row| &row.doing.act), narrow),
-        ]
-        .spacing(0.0);
+        let foot = self.foot(row.map(|row| &row.doing.act), narrow);
         if room.height() < LOW {
             let list = list.height(Length::Fixed(room.height()));
             return scroll(col![top, list, foot].spacing(0.0)).into_element();
@@ -64,11 +67,23 @@ impl Clashes {
 
     fn heading(&self, row: Option<&Row>) -> Element<ClashCommand> {
         let count = self.all().len() as u64;
-        col![
-            text(t!("atlas-clash-heading", count = count)).heading(),
-            row.and_then(others).map(|others| text(others).caption()),
-        ]
-        .spacing(Space::Tight)
+        let below = [row.and_then(others), self.joined()].into_iter().flatten();
+        let below = below.map(muted);
+        let below = wrap(below).spacing(4.0);
+        col![text(t!("atlas-clash-heading", count = count)).heading(), below].spacing(Space::Tight)
+    }
+
+    /// That folders of one name became one: where a name is taken inside a
+    /// folder, that folder was there too.
+    fn joined(&self) -> Option<Text> {
+        let folders: BTreeSet<String> = self
+            .all()
+            .iter()
+            .filter_map(|clash| Some(self.under(clash)?.split_once('/')?.0.to_owned()))
+            .collect();
+        let first = folders.first()?;
+        let (count, name) = (folders.len(), names::shown(first).into_owned());
+        Some(t!("atlas-clash-joined", count = count, name = name))
     }
 
     /// The buttons that choose for every row at once.
@@ -108,7 +123,7 @@ impl Clashes {
         } else {
             row![same, spacer(), buttons].align(Align::Center)
         };
-        foot.spacing(Space::Related).padding(Space::Margin)
+        look::foot(foot.spacing(Space::Related))
     }
 
     /// The name of the row `id`, as the screen reader says it.
@@ -121,14 +136,19 @@ impl Clashes {
     /// What the file is called under the folder the work goes to, so that
     /// one deeper down says where: "Letters / to Dana.txt".
     fn shown(&self, clash: &Clash) -> String {
-        let common = self.common.get();
-        let to = common.jobs().get(self.job).and_then(|row| row.doing.to.as_deref());
         let path = clash.to.path.as_str();
-        let under = to.filter(|to| is_in(path, to)).map(|to| &path[to.len()..]);
-        let under = under.map(|under| under.trim_start_matches('/'));
-        let name = under.filter(|under| !under.is_empty());
+        let name = self.under(clash);
         let name = name.unwrap_or_else(|| split(path).map_or(path, |(_, name)| name));
         name.split('/').map(names::shown).collect::<Vec<_>>().join(" / ")
+    }
+
+    /// The path of the file that is there from the folder the work goes to.
+    fn under<'c>(&self, clash: &'c Clash) -> Option<&'c str> {
+        let common = self.common.get();
+        let to = common.jobs().get(self.job)?.doing.to.as_deref()?;
+        let path = clash.to.path.as_str();
+        let under = is_in(path, to).then(|| path[to.len()..].trim_start_matches('/'))?;
+        (!under.is_empty()).then_some(under)
     }
 
     /// The row of the name `id`; in a narrow window the choices stand under
@@ -136,9 +156,14 @@ impl Clashes {
     fn clash_row(&self, id: u32, narrow: bool) -> Element<ClashCommand> {
         let Some(clash) = self.get(id) else { return Element::empty() };
         let name = self.shown(clash);
-        let coming = self.side(&clash.from, &clash.to, &name, true);
-        let there = self.side(&clash.to, &clash.from, &name, false);
         let id = clash.id;
+        let same = self.choices.same.contains(&id);
+        let shown = |words: Words| words.truncate(Truncate::Middle).single_line().into_element();
+        // The one that comes is the one the question is about.
+        let coming = text(Text::data(&name)).style(TextStyle::body().weight(Weight::Semibold));
+        let coming = self.side(&clash.from, (!same).then_some(&clash.to), shown(coming));
+        let there = text(Text::data(&name));
+        let there = self.side(&clash.to, (!same).then_some(&clash.from), shown(there));
         let trash = clash.trash;
         let chosen = RowChoice::from(self.choices.of(clash));
         // A radio button each, side by side: DukUI's group of them stands
@@ -156,47 +181,58 @@ impl Clashes {
             radio(RowChoice::KeepBoth),
             radio(RowChoice::LeaveOut),
         ]
-        .spacing(Space::Unrelated);
+        .spacing(12.0);
         let both = if narrow {
-            col![row![coming, there].spacing(Space::Unrelated), choose].spacing(Space::Related)
+            col![row![coming, there].spacing(APART), choose].spacing(Space::Related)
         } else {
-            row![coming, there, choose].spacing(Space::Unrelated).align(Align::Center)
+            let choose = choose.width(Length::Fixed(CHOICES));
+            row![coming, there, choose].spacing(APART).align(Align::Center)
         };
-        col![both.padding(Space::Related), crate::work_window::separator_line()].spacing(0.0)
+        let row = Inset::of(7.0, SIDE).around(both);
+        col![row, crate::work_window::separator_line()].spacing(0.0)
     }
 
-    /// One of the two files: its icon, name, date and size, with what it has
-    /// over `other`.
-    fn side(&self, side: &Side, other: &Side, name: &str, coming: bool) -> Element<ClashCommand> {
-        let units = self.common.get().units();
+    /// One of the two files: its icon, its `name`, and its date and size with
+    /// what it has over the `other`, or that it holds the same without one.
+    fn side(
+        &self,
+        side: &Side,
+        other: Option<&Side>,
+        name: Element<ClashCommand>,
+    ) -> Element<ClashCommand> {
         let what = if side.folder { What::Folder } else { What::File };
         let file = split(&side.path).map_or(&*side.path, |(_, name)| name);
         let picture = icon::decorative(kinds::of(file, what, None).icon())
             .into_element()
             .width(Length::Fixed(ICON))
             .height(Length::Fixed(ICON));
-        let when = names::when(names::instant(side.modified), self.now);
+        let below = match other {
+            Some(other) => self.compared_with(side, other),
+            None => text(t!("atlas-clash-same-inside")).caption().into_element(),
+        };
+        let words = col![name, below].spacing(1.0).width(Length::Fill);
+        row![picture, words].spacing(9.0).align(Align::Center).width(Length::Fill)
+    }
+
+    /// The date and the size of `side`: what it has over `other` stands out,
+    /// with a word that says so.
+    fn compared_with(&self, side: &Side, other: &Side) -> Element<ClashCommand> {
+        let line = |fact: Text, more: Option<(Text, Token)>| match more {
+            None => text(fact).caption().into_element(),
+            Some((word, tone)) => {
+                let fact = text(fact).style(TextStyle::caption());
+                row![fact, look::toned(word, TextStyle::caption(), tone)].spacing(4.0)
+            }
+        };
         let newer = side.modified > other.modified;
-        let dated = row![
-            text(when).caption(),
-            newer.then(|| text(t!("atlas-clash-newer")).caption().link()),
-        ]
-        .spacing(Space::Label);
+        let newer = newer.then(|| (t!("atlas-clash-newer"), Token::Ok));
+        let when = names::when(names::instant(side.modified), self.now);
         let sized = (!side.folder).then(|| {
             let larger = !other.folder && side.size > other.size;
-            row![
-                text(names::size(side.size, units)).caption(),
-                larger.then(|| text(t!("atlas-clash-larger")).caption().link()),
-            ]
-            .spacing(Space::Label)
+            let larger = larger.then(|| (t!("atlas-clash-larger"), Token::Link));
+            line(names::size(side.size, self.common.get().units()), larger)
         });
-        let shown = text(Text::data(name));
-        // The one that comes is the one the question is about.
-        let shown =
-            if coming { shown.style(TextStyle::body().weight(Weight::Semibold)) } else { shown };
-        let name = shown.truncate(Truncate::Middle).single_line();
-        let words = col![name, dated, sized].spacing(0.0).width(Length::Fill);
-        row![picture, words].spacing(Space::Related).align(Align::Center).width(Length::Fill)
+        col![line(when, newer), sized].spacing(1.0)
     }
 }
 
@@ -209,6 +245,11 @@ fn words_of(choice: RowChoice, trash: bool) -> Text {
         RowChoice::KeepBoth => t!("atlas-clash-keep-both"),
         RowChoice::LeaveOut => t!("atlas-clash-leave-out"),
     }
+}
+
+/// Words of the usual size in the color of what is less important.
+pub(super) fn muted(words: Text) -> Element<ClashCommand> {
+    look::toned(words, TextStyle::body(), Token::Muted)
 }
 
 /// What became of the files that had a free name.
@@ -240,17 +281,10 @@ fn columns(
         Some(folder) => t!("atlas-clash-there", folder = folder),
         None => t!("atlas-clash-there-unknown"),
     };
-    col![
-        crate::work_window::separator_line(),
-        row![
-            text(from).caption().width(Length::Fill),
-            text(to).caption().width(Length::Fill),
-            // As wide as the choices beside them, about.
-            (!narrow).then(|| spacer().width(Length::Fixed(CHOICES))),
-        ]
-        .spacing(Space::Unrelated)
-        .padding(Space::Related),
-        crate::work_window::separator_line(),
-    ]
-    .spacing(0.0)
+    let heads = row![
+        text(from).caption().width(Length::Fill),
+        text(to).caption().width(Length::Fill),
+        (!narrow).then(|| spacer().width(Length::Fixed(CHOICES))),
+    ];
+    look::ground(Ground::Heads, Inset::of(4.0, SIDE).around(heads.spacing(APART)))
 }

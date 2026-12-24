@@ -18,7 +18,8 @@ use file_work::{join, split};
 
 use super::files::Paste;
 use crate::commands::AtlasCommand;
-use crate::pane::{Naming, PaneId};
+use crate::listed::{self, ListId};
+use crate::pane::Naming;
 use crate::paths;
 use crate::questions::Question;
 use crate::window::Atlas;
@@ -29,15 +30,20 @@ impl Atlas {
     /// Follows what docd tells of the work `asked`.
     pub(super) fn follow_work(&mut self, asked: Asked, told: Told<Step>, cx: &mut Cx<Atlas>) {
         let number = self.working.add(asked);
-        self.working.mark(&mut self.tabs.shown_mut().holds);
+        self.mark_deleting();
         cx.stream(told, move |step| AtlasCommand::Work(number, step));
+    }
+
+    /// Dims the rows on the screen that are being deleted for good.
+    pub(super) fn mark_deleting(&mut self) {
+        self.working.mark(&mut self.tabs.shown_mut().holds);
     }
 
     /// docd told something of the work with the number `number`.
     pub(crate) fn worked(&mut self, number: u64, step: Step, cx: &mut Cx<Atlas>) {
         if let Step::Job(job) = step {
             self.working.began(number, job);
-            self.working.mark(&mut self.tabs.shown_mut().holds);
+            self.mark_deleting();
             self.open_for_work(cx);
             return;
         }
@@ -95,7 +101,7 @@ impl Atlas {
                         Some(Planned::going(path, to))
                     };
                     let items = paths.into_iter().filter_map(into).collect();
-                    self.ask(Act::Move, items, cx);
+                    self.ask(&Act::Move, items, cx);
                 }
             }
         }
@@ -109,11 +115,11 @@ impl Atlas {
         if asked.rows.is_empty() || end.ended.left > end.left.len() as u64 {
             return;
         }
-        for pane in self.halves_mut().iter_mut().filter(|pane| *pane.place() == asked.place) {
-            let folder = pane.path().unwrap_or("/").to_owned();
-            let stays = |key: &Name| end.left.iter().any(|left| left.path == join(&folder, key));
-            let gone: Vec<Name> = asked.rows.iter().filter(|key| !stays(key)).cloned().collect();
-            pane.take_out(&gone, cx);
+        let folder = listed::path(&asked.place).unwrap_or("/");
+        let stays = |key: &Name| end.left.iter().any(|left| left.path == join(folder, key));
+        let gone: Vec<Name> = asked.rows.iter().filter(|key| !stays(key)).cloned().collect();
+        for list in self.halves_mut().lists_of(&asked.place) {
+            list.take_out(&gone, cx);
         }
     }
 
@@ -147,7 +153,7 @@ impl Atlas {
     pub(crate) fn ask_as_administrator(&mut self, asked: Asked, cx: &mut Cx<Atlas>) {
         let Some(job) = asked.job else { return };
         let told = self.common.get().docd().again(job, true);
-        self.follow_work(asked.as_administrator(), told, cx);
+        self.follow_work(asked.by_administrator(), told, cx);
     }
 
     /// The person has read what the work with the number `job` left out:
@@ -189,22 +195,22 @@ impl Atlas {
         self.follow_work(Asked::again(doing, place), told, cx);
     }
 
-    /// Files were dropped in the pane `id`, on a row or beside them all.
-    pub(crate) fn dropped(&mut self, id: PaneId, data: &DropData, cx: &mut Cx<Atlas>) {
-        if let Some(target) = self.drop_target(id, &data.place()) {
+    /// Files were dropped in the list `list`, on a row or beside them all.
+    pub(crate) fn dropped(&mut self, list: ListId, data: &DropData, cx: &mut Cx<Atlas>) {
+        if let Some(target) = self.drop_target(list, &data.place()) {
             self.drop_on(&target, data, cx);
         }
     }
 
-    /// Where a drop at `place` among the rows of the pane `id` goes: into a
+    /// Where a drop at `place` among the rows of the list `list` goes: into a
     /// folder's row, else into the folder shown.
-    pub(crate) fn drop_target(&self, id: PaneId, place: &Place<Name, Group>) -> Option<Where> {
-        let pane = self.pane(id)?;
+    pub(crate) fn drop_target(&self, list: ListId, place: &Place<Name, Group>) -> Option<Where> {
+        let listed = self.listed(list)?;
         let row = match place {
-            Place::On(key) => pane.get(key).filter(|item| item.is_folder()),
+            Place::On(key) => listed.get(key).filter(|item| item.is_folder()),
             _ => None,
         };
-        match (pane.place(), row) {
+        match (listed.place(), row) {
             (Where::Folder(path), Some(item)) => Some(Where::Folder(item.path(path))),
             (Where::Folder(path), None) => Some(Where::Folder(path.clone())),
             (Where::Trash, _) => Some(Where::Trash),
@@ -218,7 +224,7 @@ impl Atlas {
         let paths: Vec<String> = files.iter().filter_map(paths::of).collect();
         match (target, data.operation()) {
             (Where::Trash, _) => {
-                self.ask(Act::Trash, paths.into_iter().map(Planned::new).collect(), cx);
+                self.ask(&Act::Trash, paths.into_iter().map(Planned::new).collect(), cx);
             }
             (Where::Folder(into), operation) => {
                 let act = match operation {

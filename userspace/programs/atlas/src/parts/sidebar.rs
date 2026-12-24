@@ -12,13 +12,14 @@ use dukui::{icon, menu};
 use file_kit::drives::Drive;
 use file_kit::menus::{Around, Does, Menu};
 use file_kit::places::{self, Where};
+use file_kit::sidebar::of_home;
 
 use super::name_at;
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
 use crate::look::{Face, Inset, Sign, press, room, sign, sized};
 use crate::menu::context;
-use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, of_home, place_of, row_of};
+use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of, row_of};
 use crate::window::Atlas;
 use crate::words;
 
@@ -41,7 +42,7 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
         None => AtlasCommand::Nothing,
     };
     let said = AtlasCommand::Sidebar;
-    let tree = tree(Atlas::side_rows, Atlas::side_beneath, Atlas::side_row)
+    let tree = tree(side_rows, Atlas::side_beneath, Atlas::side_row)
         .selection(&selection, press)
         .single()
         .expanded(&unfolded(atlas), move |rows| said(OnSidebar::Unfold(rows)))
@@ -72,11 +73,12 @@ fn unfolded(atlas: &Atlas) -> Keys<Row> {
     groups.chain(branches).collect()
 }
 
-impl Atlas {
-    fn side_rows(&self) -> Keys<Row> {
-        [Row::Favorites, Row::Home, Row::Computer, Row::Trash].into_iter().collect()
-    }
+/// The groups, and the Trash.
+fn side_rows(_: &Atlas) -> Keys<Row> {
+    [Row::Favorites, Row::Home, Row::Computer, Row::Trash].into_iter().collect()
+}
 
+impl Atlas {
     fn side_beneath(&self, row: &Row) -> TreeChildren<Row> {
         let common = self.common.get();
         let folders = |paths: Vec<String>| {
@@ -89,7 +91,10 @@ impl Atlas {
                 TreeChildren::Keys(rows.collect())
             }
             Row::Home => match self.sidebar.folders(common.places().home()) {
-                Some(found) => folders(of_home(found, &common, &self.kept.get())),
+                Some(found) => {
+                    let all = of_home(found, &common.files().sidebar, common.places());
+                    folders(all.into_iter().filter(|its| its.shows).map(|its| its.path).collect())
+                }
                 None => TreeChildren::Keys(Keys::default()),
             },
             Row::Computer => {
@@ -109,7 +114,7 @@ impl Atlas {
     fn side_name(&self, row: &Row) -> (Text, &'static str) {
         let common = self.common.get();
         match row {
-            Row::Favorites => (t!("atlas-favorites"), "emblem-favorite"),
+            Row::Favorites => (t!("atlas-favorites"), "starred"),
             Row::Home => {
                 name_at(&Where::Folder(common.places().home().to_owned()), common.places())
             }

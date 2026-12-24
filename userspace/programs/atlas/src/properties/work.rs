@@ -139,9 +139,9 @@ impl Properties {
 
     /// Empties the Trash of the drive.
     pub(super) fn empty_now(&mut self, cx: &mut Cx<Properties>) {
-        let path = self.paths().into_iter().next();
-        if path.is_some() {
-            let told = self.docd.empty_trash(path.filter(|path| path != "/"));
+        // Without a drive docd would empty the Trash of every one.
+        if let Some(path) = self.paths().into_iter().next() {
+            let told = self.docd.empty_trash(Some(path));
             self.follow_work(told, After::Reread, false, cx);
         }
     }
