@@ -58,7 +58,7 @@ use super::desktop_start::alice_has_a_desktop;
 use super::desktop_windows::{point, press_right};
 use super::dukui_window::{LABEL, VOLUME, make_disk_with};
 use super::session_prompts::{rest_of_line, terminal};
-use super::session_sign_in::{GRAPHICAL_LINES, powers_off};
+use super::session_sign_in::{BOB_PASSWORD, GRAPHICAL_LINES, powers_off};
 use crate::screen::Image;
 
 /// The script the first boot's desktop runs. Its parts go to the kernel's
@@ -343,8 +343,10 @@ pub const CASE: Case = Case {
 /// and what it holds.
 fn files() -> [(&'static str, String); 6] {
     // What turns the graphical sign-in on, with no time after which the
-    // screens turn off.
-    let mut graphical = GRAPHICAL_LINES.join("\n");
+    // screens turn off. With bob the sign-in screen has two tiles to choose
+    // from, as `alice_in_front` expects; for alice alone it opens her panel.
+    let mut graphical = format!("echo {BOB_PASSWORD} | user add bob || exit 1\n");
+    graphical.push_str(&GRAPHICAL_LINES.join("\n"));
     graphical.push_str(
         "\nprintf \"screen-off = 0\\nsign-in-screen-off = 0\\n\" \
          >/system/settings/session.toml\n",
