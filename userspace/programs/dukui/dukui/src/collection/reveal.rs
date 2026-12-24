@@ -19,8 +19,9 @@ use super::entries::Entry;
 use super::source::Folds;
 use super::widget::{EntryKey, ListWidget};
 
-/// A row that `cx.reveal` or the keyboard named, whether its section was asked to unfold, and
-/// whether the list scrolled to it before it was measured.
+/// A row that `cx.reveal` or the keyboard named, whether its section was
+/// asked to unfold, and whether the list scrolled to it before it was
+/// measured.
 pub(super) struct Revealing {
     key: EntryKey,
     asked_to_unfold: bool,

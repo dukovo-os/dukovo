@@ -8,10 +8,10 @@
 //! (`row.rs`), so that nothing moves when one shows, and so do a grid's
 //! cells that what they show fills, as a name beside its icon does
 //! (`grid/cells.rs`). Where a cell shows its item in the middle, as an icon
-//! over its name, the box is over the start corner of the cell. One shows on the item under the pointer and on
-//! those selected, and on every item once a finger has touched the
-//! collection, which has no other way to select many. The reader hears
-//! whether an item is selected without them.
+//! over its name, the box is over the start corner of the cell. One shows
+//! on the item under the pointer and on those selected, and on every item
+//! once a finger has touched the collection, which has no other way to
+//! select many. The reader hears whether an item is selected without them.
 
 use crate::controls::{CHECK_BOX, paint_check_box};
 use crate::layout::{Point, Rect, Size};
