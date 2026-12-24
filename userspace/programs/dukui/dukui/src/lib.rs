@@ -224,6 +224,9 @@ pub use permission::{
 };
 pub use popover::{PopoverButton, popover_button};
 pub use power::{Power, PowerSource, Thermal};
+#[cfg(all(feature = "window", not(target_os = "radix")))]
+#[doc(hidden)]
+pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
 pub use recording::{Played, Recording};
 pub use restore::Restore;

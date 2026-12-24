@@ -5,8 +5,10 @@
 //! shows a stage.
 //!
 //! [`show`] keeps the thread it is called on for the window, as macOS wants
-//! the program's first, and runs the app on a second one. The window is
-//! asleep until the system or the stage has something: it holds no timer
+//! the program's first, and runs the app on a second one. Where the system
+//! asks for no such thing, `show_beside` does it the other way round, for
+//! an app that cannot be given to another thread. The window is asleep
+//! until the system or the stage has something: it holds no timer
 //! while nothing changes.
 //!
 //! What the person does here, the app is told as Dukovo tells it, so that a
@@ -23,10 +25,18 @@
 //! alone.
 
 use std::cell::Cell;
-use std::panic;
+#[cfg(not(target_os = "macos"))]
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::thread;
+#[cfg(not(target_os = "macos"))]
+use std::{
+    io,
+    sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc,
+};
+use std::{panic, thread};
 
 use dukui_platform::{Look, Size};
 use winit::event_loop::EventLoopProxy;
@@ -91,6 +101,19 @@ impl System {
     };
 }
 
+/// Why a window is lost that closed with no app in it.
+const NOT_BEGUN: &str = "it closed before the app began";
+
+/// The thread a window is kept on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum On {
+    /// The program's first.
+    First,
+    /// A second one.
+    #[cfg(not(target_os = "macos"))]
+    Second,
+}
+
 /// Tells the window that the app's thread ended, however it did.
 struct Ended(EventLoopProxy<Wake>);
 
@@ -121,7 +144,7 @@ pub fn show<T: Send + 'static>(
     show: Show,
     app: impl FnOnce(Stage) -> T + Send + 'static,
 ) -> Result<T, ShowError> {
-    let (events, look) = run::begin(&show)?;
+    let (events, look) = run::begin(&show, On::First)?;
     let stage = Stage::new(show.dress, look.clone());
     let desk = stage.desk();
     let ended = Ended(events.create_proxy());
@@ -140,6 +163,64 @@ pub fn show<T: Send + 'static>(
         Some(Ok(done)) => Ok(done),
         Some(Err(panic)) => panic::resume_unwind(panic),
         // The loop ends without an error at the end of the app alone.
-        None => Err(ShowError::Lost("it closed before the app began".into())),
+        None => Err(ShowError::Lost(NOT_BEGUN.into())),
+    }
+}
+
+/// Runs `app` on this thread with a stage, as [`show`] does on a second one,
+/// and shows the stage in a window that a second thread keeps.
+///
+/// The window can be lost while the app runs, as when the desktop goes. The
+/// reason is then written to standard error and the process ends, since the
+/// app would run on with nobody to see it.
+///
+/// # Errors
+///
+/// As [`show`], but for [`ShowError::Lost`].
+///
+/// # Panics
+///
+/// As `app` does.
+#[cfg(not(target_os = "macos"))]
+pub fn show_beside<T>(show: Show, app: impl FnOnce(Stage) -> T) -> Result<T, ShowError> {
+    let (begins, begun) = mpsc::channel();
+    let running = Arc::new(AtomicBool::new(false));
+    let runs = Arc::clone(&running);
+    let keep = move || {
+        let (events, look) = run::begin(&show, On::Second)?;
+        let stage = Stage::new(show.dress, look.clone());
+        let desk = stage.desk();
+        let ended = Ended(events.create_proxy());
+        let start = move || {
+            runs.store(true, Ordering::Release);
+            // The other thread waits for it.
+            begins.send((stage, ended)).map_err(|_| io::ErrorKind::BrokenPipe.into())
+        };
+        run::run(events, Show { look, ..show }, desk, Box::new(start))
+    };
+    let runs = Arc::clone(&running);
+    let window = thread::Builder::new().name("window".into()).spawn(move || {
+        let kept = panic::catch_unwind(AssertUnwindSafe(keep));
+        if !matches!(kept, Ok(Ok(()))) && runs.load(Ordering::Acquire) {
+            if let Ok(Err(error)) = kept {
+                eprintln!("{error}");
+            }
+            std::process::exit(1);
+        }
+        kept
+    });
+    let window = window.map_err(ShowError::Thread)?;
+    // Nothing comes when there is no window.
+    let done = begun.recv().ok().map(|(stage, _ended)| {
+        let done = app(stage);
+        running.store(false, Ordering::Release);
+        done
+    });
+    let kept = window.join().and_then(|kept| kept);
+    match (done, kept) {
+        (Some(done), _) => Ok(done),
+        (None, Ok(Err(error))) => Err(error),
+        (None, Ok(Ok(()))) => Err(ShowError::Lost(NOT_BEGUN.into())),
+        (None, Err(panic)) => panic::resume_unwind(panic),
     }
 }

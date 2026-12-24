@@ -738,7 +738,7 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// and dukui-text's test fonts only in DukUI's. DukUI's run together: the
 /// custom widget's test needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,preview"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,preview,window"),
     ("dukui-host", "window"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
