@@ -221,7 +221,13 @@ pub(super) fn started(
     // Whatever came of it, the connection is read as every other's then:
     // one that ended, or that is ended here, is a run that is over.
     let of = Of { uid, id, key: run.installed.key, by, early };
-    let give = |others: &[String]| give(shared, uid, &run.installed, others, tree);
+    let give = |others: &[String]| {
+        let given = give(shared, uid, &run.installed, others, tree);
+        // The runner has said all that is read here. Once it has its data it
+        // may name the app's process and have somebody ask for it at once.
+        run.handed.store(true, Ordering::SeqCst);
+        given
+    };
     if let Err(why) = hand_over(shared, stream, &of, give) {
         ends(shared, stream, why);
     }

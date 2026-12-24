@@ -424,9 +424,10 @@ impl Home<'_> {
 /// What a sandboxed program given `given` has attached for the person
 /// whose home is `home`, besides what every app has ([`run::ALWAYS`]):
 /// as the runner's `build_and_start` attaches it, which this follows
-/// place for place. Its keyring's folder and its ways to the desktop and
-/// to notifyd are left out: each holds a socket, and none of the person's
-/// files.
+/// place for place. Its keyring's folder and its ways to the desktop, to
+/// notifyd and to docd are left out: each holds a socket, and none of the
+/// person's files. So is `/documents`, the filesystem of the files the
+/// person handed to the app, which docd reads and writes for it.
 fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
     let at = |path: String, write: bool, why: String, permission: Option<&'static str>| Attached {
         path,
