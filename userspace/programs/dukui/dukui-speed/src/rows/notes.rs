@@ -50,8 +50,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "typing",
         about: "a letter in a note's title, with a million notes and two windows",
         play: Play::Steps {
-            counted: Some(Pace::counted(50)),
-            timed: Some(Pace::timed(200)),
+            counted: Some(Pace::slow(50)),
+            timed: Some(Pace::slow(200)),
             wire: Some(Asks::Input(Input::Key)),
             set: typing,
         },
@@ -61,7 +61,7 @@ pub(super) const ROWS: &[Row] = &[
         about: "the same while the app keeps every core busy",
         play: Play::Steps {
             counted: None,
-            timed: Some(Pace::timed(200)),
+            timed: Some(Pace::slow(200)),
             wire: None,
             set: typing_busy,
         },
@@ -75,7 +75,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll",
         about: "two fingers scroll the million notes",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * ONE_WAY)),
+            counted: Some(Pace::slow(2 * ONE_WAY)),
             timed: Some(SCROLL),
             wire: Some(Asks::Input(Input::Wheel)),
             set: scroll,
@@ -100,8 +100,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "resize",
         about: "the pointer drags the window's edge out and back",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * DRAGS)),
-            timed: Some(Pace::timed(8 * DRAGS)),
+            counted: Some(Pace::slow(2 * DRAGS)),
+            timed: Some(Pace::slow(8 * DRAGS)),
             wire: Some(Asks::Size),
             set: resize,
         },
@@ -126,7 +126,7 @@ fn typing_called(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<()
     let step = set_to_type(stage, &[])?;
     let note = Arguments::from_iter([("note".to_owned(), OLDEST.into())]);
     let caller = Caller::start(&socket, "note.text", note)?;
-    let frames = frames_of(stage, 10, Pace::timed(200), step);
+    let frames = frames_of(stage, 10, Pace::slow(200), step);
     // What the client met says more than what the frames then lack.
     let tally = caller.finish()?;
     report.say_times(&Times::of(&frames?));

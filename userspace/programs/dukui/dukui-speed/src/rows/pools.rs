@@ -22,7 +22,7 @@ pub(super) const ROWS: &[Row] = &[Row {
 
 fn cores(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
     let step = notes::set_to_resize(stage, &["--busy"])?;
-    let frames = frames_of(stage, FIRST, Pace::timed(200), step)?;
+    let frames = frames_of(stage, FIRST, Pace::slow(200), step)?;
     report.say_spread("waits_build", Spread::of(waits_to_build(&frames)));
     report.say_spread("waits_draw", Spread::of(waits_to_draw(&frames)));
     for (name, jobs) in jobs(&frames) {
