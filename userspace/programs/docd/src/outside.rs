@@ -29,18 +29,24 @@ use file_work::lines::LINE_MAX;
 use file_work::plan::{Moment, Person, Seen, Word};
 use file_work::{join, split};
 use serde::Deserialize;
+use settings_file::files;
 use sysapi::poll::{PollFd, poll};
+use sysapi::{lineage, net};
 
 use crate::authd::{AsRoot, Authd, Line};
 use crate::desk::Conn;
 use crate::jobs::Order;
 use crate::outbox::Outbox;
-use crate::process::{Process, Processes, Start, attend, thread};
+use crate::process::{Process, Processes, Start, attend, file_job, thread};
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
 use crate::service::{Does, Heard, Now, Service};
 use crate::trash::Trash;
 
+/// Where docd keeps what it writes down, in the person's home.
+const STATE: &str = ".local/state/files";
+/// What timed(8) says of the clock.
+const CLOCK: &str = "/system/live/timed/status";
 /// How many connections there are at the most.
 const CONNS_MAX: usize = 64;
 /// How many events wait at the most before those who send them do.
@@ -73,6 +79,33 @@ pub struct Given {
     /// Who is at the other end of a connection: the number of the process
     /// and of its account.
     pub peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
+}
+
+impl Given {
+    /// What docd has that serves the files of `person`, whom it runs as,
+    /// with authd at `authd`.
+    #[must_use]
+    pub fn of(person: Person, authd: &Path) -> Given {
+        let home = Path::new(&person.home);
+        let state = home.join(STATE);
+        let trash = Trash {
+            person: person.clone(),
+            known: state.join("trash.json"),
+            settings: (files::SYSTEM.into(), home.join(files::PERSONAL)),
+            clock: CLOCK.into(),
+        };
+        Given {
+            person,
+            state,
+            trash,
+            authd: Authd::at(authd),
+            start: Box::new(file_job),
+            peer: |stream| {
+                let process = u32::try_from(lineage::peer(stream)?).unwrap_or_default();
+                Ok((process, net::peer_user(stream)?))
+            },
+        }
+    }
 }
 
 /// What comes to the one thread.
