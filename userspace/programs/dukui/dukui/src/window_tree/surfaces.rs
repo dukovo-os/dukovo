@@ -92,16 +92,13 @@ impl WindowTree {
     pub(crate) fn focus_dialog(&mut self, layer: &[usize]) {
         let Some(root) = self.root.as_ref() else { return };
         let Some(top) = focus::node_at(root, layer) else { return };
-        let (mut marked, mut field, mut first) = (None, None, None);
+        let (mut field, mut first) = (None, None);
         focus::walk(top, &mut layer.to_vec(), &mut |node, path| {
             let focus = focus::focusable(node);
             if focus == Focus::None {
                 return;
             }
             first.get_or_insert_with(|| path.to_vec());
-            if node.modifiers.initial_focus {
-                marked.get_or_insert_with(|| path.to_vec());
-            }
             let types = node.state.as_ref().is_some_and(|widget| widget.text_input().is_some());
             if focus == Focus::Stop && types {
                 field.get_or_insert_with(|| path.to_vec());
@@ -116,6 +113,7 @@ impl WindowTree {
             });
         // A dialog with nothing to focus takes the focus from the window
         // all the same: what the person types is not the window's.
+        let marked = self.marked_within(layer);
         self.set_focus(marked.or(field).or(default).or(first));
     }
 

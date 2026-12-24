@@ -1205,6 +1205,13 @@ impl WindowHost {
         self.surfaces.open().rev().find(|(_, layer)| layer.takes_input()).map(|(index, _)| index)
     }
 
+    /// Whether the last opened surface that takes input is a menu.
+    pub(super) fn a_menu_takes_input(&self) -> bool {
+        self.last_taking_input()
+            .and_then(|index| self.surfaces.get(index))
+            .is_some_and(Layer::is_menu)
+    }
+
     /// Whether the focused widget is sent Escape before the last opened
     /// surface that takes input closes: when the focus is in that
     /// surface, or stays with the widget that shows it, as a combo box's

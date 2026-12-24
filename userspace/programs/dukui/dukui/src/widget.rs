@@ -221,6 +221,13 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// The child that the focus goes to first where it is asked for the
+    /// whole of it, as by `cx.focus`: a table's rows, which its headers
+    /// come before.
+    fn entry(&self) -> Option<usize> {
+        None
+    }
+
     /// Whether it keeps which widget under it had the focus last, as a
     /// group does of its items: a column of a column browser.
     fn remembers_focus(&self) -> bool {

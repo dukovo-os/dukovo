@@ -49,6 +49,7 @@ enum Files {
     Sort(Sorts<Order>),
     Layout(ColumnLayout),
     Reveal(u32),
+    Focus,
 }
 
 impl Commands for Files {
@@ -58,6 +59,7 @@ impl Commands for Files {
             Files::Sort(_) => "files.sort",
             Files::Layout(_) => "files.layout",
             Files::Reveal(_) => "files.reveal",
+            Files::Focus => "files.focus",
         }
     }
 
@@ -75,6 +77,7 @@ impl Commands for Files {
 struct Options {
     app_layout: bool,
     single_sort: bool,
+    quiet_header: bool,
     sections: bool,
     /// Three hundred files, named `f001` and on, instead of three.
     many: bool,
@@ -83,6 +86,8 @@ struct Options {
     /// Whether the columns are so many pixels wide, all but the first, and
     /// leave when the table is narrow: the owner first, then the size.
     leaves: bool,
+    /// Whether the table has the focus when the window opens.
+    starts: bool,
 }
 
 struct Folder {
@@ -196,6 +201,9 @@ impl Component for Folder {
         if self.options.single_sort {
             files = files.single_sort();
         }
+        if self.options.quiet_header {
+            files = files.quiet_header();
+        }
         if self.options.sections {
             let mut grouped = files.sections(Folder::sections, |_: &Folder, section: &u8| {
                 text(format!("Group {section}"))
@@ -205,7 +213,8 @@ impl Component for Folder {
             }
             return grouped.accessible_name(Text::verbatim("Files")).id("files");
         }
-        files.accessible_name(Text::verbatim("Files")).id("files")
+        let files = files.accessible_name(Text::verbatim("Files")).id("files");
+        if self.options.starts { files.initial_focus() } else { files }
     }
 
     fn run(&mut self, command: Files, cx: &mut Cx<Folder>) {
@@ -218,6 +227,7 @@ impl Component for Folder {
             }
             Files::Layout(layout) => self.layout = layout,
             Files::Reveal(id) => cx.reveal("files", id),
+            Files::Focus => cx.focus("files"),
         }
     }
 }
@@ -355,6 +365,16 @@ fn shift_click_adds_a_column_as_the_next_key_and_flips_one_that_is_a_key() {
 fn a_table_of_one_sort_key_ignores_shift() {
     let mut app = showing(Options { single_sort: true, ..Options::default() });
     app.click_with(Role::ColumnHeader, "Size", Modifiers::SHIFT);
+    assert_eq!(sent(), [Files::Sort(Sorts::by(Order::Size))]);
+}
+
+#[test]
+fn a_quiet_header_has_room_around_its_small_title_and_sorts_as_any_does() {
+    let mut app = showing(Options { quiet_header: true, ..Options::default() });
+    let title = app.find(Role::ColumnHeader, "Size").place().expect("it shows")[3];
+    let row = app.find(Role::Row, "a.txt").place().expect("it shows")[3];
+    assert!(title > row, "{title} over rows of {row}");
+    app.click(Role::ColumnHeader, "Size");
     assert_eq!(sent(), [Files::Sort(Sorts::by(Order::Size))]);
 }
 
@@ -585,4 +605,16 @@ fn a_table_zooms_out_to_its_sections() {
     app.press("Ctrl+-");
     app.expect_none(Role::RowHeader, "a.txt");
     app.expect(Role::Heading, "Group 1");
+}
+
+#[test]
+fn a_table_that_is_given_the_focus_has_it_in_its_rows_and_not_on_a_header() {
+    for starts in [true, false] {
+        let mut app = showing(Options { starts, ..Options::default() });
+        if !starts {
+            app.run(Files::Focus);
+        }
+        app.press("End");
+        assert!(app.find(Role::Row, "c.txt").is_selected(), "starts: {starts}");
+    }
 }

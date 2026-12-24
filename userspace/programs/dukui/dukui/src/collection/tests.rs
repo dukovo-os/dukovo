@@ -763,6 +763,19 @@ fn left_folds_a_section_from_its_header_and_right_unfolds_it() {
 }
 
 #[test]
+fn a_key_with_alt_that_moves_no_row_is_left_to_the_window() {
+    let options = Options { sections: true, collapsible: true, ..Options::default() };
+    let mut app = showing(5, options);
+    app.click(Role::ListItem, "Note 2");
+    for key in ["Alt+Left", "Alt+Home", "Alt+End", "Alt+PageDown", "Alt+Enter", "Alt+Space"] {
+        app.press(key);
+        assert!(app.find(Role::Heading, "Group 0").is_expanded(), "{key}");
+        assert_eq!(selected(&mut app), [2], "{key}");
+        assert!(held().opened.is_empty(), "{key}");
+    }
+}
+
+#[test]
 fn folds_the_app_keeps_go_to_it_as_a_command() {
     let options =
         Options { sections: true, collapsible: true, app_folds: true, ..Options::default() };

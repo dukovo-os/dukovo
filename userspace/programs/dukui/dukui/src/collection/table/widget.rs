@@ -183,6 +183,11 @@ impl AnyWidget for TableWidget {
         }
     }
 
+    /// The rows, whose child comes after the header's.
+    fn entry(&self) -> Option<usize> {
+        Some(1)
+    }
+
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
         let Some(list) = cx.len().checked_sub(1) else { return room.fit(Size::new(width, 0.0)) };

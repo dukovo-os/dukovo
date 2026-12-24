@@ -347,15 +347,16 @@ impl WindowTree {
         self.set_focus(Some(target))
     }
 
-    /// The first widget within the element at `path` marked
-    /// `.initial_focus()` that takes the focus, as a page a stack shows
-    /// gives it the focus.
+    /// What the first element within the one at `path` that is marked
+    /// `.initial_focus()` gives the focus to, as a page a stack shows does:
+    /// itself, or else the first stop in it, as `cx.focus` does.
     pub(crate) fn marked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
         let node = node_at(self.root.as_ref()?, path)?;
         let mut marked = None;
         walk(node, &mut path.to_vec(), &mut |node, at| {
-            if marked.is_none() && node.modifiers.initial_focus && focusable(node) != Focus::None {
-                marked = Some(at.to_vec());
+            if marked.is_none() && node.modifiers.initial_focus {
+                let takes = focusable(node) != Focus::None;
+                marked = if takes { Some(at.to_vec()) } else { first_stop(node, at) };
             }
         });
         marked
@@ -486,14 +487,7 @@ impl WindowTree {
 
     /// The first stop within the element at `path`, itself first.
     pub(crate) fn stop_within(&self, path: &[usize]) -> Option<Vec<usize>> {
-        let node = node_at(self.root.as_ref()?, path)?;
-        let mut found = None;
-        walk(node, &mut path.to_vec(), &mut |node, at| {
-            if found.is_none() && focusable(node) == Focus::Stop {
-                found = Some(at.to_vec());
-            }
-        });
-        found
+        first_stop(node_at(self.root.as_ref()?, path)?, path)
     }
 
     pub(super) fn retained(&self, path: &[usize]) -> Option<&Retained> {
@@ -514,6 +508,23 @@ pub(crate) fn focusable(node: &Retained) -> Focus {
         return Focus::None;
     }
     node.state.as_ref().map_or(Focus::None, |widget| widget.focus())
+}
+
+/// The first stop within `node`, itself first, which is at `path`: of a
+/// widget with an [entry](crate::widget::AnyWidget::entry) the first in that.
+fn first_stop(node: &Retained, path: &[usize]) -> Option<Vec<usize>> {
+    if !node.laid.placed {
+        return None;
+    }
+    if focusable(node) == Focus::Stop {
+        return Some(path.to_vec());
+    }
+    let entry = node.state.as_ref().and_then(|widget| widget.entry());
+    let others = (0..node.children.len()).filter(|index| Some(*index) != entry);
+    entry
+        .into_iter()
+        .chain(others)
+        .find_map(|index| first_stop(node.children.get(index)?, &[path, &[index]].concat()))
 }
 
 fn gather(

@@ -28,13 +28,13 @@
 //! and its access keys do not show. The palette and the shortcuts window
 //! still open, and list what the keys reach there.
 //!
-//! Escape first hides the tooltip that shows, and is taken by that. Else
-//! it takes back a composition the focused control shows, then goes to
-//! the focus path like any key, and only when no widget took it closes
-//! the last surface opened that takes input (`surfaces.rs`): a field in
-//! a popover clears its search or drops its draft before the popover
-//! closes. A surface that has the keyboard while the focus is not in it
-//! closes first.
+//! Escape first hides the tooltip that shows, and is taken by that unless a
+//! menu is open. Else it takes back a composition the focused control
+//! shows, then goes to the focus path like any key, and only when no widget
+//! took it closes the last surface opened that takes input (`surfaces.rs`):
+//! a field in a popover clears its search or drops its draft before the
+//! popover closes. A surface that has the keyboard while the focus is not in
+//! it closes first.
 
 use std::collections::HashMap;
 use std::rc::Rc;
