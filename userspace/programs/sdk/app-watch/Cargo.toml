@@ -14,6 +14,8 @@ publish.workspace = true
 app-build = { path = "../app-build" }
 # What an app's test program is asked of its previews, and what it answers.
 dukui-host = { path = "../../dukui/dukui-host" }
+# What the tests leave of a golden picture that differs.
+dukui-render = { path = "../../dukui/dukui-render" }
 # What Git ignores of a project, by the rules of Git's own files (MIT OR
 # Unlicense).
 ignore = "0.4.34"

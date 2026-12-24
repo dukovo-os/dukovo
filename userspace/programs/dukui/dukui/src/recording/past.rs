@@ -281,6 +281,19 @@ impl Past {
         Recording { head: Arc::clone(&self.head), batches, steps: self.steps.len() }
     }
 
+    /// What was written down so far and the batch under way, for an app that
+    /// a command of that batch broke. It breaks again when it is played.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn recording_of_broken(&self) -> Recording {
+        let mut recording = self.recording();
+        if let Some(batch) = &self.batch {
+            let ran = u32::try_from(self.steps_of_batch()).unwrap_or(u32::MAX);
+            let batch = Batch { steps: ran, ..batch.clone() };
+            recording.batches.extend(serde_json::to_string(&batch).ok().map(Arc::from));
+        }
+        recording
+    }
+
     pub(crate) fn has_head(&mut self, head: Arc<Head>) {
         self.head = head;
     }

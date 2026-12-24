@@ -2,21 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A failed run: the fewest steps that still fail, found by leaving out
-//! ever smaller parts of them, printed as a test to paste.
+//! ever smaller parts of them, printed as a test to paste and left as a
+//! recording to play.
 
 use std::fmt::Write as _;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use dukui_render::kept::{Kind, shown};
 
 use super::checks::Failure;
 use super::steps::Step;
 use super::{Explore, trial};
+use crate::Recording;
 use crate::encoding::Diagnostic;
-use crate::testing::TestApp;
+use crate::testing::{TestApp, left};
 
 /// The most runs a failure is shrunk with.
 const TRIES_MOST: usize = 200;
 
-/// The message of a failed run: the failure, the seed, and the steps.
+/// The message of a failed run: the failure, the seed, the steps, and the
+/// recording, which is left for `dukovo replay`.
 pub(super) fn failure(explore: &mut Explore, failure: Failure, steps: Vec<Step>) -> String {
     let after = steps.len();
     let (failure, steps, which) = shrink(explore, failure, steps);
@@ -36,7 +43,22 @@ pub(super) fn failure(explore: &mut Explore, failure: Failure, steps: Vec<Step>)
         let _ = writeln!(out, "        {},", code(step));
     }
     out.push_str("    ])); // and the failing test's `.check(..)`\n}\n");
+    if let Some(recording) = &failure.recording {
+        out.push_str(&match leave(recording, &left::folder(Kind::Recordings), &left::test()) {
+            Ok(file) => format!("\n`dukovo replay {}` plays them.\n", shown(&file).display()),
+            Err(why) => format!("\nNo recording of them could be left: {why}\n"),
+        });
+    }
     out
+}
+
+/// Writes `recording`, of the test `test`, to a file in `folder`, and gives
+/// its path.
+fn leave(recording: &Recording, folder: &Path, test: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let file = folder.join(format!("{}.recording", test.replace("::", "-")));
+    recording.save(&file)?;
+    Ok(file)
 }
 
 /// The step as a test writes it.

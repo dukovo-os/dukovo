@@ -429,6 +429,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "app-build",
  "dukui-host",
+ "dukui-render",
  "ignore",
  "libc",
  "notify",

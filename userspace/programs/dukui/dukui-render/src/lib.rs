@@ -11,9 +11,11 @@
 //! the SIMD paths apps use stay within a step a channel of it (ADRs 1029
 //! and 1051). Text is drawn from a cache of each glyph's coverage, in gray
 //! or LCD ([`glyph`]); the system's icons are read from their SVG files and
-//! drawn as shapes ([`icon`]). This crate depends on no other DukUI or
-//! Dukovo crate, so it builds and is tested the same on the Linux, Windows
-//! and macOS hosts. Apps reach its types through `dukui`.
+//! drawn as shapes ([`icon`]). Two pictures of a window are compared here
+//! too ([`picture`]), for the tests of apps and what reads what those leave
+//! ([`kept`]). This crate depends on no other DukUI or Dukovo crate, so it
+//! builds and is tested the same on the Linux, Windows and macOS hosts. Apps
+//! reach its types through `dukui`.
 #![forbid(unsafe_code)]
 
 pub mod color;
@@ -28,9 +30,11 @@ pub mod gpu;
 pub mod gradient;
 pub mod icon;
 pub mod image;
+pub mod kept;
 pub mod layer;
 pub mod motion;
 pub mod painter;
+pub mod picture;
 pub mod scene;
 pub mod stroke;
 pub mod tiles;
