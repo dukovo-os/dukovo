@@ -93,6 +93,7 @@ impl Given {
             known: state.join("trash.json"),
             settings: (files::SYSTEM.into(), home.join(files::PERSONAL)),
             clock: CLOCK.into(),
+            turn: Arc::default(),
         };
         Given {
             person,
@@ -397,9 +398,12 @@ impl Outside {
                 let Some(program) = self.programs.get(&conn) else { return };
                 let (outbox, trash) = (program.outbox.clone(), self.trash.clone());
                 self.aside(move |to| {
-                    trash.list(&System, |rows| {
+                    let listed = trash.list(&System, now().wall.0, |rows| {
                         outbox.put_in_turn(&Answered { id, answer: Answer::Trashed(rows) });
                     });
+                    if let Err(why) = listed {
+                        report(&format!("since when files are in the Trash is not kept: {why}"));
+                    }
                     send(to, Heard::Listed { conn, id });
                 });
             }

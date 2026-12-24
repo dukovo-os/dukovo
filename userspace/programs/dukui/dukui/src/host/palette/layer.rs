@@ -214,7 +214,8 @@ impl AnyWidget for RootWidget {
     /// The title bar's content stands on the lower edge of a bar that is
     /// shared, or takes its height from the window's top. The notice takes
     /// its height from the window's foot. The app has the rest, with the
-    /// dock over its own foot, and each surface's layer the whole window.
+    /// dock floating over the middle of its own foot, and each surface's
+    /// layer the whole window.
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
             if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }

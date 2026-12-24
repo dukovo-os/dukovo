@@ -7,6 +7,8 @@
 # The parts of the window.
 atlas-sidebar = Places
 atlas-favorites = Favorites
+# Under Favorites while there are none.
+atlas-no-favorites = Drag a folder here to keep it close
 atlas-add-favorite = Add this folder to Favorites
 atlas-drop-favorite = Add to Favorites
 # A folder of the home that was not there before.
@@ -24,6 +26,7 @@ atlas-close-tab = Close { $name }
 atlas-steps-above = The folders above
 atlas-folders-in = Folders in { $name }
 atlas-places = Places
+atlas-drives = Drives
 atlas-address-nothing = Type where to go, such as ~/documents
 atlas-address-no-folder = Atlas cannot open addresses that begin with “{ $kind }”
 atlas-address-not-connected = The folders of { $computer } are not attached here
@@ -55,6 +58,10 @@ atlas-free-label = Free
 atlas-free = { $free } of { $all }
 
 atlas-fact = { $fact }:
+# Beside the folder that something in the Trash was in.
+atlas-was-in = Was in
+# A folder, by the folders it is in.
+atlas-within = { $above } / { $name }
 atlas-you = You
 atlas-you-change = can change it
 atlas-you-read = can only read it
@@ -180,10 +187,10 @@ atlas-ask-trash = { $count ->
 atlas-ask-no-undo = This cannot be undone.
 atlas-ask-empty = Empty the Trash?
 atlas-ask-empty-drive = Empty the Trash on { $drive }?
-atlas-ask-empty-count = { $count ->
-    [one] One item is deleted for good. This cannot be undone.
-   *[other] { $count } items are deleted for good. This cannot be undone.
-}
+# What is in the Trash: "5 items, 1.3 GB, SANDISK’s among them".
+atlas-ask-empty-size = { $items }, { $size }
+atlas-ask-empty-all = { $what }. This cannot be undone.
+atlas-ask-empty-drives = { $what }, { $drives }’s among them. This cannot be undone.
 atlas-ask-open-many = { $count ->
     [one] Open { $count } item?
    *[other] Open { $count } items at once?

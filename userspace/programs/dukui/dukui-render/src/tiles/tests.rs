@@ -9,7 +9,7 @@ use vello_common::fearless_simd::Level;
 use vello_common::kurbo::{BezPath, Circle, Point, Rect, RoundedRect, Shape as _};
 use vello_common::peniko::{self, Fill as FillRule};
 
-use super::{PixelRect, Pixels, Renderer, TileWorkers, parts_of};
+use super::{PixelRect, Pixels, Renderer, TILE, TileWorkers, parts_of};
 use crate::glyph::tests::run;
 use crate::glyph::{Antialias, Subpixel};
 use crate::scene::{BlendMode, Bounds, Brush, Fill, Geometry, GroupKind, Scene, Shadow};

@@ -127,7 +127,7 @@ impl Atlas {
             "computer" => at(Where::Computer),
             "trash" => at(Where::Trash),
             "empty-trash" => {
-                let question = Some(Question::Empty { drive: None, count: None });
+                let question = Some(Question::Empty { drive: None, there: None });
                 Atlas { question, ..at(Where::Trash) }
             }
             _ => return None,

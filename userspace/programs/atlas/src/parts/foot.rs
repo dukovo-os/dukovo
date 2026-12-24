@@ -75,10 +75,16 @@ fn keyed(lines: impl Iterator<Item = dukui::Words>) -> Element<AtlasCommand> {
 
 fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let facts = [Column::Changed, Column::Made, Column::Size];
-    let facts = facts.into_iter().filter_map(|column| {
+    let of_file: &[_] = &[Column::Changed, Column::Made, Column::Size];
+    let thrown: &[_] = &[Column::From, Column::Deleted, Column::Size, Column::Goes];
+    let facts = if item.trashed.is_some() { thrown } else { of_file };
+    let facts = facts.iter().filter_map(|&column| {
         let value = words::cell(item, column, &common, atlas.now)?;
-        Some((words::label(column), value))
+        let label = match column {
+            Column::From => t!("atlas-was-in"),
+            _ => words::label(column),
+        };
+        Some((label, value))
     });
     let may = words::may(item).map(|may| (t!("atlas-you"), may));
     let picture = cells::icon_of(atlas, list, item, ICON);

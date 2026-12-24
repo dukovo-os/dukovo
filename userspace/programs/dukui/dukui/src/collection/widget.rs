@@ -347,7 +347,6 @@ impl ListWidget {
                 items: self.entries.section_items(section).len(),
                 folded: (!matches!(self.source.folds(), Folds::Never))
                     .then(|| self.entries.folded(section)),
-                selects: self.source.selecting().headers,
             },
         }
     }
@@ -1123,8 +1122,8 @@ impl AnyWidget for ListWidget {
         if self.index.zoom.out {
             return self.paint_zoomed(cx, painter);
         }
-        // The render thread moves what scrolls down.
         if self.entries.len() == 0 || self.sideways.on {
+            // The render thread moves only what scrolls down.
             return self.paint_flat(cx, painter);
         }
         cx.scrolling(

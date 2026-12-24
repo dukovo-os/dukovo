@@ -15,7 +15,8 @@ use crate::layout::{Length, Vector};
 use crate::testing::{Ending, TestApp};
 use crate::widget::Direction;
 use crate::{
-    App, Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text,
+    App, Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Text, button,
+    col, text,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -651,6 +652,74 @@ fn the_handle_of_a_nested_split_moves_its_own_panes_alone() {
     let (outer_after, inner_after) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
     assert_eq!(outer_after, outer, "the outer divider stays");
     assert_eq!(inner_after, inner + 20, "the inner divider follows the pointer");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Side {
+    Cross,
+    Stay,
+}
+
+impl Commands for Side {
+    fn id(&self) -> &'static str {
+        match self {
+            Side::Cross => "side.cross",
+            Side::Stay => "side.stay",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Side::Cross => Attributes::new().shortcuts(&["F6"]),
+            Side::Stay => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Side::Cross => "Cross",
+            Side::Stay => "Stay",
+        }))
+    }
+}
+
+/// Two panes and a command of the app's own for F6, which can run once.
+struct Sides {
+    crossed: bool,
+}
+
+impl Component for Sides {
+    type Command = Side;
+
+    fn view(&self) -> Element<Side> {
+        split([
+            pane(button(Side::Cross)).min_width(60.0).into_element(),
+            pane(button(Side::Stay)).min_width(60.0).into_element(),
+        ])
+        .into_element()
+    }
+
+    fn run(&mut self, command: Side, _: &mut Cx<Sides>) {
+        self.crossed |= command == Side::Cross;
+    }
+
+    fn command_state(&self, command: &Side) -> CommandState {
+        match command {
+            Side::Cross if self.crossed => CommandState::unavailable(Text::verbatim("Done.")),
+            _ => CommandState::available(),
+        }
+    }
+}
+
+#[test]
+fn f6_is_the_apps_while_a_command_of_its_that_can_run_has_it() {
+    let mut app = TestApp::showing(Sides { crossed: false });
+    app.resize(601, 300);
+    app.settle();
+    app.press("F6");
+    assert_eq!(app.focused().unwrap().text(), "Cross", "the focus stays, as the command ran");
+    app.press("F6");
+    assert_eq!(app.focused().unwrap().text(), "Stay");
 }
 
 /// Two splits of one shape, one above the other and the lower one narrower.

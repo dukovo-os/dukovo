@@ -218,8 +218,7 @@ pub fn build(
         if let Err(err) = root.stat(path) {
             match when_missing(path, place.write, optional) {
                 Missing::Make => {
-                    let owner = account.filter(|_| place.write && path != live);
-                    way::make(root, path, owner)?;
+                    way::make(root, path, account.filter(|_| place.write && path != live))?;
                 }
                 Missing::LeaveOut => {
                     if !optional {

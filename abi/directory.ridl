@@ -630,7 +630,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 22 {
+interface directory = 0x000b version 23 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1606,7 +1606,7 @@ interface directory = 0x000b version 22 {
     /// one mounted by `mount`. With `owner` 0xffffffff, which is no user's
     /// number, it is everyone's: user 0's with mode 0777. Any other
     /// filesystem, which keeps its own owners, fails with
-    /// invalid_argument. (Since version 20, ADR 1223.)
+    /// invalid_argument. (Since version 23, ADR 1223.)
     method mount_owned = 69 (path: in bytes, filesystem: in bytes, source: u32, flags: MountFlags,
                              owner: u32) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, no_memory,
@@ -1618,7 +1618,7 @@ interface directory = 0x000b version 22 {
     /// name that differs from the file's own only in its case is not in
     /// the way on a filesystem that takes the two for one. Fails with
     /// not_supported on a filesystem a program serves that cannot promise
-    /// it. (Since version 20, ADR 1236.)
+    /// it. (Since version 23, ADR 1236.)
     method rename_new = 70 (from: in bytes, to_dir: slot, to: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, no_memory,
                 bad_address, not_found, exists, not_directory, read_only, no_space, quota_exceeded,

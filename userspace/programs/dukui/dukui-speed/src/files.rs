@@ -22,7 +22,7 @@ const HOME: [&str; 6] = ["Desktop", "Documents", "Downloads", "Music", "Pictures
 const IN_HOME: u32 = 60;
 
 /// The date of the oldest file: the start of 2016.
-const OLDEST: Duration = Duration::from_secs(1_451_606_400);
+const OLDEST: Duration = Duration::from_hours(403_224);
 
 /// The time from the oldest to the newest: ten years.
 const YEARS: u64 = 10 * 365 * 24 * 60 * 60;

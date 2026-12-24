@@ -467,6 +467,8 @@ fn a_rename_that_replaces_nothing_is_the_programs_to_make() {
     }
     assert!(dir.lookup("moved").is_ok());
     drop((there, moving, dir, root));
+    drop(fs);
+    server.join().unwrap();
 }
 
 #[test]

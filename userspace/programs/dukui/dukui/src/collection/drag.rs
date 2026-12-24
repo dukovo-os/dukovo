@@ -14,9 +14,10 @@
 //! middle half of a row is `On` it, and an `.accepts` that refuses a drop
 //! onto that row is asked again about the place between rows the same
 //! point is nearest, as a file list takes a drop onto a folder row but
-//! not onto a file. The insertion line, 2 logical pixels tall, or the
-//! outline around a row or a cell is what the window draws for the
-//! place's highlight.
+//! not onto a file. A collection of `.unordered_drops` has no places
+//! between its rows: what no row takes goes to the whole of it. The
+//! insertion line, 2 logical pixels tall, or the outline around a row or a
+//! cell is what the window draws for the place's highlight.
 //!
 //! The options are kept as the builder is written, with their types
 //! hidden, and become the element's drag modifiers when the builder is
@@ -32,7 +33,7 @@ use crate::Keys;
 use crate::Uses;
 use crate::drag::{
     AcceptSource, DragData, DragSource, DropData, DropOffer, DropOperation, DropPlace, DropSpec,
-    PreviewSource, WordsSource, accept_source, words_source,
+    PlaceAny, PreviewSource, WordsSource, accept_source, words_source,
 };
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
@@ -77,6 +78,9 @@ pub(crate) struct Dragger {
     secondary: bool,
     drop: Option<DropSpec>,
     accepts: Option<Rc<dyn AcceptSource>>,
+    /// Whether a drop goes onto a row or to the whole collection, never
+    /// between two rows.
+    unordered: bool,
     /// The operations the collection supports as a target; all three
     /// when not given.
     operations: Option<Vec<DropOperation>>,
@@ -136,6 +140,16 @@ impl Dragger {
         method: impl Fn(&T, &DropOffer) -> Option<DropOperation> + 'static,
     ) {
         self.accepts = Some(accept_source(method));
+    }
+
+    /// Takes drops onto a row or onto the whole, not between two rows.
+    pub(crate) fn unordered(&mut self) {
+        self.unordered = true;
+    }
+
+    /// Whether a drop may go between two rows.
+    pub(crate) fn drops_in_order(&self) -> bool {
+        !self.unordered
     }
 
     /// The operations the collection supports as a target.
@@ -317,16 +331,26 @@ impl ListWidget {
     pub(super) fn drop_place_at(&self, point: Point) -> Option<DropPlace> {
         let snapshot = self.snapshot.as_ref()?;
         let on_rows = self.source.drops_on_rows();
-        let (spot, highlight) = self.drop_spot(point, on_rows)?;
+        let in_order = self.source.drops_in_order();
+        // With no place found the drop goes to the whole of the widget.
+        let (spot, highlight) = if in_order {
+            self.drop_spot(point, on_rows)?
+        } else {
+            self.row_spot(point).filter(|_| on_rows)?
+        };
         let place = self.source.place_of(snapshot, spot)?;
         let Spot::On(item) = spot else {
             return Some(DropPlace { place, highlight, spring: None, onto: None, between: None });
         };
-        let between = (self.source.grid().is_none())
-            .then(|| self.drop_spot(point, false))
-            .flatten()
-            .filter(|(between, _)| *between != spot)
-            .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line)));
+        let between = if in_order {
+            (self.source.grid().is_none())
+                .then(|| self.drop_spot(point, false))
+                .flatten()
+                .filter(|(between, _)| *between != spot)
+                .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line)))
+        } else {
+            Some((PlaceAny::default(), Rect::new(Point::default(), self.outer())))
+        };
         let springs = self.source.springs() || self.opens(item);
         let spring = springs.then(|| self.source.item_key(snapshot, item));
         let onto = self.part_of(item);
@@ -439,6 +463,15 @@ impl ListWidget {
             Band::Below => Some((self.after(row), line(top + height))),
             Band::Middle => Some((Spot::On(row), self.placed(self.entry_area(at)))),
         }
+    }
+
+    /// The spot on the row, or the grid's cell, at `point`, however near
+    /// its edge, and the rectangle drawn for it.
+    fn row_spot(&self, point: Point) -> Option<(Spot, Rect)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let (Entry::Item(row), cell) = self.under(point)? else { return None };
+        let item = self.source.item_of(snapshot, row, cell);
+        Some((Spot::On(item), self.item_place(row, cell)?))
     }
 
     /// The spot just after the item `row`: before the next one in its

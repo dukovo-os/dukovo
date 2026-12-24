@@ -207,7 +207,7 @@ impl WorkWindow {
         match step {
             // The new job stands for what was left: the old row has said its
             // part. A job tells its end after its number.
-            Step::Job(_) | Step::Ended(_) => {
+            Step::Job(_) | Step::GoesOn | Step::Ended(_) => {
                 let note = self.notes.entry(job).or_default();
                 if !std::mem::replace(&mut note.tried, true) {
                     self.say(job, Saying::Seen, cx);

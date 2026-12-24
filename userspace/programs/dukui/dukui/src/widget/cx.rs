@@ -489,14 +489,12 @@ impl PaintCx<'_> {
         layered: impl FnOnce(&PaintCx<'_>, &mut Painter<'_>, &Scrolls),
         flat: impl FnOnce(&PaintCx<'_>, &mut Painter<'_>),
     ) {
-        let walk = PaintWalk { layers: None, ..*self.walk };
+        let layers = self.walk.layers.filter(|layers| !layers.flat(self.serial, self.bounds));
+        let walk = PaintWalk { layers: None, over: layers, ..*self.walk };
         let cx = PaintCx { walk: &walk, ..*self };
-        match self.walk.layers {
-            Some(layers) if !layers.flat(self.serial, self.bounds) => layered(&cx, painter, layers),
-            _ => {
-                let walk = PaintWalk { over: None, ..walk };
-                flat(&PaintCx { walk: &walk, ..*self }, painter);
-            }
+        match layers {
+            Some(layers) => layered(&cx, painter, layers),
+            None => flat(&cx, painter),
         }
     }
 
@@ -593,19 +591,18 @@ impl PaintCx<'_> {
     /// Draws `draw` over the widget's scroll layer, within `area` of the
     /// window: what the widget draws into `painter` is under the rows it
     /// drew into that layer. It is called after the layer was made. Where
-    /// the window has no layers, `draw` goes into `painter`. `serial` is the
+    /// the widget has no layer, `draw` goes into `painter`. `serial` is the
     /// number of the node drawn so, which keys its layer.
     pub(crate) fn paint_over(
         &self,
         painter: &mut Painter<'_>,
-        (serial, area): (u64, Rect),
+        over: (u64, Rect),
         draw: impl FnOnce(&mut Painter<'_>),
     ) {
-        let Some(scrolls) = self.walk.over else {
-            draw(painter);
-            return;
-        };
-        scrolls.push_over(|after| painting::still_layer(self.scale(), serial, after, area, draw));
+        match self.walk.over {
+            Some(scrolls) => scrolls.push_over(self.scale(), over, draw),
+            None => draw(painter),
+        }
     }
 
     /// The layout data of child `index`, which its parent reads.

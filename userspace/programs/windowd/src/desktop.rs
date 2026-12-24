@@ -2128,9 +2128,11 @@ where
         // as asking for its menu bar. It was not told of a key windowd kept
         // meanwhile, so it loses the keyboard before Alt comes up, and hears
         // of no Alt let go. One with a menu open keeps the keyboard while
-        // the menu holds it, and hears of it.
+        // the menu holds it, and hears of it. A panel of desktopd's has no
+        // menu bar, and would close.
         let had = keyboard.current_focus();
-        let spent = keys::is_alt(code) && !pressed && std::mem::take(&mut self.alt_used);
+        let used = keys::is_alt(code) && !pressed && std::mem::take(&mut self.alt_used);
+        let spent = used && self.shell.panel_with_keys().is_none();
         if spent {
             keyboard.set_focus(&mut self.shell, None, SERIAL_COUNTER.next_serial());
         }

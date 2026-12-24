@@ -62,8 +62,8 @@ pub(crate) struct PaintWalk<'e> {
     /// the window's draw so and nothing above moves, fades, turns or cuts
     /// them.
     pub(crate) elements: Option<&'e Lifting>,
-    /// Where a list puts what it draws over its rows, which are in a layer
-    /// over the window's scene ([`PaintCx::paint_over`]).
+    /// The window's layers for a list or a scroll that draws into one, so
+    /// that what it draws over its rows goes over that ([`PaintCx::paint_over`]).
     pub(crate) over: Option<&'e Scrolls>,
     /// What moving elements show at the time the window is drawn for,
     /// and the elements leaving.
@@ -79,10 +79,11 @@ pub(crate) struct PaintWalk<'e> {
 impl PaintWalk<'_> {
     /// How many layers were made so far, of each kind.
     pub(super) fn layers_made(&self) -> [usize; 3] {
+        let scrolls = self.layers.or(self.over);
         [
-            self.layers.map_or(0, |layers| layers.views.borrow().len()),
+            scrolls.map_or(0, Scrolls::count),
             self.elements.map_or(0, |elements| elements.layers.borrow().len()),
-            self.over.map_or(0, |scrolls| scrolls.over_rows.borrow().len()),
+            scrolls.map_or(0, |scrolls| scrolls.over_rows.borrow().len()),
         ]
     }
 
@@ -100,6 +101,8 @@ impl PaintWalk<'_> {
 #[derive(Default)]
 pub(crate) struct Scrolls {
     layers: RefCell<Vec<ScrollLayer>>,
+    /// What lists draw over their rows, each over the layers before it.
+    over_rows: RefCell<Vec<ElementLayer>>,
     /// Each list and scroll that takes a layer, with where its view is in
     /// the window and whether something is drawn over it.
     views: RefCell<Vec<(u64, Rect, bool)>>,
@@ -108,8 +111,6 @@ pub(crate) struct Scrolls {
     flat: HashSet<u64>,
     /// How much the elements inside the one being painted drew.
     inside: Cell<usize>,
-    /// What lists draw over their rows, each in a layer that stays.
-    over_rows: RefCell<Vec<ElementLayer>>,
 }
 
 impl Scrolls {
@@ -133,16 +134,21 @@ impl Scrolls {
         self.layers.borrow_mut().push(layer);
     }
 
+    /// Adds what `draw` draws within `area` of the window, at `scale`, over
+    /// the layers there are. `serial` keys it.
+    pub(crate) fn push_over(
+        &self,
+        scale: f64,
+        (serial, area): (u64, Rect),
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        let layer = still_layer(scale, serial, self.count(), area, draw);
+        self.over_rows.borrow_mut().push(layer);
+    }
+
     /// How many layers there are so far.
     fn count(&self) -> usize {
         self.layers.borrow().len()
-    }
-
-    /// Adds the layer `make` gives, over the lists' and scrolls' layers there
-    /// are so far, whose number it is told.
-    pub(crate) fn push_over(&self, make: impl FnOnce(usize) -> ElementLayer) {
-        let layer = make(self.count());
-        self.over_rows.borrow_mut().push(layer);
     }
 
     /// Paints an element at `place` in the window with `paint`, and counts
@@ -171,7 +177,7 @@ impl Scrolls {
         views.iter().filter(|(_, _, covered)| *covered).map(|(serial, _, _)| *serial).collect()
     }
 
-    /// The layers, in paint order, and what lists draw over their rows.
+    /// The layers, and what is drawn over them, both in paint order.
     pub(crate) fn into_layers(self) -> (Vec<ScrollLayer>, Vec<ElementLayer>) {
         (self.layers.into_inner(), self.over_rows.into_inner())
     }

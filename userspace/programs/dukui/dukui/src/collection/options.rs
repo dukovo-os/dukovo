@@ -215,6 +215,13 @@ macro_rules! list_options {
                 $builder { list: self.list.accepts(method), $($extra: self.$extra),* }
             }
 
+            /// Takes a drop onto an item or onto the whole, never between
+            /// two, as a list's `.unordered_drops`.
+            #[must_use]
+            pub fn unordered_drops(self) -> $builder<T, I, K, S> {
+                $builder { list: self.list.unordered_drops(), $($extra: self.$extra),* }
+            }
+
             /// The operations it supports as a drop target, as a list's
             /// `.operations`.
             #[must_use]

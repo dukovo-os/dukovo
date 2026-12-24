@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::{Commands, Subscription, Text, t};
 use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 
-pub use asking::{ask, ask_at, refused};
+pub use asking::{ask, refused};
 pub(crate) use mounts::{Mounts, is_attached_at};
 
 use crate::following::{Caller, Following};

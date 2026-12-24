@@ -28,7 +28,7 @@ use super::super::visible::Visible;
 use super::children::{ChildrenMethod, IntoTreeChildren, TreeAnswer};
 use super::flatten::{Node, Shape};
 use super::row::tree_row;
-use super::source::{ChildrenFn, Describing, Handoff, Kept, TreeSource, asked_branch};
+use super::source::{ChildrenFn, Describing, EmptyWords, Handoff, Kept, TreeSource, asked_branch};
 
 /// A tree being described: `T` is the component whose methods it calls and
 /// `K` its items' keys.
@@ -72,12 +72,15 @@ where
         rooted(move |_: &T| Items::Shared(handoff.take().unwrap_or_default()))
     };
     let describing: Describing<K> = Rc::default();
+    let empty_words: EmptyWords<T, K> = Rc::default();
     let row = {
         let (describing, children) = (Rc::clone(&describing), Rc::clone(&children));
+        let empty_words = Rc::clone(&empty_words);
         move |component: &T, node: &Node<K>| {
             let ask = || Shape::of(&children(component, &node.key));
             let branch = asked_branch(node, &describing, ask);
-            tree_row(node, branch, row(component, &node.key).into_element())
+            let empty = || empty_words.borrow().as_ref()?(component, &node.key);
+            tree_row(node, branch, row(component, &node.key).into_element(), empty)
         }
     };
     let inner = Source {
@@ -111,6 +114,7 @@ where
         children,
         handoff,
         describing,
+        empty_words,
         expansion: Kept::Widget,
         on_expand: None,
         reorder: None,
@@ -196,6 +200,14 @@ where
     #[must_use]
     pub fn empty(mut self, element: impl IntoElement<T::Command>) -> Self {
         self.source.inner.empty = Some(element.into_element());
+        self
+    }
+
+    /// What an expanded item without children says under it, in place of
+    /// "Empty": what the person can put there, say. `None` says "Empty".
+    #[must_use]
+    pub fn empty_item(self, words: impl Fn(&T, &K) -> Option<Text> + 'static) -> Self {
+        *self.source.empty_words.borrow_mut() = Some(Box::new(words));
         self
     }
 

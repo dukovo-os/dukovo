@@ -513,7 +513,7 @@ impl AnyWidget for ScrollWidget {
     }
 
     fn wants_window(&self) -> bool {
-        true
+        self.follow.is_some()
     }
 
     fn due(&self) -> Option<Duration> {

@@ -530,12 +530,11 @@ impl WindowTree {
         // later content covers where it moves keeps its place among the
         // content, painted flat until its motion ends, and a list or a
         // scroll that something is drawn over does until nothing is.
-        let (mut scene, layers, lifting, over_rows) = loop {
+        let (mut scene, (layers, over_rows), lifting) = loop {
             let (scene, layers, lifting) = self.paint_walk(stamps);
             let (elements, scrolls) = (lifting.covered(), layers.covered());
             if elements.is_empty() && scrolls == self.flat_scrolls {
-                let (layers, over_rows) = layers.into_layers();
-                break (scene, layers, lifting, over_rows);
+                break (scene, layers.into_layers(), lifting);
             }
             self.motion.held_flat.extend(elements);
             self.flat_scrolls = scrolls;
@@ -579,11 +578,11 @@ impl WindowTree {
         // A point past the edges: a window whose size is no whole number of
         // pixels is shown in the next whole one, whose last pixel is covered.
         if !self.clear {
-            let over = self.over_frame.min(window.height());
-            let past = if over > 0.0 { 0.0 } else { 1.0 };
-            let ground = Rect::new(
-                Point::new(-1.0, over - past),
-                Size::new(window.width() + 2.0, window.height() - over + past + 1.0),
+            let all = window.outset(1.0);
+            let top = if self.over_frame > 0.0 { self.over_frame } else { all.top() };
+            let ground = Rect::from_points(
+                Point::new(all.left(), top.min(all.bottom())),
+                Point::new(all.right(), all.bottom()),
             );
             painter.fill(&ground, paint::color(self.env.tokens().color(Token::Background)));
         }
@@ -602,7 +601,7 @@ impl WindowTree {
                 ring,
                 layers,
                 elements: Some(&lifting),
-                over: layers,
+                over: None,
                 motion: &self.motion,
                 over_frame: self.over_frame,
                 stamps,

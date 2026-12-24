@@ -91,11 +91,13 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             None => menu::Menu::untitled(|_| {}),
         };
         let words = t!("atlas-folders-in", name = step.words.clone());
-        let above = match &step.to {
-            Where::Folder(path) => Some(path.clone()),
-            _ => None,
+        let drives =
+            || menu::Menu::untitled(|entries| entries.push(choices(pane, drives(&common))));
+        let behind = match &step.to {
+            Where::Folder(path) => Some(arrow(pane, at + 1, words, beneath, Some(path.clone()))),
+            Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
+            Where::Administrator(_) | Where::Trash => None,
         };
-        let behind = above.map(|above| arrow(pane, at + 1, words, beneath, Some(above)));
         row(row![self::step(atlas, pane, step), behind]).key(at)
     });
     let empty = said(pane, OnAddress::Edit);
@@ -164,11 +166,15 @@ pub(super) fn first_places(common: &Common) -> Vec<(Text, &'static str, Where)> 
         let (words, icon) = name_at(&to, common.places());
         (words, icon, to)
     };
-    let drives = common.drives().all().iter().filter_map(|drive| {
-        Some((drive.words(), drive.icon(), Where::Folder(drive.path()?.to_owned())))
-    });
     let first = [named(home), named(Where::Computer)];
-    first.into_iter().chain(drives).chain([named(Where::Trash)]).collect()
+    first.into_iter().chain(drives(common)).chain([named(Where::Trash)]).collect()
+}
+
+/// The drives that can be looked into.
+fn drives(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
+    common.drives().all().iter().filter_map(|drive| {
+        Some((drive.words(), drive.icon(), Where::Folder(drive.path()?.to_owned())))
+    })
 }
 
 /// The steps that the row has no room for, the nearest first.

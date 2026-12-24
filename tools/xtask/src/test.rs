@@ -2268,7 +2268,8 @@ fn needs_dukui_programs(case: &Case) -> bool {
     case.disks.iter().any(|disk| {
         matches!(
             disk.fat,
-            DUKUI_FILES
+            DESKTOP_RESTART_FILES
+                | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
                 | DUKUI_INPUT_FILES
@@ -13999,6 +14000,23 @@ mod tests {
             })
             .count();
         assert_eq!(building, 1);
+    }
+
+    /// A test that packs the programs and is left out has its shard build
+    /// them again, for five minutes that test/times.txt knows nothing of.
+    #[test]
+    fn each_test_that_packs_the_window_tests_programs_is_counted_among_them() {
+        let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test/cases");
+        let mut packing = 0;
+        for case in all_cases() {
+            // A test with no file of its own packs nothing of theirs.
+            let file = cases.join(format!("{}.rs", case.name));
+            let code = std::fs::read_to_string(file).unwrap_or_default();
+            let packs = ["make_disk_with(", "make_disk_of("].iter().any(|made| code.contains(made));
+            assert_eq!(needs_dukui_programs(case), packs, "{}", case.name);
+            packing += usize::from(packs);
+        }
+        assert!(packing > 1, "none of the tests' files was found");
     }
 
     #[test]

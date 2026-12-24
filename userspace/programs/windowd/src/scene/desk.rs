@@ -19,7 +19,7 @@ use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Point, Rectangle};
-use window_frame::{Colour, Rect, Zoom};
+use window_frame::{Colour, Rect, Shape, Theme, Zoom};
 use window_protocols::shell::Layer;
 
 use super::{Behind, Onto, Piece, Preview, solid, window};
@@ -155,11 +155,17 @@ impl Desk<'_> {
         let asked = self.windows.output_of(screen).and_then(|screen| at_rest(screen, placed));
         let copy = asked.and_then(|asked| {
             let lies = asked.lies(there.place(framed.frame().loc), onto.zoom);
-            self.behind.panels.copies.piece(&asked, lies, lies, (there.strength, onto.pictured))
+            let strength = (there.strength, onto.pictured);
+            let copy = self.behind.panels.copies.piece(&asked, lies, lies, strength)?;
+            Some((copy, lies))
         });
-        let Some(copy) = copy else { return window(renderer, framed, there, line, pieces) };
+        let Some((copy, lies)) = copy else { return window(renderer, framed, there, line, pieces) };
         pieces.push(copy);
-        // What a frame of glass draws around its box is not in the copy.
+        // What a frame draws around its box is not in the copy: the line,
+        // and for one of glass the shadow and the light around it.
+        if line.is_some() && theme.pane.is_none() {
+            pieces.extend(outline(framed, theme, lies, (onto, there)));
+        }
         let on = (there.place(framed.at()), there.zoom);
         for part in framed.halo().iter().filter(|_| line.is_some()) {
             pieces.push(Piece::Own(part.laid_faint(renderer, on, there.strength)?));
@@ -289,14 +295,46 @@ fn plate(
 ) {
     let on = there.rect(framed.frame());
     let (fill, line) = framed.plate().ids();
-    // A point wide on every screen, so that it is seen.
-    let wide = onto.zoom.round().max(1.0) as i32;
+    let wide = line_width(onto);
     let around = Rectangle::new(
         on.loc - Point::from((wide, wide)),
         (on.size.w + 2 * wide, on.size.h + 2 * wide).into(),
     );
     pieces.push(filled(fill, on, color, there));
     pieces.push(filled(line, around, line_color, there));
+}
+
+/// How many pixels of the screen `onto` the line around a window is wide that
+/// shows smaller than it is: a point on every screen, so that it is seen.
+fn line_width(onto: Onto) -> i32 {
+    onto.zoom.round().max(1.0) as i32
+}
+
+/// The four sides of the line around the small picture of `framed`, which
+/// lies at `on` of the screen `onto`, where `there` has the window's frame.
+/// They leave out the corners where those are round, and in the picture.
+fn outline(
+    framed: &Framed,
+    theme: &Theme,
+    on: Rectangle<i32, Physical>,
+    (onto, there): (Onto, Onto),
+) -> impl Iterator<Item = Piece> {
+    let wide = line_width(onto);
+    let normal = framed.layout().shape == Shape::Normal;
+    let round = if normal { (f64::from(theme.radius) * there.zoom).round() as i32 } else { 0 };
+    let (across, down) = ((on.size.w - 2 * round).max(0), (on.size.h - 2 * round).max(0));
+    let (left, top) = (on.loc.x, on.loc.y);
+    let sides = [
+        ((left + round, top - wide), (across, wide)),
+        ((left + round, top + on.size.h), (across, wide)),
+        ((left - wide, top + round), (wide, down)),
+        ((left + on.size.w, top + round), (wide, down)),
+    ];
+    let color = theme.tone(framed.is_active(), framed.is_elevated()).outline;
+    let ids = framed.plate().sides().iter();
+    ids.zip(sides).map(move |(id, (corner, size))| {
+        filled(id, Rectangle::new(corner.into(), size.into()), color, there)
+    })
 }
 
 impl super::Scene<'_> {

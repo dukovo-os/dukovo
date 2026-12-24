@@ -5,25 +5,22 @@
 //! own, which is the home of the person who looks. No docd answers but where
 //! a test plays one, so that nothing here changes a file.
 
-use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use dukui::access::Role;
-use dukui::layout::Vector;
 use dukui::prelude::*;
 use dukui::testing::{Modifiers, TestApp};
-use file_kit::drives::{Drives, Room, Source};
 use file_kit::places::Where;
 
 use super::Atlas;
-use crate::commands::AtlasCommand;
 use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
 use crate::scratch::{PATIENCE, Played, Scratch};
+
+mod free_room;
+mod order;
 
 /// A home with a few folders and files.
 fn home() -> Scratch {
@@ -71,103 +68,6 @@ fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp
 /// Whether the row `name` of the column `column` is chosen.
 fn is_chosen(app: &mut TestApp, column: &str, name: &str) -> bool {
     app.within(Role::Group, column).find(Role::ListItem, name).is_selected()
-}
-
-#[test]
-fn the_free_room_is_asked_for_again_whenever_a_file_comes_in_the_folder() {
-    /// The folder with the files, and how many were in it when the room was
-    /// asked for last.
-    static LETTERS: OnceLock<String> = OnceLock::new();
-    static SEEN: AtomicUsize = AtomicUsize::new(0);
-    let room = |_: &Path| {
-        let there = fs::read_dir(LETTERS.get()?).ok()?.count();
-        SEEN.store(there, Ordering::Relaxed);
-        Some(Room { free: 1, total: 2 })
-    };
-    let home = home();
-    let letters = LETTERS.get_or_init(|| home.path("documents/letters"));
-    let list = home.path("drives.json").into();
-    let common = home.common().with_drives(Drives::from_source(Source { list, me: 0, room }));
-    let mut app = atlas_of(common, Where::Folder(home.path("documents/letters")));
-    app.expect(Role::Row, "anna.txt");
-    // What asked as the window opened can account for the first ones, and
-    // for no more.
-    for (name, all) in ["carl.txt", "dora.txt", "emil.txt", "fay.txt"].iter().zip(4..) {
-        fs::write(format!("{letters}/{name}"), "Dear").unwrap();
-        wait_for(&mut app, name, |_| SEEN.load(Ordering::Relaxed) == all);
-    }
-}
-
-#[test]
-fn the_free_room_is_asked_for_again_whenever_somebody_looks_at_the_drives() {
-    /// What another program left free, and what Atlas was told last.
-    static FREE: AtomicU64 = AtomicU64::new(0);
-    static TOLD: AtomicU64 = AtomicU64::new(0);
-    let room = |_: &Path| {
-        let free = FREE.load(Ordering::Relaxed);
-        TOLD.store(free, Ordering::Relaxed);
-        Some(Room { free, total: 100 })
-    };
-    let home = home();
-    let list = home.path("drives.json").into();
-    let common = home.common().with_drives(Drives::from_source(Source { list, me: 0, room }));
-    let mut app = atlas_of(common, Where::Computer);
-    app.run(AtlasCommand::OpenTab(Where::Computer));
-    let mut told_after = |what, look: fn(&mut TestApp)| {
-        // What asked before can account for the first answer, and for no more.
-        for _ in 0..3 {
-            let free = FREE.fetch_add(1, Ordering::Relaxed) + 1;
-            look(&mut app);
-            wait_for(&mut app, what, |_| TOLD.load(Ordering::Relaxed) == free);
-        }
-    };
-    told_after("the drives in another tab", |app| app.press("ctrl+tab"));
-    told_after("the properties of a drive", |app| {
-        app.press("home");
-        app.press("alt+enter");
-        app.window(1);
-        app.press("escape");
-    });
-    told_after("the person came back", TestApp::go_and_come_back);
-}
-
-/// A home with a folder "many", in which files made later have later names.
-fn many() -> Scratch {
-    let home = Scratch::new();
-    for number in 0..200_u64 {
-        let name = format!("many/{number:03}.txt");
-        home.write(&name, "");
-        let file = fs::File::options().write(true).open(home.path(&name)).unwrap();
-        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_hours(1 + number)).unwrap();
-    }
-    home
-}
-
-/// Whether the file `name` is the first that shows, below the names of the
-/// columns.
-fn is_first_in_sight(app: &mut TestApp, name: &str) -> bool {
-    if !app.find(Role::Table, "").items().iter().any(|row| row == name) {
-        return false;
-    }
-    let header = app.find(Role::ColumnHeader, "Name").place();
-    let row = app.find(Role::Row, name).place();
-    header.zip(row).is_some_and(|([_, header, _, height], [_, row, _, _])| {
-        (0..2 * height).contains(&(row - header - height))
-    })
-}
-
-#[test]
-fn a_folder_that_is_put_in_another_order_shows_what_is_first_in_it() {
-    let home = many();
-    let mut app = atlas(&home, "many");
-    app.expect(Role::Row, "000.txt");
-    app.click(Role::ColumnHeader, "Changed");
-    wait_for(&mut app, "the newest is not first", |app| is_first_in_sight(app, "199.txt"));
-    // From another place in the list too.
-    app.scroll(Role::Row, "190.txt", Vector::new(0.0, 2_000.0));
-    assert!(!is_first_in_sight(&mut app, "199.txt"));
-    app.click(Role::ColumnHeader, "Name");
-    wait_for(&mut app, "the first name is not first", |app| is_first_in_sight(app, "000.txt"));
 }
 
 mod columns {
@@ -307,9 +207,13 @@ mod columns {
         app.settle();
         app.expect(Role::Group, "old");
         fs::remove_dir_all(home.path("documents/letters/old")).unwrap();
-        wait_for(&mut app, "the row of a folder that is gone stays", |app| {
-            !app.within(Role::Group, "letters").items().iter().any(|row| row == "old")
-        });
+        // The folder tells of it in its own time.
+        let begun = Instant::now();
+        while app.within(Role::Group, "letters").items().iter().any(|row| row == "old") {
+            assert!(begun.elapsed() < PATIENCE, "the row of a folder that is gone stays");
+            thread::sleep(Duration::from_millis(10));
+            app.settle();
+        }
         app.expect_none(Role::Group, "old");
     }
 }
@@ -464,35 +368,133 @@ mod gone {
     }
 }
 
-mod by_the_keys {
+mod two_folders {
+    use super::*;
+
+    #[test]
+    fn f6_goes_across_and_what_is_done_then_is_done_there() {
+        let home = home();
+        let mut app = atlas(&home, "documents/letters");
+        app.press("Ctrl+\\");
+        app.settle();
+        assert_eq!(title(&mut app), "letters | letters");
+        app.press("Alt+Up");
+        app.settle();
+        assert_eq!(title(&mut app), "letters | Documents");
+        app.press("F6");
+        app.press("Alt+Up");
+        app.press("Alt+Up");
+        app.settle();
+        assert!(title(&mut app).ends_with("| Documents"), "the other side stays");
+        assert!(!title(&mut app).starts_with("letters"));
+    }
+
+    #[test]
+    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+        let home = home();
+        let mut app = atlas(&home, "documents/letters");
+        app.resize(440, 480);
+        app.settle();
+        app.expect(Role::ColumnHeader, "Size");
+        app.expect_none(Role::ColumnHeader, "Kind");
+        app.resize(1280, 760);
+        app.settle();
+        app.expect(Role::ColumnHeader, "Kind");
+    }
+}
+
+mod dropping {
     use file_kit::work::Docd;
-    use file_work::ask::{Answer, Ask, End, Work};
+    use file_work::ask::{Ask, Work};
     use file_work::plan::{Act, Item};
-    use file_work::said::{Checked, Ended, How};
 
     use super::*;
+    use crate::scratch::done;
+
+    /// The keys of the views, and what their rows are to a reader.
+    const VIEWS: [(&str, Role); 9] = [
+        ("Ctrl+1", Role::GridCell),
+        ("Ctrl+2", Role::GridCell),
+        ("Ctrl+3", Role::GridCell),
+        ("Ctrl+4", Role::GridCell),
+        ("Ctrl+5", Role::GridCell),
+        ("Ctrl+6", Role::Row),
+        ("Ctrl+7", Role::GridCell),
+        ("Ctrl+8", Role::ListItem),
+        ("Ctrl+9", Role::ListItem),
+    ];
+
+    /// In every view of the folder `at`, once `keys` were pressed there,
+    /// drops the file `name` on the folder `onto` and looks what docd is
+    /// asked to do.
+    fn drop_in_every_view(home: &Scratch, at: &str, keys: &str, name: &str, onto: &str) {
+        let docd = Played::new(home, |ask| match ask {
+            Ask::Do(_) => vec![done(None, Vec::new())],
+            _ => Vec::new(),
+        });
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path(at)));
+        // Room for two rows of the largest icons.
+        app.resize(1400, 1200);
+        for (view, role) in VIEWS {
+            app.press(view);
+            app.press(keys);
+            app.settle();
+            // A press beside the name of a row that is not chosen draws a
+            // frame, and a second one at once opens the file.
+            app.click(role, name);
+            app.advance(Duration::from_secs(1));
+            app.drag((role, name), (role, onto));
+            let Work { act, items, .. } = loop {
+                if let Ask::Do(work) = docd.asked() {
+                    break work;
+                }
+            };
+            let path = |name: &str| home.path(&format!("{at}/{name}"));
+            assert_eq!(act, Act::Move, "{view}");
+            let expected = [Item::going(path(name), path(&format!("{onto}/{name}")))];
+            assert_eq!(items.items, expected, "{view}");
+        }
+    }
+
+    #[test]
+    fn a_file_goes_into_the_folder_it_is_dropped_on() {
+        drop_in_every_view(&home(), "documents", "Home", "plan.txt", "work");
+    }
+
+    #[test]
+    fn a_file_goes_into_the_folder_it_is_dropped_on_in_groups() {
+        let home = home();
+        home.write("downloads/new.txt", "New");
+        home.folder("downloads/kept");
+        drop_in_every_view(&home, "downloads", "Home", "new.txt", "kept");
+    }
+
+    #[test]
+    fn a_file_goes_into_the_folder_it_is_dropped_on_in_a_list_that_was_scrolled() {
+        let home = home();
+        for n in 0..300 {
+            home.folder(&format!("documents/many/n{n:03}"));
+        }
+        home.write("documents/many/z.txt", "Last");
+        drop_in_every_view(&home, "documents/many", "End", "z.txt", "n299");
+    }
+}
+
+mod by_the_keys {
+    use file_kit::work::Docd;
+    use file_work::ask::{Answer, Ask, Work};
+    use file_work::plan::{Act, Item};
+
+    use super::*;
+    use crate::scratch::done;
 
     /// Makes the folder that is asked for, as docd does.
     fn makes(ask: &Ask) -> Vec<Answer> {
         let Ask::Do(Work { act: Act::MakeFolder, items, .. }) = ask else { return Vec::new() };
         let made = items.items[0].to.clone().unwrap();
         fs::create_dir(&made).unwrap();
-        let ended = Ended {
-            how: How::Done,
-            done: 1,
-            of: 1,
-            bytes: 0,
-            stayed: 0,
-            left: 0,
-            not_kept: Vec::new(),
-            checked: Checked::No,
-        };
-        vec![Answer::Ended(Box::new(End {
-            act: Some(1),
-            ended,
-            left: Vec::new(),
-            made: vec![made],
-        }))]
+        vec![done(Some(1), vec![made])]
     }
 
     #[test]
