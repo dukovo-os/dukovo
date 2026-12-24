@@ -680,6 +680,13 @@ pub fn taskbar(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     edited(MenuName::Taskbar, groups, desktop)
 }
 
+/// The menu of an icon that the person hid from the bar, where one goes to
+/// have it back.
+#[must_use]
+pub fn hidden_icons(rules: Rules) -> Vec<Entry> {
+    joined([choose_icons(rules).into_iter().collect()])
+}
+
 /// The menu of the clock, which can show the date or, on a low bar, cannot.
 #[must_use]
 pub fn clock(desktop: &Desktop, rules: Rules, has_date: bool) -> Vec<Entry> {

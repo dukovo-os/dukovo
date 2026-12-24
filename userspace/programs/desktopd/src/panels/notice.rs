@@ -181,14 +181,19 @@ impl Notice {
     /// Has the reader say what it says, and what gives it the keyboard.
     fn announce(&self, cx: &mut Cx<Notice>) {
         let (title, why) = match &self.said {
-            Said::First(First::New) => (t!("begin"), t!("begin-says")),
-            Said::First(First::Moved) => (t!("moved"), t!("moved-rest")),
-            Said::Refused(why) => (t!("not-done"), why.clone()),
-            Said::Removed(gone) => (removed(gone), t!("own-removed")),
-            Said::OpenAgain(open) => (t!("open-again-asks"), self.were_open(open)),
+            Said::First(First::New) if self.shown("super_menu").is_none() => {
+                (t!("begin-button"), None)
+            }
+            Said::First(First::New) => (t!("begin"), Some(t!("begin-says"))),
+            Said::First(First::Moved) => (t!("moved"), Some(t!("moved-rest"))),
+            Said::Refused(why) => (t!("not-done"), Some(why.clone())),
+            Said::Removed(gone) => (removed(gone), Some(t!("own-removed"))),
+            Said::OpenAgain(open) => (t!("open-again-asks"), Some(self.were_open(open))),
         };
         cx.announce(title);
-        cx.announce(why);
+        if let Some(why) = why {
+            cx.announce(why);
+        }
         if let Some(keys) = self.shown("area") {
             cx.announce(t!("notice-key", keys = keys));
         }
@@ -216,6 +221,11 @@ impl Notice {
 
     fn says(&self) -> Element<NoticeCommand> {
         match &self.said {
+            // The Super key can be turned off, and then only the button is
+            // named.
+            Said::First(First::New) if self.shown("super_menu").is_none() => {
+                col![title(t!("begin-button"))]
+            }
             Said::First(First::New) => {
                 col![title(t!("begin")), text(t!("begin-says")).caption(), keys()].spacing(8.0)
             }
@@ -223,7 +233,11 @@ impl Notice {
                 title(t!("moved")),
                 self.shown("super_menu").map(|keys| does(&keys, t!("moved-super"))),
                 self.shown("switch").map(|keys| does(&keys, t!("moved-switch"))),
-                does("Super+W", t!("moved-overview")),
+                // The row comes under one of two names, and the line shows
+                // only where the table has it.
+                self.shown("overview")
+                    .or_else(|| self.shown("spread"))
+                    .map(|keys| does(&keys, t!("moved-overview"))),
                 text(t!("moved-rest")).caption(),
                 button(NoticeCommand::Keys),
             ]

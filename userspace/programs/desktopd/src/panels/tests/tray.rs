@@ -90,6 +90,30 @@ fn the_line_of_an_empty_part_opens_the_taskbars_page() {
 }
 
 #[test]
+fn a_hidden_icon_has_the_menu_that_brings_it_back_by_the_mouse_and_the_menu_key() {
+    for by_key in [false, true] {
+        let mut stage = two_hidden();
+        stage.app.click(Role::PopupButton, ARROW);
+        assert_eq!(stage.open(), 2);
+        stage.app.window(1);
+        stage.asked();
+        if by_key {
+            // The first icon has the keyboard as the panel opens.
+            stage.app.press("Shift+F10");
+        } else {
+            stage.app.right_click(Role::Image, VOLUME);
+        }
+        stage.app.click(Role::MenuItem, "Choose which icons show...");
+        assert_eq!(stage.open(), 1, "the panel closes, by_key: {by_key}");
+        let asked = stage.asked();
+        let [ShellRequest::Launch { launcher, task, .. }] = asked.as_slice() else {
+            panic!("{asked:?}")
+        };
+        assert_eq!((launcher.as_str(), task.as_deref()), ("settings", Some("taskbar")));
+    }
+}
+
+#[test]
 fn the_arrow_and_its_icons_are_drawn_at_the_bottom_and_at_a_side() {
     for (name, bar) in [
         ("tray", r#""hidden_icons": ["volume", "battery"]"#),

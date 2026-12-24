@@ -206,8 +206,8 @@ machine with a sound output, and one for the battery on a machine that
 has one. An icon that _taskbar.hidden_icons_ lists (*desktop.json*(5))
 stands behind an arrow at the inner end of the area, which opens a small
 panel with the hidden icons over it; the clock cannot be hidden.
-*Choose which icons show...* in the menu of an empty part of the taskbar
-opens the Taskbar page of *settings*(1). The clock is on every screen,
+*Choose which icons show...*, in the menu of an empty part of the taskbar
+and in that of a hidden icon, opens the Taskbar page of *settings*(1). The clock is on every screen,
 the time over the date in the person's formats. A pointer resting on a
 button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
@@ -218,8 +218,9 @@ The strip at the end does what *Super+D* does (*KEYS*).
 The taskbar is locked until *Lock the taskbar* is taken off in the menu
 of an empty part of it. It is then dragged by an empty part to another
 edge of the screen, where an outline shows its place before it is
-dropped, and by its inner edge to another size. With *Hide it until I
-need it* it slides away, and comes when the pointer rests at its edge or
+dropped, and by its inner edge to another size; a column with titles has
+one width, and is not sized this way. With *Hide it until I need it* it
+slides away, and comes when the pointer rests at its edge or
 *Super+B* gives it the keyboard. How clear it is, whether its buttons
 have titles and which screens have one are in *desktop.json*(5).
 
@@ -298,6 +299,8 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - An empty part of the taskbar: *Show the desktop*; whether to *Lock the
   taskbar* and to *Hide it until I need it*; *Choose which icons
   show...*, *Taskbar settings*.
+- A hidden icon, in the panel over the arrow: *Choose which icons
+  show...*.
 - The clock: whether to *Show the date* and to *Show seconds*; *Copy the
   date and time*, *Taskbar settings*.
 - The strip at the taskbar's end: *Show the desktop*.

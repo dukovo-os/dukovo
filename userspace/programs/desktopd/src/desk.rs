@@ -19,7 +19,7 @@ use dukui::shell::{
     ShellList, ShellLook, ShellRequest, ShellSession,
 };
 use dukui::{Attributes, ModelCommands, Sender};
-use launchers::Launcher;
+use launchers::{Launcher, System};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
 use settings_file::windows::{self, Windows};
@@ -350,6 +350,10 @@ pub struct Desk {
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
     bundles: Option<Vec<Launcher>>,
+    /// The system's launchers, read as the desktop starts: they are part of
+    /// the system's image, which does not change under a session, and every
+    /// joining of the apps would else wait for the disk.
+    system: Vec<System>,
     own: Vec<launchers::own::Own>,
     own_wrong: Vec<String>,
     /// Whether they were read since the desktop started.
@@ -440,8 +444,11 @@ impl Desk {
         let own = places.home.join(launchers::own::PERSONAL);
         preferences.watch_folder(&own);
         log_all(preferences.trouble());
-        let (runs, wrong) = Runs::new(&places.home, &places.commands);
+        let (mut runs, wrong) = Runs::new(&places.home, &places.commands);
         log_all(wrong);
+        let (system, wrong) = launchers::system(&places.launchers);
+        log_all(wrong);
+        runs.list(&system);
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
         log_all(wrong);
         let (startup, wrong) =
@@ -464,6 +471,7 @@ impl Desk {
             settings_looked: None,
             preferences,
             bundles: None,
+            system,
             own: Vec::new(),
             own_wrong: Vec::new(),
             own_listed: false,
@@ -519,10 +527,7 @@ impl Desk {
 
     /// Every app there is, with those of `bundles`.
     fn join(&mut self, bundles: &[Launcher]) -> apps::Changes {
-        let (system, wrong) = launchers::system(&self.places.launchers);
-        log_all(wrong);
-        self.runs.list(&system);
-        let joined = Apps::join(bundles, &system, &self.own, &self.language);
+        let joined = Apps::join(bundles, &self.system, &self.own, &self.language);
         let changes = apps::changes(&self.apps, &joined);
         self.apps = joined;
         self.index_anew();
@@ -1526,6 +1531,22 @@ mod tests {
         desk.join(&[bundle]);
         assert!(desk.icons.list(&desk.apps, &[], 1.0, &home.join("nowhere")).is_none());
         assert!(desk.plain, "the wallpaper is the system's");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn joining_the_apps_does_not_go_back_to_the_disk_for_the_systems_launchers() {
+        let home = crate::scratch::folder("launchers-once");
+        let folder = home.join("nowhere");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = "id = \"t\"\nname = \"T\"\nsummary = \"T\"\n\
+                    program = \"/system/commands/t\"\nicon = \"t.svg\"\n";
+        std::fs::write(folder.join("t.toml"), text).unwrap();
+        let mut desk = desk(&home);
+        assert!(desk.apps.get("t").is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+        desk.join(&[]);
+        assert!(desk.apps.get("t").is_some());
         std::fs::remove_dir_all(home).unwrap();
     }
 
