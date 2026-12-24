@@ -429,6 +429,8 @@ pub(crate) enum WindowCall {
     Focus { id: WindowId, origin: Origin },
     /// Gives the keyboard to the panel the call came from.
     TakeKeyboard { origin: Origin },
+    /// Opens the command palette over the asking component's window.
+    Palette,
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -454,6 +456,7 @@ impl fmt::Debug for WindowCall {
             WindowCall::Focus { id, origin } => {
                 f.debug_struct("Focus").field("id", id).field("origin", origin).finish()
             }
+            WindowCall::Palette => f.write_str("Palette"),
             WindowCall::TakeKeyboard { origin } => {
                 f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }

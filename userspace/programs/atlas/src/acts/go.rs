@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Going about: back, forward and up, and to an address that is typed.
+
+use dukui::Cx;
+use file_kit::places::Where;
+use file_work::split;
+
+use crate::address::beneath::beneath;
+use crate::address::field::{self, Field, Ground};
+use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
+use crate::history::Along;
+use crate::pane::{Left, Pane, PaneId};
+use crate::window::Atlas;
+
+/// The name of the field of the address of a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FieldId(pub PaneId);
+
+impl Atlas {
+    /// The pane in use goes to `to`.
+    pub(crate) fn use_goes(&mut self, to: Where, coming: Left, cx: &mut Cx<Atlas>) {
+        self.go(self.used().id(), to, coming, cx);
+    }
+
+    pub(super) fn walk(&mut self, along: Along, cx: &mut Cx<Atlas>) {
+        let id = self.used().id();
+        self.on_pane(id, |pane, with| pane.walk(along, 1, with, cx));
+    }
+
+    /// The place above the one in use, and the name it has there. Above the
+    /// top of each drive are the drives.
+    pub(crate) fn above(&self) -> Option<(Where, &str)> {
+        let common = self.common.get();
+        match self.used().place() {
+            Where::Computer | Where::Trash => None,
+            place @ (Where::Folder(path) | Where::Administrator(path)) => {
+                let Some((above, name)) =
+                    split(path).filter(|_| common.top_of_drive(path).is_none())
+                else {
+                    return Some((Where::Computer, ""));
+                };
+                let above = above.to_owned();
+                Some(match place {
+                    Where::Administrator(_) => (Where::Administrator(above), name),
+                    _ => (Where::Folder(above), name),
+                })
+            }
+        }
+    }
+
+    /// Goes to the folder above, and chooses the one it was in.
+    pub(super) fn up(&mut self, cx: &mut Cx<Atlas>) {
+        let Some((above, name)) = self.above() else { return };
+        let coming = if name.is_empty() { Left::default() } else { Left::on(name.into()) };
+        self.use_goes(above, coming, cx);
+    }
+
+    pub(super) fn home(&mut self, cx: &mut Cx<Atlas>) {
+        let home = self.common.get().places().home().to_owned();
+        self.go_to(home, cx);
+    }
+
+    pub(super) fn go_to(&mut self, path: String, cx: &mut Cx<Atlas>) {
+        self.use_goes(Where::Folder(path), Left::default(), cx);
+    }
+
+    pub(super) fn read_again(&mut self) {
+        if let Some(rows) = self.halves_mut().used_mut().rows_mut() {
+            rows.read_again();
+        }
+    }
+
+    /// Turns the address into a field with the path of `about`, or of the
+    /// folder in use.
+    pub(super) fn edit_path(&mut self, about: &About, cx: &mut Cx<Atlas>) {
+        let place = match about {
+            About::Place(place) => place.clone(),
+            _ => self.used().place().clone(),
+        };
+        let text = field::written(&place, |words| cx.words(words));
+        let pane = self.halves_mut().used_mut();
+        pane.field = Some(Field::of(text));
+        cx.focus(FieldId(pane.id()));
+    }
+
+    /// What was typed, or found for it, in the address of the pane `id`.
+    pub(crate) fn addressed(&mut self, id: PaneId, said: OnAddress, cx: &mut Cx<Atlas>) {
+        match said {
+            OnAddress::Edit => self.edit_path(&About::Chosen, cx),
+            OnAddress::Typed(text) => self.typed(id, text, cx),
+            OnAddress::Beneath(step, above) => {
+                let ground = self.ground(id, cx);
+                cx.spawn_blocking(
+                    move || beneath(&above, &ground),
+                    move |found| {
+                        AtlasCommand::Pane(id, Said::Address(OnAddress::Listed(step, found)))
+                    },
+                )
+                .latest(MenuOf::Arrow(id, step));
+            }
+            OnAddress::Listed(step, found) => {
+                if let Some(pane) = self.pane_mut(id) {
+                    pane.beneath = Some((step, found));
+                    cx.show_menu(MenuOf::Arrow(id, step));
+                }
+            }
+            OnAddress::Enter => {
+                let Some(text) = self.field(id).map(|field| field.text.clone()) else { return };
+                let ground = self.ground(id, cx);
+                cx.spawn_blocking(
+                    move || field::look(&text, &ground),
+                    move |leads| AtlasCommand::Pane(id, Said::Address(OnAddress::Leads(leads))),
+                )
+                .latest(FieldId(id));
+            }
+            OnAddress::Leave => {
+                if let Some(pane) = self.pane_mut(id) {
+                    pane.field = None;
+                    cx.focus(pane.list());
+                }
+            }
+            OnAddress::Found(text, found) => {
+                if let Some(field) = self.field(id).filter(|field| field.text == text) {
+                    field.found = found;
+                }
+            }
+            OnAddress::Leads(Ok(there)) => {
+                let coming = there.chosen.map(Left::on).unwrap_or_default();
+                self.go(id, there.at, coming, cx);
+            }
+            OnAddress::Leads(Err(wrong)) => {
+                if let Some(field) = self.field(id) {
+                    cx.announce(wrong.clone());
+                    field.wrong = Some(wrong);
+                }
+            }
+        }
+    }
+
+    fn field(&mut self, id: PaneId) -> Option<&mut Field> {
+        self.pane_mut(id)?.field.as_mut()
+    }
+
+    /// Takes in what was typed and looks for the folders it could mean.
+    fn typed(&mut self, id: PaneId, text: String, cx: &mut Cx<Atlas>) {
+        let ground = self.ground(id, cx);
+        let Some(field) = self.field(id) else { return };
+        field.typed(text.clone());
+        cx.spawn_blocking(
+            move || {
+                let found = field::complete(&text, &ground);
+                (text, found)
+            },
+            move |(text, found)| {
+                AtlasCommand::Pane(id, Said::Address(OnAddress::Found(text, found)))
+            },
+        )
+        .latest(FieldId(id));
+    }
+
+    /// What an address in the pane `id` is read against.
+    fn ground(&self, id: PaneId, cx: &Cx<Atlas>) -> Ground {
+        let common = self.common.get();
+        let folder = self.pane(id).and_then(Pane::path).unwrap_or_else(|| common.places().home());
+        Ground::of(&common, folder, self.shows_hidden(), |words| cx.words(words))
+    }
+}

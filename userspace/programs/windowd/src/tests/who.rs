@@ -261,6 +261,10 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         if cfg!(feature = "test-input") && kind == Kind::Own {
             wanted.push("dukovo_test_input_v1");
         }
+        // They alone may have the window of another process shown.
+        if kind == Kind::Own {
+            wanted.push("dukovo_find_window_v1");
+        }
         wanted.sort_unstable();
         assert_eq!(offered, wanted, "{kind:?}");
     }

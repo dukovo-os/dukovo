@@ -1,0 +1,465 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What every window of Atlas shares: the person's settings of files, the
+//! views of their folders and the folders used last, the drives, the
+//! connection to docd with the work under way, and what was cut.
+//!
+//! Each window holds the same `Shared<Common>`. A window asks for a change
+//! with a [`CommonCommand`]; it counts at once, in every window, and is
+//! written to the disk behind it. When the disk does not take it, what the
+//! file holds counts again and [`Common::unwritten`] says so.
+
+use std::cell::{Ref, RefCell};
+use std::collections::{HashSet, VecDeque};
+
+use dukui::prelude::*;
+use file_kit::Language;
+use file_kit::drag::Dragged;
+use file_kit::drives::{self, Drive, Drives};
+use file_kit::lately::{self, Lately};
+use file_kit::list::Setup;
+use file_kit::menus::{Template, own_templates};
+use file_kit::names::Units;
+use file_kit::places::{Places, Where};
+use file_kit::settings::{self, Change, Settings};
+use file_kit::views::{View, Views};
+use file_kit::work::{Docd, Jobs, JobsNews, Step};
+use file_work::ask::Back;
+use file_work::drives::{Ask, Refused};
+use settings_file::files::{Files, Look, When};
+
+use crate::asking::{self, Asked, Asking, At};
+use crate::pane::Pane;
+
+/// What the windows share.
+pub struct Common {
+    places: Places,
+    language: Language,
+    docd: Docd,
+    settings: Settings,
+    views: Views,
+    lately: Lately,
+    drives: Drives,
+    /// What the drives are asked for.
+    asking: Asking,
+    /// The name of this computer.
+    computer: String,
+    jobs: Jobs,
+    back: Back,
+    templates: Vec<Template>,
+    /// The paths that were cut and wait to be pasted.
+    cut: HashSet<String>,
+    /// What is being dragged, or was last. A window notes it when it says
+    /// what a drag carries, which is no command: whoever is asked for the
+    /// place under the pointer is only told the kinds of things that come.
+    dragged: RefCell<Option<Dragged>>,
+    unwritten: Option<Text>,
+    /// What is still to be written, one after the other: the first is being
+    /// written.
+    writes: VecDeque<Write>,
+}
+
+/// Something to be written to the disk.
+enum Write {
+    Settings(settings::Write),
+    Views(file_kit::views::Write),
+    Folder(lately::Write),
+    /// It is being written.
+    UnderWay,
+}
+
+/// What changes for all windows.
+#[derive(Commands)]
+#[commands(prefix = "atlas-common", model = Common)]
+pub enum CommonCommand {
+    /// The files of the settings were read.
+    #[command(internal)]
+    Settings(settings::News),
+    /// The person changed a setting here.
+    #[command(internal)]
+    Change(Change),
+    /// The person changed the view of a place.
+    #[command(internal)]
+    Keep(Where, View),
+    /// Every folder is to have this look.
+    #[command(internal)]
+    LookForAll(Look),
+    /// The view of each folder is to be the first one again.
+    #[command(internal)]
+    ForgetViews,
+    /// A window opened this place.
+    #[command(internal)]
+    Opened(Where),
+    /// The drives changed, or the room on them.
+    #[command(internal)]
+    Drives(drives::News),
+    /// This is asked of a drive.
+    #[command(internal)]
+    Drive(Asked),
+    /// The drive with this name did what it was asked for, or did not.
+    #[command(internal)]
+    DriveAnswered(String, Result<(), Refused>),
+    /// A window said why the drive with this name did not.
+    #[command(internal)]
+    DriveSaid(String),
+    /// docd told something of emptying the Trash of the drive with this
+    /// name, which is ejected after it.
+    #[command(internal)]
+    Emptied(String, Step),
+    /// The work under way changed.
+    #[command(internal)]
+    Jobs(JobsNews),
+    /// What Undo and Redo do changed.
+    #[command(internal)]
+    Back(Back),
+    /// The person's own templates were read.
+    #[command(internal)]
+    Templates(Vec<Template>),
+    /// These paths were cut, or, for none, are no longer.
+    #[command(internal)]
+    Cut(Vec<String>),
+    /// One change was written, or was not.
+    #[command(internal)]
+    Written(Result<(), String>),
+    /// The person read that a change was not written.
+    #[command(internal)]
+    Read,
+}
+
+impl Common {
+    /// What the windows of the person share whose home `places` knows and
+    /// whose number is `uid`. It reads a few small files.
+    #[must_use]
+    pub fn new(places: Places, uid: u32) -> Common {
+        Common {
+            settings: Settings::read(&places),
+            views: Views::read(&places),
+            lately: Lately::read(&places),
+            drives: Drives::new(uid),
+            asking: Asking::default(),
+            computer: sysapi::system::host_name().unwrap_or_default(),
+            language: Language::of_person(),
+            places,
+            docd: Docd::of(uid),
+            jobs: Jobs::default(),
+            back: Back::default(),
+            templates: Template::of_the_system().into(),
+            cut: HashSet::new(),
+            dragged: RefCell::new(None),
+            unwritten: None,
+            writes: VecDeque::new(),
+        }
+    }
+
+    /// The names of folders.
+    #[must_use]
+    pub fn places(&self) -> &Places {
+        &self.places
+    }
+
+    /// The connection to docd.
+    #[must_use]
+    pub fn docd(&self) -> &Docd {
+        &self.docd
+    }
+
+    /// The settings of files.
+    #[must_use]
+    pub fn files(&self) -> &Files {
+        self.settings.get()
+    }
+
+    /// The person's language.
+    #[must_use]
+    pub fn language(&self) -> &Language {
+        &self.language
+    }
+
+    /// The drives of this computer.
+    #[must_use]
+    pub fn drives(&self) -> &Drives {
+        &self.drives
+    }
+
+    /// The drive with the device `device`.
+    #[must_use]
+    pub fn drive(&self, device: &str) -> Option<&Drive> {
+        self.drives.all().iter().find(|drive| drive.said.device == device)
+    }
+
+    /// The drive whose top folder is the one at `path`.
+    #[must_use]
+    pub fn top_of_drive(&self, path: &str) -> Option<&Drive> {
+        self.drives.all().iter().find(|drive| drive.path() == Some(path))
+    }
+
+    /// The drive that is chosen in `pane`, if that shows the drives.
+    #[must_use]
+    pub fn drive_chosen(&self, pane: &Pane) -> Option<&Drive> {
+        let chosen = pane.chosen.first().filter(|_| *pane.place() == Where::Computer)?;
+        self.drive(chosen)
+    }
+
+    /// What the drives are asked for.
+    #[must_use]
+    pub fn asking(&self) -> &Asking {
+        &self.asking
+    }
+
+    /// The paths of the drives that are being ejected now.
+    pub fn ejected(&self) -> impl Iterator<Item = &str> {
+        let ejected = self.drives.all().iter().filter(|drive| {
+            let asked = drive.said.name.as_deref().and_then(|name| self.asking.of(name));
+            asked.is_some_and(|asked| {
+                asked.at == At::UnderWay && matches!(asked.ask, Ask::Eject { .. })
+            })
+        });
+        ejected.filter_map(Drive::path)
+    }
+
+    /// The name of this computer.
+    #[must_use]
+    pub fn computer(&self) -> &str {
+        &self.computer
+    }
+
+    /// The folders used last, the newest first.
+    pub fn lately(&self) -> impl Iterator<Item = &str> {
+        self.lately.folders()
+    }
+
+    /// Where a window opens that nobody gave a folder.
+    #[must_use]
+    pub fn first_place(&self) -> Where {
+        self.lately.first_place(self.files(), &self.places)
+    }
+
+    /// The work under way.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    /// What Undo and Redo do.
+    #[must_use]
+    pub fn back(&self) -> &Back {
+        &self.back
+    }
+
+    /// The templates of New, the system's first.
+    #[must_use]
+    pub fn templates(&self) -> &[Template] {
+        &self.templates
+    }
+
+    /// How the person reads sizes.
+    #[must_use]
+    pub fn units(&self) -> Units {
+        if self.files().in_1024s { Units::Binary } else { Units::Thousand }
+    }
+
+    /// The view of the place `at`.
+    #[must_use]
+    pub fn view(&self, at: &Where) -> View {
+        self.views.view(at, self.files(), &self.places)
+    }
+
+    /// Whether the file with this path was cut and not yet pasted.
+    #[must_use]
+    pub fn is_cut(&self, path: &str) -> bool {
+        self.cut.contains(path)
+    }
+
+    /// Whether `paths` are what was cut, so that a paste moves them.
+    #[must_use]
+    pub fn were_cut(&self, paths: &[String]) -> bool {
+        !paths.is_empty() && paths.iter().all(|path| self.cut.contains(path))
+    }
+
+    /// Notes what a drag that begins carries.
+    pub fn drags(&self, dragged: Dragged) {
+        self.dragged.replace(Some(dragged));
+    }
+
+    /// What is being dragged.
+    #[must_use]
+    pub fn dragged(&self) -> Option<Ref<'_, Dragged>> {
+        Ref::filter_map(self.dragged.borrow(), Option::as_ref).ok()
+    }
+
+    /// Why a change of the person's was not written, until they read it.
+    #[must_use]
+    pub fn unwritten(&self) -> Option<&Text> {
+        self.unwritten.as_ref()
+    }
+
+    /// How the rows of a folder shown as `view` are to be, at `now`.
+    #[must_use]
+    pub fn setup(&self, view: &View, hidden: bool, now: DateTime) -> Setup {
+        Setup {
+            order: view.order,
+            hidden,
+            sizes: self.files().folder_sizes != When::Never,
+            language: self.language.clone(),
+            now,
+        }
+    }
+
+    fn write(&mut self, write: Write, cx: &mut ModelCx<Common>) {
+        self.writes.push_back(write);
+        if self.writes.len() == 1 {
+            self.write_next(cx);
+        }
+    }
+
+    fn write_next(&mut self, cx: &mut ModelCx<Common>) {
+        let Some(first) = self.writes.front_mut() else { return };
+        let write = std::mem::replace(first, Write::UnderWay);
+        cx.spawn_blocking(move || write.write(), CommonCommand::Written);
+    }
+
+    fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) {
+        self.writes.pop_front();
+        if let Err(why) = done {
+            self.unwritten = Some(t!("atlas-not-written", why = why));
+            self.settings.take_back();
+        }
+        self.write_next(cx);
+    }
+}
+
+impl Common {
+    /// Asks a drive for something, or notes what comes before that.
+    fn ask_drive(&mut self, asked: Asked, cx: &mut ModelCx<Common>) {
+        let name = asking::name(&asked.ask).to_owned();
+        match &asked.at {
+            At::UnderWay => {
+                let ask = asked.ask.clone();
+                cx.spawn(drives::ask(ask), move |done| CommonCommand::DriveAnswered(name, done));
+            }
+            At::AfterEmptying => {
+                let place = self.drives.get(&name).and_then(Drive::path).map(str::to_owned);
+                let told = self.docd.empty_trash(place);
+                cx.stream(told, move |step| CommonCommand::Emptied(name.clone(), step));
+            }
+            At::AfterWork(_) | At::Refused(_) => {}
+        }
+        self.asking.note(asked);
+    }
+
+    fn refused(&mut self, name: &str, why: Refused) {
+        if let Some(asked) = self.asking.of(name).cloned() {
+            self.asking.note(Asked { at: At::Refused(why), ..asked });
+        }
+    }
+
+    /// Ejects the drive `name` once its Trash is empty. Whatever is left
+    /// there takes room and does no other harm.
+    fn emptied(&mut self, name: &str, step: Step, cx: &mut ModelCx<Common>) {
+        if let Some(asked) = self.asking.of(name).cloned()
+            && !matches!(step, Step::Job(_))
+        {
+            self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
+        }
+    }
+}
+
+impl Write {
+    fn write(self) -> Result<(), String> {
+        match self {
+            Write::Settings(write) => write.write(),
+            Write::Views(write) => write.write(),
+            Write::Folder(write) => write.write(),
+            Write::UnderWay => Ok(()),
+        }
+    }
+}
+
+impl Model for Common {
+    type Command = CommonCommand;
+
+    fn run(&mut self, command: CommonCommand, cx: &mut ModelCx<Common>) {
+        match command {
+            // What was changed here since counts more than the file, which
+            // does not have it yet.
+            CommonCommand::Settings(news) if self.writes.is_empty() => {
+                self.settings.hear(news);
+            }
+            CommonCommand::Settings(_) => {}
+            CommonCommand::Change(change) => {
+                if let Some(write) = self.settings.change(change) {
+                    self.write(Write::Settings(write), cx);
+                }
+            }
+            CommonCommand::Keep(at, view) => {
+                let write = self.views.keep(&at, &view);
+                self.write(Write::Views(write), cx);
+            }
+            CommonCommand::LookForAll(look) => {
+                for change in [Change::DefaultLook(look), Change::SameView(true)] {
+                    if let Some(write) = self.settings.change(change) {
+                        self.write(Write::Settings(write), cx);
+                    }
+                }
+            }
+            CommonCommand::ForgetViews => {
+                let write = self.views.forget();
+                self.write(Write::Views(write), cx);
+            }
+            CommonCommand::Opened(at) => {
+                if let Some(write) = self.lately.opened(&at) {
+                    self.write(Write::Folder(write), cx);
+                }
+            }
+            CommonCommand::Drives(news) => {
+                self.drives.hear(news);
+            }
+            CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
+            CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
+            CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why),
+            CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
+            CommonCommand::Emptied(name, step) => self.emptied(&name, step, cx),
+            CommonCommand::Jobs(news) => {
+                self.jobs.hear(news);
+                for asked in self.asking.whose_work_ended(&self.jobs) {
+                    self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
+                }
+            }
+            CommonCommand::Back(back) => self.back = back,
+            CommonCommand::Templates(own) => {
+                self.templates = Template::of_the_system().into_iter().chain(own).collect();
+            }
+            CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
+            CommonCommand::Written(done) => self.written(done, cx),
+            CommonCommand::Read => self.unwritten = None,
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<CommonCommand> {
+        let docd = self.docd.clone();
+        let jobs = subscription::stream("atlas.jobs", move || docd.jobs());
+        let docd = self.docd.clone();
+        let back = subscription::stream("atlas.back", move || docd.back());
+        subscriptions![
+            self.settings.news(CommonCommand::Settings),
+            self.drives.news(CommonCommand::Drives),
+            jobs.map(CommonCommand::Jobs),
+            back.map(CommonCommand::Back),
+        ]
+    }
+
+    fn start(&self, cx: &mut ModelCx<Common>) {
+        self.read_templates(cx);
+    }
+}
+
+impl Common {
+    /// Reads the person's own templates again.
+    fn read_templates(&self, cx: &mut ModelCx<Common>) {
+        let (places, language) = (self.places.clone(), self.language.clone());
+        // Most have none, and no folder for them.
+        let read = move || own_templates(&places, &language).unwrap_or_default();
+        cx.spawn_blocking(read, CommonCommand::Templates);
+    }
+}

@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The details at the bottom: of what is chosen, or else of the folder.
+
+use dukui::icon;
+use dukui::prelude::*;
+use dukui::{TextStyle, Weight};
+use file_kit::kinds;
+use file_kit::list::Item;
+use file_kit::names;
+use file_kit::order::Column;
+
+use super::name_of;
+use crate::commands::AtlasCommand;
+use crate::look::{Ground, Inset, ground, sized};
+use crate::pane::Pane;
+use crate::window::Atlas;
+use crate::words;
+
+/// How high the pane is, in points, and its icon.
+const HEIGHT: f64 = 64.0;
+const ICON: f64 = 44.0;
+
+/// The details of the pane in use.
+pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
+    let pane = atlas.used();
+    let chosen = pane.chosen_items();
+    let content = match &chosen[..] {
+        [] => of_folder(atlas, pane),
+        [item] => of_item(atlas, item),
+        several => of_several(atlas, pane, several.len()),
+    };
+    let inside = Inset::of(6.0, 14.0).around(content);
+    ground(Ground::Foot, inside)
+        .width(Length::Fill)
+        .min_height(HEIGHT)
+        .accessible_name(t!("atlas-details"))
+}
+
+/// The name of what the details are of.
+fn strong() -> TextStyle {
+    TextStyle::body().weight(Weight::Semibold)
+}
+
+/// An icon, a name with a line under it, and facts in pairs.
+fn put(icon: &str, name: Text, below: Text, facts: Vec<(Text, Text)>) -> Element<AtlasCommand> {
+    let title = col![text(name).style(strong()).single_line(), text(below).caption().single_line()];
+    let pairs = facts.chunks(2).enumerate().map(|(at, pair)| {
+        let labels = pair.iter().map(|(label, _)| text(label.clone()).caption().single_line());
+        let values = pair.iter().map(|(_, value)| text(value.clone()).style(TextStyle::caption()));
+        row![keyed(labels), keyed(values)].spacing(Space::Related).key(at)
+    });
+    let title = title.spacing(Space::Tight).shrink_priority(1);
+    row![sized(icon::decorative(icon), ICON), title, row(pairs).spacing(12.0)]
+        .spacing(12.0)
+        .align(Align::Center)
+}
+
+/// `lines` under each other.
+fn keyed(lines: impl Iterator<Item = dukui::Words>) -> Element<AtlasCommand> {
+    col(lines.enumerate().map(|(at, line)| line.key(at))).spacing(Space::Tight)
+}
+
+fn of_item(atlas: &Atlas, item: &Item) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let name = Text::data(&names::shown(&item.name));
+    let facts = [Column::Changed, Column::Size, Column::Made, Column::Rights];
+    let facts = facts.into_iter().filter_map(|column| {
+        let value = words::cell(item, column, &common, atlas.now)?;
+        Some((words::label(column), value))
+    });
+    put(kinds::icon(item), name, words::kind(item, &common), facts.collect())
+}
+
+fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let of = pane.rows().map(|rows| rows.count_of(pane.chosen.keys().iter())).unwrap_or_default();
+    let size = if of.whole {
+        t!("atlas-together", size = names::size(of.bytes, common.units()))
+    } else {
+        t!("atlas-at-least", size = names::size(of.bytes, common.units()))
+    };
+    put("edit-copy", t!("atlas-chosen", count = count), size, Vec::new())
+}
+
+fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    let common = atlas.common.get();
+    let (name, icon) = name_of(pane, common.places());
+    let Some(rows) = pane.rows() else {
+        let count = common.drives().all().len();
+        return put(icon, name, t!("atlas-drives-line", count = count), Vec::new());
+    };
+    let count = rows.count();
+    let below = t!("atlas-line", count = count.folders + count.files);
+    let free = rows.room().map(|room| {
+        let free = names::size(room.free, common.units());
+        (
+            t!("atlas-free-label"),
+            t!("atlas-free", free = free, all = names::size(room.total, common.units())),
+        )
+    });
+    let plain =
+        pane.path().and_then(|path| common.places().place(path)).and_then(|place| place.line());
+    put(icon, name, plain.unwrap_or(below), free.into_iter().collect())
+}

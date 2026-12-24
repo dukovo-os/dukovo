@@ -67,6 +67,8 @@ use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::drives::swiping::Goes;
 use crate::drives::switching::By;
+#[cfg(test)]
+use crate::find_window::Finder;
 use crate::frame_clock;
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
@@ -1785,6 +1787,12 @@ where
     #[cfg(test)]
     pub fn cards(&self) -> &crate::cards::Cards {
         &self.shell.cards
+    }
+
+    /// What finds the window that a process shows itself in.
+    #[cfg(test)]
+    pub fn window_finder(&mut self) -> &mut Finder {
+        &mut self.shell.finder
     }
 
     /// The word of the lines the person typed.

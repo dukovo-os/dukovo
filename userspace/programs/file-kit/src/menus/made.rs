@@ -194,7 +194,8 @@ impl Around<'_> {
     }
 
     /// "Sort", with the columns and the two ways around.
-    fn sorts(&self) -> Part {
+    #[must_use]
+    pub fn sorts(&self) -> Part {
         let columns = if *self.at == Where::Trash { &TRASH_COLUMNS[..] } else { &COLUMNS };
         let mut parts = self.parts(columns.iter().map(|&column| Does::Sort(column)));
         parts.push(Part::Rule);

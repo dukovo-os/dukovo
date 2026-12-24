@@ -33,7 +33,9 @@ use crate::context;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
+use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Proposal;
+use crate::i18n::pieces;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
@@ -90,6 +92,8 @@ pub(crate) struct CxCore {
     pub(crate) links: Vec<Url>,
     /// What the desktop asks of the window server.
     pub(crate) shell_asks: Vec<ShellRequest>,
+    /// What was asked about the windows of other programs.
+    pub(crate) window_asks: Vec<WindowAsk>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
     /// The kinds of permission asked for, those answered at once included,
@@ -149,6 +153,7 @@ impl CxCore {
             shortcuts: Vec::new(),
             links: Vec::new(),
             shell_asks: Vec::new(),
+            window_asks: Vec::new(),
             permission_calls: Vec::new(),
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
@@ -450,6 +455,15 @@ macro_rules! shared_calls {
                 self.core.now.date_in(time_settings().zone())
             }
 
+            /// What `text` says in the person's language, for a name the app
+            /// writes down, such as that of a new folder. What a person
+            /// reads in a window stays a [`Text`], which follows the
+            /// language.
+            #[must_use]
+            pub fn words(&self, text: &Text) -> String {
+                pieces::without_isolates(&pieces::current().0.format(text))
+            }
+
             /// A new random ID, from DukUI's generator.
             #[must_use]
             pub fn new_id<I: NewId>(&mut self) -> I {
@@ -707,6 +721,36 @@ macro_rules! shared_calls {
                 self.core.links.push(url.clone());
             }
 
+            /// Asks whether the process of the number `process`, as one
+            /// that holds a file open, shows itself in a window, and sends
+            /// the answer back as the command `make` builds from it. The
+            /// window may be its own or that of the nearest process above
+            /// it that has one: a command in a shell has its terminal's.
+            /// It is no for a window of this app's, which the person is at
+            /// already, for a process that is gone, and always in a
+            /// bundle's app, which may not ask.
+            pub fn find_window_of(
+                &mut self,
+                process: u64,
+                make: impl FnOnce(bool) -> T::Command + 'static,
+            ) {
+                let (ask, answer) = WindowAsk::find(process);
+                self.core.window_asks.push(ask);
+                self.core.spawn::<T::Command>(TaskRecord::future(move |_| answer, make, false));
+            }
+
+            /// Shows the person the window
+            /// [`find_window_of`](Self::find_window_of) told of, with the
+            /// keyboard: on another desktop or minimized too. It does
+            /// nothing if there is none by now.
+            ///
+            /// Only in a chain the person began, and within a second of
+            /// what they pressed, which shows one window; else nothing
+            /// happens but a line in the app's log or the window server's.
+            pub fn show_window_of(&mut self, process: u64) {
+                self.core.window_asks.push(WindowAsk::Show(process));
+            }
+
             /// Asks the window server for `request`, which it takes from
             /// desktopd(8) alone, once the batch is done.
             ///
@@ -853,6 +897,13 @@ impl<T: Component> Cx<T> {
     #[cfg(any(test, feature = "shell"))]
     pub fn show_menu<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
         self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
+    }
+
+    /// Opens the command palette over the window this component is in, as
+    /// Ctrl+Shift+P does, for a line of a menu that says so to people who do
+    /// not know the key.
+    pub fn show_palette(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Palette));
     }
 
     /// Closes the window this component is in, once the batch is done and

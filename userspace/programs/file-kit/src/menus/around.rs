@@ -121,7 +121,8 @@ impl<'a> Around<'a> {
     }
 
     /// Whether the one thing that is chosen is an installed app.
-    pub(super) fn is_app(&self) -> bool {
+    #[must_use]
+    pub fn is_app(&self) -> bool {
         let [item] = self.chosen else { return false };
         let home = self.places.home();
         let is_of_app = |path: String| {

@@ -23,6 +23,7 @@ mod dragged;
 mod dukui;
 mod dukui_panels;
 mod feedback;
+mod find_window;
 mod full;
 mod glass;
 mod held;

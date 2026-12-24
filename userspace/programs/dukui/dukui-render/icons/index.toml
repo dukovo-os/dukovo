@@ -812,6 +812,13 @@ keywords = ["health", "protected", "secure"]
 size = 16
 
 [[icon]]
+name = "sidebar-pane"
+shows = "A window with a pane on its left side"
+keywords = ["sidebar", "places", "layout"]
+size = 16
+mirrors = true
+
+[[icon]]
 name = "software-store"
 shows = "The Store app"
 keywords = ["apps", "install", "software"]

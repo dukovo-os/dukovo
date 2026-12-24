@@ -221,6 +221,29 @@ pub struct WindowOptions {
     pub claim: Option<Claim>,
 }
 
+/// What takes the answer to [`Platform::find_window`]: whether there is a
+/// window. It is dropped where no answer comes.
+pub struct WindowAnswer(Box<dyn FnOnce(bool)>);
+
+impl WindowAnswer {
+    /// An answer that `takes` takes.
+    #[must_use]
+    pub fn new(takes: impl FnOnce(bool) + 'static) -> WindowAnswer {
+        WindowAnswer(Box::new(takes))
+    }
+
+    /// Gives the answer.
+    pub fn give(self, has: bool) {
+        (self.0)(has);
+    }
+}
+
+impl fmt::Debug for WindowAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WindowAnswer")
+    }
+}
+
 /// On whose behalf an app brings a window of its own forward. The window
 /// server gives the keyboard to a window the person asked for, and shows
 /// any other behind the window they work in, so that what they type next
@@ -954,6 +977,32 @@ pub trait Platform {
     /// request in ten seconds count, and answers nothing. One that offers no
     /// way to ask does nothing.
     fn wants_service(&mut self) {}
+
+    /// Asks whether the process of the number `process`, or the nearest one
+    /// above it that has any, has a window that the person can be shown by
+    /// [`Platform::show_window_of`]. The app's own windows are none. What
+    /// the window server says goes to `answer`, which is dropped where
+    /// there is none to come: the app is one that may not ask, as in a
+    /// sandbox, or the window server is gone.
+    ///
+    /// # Errors
+    ///
+    /// When the window server cannot be asked.
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        drop((process, answer));
+        Ok(())
+    }
+
+    /// Shows the person that window, with the keyboard, if there is one by
+    /// now: as they asked, by the last key, button or act of their screen
+    /// reader's that the app was told of, no more than a second ago.
+    ///
+    /// # Errors
+    ///
+    /// When the window server cannot be asked.
+    fn show_window_of(&mut self, _process: u64) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("the windows of other programs"))
+    }
 
     /// The number of `window`'s surface on the app's connection to the
     /// window server, by which another program that knows the app's process
