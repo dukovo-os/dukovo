@@ -7,9 +7,9 @@
 
 use std::time::Duration;
 
-use dukui::Attributes;
 use dukui::prelude::*;
 use dukui::subscription::every;
+use dukui::{Attributes, TextAlign};
 use serde_json::{Value, json};
 
 use super::colors::in_contrast;
@@ -451,6 +451,7 @@ impl Reader {
             .width(Length::Fixed(404.0));
         let number = number_field(self.shown.rate, ReaderCommand::Rate)
             .format(NumberFormat::integer().range(80..=450).step(5))
+            .text_align(TextAlign::End)
             .accessible_name(t!("reader-speed"))
             .description(t!("type-number"))
             .width(Length::Fixed(58.0));

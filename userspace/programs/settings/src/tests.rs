@@ -1138,6 +1138,8 @@ fn a_desktop_gets_a_picture_of_its_own_and_has_a_box_while_it_has_one() {
     // The box stays while the page shows, and is there again only for a
     // desktop that has its own.
     stage.app.click(Role::ComboBox, third);
+    // The list opens at the picture chosen, and this is its first line.
+    stage.app.press("Home");
     stage.app.click(Role::ListItem, "The same as its screen");
     stage.app.settle();
     stage.app.expect(Role::ComboBox, third);

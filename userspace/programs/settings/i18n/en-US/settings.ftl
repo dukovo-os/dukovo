@@ -523,8 +523,8 @@ icon-server = Server
 ## Units of a slider
 
 unit-percent = %
-unit-seconds = s
-unit-a-second = a s
+unit-seconds = { " " }s
+unit-a-second = { " " }a s
 seconds = { $value } s
 times-a-second = { $value } a second
 

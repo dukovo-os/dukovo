@@ -13,7 +13,7 @@
 //! The window is described as one with nothing in it: a test that looks for
 //! something in every window waits for each to be described.
 
-use accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use dukui_platform::{
     Content, Event, Frame, Key, KeyEvent, Named, Offer, Platform, PlatformError, Size, WindowId,
     WindowOptions,
@@ -163,7 +163,7 @@ impl TestWindow {
         window.set_label(title(&self.name));
         TreeUpdate {
             nodes: vec![(ROOT, window)],
-            tree: Some(Tree::new(ROOT)),
+            tree: Some(TreeInfo::new(ROOT)),
             tree_id: TreeId::ROOT,
             focus: ROOT,
         }

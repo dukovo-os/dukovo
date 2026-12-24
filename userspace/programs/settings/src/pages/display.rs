@@ -16,11 +16,10 @@
 
 use std::time::Duration;
 
-use dukui::Attributes;
-use dukui::Weight;
 use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::time::Time;
+use dukui::{Attributes, TextAlign, Weight};
 use serde_json::{Value, json};
 use settings_file::screens::{Area, ModeSet, Turn, kept};
 
@@ -149,17 +148,9 @@ fn labeled<C: Commands>(label: Option<Text>, control: impl IntoElement<C>) -> El
         .align(Align::Center)
 }
 
-/// A slider beside the field of its number, which `unit` stands in.
-fn with_field<C: Commands>(
-    track: Element<C>,
-    field: impl IntoElement<C>,
-    unit: Text,
-) -> Element<C> {
-    let side = Element::empty().width(Length::Fixed(8.0));
-    let field = field
-        .into_element()
-        .description(t!("type-number"))
-        .overlay(row![text(unit), side].spacing(0.0), Anchor::End);
+/// A slider beside the field of its number.
+fn with_field<C: Commands>(track: Element<C>, field: impl IntoElement<C>) -> Element<C> {
+    let field = field.into_element().description(t!("type-number"));
     row![track.width(Length::Fill), field.width(Length::Fixed(NUMBER))]
         .spacing(10.0)
         .align(Align::Center)
@@ -607,10 +598,10 @@ impl Screens {
             .id("scale");
         let field =
             number_field(share(percent), |value: f64| ScreensCommand::Scale(0).with_value(value))
-                .format(
-                    NumberFormat::percent().range(share(least)..=share(most)).step(share(step)),
-                );
-        with_field(track.into_element(), field, t!("unit-percent"))
+                .format(NumberFormat::percent().range(share(least)..=share(most)).step(share(step)))
+                .text_align(TextAlign::End)
+                .unit(t!("unit-percent"));
+        with_field(track.into_element(), field)
     }
 
     fn modes(one: &Placed, mode: host::Mode) -> Element<ScreensCommand> {
@@ -1025,8 +1016,10 @@ impl Component for Brightness {
             .said(said)
             .id("brightness");
         let field = number_field(percent, LightCommand::Set)
-            .format(NumberFormat::integer().range(1..=100).step(1));
-        let row = with_field(track.into_element(), field, t!("unit-percent"));
+            .format(NumberFormat::integer().range(1..=100).step(1))
+            .text_align(TextAlign::End)
+            .unit(t!("unit-percent"));
+        let row = with_field(track.into_element(), field);
         match trouble {
             Some(trouble) => col![row, trouble].spacing(Space::Tight),
             None => row,

@@ -646,9 +646,10 @@ impl Screens {
         let row =
             row![text(label).width(Length::Fixed(190.0)), pick].spacing(12.0).align(Align::Center);
         let lit = self.lit.is_some() && self.asked.as_ref() == Some(whose);
-        let row = Ground::Lit(lit).under(row);
+        let row = Ground::Lit(lit).under(row).into_element();
+        let key = format!("{}-{}", whose.screen, whose.desktop.unwrap_or_default());
         if self.coloring.as_ref() != Some(whose) {
-            return row.into_element();
+            return row.key(key);
         }
         let now = match own {
             Some(Picture::Color(color)) => *color,
@@ -664,7 +665,7 @@ impl Screens {
             ScreensCommand::Entered(whose.clone()),
         );
         let under = Element::empty().width(Length::Fixed(190.0));
-        col![row, row![under, colors].spacing(12.0)].spacing(10.0)
+        col![row, row![under, colors].spacing(12.0)].spacing(10.0).key(key)
     }
 
     /// The boxes of `screen`, the one at `at`: its own, where there are
@@ -747,8 +748,9 @@ impl Component for Screens {
         let span = self.store.get().desktop().wallpaper.span;
         // In the column of the other rows' controls.
         let before = Element::empty().width(Length::Fixed(190.0));
-        let tick = (several || span)
-            .then(|| row![before, toggle(span, ScreensCommand::Span)].spacing(12.0));
+        let tick = (several || span).then(|| {
+            row![before, toggle(span, ScreensCommand::Span)].spacing(12.0).key("one-for-all")
+        });
         // Under one picture for all nothing has its own.
         let own = self.screens.iter().enumerate().filter(|_| !span);
         let own: Vec<_> = own.flat_map(|(at, screen)| self.boxes(screen, at, several)).collect();
@@ -756,7 +758,9 @@ impl Component for Screens {
             return Element::empty();
         }
         let why = self.asked.is_some() && span;
-        let why = why.then(|| labeled(None, text(t!("span-desktops")).caption().into_element()));
+        let why = why.then(|| {
+            labeled(None, text(t!("span-desktops")).caption().into_element()).key("why-none")
+        });
         col(tick.into_iter().chain(why).chain(own)).spacing(10.0)
     }
 

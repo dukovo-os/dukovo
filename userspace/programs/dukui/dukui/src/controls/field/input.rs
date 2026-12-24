@@ -32,9 +32,10 @@ use dukui_text::edit::{
     Change, ChangeKind, Changes, Editing, Intent, Layouts, Motion, Selection, Source, Splice,
     Stacked, Unit, graphemes, is_break, word_starts,
 };
-use dukui_text::{Laid, Options, TextStyle};
+use dukui_text::{Laid, Options, TextAlign, TextStyle};
 
 use super::super::look::{text_options, underline};
+use super::frame::free_before;
 use crate::access::{self, Action, TextRun};
 use crate::clipboard::ClipboardData;
 use crate::keep::{ScrollPlace, TextPlace};
@@ -44,7 +45,6 @@ use crate::widget::{
     AccessCx, Content, Event, EventCx, KeyEvent, KeyPhase, LayoutCx, PaintCx, PointerButton,
     PointerEvent, PointerPhase, ScrollDelta, TextInputState,
 };
-use crate::window_tree::env::Direction;
 use crate::{CommandState, Text};
 
 /// How long after a press a second one on the same place is a double
@@ -151,9 +151,9 @@ pub(super) struct Input {
     /// Where the text box is in the control, in logical pixels from its
     /// top-left corner.
     view: Rect,
-    /// Whether the text lies against the end edge of the box when it is
-    /// narrower, as a one-line right-to-left control's does.
-    from_end: bool,
+    /// The share of the box's free room that is left of a text narrower
+    /// than the box: none of it for a left-to-right text at the start.
+    free_before: f64,
     /// How far the text is scrolled in the box.
     scroll: Vector,
     /// The size of the text: the widest paragraph laid out, and the height
@@ -196,7 +196,7 @@ impl Input {
             editing: Editing::default(),
             layouts: Stacked::new(shaper, style, Options::default(), None, scale),
             view: Rect::default(),
-            from_end: false,
+            free_before: 0.0,
             scroll: Vector::new(0.0, 0.0),
             size: Size::default(),
             band: Vec::new(),
@@ -247,7 +247,8 @@ impl Input {
     }
 
     /// Lays `source` out in a box of `view` in the control, wrapped at its
-    /// width when `wrap`, in the region's direction and language. The text
+    /// width when `wrap`, in the region's direction and language. A text on
+    /// one line lies in the box as `align` says. The text
     /// scrolls to the caret when the box or the way the text is set
     /// differs from the last layout's; otherwise it stays where the person
     /// scrolled it.
@@ -257,14 +258,15 @@ impl Input {
         source: &dyn Source,
         view: Rect,
         wrap: bool,
+        align: TextAlign,
     ) {
         let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
         let reformatted =
             self.layouts.set_format(options, wrap.then_some(view.width()), cx.scale());
-        let from_end = !wrap && cx.inherited.direction == Direction::RightToLeft;
-        let moved = reformatted || view != self.view || from_end != self.from_end;
+        let free_before = if wrap { 0.0 } else { free_before(align, cx.inherited.direction) };
+        let moved = reformatted || view != self.view || free_before != self.free_before;
         self.view = view;
-        self.from_end = from_end;
+        self.free_before = free_before;
         self.settle(source, moved);
     }
 
@@ -452,11 +454,12 @@ impl Input {
     }
 
     /// Where the text's top-left corner is in the control: the box's, moved
-    /// by the scroll, and to the end edge for a short right-to-left line.
+    /// by the scroll, and by its share of the free room for a short line,
+    /// which leaves the cursor its room at the right edge.
     fn text_origin(&self) -> Point {
-        let spare =
-            if self.from_end { (self.view.width() - self.size.width).max(0.0) } else { 0.0 };
-        Point::new(self.view.left() + spare - self.scroll.x, self.view.top() - self.scroll.y)
+        let free = (self.view.width() - self.size.width - CARET).max(0.0);
+        let left = self.view.left() + free * self.free_before;
+        Point::new(left - self.scroll.x, self.view.top() - self.scroll.y)
     }
 
     /// The text's coordinates of `at`, a place in the control.

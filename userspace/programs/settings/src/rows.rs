@@ -32,8 +32,8 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use dukui::Weight;
 use dukui::prelude::*;
+use dukui::{TextAlign, Weight};
 use serde_json::Value;
 use settings_file::desktop::Edge;
 use settings_file::windows::{self, Takes};
@@ -789,12 +789,6 @@ fn said(value: Text, built: bool) -> Text {
     if built { t!("as-built", value = value) } else { value }
 }
 
-/// What stands at the end of a field that shows the digits alone.
-fn unit(words: Text) -> Element<WindowCommand> {
-    let side = Element::empty().width(Length::Fixed(8.0));
-    row![text(words), side].spacing(0.0)
-}
-
 /// How many digits after the point tell values `step` apart.
 fn places(step: f64) -> u32 {
     let whole = |places: &i32| {
@@ -814,12 +808,6 @@ impl Slide {
         let track = track.id(self.key.name()).width(Length::Fill);
         // The field is named as the slider is: this tells the two apart.
         let field = field.description(t!("type-number"));
-        let field = match self.shows {
-            Shows::Number => field,
-            Shows::Percent => field.overlay(unit(t!("unit-percent")), Anchor::End),
-            Shows::Seconds => field.overlay(unit(t!("unit-seconds")), Anchor::End),
-            Shows::ASecond => field.overlay(unit(t!("unit-a-second")), Anchor::End),
-        };
         row![track, field.width(Length::Fixed(NUMBER))]
             .spacing(10.0)
             .align(Align::Center)
@@ -871,17 +859,25 @@ impl Slide {
             let places = places(of(value)).min(2);
             number_field(of(value), move |value: f64| set(((value * 1000.0).round() as u32).into()))
                 .format(NumberFormat::decimal(places).range(range).step(of(step)))
+                .text_align(TextAlign::End)
+                .unit(t!("unit-seconds"))
                 .into_element()
         } else if shows == Shows::Percent {
             let of = |value: u32| f64::from(value) / 100.0;
             let range = of(*range.start())..=of(*range.end());
             number_field(of(value), move |value: f64| set(hundredths(value)))
                 .format(NumberFormat::percent().range(range).step(0.01))
+                .text_align(TextAlign::End)
+                .unit(t!("unit-percent"))
                 .into_element()
         } else {
-            number_field(value, move |value: u32| set(value.into()))
+            let field = number_field(value, move |value: u32| set(value.into()))
                 .format(NumberFormat::integer().range(range.clone()).step(step))
-                .into_element()
+                .text_align(TextAlign::End);
+            match shows {
+                Shows::ASecond => field.unit(t!("unit-a-second")).into_element(),
+                _ => field.into_element(),
+            }
         };
         (self.ended(track, dukui::Slider::ends), field)
     }
@@ -913,7 +909,9 @@ impl Slide {
         // "0" and not "0.0", as the slider's thumb says it.
         let format = NumberFormat::decimal(places(value).min(places(step)));
         let format = format.range(range.clone()).step(step);
-        let field = number_field(value, move |value: f64| set(rounded(value))).format(format);
+        let field = number_field(value, move |value: f64| set(rounded(value)))
+            .format(format)
+            .text_align(TextAlign::End);
         (self.ended(track, dukui::Slider::ends), field.into_element())
     }
 
