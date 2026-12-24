@@ -121,8 +121,8 @@ impl ElementKind for ListKind {
 
 struct ListWidget {
     kind: ListKind,
-    /// The note, laid out.
-    note: Option<Arc<Laid>>,
+    /// The note, laid out, and the width it has.
+    note: Option<(Arc<Laid>, f64)>,
 }
 
 impl AnyWidget for ListWidget {
@@ -152,9 +152,11 @@ impl AnyWidget for ListWidget {
             // It takes as many lines as it needs.
             let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
             let words = cx.env().text(note);
-            cx.shaper().layout(&words, &TextStyle::body(), &options, Some(across), cx.scale())
+            let style = TextStyle::body();
+            let laid = cx.shaper().layout(&words, &style, &options, Some(across), cx.scale());
+            (laid, across)
         });
-        if let Some(note) = &self.note {
+        if let Some((note, _)) = &self.note {
             down += note.size().height + 2.0 * DOWN + GAP;
         }
         for (index, size) in sizes.into_iter().enumerate() {
@@ -169,14 +171,14 @@ impl AnyWidget for ListWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         painter.fill(&bounds, cx.color(Token::Pane));
-        if let Some(note) = &self.note {
+        if let Some((note, across)) = &self.note {
             let direction = cx.direction();
             let line = Rect::new(
                 bounds.origin + Vector::new(PADDING, PADDING + DOWN),
                 Size::new(bounds.width() - 2.0 * PADDING, ICON),
             );
             paint_icon(cx, painter, WARNING, at_start(line, direction, ICON_AT, ICON));
-            let x = from_start(line, direction, MARK, note.size().width);
+            let x = from_start(line, direction, MARK, *across);
             let at = Point::new(x, line.top());
             note.paint(painter, at, cx.color(Token::Text), Antialias::Gray);
         }

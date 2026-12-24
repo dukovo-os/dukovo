@@ -562,7 +562,7 @@ fn golden_images_of_a_combo_field_closed_and_with_its_suggestions_open() {
 }
 
 /// What is said of an address that leads nowhere, in more than one line.
-const ASTRAY: &str = "There is no page “dcos” on this site. Did you mean the pages of docs?";
+const ASTRAY: &str = "There is no page dcos on this site. Did you mean the pages of docs?";
 
 /// A plain field for an address, which Tab completes and whose list says
 /// that an address leads nowhere, before another control.
