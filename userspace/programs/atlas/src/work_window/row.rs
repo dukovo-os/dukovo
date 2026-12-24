@@ -73,10 +73,13 @@ fn under(row: &Row, note: &Note, common: &Common) -> Option<Element<WorkCommand>
                 left::list_of(job, &note.left)
             })
         }),
-        State::CutOff | State::Before(_) => None,
-        _ => Some(disclosure(t!("atlas-work-more"), note.more, show, || {
-            details::of(row, note, common)
-        })),
+        // Only what runs, or did, has a speed and a file it is at.
+        State::Running | State::Paused => {
+            Some(disclosure(t!("atlas-work-more"), note.more, show, || {
+                details::of(row, note, common)
+            }))
+        }
+        _ => None,
     }
 }
 

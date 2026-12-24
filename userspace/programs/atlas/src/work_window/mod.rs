@@ -38,7 +38,7 @@ use left::LeftOut;
 use speed::Speed;
 
 /// How large the window opens, in points.
-const SIZE: (f64, f64) = (600.0, 432.0);
+const SIZE: (f64, f64) = (582.0, 412.0);
 /// How small it can be made.
 const LEAST: (f64, f64) = (420.0, 260.0);
 /// How often the speed of a running job is measured.
@@ -277,7 +277,7 @@ impl WorkWindow {
     fn rows(&self) -> Element<WorkCommand> {
         if self.jobs.is_empty() {
             let none = text(t!("atlas-work-none"));
-            return col![spacer(), none, spacer()].align(Align::Center);
+            return col![spacer(), none, spacer()].align(Align::Center).width(Length::Fill);
         }
         let rows = col(self.jobs.iter().map(|&job| self.row(job))).spacing(0.0);
         scroll(rows).into_element()

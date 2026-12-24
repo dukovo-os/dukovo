@@ -21,6 +21,8 @@ use file_work::said::{
     Answer as Choices, Checked, Choice, Clash, Ended, Group, How, Left, Limits, Progress, Side, Why,
 };
 
+mod pictures;
+
 use super::WorkWindow;
 use crate::common::{Common, CommonCommand};
 use crate::scratch::Scratch;
@@ -374,7 +376,17 @@ fn clash(id: u32, name: &str, coming: i64, there: i64) -> Clash {
 fn clashing(clashes: Vec<Clash>) -> Stage {
     let count = clashes.len() as u64;
     let played = Played { clashes, ..Played::default() };
-    let mut stage = Stage::with(played, vec![row(4, State::Clashes(count))]);
+    clashing_at(played, row(4, State::Clashes(count)), None)
+}
+
+/// The window on the work and the one on the names of `job`, at `now` if it
+/// is said.
+fn clashing_at(played: Played, job: Row, now: Option<DateTime>) -> Stage {
+    let mut stage = Stage::with(played, Vec::new());
+    if let Some(now) = now {
+        stage.app.set_now(now);
+    }
+    stage.jobs(vec![job]);
     stage.until(|stage| stage.app.windows() == 2);
     stage.until(|stage| {
         let asked = stage.played.asked.lock().unwrap();

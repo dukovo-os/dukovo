@@ -17,8 +17,10 @@ use super::speed::Speed;
 use super::{Note, WorkCommand};
 use crate::common::Common;
 
+/// How wide the words beside the line want to be at the least, in points.
+const LINES: f64 = 200.0;
 /// How large the line over time is, in points.
-const GRAPH: (f64, f64) = (240.0, 52.0);
+const GRAPH: (f64, f64) = (300.0, 52.0);
 
 /// The details of `row`.
 pub(super) fn of(row: &Row, note: &Note, common: &Common) -> Element<WorkCommand> {
@@ -44,9 +46,10 @@ pub(super) fn of(row: &Row, note: &Note, common: &Common) -> Element<WorkCommand
         });
     }
     let lines = col(lines.into_iter().map(|line| text(line).caption().into_element()));
-    let lines = lines.spacing(Space::Tight).width(Length::Fill);
+    let lines =
+        col![lines.spacing(Space::Tight), check(row)].spacing(Space::Label).min_width(LINES);
     let graph = (!note.speed.shares().is_empty()).then(|| graph(&note.speed));
-    col![wrap![graph, lines].spacing(Space::Unrelated), check(row)].spacing(Space::Related)
+    wrap![graph, lines].spacing(Space::Unrelated).into_element()
 }
 
 /// The box that has each further copy read back, for work that copies.

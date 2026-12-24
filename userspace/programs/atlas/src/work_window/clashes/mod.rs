@@ -15,8 +15,8 @@ mod rows;
 
 use std::collections::HashMap;
 
+use dukui::Attributes;
 use dukui::prelude::*;
-use dukui::{Attributes, SelectionChange};
 use file_kit::work::{Docd, Failure};
 use file_work::ask::{Saying, State};
 use file_work::said::{Choice, Clash};
@@ -25,9 +25,9 @@ use crate::common::Common;
 pub(super) use choices::Choices;
 
 /// How large the window with the list opens, in points.
-const SIZE: (f64, f64) = (860.0, 520.0);
+const SIZE: (f64, f64) = (842.0, 482.0);
 /// How large the one question opens.
-const SMALL: (f64, f64) = (380.0, 190.0);
+const SMALL: (f64, f64) = (340.0, 180.0);
 /// How small either can be made.
 const LEAST: (f64, f64) = (360.0, 180.0);
 
@@ -41,7 +41,6 @@ pub(super) fn window(common: Shared<Common>, docd: Docd, job: u64, count: u64) -
         job,
         found: Found::Reading,
         choices: Choices::default(),
-        chosen: Selection::default(),
         now: dukui::system::now(),
         trouble: None,
     };
@@ -52,6 +51,8 @@ pub(super) fn window(common: Shared<Common>, docd: Docd, job: u64, count: u64) -
 enum Found {
     /// docd is being asked.
     Reading,
+    /// docd did not say: the bar above says why.
+    Unread,
     /// The names, the numbers that are the rows of the list, and where in
     /// them each number stands.
     Read(Vec<Clash>, Vec<u32>, HashMap<u32, usize>),
@@ -95,7 +96,6 @@ pub(super) struct Clashes {
     job: u64,
     found: Found,
     choices: Choices,
-    chosen: Selection<u32>,
     /// The instant dates are said beside.
     now: DateTime,
     trouble: Option<Text>,
@@ -108,8 +108,6 @@ pub(super) enum ClashCommand {
     Found(Result<Vec<Clash>, Failure>),
     /// The list of jobs changed.
     Jobs,
-    /// Another row was chosen.
-    Select(SelectionChange<u32>),
     /// One name is to be handled so.
     Set(u32, RowChoice),
     /// All of them are.
@@ -133,7 +131,6 @@ impl Commands for ClashCommand {
         match self {
             ClashCommand::Found(_) => "atlas-clash.found",
             ClashCommand::Jobs => "atlas-clash.jobs",
-            ClashCommand::Select(_) => "atlas-clash.select",
             ClashCommand::Set(..) => "atlas-clash.set",
             ClashCommand::All(_) => "atlas-clash.all",
             ClashCommand::LeaveSame(_) => "atlas-clash.leave-same",
@@ -193,21 +190,21 @@ impl Clashes {
     fn all(&self) -> &[Clash] {
         match &self.found {
             Found::Read(all, _, _) => all,
-            Found::Reading => &[],
+            Found::Reading | Found::Unread => &[],
         }
     }
 
     fn ids(&self) -> &[u32] {
         match &self.found {
             Found::Read(_, ids, _) => ids,
-            Found::Reading => &[],
+            Found::Reading | Found::Unread => &[],
         }
     }
 
     fn get(&self, id: u32) -> Option<&Clash> {
         match &self.found {
             Found::Read(all, _, at) => at.get(&id).and_then(|&at| all.get(at)),
-            Found::Reading => None,
+            Found::Reading | Found::Unread => None,
         }
     }
 
@@ -216,13 +213,15 @@ impl Clashes {
             Ok(all) => {
                 let ids = all.iter().map(|clash| clash.id).collect::<Vec<_>>();
                 let at = ids.iter().enumerate().map(|(at, &id)| (id, at)).collect();
-                self.chosen.select_keys(ids.first().copied());
                 if ids.len() > 1 {
                     cx.focus(rows::LIST);
                 }
                 self.found = Found::Read(all, ids, at);
             }
-            Err(failure) => self.refused(&failure),
+            Err(failure) => {
+                self.found = Found::Unread;
+                self.refused(&failure);
+            }
         }
     }
 
@@ -264,8 +263,11 @@ impl Component for Clashes {
             Found::Reading => col![text(t!("atlas-clash-reading")).caption()]
                 .padding(Space::Margin)
                 .into_element(),
+            Found::Unread => {
+                col![spacer(), row![spacer(), button(ClashCommand::Escape)]].padding(Space::Margin)
+            }
             Found::Read(all, ..) if all.len() == 1 => self.one(),
-            Found::Read(..) => self.list(),
+            Found::Read(..) => Clashes::many(),
         };
         col![trouble, body.height(Length::Fill)]
             .spacing(0.0)
@@ -282,7 +284,6 @@ impl Component for Clashes {
         match command {
             ClashCommand::Found(found) => self.found(found, cx),
             ClashCommand::Jobs => self.follow(cx),
-            ClashCommand::Select(change) => self.chosen.apply(change),
             ClashCommand::Set(id, choice) => self.choices.set(id, choice.into()),
             ClashCommand::All(choice) => self.choices.set_all(choice),
             ClashCommand::LeaveSame(leave) => self.choices.leave_same = leave,

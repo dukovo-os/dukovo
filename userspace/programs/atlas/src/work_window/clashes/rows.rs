@@ -6,7 +6,7 @@
 //! to happen.
 
 use dukui::prelude::*;
-use dukui::{Mark, Truncate, icon};
+use dukui::{Room, Truncate, Weight, icon};
 use file_kit::kinds;
 use file_kit::list::What;
 use file_kit::names;
@@ -19,20 +19,60 @@ use super::{ClashCommand, Clashes, RowChoice};
 
 /// The name of the list, for the focus.
 pub(super) const LIST: &str = "atlas.clashes";
+/// How wide the three choices are, about, in points.
+const CHOICES: f64 = 300.0;
+/// How narrow a window is, in points, whose choices stand under the files.
+const NARROW: f64 = 640.0;
+/// How low a window is, in points, that scrolls as a whole.
+const LOW: f64 = 360.0;
 /// How large a file's icon is, in points.
 const ICON: f64 = 34.0;
 
 impl Clashes {
-    /// The whole window for many names.
-    pub(super) fn list(&self) -> Element<ClashCommand> {
+    /// The whole window for many names: all of it scrolls where the window
+    /// is too low for the list under what stands above it.
+    pub(super) fn many() -> Element<ClashCommand> {
+        responsive(Clashes::within).into_element()
+    }
+
+    fn within(&self, room: Room) -> Element<ClashCommand> {
+        let narrow = room.width() < NARROW;
         let common = self.common.get();
         let row = common.jobs().get(self.job);
+        let top = col![
+            col![self.heading(row), self.for_all()]
+                .spacing(Space::Unrelated)
+                .padding(Space::Margin),
+            columns(row, &common, narrow),
+        ]
+        .spacing(0.0);
+        let list = list(Clashes::ids, move |window: &Clashes, &id| window.clash_row(id, narrow))
+            .row_name(|window: &Clashes, &id| window.clash_name(id))
+            .accessible_name(t!("atlas-clash-list"))
+            .id(LIST);
+        let foot = col![
+            crate::work_window::separator_line(),
+            self.foot(row.map(|row| &row.doing.act), narrow),
+        ]
+        .spacing(0.0);
+        if room.height() < LOW {
+            let list = list.height(Length::Fixed(room.height()));
+            return scroll(col![top, list, foot].spacing(0.0)).into_element();
+        }
+        col![top, list.height(Length::Fill), foot].spacing(0.0)
+    }
+
+    fn heading(&self, row: Option<&Row>) -> Element<ClashCommand> {
         let count = self.all().len() as u64;
-        let heading = col![
+        col![
             text(t!("atlas-clash-heading", count = count)).heading(),
             row.and_then(others).map(|others| text(others).caption()),
         ]
-        .spacing(Space::Tight);
+        .spacing(Space::Tight)
+    }
+
+    /// The buttons that choose for every row at once.
+    fn for_all(&self) -> Element<ClashCommand> {
         let replace = button(ClashCommand::All(Choice::Replace));
         let replace = if self.all().iter().all(|clash| clash.trash) {
             replace.into_element()
@@ -40,7 +80,7 @@ impl Clashes {
             let for_good = t!("atlas-clash-replace-for-good");
             replace.content(text(for_good.clone())).into_element().accessible_name(for_good)
         };
-        let for_all = wrap![
+        wrap![
             text(t!("atlas-clash-for-all")),
             replace,
             button(ClashCommand::All(Choice::KeepBoth)),
@@ -48,38 +88,27 @@ impl Clashes {
             button(ClashCommand::All(Choice::ReplaceOlder)),
         ]
         .spacing(Space::Related)
-        .align(Align::Center);
-        col![
-            col![heading, for_all].spacing(Space::Unrelated).padding(Space::Margin),
-            columns(row, &common),
-            list(Clashes::ids, |window: &Clashes, &id| window.clash_row(id))
-                .single()
-                .selection(&self.chosen, ClashCommand::Select)
-                .row_name(|window: &Clashes, &id| window.clash_name(id))
-                .accessible_name(t!("atlas-clash-list"))
-                .id(LIST)
-                .height(Length::Fill),
-            crate::work_window::separator_line(),
-            self.foot(row.map(|row| &row.doing.act)),
-        ]
-        .spacing(0.0)
+        .align(Align::Center)
+        .into_element()
     }
 
-    fn foot(&self, act: Option<&Act>) -> Element<ClashCommand> {
+    /// The box for files that hold the same, and the two ways on.
+    fn foot(&self, act: Option<&Act>, narrow: bool) -> Element<ClashCommand> {
         let stop = match act {
             Some(Act::Copy) => t!("atlas-clash-stop-copy"),
             Some(Act::Move) => t!("atlas-clash-stop-move"),
             _ => t!("atlas-work-stop"),
         };
-        row![
-            toggle(self.choices.leave_same, ClashCommand::LeaveSame),
-            spacer(),
-            button(ClashCommand::Stop(stop)),
-            button(ClashCommand::GoOn).primary(),
-        ]
-        .align(Align::Center)
-        .spacing(Space::Related)
-        .padding(Space::Margin)
+        let same = toggle(self.choices.leave_same, ClashCommand::LeaveSame);
+        let buttons =
+            wrap![button(ClashCommand::Stop(stop)), button(ClashCommand::GoOn).primary(),]
+                .spacing(Space::Related);
+        let foot = if narrow {
+            col![same, buttons]
+        } else {
+            row![same, spacer(), buttons].align(Align::Center)
+        };
+        foot.spacing(Space::Related).padding(Space::Margin)
     }
 
     /// The name of the row `id`, as the screen reader says it.
@@ -102,7 +131,9 @@ impl Clashes {
         name.split('/').map(names::shown).collect::<Vec<_>>().join(" / ")
     }
 
-    fn clash_row(&self, id: u32) -> Element<ClashCommand> {
+    /// The row of the name `id`; in a narrow window the choices stand under
+    /// the two files.
+    fn clash_row(&self, id: u32, narrow: bool) -> Element<ClashCommand> {
         let Some(clash) = self.get(id) else { return Element::empty() };
         let name = self.shown(clash);
         let coming = self.side(&clash.from, &clash.to, &name, true);
@@ -110,20 +141,28 @@ impl Clashes {
         let id = clash.id;
         let trash = clash.trash;
         let chosen = RowChoice::from(self.choices.of(clash));
-        let choose = choice(chosen, move |choice| ClashCommand::Set(id, choice))
-            .of([RowChoice::Replace, RowChoice::KeepBoth, RowChoice::LeaveOut])
-            .label(move |choice| words_of(*choice, trash))
-            .radio()
-            .into_element()
-            .accessible_name(t!("atlas-clash-choice", name = name.clone()));
-        col![
-            row![coming, there, choose]
-                .spacing(Space::Unrelated)
-                .align(Align::Center)
-                .padding(Space::Related),
-            crate::work_window::separator_line(),
+        // A radio button each, side by side: DukUI's group of them stands
+        // one under the other, which makes every row twice as high.
+        let radio = move |one: RowChoice| {
+            choice(chosen, move |choice| ClashCommand::Set(id, choice))
+                .of([one])
+                .label(move |choice| words_of(*choice, trash))
+                .radio()
+                .into_element()
+                .accessible_name(words_of(one, trash))
+        };
+        let choose = wrap![
+            radio(RowChoice::Replace),
+            radio(RowChoice::KeepBoth),
+            radio(RowChoice::LeaveOut),
         ]
-        .spacing(0.0)
+        .spacing(Space::Unrelated);
+        let both = if narrow {
+            col![row![coming, there].spacing(Space::Unrelated), choose].spacing(Space::Related)
+        } else {
+            row![coming, there, choose].spacing(Space::Unrelated).align(Align::Center)
+        };
+        col![both.padding(Space::Related), crate::work_window::separator_line()].spacing(0.0)
     }
 
     /// One of the two files: its icon, name, date and size, with what it has
@@ -151,10 +190,11 @@ impl Clashes {
             ]
             .spacing(Space::Label)
         });
-        let shown = text(Text::data(name)).truncate(Truncate::Middle).single_line();
+        let shown = text(Text::data(name));
         // The one that comes is the one the question is about.
-        let name =
-            if coming { shown.marked(std::iter::once(0..name.len()), Mark::Strong) } else { shown };
+        let shown =
+            if coming { shown.style(TextStyle::body().weight(Weight::Semibold)) } else { shown };
+        let name = shown.truncate(Truncate::Middle).single_line();
         let words = col![name, dated, sized].spacing(0.0).width(Length::Fill);
         row![picture, words].spacing(Space::Related).align(Align::Center).width(Length::Fill)
     }
@@ -184,7 +224,11 @@ fn others(row: &Row) -> Option<Text> {
 }
 
 /// The heads of the two columns: from where, and where to.
-fn columns(row: Option<&Row>, common: &crate::common::Common) -> Element<ClashCommand> {
+fn columns(
+    row: Option<&Row>,
+    common: &crate::common::Common,
+    narrow: bool,
+) -> Element<ClashCommand> {
     let folder = |path: Option<&String>| path.map(|path| common.places().words(path));
     let from = folder(row.and_then(|row| row.doing.from.as_ref()));
     let to = folder(row.and_then(|row| row.doing.to.as_ref()));
@@ -201,8 +245,8 @@ fn columns(row: Option<&Row>, common: &crate::common::Common) -> Element<ClashCo
         row![
             text(from).caption().width(Length::Fill),
             text(to).caption().width(Length::Fill),
-            // As wide as the choices under it, about.
-            spacer().width(Length::Fixed(110.0)),
+            // As wide as the choices beside them, about.
+            (!narrow).then(|| spacer().width(Length::Fixed(CHOICES))),
         ]
         .spacing(Space::Unrelated)
         .padding(Space::Related),
