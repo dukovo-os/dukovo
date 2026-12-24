@@ -77,6 +77,9 @@ const SPAN: Duration = Duration::from_secs(10);
 /// buffers that are dropped 2 seconds after a window's last frame.
 const SETTLE: Duration = Duration::from_secs(3);
 
+/// The least the desktop takes to draw a panel.
+const DRAWN: Duration = Duration::from_millis(1);
+
 /// The second of a minute at which the desktop of the row `previews` starts,
 /// and the one at which the measuring begins. What it does once a minute
 /// by its own start or by the clock is then between the two, and not in
@@ -305,13 +308,18 @@ fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Stri
     wait_for_second(MEASURED_AT);
     let without = rest(stage, SPAN)?;
     stage.screen_frames()?;
-    // It rests there, and the previews open.
+    // It rests there, and the desktop, which has nothing else to do, draws
+    // the previews.
     stage.point(button)?;
-    std::thread::sleep(SETTLE);
+    let opening = rest(stage, SETTLE)?;
+    if opening.desktop.unwrap_or_default() < DRAWN {
+        return Err(format!("no previews opened for a pointer that rests at {button:?}"));
+    }
     let with = rest(stage, SPAN)?;
     let previews = with.beyond(&without);
     if previews.window.is_zero() {
-        return Err("no previews opened over the button of the windows' app".to_owned());
+        let costs = [&with, &without].map(|cost| (cost.window, cost.desktop, cost.machine));
+        return Err(format!("the previews cost less than nothing: {costs:?} with and without"));
     }
     report.say_cost(&previews, SPAN.as_secs() as u32);
     if way == Way::Timed {
