@@ -70,13 +70,15 @@ pub fn name_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     called.unwrap_or_else(|| Text::data(&names::in_row(item, common.files().endings)))
 }
 
-/// The kind of `item` in the list `list`.
+/// The kind of `item` in the list `list`, or what it is for if it is one of
+/// the folders at the top of the main disk.
 pub fn kind_of(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     let common = atlas.common.get();
-    match atlas.app(&common, list, item) {
-        Some(_) => t!("atlas-kind-app"),
-        None => words::kind(item, &common),
+    if atlas.app(&common, list, item).is_some() {
+        return t!("atlas-kind-app");
     }
+    let place = place_of(atlas, &common, list, item);
+    place.and_then(Place::line).unwrap_or_else(|| words::kind(item, &common))
 }
 
 /// The tip of `item` in the list `list`: its whole name, what it is and what
@@ -89,8 +91,7 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     };
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
-    let place = place_of(atlas, &common, list, item).and_then(Place::line);
-    let lines = place.into_iter().chain([what]).chain(when).chain(marks::of(item).map(Mark::words));
+    let lines = [what].into_iter().chain(when).chain(marks::of(item).map(Mark::words));
     lines.fold(whole_name(atlas, &common, list, item), |above, below| {
         t!("atlas-tip", above = above, below = below)
     })

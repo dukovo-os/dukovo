@@ -22,8 +22,8 @@ use crate::views::cells;
 use crate::window::Atlas;
 use crate::words;
 
-/// How high the pane is at the least, in points, and its icon.
-const HEIGHT: f64 = 64.0;
+/// How high what is in the pane is at the least, in points, and its icon.
+const LOW: f64 = 52.0;
 const ICON: f64 = 44.0;
 
 /// The details of the pane in use.
@@ -36,10 +36,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
         several => of_several(atlas, pane, several.len()),
     };
     let inside = Inset::of(6.0, 14.0).around(content);
-    ground(Ground::Foot, inside)
-        .width(Length::Fill)
-        .min_height(HEIGHT)
-        .accessible_name(t!("atlas-details"))
+    ground(Ground::Foot, inside).width(Length::Fill).accessible_name(t!("atlas-details"))
 }
 
 /// Facts, each a label and what it says: the `first` always show, and the
@@ -69,12 +66,14 @@ fn beside(
 ) -> Element<AtlasCommand> {
     let title = col![text(name).style(strong()).single_line(), text(below).caption().single_line()];
     let title = title.spacing(Space::Tight).shrink_priority(1);
+    let title = row![icon, title].spacing(12.0).align(Align::Center).min_height(LOW);
     let first = facts.first.len();
     let facts = facts.first.into_iter().chain(facts.more).map(|(label, value)| {
         let label = text(t!("atlas-fact", fact = label)).caption().single_line();
         (label.into_element(), text(value).style(TextStyle::caption()).single_line().into_element())
     });
-    row![icon, title, pairs(facts, first)].spacing(12.0).align(Align::Center)
+    // Nothing moves as the pane is pulled up: more comes in below.
+    row![title.shrink_priority(1), pairs(facts, first, LOW)].spacing(12.0).align(Align::Start)
 }
 
 fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {

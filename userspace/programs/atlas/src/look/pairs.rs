@@ -14,21 +14,24 @@ const LINES: usize = 2;
 const APART: f64 = 12.0;
 
 /// `pairs` of a label and what it says, of which the `first` show in two
-/// lines, and all in a higher room. A column that is wider than what is left
-/// of the room does not show.
+/// lines, and all in a higher room. The two lines are in the middle of a
+/// room of the height `low`, and stay there as the room gets higher. A
+/// column that is wider than what is left of the room does not show.
 pub fn pairs<C: 'static>(
     pairs: impl IntoIterator<Item = (Element<C>, Element<C>)>,
     first: usize,
+    low: f64,
 ) -> Element<C> {
     let parts = pairs
         .into_iter()
         .enumerate()
         .flat_map(|(at, (label, value))| [label.key((at, "label")), value.key((at, "value"))]);
-    layout(Pairs { first }, parts)
+    layout(Pairs { first, low }, parts)
 }
 
 struct Pairs {
     first: usize,
+    low: f64,
 }
 
 /// A pair in its column, and where its two parts go.
@@ -44,8 +47,9 @@ impl Pairs {
         let sizes: Vec<Size> = (0..children.len()).map(|at| children.measure(at, loose)).collect();
         let line = sizes.iter().map(|size| size.height).fold(0.0, f64::max);
         let step = line + children.space(Space::Tight);
+        let above = ((self.low - line - step) / 2.0).max(0.0);
         // A hair more, for a room that was measured by what is in it.
-        let holds = (room.height + step - line + 0.1) / step;
+        let holds = (room.height - above + step - line + 0.1) / step;
         let lines = if holds.is_finite() { (holds.floor() as usize).max(LINES) } else { LINES };
         let all = sizes.len() / 2;
         let shown = if lines > LINES { all } else { all.min(self.first) };
@@ -62,7 +66,7 @@ impl Pairs {
                 break;
             }
             for (row, &pair) in column.iter().enumerate() {
-                let top = row as f64 * step;
+                let top = above + row as f64 * step;
                 let part = |part: usize, left: f64| {
                     Rect::new(Point::new(left, top), sizes[pair * 2 + part])
                 };

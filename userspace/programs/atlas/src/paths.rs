@@ -16,7 +16,10 @@ use dukui::FileRef;
 #[must_use]
 pub fn of(file: &FileRef) -> Option<String> {
     // Atlas sees every file by its own path, so it is what leads to it from
-    // the top.
+    // the top. No names lead to the top itself, which alone is called "/".
+    if file.name() == "/" {
+        return Some("/".into());
+    }
     let below = FileRef::at("/").path_of(file)?;
     Some(format!("/{}", below.as_str()))
 }
@@ -64,7 +67,9 @@ mod tests {
 
     #[test]
     fn a_file_has_the_path_it_was_named_by() {
-        assert_eq!(of(&FileRef::at("/a/b c")).as_deref(), Some("/a/b c"));
+        for path in ["/a/b c", "/a", "/"] {
+            assert_eq!(of(&FileRef::at(path)).as_deref(), Some(path));
+        }
     }
 
     #[test]

@@ -42,6 +42,7 @@ atlas-line = { $count ->
    *[other] { $count } items
 }
 atlas-line-on = { atlas-line } · on { $drive }
+atlas-line-room = { atlas-line } · { $room }
 atlas-line-size = { atlas-line } · { $size }
 atlas-line-size-on = { atlas-line } · { $size } · on { $drive }
 atlas-line-chosen = { atlas-line } · { $chosen } chosen
