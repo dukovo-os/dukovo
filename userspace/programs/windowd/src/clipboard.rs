@@ -33,10 +33,12 @@
 //! What is selected, for the middle button, is a second selection of
 //! its own ([`primary`]), off unless the person turns it on.
 //!
-//! A program drags between its own windows ([`drag`]): a drag goes
-//! over the windows of the program that started it, and no other
-//! program hears of it. Drags into another program's windows are left
-//! out, a row of docs/deferred.md.
+//! A program drags between its own windows, and into those of other
+//! programs ([`drag`]).
+//!
+//! A program is told of the kinds of data another one has but for those
+//! that are not for it ([`kinds`], ADR 1227): files go between programs by
+//! a ticket of docd's, not by the paths an app in its sandbox names.
 //!
 //! A program that is not elevated pastes and copies only as the
 //! person's own input to its window asks it to ([`input`]): a paste is
@@ -48,6 +50,7 @@
 pub mod control;
 pub mod drag;
 pub mod input;
+mod kinds;
 mod own;
 pub mod primary;
 
@@ -63,12 +66,15 @@ use smithay::reexports::wayland_server::protocol::wl_data_device_manager::{
 };
 use smithay::reexports::wayland_server::protocol::wl_data_offer::{self, WlDataOffer};
 use smithay::reexports::wayland_server::protocol::wl_data_source::{self, WlDataSource};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+use smithay::wayland::compositor;
 use sysapi::time::monotonic_ns;
 
 use self::drag::Drag;
+use self::drag::hands::{self, Hands};
 use self::input::{Inputs, Refused, say_refused};
 use self::primary::Primary;
 use crate::clients::{Kind, Peer};
@@ -169,14 +175,13 @@ pub enum Source {
 }
 
 impl Source {
-    /// The kinds of data it has.
-    fn kinds(&self) -> Vec<String> {
-        let said: Option<&Said> = match self {
-            Source::Device(source) => source.data(),
-            Source::Watcher(source) => source.data(),
-            Source::Picture(_) => return vec![own::KIND.to_owned()],
-        };
-        said.map_or_else(Vec::new, Said::kinds)
+    /// The kinds of data it has that `reader` is told of.
+    fn kinds_for(&self, reader: &Client) -> Vec<String> {
+        match self {
+            Source::Device(source) => kinds::told_to(source, reader),
+            Source::Watcher(source) => kinds::told_to(source, reader),
+            Source::Picture(_) => vec![own::KIND.to_owned()],
+        }
     }
 
     /// What copied it is to the desktop, while it is there: windowd's own
@@ -237,9 +242,14 @@ pub struct Clipboard {
     pub primary: Primary,
     /// The drag under way, if one is.
     drag: Option<Drag>,
+    /// The window that something was dropped on, until it has the keyboard
+    /// ([`Shell::go_to_dropped`]).
+    dropped_on: Option<WlSurface>,
+    /// What the programs hear of a drag over them through.
+    pub hands: Hands,
     display: DisplayHandle,
     /// Kept for as long as programs may copy and paste, and watch.
-    _offered: [GlobalId; 2],
+    _offered: [GlobalId; 3],
 }
 
 impl Clipboard {
@@ -255,8 +265,10 @@ impl Clipboard {
             inputs: Inputs::default(),
             primary: Primary::offer(display),
             drag: None,
+            dropped_on: None,
+            hands: Hands::default(),
             display: display.clone(),
-            _offered: [devices, control::offer(display)],
+            _offered: [devices, control::offer(display), hands::offer(display)],
         }
     }
 
@@ -302,7 +314,7 @@ impl Clipboard {
             );
             let offer = offer.ok()?;
             device.data_offer(&offer);
-            for kind in source.kinds() {
+            for kind in source.kinds_for(&program) {
                 offer.offer(kind);
             }
             Some(offer)
@@ -346,13 +358,13 @@ impl Clipboard {
         }
     }
 
-    /// A program that was told of `from` pastes its data of the kind
+    /// `program`, which was told of `from`, pastes its data of the kind
     /// `kind` into `pipe`. If the clipboard holds another copy by now,
-    /// or that copy has no such data, the pipe is closed with nothing
-    /// in it.
-    fn paste(&self, from: &Source, kind: String, pipe: &OwnedFd) {
+    /// or that copy has no such data for it, the pipe is closed with
+    /// nothing in it.
+    fn paste(&self, from: &Source, program: &Client, kind: String, pipe: &OwnedFd) {
         let held = self.copied.as_ref().is_some_and(|copied| copied.source == *from);
-        if held && from.kinds().contains(&kind) {
+        if held && from.kinds_for(program).contains(&kind) {
             from.write(kind, pipe);
         }
     }
@@ -518,10 +530,15 @@ impl Dispatch<WlDataDevice, ()> for Shell {
             }
             // A drag with nothing to give is the program's own, which it
             // goes on with by the pointer's events.
-            Request::StartDrag { source: Some(source), origin, icon: _, serial }
-                if takes(device, &source, false) =>
-            {
-                shell.start_drag(client, source, origin, serial.into());
+            Request::StartDrag { source, origin, icon, serial } => {
+                let role = |icon| compositor::give_role(icon, drag::ICON).is_err();
+                if icon.as_ref().is_some_and(role) {
+                    let why = "the drag's picture has another role";
+                    return device.post_error(wl_data_device::Error::Role, why);
+                }
+                if let Some(source) = source.filter(|source| takes(device, source, false)) {
+                    shell.start_drag(client, source, (origin, icon), serial.into());
+                }
             }
             // `release` is told of in `destroyed`.
             _ => {}
@@ -548,7 +565,7 @@ impl Dispatch<WlDataOffer, Source> for Shell {
             // A paste refused is the same to the program as one the
             // clipboard has nothing for: `fd` is closed unwritten.
             Request::Receive { mime_type, fd } => match shell.refused_for(client, None) {
-                None => shell.clipboard.paste(from, mime_type, &fd),
+                None => shell.clipboard.paste(from, client, mime_type, &fd),
                 Some(why) => say_refused(client, "paste", &why),
             },
             Request::Finish => {

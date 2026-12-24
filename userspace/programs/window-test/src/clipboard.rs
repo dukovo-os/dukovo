@@ -56,8 +56,9 @@ pub enum Takes {
 }
 
 impl Takes {
-    /// Says it of `offer`, which came onto a window with `serial`.
-    fn answer(self, offer: &wl_data_offer::WlDataOffer, serial: u32) {
+    /// Says it of `over`, which came onto a window: of its text, or of the
+    /// first kind of data it has where that is not one.
+    fn answer(self, Over { offer, kinds, serial, .. }: &Over) {
         let (kind, actions, preferred) = match self {
             Takes::Move | Takes::NothingTooLate => {
                 (true, DndAction::Copy | DndAction::Move, DndAction::Move)
@@ -66,7 +67,8 @@ impl Takes {
             Takes::Ask => (true, DndAction::Ask, DndAction::Ask),
             Takes::Nothing => (false, DndAction::empty(), DndAction::empty()),
         };
-        offer.accept(serial, kind.then(|| KINDS[0].to_owned()));
+        let text = kinds.iter().find(|kind| *kind == KINDS[0]).or(kinds.first());
+        offer.accept(*serial, text.cloned().filter(|_| kind));
         if offer.version() >= 3 {
             offer.set_actions(actions, preferred);
         }
@@ -114,6 +116,16 @@ impl<O: Proxy> Offers<O> {
     }
 }
 
+/// A drag that is over a window of the program's, or was dropped there.
+#[derive(Debug)]
+pub(crate) struct Over {
+    pub(crate) offer: wl_data_offer::WlDataOffer,
+    /// The kinds of data it has.
+    pub(crate) kinds: Vec<String>,
+    /// The serial it came with.
+    serial: u32,
+}
+
 /// The program's objects of the clipboard, and what it copied.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
@@ -129,9 +141,16 @@ pub(crate) struct Kept {
     /// How many times the program wrote what it copied for one that
     /// pasted it.
     served: u32,
-    /// The program's window a drag is over, the drag's offer, and the
-    /// serial it came with.
-    dragged: Option<(wl_surface::WlSurface, wl_data_offer::WlDataOffer, u32)>,
+    /// The kinds of data that were asked for of what it copied or dragged,
+    /// in order.
+    pub(crate) asked_for: Vec<String>,
+    /// The drag that is over the program.
+    pub(crate) dragged: Option<Over>,
+    /// Whether the program keeps what is dropped on it until it is done
+    /// with it ([`Client::finish_drop`]).
+    pub(crate) keeps_drops: bool,
+    /// What was dropped on it since.
+    pub(crate) dropped: Option<Over>,
     /// What the program takes a drag as.
     takes: Takes,
     /// What the program last dragged with, while it has it.
@@ -142,8 +161,9 @@ pub(crate) struct Kept {
 
 impl Kept {
     /// Writes the text copied with `source` into `pipe`, for whoever
-    /// pastes it.
-    pub(crate) fn write(&mut self, source: &ObjectId, pipe: OwnedFd) {
+    /// pastes it as the kind `kind`.
+    pub(crate) fn write(&mut self, source: &ObjectId, kind: String, pipe: OwnedFd) {
+        self.asked_for.push(kind);
         if let Some((_, text)) = self.texts.iter().find(|(copied, _)| copied == source) {
             // A reader that went leaves nothing to tell.
             let _ = File::from(pipe).write_all(text.as_bytes());
@@ -246,8 +266,8 @@ impl Client {
     /// When the window server is gone.
     pub fn answer_drags(&mut self, takes: Takes) -> Outcome {
         self.told.clipboard.takes = takes;
-        if let Some((_, offer, serial)) = &self.told.clipboard.dragged {
-            takes.answer(offer, *serial);
+        if let Some(over) = &self.told.clipboard.dragged {
+            takes.answer(over);
         }
         self.sent()
     }
@@ -271,13 +291,25 @@ impl Client {
     }
 
     fn drag_with(&mut self, origin: &wl_surface::WlSurface, text: &str, serial: u32) -> Outcome {
+        self.drag_all(origin, (&KINDS, text), None, serial)
+    }
+
+    /// Starts a drag of `text` in each of `kinds` from `origin`, with the
+    /// surface `picture` under the pointer.
+    pub(crate) fn drag_all(
+        &mut self,
+        origin: &wl_surface::WlSurface,
+        (kinds, text): (&[&str], &str),
+        picture: Option<&wl_surface::WlSurface>,
+        serial: u32,
+    ) -> Outcome {
         self.use_clipboard()?;
-        let source = self.source(text)?;
+        let source = self.source_of(kinds, text)?;
         if source.version() >= 3 {
             source.set_actions(DndAction::Copy | DndAction::Move | DndAction::Ask);
         }
         let device = self.told.clipboard.device.as_ref().ok_or("no clipboard")?;
-        device.start_drag(Some(&source), origin, None, serial);
+        device.start_drag(Some(&source), origin, picture, serial);
         self.told.clipboard.dragging = Some(source);
         self.connection.flush().map_err(|err| err.to_string())
     }
@@ -298,11 +330,16 @@ impl Client {
     /// What the program copies or drags with, which says that it has
     /// `text` in each of [`KINDS`].
     fn source(&mut self, text: &str) -> Outcome<wl_data_source::WlDataSource> {
+        self.source_of(&KINDS, text)
+    }
+
+    /// As [`Client::source`], in each of `kinds`.
+    fn source_of(&mut self, kinds: &[&str], text: &str) -> Outcome<wl_data_source::WlDataSource> {
         let handle = self.queue.handle();
         let copies = self.told.clipboard.copies.as_ref().ok_or("no clipboard")?;
         let source = copies.create_data_source(&handle, ());
-        for kind in KINDS {
-            source.offer(kind.to_owned());
+        for kind in kinds {
+            source.offer((*kind).to_owned());
         }
         self.told.clipboard.texts.push((source.id(), text.to_owned()));
         Ok(source)
@@ -461,10 +498,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
                 told.heard.push_back(Heard::Clipboard(kinds));
             }
             wl_data_device::Event::Enter { serial, surface, x, y, id } => {
-                told.clipboard.offers.coming.retain(|(coming, _)| Some(coming) != id.as_ref());
-                if let Some(offer) = id {
-                    told.clipboard.takes.answer(&offer, serial);
-                    told.clipboard.dragged = Some((surface.clone(), offer, serial));
+                let coming = &mut told.clipboard.offers.coming;
+                let at = coming.iter().position(|(coming, _)| Some(coming) == id.as_ref());
+                if let Some((offer, kinds)) = at.map(|at| coming.remove(at)) {
+                    let over = Over { offer, kinds, serial };
+                    told.clipboard.takes.answer(&over);
+                    told.clipboard.dragged = Some(over);
                 }
                 told.clipboard.drag_came_onto = Some(surface);
                 told.heard.push_back(Heard::DragEnter(x, y));
@@ -473,18 +512,21 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
                 told.heard.push_back(Heard::DragMotion(x, y));
             }
             wl_data_device::Event::Leave => {
-                if let Some((_, offer, _)) = told.clipboard.dragged.take() {
-                    offer.destroy();
+                if let Some(over) = told.clipboard.dragged.take() {
+                    over.offer.destroy();
                 }
                 told.heard.push_back(Heard::DragLeave);
             }
             wl_data_device::Event::Drop => {
-                if let Some((_, offer, serial)) = told.clipboard.dragged.take() {
+                let over = told.clipboard.dragged.take();
+                if told.clipboard.keeps_drops {
+                    told.clipboard.dropped = over;
+                } else if let Some(over) = over {
                     if told.clipboard.takes == Takes::NothingTooLate {
-                        Takes::Nothing.answer(&offer, serial);
+                        Takes::Nothing.answer(&over);
                     }
-                    offer.finish();
-                    offer.destroy();
+                    over.offer.finish();
+                    over.offer.destroy();
                 }
                 told.heard.push_back(Heard::Dropped);
             }
@@ -522,7 +564,9 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
         _handle: &QueueHandle<Told>,
     ) {
         match event {
-            wl_data_source::Event::Send { fd, .. } => told.clipboard.write(&source.id(), fd),
+            wl_data_source::Event::Send { mime_type, fd } => {
+                told.clipboard.write(&source.id(), mime_type, fd);
+            }
             wl_data_source::Event::Cancelled => {
                 told.clipboard.forget(&source.id());
                 told.clipboard.dragging.take_if(|dragging| dragging == source);
@@ -612,8 +656,8 @@ impl Dispatch<ext_data_control_source_v1::ExtDataControlSourceV1, ()> for Told {
         _handle: &QueueHandle<Told>,
     ) {
         match event {
-            ext_data_control_source_v1::Event::Send { fd, .. } => {
-                told.clipboard.write(&source.id(), fd);
+            ext_data_control_source_v1::Event::Send { mime_type, fd } => {
+                told.clipboard.write(&source.id(), mime_type, fd);
             }
             ext_data_control_source_v1::Event::Cancelled => {
                 told.clipboard.forget(&source.id());

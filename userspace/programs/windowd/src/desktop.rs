@@ -2153,7 +2153,10 @@ where
         let tapped = !pressed && keys::is_super(code) && self.super_alone && !marks;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
         let held = keyboard.modifier_state();
-        self.alt_used |= what.is_some() && held.alt && !held.ctrl;
+        // Alt says what a drop does, and then asks for no menu bar.
+        let dragging = self.shell.clipboard.drags();
+        self.alt_used |= (what.is_some() || dragging) && held.alt && !held.ctrl;
+        self.shell.clipboard.drag_held(self.shell.held());
         match what {
             Some(Kept::Chord(chord)) => self.asked.push(chord),
             Some(Kept::Ask(ask)) => self.ask(ask, at),
@@ -3038,6 +3041,7 @@ where
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
+            dragged: self.shell.dragged(),
             level: self.level.as_ref().map(OnScreen::over),
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),

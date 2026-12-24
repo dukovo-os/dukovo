@@ -667,6 +667,7 @@ where
             help: None,
             preview: None,
             banners: &banners,
+            dragged: None,
             level: None,
             acting: &[],
             mark: None,

@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_drag_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="what a window needs to know of a drag from another">
+    What a person drags out of one program's window can be dropped on
+    another program's (wl_data_device). The window it is over does not
+    have the keyboard, so it hears nothing of the keys that say what a drop
+    does: a copy with Ctrl, a move with Shift, a link with both. This
+    protocol tells it, for as long as the drag is over it, and where the
+    picture lies that the program that drags gave (wl_data_device.start_drag).
+
+    It also lets the window server show the person which windows take what
+    they drag, as when they look at all their windows to find one to drop
+    on: it asks, and each program says what its windows take.
+
+    Files are dragged and copied as a kind of data of their own,
+    application/x-dukovo-files, whose data is a ticket of docd(8): the
+    program that reads it brings the ticket to docd and is handed the
+    files. While the person holds Alt as they drop, the program they are
+    from is asked for application/x-dukovo-files;change in its place, and
+    may give a ticket by which the files can be changed as well. No other
+    program can ask for that kind itself.
+
+    A program can offer a drag that is only for its own windows with the
+    kind application/x-dukovo-drag. It is never told to another program,
+    and a drag that has no other kind goes over no other program's window.
+    A program that offers this kind draws the drag's picture in its own
+    windows itself: the window server draws it everywhere else.
+
+    This protocol's global does not show to programs of the system
+    administrator's, which take part in no drag between programs.
+  </description>
+
+  <interface name="dukovo_drag_v1" version="1">
+    <description summary="what a program is told of drags, and tells"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="the program is done"/>
+    </request>
+
+    <request name="takes">
+      <description summary="what can be dropped on a window">
+        Answers an asked event, once for each window of the program's that
+        is there: the kinds of data that some place in the window takes
+        from another program, as MIME types with a line feed after each. A
+        window that takes nothing says so with none.
+
+        A window that says nothing is taken for one that may take
+        anything.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="kinds" type="string"/>
+    </request>
+
+    <event name="held">
+      <description summary="the modifier keys the person holds">
+        Sent when a drag comes onto a window of the program's, right before
+        wl_data_device.enter, and when the keys change while it is there.
+      </description>
+      <arg name="modifiers" type="uint" enum="modifier"/>
+    </event>
+
+    <event name="picture">
+      <description summary="where the drag's picture lies">
+        Sent with held as a drag comes onto a window of the program's, and
+        when the program that drags draws the picture anew: where the
+        picture's top left corner is from the pointer, and its size, in the
+        window's points. The size is zero for a drag with no picture. What
+        the window says of a drop goes beside it.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="asked">
+      <description summary="the person looks for a window to drop on">
+        The program answers with takes.
+      </description>
+    </event>
+
+    <enum name="modifier" bitfield="true">
+      <entry name="shift" value="1"/>
+      <entry name="ctrl" value="2"/>
+      <entry name="alt" value="4"/>
+      <entry name="super" value="8"/>
+    </enum>
+  </interface>
+</protocol>

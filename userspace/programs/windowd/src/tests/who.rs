@@ -261,9 +261,15 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         if cfg!(feature = "test-input") && kind == Kind::Own {
             wanted.push("dukovo_test_input_v1");
         }
-        // They alone may have the window of another process shown.
+        // Files go between the person's own programs and their apps, and
+        // root's have a chooser of their own.
+        if kind != Kind::Elevated {
+            wanted.extend(["dukovo_drag_v1", "zxdg_exporter_v2"]);
+        }
+        // They alone may have the window of another process shown, and hang
+        // one of theirs on it.
         if kind == Kind::Own {
-            wanted.push("dukovo_find_window_v1");
+            wanted.extend(["dukovo_find_window_v1", "zxdg_importer_v2"]);
         }
         wanted.sort_unstable();
         assert_eq!(offered, wanted, "{kind:?}");

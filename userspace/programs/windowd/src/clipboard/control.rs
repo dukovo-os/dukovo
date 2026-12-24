@@ -69,7 +69,7 @@ impl Clipboard {
             );
             let offer = offer.ok()?;
             watcher.data_offer(&offer);
-            for kind in source.kinds() {
+            for kind in source.kinds_for(&program) {
                 offer.offer(kind);
             }
             Some(offer)
@@ -187,7 +187,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for Shell {
 impl Dispatch<ExtDataControlOfferV1, Source> for Shell {
     fn request(
         shell: &mut Shell,
-        _client: &Client,
+        client: &Client,
         _offer: &ExtDataControlOfferV1,
         request: ext_data_control_offer_v1::Request,
         from: &Source,
@@ -197,7 +197,7 @@ impl Dispatch<ExtDataControlOfferV1, Source> for Shell {
         use ext_data_control_offer_v1::Request;
         // `destroy`, and what a later version may add.
         if let Request::Receive { mime_type, fd } = request {
-            shell.clipboard.paste(from, mime_type, &fd);
+            shell.clipboard.paste(from, client, mime_type, &fd);
         }
     }
 }

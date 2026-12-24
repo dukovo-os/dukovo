@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod across;
 mod activation;
 mod appearance;
 mod asks;
@@ -73,6 +74,7 @@ use wayland_protocols::xdg::shell::client::{
 };
 use window_protocols::client;
 
+pub use across::Picture;
 pub use appearance::{LookSaid, WindowColor};
 pub use clipboard::{KINDS, Takes};
 pub use described::ReaderTold;
@@ -82,6 +84,7 @@ pub use power::{PowerState, PowerTold};
 pub use text_input::{ContentHint, ContentPurpose, TextSent};
 pub use window_protocols::accessibility::{Action, Spot};
 pub use window_protocols::client::Asked;
+pub use window_protocols::client::DragTold;
 pub use window_protocols::client::{BarSaid, ToneSaid};
 pub use window_protocols::title_bar::{Mode, Scheme};
 
@@ -324,6 +327,7 @@ struct Told {
     /// The global that finds the window of a process, which the window
     /// server offers to the person's own programs.
     finds: Option<client::Global>,
+    across: across::Kept,
     /// The global actionsd asks the person through, which the window
     /// server offers to none but the one it started.
     consent: Option<client::Global>,
@@ -1966,6 +1970,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "dukovo_typed_v1" => told.typed = Some((name, version)),
                 "dukovo_find_window_v1" => told.finds = Some((name, version)),
+                "dukovo_drag_v1" => told.across.hands = Some((name, version)),
+                "zxdg_exporter_v2" => {
+                    told.across.exporter = Some(registry.bind(name, 1, handle, ()));
+                }
+                "zxdg_importer_v2" => {
+                    told.across.importer = Some(registry.bind(name, 1, handle, ()));
+                }
                 "dukovo_consent_v1" => told.consent = Some((name, version)),
                 "dukovo_shell_manager_v1" => told.desk = Some((name, version)),
                 "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),

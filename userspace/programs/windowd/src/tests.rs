@@ -5,6 +5,7 @@
 //! the kernel's own display layer on the other ([`rig`]), and the
 //! desktop told of each thing as `main` tells it.
 
+mod across;
 mod acting;
 mod activation;
 mod again;
@@ -25,6 +26,7 @@ mod dukui;
 mod dukui_panels;
 mod feedback;
 mod find_window;
+mod foreign;
 mod full;
 mod glass;
 mod held;

@@ -55,7 +55,7 @@ use smithay::reexports::wayland_server::{
 };
 
 use super::input::{Refused, say_refused};
-use super::{Said, may_read};
+use super::{Said, kinds, may_read};
 use crate::clients::{Kind, Peer};
 use crate::shell::Shell;
 
@@ -149,7 +149,7 @@ impl Primary {
                 )
                 .ok()?;
             device.data_offer(&offer);
-            for kind in source.data::<Said>().map_or_else(Vec::new, Said::kinds) {
+            for kind in kinds::told_to(source, &program) {
                 offer.offer(kind);
             }
             Some(offer)
@@ -186,15 +186,20 @@ impl Primary {
         }
     }
 
-    /// A program that was told of `from` pastes its data of the kind
+    /// `program`, which was told of `from`, pastes its data of the kind
     /// `kind` into `pipe`. If something else is selected by now, or
     /// the setting is off, or `from` has no such data, the pipe is
     /// closed with nothing in it.
-    fn paste(&self, from: &ZwpPrimarySelectionSourceV1, kind: String, pipe: &OwnedFd) {
+    fn paste(
+        &self,
+        from: &ZwpPrimarySelectionSourceV1,
+        program: &Client,
+        kind: String,
+        pipe: &OwnedFd,
+    ) {
         let held =
             self.on && self.selected.as_ref().is_some_and(|selected| selected.source == *from);
-        let has = from.data::<Said>().is_some_and(|said| said.kinds().contains(&kind));
-        if held && has {
+        if held && kinds::told_to(from, program).contains(&kind) {
             from.send(kind, pipe.as_fd());
         }
     }
@@ -354,7 +359,7 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, ZwpPrimarySelectionSourceV1> for Shell
         // A paste refused is the same to the program as one with
         // nothing to give: `fd` is closed unwritten.
         match shell.refused_for(client, None) {
-            None => shell.clipboard.primary.paste(from, mime_type, &fd),
+            None => shell.clipboard.primary.paste(from, client, mime_type, &fd),
             Some(why) => say_refused(client, "paste the primary selection", &why),
         }
     }

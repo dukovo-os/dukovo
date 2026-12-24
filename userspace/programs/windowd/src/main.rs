@@ -52,6 +52,7 @@ mod desktop_program;
 mod devices;
 mod drives;
 mod find_window;
+mod foreign;
 mod frame_clock;
 mod global_shortcuts;
 mod handed;
