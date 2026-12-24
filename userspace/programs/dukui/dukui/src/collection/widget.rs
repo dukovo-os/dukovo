@@ -398,25 +398,40 @@ impl ListWidget {
         self.texts.clone_from(&filled.texts);
     }
 
-    /// Leaves no row the keyboard's where the app has selected others since
-    /// the selection started at `started`, so that the arrows start from
-    /// them. What the person selects starts at the keyboard's row, and a
+    /// Makes the row where the selection starts the keyboard's while none
+    /// is, or where the app has selected others since it started at
+    /// `started`: the ring and the reader show it, and the keys act on it.
+    /// What the person selects starts at the keyboard's row, and a
     /// selection that starts elsewhere because its first item went is not
     /// the app's.
     fn follow_selection(&mut self, started: Option<&ElementKey>) {
-        let (Some(Entry::Item(row)), Some(snapshot)) = (self.cursor, &self.snapshot) else {
-            return;
+        let Some(snapshot) = &self.snapshot else { return };
+        let the_app_s = |row| {
+            let start = self.source.selection_start();
+            let item = self.item_at(row);
+            start.is_some()
+                && start.as_ref() != started
+                && start.as_ref() != Some(&self.source.item_key(snapshot, item))
+                && !self.source.item_selected(snapshot, item)
+                && started.is_none_or(|key| self.source.item_position(snapshot, key).is_some())
         };
-        let start = self.source.selection_start();
-        let item = self.item_at(row);
-        if start.is_some()
-            && start.as_ref() != started
-            && start.as_ref() != Some(&self.source.item_key(snapshot, item))
-            && !self.source.item_selected(snapshot, item)
-            && started.is_none_or(|key| self.source.item_position(snapshot, key).is_some())
-        {
-            self.cursor = None;
+        let follows = match self.cursor {
+            None => true,
+            Some(Entry::Item(row)) => the_app_s(row),
+            Some(Entry::Header(_)) => false,
+        };
+        if follows && let Some(item) = self.selection_starts_at() {
+            self.put_cursor(item);
         }
+    }
+
+    /// The item that the selection starts at: its anchor, or else the first
+    /// of it, as after the app restored or set it.
+    fn selection_starts_at(&self) -> Option<usize> {
+        let snapshot = self.snapshot.as_ref()?;
+        self.source
+            .anchor(snapshot)
+            .or_else(|| self.source.selected_indices(snapshot).first().copied())
     }
 
     /// Whether the list goes on showing its first rows, whatever they are:

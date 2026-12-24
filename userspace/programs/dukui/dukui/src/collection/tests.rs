@@ -1039,6 +1039,21 @@ fn the_arrows_start_from_a_selection_the_app_set() {
 }
 
 #[test]
+fn the_ring_the_reader_and_enter_are_on_what_the_app_selects() {
+    let mut app = showing(100, Options { button: true, ..Options::default() });
+    app.press("Tab");
+    app.run(Note::Pick(3));
+    assert_eq!(app.focused().unwrap().text(), "Note 3");
+    app.press("Enter");
+    assert_eq!(held().opened, [3]);
+    // Also where it selects while the person is elsewhere.
+    app.press("Tab");
+    app.run(Note::Pick(5));
+    app.press("Shift+Tab");
+    assert_eq!(app.focused().unwrap().text(), "Note 5");
+}
+
+#[test]
 fn a_press_on_a_selection_narrows_to_the_item_pressed_when_the_items_move() {
     let mut app = showing(10, Options::default());
     app.click(Role::ListItem, "Note 3");
