@@ -5,7 +5,8 @@
 //! in for.
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::Instant;
 
 use dukui::shell::Handed;
 use notifications::{
@@ -185,6 +186,26 @@ fn more_than_three_of_an_app_are_folded() {
     stage.app.click(Role::PopupButton, "Terminal · 4");
     stage.app.settle();
     stage.app.expect_none(Role::Button, "Terminal: Build 1");
+}
+
+#[test]
+fn a_notifyd_of_the_desktop_s_own_is_gone_to_and_the_window_server_not_asked() {
+    let mut listener = None;
+    let mut stage = Stage::made("{}", |home| {
+        crate::first_time::shown(home).unwrap();
+        listener = Some(UnixListener::bind(home.join("notifyd")).unwrap());
+    });
+    let (mut notifyd, _) = listener.unwrap().accept().unwrap();
+    let panels = stage.app.windows();
+    for told in [Told::Ready, Told::Notification(Box::new(note(1, "a", "Backup done", "")))] {
+        writeln!(notifyd, "{}", serde_json::to_string(&told).unwrap()).unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    while stage.app.windows() == panels && Instant::now() < until {
+        stage.app.settle();
+    }
+    assert_eq!(stage.app.windows(), panels + 1, "its banner");
+    assert!(!stage.asked().iter().any(|asked| matches!(asked, ShellRequest::Notifications)));
 }
 
 #[test]
@@ -490,7 +511,7 @@ fn a_full_center_opens_within_50_ms() {
     stage.app.settle();
     let took = (0..5)
         .map(|_| {
-            let from = std::time::Instant::now();
+            let from = Instant::now();
             stage.key(ShellKeyKind::Center, 0);
             let took = from.elapsed();
             stage.key(ShellKeyKind::Center, 0);

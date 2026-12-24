@@ -68,7 +68,7 @@ pub use shell::{
     Windows as ShellWindows,
 };
 pub use taskbar::Taskbar;
-pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
+pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
 
 /// The number of `wl_registry.bind` among the registry's requests.

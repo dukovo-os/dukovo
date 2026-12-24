@@ -902,6 +902,7 @@ mod tests {
         assert!(matches!(Error::of_text_input(NotSent::Older), Error::NoTextInput));
         assert!(matches!(Error::from(NotSent::Older), Error::NoTrees));
         assert!(matches!(Error::of_fingers(NotSent::Older), Error::NoFingers));
+        assert!(matches!(Error::of_frames(NotSent::Older), Error::NoFrames));
     }
 
     #[test]

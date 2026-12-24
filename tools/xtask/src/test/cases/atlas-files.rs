@@ -1,15 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Work on files in Atlas, by the keyboard, with the file service behind it
+//! Work on files in Atlas, mostly by the keyboard, with the file service behind it
 //! (ADRs 1220, 1222 and 1224). The first boot sets the machine up as
 //! desktop-start's does, and alice writes a large file that the second boot
 //! has not read yet.
 //!
 //! In the second boot she opens Atlas with Super+E beside a terminal. In
-//! Atlas she makes a folder, gives a file another name, copies a folder's
-//! files into another one, undoes that and does it again, and throws them
-//! away and undoes that. After each the shell in the terminal says what is
+//! Atlas she makes a folder, gives two files other names, drops one on the
+//! folder with the pointer and undoes that, copies a folder's files into
+//! another one, undoes that and does it again, and throws them away and
+//! undoes that. After each the shell in the terminal says what is
 //! on the disk. What trash(1) throws away there she undoes in Atlas too. A
 //! copy to a folder of root's opens the trusted prompt, and what comes after
 //! her password is root's.
@@ -28,7 +29,7 @@
 use super::super::*;
 use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
-use super::desktop_windows::CARD_AND_TABLET;
+use super::desktop_windows::{CARD_AND_TABLET, click, hold, point};
 use super::help_session::as_root;
 use super::session_prompts::{CARD_SHOWS, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, powers_off};
@@ -44,7 +45,7 @@ pub(super) const STICK: &str = "HOLIDAY";
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-files",
-    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says, and trash(1) shares both; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
+    about: "work on files in Atlas (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, other names by F2 and by the menu after a click on a column's header, a file dropped on a folder with the pointer, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says, and trash(1) shares both; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -84,6 +85,15 @@ const TRASHED: Duration = Duration::from_secs(2);
 /// How long a view, a menu or a sheet may take to have the keyboard after the
 /// key that opens it.
 pub(super) const SHOWS: Duration = Duration::from_secs(3);
+
+/// From the middle of a list's header to the top of its first row, in
+/// pixels.
+const TO_THE_HEADER: usize = 16;
+
+/// How long the pointer rests where a drag begins, on its way and at its end:
+/// long enough for the window to say that it takes the files, and too short
+/// for a folder to open under them.
+const RESTS: Duration = Duration::from_millis(300);
 
 /// How often the shell looks for what Atlas is to have done, a second apart.
 const TRIES: u32 = 180;
@@ -209,11 +219,14 @@ fn small_work(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("New one\n")?;
     on_the_disk(vm, "new", "[ -d 'w/from/New one' ]", "true")?;
 
-    // The name's end stays: only what is before it is chosen for typing.
-    vm.type_text("2")?;
-    keys(vm, &["f2"])?;
-    vm.type_text("two\n")?;
-    on_the_disk(vm, "renamed", "[ \"$(cat w/from/two.txt)\" = 2 ]", "true")?;
+    let rows = rows_of(vm, "n", "1")?;
+    renames(vm, &rows)?;
+    drops_on_the_folder_above(vm, &rows)?;
+    on_the_disk(vm, "dropped", "[ -f 'w/from/New one/1.txt' ]", "ls w/from | wc -l")?;
+    vm.expect("3")?;
+    keys(vm, &["ctrl-z"])?;
+    on_the_disk(vm, "out again", "[ -f w/from/1.txt ]", "ls 'w/from/New one' | wc -l")?;
+    vm.expect("0")?;
 
     keys(vm, &["ctrl-a", "ctrl-c"])?;
     goes_to(vm, "~/w/to")?;
@@ -243,6 +256,99 @@ fn small_work(vm: &mut Vm) -> Result<(), String> {
     on_the_disk(vm, "put back", &puts_back, "true")?;
     on_the_disk(vm, "emptied", "trash --empty --yes", "trash --list")?;
     vm.expect("The Trash is empty.")
+}
+
+/// Two rows of a list, the first of which is a folder: where their names
+/// begin and end from the left of the screen, where the first is from its
+/// top, and how tall both are, in pixels.
+struct Rows {
+    left: usize,
+    right: usize,
+    top: usize,
+    tall: usize,
+}
+
+impl Rows {
+    /// The place `y` from the top of the screen in the column of the names,
+    /// past the icon.
+    fn at(&self, y: usize) -> (i32, i32) {
+        ((self.left + 40) as i32, y as i32)
+    }
+}
+
+/// The rows of the folder whose name begins with `folder` and of the file
+/// below it, whose name begins with `file`: where the screen changes when the
+/// one is chosen after the other.
+fn rows_of(vm: &mut Vm, folder: &str, file: &str) -> Result<Rows, String> {
+    let mut chosen = |name: &str| {
+        vm.type_text(name)?;
+        std::thread::sleep(SHOWS);
+        vm.screenshot()
+    };
+    let (before, after) = (chosen(folder)?, chosen(file)?);
+    let differs = |x: usize, y: usize| before.pixel(x, y) != after.pixel(x, y);
+    // Between the names and the dates, below the header and above the
+    // details pane, nothing else does.
+    let right = after.width * 9 / 16;
+    let mut lines = (after.height / 4..after.height * 3 / 4).filter(|&y| differs(right, y));
+    let top = lines.next().ok_or("no row was chosen by its first letter")?;
+    let tall = lines.next_back().unwrap_or(top) - top;
+    let left = (0..right).find(|&x| differs(x, top + tall * 3 / 4)).unwrap_or_default();
+    Ok(Rows { left, right, top, tall })
+}
+
+/// Gives two files other names: one with F2, and one with the menu of its
+/// row. Before each, a click on the header "Name" puts the files in another
+/// order and leaves the keyboard on the row that was chosen.
+fn renames(vm: &mut Vm, rows: &Rows) -> Result<(), String> {
+    // A name's end stays: only what is before it is chosen for typing.
+    vm.type_text("2")?;
+    turns_round(vm, rows)?;
+    keys(vm, &["f2"])?;
+    vm.type_text("two\n")?;
+    std::thread::sleep(SHOWS);
+    vm.type_text("3")?;
+    turns_round(vm, rows)?;
+    keys(vm, &["shift-f10"])?;
+    vm.type_text("r")?;
+    keys(vm, &["ret"])?;
+    vm.type_text("three\n")?;
+    let named = "grep -q 2 w/from/two.txt && grep -q 3 w/from/three.txt";
+    on_the_disk(vm, "renamed", named, "true")
+}
+
+/// Clicks on the header "Name" above `rows`, and waits until the files below
+/// the folder, which stays first, are in another order.
+fn turns_round(vm: &mut Vm, rows: &Rows) -> Result<(), String> {
+    let before = vm.screenshot()?;
+    click(vm, rows.at(rows.top - TO_THE_HEADER))?;
+    let until = Instant::now() + SHOWS;
+    let files = rows.top + rows.tall / 2..before.height * 3 / 4;
+    loop {
+        std::thread::sleep(RESTS);
+        let now = vm.screenshot()?;
+        let differs = |x: usize, y: usize| before.pixel(x, y) != now.pixel(x, y);
+        if files.clone().any(|y| (rows.left..rows.right).any(|x| differs(x, y))) {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            return Err("a click above the rows did not put the files in another order".into());
+        }
+    }
+}
+
+/// Drags the file in the second of `rows` by its name onto the folder in the
+/// first.
+fn drops_on_the_folder_above(vm: &mut Vm, rows: &Rows) -> Result<(), String> {
+    let (from, to) = (rows.at(rows.top + rows.tall * 3 / 4), rows.at(rows.top + rows.tall / 4));
+    point(vm, from)?;
+    hold(vm, true)?;
+    for way in [(from.0 + 12, from.1), to] {
+        std::thread::sleep(RESTS);
+        point(vm, way)?;
+    }
+    std::thread::sleep(RESTS);
+    hold(vm, false)
 }
 
 /// A copy to a folder where only an administrator may write.

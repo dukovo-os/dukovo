@@ -47,7 +47,8 @@ const SCREEN: u64 = 700;
 
 /// How long a folder is left alone once it was opened, put in order or left:
 /// longer than the largest takes to be read, with the date of every file.
-const READ: Duration = Duration::from_secs(4);
+/// The steps come at every moment of a refresh, as [`Pace::slow`]'s do.
+const READ: Duration = Duration::from_millis(4_003);
 
 /// How often a folder is opened, or put in order, when that is counted, and
 /// when it is timed.
@@ -98,7 +99,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll_details",
         about: "two fingers scroll a folder of 10,000 files in Details",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * ONE_WAY)),
+            counted: Some(Pace::slow(2 * ONE_WAY)),
             timed: Some(SCROLL),
             wire: None,
             set: |stage| scroll(stage, "Ctrl+6", "row"),
@@ -108,7 +109,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll_icons",
         about: "the same folder with large icons",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * ONE_WAY)),
+            counted: Some(Pace::slow(2 * ONE_WAY)),
             timed: Some(SCROLL),
             wire: None,
             set: |stage| scroll(stage, "Ctrl+2", "grid-cell"),
@@ -365,7 +366,7 @@ fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
     Ok(())
 }
 
-#[cfg(all(test, feature = "atlas"))]
+#[cfg(test)]
 mod tests {
     use atlas::common::Common;
     use dukui::measure::{Counts, counts};

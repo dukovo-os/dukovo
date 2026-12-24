@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
@@ -14,8 +15,8 @@ use wayland_backend::protocol::{Argument, Message};
 use super::{Global, NotSent, bind_with, request, string, text, version};
 use crate::power::State;
 use crate::test_input::{
-    Axis, FINGERS_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE, event,
-    request as asks,
+    Axis, FINGERS_SINCE, FRAMES_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE,
+    event, request as asks,
 };
 
 /// A window the window server told of.
@@ -71,6 +72,18 @@ pub struct TextInputSaid {
     pub cursor: i32,
 }
 
+/// How the screens' frames came since a test last asked, as the window
+/// server told it (`frames`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FramesSaid {
+    /// How many the window server drew.
+    pub drawn: u32,
+    /// How many of them showed a refresh or more after they could have.
+    pub late: u32,
+    /// How long the longest of them took to draw, to the microsecond.
+    pub longest: Duration,
+}
+
 /// One event of a batch, until the `done` that ends it.
 #[derive(Debug)]
 enum Change {
@@ -96,6 +109,8 @@ struct Seen {
     /// none, until the program takes them.
     trees: HashMap<u32, Option<TreeSaid>>,
     text_input: TextInputSaid,
+    /// How the frames came, until the program takes it.
+    frames: Option<FramesSaid>,
 }
 
 impl Seen {
@@ -177,6 +192,15 @@ impl ObjectData for Sees {
                     surrounding: string(surrounding),
                     cursor: *cursor,
                 };
+                return None;
+            }
+            (
+                event::FRAMES,
+                &[Argument::Uint(drawn), Argument::Uint(late), Argument::Uint(longest)],
+            ) => {
+                let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                let longest = Duration::from_micros(longest.into());
+                seen.frames = Some(FramesSaid { drawn, late, longest });
                 return None;
             }
             _ => return None,
@@ -340,6 +364,25 @@ impl TestInput {
             return Err(NotSent::Older);
         }
         self.ask(asks::TREES, [Argument::Uint(wanted.into())])
+    }
+
+    /// Asks how the screens' frames came since a test last asked. The
+    /// answer is [`TestInput::take_frames`]'s.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server speaks a version
+    /// before the frames.
+    pub fn ask_frames(&self) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < FRAMES_SINCE {
+            return Err(NotSent::Older);
+        }
+        self.ask(asks::FRAMES, [])
+    }
+
+    /// The answer to [`TestInput::ask_frames`], once it came.
+    pub fn take_frames(&self) -> Option<FramesSaid> {
+        self.sees.0.lock().unwrap_or_else(PoisonError::into_inner).frames.take()
     }
 
     /// Sends the request `opcode` of version 3 with `args`.
@@ -608,6 +651,20 @@ mod tests {
         assert_eq!(input.delete_around(1, 0), Err(NotSent::Older));
         assert_eq!(input.power(State::default()), Err(NotSent::Older));
         assert_eq!(input.fingers(0.0, 4.0), Err(NotSent::Older));
+        assert_eq!(input.ask_frames(), Err(NotSent::Older));
+    }
+
+    #[test]
+    fn how_the_frames_came_is_taken_once() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let sees = Arc::new(Sees::default());
+        let input = TestInput { backend, object: ObjectId::null(), sees: Arc::clone(&sees) };
+        assert_eq!(input.take_frames(), None);
+        assert!(sees.event(&input.backend, plain(event::FRAMES, &[60, 2, 7_500])).is_none());
+        let said = FramesSaid { drawn: 60, late: 2, longest: Duration::from_micros(7_500) };
+        assert_eq!(input.take_frames(), Some(said));
+        assert_eq!(input.take_frames(), None);
     }
 
     #[test]

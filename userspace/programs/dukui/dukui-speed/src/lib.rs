@@ -13,7 +13,6 @@ pub mod canvas;
 pub mod clock;
 pub mod counter;
 pub mod editor;
-#[cfg(feature = "atlas")]
 pub mod file_service;
 pub mod files;
 pub mod hung;
@@ -21,6 +20,7 @@ pub mod load;
 pub mod motion;
 pub mod photos;
 pub mod pictures;
+pub mod places;
 pub mod redraw;
 pub mod window;
 

@@ -52,9 +52,10 @@ moment, the program's frame is in it.
   half a millisecond; at once, if no beat has given a deadline. After
   a still moment of up to a second, the deadlines are counted on from
   the last beat's, and the frame is drawn at least a quarter of a period
-  before the next one: what one input changes in two windows, or under
-  the pointer and in a program, comes a millisecond apart, and shows
-  together (amended 2026-12-23).
+  before the next one, or for a change that comes later than that up to an
+  eighth of a period after it: what one input changes in two windows, or
+  under the pointer and in a program, comes a millisecond apart, and shows
+  together (amended 2026-12-24).
   Waiting: a change was asked for, and nothing more is drawn until the
   layer says it shows.
 - **A change does not wait** (NO_WAIT). When the layer's event says the
