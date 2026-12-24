@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The grounds of the window's parts: the panes beside the picture and the
-//! dark stage it is on, each with a line where it ends, and the frame around
-//! a picture there is something to say of.
+//! dark stage it is on, each with a line where it ends, the frame around a
+//! picture there is something to say of, and the box around what is noted.
 
 use dukui::access::Node;
 use dukui::layout::Edge;
@@ -17,6 +17,8 @@ use dukui::widget::{
 const LINE: f64 = 1.0;
 /// The width of a frame in points.
 const FRAME: f64 = 2.0;
+/// How round the corners of a box are, in points.
+const ROUND: f64 = 4.0;
 
 /// A part of the window on a ground of its own.
 pub struct Ground<C> {
@@ -26,6 +28,8 @@ pub struct Ground<C> {
     line: Option<Edge>,
     /// The color of the frame over it, if it has one.
     frame: Option<Token>,
+    /// Its corners are round, and its frame is a line.
+    is_box: bool,
     /// Is told how large it is, and the screen's pixels to a point of it.
     sized: Option<fn(f64, f64, f64) -> C>,
 }
@@ -49,7 +53,7 @@ pub fn ground<C: Commands>(
     line: Option<Edge>,
     content: impl IntoElement<C>,
 ) -> Element<C> {
-    Ground::<C> { token: Some(token), line, frame: None, sized: None }.below(content)
+    Ground::<C> { token: Some(token), line, frame: None, is_box: false, sized: None }.below(content)
 }
 
 /// The same with no line, which tells its size.
@@ -58,17 +62,27 @@ pub fn measured<C: Commands>(
     sized: fn(f64, f64, f64) -> C,
     content: impl IntoElement<C>,
 ) -> Element<C> {
-    Ground { token: Some(token), line: None, frame: None, sized: Some(sized) }.below(content)
+    Ground { token: Some(token), line: None, frame: None, is_box: false, sized: Some(sized) }
+        .below(content)
 }
 
 /// `content` with a line below it.
 pub fn lined<C: Commands>(content: impl IntoElement<C>) -> Element<C> {
-    Ground::<C> { token: None, line: Some(Edge::Bottom), frame: None, sized: None }.below(content)
+    Ground::<C> { token: None, line: Some(Edge::Bottom), frame: None, is_box: false, sized: None }
+        .below(content)
 }
 
 /// `content` in a frame of the color `token`.
 pub fn framed<C: Commands>(token: Token, content: impl IntoElement<C>) -> Element<C> {
-    Ground::<C> { token: None, line: None, frame: Some(token), sized: None }.below(content)
+    Ground::<C> { token: None, line: None, frame: Some(token), is_box: false, sized: None }
+        .below(content)
+}
+
+/// `content` in a box of the color `token`, with a line of the color `around`
+/// around it: something to be noted.
+pub fn boxed<C: Commands>(token: Token, around: Token, content: impl IntoElement<C>) -> Element<C> {
+    let (token, frame) = (Some(token), Some(around));
+    Ground::<C> { token, line: None, frame, is_box: true, sized: None }.below(content)
 }
 
 struct GroundWidget<C>(Ground<C>);
@@ -81,7 +95,7 @@ impl<C: Commands> Widget<C> for GroundWidget<C> {
     }
 
     fn update(&mut self, element: &Ground<C>, cx: &mut UpdateCx<'_>) {
-        let looks = |ground: &Ground<C>| (ground.token, ground.line, ground.frame);
+        let looks = |ground: &Ground<C>| (ground.token, ground.line, ground.frame, ground.is_box);
         if looks(&self.0) != looks(element) {
             cx.repaint();
         }
@@ -97,7 +111,8 @@ impl<C: Commands> Widget<C> for GroundWidget<C> {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         if let Some(token) = self.0.token {
-            painter.fill(&bounds, cx.color(token));
+            let round = if self.0.is_box { ROUND } else { 0.0 };
+            painter.fill(&RoundedRect::new(bounds, round), cx.color(token));
         }
         cx.paint_child(0, painter);
         if let Some(line) = self.0.line {
@@ -105,10 +120,9 @@ impl<C: Commands> Widget<C> for GroundWidget<C> {
             painter.fill(&line, cx.color(Token::Border));
         }
         if let Some(token) = self.0.frame {
-            let (half, corner) = (FRAME / 2.0, bounds.origin);
-            let size = Size::new(bounds.width() - FRAME, bounds.height() - FRAME);
-            let inside = Rect::new(Point::new(corner.x + half, corner.y + half), size);
-            painter.stroke(&inside, cx.color(token), &StrokeStyle::new(FRAME));
+            let (width, round) = if self.0.is_box { (LINE, ROUND) } else { (FRAME, 0.0) };
+            let line = RoundedRect::new(bounds.inset(width / 2.0), round);
+            painter.stroke(&line, cx.color(token), &StrokeStyle::new(width));
         }
     }
 

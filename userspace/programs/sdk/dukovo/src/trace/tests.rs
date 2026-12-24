@@ -198,7 +198,8 @@ fn times_are_as_short_as_they_are_read() {
 }
 
 /// A stand-in for the window: it writes what it is told, asks once for the
-/// app to be traced again, and ends as `code` says.
+/// app to be traced again, writes where Dukovo's fonts are, and ends as
+/// `code` says.
 #[cfg(unix)]
 fn stand_in(folder: &Scratch, code: u8) -> window::Ready {
     use std::os::unix::fs::PermissionsExt as _;
@@ -207,7 +208,7 @@ fn stand_in(folder: &Scratch, code: u8) -> window::Ready {
     let told = folder.0.join("told");
     let text = format!(
         "#!/bin/sh\nread -r one\necho '\"again\"'\nread -r two\nprintf '%s\\n' \"$one\" \"$two\" \
-         > {}\nexit {code}\n",
+         \"$DUKUI_RESOURCES\" > {}\nexit {code}\n",
         told.display()
     );
     std::fs::write(&program, text).unwrap();
@@ -231,13 +232,14 @@ fn the_window_is_told_of_the_trace_and_of_the_one_it_asks_for() {
     let mut again = || Ok(taken("/notes/second"));
     hold(|| window::show(&env, &ready, taken("/notes/first"), Some(&mut again))).0.unwrap();
     let told = folder.text("told");
-    let (one, two) = told.split_once('\n').unwrap();
+    let mut told = told.lines();
+    let one = told.next().unwrap();
     let opening: serde_json::Value = serde_json::from_str(one).unwrap();
     assert_eq!(opening["trace"], "/notes/first");
     assert_eq!(opening["again"], true);
-    assert_eq!(opening["resources"], "/sdk/dev");
-    let two: Told = serde_json::from_str(two).unwrap();
+    let two: Told = serde_json::from_str(told.next().unwrap()).unwrap();
     assert_eq!(two, Told::Traced("/notes/second".into()));
+    assert_eq!(told.next(), Some("/sdk/dev"), "its fonts, icons and time zones");
 
     let mut again = || Err(Error::new("the app does not build"));
     let shown = hold(|| window::show(&env, &ready, taken("/notes/first"), Some(&mut again))).0;

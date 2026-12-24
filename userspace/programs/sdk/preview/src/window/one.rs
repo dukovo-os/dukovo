@@ -10,10 +10,10 @@ use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::style::{Border, Corner};
 use dukui_host::wire::Notice;
+use window_parts::ground::{ground, measured};
 
 use super::Window;
 use super::command::PreviewCommand;
-use super::ground::{ground, measured};
 use super::live::{Sends, live};
 use crate::session::scene::{Question, Scene};
 use crate::session::screen::Starts;

@@ -7,11 +7,11 @@
 use app_watch::alive::Ended;
 use dukui::layout::Edge;
 use dukui::prelude::*;
+use window_parts::ground::ground;
 
 use super::Window;
 use super::command::PreviewCommand;
 use super::editor::Spot;
-use super::ground::ground;
 use super::status::path;
 use crate::session::screen::{Starts, Trouble};
 

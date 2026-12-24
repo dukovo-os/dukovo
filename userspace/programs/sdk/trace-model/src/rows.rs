@@ -173,6 +173,18 @@ impl Row {
         self.first_from(trace, time.start)..self.first_from(trace, time.end)
     }
 
+    /// The places of the things that were going on at `time`, which began
+    /// before it.
+    pub fn going_on(&self, trace: &Trace, time: u64) -> impl Iterator<Item = usize> {
+        let mut from = 0;
+        let before = self.first_from(trace, time);
+        std::iter::from_fn(move || {
+            let found = self.next(trace, from..before, |reach| reach.end > time)?;
+            from = found + 1;
+            Some(found)
+        })
+    }
+
     /// The thing on top of the others somewhere in `time`: the one that
     /// began last.
     #[must_use]

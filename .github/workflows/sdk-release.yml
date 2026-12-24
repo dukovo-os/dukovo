@@ -161,10 +161,11 @@ jobs:
             exe=.exe
           fi
           cargo build --release --locked --manifest-path userspace/programs/Cargo.toml \
-            -p dukovo -p dukovo-preview --config "resolver.lockfile-path='$lock'" \
+            -p dukovo -p dukovo-preview -p dukovo-trace \
+            --config "resolver.lockfile-path='$lock'" \
             --target-dir built
           mkdir programs
-          for name in dukovo dukovo-preview; do
+          for name in dukovo dukovo-preview dukovo-trace; do
             cp "built/release/$name$exe" "programs/$name-${{ matrix.system }}$exe"
           done
           programs/dukovo-${{ matrix.system }}"$exe" --version

@@ -1833,19 +1833,21 @@ jobs:
           path: ${{ runner.temp }}/dukovo-target
           key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
 
-      - name: Build dukovo, and the preview window's program, which it starts
+      - name: Build dukovo, and the programs of its windows, which it starts
         working-directory: tree
         run: |
           # The host lock as a path Cargo reads on every host.
           lock="$PWD/userspace/programs/host/Cargo.lock"
           if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
           cargo build --release --locked --manifest-path userspace/programs/Cargo.toml \
-            -p dukovo -p dukovo-preview --config "resolver.lockfile-path='$lock'" \
+            -p dukovo -p dukovo-preview -p dukovo-trace \
+            --config "resolver.lockfile-path='$lock'" \
             --target-dir "$RUNNER_TEMP/dukovo-target"
           exe=""
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview}"$exe" "$RUNNER_TEMP/bin/"
+          cp "$RUNNER_TEMP/dukovo-target/release/"{dukovo,dukovo-preview,dukovo-trace}"$exe" \
+            "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Files that change are heard of in another way on each host, and so

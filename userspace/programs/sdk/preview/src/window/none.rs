@@ -6,10 +6,10 @@
 
 use dukui::layout::Edge;
 use dukui::prelude::*;
+use window_parts::ground::ground;
 
 use super::Window;
 use super::command::PreviewCommand;
-use super::ground::ground;
 use crate::session::screen::Starts;
 
 /// A preview to begin with. Its names are of no app: the person puts their

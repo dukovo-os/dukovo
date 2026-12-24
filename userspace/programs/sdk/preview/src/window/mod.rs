@@ -15,7 +15,6 @@ mod command;
 mod differences;
 mod editor;
 mod files;
-mod ground;
 mod list;
 mod live;
 mod none;
@@ -40,6 +39,7 @@ use app_watch::Opening;
 use dukui::layout::Edge;
 use dukui::prelude::*;
 use dukui_host::Room as Pixels;
+use window_parts::ground::ground;
 
 use crate::session::Session;
 use crate::session::apps::Apps;
@@ -221,11 +221,11 @@ impl<S: Starts + 'static> Window<S> {
         let viewing = self.viewing.get();
         let has_panel = matches!(viewing.view, View::One | View::All);
         let list = (width != Width::Narrow && viewing.list).then(|| {
-            let pane = ground::ground(Token::Pane, Some(Edge::End), self.list_pane(width));
+            let pane = ground(Token::Pane, Some(Edge::End), self.list_pane(width));
             pane.width(Length::Fixed(LIST)).height(Length::Fill)
         });
         let panel = (width == Width::Wide && viewing.panel && has_panel).then(|| {
-            let pane = ground::ground(Token::Pane, Some(Edge::Start), self.panel_pane());
+            let pane = ground(Token::Pane, Some(Edge::Start), self.panel_pane());
             pane.width(Length::Fixed(PANEL)).height(Length::Fill)
         });
         let middle = match viewing.view {
