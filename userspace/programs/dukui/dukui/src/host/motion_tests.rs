@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Event, Headless, Key, KeyEvent, Modifiers, Named, Size, WindowOptions, WindowState,
+    Event, FrameTiming, Headless, Key, KeyEvent, Modifiers, Named, Size, WindowOptions, WindowState,
 };
 
 use super::AppHost;
@@ -160,13 +160,14 @@ fn a_row_dropped_by_a_key_after_an_idle_while_starts_its_fade_with_the_frame_tha
 fn a_frame_draws_its_motions_at_the_time_it_is_to_show() {
     NOW.set(10 * MS);
     let mut host = host_of(Fading { shown: true });
+    host.windows[0].planner.timed(&FrameTiming {
+        refresh: None,
+        lead: Duration::from_millis(2),
+        variable: false,
+        screen: None,
+    });
     at(10, &mut host);
-    let built = clock();
-    assert!(
-        host.windows[0].tree.motion().now > built,
-        "after the build began at {built}, at {}",
-        host.windows[0].tree.motion().now
-    );
+    assert_eq!(host.windows[0].tree.motion().now, clock() + 2 * MS, "a lead after the build began");
 }
 
 /// An animation of the app's own that changes nothing it shows.

@@ -412,7 +412,10 @@ impl WindowHost {
             (State::Dragging(session), _) if session.carrier == Carrier::Desktop => false,
             (State::Pressed(press), PointerKind::Move) => {
                 let (dx, dy) = (at.x - press.at.x, at.y - press.at.y);
-                dx.hypot(dy) >= START && self.start_drag(app, event, at, widget_event)
+                let steep = dy.abs() > dx.abs();
+                dx.hypot(dy) >= START
+                    && !(steep && self.drags_sideways_only(&press.source))
+                    && self.start_drag(app, event, at, widget_event)
             }
             (
                 State::Pressed(_),
@@ -498,6 +501,14 @@ impl WindowHost {
         true
     }
 
+    /// Whether the element at `source` drags only to a side.
+    fn drags_sideways_only(&self, source: &NodeRef) -> bool {
+        let found = self.tree.find(source);
+        let view = self.view.as_ref().zip(found);
+        view.and_then(|(view, path)| dragging_at(view, &path))
+            .is_some_and(|dragging| dragging.sideways)
+    }
+
     /// Begins the drag the press noted: the source's method gives what it
     /// carries, and the widgets the press went to lose it.
     fn start_drag<P: Platform>(
@@ -529,6 +540,7 @@ impl WindowHost {
             .with_component(owner, |component| method.build(component, keys.as_deref()))
             .flatten();
         let data = match built {
+            Some(Some(data)) if data.kinds().is_empty() => return false,
             Some(Some(data)) => data,
             // A press that carries nothing never becomes a drag.
             Some(None) => return false,
@@ -642,7 +654,10 @@ impl WindowHost {
                     let highlight = in_window(found.highlight);
                     (found.place.clone(), highlight, found.spring, found.onto.clone())
                 }
-                None => (PlaceAny::default(), self.tree.window_place(&path), false, None),
+                None => {
+                    let whole = (!dragging.unmarked).then(|| self.tree.window_place(&path));
+                    (PlaceAny::default(), whole.flatten(), false, None)
+                }
             };
             let mut ask = |place: &PlaceAny| {
                 let proposed = propose(modifiers, &allowed, dragging.supports())?;

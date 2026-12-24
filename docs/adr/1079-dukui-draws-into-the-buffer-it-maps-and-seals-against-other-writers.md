@@ -66,7 +66,9 @@ and measured the copy on the office desktop of section 44.1 under Radix:
   last-level cache uses ordinary stores instead, which leave its rows in
   the cache for windowd's read: a 1080 frame's rows took 0.20 ms with
   ordinary stores and 0.35 ms with non-temporal ones on a desktop with
-  16 MiB of cache. 23c sets the threshold. The unsafe code is sysapi's.
+  16 MiB of cache. The speed gate's sweep (ADR 1050) tried thresholds from
+  0 to 32 MiB on another office desktop, and a scroll's frame took
+  the same time at each. The unsafe code is sysapi's.
 - **windowd maps `wl_shm` pools read-only.** windowd carries the change
   to Smithay's pool mapping, and sends it upstream; a test proves a
   sealed pool is shown and a writable mapping of it is refused.
@@ -111,4 +113,4 @@ and measured the copy on the office desktop of section 44.1 under Radix:
   their firmware's framebuffer, which cannot change mode, and both
   firmwares chose 1920 by 1080. The on-screen 4K rows wait for a display
   driver that sets modes there, and the laptop half of the renderer spike
-  for its own run; 23c confirms the 4K rows on both.
+  for its own run.

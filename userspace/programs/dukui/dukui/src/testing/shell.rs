@@ -10,9 +10,9 @@
 //! window server would.
 
 use dukui_platform::Size;
-use dukui_platform::shell::{Screen, ScreenId};
 #[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::{ShellEvent, ShellRequest};
+use dukui_platform::shell::{Pictured, ShellEvent, ShellRequest};
+use dukui_platform::shell::{Screen, ScreenId};
 
 #[cfg(any(test, feature = "shell"))]
 use super::TestApp;
@@ -77,6 +77,14 @@ impl TestApp {
         let area = engine.host.platform().place(engine.window()).expect("a panel is driven");
         let size = Extent::new(f64::from(area.width), f64::from(area.height));
         Rect::new(Point::new(f64::from(area.x), f64::from(area.y)), size)
+    }
+
+    /// The small pictures of windows and desktops that the panel the test
+    /// drives shows: of windows that the app was told are there.
+    pub fn window_pictures(&mut self) -> Vec<Pictured> {
+        self.show();
+        let engine = self.engine();
+        engine.host.platform().pictures(engine.window()).to_vec()
     }
 
     /// Has the person be done with the panel that the test drives, as when

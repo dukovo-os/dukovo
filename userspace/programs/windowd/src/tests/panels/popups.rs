@@ -40,6 +40,34 @@ fn a_popup_of_a_panel_is_kept_to_what_the_panels_leave_and_shows_right_over_its_
 }
 
 #[test]
+fn a_menu_of_a_panel_under_the_windows_is_over_them_and_hears_the_pointer() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    let ground = desk.shows(&mut world, Layer::Background, corner((1024, 768)), Ink::Pattern(2));
+    let window = world.program();
+    world.show(&window, (320, 200), 5);
+    let (left, top) = middle((320, 200));
+    let at = (left as i32, top as i32);
+    desk.does(&mut world, move |client| client.panel_popup(ground, SIZE, at, 8, false));
+    let menu = world.colour(left + 10, top + 10);
+    assert_ne!(menu, pattern::colour(5, 10, 10), "the window does not hide it");
+    assert_eq!(menu, pattern::colour(8, 10, 10));
+    desk.does(&mut world, |client| Ok(client.take_heard()));
+    world.click(at.0 + 10, at.1 + 10);
+    let said = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        Ok(client.take_heard())
+    });
+    let press = Heard::Button { code: u32::from(BTN_LEFT), pressed: true };
+    assert!(said.contains(&press), "{said:?}");
+    // What is beside it is the window's and the ground under it.
+    assert_eq!(world.colour(3, 700), pattern::colour(2, 3, 700));
+    world.ask(&desk.program, window_test::Client::end_popup).unwrap();
+    world.settle();
+    assert_eq!(world.colour(left + 10, top + 10), pattern::colour(5, 10, 10));
+}
+
+#[test]
 fn a_popup_of_a_panel_that_reserves_nothing_stays_off_the_taskbar_too() {
     let mut world = World::one_screen();
     let desk = Desk::on(&mut world);

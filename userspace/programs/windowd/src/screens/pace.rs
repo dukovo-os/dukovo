@@ -45,7 +45,10 @@ const COUNTED_NS: u64 = 1_000_000_000;
 
 /// The part of a period, at least, that the first frame after a still
 /// moment is drawn before its deadline: what changes then may be much
-/// more than the last frames drew, as when a window opens.
+/// more than the last frames drew, as when a window opens. A change that
+/// comes later than that is drawn after half of that part again, if there
+/// is so long until the deadline, since what the same input changes
+/// elsewhere may still be on its way.
 const EARLY: u64 = 4;
 
 /// The nanoseconds from one beat to the next of a screen that
@@ -73,6 +76,8 @@ enum Waits {
 pub struct Pace {
     /// What the screen shows changed since its last frame was drawn.
     stale: bool,
+    /// When a frame for that was first asked about.
+    since_ns: Option<u64>,
     waits: Waits,
     /// The last moment a change can be asked for and show at the next
     /// beat, as the last beat's event gave it.
@@ -103,12 +108,13 @@ impl Pace {
     /// its way: at the deadline less the drawing time, or at `now_ns` if
     /// that has passed or no deadline is known, as for a screen that was
     /// still for long.
-    pub fn due(&self, now_ns: u64) -> Option<u64> {
+    pub fn due(&mut self, now_ns: u64) -> Option<u64> {
         if !self.stale || self.waits == Waits::Beat {
             return None;
         }
+        let since = *self.since_ns.get_or_insert(now_ns);
         let late = match self.deadline_ns {
-            Some(deadline) if now_ns > deadline => self.after_still(deadline, now_ns),
+            Some(deadline) if now_ns > deadline => self.after_still(deadline, since, now_ns),
             Some(deadline) => deadline.saturating_sub(self.budget()),
             None => 0,
         };
@@ -116,13 +122,16 @@ impl Pace {
     }
 
     /// When to draw a screen that has been still since `deadline_ns`, its
-    /// last beat's: some time before the next deadline, counted on from
-    /// that one, or 0 if the count can't be relied on.
-    fn after_still(&self, deadline_ns: u64, now_ns: u64) -> u64 {
+    /// last beat's, and changed at `since_ns`: some time before the next
+    /// deadline, counted on from that one, or 0 if the count can't be
+    /// relied on.
+    fn after_still(&self, deadline_ns: u64, since_ns: u64, now_ns: u64) -> u64 {
         let still = now_ns.saturating_sub(deadline_ns);
         let Some(period) = self.period_ns.filter(|_| still <= COUNTED_NS) else { return 0 };
         let next = deadline_ns.saturating_add(still.div_ceil(period).saturating_mul(period));
-        next.saturating_sub(self.budget().max(period / EARLY))
+        let last = next.saturating_sub(self.budget());
+        let early = last.min(next.saturating_sub(period / EARLY));
+        if since_ns <= early { early } else { last.min(since_ns + period / EARLY / 2) }
     }
 
     /// What drawing a frame is planned to take: the longest of the last
@@ -136,7 +145,7 @@ impl Pace {
     pub fn drawn(&mut self, took_ns: u64) {
         self.took_ns.rotate_right(1);
         self.took_ns[0] = took_ns;
-        (self.stale, self.waits) = (false, Waits::Beat);
+        (self.stale, self.since_ns, self.waits) = (false, None, Waits::Beat);
         // The deadline was this beat's. The next one comes with the
         // beat's event.
         self.deadline_ns = None;
@@ -144,7 +153,7 @@ impl Pace {
 
     /// A frame was drawn and nothing had changed: the screen is still.
     pub fn unchanged(&mut self) {
-        self.stale = false;
+        (self.stale, self.since_ns) = (false, None);
     }
 
     /// The event of the beat at `beat_ns` came: the frame shows, and the
@@ -194,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_still_screen_is_never_due() {
-        let pace = Pace::default();
+        let mut pace = Pace::default();
         assert_eq!(pace.due(5 * MS), None);
         assert!(!pace.waits());
     }
@@ -259,15 +268,35 @@ mod tests {
         assert_eq!(pace.due(31 * MS), Some(42 * MS));
         assert_eq!(pace.due(41 * MS), Some(42 * MS));
         assert_eq!(pace.due(42 * MS), Some(42 * MS));
-        // A change after that has no moment to wait.
-        assert_eq!(pace.due(44 * MS), Some(44 * MS));
-        assert_eq!(pace.due(46 * MS), Some(46 * MS));
-        assert_eq!(pace.due(47 * MS), Some(58 * MS));
+        // windowd woke late.
+        assert_eq!(pace.due(43 * MS), Some(43 * MS));
         // Frames that take longer than a quarter are begun earlier.
         pace.drawn(6 * MS);
         pace.shown(48 * MS, 62 * MS, Some(16 * MS));
         pace.stale();
         assert_eq!(pace.due(63 * MS), Some(78 * MS - 6 * MS - SLACK_NS));
+    }
+
+    #[test]
+    fn a_change_shortly_before_a_deadline_waits_for_what_comes_with_it() {
+        // Its deadlines are at 30 and 46 ms, and drawing takes 1.5 ms.
+        let changed = |at: u64| {
+            let mut pace = Pace::default();
+            pace.stale();
+            pace.drawn(MS);
+            pace.shown(16 * MS, 30 * MS, Some(16 * MS));
+            // Something changed that no pixel of the screen showed.
+            pace.stale();
+            pace.due(31 * MS);
+            pace.unchanged();
+            pace.stale();
+            pace.due(at).map(|due| (due, pace.due(due)))
+        };
+        let drawn_at = |due: u64| Some((due, Some(due)));
+        assert_eq!(changed(42 * MS + 1), drawn_at(44 * MS + 1), "half a quarter later");
+        assert_eq!(changed(43 * MS), drawn_at(46 * MS - MS - SLACK_NS), "while it makes it");
+        assert_eq!(changed(45 * MS), drawn_at(45 * MS), "no moment to wait");
+        assert_eq!(changed(47 * MS), drawn_at(58 * MS), "the next deadline");
     }
 
     #[test]

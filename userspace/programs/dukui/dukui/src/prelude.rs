@@ -25,8 +25,8 @@ pub use crate::layout::{
     grid, grid_auto, layout, scroll, spacer,
 };
 pub use crate::menu::{
-    ContextMenu, Menu, MenuBar, check_item, item, menu_button, radio_items, separator,
-    split_button, submenu,
+    ContextMenu, Menu, MenuBar, check_item, heading, item, menu_button, radio_item, radio_items,
+    separator, split_button, submenu,
 };
 pub use crate::motion::{Motion, Transition};
 pub use crate::render::Painter;

@@ -5,6 +5,8 @@
 //! panels and is told of the windows and the keys (`dukovo_shell_v1`,
 //! ADR 1202).
 
+use std::sync::Arc;
+
 use wayland_client::Proxy;
 use wayland_client::backend::ObjectId;
 use window_protocols::client::Shell;
@@ -21,13 +23,21 @@ impl Client {
     /// When the window server does not offer the program
     /// `dukovo_shell_manager_v1`, as it offers it to none but the desktopd
     /// it started itself, or it is gone.
-    pub fn is_the_desktop(&mut self) -> Outcome<Shell> {
+    pub fn is_the_desktop(&mut self) -> Outcome<Arc<Shell>> {
         let (Some(registry), Some(global)) = (&self.told.registry, self.told.desk) else {
             return Err("the window server offers no dukovo_shell_manager_v1".to_owned());
         };
-        let shell = Shell::bind(&self.connection.backend(), &registry.id(), global)?;
+        let shell = Arc::new(Shell::bind(&self.connection.backend(), &registry.id(), global)?);
+        // The panels the program shows are of this manager too.
+        self.desk.desk = Some(Arc::clone(&shell));
         self.caught_up()?;
         Ok(shell)
+    }
+
+    /// Lets go of desktopd's object, as far as the program itself holds it:
+    /// what [`Client::is_the_desktop`] returned is the caller's to drop.
+    pub fn is_the_desktop_no_more(&mut self) {
+        self.desk.desk = None;
     }
 
     /// The program's objects of the screens, in the order they came.

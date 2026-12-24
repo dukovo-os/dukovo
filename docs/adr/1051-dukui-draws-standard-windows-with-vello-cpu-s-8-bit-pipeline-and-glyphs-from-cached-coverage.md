@@ -120,8 +120,14 @@ sources. In brief:
   the fixed tile grid at one, two and eight workers.
 - A full window of text at 3840 by 2160 costs about 25 ms on one office
   desktop thread with a scalar mask stage; the SIMD stage and the tiles
-  on the CPU pool bring a resize's redraw within its budget. 23c measures
-  the thresholds and cache sizes.
+  on the CPU pool bring a resize's redraw within its budget.
+- The speed gate's sweep (ADR 1050) tried other sizes on an office desktop
+  with four CPUs and on a server with 44 cores, and the chosen ones stay.
+  One thread draws up to 4 tiles alone: with 8, a window drawn whole was no
+  longer shared out and took 1.22 ms, not 0.71, and 3.73, not 1.05, on the
+  server. 8 MiB of letters are kept at scale 1: with 1 to 16 MiB,
+  typing and a change of the theme differed no more than two runs with the
+  same size.
 - A vello_cpu release that gains a half-float linear target may take the
   own fine stage's place (fact 2 of section 49).
 - Glyph coverage is cached as dense bitmaps, 1 byte a pixel in gray and 3

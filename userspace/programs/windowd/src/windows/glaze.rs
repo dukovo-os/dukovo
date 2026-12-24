@@ -27,7 +27,7 @@
 //! drawn for has there (ADR 0878).
 
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::element::{Element, Id};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Renderer, TextureFilter};
@@ -51,7 +51,17 @@ pub struct Seen {
     active: bool,
     /// Each piece of the screen's frame that lies under a strip or
     /// within the blur's reach of one, from the front to the back.
-    pieces: Vec<(Id, CommitCounter, Rectangle<i32, Physical>)>,
+    pieces: Vec<Told>,
+}
+
+/// What a piece of a screen's frame was when it was looked at, and how much
+/// of it showed, of 1.
+pub type Told = ((Id, CommitCounter, Rectangle<i32, Physical>), f32);
+
+/// What tells `piece` and what it shows from any other in the frame of a
+/// screen whose zoom is `zoom`.
+pub fn told(piece: &Piece, zoom: f64) -> Told {
+    (piece.told_by(zoom), piece.alpha())
 }
 
 /// A screen as frames are looked under on it.
@@ -82,6 +92,12 @@ impl Framed {
 pub fn solid(colour: Colour) -> Color32F {
     let part = |part: u8| f32::from(part) / 255.0;
     Color32F::new(part(colour.red), part(colour.green), part(colour.blue), 1.0)
+}
+
+/// How what is drawn larger than it is has its pixels filled in on a screen
+/// at `zoom`, as the screen's own frame has them.
+pub fn smoothing(zoom: Zoom) -> TextureFilter {
+    if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear }
 }
 
 /// The pixels `seen` of the frame of a screen whose zoom is `zoom`,
@@ -153,6 +169,10 @@ impl Windows {
             .collect();
         let mut drew = false;
         for (name, area) in &screens {
+            // A frame that is on its way shows what it was last drawn over.
+            if self.views.moves_on(name) {
+                continue;
+            }
             let zoom = zooms.iter().find(|(of, _)| of == name).map_or(Zoom::ONE, |(_, zoom)| *zoom);
             let Some(pane) = dress.theme.zoomed(zoom).pane else { continue };
             let under = Under { area: *area, zoom, ground: dress.theme.ground };
@@ -162,11 +182,7 @@ impl Windows {
                 *on == Some(name.as_str()) && self.framed[*index].bands(&pane).is_some()
             };
             let Some(last) = stack.iter().rposition(glass) else { continue };
-            // What is drawn larger than it is has its pixels as the
-            // screen's own frame has them.
-            let filter =
-                if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
-            renderer.upscale_filter(filter)?;
+            renderer.upscale_filter(smoothing(zoom))?;
             let onto = Onto::new(*area, zoom.number());
             let mut lower: Vec<Piece> = Vec::new();
             behind_all.pieces(renderer, self, *area, onto, &mut lower)?;
@@ -219,7 +235,7 @@ impl Windows {
             corner,
             drawn: shown.drawn,
             active: shown.active,
-            pieces: lower.iter().filter(near).map(|piece| piece.told_by(zoom)).collect(),
+            pieces: lower.iter().filter(near).map(|piece| told(piece, zoom)).collect(),
         };
         if framed.seen.as_ref() == Some(&seen) {
             return Ok(false);

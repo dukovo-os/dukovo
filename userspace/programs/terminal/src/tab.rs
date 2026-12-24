@@ -30,6 +30,7 @@ use alacritty_terminal::term::{ClipboardType, Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use sysapi::terminal::WindowSize;
 use sysapi::{Pid, fd};
+use window_protocols::shell::Progress;
 
 use crate::access::Names;
 use crate::{label, palette};
@@ -216,6 +217,11 @@ impl Tab {
     /// What the tab's program names for a screen reader.
     pub fn names(&mut self) -> &mut Names {
         &mut self.names
+    }
+
+    /// How far the tab's program says it is, and how much of 1000 is done.
+    pub fn progress(&self) -> (Progress, u32) {
+        self.names.progress()
     }
 
     /// The screen.
