@@ -20,7 +20,8 @@
 //! it moves is not lifted ([`Lifting::covered`]): it is painted flat, in
 //! its place among the window's content.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dukui_render::color::Color;
@@ -54,15 +55,16 @@ pub(crate) struct PaintWalk<'e> {
     /// shows.
     pub(crate) ring: Option<u64>,
     /// Where lists and scrolls put the layers they draw their content
-    /// into, when the window's draw so (section 19.3).
-    pub(crate) layers: Option<&'e RefCell<Vec<ScrollLayer>>>,
+    /// into, when the window's draw so (section 19.3) and nothing above
+    /// moves, fades or turns them.
+    pub(crate) layers: Option<&'e Scrolls>,
     /// Where moving elements are lifted into layers of their own, when
     /// the window's draw so and nothing above moves, fades, turns or cuts
     /// them.
     pub(crate) elements: Option<&'e Lifting>,
-    /// Where a list puts what it draws over its rows, which are in a layer
-    /// over the window's scene ([`PaintCx::paint_over`]).
-    pub(crate) over: Option<&'e RefCell<Vec<ElementLayer>>>,
+    /// The window's layers for a list or a scroll that draws into one, so
+    /// that what it draws over its rows goes over that ([`PaintCx::paint_over`]).
+    pub(crate) over: Option<&'e Scrolls>,
     /// What moving elements show at the time the window is drawn for,
     /// and the elements leaving.
     pub(crate) motion: &'e MotionBook,
@@ -77,10 +79,11 @@ pub(crate) struct PaintWalk<'e> {
 impl PaintWalk<'_> {
     /// How many layers were made so far, of each kind.
     pub(super) fn layers_made(&self) -> [usize; 3] {
+        let scrolls = self.layers.or(self.over);
         [
-            self.layers.map_or(0, |layers| layers.borrow().len()),
+            scrolls.map_or(0, Scrolls::count),
             self.elements.map_or(0, |elements| elements.layers.borrow().len()),
-            self.over.map_or(0, |over| over.borrow().len()),
+            scrolls.map_or(0, |scrolls| scrolls.over_rows.borrow().len()),
         ]
     }
 
@@ -89,6 +92,94 @@ impl PaintWalk<'_> {
         if let Some(elements) = self.elements {
             elements.drawn(place);
         }
+    }
+}
+
+/// The layers one paint's lists and scrolls draw into, which the render
+/// thread draws over all of the window's scene, and which of the views
+/// content painted after them covers.
+#[derive(Default)]
+pub(crate) struct Scrolls {
+    layers: RefCell<Vec<ScrollLayer>>,
+    /// What lists draw over their rows, each over the layers before it.
+    over_rows: RefCell<Vec<ElementLayer>>,
+    /// Each list and scroll that takes a layer, with where its view is in
+    /// the window and whether something is drawn over it.
+    views: RefCell<Vec<(u64, Rect, bool)>>,
+    /// Those the last paint found covered, which draw into the window's
+    /// scene.
+    flat: HashSet<u64>,
+    /// How much the elements inside the one being painted drew.
+    inside: Cell<usize>,
+}
+
+impl Scrolls {
+    /// Those of a paint in which `flat` draw into the window's scene.
+    pub(crate) fn new(flat: HashSet<u64>) -> Scrolls {
+        Scrolls { flat, ..Scrolls::default() }
+    }
+
+    /// Counts the scroll `serial`, whose view is `view`, as one that takes
+    /// a layer. Returns whether it draws into the window's scene for now,
+    /// as something is drawn over it.
+    pub(crate) fn flat(&self, serial: u64, view: Rect) -> bool {
+        // What only meets the view, to a pixel, does not cover it: a line
+        // between two panes may be drawn over the last part of one.
+        self.views.borrow_mut().push((serial, view.inset(1.0), false));
+        self.flat.contains(&serial)
+    }
+
+    /// Adds the layer of a list or a scroll.
+    pub(crate) fn push(&self, layer: ScrollLayer) {
+        self.layers.borrow_mut().push(layer);
+    }
+
+    /// Adds what `draw` draws within `area` of the window, at `scale`, over
+    /// the layers there are. `serial` keys it.
+    pub(crate) fn push_over(
+        &self,
+        scale: f64,
+        (serial, area): (u64, Rect),
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        let layer = still_layer(scale, serial, self.count(), area, draw);
+        self.over_rows.borrow_mut().push(layer);
+    }
+
+    /// How many layers there are so far.
+    fn count(&self) -> usize {
+        self.layers.borrow().len()
+    }
+
+    /// Paints an element at `place` in the window with `paint`, and counts
+    /// it as drawn over the views before it, where it drew anything itself:
+    /// a stack or a spacer over a list hides none of it, nor does the grip
+    /// of a split, which is wider than its line.
+    fn over(&self, place: Rect, painter: &mut Painter<'_>, paint: impl FnOnce(&mut Painter<'_>)) {
+        let before = self.views.borrow().len();
+        let start = painter.drawn();
+        let beside = self.inside.replace(0);
+        paint(painter);
+        let all = painter.drawn() - start;
+        let itself = all > self.inside.replace(beside + all);
+        if !itself || before == 0 {
+            return;
+        }
+        let Some(place) = place.intersect(&painter.extent_from(start)) else { return };
+        for (_, view, covered) in self.views.borrow_mut().iter_mut().take(before) {
+            *covered |= place.intersect(view).is_some();
+        }
+    }
+
+    /// The lists and scrolls something is drawn over.
+    pub(crate) fn covered(&self) -> HashSet<u64> {
+        let views = self.views.borrow();
+        views.iter().filter(|(_, _, covered)| *covered).map(|(serial, _, _)| *serial).collect()
+    }
+
+    /// The layers, and what is drawn over them, both in paint order.
+    pub(crate) fn into_layers(self) -> (Vec<ScrollLayer>, Vec<ElementLayer>) {
+        (self.layers.into_inner(), self.over_rows.into_inner())
     }
 }
 
@@ -168,22 +259,36 @@ pub(crate) fn paint_node(
     painter: &mut Painter<'_>,
     around: Inherited<'_>,
 ) {
+    // A surface of its own is no part of the window's scene: it covers
+    // nothing there, and its fade is drawn on it, not in a layer here.
+    if node.state.as_ref().is_some_and(|widget| widget.apart()) {
+        return;
+    }
     if lift(walk, node, around) {
         return;
     }
     walk.passed(node.place);
     let transform = motion::transform(node, walk.motion.now);
-    let flat = transform.is_some()
+    // A layer has a place in the window and all of its opacity.
+    let changed = transform.is_some()
         || motion::opacity(node, walk.motion.now).is_some()
-        || node.turn.is_some()
-        || clip_of(node).is_some();
-    let below = PaintWalk { elements: walk.elements.filter(|_| !flat), ..*walk };
-    match transform {
+        || node.turn.is_some();
+    let flat = changed || clip_of(node).is_some();
+    let below = PaintWalk {
+        layers: walk.layers.filter(|_| !changed),
+        elements: walk.elements.filter(|_| !flat),
+        ..*walk
+    };
+    let paint = |painter: &mut Painter<'_>| match transform {
         Some(transform) => {
             painter.transform(transform, |painter| at_opacity(&below, node, painter, around));
         }
         None => at_opacity(&below, node, painter, around),
-    }
+    };
+    let Some(layers) = walk.layers else { return paint(painter) };
+    let place = node.place;
+    let place = transform.map_or(place, |moved| super::access::bounds(moved, place));
+    layers.over(place, painter, paint);
 }
 
 /// Records `node`, which moves at the window's top level, at rest into a
@@ -234,7 +339,7 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
     let rest = node.transform.map_or(place, |transform| super::access::bounds(transform, place));
     let layer = ElementLayer {
         serial: node.serial,
-        after: layers.borrow().len(),
+        after: layers.count(),
         scene,
         corner,
         size,

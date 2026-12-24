@@ -4,9 +4,8 @@
 //! The monitor's main loop: it carries the container's output to the log
 //! and to the clients attached, their input and the `ctl` fifo's messages
 //! to the container, starts the container's health checks when their timer
-//! says ([`super::health`]), and watches for the container's end, the
-//! timeout and an out-of-memory event, until the container's process has
-//! ended.
+//! says ([`super::health`]), and watches for the container's end and the
+//! timeout, until the container's process has ended.
 //!
 //! One thread waits in `poll` for all of it, as conmon's main loop does.
 //! SIGCHLD, SIGTERM and SIGINT wake it through a pipe ([`watch_signals`]),
@@ -28,7 +27,6 @@
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,17 +38,20 @@ use sysapi::{Pid, fd, process, time};
 use super::Stream;
 use super::args::Options;
 use super::attach::{CtlMessage, STDIO_READ_SIZE, client_end_closes_stdin};
-use super::exit::OomWatch;
 use super::health::HealthTimer;
 use super::logfile::FileLog;
 use super::logs::{K8sLog, Timestamp};
 use super::serve::{AttachServer, ClientRead, ControlFifo};
 use super::warn;
 
-/// How often the cgroup's `memory.events` is read while the container runs.
-/// conmon waits for an inotify event on it, which a read every second
-/// stands in for.
-const OOM_INTERVAL: Duration = Duration::from_secs(1);
+/// How long a terminal that nothing holds open is left before it is read
+/// again.
+const UNOPENED_REST: Duration = Duration::from_millis(100);
+/// The most read from an output once the container has ended, which is at
+/// least what a pipe holds, and for how long: a process the container
+/// left behind may write for as long as it is read.
+const DRAIN_BYTES: usize = 1 << 20;
+const DRAIN_TIME: Duration = Duration::from_secs(1);
 /// How much input waits for the container before the monitor stops reading
 /// the clients, so that a container that does not read cannot make the
 /// monitor's memory grow.
@@ -93,6 +94,8 @@ pub struct Output {
     /// What the records of this stream are called.
     pub stream: Stream,
     open: bool,
+    /// When a terminal with no one to write to it is read again.
+    resting_until: Option<Instant>,
 }
 
 impl Output {
@@ -105,7 +108,7 @@ impl Output {
     /// What making the descriptor not wait fails with.
     pub fn new(fd: OwnedFd, stream: Stream) -> io::Result<Self> {
         fd::set_nonblocking(&fd, true)?;
-        Ok(Output { fd, stream, open: true })
+        Ok(Output { fd, stream, open: true, resting_until: None })
     }
 }
 
@@ -156,35 +159,6 @@ impl Input {
                 }
             }
         }
-    }
-}
-
-/// Reads the cgroup's `memory.events` and makes the oom files.
-pub struct OomWatcher {
-    events: PathBuf,
-    seen: OomWatch,
-    last_look: Instant,
-}
-
-impl OomWatcher {
-    /// Watches the cgroup that process `pid` is in, if the system says which
-    /// it is (`/proc/PID/cgroup`, the line of the unified hierarchy) and
-    /// that cgroup keeps `memory.events`.
-    pub fn of_process(pid: Pid) -> Option<Self> {
-        let cgroups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
-        let path = cgroups.lines().find_map(|line| line.strip_prefix("0::"))?;
-        let events = PathBuf::from(format!("/sys/fs/cgroup{path}/memory.events"));
-        events.exists().then(|| OomWatcher {
-            events,
-            seen: OomWatch::default(),
-            last_look: Instant::now(),
-        })
-    }
-
-    fn look(&mut self, options: &Options) {
-        self.last_look = Instant::now();
-        let Ok(text) = std::fs::read_to_string(&self.events) else { return };
-        self.seen.observe(&text, || super::finish::create_oom_files(options));
     }
 }
 
@@ -243,8 +217,6 @@ pub struct Session<'a> {
     pub container: Pid,
     /// When the timeout passes.
     pub deadline: Option<Instant>,
-    /// The out-of-memory watch.
-    pub oom: Option<OomWatcher>,
     /// What the last client's end does.
     pub hang_up: HangUp,
 }
@@ -255,8 +227,7 @@ impl Session<'_> {
     ///
     /// # Errors
     ///
-    /// A failure of `poll`, or of a log that cannot start a new file, which
-    /// conmon does not go on after either.
+    /// A failure of `poll`.
     pub fn run(&mut self) -> io::Result<Ended> {
         loop {
             if let Some(status) = self.reap() {
@@ -268,12 +239,7 @@ impl Session<'_> {
             self.check_health();
             self.check_hang_up();
             for (slot, events) in self.wait()? {
-                self.handle(&slot, events)?;
-            }
-            if let Some(watcher) = &mut self.oom
-                && watcher.last_look.elapsed() >= OOM_INTERVAL
-            {
-                watcher.look(self.options);
+                self.handle(&slot, events);
             }
         }
     }
@@ -343,7 +309,10 @@ impl Session<'_> {
     fn wait(&self) -> io::Result<Vec<(Slot, i16)>> {
         let mut slots = vec![Slot::Wake];
         let mut fds = vec![PollFd::new(self.wake.as_fd(), libc::POLLIN)];
-        for (index, output) in self.outputs.iter().enumerate().filter(|(_, output)| output.open) {
+        let now = Instant::now();
+        let read =
+            |output: &Output| output.open && output.resting_until.is_none_or(|until| until <= now);
+        for (index, output) in self.outputs.iter().enumerate().filter(|(_, output)| read(output)) {
             slots.push(Slot::Output(index));
             fds.push(PollFd::new(output.fd.as_fd(), libc::POLLIN));
         }
@@ -352,15 +321,19 @@ impl Session<'_> {
             fds.push(PollFd::new(control.fd(), libc::POLLIN));
         }
         if let Some(server) = &self.server {
-            slots.push(Slot::Listener);
-            fds.push(PollFd::new(server.listener(), libc::POLLIN));
+            if server.rest().is_none() {
+                slots.push(Slot::Listener);
+                fds.push(PollFd::new(server.listener(), libc::POLLIN));
+            }
             let room = self.input.pending.len() < INPUT_PENDING_MAX;
             for (index, client, reading) in server.clients() {
                 if reading && room {
                     slots.push(Slot::Client(index));
                     fds.push(PollFd::new(client, libc::POLLIN));
-                } else if self.hang_up == HangUp::WhenLeft {
-                    // poll tells a hang-up whatever it is asked for.
+                } else if !reading || self.hang_up == HangUp::WhenLeft {
+                    // poll tells a hang-up whatever it is asked for, and
+                    // a client that is read no more goes unnoticed until
+                    // the container writes, which it may never do.
                     slots.push(Slot::ClientEnd(index));
                     fds.push(PollFd::new(client, 0));
                 }
@@ -389,10 +362,15 @@ impl Session<'_> {
     fn next_wakeup(&self) -> Option<Duration> {
         let now = Instant::now();
         let until_deadline = self.deadline.map(|deadline| deadline.saturating_duration_since(now));
-        let until_look = self
-            .oom
-            .as_ref()
-            .map(|watcher| OOM_INTERVAL.saturating_sub(watcher.last_look.elapsed()));
+        let until_read = self
+            .outputs
+            .iter()
+            .filter(|output| output.open)
+            .filter_map(|output| output.resting_until)
+            .filter(|until| *until > now)
+            .map(|until| until - now)
+            .min();
+        let until_accept = self.server.as_ref().and_then(AttachServer::rest);
         let until_check = self
             .options
             .healthcheck_command
@@ -403,14 +381,17 @@ impl Session<'_> {
             HangUp::KillAt(time) => Some(time.saturating_duration_since(now)),
             _ => None,
         };
-        [until_deadline, until_look, until_check, until_kill].into_iter().flatten().min()
+        [until_deadline, until_read, until_accept, until_check, until_kill]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    fn handle(&mut self, slot: &Slot, events: i16) -> io::Result<()> {
+    fn handle(&mut self, slot: &Slot, events: i16) {
         match slot {
             Slot::Wake => self.forward_signals(),
             Slot::Output(index) => {
-                self.read_output(*index)?;
+                self.read_output(*index);
             }
             Slot::Listener => {
                 if let Some(server) = &mut self.server
@@ -425,14 +406,13 @@ impl Session<'_> {
                     server.drop_client(*index);
                 }
             }
-            Slot::Ctl => self.read_ctl()?,
+            Slot::Ctl => self.read_ctl(),
             Slot::Input => {
                 if events & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
                     self.input.flush();
                 }
             }
         }
-        Ok(())
     }
 
     /// Passes SIGTERM and SIGINT on to the container; SIGCHLD only woke
@@ -452,34 +432,34 @@ impl Session<'_> {
         }
     }
 
-    /// Reads once from output `index`. Whether it gave anything.
-    fn read_output(&mut self, index: usize) -> io::Result<bool> {
+    /// Reads once from output `index`, and gives how many bytes came.
+    fn read_output(&mut self, index: usize) -> usize {
         let mut buffer = [0u8; STDIO_READ_SIZE];
-        let Some(output) = self.outputs.get_mut(index) else { return Ok(false) };
+        let Some(output) = self.outputs.get_mut(index) else { return 0 };
         let stream = output.stream;
         match fd::read(&output.fd, &mut buffer) {
             Ok(0) => output.open = false,
             Ok(read) => {
-                self.emit(stream, &buffer[..read])?;
-                return Ok(true);
+                self.emit(stream, &buffer[..read]);
+                return read;
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            // A terminal's master fails with EIO once the last holder of
-            // its slave has gone: the output has ended.
+            // A terminal's master fails with EIO while nothing holds its
+            // slave open, and reads again after the next open, which a
+            // process of the container may do for as long as it lives.
+            Err(error) if self.options.terminal && error.raw_os_error() == Some(libc::EIO) => {
+                output.resting_until = Some(Instant::now() + UNOPENED_REST);
+            }
             Err(_) => output.open = false,
         }
-        Ok(false)
+        0
     }
 
     /// Reads what is left in the outputs once the container has ended,
-    /// until each is empty. An output that a process still holds open has
-    /// nothing to read and does not delay the end.
-    ///
-    /// # Errors
-    ///
-    /// A log that cannot start a new file.
-    pub fn drain(&mut self) -> io::Result<()> {
+    /// until each is empty or has given [`DRAIN_BYTES`] or had
+    /// [`DRAIN_TIME`]: a process the container left behind may still write.
+    pub fn drain(&mut self) {
         // A client that connected before the container ended but that the
         // loop had not taken yet, as a container that ends at once can end
         // before the loop's first wait, gets the last of the output too.
@@ -489,28 +469,33 @@ impl Session<'_> {
             warn(&format!("Failed to accept client connection: {error}"));
         }
         for index in 0..self.outputs.len() {
-            while self.outputs[index].open && self.read_output(index)? {}
+            let until = Instant::now() + DRAIN_TIME;
+            let mut left = DRAIN_BYTES;
+            while left > 0 && Instant::now() < until && self.outputs[index].open {
+                let read = self.read_output(index);
+                if read == 0 {
+                    break;
+                }
+                left = left.saturating_sub(read);
+            }
         }
-        Ok(())
     }
 
     /// Writes `data` to the log and to the clients.
-    fn emit(&mut self, stream: Stream, data: &[u8]) -> io::Result<()> {
+    fn emit(&mut self, stream: Stream, data: &[u8]) {
         if let Some(log) = &mut self.log {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             let seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
             let offset = time::utc_offset(seconds).unwrap_or(0);
             let stamp = Timestamp::from_unix(seconds, now.subsec_nanos(), offset);
-            let written = log.write(stream, data, &stamp);
+            log.write(stream, data, &stamp);
             for warning in log.take_warnings() {
                 warn(&warning);
             }
-            written?;
         }
         if let Some(server) = &mut self.server {
             server.broadcast(stream, data);
         }
-        Ok(())
     }
 
     fn read_client(&mut self, index: usize) {
@@ -530,14 +515,17 @@ impl Session<'_> {
         }
     }
 
-    fn read_ctl(&mut self) -> io::Result<()> {
-        let Some(control) = &mut self.control else { return Ok(()) };
+    fn read_ctl(&mut self) {
+        let Some(control) = &mut self.control else { return };
         for message in control.read() {
             match message {
                 Ok(CtlMessage::Resize { height, width }) => self.resize(height, width),
                 Ok(CtlMessage::ReopenLogs) => {
                     if let Some(log) = &mut self.log {
-                        log.reopen()?;
+                        log.reopen();
+                        for warning in log.take_warnings() {
+                            warn(&warning);
+                        }
                     }
                 }
                 Ok(CtlMessage::HealthTimer { every, startup }) => self.health.set(every, startup),
@@ -546,7 +534,6 @@ impl Session<'_> {
                 Err(error) => warn(&error.to_string()),
             }
         }
-        Ok(())
     }
 
     fn resize(&self, height: u16, width: u16) {
@@ -556,14 +543,6 @@ impl Session<'_> {
         let size = WindowSize { rows: height, cols: width, width: 0, height: 0 };
         if let Err(error) = terminal::set_window_size(terminal, size) {
             warn(&format!("Failed to set the terminal's size: {error}"));
-        }
-    }
-
-    /// One last look at `memory.events`, for an oom that came after the
-    /// last interval.
-    pub fn look_for_oom(&mut self) {
-        if let Some(watcher) = &mut self.oom {
-            watcher.look(self.options);
         }
     }
 }
@@ -630,7 +609,6 @@ mod tests {
             wake,
             container: 0,
             deadline: Some(Instant::now() + Duration::from_secs(5)),
-            oom: None,
             hang_up: HangUp::Never,
         };
         (session, wake_writer)
@@ -673,7 +651,7 @@ mod tests {
         let client = a_client(&bundle);
         fd::write(&write, b"last words").unwrap();
         drop(write);
-        session.drain().unwrap();
+        session.drain();
         assert_eq!(a_record(&client), b"\x02last words");
         drop(session);
         std::fs::remove_dir_all(bundle).unwrap();
@@ -691,14 +669,80 @@ mod tests {
         client.shutdown(std::net::Shutdown::Write).unwrap();
         for _ in 0..2 {
             for (slot, events) in session.wait().unwrap() {
-                session.handle(&slot, events).unwrap();
+                session.handle(&slot, events);
             }
         }
         fd::write(&write, b"started").unwrap();
         for (slot, events) in session.wait().unwrap() {
-            session.handle(&slot, events).unwrap();
+            session.handle(&slot, events);
         }
         assert_eq!(a_record(&client), b"\x02started");
+        drop(session);
+        std::fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn a_terminal_that_was_closed_and_opened_again_is_still_read() {
+        let bundle = a_folder("reopen");
+        let mut options = full_attach(&bundle);
+        options.terminal = true;
+        let pty = terminal::open_pty(None).unwrap();
+        let name = terminal::path(&pty.terminal).unwrap();
+        let (mut session, _wake) = attached(&options, pty.master);
+        let client = a_client(&bundle);
+        fd::write(&pty.terminal, b"first").unwrap();
+        drop(pty.terminal);
+        let turn = |session: &mut Session<'_>| {
+            for (slot, events) in session.wait().unwrap() {
+                session.handle(&slot, events);
+            }
+        };
+        // The client is taken, the text read, and the end of the slave's
+        // last holder met.
+        for _ in 0..4 {
+            turn(&mut session);
+        }
+        assert_eq!(a_record(&client), b"\x02first");
+        let again = std::fs::OpenOptions::new().write(true).open(name).unwrap();
+        fd::write(&again, b"second").unwrap();
+        for _ in 0..4 {
+            turn(&mut session);
+        }
+        assert_eq!(a_record(&client), b"\x02second");
+        drop(session);
+        std::fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn the_last_read_ends_while_a_process_still_writes() {
+        let bundle = a_folder("endless");
+        let options = full_attach(&bundle);
+        // An output that is never empty, as one a process goes on writing.
+        let zeros = std::fs::File::open("/dev/zero").unwrap();
+        let (mut session, _wake) = attached(&options, zeros.into());
+        session.drain();
+        drop(session);
+        std::fs::remove_dir_all(bundle).unwrap();
+    }
+
+    #[test]
+    fn a_client_that_ended_its_input_and_left_is_dropped_though_nothing_is_written() {
+        let bundle = a_folder("left");
+        let options = full_attach(&bundle);
+        let (read, _write) = fd::pipe().unwrap();
+        let (mut session, _wake) = attached(&options, read);
+        let client = a_client(&bundle);
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        for _ in 0..2 {
+            for (slot, events) in session.wait().unwrap() {
+                session.handle(&slot, events);
+            }
+        }
+        drop(client);
+        for (slot, events) in session.wait().unwrap() {
+            session.handle(&slot, events);
+        }
+        assert_eq!(session.server.as_ref().unwrap().clients().count(), 0);
         drop(session);
         std::fs::remove_dir_all(bundle).unwrap();
     }

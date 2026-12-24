@@ -12,6 +12,8 @@
 .ct-owned { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .ct-owned > div { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .ct-owned p { margin: 0; }
+.ct-owned td .btn.link { padding-inline: 0; }
+.ct-owned td.mono:first-child { font-weight: 600; }
 .ct-seg { width: max-content; margin-bottom: 1rem; }
 .ct-more-name { display: block; overflow-wrap: anywhere; }
 .ct-flaws { display: flex; flex-wrap: wrap; align-items: baseline; gap: .286rem; }

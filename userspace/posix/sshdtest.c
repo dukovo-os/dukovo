@@ -28,6 +28,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
@@ -226,6 +227,126 @@ static int alice(void) {
 	return check_end();
 }
 
+// The pages charged to the domain in slot `domain` and those below it.
+static uint64_t charged(uint32_t domain) {
+	struct radix_resource_domain_info_results info = {0};
+	CHECK(radix_resource_domain_info(domain, &info) == 0);
+	return info.usage_pages;
+}
+
+// Whether nothing is charged to `domain` within a second: what a
+// capability held may go a moment after it.
+static int uncharged(uint32_t domain) {
+	for(int tries = 0; tries < 1000; tries++) {
+		if(charged(domain) == 0)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
+// Writes `pages` pages at the start of the file in slot `file`: how many
+// bytes went, each page by a call of its own.
+static uint64_t filled(uint32_t file, unsigned pages) {
+	static const char page[4096] = {1};
+	uint64_t written = 0;
+	for(unsigned n = 0; n < pages; n++) {
+		struct radix_file_write_results wrote = {0};
+		if(radix_file_write(file, written, page, sizeof(page), &wrote))
+			break;
+		written += wrote.count;
+	}
+	return written;
+}
+
+// A memory file and a memory filesystem are charged to the domain they
+// are made for, so its limit holds whoever writes them, and each gives
+// its pages back when it goes (ADR 0614). A filesystem holds no more than
+// its size either.
+static void memory(uint32_t domain) {
+	uint32_t slots[3];
+	spare(slots, 3);
+	uint32_t file = slots[0], folder = slots[1], part = slots[2];
+	CHECK(radix_resource_domain_set_limit(domain, 16) == 0);
+	CHECK(charged(domain) == 0);
+	CHECK(radix_process_memory_file(RADIX_STARTUP_SLOT_PROCESS, "domain", 6, file, 0,
+				domain) == 0);
+	CHECK(filled(file, 20) == 16 * 4096);
+	CHECK(charged(domain) == 16);
+	radix_capability_delete(file);
+	CHECK(uncharged(domain));
+
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_memory_filesystem(RADIX_STARTUP_SLOT_ROOT, folder, 6 * 4096 - 1,
+				domain) == 0);
+	CHECK(radix_directory_open(folder, "part", 4, RADIX_OPEN_FLAGS_CREATE,
+				RADIX_RIGHTS_READ | RADIX_RIGHTS_WRITE, part, 0600, &opened) == 0);
+	CHECK(filled(part, 20) == 6 * 4096);
+	CHECK(charged(domain) == 6);
+	radix_capability_delete(part);
+	radix_capability_delete(folder);
+	CHECK(uncharged(domain));
+	// Nobody charges what is no domain.
+	CHECK(radix_process_memory_file(RADIX_STARTUP_SLOT_PROCESS, "domain", 6, file, 0,
+				RADIX_STARTUP_SLOT_PROCESS) != 0);
+}
+
+// What waits in a watch file is charged to the domain of the process that
+// made it, and so to hers here.
+static void watched(void) {
+	uint64_t before = charged(RADIX_STARTUP_SLOT_DOMAIN);
+	char folder[] = "/tmp/watched-XXXXXX", path[64];
+	CHECK(mkdtemp(folder) != NULL);
+	snprintf(path, sizeof(path), "%s/file", folder);
+	int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	CHECK(ifd >= 0);
+	CHECK(inotify_add_watch(ifd, folder, IN_CREATE | IN_DELETE) > 0);
+	for(int n = 0; n < 2000; n++) {
+		int fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+		CHECK(fd >= 0);
+		close(fd);
+		CHECK(unlink(path) == 0);
+	}
+	// 4,000 events of 60 bytes and more with their names.
+	CHECK(charged(RADIX_STARTUP_SLOT_DOMAIN) >= before + 4000 * 60 / 4096);
+	close(ifd);
+	CHECK(rmdir(folder) == 0);
+}
+
+// Makes a domain named `name` below the one in slot `parent` in slot `to`.
+static uint64_t divide(uint32_t parent, const char *name, uint32_t to) {
+	return radix_resource_domain_create(parent, name, strlen(name),
+			RADIX_RESOURCE_DOMAIN_WEIGHT_DEFAULT, RADIX_RESOURCE_DOMAIN_NO_LIMIT,
+			RADIX_OOM_CLASS_APP, to);
+}
+
+// The names a domain cannot have, and how many she may have at once,
+// those below `below`, one of hers, counted too: past that the kernel's
+// one table has room for others and not for her.
+static void many(uint32_t below) {
+	uint32_t slots[RADIX_RESOURCE_DOMAIN_PERSON_MAX];
+	spare(slots, 1);
+	static const char *const refused[] = {"a\nb", "a/b", "/", "a\x7f", "\xc2\x85"};
+	for(size_t n = 0; n < sizeof(refused) / sizeof(refused[0]); n++)
+		CHECK_STATUS(divide(RADIX_STARTUP_SLOT_DOMAIN, refused[n], slots[0]), EINVAL);
+	// `below` is the first.
+	unsigned made = 1;
+	for(; made < RADIX_RESOURCE_DOMAIN_PERSON_MAX; made++) {
+		spare(&slots[made], 1);
+		uint32_t parent = made % 2 ? below : RADIX_STARTUP_SLOT_DOMAIN;
+		if(divide(parent, "many", slots[made]))
+			break;
+	}
+	CHECK(made == RADIX_RESOURCE_DOMAIN_PERSON_MAX);
+	spare(slots, 1);
+	CHECK_STATUS(divide(RADIX_STARTUP_SLOT_DOMAIN, "many", slots[0]), ENOMEM);
+	CHECK_STATUS(divide(below, "many", slots[0]), ENOMEM);
+	while(made > 1)
+		radix_capability_delete(slots[--made]);
+	CHECK(divide(below, "many", slots[0]) == 0);
+	radix_capability_delete(slots[0]);
+}
+
 // What the host runs in an SSH session of alice's, `sshdtest domain`:
 // the session runs in her own domain, people/alice, and holds it in
 // SLOT_DOMAIN with the read and write rights, so it makes a domain below
@@ -246,13 +367,13 @@ static int domain(void) {
 	CHECK_STATUS(radix_resource_domain_set_limit(RADIX_STARTUP_SLOT_DOMAIN, 1024), EACCES);
 	uint32_t below;
 	spare(&below, 1);
-	const char *name = "probe";
-	CHECK(radix_resource_domain_create(RADIX_STARTUP_SLOT_DOMAIN, name, strlen(name),
-			      RADIX_RESOURCE_DOMAIN_WEIGHT_DEFAULT, RADIX_RESOURCE_DOMAIN_NO_LIMIT,
-			      RADIX_OOM_CLASS_APP, below) == 0);
+	CHECK(divide(RADIX_STARTUP_SLOT_DOMAIN, "probe", below) == 0);
+	many(below);
 	// A domain she makes is hers to limit.
 	CHECK(radix_resource_domain_set_limit(below, 1024) == 0);
+	memory(below);
 	radix_capability_delete(below);
+	watched();
 	return check_end();
 }
 

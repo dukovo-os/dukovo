@@ -11,7 +11,7 @@ import { fill, h } from '../../dom.js';
 import { setOff } from './cards.js';
 import { NO_SCREENS, screensOf } from './screens-model.js';
 
-const COLUMNS = ['Screen', 'Monitor', 'Shows', 'Modes', 'Colour depth', 'HDR', 'Variable refresh'];
+const COLUMNS = ['Screen', 'Monitor', 'Shows', 'Modes', 'Color depth', 'HDR', 'Variable refresh'];
 
 /** A table of `rows` whose caption is `title`; the rows turn into cards on a phone. */
 const tableOf = (title, rows) => h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },

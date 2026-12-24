@@ -164,7 +164,8 @@ of sessions and apps count in *cpu* and *memory.used* only. The
 the first after the machine starts again have no value, and a machine
 whose kernel keeps no such record has no *ras* series. A memory device
 is the place its locator names in the firmware's tables, such as
-*DIMM_A1*, and its handle, as *0x1100*, where the tables give none.
+*DIMM_A1*, with its handle, as *A1 (0x1100)*, where two devices have the
+same locator, and its handle alone, as *0x1100*, where the tables give none.
 
 The kernel forgets its counts of errors when the machine starts again, so
 metricsd also keeps them by local day, for each memory device
@@ -173,8 +174,11 @@ _errors-by-day.json_, which *hardware memory* and *hardware processors*
 read. It is written when a count grew, and once when there is none, so
 that it says since when no error has been seen. A day's growth of the
 counts goes to the day it is read, 400 days are kept for each part, and
-the totals keep growing. A file that does not read is begun again, which
-the log says.
+the totals keep growing. A module's part also keeps its serial and part
+number, which metricsd reads from the firmware's tables with the read-only
+platform capability, and begins anew when another module is in the slot; a
+firmware that gives neither number leaves the errors with the slot. A file
+that does not read is begun again, which the log says.
 
 # PORTS, MODULES AND BONDS
 
@@ -227,7 +231,9 @@ when it is due turns the light off and removes the file. With a step longer than
 255 seconds the light goes out between steps.
 
 Each step also asks the BMC whether its event log changed, and reads it
-only when it did. Each entry that is new since the last look is written to
+only when it did. A BMC that refuses the log or gives a broken one still
+has its sensors and snapshot, and the log is said once to be unreadable and
+tried again at each step. Each entry that is new since the last look is written to
 the log (*log*(1)) as *BMC event log, record* _id_, _when_*:* _what_. The
 id is decimal. _When_ is the entry's time as RFC 3339 in UTC to the second
 (*2026-12-01T16:14:01Z*), *start +*_HH:MM:SS_ (with _D-_ before it past a
@@ -324,10 +330,14 @@ set in *metrics.toml*(5).
 :  a disk is at its warning temperature, the disk's own or the usual for its kind (*diskhealth*(8)), for 5 steps in a row
 :  warning; critical at its critical temperature
 :  it is 3 degrees below the line it was raised at; a critical one is a warning again 3 degrees below its critical temperature
-|  ras:_number_
-:  the kernel recorded an error that was not corrected (recoverable or fatal), or the firmware recorded one from before this start (the BERT); _number_ is the error's number in _/kernel/ras/errors_
+|  ras:_start_:_number_
+:  the kernel recorded an error that was not corrected (recoverable or fatal), or the firmware recorded one from before this start (the BERT); _number_ is the error's number in _/kernel/ras/errors_, and _start_ tells this start of the machine from another
 :  critical
 :  metricsd or the machine starts again; the newest 20 are kept
+|  ras:_start_:unlisted:_count_
+:  the kernel counts more errors that were not corrected than _/kernel/ras/errors_ has lines for; _count_ is how many more
+:  critical
+:  metricsd or the machine starts again; kept with the others, the newest 20
 |  ras-dimm:_locator_
 :  a memory device had *dimm_corrected_per_day* (24) corrected errors or more in the last 24 hours
 :  warning
@@ -381,13 +391,13 @@ that holds only a key is skipped, and the certificates are read at start
 and then once an hour, not at each step. After a restart the line of a
 filesystem's filling starts from the history, not from nothing.
 
-A hardware error is alerted once. metricsd keeps the number of the last
-error it alerted, and the start of the machine it was in, in
-_/system/state/metrics/ras-seen_, so that a restart of metricsd does not
-alert again for it; a machine that starts again numbers its errors from 1,
-which the start time tells. A memory device's count is made from the times
-in the record, or, when the record has dropped its oldest lines, from the
-count since the start scaled to a day, and the title says "about" then.
+A hardware error is alerted once. Its key has the mark of the start of
+the machine, which is in _/system/live/metrics/errors-boot_ and does not
+move when the clock is set, so that the next start's errors, numbered from 1
+again, are told. A restart of metricsd raises the same keys again from the
+record, which tells nobody. A memory device's corrected errors of the last
+24 hours are the most that the history (*ras.dimm*), the record's lines
+and, less than a day after a start, the counts since it know of.
 A corrected error alone is no alert: it is in the history, and a device
 with many of them is the warning.
 
@@ -484,11 +494,8 @@ _/system/state/metrics/errors-by-day.json_
 	The hardware errors of each memory device and processor by day.
 
 _/system/live/metrics/errors-boot_
-	Says which start of the machine the ledger's last counts are of.
-
-_/system/state/metrics/ras-seen_
-	The number of the last hardware error alerted, and the start of the
-	machine it came in.
+	The mark of this start of the machine, which the ledger's last counts
+	and the keys of the hardware errors' alerts are of.
 
 _/kernel/ras/errors_, _/kernel/ras/counts_
 	The kernel's record of hardware errors (*radix-sysfs*(5)).

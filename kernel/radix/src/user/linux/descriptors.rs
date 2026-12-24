@@ -32,11 +32,12 @@ use radix_linux::memfd;
 use radix_linux::records::{self, FLOCK_SIZE, Flock, IOVEC_SIZE, Iovec};
 use radix_mm::Kmalloc;
 
-use super::files::{self, MAX_RW_COUNT, TAKEN_TRIES};
+use super::files::{self, MAX_RW_COUNT};
 use super::paths;
 use super::{Error, Result, copy_in, copy_out, fail, is, kmalloc, method, results, state};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
+use crate::user::files::SlotClaim;
 use crate::user::objects::{self, Object};
 
 /// The most buffers one `readv` or `writev` takes: Linux's UIO_MAXIOV.
@@ -367,37 +368,34 @@ pub fn dup3(me: &ThreadRef, user: &UserRef, old: u64, new: u64, how: u64) -> Res
     duplicate_onto(me, user, old, new, how & flags::O_CLOEXEC != 0)
 }
 
-/// The native `derive` of the descriptor `fd` into the lowest free one
-/// from descriptor `min`: a copy with the same rights, which shares its
-/// description. The new descriptor.
+/// A copy of the descriptor `fd` in the lowest free one from descriptor
+/// `min`, with the same rights, which shares its description. The new
+/// descriptor.
 fn duplicate(
     me: &ThreadRef,
     user: &UserRef,
     fd: u64,
     min: u32,
-    close_on_exec_too: bool,
+    close_on_exec: bool,
 ) -> Result<u64> {
     let from = paths::slot_of(fd)?;
     let rights = files::rights_of(me, user, from)?;
     let slot = files::into_free(user, min, |slot| {
-        let args = capability::DeriveArgs { to: slot, rights, badge: 0 };
-        method(me, user, from, capability::DERIVE, args.encode()).map(|_| slot)
+        files::derive(user, from, slot, rights, close_on_exec).map(|()| slot)
     })?;
-    if close_on_exec_too {
-        close_on_exec(me, user, slot, true)?;
-    }
     Ok(files::descriptor(slot))
 }
 
-/// [`duplicate`] into the descriptor `new`, which is closed first, again
-/// if another thread fills it before the copy goes in (EBUSY, as Linux has
-/// it, if that goes on), and which the space grows to reach.
+/// [`duplicate`] into the descriptor `new`, which is closed first, and
+/// which the space grows to reach. No other thread's new descriptor takes
+/// its place in between. EBUSY, as on Linux, for one that is itself to be
+/// another thread's new descriptor.
 fn duplicate_onto(
     me: &ThreadRef,
     user: &UserRef,
     old: u64,
     new: u64,
-    close_on_exec_too: bool,
+    close_on_exec: bool,
 ) -> Result<u64> {
     let from = paths::slot_of(old)?;
     let to = paths::slot_of(new)?;
@@ -408,16 +406,13 @@ fn duplicate_onto(
     if from == to {
         return Ok(files::descriptor(to));
     }
-    for _ in 0..TAKEN_TRIES {
+    let Some(_claim) = SlotClaim::of_named(user, to)? else { return fail(EBUSY) };
+    loop {
         files::delete(me, user, to);
-        let args = capability::DeriveArgs { to, rights, badge: 0 };
-        match method(me, user, from, capability::DERIVE, args.encode()) {
-            Ok(_) => {
-                if close_on_exec_too {
-                    close_on_exec(me, user, to, true)?;
-                }
-                return Ok(files::descriptor(to));
-            }
+        match files::derive(user, from, to, rights, close_on_exec) {
+            Ok(()) => return Ok(files::descriptor(to)),
+            // Another thread named the same descriptor at this moment. Its
+            // file was there first, and this one replaces it.
             Err(Error::Native(status)) if is(status, Kernel::Occupied) => {}
             // Past the space's end.
             Err(Error::Native(status)) if is(status, Kernel::NoSuchSlot) => {
@@ -426,7 +421,6 @@ fn duplicate_onto(
             Err(err) => return Err(err),
         }
     }
-    fail(EBUSY)
 }
 
 /// Makes the slot `slot` close-on-exec, or not.
@@ -693,17 +687,16 @@ fn record_lock(
 
 /// Where a lock's range is counted from: the start of the file, the
 /// description's offset or the end of the file, by `whence`. The offset
-/// is as it was after the call, though the end is found by moving it.
+/// does not move, not even for a moment, as another holder of the
+/// description may read or write by it.
 fn lock_base(me: &ThreadRef, user: &UserRef, slot: u32, whence: i16) -> Result<i64> {
     let at = |offset: u64| i64::try_from(offset).unwrap_or(i64::MAX);
     match whence {
         0 => Ok(0),
         1 => native_seek(me, user, slot, 0, Whence::Current).map(at).map_err(not_a_file),
         2 => {
-            let here = native_seek(me, user, slot, 0, Whence::Current).map_err(not_a_file)?;
-            let end = native_seek(me, user, slot, 0, Whence::End)?;
-            native_seek(me, user, slot, at(here), Whence::Start)?;
-            Ok(at(end))
+            let size = files::on_object(user, slot, crate::user::files::file_size);
+            size.map(at).map_err(not_a_file)
         }
         _ => fail(EINVAL),
     }
@@ -744,20 +737,14 @@ pub fn pipe2(me: &ThreadRef, user: &UserRef, fds: u64, how: u64) -> Result<u64> 
     Ok(0)
 }
 
-/// Makes a pipe in the two lowest free descriptors, the read end first,
-/// again if another thread fills one in the meantime: their slots.
+/// Makes a pipe in the two lowest free descriptors, the read end first:
+/// their slots.
 fn new_pipe(me: &ThreadRef, user: &UserRef, pipe_flags: process::PipeFlags) -> Result<(u32, u32)> {
-    for _ in 0..=TAKEN_TRIES {
-        let read = files::free_descriptor(user, 0)?;
-        let write = files::free_descriptor(user, files::descriptor(read) as u32 + 1)?;
-        let args = process::PipeArgs { read, write, flags: pipe_flags };
-        match method(me, user, SLOT_PROCESS, process::PIPE, args.encode()) {
-            Ok(_) => return Ok((read, write)),
-            Err(Error::Native(status)) if is(status, Kernel::Occupied) => {}
-            Err(err) => return Err(err),
-        }
-    }
-    fail(EBUSY)
+    let read = files::claim_descriptor(user, 0)?;
+    let write = files::claim_descriptor(user, files::descriptor(read.slot()) as u32 + 1)?;
+    let args = process::PipeArgs { read: read.slot(), write: write.slot(), flags: pipe_flags };
+    method(me, user, SLOT_PROCESS, process::PIPE, args.encode())?;
+    Ok((read.slot(), write.slot()))
 }
 
 /// `ioctl`: the requests Dukovo's C library takes (`Ioctl`): the native

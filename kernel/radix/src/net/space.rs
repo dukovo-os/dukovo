@@ -45,11 +45,13 @@
 //! (`links::lan`), on the parent's network, past the machine's firewall,
 //! as a Linux container's macvlan or ipvlan link is. Its prefixes and
 //! routers are the network's: a member's addresses are checked against
-//! the other members' alone, as the network's other machines are not
-//! known, and a member announces them as it joins. A macvlan segment may
-//! leave its members' IPv4 addresses to the network's DHCP server, which
-//! the container's keeper asks ([`NetworkSpace::set_place_address`]):
-//! until a place has one it sends and takes DHCP and ARP alone.
+//! the other members', the machine's own on the parent and the parent's
+//! other ipvlan ports', and no further, as the network's other machines
+//! are not known, and a member announces them as it joins. A macvlan
+//! segment may leave its members' IPv4 addresses to the network's DHCP
+//! server, which the container's keeper asks
+//! ([`NetworkSpace::set_place_address`]): until a place has one it sends
+//! and takes DHCP and ARP alone.
 //!
 //! Locking, outermost first: [`SEGMENTS`], which a segment's `members` may
 //! be taken under; a socket's state, under which its way to an address
@@ -62,12 +64,13 @@
 //! server's id, and a socket's way to the gateway's port 53 holds both to
 //! read that id. A space's `hosted` is taken under none of these locks,
 //! nor are they taken under it: [`publish`] and [`leave`] reach its sockets
-//! with it let go. No stack lock is taken under `SEGMENTS` or `members`,
-//! and nothing is allocated under either or under `places`: room is made
-//! first, with no lock held, and a place's static routes are a list made
-//! before the lock is taken. A LAN port's stack is made, and its port
-//! taken away, with none of these held, and its stack's lock is taken
-//! after `places` and `members` are let go.
+//! with it let go. The lock of the machine's links is taken under
+//! `members`, and none of these under it. No stack lock is taken under
+//! `SEGMENTS` or `members`, and nothing is allocated under either or under
+//! `places`: room is made first, with no lock held, and a place's static
+//! routes are a list made before the lock is taken. A LAN port's stack is
+//! made, and its port taken away, with none of these held, and its stack's
+//! lock is taken after `places` and `members` are let go.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -82,6 +85,7 @@ use radix_klog::{TextBuf, info};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::ipv6;
 use radix_net::ports::Tables;
+use radix_net::smoltcp::config::IFACE_MAX_ADDR_COUNT;
 use radix_net::subnet::{
     self, Choice, GatewayWay, MEMBERS_MAX, PlaceRoutes, Prefixes, Route, StaticRoute,
 };
@@ -90,7 +94,7 @@ use radix_sync::Mutex;
 use radix_vfs::next_id;
 
 use super::links::{self, LanMode, LinkError, PortId};
-use super::ports::{Protocol, Reuse, TablesRef, Versions};
+use super::ports::{Protocol, TablesRef, Versions};
 use super::{Interface, InterfaceRef, SEGMENT_MTU, SEGMENT_MTU_MAX, SEGMENT_MTU_MIN};
 use crate::fs::inet::{Authority, InetSocket};
 
@@ -417,6 +421,8 @@ pub struct Where {
     pub lan: Option<(LanMode, [u8; 6], bool)>,
     /// The segment's name.
     pub segment: TextBuf<16>,
+    /// Whether the segment is internal, with no way out.
+    pub internal: bool,
     /// The metric of its default route.
     pub metric: u32,
     /// Whether it gives the space a default route.
@@ -475,8 +481,22 @@ pub struct Entry {
     pub protocol: Protocol,
     pub host: u16,
     pub container: u16,
-    /// The machine's address it is for, or all of them.
+    /// The machine's address it is for; the unspecified one of a family
+    /// for all of that family's, and none for all of them.
     pub address: Option<IpAddress>,
+}
+
+impl Entry {
+    /// The one address it is for, if it is for one, and the versions of IP
+    /// it is for.
+    pub fn serves(&self) -> (Option<IpAddress>, Versions) {
+        let versions = match self.address {
+            None => Versions::Both,
+            Some(IpAddress::Ipv4(_)) => Versions::Ipv4,
+            Some(IpAddress::Ipv6(_)) => Versions::Ipv6,
+        };
+        (self.address.filter(|address| !address.is_unspecified()), versions)
+    }
 }
 
 /// A publication and the machine's port it holds.
@@ -492,8 +512,11 @@ pub struct NetworkSpace {
     id: u64,
     /// The real user of the capability it was made from.
     owner: u32,
-    /// The space `unshare` made it below, if any: how deep it is.
-    parent: Option<SpaceRef>,
+    /// How many spaces it was made below, one inside the other: 0 for one
+    /// made in the machine's. A number, not the space above: a space holds
+    /// none, so that the end of the last process in one frees that one
+    /// alone, however many were made on the way to it.
+    level: u32,
     /// What its sockets may use of the machine: the rights and ports of
     /// the capability it was made from.
     authority: Authority,
@@ -569,18 +592,20 @@ fn name_ok(name: &[u8]) -> bool {
         && name.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Makes a space with `authority` for the user `owner`, below `parent`, with
-/// its `lo` up or down.
+/// How many spaces lie one below another at most, the machine's not
+/// counted, as many as user maps do.
+pub const LEVELS_MAX: u32 = 32;
+
+/// Makes a space with `authority` for the user `owner`, `level` spaces
+/// below the machine's ([`NetworkSpace::level`]), with its `lo` up or down.
 ///
 /// # Errors
 ///
-/// no_memory.
-pub fn make(
-    authority: Authority,
-    owner: u32,
-    parent: Option<SpaceRef>,
-    up: bool,
-) -> Result<SpaceRef, Status> {
+/// no_memory; no_room for a space [`LEVELS_MAX`] spaces deep already.
+pub fn make(authority: Authority, owner: u32, level: u32, up: bool) -> Result<SpaceRef, Status> {
+    if level >= LEVELS_MAX {
+        return Err(error(Kernel::NoRoom));
+    }
     let no_memory = error(Kernel::NoMemory);
     let loopback = super::space_loopback().ok_or(no_memory)?;
     let ports = super::ports::new_tables().ok_or(no_memory)?;
@@ -591,7 +616,7 @@ pub fn make(
     let space = NetworkSpace {
         id: crate::user::memberships::next_id(),
         owner,
-        parent,
+        level,
         authority,
         loopback,
         up: AtomicBool::new(up),
@@ -608,7 +633,7 @@ pub fn make(
         "Net: made network space {} for user {} at level {}, lo {}",
         space.id,
         space.owner,
-        space.level(),
+        space.level,
         up_name(up)
     );
     Ok(space)
@@ -685,8 +710,7 @@ pub fn open_segment(
                 .ok_or(invalid)?,
         ),
     };
-    let found = |wanted: &Option<Prefixes>| -> Result<Option<SegmentRef>, Status> {
-        let mut list = SEGMENTS.lock();
+    let found = |list: &mut Vec<Weak<Segment, Kmalloc>, Kmalloc>| {
         list.retain(|segment| segment.strong_count() > 0);
         for segment in list.iter().filter_map(Weak::upgrade) {
             if segment.owner != owner || segment.name.as_str() != name {
@@ -702,11 +726,11 @@ pub fn open_segment(
         }
         Ok(None)
     };
-    if let Some(segment) = found(&wanted)? {
+    if let Some(segment) = found(&mut SEGMENTS.lock())? {
         return Ok(segment);
     }
     // No segment of that name: made with no lock held, and added if no one
-    // else added one meanwhile.
+    // else added one meanwhile, which the hold that adds it looks for.
     let prefixes = wanted.unwrap_or(Prefixes::DEFAULT);
     let made = made.unwrap_or(Made::DEFAULT);
     let mtu = usize::try_from(made.mtu).map_err(|_| invalid)?;
@@ -721,10 +745,17 @@ pub fn open_segment(
     let members = Mutex::new(Members { list: Vec::new_in(kmalloc()), name_server: None });
     let segment = Segment { owner, name: text, prefixes, made, interface, members };
     let segment = Arc::try_new_in(segment, kmalloc()).map_err(|_| error(Kernel::NoMemory))?;
-    if let Some(other) = found(&wanted)? {
-        return Ok(other);
+    loop {
+        let mut list = SEGMENTS.lock();
+        if let Some(other) = found(&mut list)? {
+            return Ok(other);
+        }
+        if list.push_within_capacity(Arc::downgrade(&segment)).is_ok() {
+            break;
+        }
+        drop(list);
+        make_room(&SEGMENTS, usize::MAX).map_err(|()| error(Kernel::NoMemory))?;
     }
-    push(&SEGMENTS, Arc::downgrade(&segment)).map_err(|_| error(Kernel::NoMemory))?;
     match made.lan {
         Some(lan) => {
             let parent = super::numbered(lan.parent).map_or("?", |parent| parent.name.as_str());
@@ -807,10 +838,13 @@ pub enum SettingError {
     Invalid,
 }
 
-/// How many addresses `lo` has of each version of IP at most: its own,
+/// The most addresses of `lo` in all, its own two and those given it: as
+/// many as radix-network-space(2)'s `links` lists.
+pub const LO_GIVEN_MAX: usize = 4;
+/// How many addresses `lo` has of each version of IP at most: its own and
 /// those given it, and the gateway's of each segment the space is the name
-/// server of, as many as its stack holds.
-const LO_ADDRESSES: usize = 8;
+/// server of. Its stack holds as many of both.
+const LO_ADDRESSES: usize = LO_GIVEN_MAX + NAME_SERVER_PLACES_MAX;
 
 /// The most segments a space is the name server of: each puts the
 /// gateway's two addresses on its `lo`, whose stack holds 16 with its own
@@ -967,7 +1001,8 @@ fn own_addresses(
 }
 
 /// [`join`], once: `Err(None)` if the list of members had no room left for
-/// one more.
+/// one more. Never inlined, as [`join_lan`] is not.
+#[inline(never)]
 fn join_once(
     space: &SpaceRef,
     segment: &SegmentRef,
@@ -1056,9 +1091,24 @@ pub const DHCP_CLIENT_PORT: u16 = 68;
 /// The DHCP server's port, the one such a place sends to.
 pub const DHCP_SERVER_PORT: u16 = 67;
 
+/// The machine's own addresses on `parent`, as many as a stack has.
+fn parent_addresses(parent: &Interface) -> [Option<IpAddress>; IFACE_MAX_ADDR_COUNT] {
+    let mut own = [None; IFACE_MAX_ADDR_COUNT];
+    let stack = parent.stack.lock();
+    let v4 = stack.ipv4_addresses().map(|cidr| IpAddress::Ipv4(cidr.address()));
+    let v6 = stack.ipv6_addresses().map(|cidr| IpAddress::Ipv6(cidr.address()));
+    for (slot, address) in own.iter_mut().zip(v4.chain(v6)) {
+        *slot = Some(address);
+    }
+    own
+}
+
 /// [`join`] on a LAN segment (ADR 0944): the place's port and its stack,
 /// on a thread of its own, are made first, with no lock held, and taken
-/// away again if the space cannot join.
+/// away again if the space cannot join. Never inlined, or [`join`]'s frame
+/// would hold the values of both ways, beneath the stack this one builds
+/// (ADR 0058).
+#[inline(never)]
 fn join_lan(
     space: &SpaceRef,
     segment: &SegmentRef,
@@ -1077,6 +1127,7 @@ fn join_lan(
     }
     let parent =
         super::numbered(lan.parent).filter(|parent| !parent.gone()).ok_or(JoinError::Invalid)?;
+    let own = parent_addresses(parent);
     let parent_mac = parent.stack.lock().mac().ok_or(JoinError::Invalid)?.0;
     let mac = match (lan.mode.is_macvlan(), asked.mac) {
         (false, _) => parent_mac,
@@ -1115,8 +1166,13 @@ fn join_lan(
             break Err(JoinError::NoMemory);
         }
         let named = Named { name: name.cloned(), metric: asked.metric, default: asked.default };
-        let ask = (v4, v6);
-        match join_lan_once(space, segment, &interface, place_lan, ask, &named, &counters) {
+        // The machine's own on the parent, and those of the ipvlan ports
+        // there, of other segments too, which the frames for them go to
+        // alone.
+        let taken =
+            |address| own.contains(&Some(address)) || links::is_port_address(lan.parent, address);
+        let ask = Wanted { v4, v6, taken: &taken };
+        match join_lan_once(space, segment, &interface, place_lan, &ask, &named, &counters) {
             Ok(joined) => break Ok(joined),
             Err(Some(err)) => break Err(err),
             // Another space took the room that was made: made again.
@@ -1132,7 +1188,11 @@ fn join_lan(
         }
     };
     let routes = [None; ROUTES_MAX];
-    set_up_port(&interface, &place_lan, (v4, v6), asked.default, &routes);
+    if !set_up_port(&interface, &place_lan, (v4, v6), asked.default, &routes) {
+        // Another space's port took one of them meanwhile.
+        leave(space, index);
+        return Err(JoinError::Occupied);
+    }
     announce(lan.parent, port);
     info!(
         "Net: network space {} joined segment {} ({}) as its link {index} at {}, {}, MAC \
@@ -1164,6 +1224,14 @@ impl core::fmt::Display for Shown {
     }
 }
 
+/// The addresses a space asks for on a LAN segment, and which there are
+/// taken by what is no member of it.
+struct Wanted<'a> {
+    v4: Option<Ipv4Address>,
+    v6: Option<Ipv6Address>,
+    taken: &'a dyn Fn(IpAddress) -> bool,
+}
+
 /// [`join_lan`], once: the place's link's number and its addresses, or
 /// `Err(None)` if the list of members had no room left for one more.
 fn join_lan_once(
@@ -1171,7 +1239,7 @@ fn join_lan_once(
     segment: &SegmentRef,
     interface: &Arc<Interface, Kmalloc>,
     lan: PlaceLan,
-    wanted: (Option<Ipv4Address>, Option<Ipv6Address>),
+    wanted: &Wanted<'_>,
     named: &Named,
     counters: &CountersRef,
 ) -> Result<(u32, Option<Ipv4Address>, Option<Ipv6Address>), Option<JoinError>> {
@@ -1209,14 +1277,14 @@ fn join_lan_once(
 /// with their prefixes, a default route through the network's routers if
 /// it gives the space one, and `routes`, its static routes; and tells
 /// `links` which addresses its frames are for. Called with no lock of the
-/// space's held.
+/// space's held. False if they are another ipvlan port's.
 fn set_up_port(
     interface: &Interface,
     lan: &PlaceLan,
     (v4, v6): (Option<Ipv4Address>, Option<Ipv6Address>),
     default: bool,
     routes: &[Option<(IpCidr, IpAddress)>; ROUTES_MAX],
-) {
+) -> bool {
     let (table, count) = route_table(routes);
     {
         let mut stack = interface.stack.lock();
@@ -1238,7 +1306,7 @@ fn set_up_port(
         }
         stack.set_static_routes(&table[..count]);
     }
-    links::set_port_addresses(lan.port, v4, v6);
+    links::set_port_addresses(lan.port, v4, v6)
 }
 
 /// The routes of `routes`, packed at the front of the table, and how many
@@ -1296,14 +1364,15 @@ impl Members {
 
     /// Adds `space` as a member of a LAN segment of `prefixes`, made as
     /// `made` says, at the addresses `wanted`, or for none the first free
-    /// hosts beside the network's routers: none of IPv4 on a segment whose
-    /// members take theirs from DHCP, and none of IPv6 on one with no IPv6.
+    /// hosts beside the network's routers and what is taken: none of IPv4
+    /// on a segment whose members take theirs from DHCP, and none of IPv6
+    /// on one with no IPv6.
     fn admit_lan(
         &mut self,
         space: &SpaceRef,
         prefixes: Prefixes,
         made: LanMade,
-        wanted: (Option<Ipv4Address>, Option<Ipv6Address>),
+        wanted: &Wanted<'_>,
         own: (&[Option<Ipv4Address>], &[Option<Ipv6Address>]),
     ) -> Result<(Option<Ipv4Address>, Option<Ipv6Address>), Option<JoinError>> {
         let list = &mut self.list;
@@ -1311,21 +1380,29 @@ impl Members {
         if list.len() >= MEMBERS_MAX {
             return Err(Some(JoinError::NoRoom));
         }
-        let taken4 = |at| own.0.contains(&Some(at)) || list.iter().any(|m| m.v4 == at);
+        let taken4 = |at| {
+            own.0.contains(&Some(at))
+                || list.iter().any(|m| m.v4 == at)
+                || (wanted.taken)(IpAddress::Ipv4(at))
+        };
         let v4 = if made.dhcp {
             None
         } else {
             let gateway = made.gateway_v4;
             Some(
-                subnet::choose_v4_beside(prefixes.v4(), gateway, wanted.0, taken4)
+                subnet::choose_v4_beside(prefixes.v4(), gateway, wanted.v4, taken4)
                     .map_err(chosen)?,
             )
         };
-        let taken6 = |at| own.1.contains(&Some(at)) || list.iter().any(|m| m.v6 == at);
+        let taken6 = |at| {
+            own.1.contains(&Some(at))
+                || list.iter().any(|m| m.v6 == at)
+                || (wanted.taken)(IpAddress::Ipv6(at))
+        };
         let v6 = if made.v6 {
             let gateway = made.gateway_v6;
             Some(
-                subnet::choose_v6_beside(prefixes.v6(), gateway, wanted.1, taken6)
+                subnet::choose_v6_beside(prefixes.v6(), gateway, wanted.v6, taken6)
                     .map_err(chosen)?,
             )
         } else {
@@ -1366,7 +1443,7 @@ pub fn leave(space: &NetworkSpace, index: u32) -> bool {
     };
     let interface = taken.interface.clone();
     taken.depart(space);
-    space.leave_hosts(&interface);
+    space.each_host(|socket| socket.leave_segment(&interface));
     true
 }
 
@@ -1403,6 +1480,7 @@ impl Place {
             gateway_v6,
             lan: lan.map(|(lan, made)| (made.mode, lan.mac, made.dhcp)),
             segment: segment.name.clone(),
+            internal: segment.made.internal,
             metric: self.metric,
             default: self.default,
             mtu: segment.made.mtu,
@@ -1721,9 +1799,9 @@ impl NetworkSpace {
         &self.ports
     }
 
-    /// How many spaces it is below.
+    /// How many spaces it was made below, one inside the other.
     pub fn level(&self) -> u32 {
-        self.parent.as_ref().map_or(0, |parent| parent.level() + 1)
+        self.level
     }
 
     /// Whether its `lo` is up.
@@ -1898,13 +1976,29 @@ impl NetworkSpace {
     /// another kind of segment; invalid_argument for an address that is
     /// not a host of its prefix, a prefix of 0 or more than 30 bits, or a
     /// router outside it or at the address itself; occupied for an address
-    /// another member, or another place of the space's, has.
+    /// the machine has on the segment's parent, or an ipvlan port there,
+    /// another member or another place of the space's.
     pub fn set_place_address(
         &self,
         index: u32,
         lease: Option<(Ipv4Address, u8, Option<Ipv4Address>)>,
     ) -> Result<(), Status> {
         let invalid = error(Kernel::InvalidArgument);
+        // What is taken on the parent, whose stack and ports have locks of
+        // their own, is looked at before the places are held.
+        let on_parent = {
+            let places = self.places.lock();
+            let place = places.list.iter().find(|place| place.index == index);
+            place.and_then(|place| place.segment.made.lan).map(|made| made.parent)
+        };
+        if let (Some(parent), Some((v4, ..))) = (on_parent, lease) {
+            let v4 = IpAddress::Ipv4(v4);
+            let own =
+                super::numbered(parent).is_some_and(|at| parent_addresses(at).contains(&Some(v4)));
+            if own || links::is_port_address(parent, v4) {
+                return Err(error(Kernel::Occupied));
+            }
+        }
         let (interface, lan, v6, default, parent, table) = {
             let mut places = self.places.lock();
             let at = places
@@ -1958,7 +2052,9 @@ impl NetworkSpace {
             (place.interface.clone(), lan, v6, place.default, made.parent, table)
         };
         let v4 = lease.map(|(v4, ..)| v4);
-        set_up_port(&interface, &lan, (v4, v6), default, &table);
+        // A macvlan port's addresses are not what its frames are sorted by,
+        // so that none refuses them.
+        let _ = set_up_port(&interface, &lan, (v4, v6), default, &table);
         if v4.is_some() {
             announce(parent, lan.port);
         }
@@ -2099,7 +2195,9 @@ impl NetworkSpace {
     ///
     /// invalid_argument for a prefix that is too long or an address that is
     /// not a unicast one; occupied for one it has; not_found for one it has
-    /// not, or that is its own or one of its places'; no_room.
+    /// not, or that is its own or one of its places'; no_room for one more
+    /// than [`LO_GIVEN_MAX`], beside which each gateway's it serves the
+    /// names at has room.
     pub fn lo_address(&self, add: bool, address: IpAddress, prefix: u8) -> Result<(), Status> {
         let invalid = error(Kernel::InvalidArgument);
         let longest = if matches!(address, IpAddress::Ipv4(_)) { 32 } else { 128 };
@@ -2111,10 +2209,24 @@ impl NetworkSpace {
             return Err(invalid);
         }
         let place_address = self.is_place_address(address);
+        let places = self.places.lock();
         let mut stack = self.loopback.stack.lock();
         let has = stack.has_address(address);
         if add && has {
             return Err(error(Kernel::Occupied));
+        }
+        // The gateways' are not among those given it.
+        let given = {
+            let served = |at: &IpAddress| {
+                let mut serving = places.list.iter().filter(|place| place.serves_names);
+                serving.any(|place| subnet::own_on_segment(*at, place.v4, place.v6))
+            };
+            let v4 = stack.ipv4_addresses().map(|cidr| IpAddress::Ipv4(cidr.address()));
+            let v6 = stack.ipv6_addresses().map(|cidr| IpAddress::Ipv6(cidr.address()));
+            v4.chain(v6).filter(|at| !served(at)).count()
+        };
+        if add && given >= LO_GIVEN_MAX {
+            return Err(error(Kernel::NoRoom));
         }
         if !add && (!has || place_address) {
             return Err(File::NotFound.status(0));
@@ -2244,34 +2356,24 @@ impl NetworkSpace {
         let _ = push(&self.hosted, socket);
     }
 
-    /// Has each socket noted by [`NetworkSpace::host`] let go of `segment`'s
-    /// stack, which the space has left: one at a time, with `hosted` let go
-    /// while the socket's own lock is taken, and with nothing to allocate,
-    /// as leaving cannot fail. The list is walked from its end, so that the
-    /// sockets that are gone, which [`NetworkSpace::host`] takes out of it
-    /// meanwhile, move none of those still to be reached past the walk; and
-    /// one noted after the walk began was noted after the place went, and
-    /// lets go of the segment itself (`InetSocket`'s `hosted`).
-    fn leave_hosts(&self, segment: &Interface) {
+    /// Tells `each` of the sockets noted by [`NetworkSpace::host`] that
+    /// still live: one at a time, with `hosted` let go while the socket's
+    /// own lock is taken, and with nothing to allocate, as neither leaving
+    /// nor unpublishing may fail. The list is walked from its end, so that
+    /// the sockets that are gone, which [`NetworkSpace::host`] takes out of
+    /// it meanwhile, move none of those still to be reached past the walk,
+    /// though one may be told twice; and one noted after the walk began was
+    /// noted after what it is told of, and finds that itself
+    /// (`InetSocket`'s `hosted`).
+    fn each_host(&self, each: impl Fn(&InetSocket)) {
         let mut at = self.hosted.lock().len();
         while at > 0 {
             at -= 1;
             let socket = self.hosted.lock().get(at).and_then(Weak::upgrade);
             if let Some(socket) = socket {
-                socket.leave_segment(segment);
+                each(&socket);
             }
         }
-    }
-
-    /// The sockets noted by [`NetworkSpace::host`] that still live.
-    fn hosts(&self) -> Result<Vec<Arc<InetSocket, Kmalloc>, Kmalloc>, Status> {
-        let hosted = self.hosted.lock();
-        let mut found = Vec::new_in(kmalloc());
-        found.try_reserve_exact(hosted.len()).map_err(|_| error(Kernel::NoMemory))?;
-        for socket in hosted.iter().filter_map(Weak::upgrade) {
-            let _ = found.push_within_capacity(socket);
-        }
-        Ok(found)
     }
 
     /// What it published that serves `container` of `protocol`, at most
@@ -2302,16 +2404,16 @@ impl Drop for NetworkSpace {
     }
 }
 
-/// Publishes the machine's port `host` of `protocol`, on `address` or all
-/// of the machine's, to the sockets of `space` that serve `container`:
-/// the pools and parts are made for those that do now, and for those that
-/// come to later ([`NetworkSpace::entries_for`]).
+/// Publishes the machine's port `host` of `protocol`, on `address` (as
+/// [`Entry::address`] says it), to the sockets of `space` that serve
+/// `container`: the pools and parts are made for those that do now, and
+/// for those that come to later ([`NetworkSpace::entries_for`]).
 ///
 /// # Errors
 ///
 /// missing_rights unless the space's authority receives on `host`;
-/// occupied if the machine's port is taken or published already; no_room
-/// for too many; no_memory.
+/// occupied if the machine's port is taken or published already on an
+/// address of these; no_room for too many.
 ///
 /// The inbound right is not needed: the machine reaches a published port
 /// at once, and other machines as the firewall's rules allow, as for any
@@ -2329,14 +2431,14 @@ pub fn publish(
     if !authority.rights.contains(Rights::RECEIVE) || !authority.receives_on(host) {
         return Err(Kernel::MissingRights.status(u32::from(Rights::RECEIVE.bits())));
     }
-    let versions = match address {
-        None => Versions::Both,
-        Some(IpAddress::Ipv4(_)) => Versions::Ipv4,
-        Some(IpAddress::Ipv6(_)) => Versions::Ipv6,
-    };
-    let held = Tables::take_on(TablesRef::machine(), protocol, versions, host, 0, Reuse::NONE)
-        .ok_or(error(Kernel::Occupied))?;
     let entry = Entry { id: next_id(), protocol, host, container, address };
+    // The hold tells the publications of one port on two addresses, this
+    // space's or another's, from two on the same.
+    let held = match entry.serves() {
+        (Some(address), _) => Tables::take_at(TablesRef::machine(), protocol, host, address),
+        (None, versions) => Tables::take(TablesRef::machine(), protocol, versions, host),
+    }
+    .ok_or(error(Kernel::Occupied))?;
     // Room for it was made with the space; the port goes back if it fails.
     {
         let mut published = space.published.lock();
@@ -2345,40 +2447,44 @@ pub fn publish(
         {
             return Err(error(Kernel::NoRoom));
         }
-        if published.iter().any(|p| p.entry.protocol == protocol && p.entry.host == host) {
-            return Err(error(Kernel::Occupied));
-        }
         published
             .push_within_capacity(Published { entry, held: Some(held) })
             .map_err(|_| error(Kernel::NoRoom))?;
     }
     // Its pools and parts are made after `published` is let go.
-    for socket in space.hosts()? {
-        socket.publish(&entry);
-    }
+    space.each_host(|socket| socket.publish(&entry));
     Ok(())
 }
 
-/// Takes the publication of the machine's `host` port of `protocol` away.
+/// Takes the publications of the machine's `host` port of `protocol` away:
+/// each of them, or the one on `address`, as it was given to [`publish`].
 ///
 /// # Errors
 ///
-/// not_found if the space published none; no_memory.
-pub fn unpublish(space: &SpaceRef, protocol: Protocol, host: u16) -> Result<(), Status> {
-    let removed = {
+/// not_found if the space published none.
+pub fn unpublish(
+    space: &SpaceRef,
+    protocol: Protocol,
+    host: u16,
+    address: Option<IpAddress>,
+) -> Result<(), Status> {
+    let next = || {
         let mut published = space.published.lock();
-        let at = published
-            .iter()
-            .position(|p| p.entry.protocol == protocol && p.entry.host == host)
-            .ok_or(File::NotFound.status(0))?;
-        published.swap_remove(at)
+        let at = published.iter().position(|Published { entry, .. }| {
+            entry.protocol == protocol
+                && entry.host == host
+                && (address.is_none() || entry.address == address)
+        })?;
+        Some(published.swap_remove(at))
     };
-    for socket in space.hosts()? {
-        socket.unpublish(removed.entry.id);
+    let mut found = false;
+    while let Some(removed) = next() {
+        space.each_host(|socket| socket.unpublish(removed.entry.id));
+        // The machine's port is free once its pools are gone.
+        drop(removed);
+        found = true;
     }
-    // The machine's port is free once its pools are gone.
-    drop(removed);
-    Ok(())
+    if found { Ok(()) } else { Err(File::NotFound.status(0)) }
 }
 
 /// A link a listing shows, as `/proc/net` and `ip link` show them.

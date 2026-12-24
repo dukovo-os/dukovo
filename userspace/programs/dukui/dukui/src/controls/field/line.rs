@@ -1332,6 +1332,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         self.input.describe(cx, node, &self.text);
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
         let tab = self.kind.tab_completes;

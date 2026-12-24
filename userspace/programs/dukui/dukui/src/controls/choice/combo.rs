@@ -428,6 +428,10 @@ impl AnyWidget for ComboWidget {
         if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let light = self.open.as_ref()?;
         let rows = self.rows(light);

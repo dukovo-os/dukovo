@@ -879,10 +879,8 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Has the window's notes, which `cx.offer_undo` and `cx.show_note`
-    /// show, stand in a small box over this element's foot, in its middle,
-    /// that has a button to close it. Without one they are a bar over the
-    /// window's whole foot, which would cover what an app always shows
-    /// there.
+    /// show, stand over the middle of this element's foot in place of the
+    /// window's, where they would cover what an app always shows there.
     #[track_caller]
     fn holds_notes(self) -> Element<C> {
         self.into_element().modified(|m| m.holds_notes = true)

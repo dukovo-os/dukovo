@@ -25,6 +25,7 @@ use super::igb::{FALLBACK, frame};
 use super::lanes::packet;
 use super::{macs, no_delay, with_resources};
 use crate::i40e::{self, Chip, Jack, Mac, Socket};
+use crate::jack::UNANSWERED;
 use crate::rings::Format;
 use crate::{Interrupt, Kind, Lane, identify};
 
@@ -513,6 +514,27 @@ fn a_silent_firmware_is_given_no_more_to_do() {
     });
     assert!(jack.tend(&mut no_delay).0.unwrap().up);
     assert_eq!(given(), before + 2);
+}
+
+/// Nothing else would say that the link went.
+#[test]
+fn a_port_whose_firmware_stays_silent_has_no_link() {
+    let (card, _nic, mut jack) = running();
+    assert!(jack.tend(&mut no_delay).0.unwrap().up);
+    for _ in 0..2 {
+        card.with(|state| state.firmware.is_silent = true);
+        for _ in 1..UNANSWERED {
+            assert_eq!(jack.tend(&mut no_delay).0, None, "it may be busy");
+        }
+        for _ in 0..3 {
+            assert_eq!(jack.tend(&mut no_delay).0, Some(Link::default()));
+        }
+        card.with(|state| {
+            state.firmware.is_silent = false;
+            state.commands();
+        });
+        assert!(jack.tend(&mut no_delay).0.unwrap().up);
+    }
 }
 
 #[test]

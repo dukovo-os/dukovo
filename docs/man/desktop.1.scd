@@ -363,10 +363,11 @@ bright part of the wallpaper has a dark shade behind it.
 A press chooses an icon, *Ctrl* adds or takes away one, and *Shift*
 takes those between. Two presses open it, or one where _icons.one_press_
 says so. A drag from an empty place draws a frame that chooses what it
-touches, and a press on an empty place chooses nothing. A dragged icon
-takes the other chosen ones with it, and *Esc* puts them back. An app is
-dragged from the Super menu or the taskbar to where it is to stand, and
-an icon dragged onto the taskbar is pinned there.
+touches, and a press on an empty place chooses nothing. What is chosen
+shows fainter while a window has the keyboard. A dragged icon takes the
+other chosen ones with it, and *Esc* puts them back. An app is dragged
+from the Super menu or the taskbar to where it is to stand, and an icon
+dragged onto the taskbar is pinned there.
 
 *Super+D* gives the desktop of the screen the keyboard. The arrows move
 by the grid, *Home* and *End* go to the first and last icon, and typed
@@ -457,9 +458,10 @@ removes no apps.
 The desktop's own notice shows over the Super button, on the main screen.
 The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
-opens this page. It goes when it is closed or the Super menu opens. When
-something asked for was not done, it says *That did not work* and why,
-for 15 seconds. It never takes the keyboard by itself.
+opens this page. It goes when it is closed or the Super menu opens, and
+how to begin also goes when a window opens. When something asked for was
+not done, it says *That did not work* and why, for 15 seconds. It never
+takes the keyboard by itself.
 
 # APPS
 

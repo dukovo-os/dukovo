@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::output::{self, nullable, podman_rows};
 use super::podman::{Podman, Store};
 use super::record::{Inspected, Listed};
+use super::rules;
 use crate::util::{self, Fail, fail};
 
 /// The columns `processes` asks Podman's `top` for. The command comes
@@ -44,15 +45,24 @@ pub fn inspect_all(podman: &Podman, containers: &[String]) -> Result<Vec<Inspect
     podman_rows(podman, "inspect", &args)
 }
 
-/// `container inspect` of `container`.
+/// The one of `found`, Podman's answer for `container`, that is called or
+/// named by it ([`rules::is_named`]).
+fn named(found: Vec<Inspected>, container: &str) -> Result<Inspected, Fail> {
+    found
+        .into_iter()
+        .find(|one| rules::is_named(container, one.name.trim_start_matches('/'), &one.id))
+        .ok_or_else(|| fail(format!("there is no container called {container} (CTR-103)")))
+}
+
+/// `container inspect` of `container`, a name or an ID. What is then done
+/// to it goes by the ID of the answer, as Podman may take the name for
+/// another container a moment later.
 ///
 /// # Errors
 ///
 /// CTR-103 if there is none.
 pub fn inspect_one(podman: &Podman, container: &str) -> Result<Inspected, Fail> {
-    inspect_all(podman, &[container.to_string()])?
-        .pop()
-        .ok_or_else(|| fail(format!("there is no container called {container} (CTR-103)")))
+    named(inspect_all(podman, &[container.to_string()])?, container)
 }
 
 /// A row of `ps --all --pod --format json`: the ID, and the pod's name,
@@ -267,13 +277,17 @@ fn usage_row(figures: Figures, cpu_percent: f64, limit: Option<i64>) -> Usage {
     }
 }
 
+/// The template that has Podman's `stats` give a container's figures as
+/// JSON.
+const FIGURES: &str = "{{.ContainerStats|json}}";
+
 /// Podman's figures for `container`, or for every running container.
 fn figures_now(podman: &Podman, container: Option<&str>) -> Result<Vec<Figures>, Fail> {
     // `--format json` rounds each figure to a human size; the template
     // gives Podman's own numbers. `--no-reset` keeps it from clearing
-    // the screen.
-    let mut args =
-        vec!["stats", "--no-stream", "--no-reset", "--format", "{{json .ContainerStats}}"];
+    // the screen. The template has no space, as the store of a service with
+    // an account is asked through Spark, whose words have none.
+    let mut args = vec!["stats", "--no-stream", "--no-reset", "--format", FIGURES];
     args.extend(container);
     figures(&podman.output(&args)?)
 }
@@ -371,7 +385,8 @@ fn process_row(line: &str) -> Option<Process> {
 
 /// `containers processes NAME`.
 pub fn processes(podman: &Podman, container: &str, json: bool) -> Result<(), Fail> {
-    let mut args = vec!["container", "top", container];
+    let found = inspect_one(podman, container)?;
+    let mut args = vec!["container", "top", &found.id];
     args.extend(COLUMNS);
     let text = podman.output(&args)?;
     let text = String::from_utf8_lossy(&text);
@@ -381,7 +396,23 @@ pub fn processes(podman: &Podman, container: &str, json: bool) -> Result<(), Fai
 
 #[cfg(test)]
 mod tests {
+    use super::super::record::tests::web;
     use super::*;
+
+    #[test]
+    fn a_container_is_found_by_its_whole_name_or_enough_of_its_id() {
+        let mut inspected = web();
+        inspected.id = format!("db{}", "0".repeat(62));
+        let asked = |container: &str| named(vec![inspected.clone()], container);
+        let id = inspected.id.as_str();
+        for container in ["web", id, &id[..12]] {
+            assert_eq!(asked(container).unwrap().id, id, "{container}");
+        }
+        for container in ["db", &id[..11], "we", "dbx"] {
+            let refused = asked(container).unwrap_err().message;
+            assert!(refused.ends_with(&format!("called {container} (CTR-103)")), "{refused}");
+        }
+    }
 
     #[test]
     fn figures_are_podmans_numbers() {

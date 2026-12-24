@@ -170,9 +170,8 @@ pub(crate) enum Ground {
     Tip,
     /// A hover card's: the tip tokens, with room for controls.
     Card,
-    /// A popover's: solid, so that nothing under it shows between its
-    /// words, with an arrow on the side that faces the element when it has
-    /// one.
+    /// A popover's: the menu's ground, with an arrow on the side that
+    /// faces the element when it has one.
     Panel { toward: Option<Edge> },
 }
 
@@ -318,9 +317,9 @@ impl AnyWidget for BubbleWidget {
                 painter.stroke(&edge, cx.color(Token::Control), &line);
             }
             Ground::Panel { .. } => {
-                let ground = cx.color(Token::Area).with_alpha(1.0);
+                let ground = cx.color(Token::Pane);
                 painter.fill(&shape, ground);
-                painter.stroke(&edge, cx.color(Token::AreaBorder), &line);
+                painter.stroke(&edge, cx.color(Token::Control), &line);
                 if let Some(side) = self.arrow() {
                     paint_arrow(cx, painter, body, side, ground);
                 }
@@ -393,5 +392,5 @@ fn paint_arrow(
         },
         ground,
     );
-    painter.stroke(&path, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
+    painter.stroke(&path, cx.color(Token::Control), &StrokeStyle::new(1.0));
 }

@@ -36,7 +36,7 @@ use crate::text::Text;
 
 pub(crate) use frame::{FrameKind, default_of, framed};
 pub(crate) use host::{Open, hosting, open_of, showing, shows_dialog};
-pub(crate) use parts::{Dress, Press, dressed_button, own_button};
+pub(crate) use parts::{Press, own_button};
 
 /// How wide a dialog's content is, in logical pixels, where its window
 /// has room: a measure its text reads well at. In a narrower window it is

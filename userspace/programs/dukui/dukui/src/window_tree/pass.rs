@@ -221,6 +221,7 @@ fn lay_out_once(
     room: Constraints,
     around: Inherited<'_>,
 ) -> Measure {
+    measure!(crate::measure::laid_out());
     let modifiers = Rc::clone(&node.modifiers);
     let inside = around.inside(pass.env, &modifiers);
     let outer = outer_room(&modifiers, room);

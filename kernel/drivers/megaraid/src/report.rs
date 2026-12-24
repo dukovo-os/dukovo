@@ -150,6 +150,22 @@ fn text_or_dash(t: Text<'_>) -> Dash<Text<'_>> {
     Dash((!t.is_empty()).then_some(t))
 }
 
+/// Whether `said` is what the report says for `text`: the text as it writes
+/// it, or `-` where there is none.
+pub(crate) fn says(said: &[u8], text: Option<Text<'_>>) -> bool {
+    /// Takes what is written off `rest`, as long as it starts with it.
+    struct Same<'a>(&'a [u8]);
+    impl Write for Same<'_> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0 = self.0.strip_prefix(s.as_bytes()).ok_or(fmt::Error)?;
+            Ok(())
+        }
+    }
+    let mut same = Same(said);
+    let written = write!(Clean(&mut same), "{}", Dash(text.map(text_or_dash)));
+    written.is_ok() && same.0.is_empty()
+}
+
 /// A writer that passes on only the printable ASCII of what it is given,
 /// so that no value holds a TAB, a newline or any other control byte.
 struct Clean<'a>(&'a mut dyn Write);
@@ -759,9 +775,11 @@ pub fn gather(
     let ld_buf = ld_buf.get_mut(..ld_len).ok_or(Failed)?;
     let lds =
         LdList::parse(ask(fetch, opcode::LD_GET_LIST, &ld_mailbox, ld_buf)?).map_err(|_| Failed)?;
+    // Older firmware knows only the plain list, which is laid out the same.
     let query = mbox::pd_list_query_all();
-    let pds =
-        PdList::parse(ask(fetch, opcode::PD_LIST_QUERY, &query, pd_buf)?).map_err(|_| Failed)?;
+    let listed = fetch(opcode::PD_LIST_QUERY, &query, pd_buf)
+        .or_else(|Failed| fetch(opcode::PD_GET_LIST, &NO_MBOX, pd_buf))?;
+    let pds = PdList::parse(pd_buf.get(..listed).unwrap_or(pd_buf)).map_err(|_| Failed)?;
     // The configuration, which names the volumes' and the spares' disks.
     let config = read_config(fetch, opcode::CFG_READ, &NO_MBOX, cfg_buf);
     let config = config.as_ref();

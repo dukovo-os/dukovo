@@ -388,7 +388,7 @@ pub fn memfd_create(me: &ThreadRef, user: &UserRef, address: u64, how: u64) -> R
         .len();
     let slot = files::into_free(user, 0, |slot| {
         let name = UserBuffer { address, len: len as u64 };
-        let args = MemoryFileArgs { name, to: slot, flags };
+        let args = MemoryFileArgs { name, to: slot, flags, domain: 0 };
         method(me, user, SLOT_PROCESS, process::MEMORY_FILE, args.encode()).map(|_| slot)
     })?;
     Ok(files::descriptor(slot))

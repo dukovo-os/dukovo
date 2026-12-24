@@ -11,6 +11,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_posix::claims::Claims;
 use radix_sync::{Mutex, SpinLock};
 
 use radix_checkpoint::Writer;
@@ -19,7 +21,7 @@ use radix_checkpoint::tags;
 use radix_checkpoint::thread::{Linux, ThreadRecord};
 
 use super::forward::Forwarding;
-use super::seccomp::{RestoredFilters, Seccomp};
+use super::seccomp::{Seccomp, WaitingFilters};
 
 /// A process's Linux side.
 pub struct LinuxProcess {
@@ -37,9 +39,14 @@ pub struct LinuxProcess {
     /// filter and another's TSYNC do not cross (ADR 0623): taken before
     /// the process's list of threads.
     pub installing: Mutex<()>,
-    /// The seccomp filters `restore` rebuilt from the process's checkpoint
-    /// record, for `restore_thread` to give its threads.
-    pub restored_filters: Mutex<Option<RestoredFilters>>,
+    /// The seccomp filters that wait for its first threads: `exec_filter`'s
+    /// or its checkpoint record's.
+    pub waiting_filters: Mutex<WaitingFilters>,
+    /// The slots its calls under way are to fill with new descriptors
+    /// (`user::files::claim_slot`). A program of Dukovo's has most of its
+    /// own in its C library's table, and here those that come through a
+    /// socket.
+    pub claims: Mutex<Claims<Kmalloc>>,
 }
 
 /// Where a Linux program's break starts and where it is: the end of the
@@ -54,22 +61,24 @@ pub struct Break {
 
 impl LinuxProcess {
     /// A process that runs no Linux program.
-    pub const fn new() -> LinuxProcess {
+    pub fn new() -> LinuxProcess {
         LinuxProcess {
             on: AtomicBool::new(false),
             execed: AtomicBool::new(false),
             brk: Mutex::new(Break { start: 0, end: 0 }),
             installing: Mutex::new(()),
-            restored_filters: Mutex::new(None),
+            waiting_filters: Mutex::new(WaitingFilters::None),
+            claims: Mutex::new(Claims::new_in(HEAP.with(Flags::MAY_SLEEP))),
         }
     }
 
     /// Writes its part of the process's checkpoint record: whether it runs
     /// a Linux program, whether it has run `exec`, and its break.
     pub fn save(&self, writer: &mut Writer<'_>) {
-        // The lock is only held while a filter is installed, and the
-        // restored filters are only kept until the threads are made.
-        let LinuxProcess { on, execed, brk, installing: _, restored_filters: _ } = self;
+        // The lock is only held while a filter is installed, and filters
+        // wait only until the threads that take them are made. No call is
+        // under way in a settled process, so no slot is claimed.
+        let LinuxProcess { on, execed, brk, installing: _, waiting_filters: _, claims: _ } = self;
         let flags = [on.load(Ordering::Relaxed), execed.load(Ordering::Acquire)];
         writer.words(tags::process::LINUX, &flags.map(u64::from));
         let Break { start, end } = *brk.lock();

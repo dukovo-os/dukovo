@@ -32,6 +32,7 @@
 //! checks each record again as it applies it. Every failure starts with
 //! the name of the file it is in.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
@@ -48,7 +49,7 @@ use radix_checkpoint::socket::SocketRecord;
 use radix_checkpoint::thread::ThreadRecord;
 use radix_checkpoint::{MAX, RecordError};
 use serde::{Deserialize, Serialize};
-use sysapi::dir::Dir;
+use sysapi::dir::{Dir, same};
 
 use super::linuxd;
 use crate::hull::plan;
@@ -417,6 +418,30 @@ impl Region {
     pub fn holds(&self, address: u64) -> bool {
         (self.start..self.end).contains(&address)
     }
+}
+
+/// The stretches of `start` to `end` that one mapping each of `regions`,
+/// which are in order, or none holds whole: where each starts and ends, and
+/// its mapping.
+pub fn stretches(
+    regions: &[Region],
+    start: u64,
+    end: u64,
+) -> impl Iterator<Item = (u64, u64, Option<&Region>)> {
+    let mut at = start;
+    std::iter::from_fn(move || {
+        if at >= end {
+            return None;
+        }
+        let next = regions.get(regions.partition_point(|region| region.end <= at));
+        let (to, held) = match next {
+            Some(region) if region.start <= at => (region.end, next),
+            Some(region) => (region.start, None),
+            None => (end, None),
+        };
+        let from = std::mem::replace(&mut at, to.min(end));
+        Some((from, at, held))
+    })
 }
 
 /// What a mapping maps: radix-checkpoint(2)'s RegionKind, but `other`,
@@ -1065,7 +1090,7 @@ fn check_files(files: &Files, pids: &BTreeSet<u32>, data_len: u64) -> Result<(),
             return Err(format!("the file {token:#x} is there twice"));
         }
         let record = file_record(file)?;
-        if record.data_size() != Some(file.data.map_or(0, |data| data.size)) {
+        if record.data_size() != file.data.map_or(0, |data| data.size) {
             return Err(format!("the file {token:#x}'s bytes are not as many as its record says"));
         }
         for extent in [file.data, file.content].into_iter().flatten() {
@@ -1228,21 +1253,50 @@ pub fn check_parent(id: &str, parent: &Header) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks `parents`, the folders of the parent image a checkpoint names and
+/// of that image's own parents, against the folder `image` it writes to.
+///
+/// # Errors
+///
+/// `image` among them, whose files the checkpoint would write over, and more
+/// parents than a restore follows.
+pub fn check_chain(image: &Dir, parents: &[Dir]) -> Result<(), String> {
+    if parents.len() > CHAIN_MAX {
+        return Err(format!("with it the image has more than {CHAIN_MAX} parent images"));
+    }
+    let own = image.stat().map_err(said("--image-path"))?;
+    for parent in parents {
+        if same(&own, &parent.stat().map_err(said("a parent image"))?) {
+            return Err("it is the folder of --image-path, or an image whose parent that is".into());
+        }
+    }
+    Ok(())
+}
+
+/// An error with the name of the file it befell.
+fn said(name: &str) -> impl Fn(std::io::Error) -> String {
+    move |error| format!("{name}: {}", strip_os_error(&error))
+}
+
 /// An image folder as a checkpoint writes it: each file made anew, for its
 /// owner alone to read, as the image holds the container's memory.
 #[derive(Debug)]
-pub struct Folder(Dir);
+pub struct Folder {
+    dir: Dir,
+    /// The names of the files made in it.
+    made: RefCell<BTreeSet<String>>,
+}
 
 impl Folder {
     #[must_use]
     pub fn new(dir: Dir) -> Folder {
-        Folder(dir)
+        Folder { dir, made: RefCell::default() }
     }
 
     /// The folder.
     #[must_use]
     pub fn dir(&self) -> &Dir {
-        &self.0
+        &self.dir
     }
 
     /// Makes the file `name`, in place of one that was there, open to
@@ -1252,11 +1306,35 @@ impl Folder {
     ///
     /// What the folder refused, with the file's name.
     pub fn create(&self, name: &str) -> Result<File, String> {
-        let said = |error: std::io::Error| format!("{name}: {}", strip_os_error(&error));
-        if self.0.stat_at(name).map_err(said)?.is_some() {
-            self.0.unlink(name).map_err(said)?;
+        self.remove(name)?;
+        let file = self.dir.create_new(name, 0o600).map_err(said(name))?;
+        self.made.borrow_mut().insert(name.into());
+        Ok(File::from(file))
+    }
+
+    /// Removes the file `name`, if it is there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Folder::create`].
+    pub fn remove(&self, name: &str) -> Result<(), String> {
+        if self.dir.stat_at(name).map_err(said(name))?.is_some() {
+            self.dir.unlink(name).map_err(said(name))?;
         }
-        self.0.create_new(name, 0o600).map(File::from).map_err(said)
+        Ok(())
+    }
+
+    /// Removes every file made in it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Folder::create`], for the first that stayed; the rest went.
+    pub fn remove_made(&self) -> Result<(), String> {
+        let mut done = Ok(());
+        for name in self.made.take() {
+            done = done.and(self.remove(&name));
+        }
+        done
     }
 
     /// Writes `bytes` as the file `name`.
@@ -1265,8 +1343,7 @@ impl Folder {
     ///
     /// As [`Folder::create`], and what the write failed with.
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let mut file = self.create(name)?;
-        file.write_all(bytes).map_err(|error| format!("{name}: {}", strip_os_error(&error)))
+        self.create(name)?.write_all(bytes).map_err(said(name))
     }
 
     /// Writes `value` as the JSON file `name`.

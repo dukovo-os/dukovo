@@ -12,12 +12,15 @@
 //! the same object, so a description held in several slots, or both ends
 //! of a pipe, are made once. What a queue holds is not in the record but
 //! in a data file beside it, in the order the fields that count it come
-//! ([`FileRecord::data_size`]).
+//! ([`FileRecord::data_size`]). Each count is held to what such a queue
+//! ever holds, so that whoever reads the bytes may make room for them
+//! first.
 //!
 //! Numbers of processes are those of the container's number space, 0 for
 //! a process outside it, so that they mean the same after a restore.
 
 use radix_abi::checkpoint::RecordKind;
+use radix_abi::file::{DATAGRAM_MAX, PIPE_SIZE_MAX};
 use radix_abi::process::ClockKind;
 use radix_abi::terminal::Termios;
 
@@ -352,6 +355,10 @@ pub struct Line {
     pub line_count: usize,
 }
 
+/// The most bytes a terminal holds typed and not read, and written and
+/// not read by the master.
+pub const LINE_QUEUES_MAX: (usize, usize) = (4096, 16_384);
+
 /// The words of a [`Line`] before its line lengths.
 const LINE_HEAD: usize = 7;
 
@@ -468,7 +475,7 @@ impl PipeEnd {
             2 => Way::Both,
             _ => return Err(RecordError::Invalid(field.tag)),
         };
-        if bytes > size {
+        if bytes > size || size > PIPE_SIZE_MAX {
             return Err(RecordError::Invalid(field.tag));
         }
         Ok(PipeEnd { token, way, size, bytes })
@@ -536,7 +543,7 @@ impl Stream {
 
     fn read(field: &Field<'_>) -> Result<Stream, RecordError> {
         let [rx, tx, rx_size, tx_size, bytes] = field.words::<5>()?;
-        if bytes > rx_size {
+        if bytes > rx_size || rx_size > PIPE_SIZE_MAX || tx_size > PIPE_SIZE_MAX {
             return Err(RecordError::Invalid(field.tag));
         }
         Ok(Stream { rx, tx, rx_size, tx_size, bytes })
@@ -734,6 +741,10 @@ impl Line {
             *slot = u16::try_from(word).map_err(|_| invalid)?;
             sum += word;
             line.line_count += 1;
+        }
+        let (inputs, outputs) = LINE_QUEUES_MAX;
+        if input > inputs as u64 || output > outputs as u64 {
+            return Err(invalid);
         }
         // The complete lines are the input's first bytes, and in
         // canonical mode their lengths say where each ends.
@@ -943,6 +954,9 @@ impl<'a> Message<'a> {
     pub fn read(field: &Field<'a>) -> Result<Message<'a>, RecordError> {
         let (head, from) = split_words::<{ 1 + Peer::WORDS }>(field)?;
         let (length, sender) = (head[0], peer_words(&head[1..]));
+        if length > DATAGRAM_MAX {
+            return Err(RecordError::Invalid(field.tag));
+        }
         Ok(Message { length, sender: Peer::from_words(sender, field.tag)?, from })
     }
 }
@@ -979,6 +993,9 @@ impl<'a> Waiting<'a> {
     pub fn read(field: &Field<'a>) -> Result<Waiting<'a>, RecordError> {
         let (head, name) = split_words::<{ 3 + Peer::WORDS }>(field)?;
         let [rx, tx, bytes] = [head[0], head[1], head[2]];
+        if bytes > PIPE_SIZE_MAX {
+            return Err(RecordError::Invalid(field.tag));
+        }
         let peer = Peer::from_words(peer_words(&head[3..]), field.tag)?;
         Ok(Waiting { rx, tx, bytes, peer, name })
     }
@@ -1243,8 +1260,10 @@ impl<'a> FileRecord<'a> {
     /// connection holds.
     fn check_records(&self) -> Result<(), RecordError> {
         let Some(records) = self.records else { return Ok(()) };
-        let sum = records.as_chunks::<8>().0.iter().map(|word| u64::from_le_bytes(*word)).sum();
-        if self.stream.is_none_or(|stream| stream.bytes != sum) {
+        let mut lengths = records.as_chunks::<8>().0.iter().map(|word| u64::from_le_bytes(*word));
+        // `None` past `u64::MAX`, which no connection holds.
+        let sum = lengths.try_fold(0u64, u64::checked_add);
+        if self.stream.is_none_or(|stream| Some(stream.bytes) != sum) {
             return Err(RecordError::Invalid(tag::RECORDS));
         }
         Ok(())
@@ -1301,21 +1320,16 @@ impl<'a> FileRecord<'a> {
     /// How many bytes of the data file the record's queues take, in the
     /// order they are there: a pipe's bytes; a stream socket's bytes, each
     /// waiting connection's, then each datagram's; a terminal's input,
-    /// then its output. `None` if they add up past `u64::MAX`.
+    /// then its output.
     #[must_use]
-    pub fn data_size(&self) -> Option<u64> {
-        let mut size = self.pipe.map_or(0, |pipe| pipe.bytes);
-        size = size.checked_add(self.stream.map_or(0, |stream| stream.bytes))?;
-        for waiting in self.waiting() {
-            size = size.checked_add(waiting.bytes)?;
-        }
-        for message in self.messages() {
-            size = size.checked_add(message.length)?;
-        }
-        if let Some(line) = &self.line {
-            size = size.checked_add(line.input)?.checked_add(line.output)?;
-        }
-        Some(size)
+    pub fn data_size(&self) -> u64 {
+        // Each is at most PIPE_SIZE_MAX, as it was read, and a record's
+        // length bounds how many there are.
+        let stream = self.stream.map_or(0, |stream| stream.bytes);
+        let waiting: u64 = self.waiting().map(|waiting| waiting.bytes).sum();
+        let messages: u64 = self.messages().map(|message| message.length).sum();
+        let line = self.line.map_or(0, |line| line.input + line.output);
+        self.pipe.map_or(0, |pipe| pipe.bytes) + stream + waiting + messages + line
     }
 }
 
