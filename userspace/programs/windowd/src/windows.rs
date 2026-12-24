@@ -440,6 +440,11 @@ impl Framed {
         &self.plate
     }
 
+    /// Whether its frame is that of the window the person works in.
+    pub fn is_active(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.active)
+    }
+
     /// Whether its program is elevated: its frame says so.
     pub fn is_elevated(&self) -> bool {
         self.elevated

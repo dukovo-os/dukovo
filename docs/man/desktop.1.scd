@@ -345,10 +345,11 @@ bright part of the wallpaper has a dark shade behind it.
 A press chooses an icon, *Ctrl* adds or takes away one, and *Shift*
 takes those between. Two presses open it, or one where _icons.one_press_
 says so. A drag from an empty place draws a frame that chooses what it
-touches, and a press on an empty place chooses nothing. A dragged icon
-takes the other chosen ones with it, and *Esc* puts them back. An app is
-dragged from the Super menu or the taskbar to where it is to stand, and
-an icon dragged onto the taskbar is pinned there.
+touches, and a press on an empty place chooses nothing. What is chosen
+shows fainter while a window has the keyboard. A dragged icon takes the
+other chosen ones with it, and *Esc* puts them back. An app is dragged
+from the Super menu or the taskbar to where it is to stand, and an icon
+dragged onto the taskbar is pinned there.
 
 *Super+D* gives the desktop of the screen the keyboard. The arrows move
 by the grid, *Home* and *End* go to the first and last icon, and typed

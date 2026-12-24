@@ -9,6 +9,7 @@ use display_pattern::pattern;
 use input::abi::{BTN_LEFT, KEY_A, KEY_D, KEY_ESC, KEY_LEFTMETA};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::utils::Rectangle;
+use window_frame::theme::{Scheme, Source};
 use window_frame::{Rect, Theme};
 use window_protocols::client::{SceneTarget, SceneTold, ShellScene};
 use window_protocols::shell::{EVERY_DESKTOP, MOVE_MOST_MS, SceneKind, WHOLE, manager};
@@ -19,9 +20,11 @@ use super::{Desk, MANAGER, TASKBAR, corner, is_error};
 use crate::plates;
 use crate::scenes::{Asked, Target};
 use crate::screens::BACKGROUND;
+use crate::settings::Looks;
 use crate::shell_protocol::{HANGS_NS, scenes};
 use crate::tests::desktopd::Desktopd;
 use crate::tests::direct::fills;
+use crate::tests::glass::dress;
 use crate::tests::moving::{
     SIZE, Shot, frames, is_about, is_at_rest, own_corner, pass, press, titled_at,
 };
@@ -219,6 +222,27 @@ fn a_window_is_shown_whole_and_in_the_middle_of_its_place_whatever_the_shape_of_
     // The window's shadow falls beside it.
     let (from, to) = (600 - wide as i32 / 4, 600 + wide as i32 / 4);
     assert!((from - 20..=from).contains(&left) && (to - 1..to + 20).contains(&right));
+}
+
+#[test]
+fn in_high_contrast_a_small_window_at_rest_has_its_line_around_it() {
+    let mut viewed = Viewed::new();
+    dress(&mut viewed.world, Looks { scheme: Scheme::HighContrast, ..Looks::default() });
+    let (_, _, wide, high) = as_large(THERE);
+    viewed.goes("One", (300, 300, wide / 2, high / 2), WHOLE);
+    viewed.commits(0);
+    let shot = viewed.shot();
+    // The ground is black, and so is the frame within its line.
+    let (column, row) = (300 + wide as i32 / 4, 300 + high as i32 / 4);
+    let across = |x: &i32| shot.at(*x, row) != [0; 3];
+    let down = |y: &i32| shot.at(column, *y) != [0; 3];
+    let (left, right) = ((0..1024).find(across).unwrap(), (0..1024).rfind(across).unwrap());
+    let (top, bottom) = ((0..700).find(down).unwrap(), (0..700).rfind(down).unwrap());
+    let looks = Source::built_in();
+    let line = looks.theme(looks.chosen(Scheme::HighContrast, None, None)).active.outline;
+    for (x, y) in [(left, row), (right, row), (column, top), (column, bottom)] {
+        assert_eq!(shot.at(x, y), [line.red, line.green, line.blue], "({x}, {y})");
+    }
 }
 
 #[test]
