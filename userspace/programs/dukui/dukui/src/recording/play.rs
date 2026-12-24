@@ -156,8 +156,11 @@ mod tests {
 
     #[test]
     fn it_says_how_far_it_came_and_why_not_further() {
-        let told =
-            |id| Told { id: std::borrow::Cow::Borrowed(id), with: serde_json::Value::Null, lost: None };
+        let told = |id| Told {
+            id: std::borrow::Cow::Borrowed(id),
+            with: serde_json::Value::Null,
+            lost: None,
+        };
         let played =
             |steps, misfit, differs| Played { steps, of: 230, misfit, differs }.to_string();
         let missing = Misfit::command(&told("library.add-note"), Unfit::Missing("color".into()));

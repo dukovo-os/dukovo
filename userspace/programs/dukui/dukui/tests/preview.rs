@@ -11,69 +11,69 @@
 use dukui::prelude::*;
 use dukui::{PermissionRequest, PermissionState};
 
-/// Counts, and asks for the camera.
+/// Counts who comes in, and asks for the camera.
 #[derive(Default)]
-struct Counter {
+struct Gate {
     count: i64,
     camera: Option<PermissionState>,
 }
 
 #[derive(Commands)]
-enum CounterCommand {
-    /// Adds one to the count.
-    Increment,
+enum GateCommand {
+    /// Lets one more in.
+    LetIn,
     /// Asks for the camera.
-    Decrement,
+    LookOut,
     /// The person answered.
     #[command(internal)]
     Asked(PermissionState),
 }
 
-impl Component for Counter {
-    type Command = CounterCommand;
+impl Component for Gate {
+    type Command = GateCommand;
 
-    fn view(&self) -> Element<CounterCommand> {
+    fn view(&self) -> Element<GateCommand> {
         let camera = self.camera.map_or("not asked", |state| match state {
             PermissionState::Granted => "granted",
             PermissionState::Denied => "denied",
             _ => "something else",
         });
         col![
-            text(t!("counter-count", count = self.count)).heading(),
+            text(t!("gate-count", count = self.count)).heading(),
             text(Text::data(camera)),
-            row![button(CounterCommand::Decrement), button(CounterCommand::Increment)],
+            row![button(GateCommand::LookOut), button(GateCommand::LetIn)],
         ]
         .padding(Space::Margin)
         .into_element()
     }
 
-    fn run(&mut self, command: CounterCommand, cx: &mut Cx<Self>) {
+    fn run(&mut self, command: GateCommand, cx: &mut Cx<Self>) {
         match command {
-            CounterCommand::Increment => self.count += 1,
-            CounterCommand::Decrement => cx.request_permission(
-                PermissionRequest::camera().reason(Text::verbatim("It looks at the counter.")),
-                CounterCommand::Asked,
+            GateCommand::LetIn => self.count += 1,
+            GateCommand::LookOut => cx.request_permission(
+                PermissionRequest::camera().reason(Text::verbatim("It looks at the gate.")),
+                GateCommand::Asked,
             ),
-            CounterCommand::Asked(state) => self.camera = Some(state),
+            GateCommand::Asked(state) => self.camera = Some(state),
         }
     }
 }
 
 #[dukui::preview]
-fn at_seven() -> Counter {
-    Counter { count: 7, camera: None }
+fn at_seven() -> Gate {
+    Gate { count: 7, camera: None }
 }
 
 #[dukui::preview(name = "The app itself")]
 fn whole() -> App {
-    App::new("org.example.counter").window(Counter::default)
+    App::new("org.example.gate").window(Gate::default)
 }
 
-/// A preview that cannot be shown: its count is no number of a counter.
+/// A preview that cannot be shown: its count is no number of a gate.
 #[dukui::preview]
-fn broken() -> Counter {
+fn broken() -> Gate {
     let count = if std::env::var_os("DUKUI_PREVIEW").is_some() { None } else { Some(1) };
-    Counter { count: count.expect("a count"), camera: None }
+    Gate { count: count.expect("a count"), camera: None }
 }
 
 /// A line that is faint, in a window that never comes to rest when each
@@ -260,7 +260,7 @@ mod asked {
             }
             _ => None,
         });
-        assert_eq!(asked, ["devices.camera", "It looks at the counter."]);
+        assert_eq!(asked, ["devices.camera", "It looks at the gate."]);
         let before = live.picture.clone();
         live.to.tell(&Tell::Answer { question, allow: true, once: false }).unwrap();
         live.shows(|picture| picture != before);
@@ -373,5 +373,5 @@ mod asked {
 }
 
 fn main() -> dukui::Result {
-    App::new("org.example.counter").window(Counter::default).launch()
+    App::new("org.example.gate").window(Gate::default).launch()
 }
