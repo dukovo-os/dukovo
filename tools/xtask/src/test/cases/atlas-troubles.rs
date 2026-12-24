@@ -62,10 +62,9 @@ fn troubles(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 /// The stick is pulled out in the middle of a copy.
 fn without_its_stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
-    copies_slowly(vm, "one")?;
+    copies_slowly(vm, "one", "stick1")?;
     std::thread::sleep(BEFORE_IT_GOES);
     pulled(vm, "stick1")?;
-    at_full_speed(vm)?;
     let told = format!("notifications | grep -q '{STICK} was pulled out too soon'");
     on_the_disk(vm, "told", &told, "true")?;
     plugged(vm, case, "again")?;
@@ -90,9 +89,9 @@ fn without_its_service(vm: &mut Vm) -> Result<(), String> {
     ))?;
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
-    copies_slowly(vm, "two")?;
+    copies_slowly(vm, "two", "again")?;
     vm.expect("alice: docd is killed: 0")?;
-    at_full_speed(vm)?;
+    at_full_speed(vm, "again")?;
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
     goes_on(vm, "two")

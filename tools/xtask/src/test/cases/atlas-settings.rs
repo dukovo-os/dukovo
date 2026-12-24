@@ -188,7 +188,7 @@ fn stays_during_a_copy(vm: &mut Vm, alice: u64) -> Result<(), String> {
     keys(vm, &["alt-tab"])?;
 
     opens_atlas(vm, alice)?;
-    copies_slowly(vm, "large")?;
+    copies_slowly(vm, "large", "again")?;
     keys(vm, &["alt-tab"])?;
     // A sign that does nothing is no stop of Tab. The reader's own Tab comes
     // to it, from the link of the card before the stick's.
@@ -199,7 +199,7 @@ fn stays_during_a_copy(vm: &mut Vm, alice: u64) -> Result<(), String> {
         return Err(format!("during a copy the eject is said as `{sign}`"));
     }
     vm.press(&["caps_lock-ret"])?;
-    at_full_speed(vm)?;
+    at_full_speed(vm, "again")?;
     vm.expect("alice: the copy is whole")?;
 
     // Atlas goes, and Settings has the keyboard again.
