@@ -175,7 +175,7 @@ impl Platform for Stage {
     }
 
     fn screen(&self) -> Option<Size> {
-        Some(self.shared.with(|server| server.room()))
+        self.shared.with(|server| server.screen())
     }
 
     fn present(&mut self, _window: WindowId, _frame: &Frame<'_>) -> Result<bool, PlatformError> {

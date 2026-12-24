@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -121,7 +122,8 @@ impl Alive {
         let told = Arc::clone(&alive.told);
         named("preview-tell", move || tell(&told, stdin))?;
         let (process, printed) = (Arc::clone(&alive.process), Arc::clone(&alive.printed));
-        let hears = move || hear(stdout, &process, &all, &printed, heard);
+        let told = Arc::clone(&alive.told);
+        let hears = move || hear(stdout, &told, &process, &all, &printed, heard);
         alive.hears = Some(named("preview-hear", hears)?);
         Ok(alive)
     }
@@ -179,6 +181,9 @@ type Printed = Mutex<VecDeque<String>>;
 struct Told {
     row: Mutex<Row>,
     more: Condvar,
+    /// How often it was told that there is room for a picture, less the
+    /// pictures that came.
+    room: AtomicUsize,
 }
 
 #[derive(Debug, Default)]
@@ -191,6 +196,9 @@ impl Told {
     /// Puts `tell` at the end of the row, or in the place of the last if
     /// that is no matter any more.
     fn push(&self, tell: Tell) {
+        if tell == Tell::Painted {
+            self.room.fetch_add(1, Ordering::Relaxed);
+        }
         let mut row = lock(&self.row);
         let full = row.waits.len() >= TOLD_MOST;
         match (&tell, row.waits.back_mut()) {
@@ -201,6 +209,12 @@ impl Told {
             _ => row.waits.push_back(tell),
         }
         self.more.notify_one();
+    }
+
+    /// Takes the room for a picture. Returns whether there was some.
+    fn has_room(&self) -> bool {
+        let less = |room: usize| room.checked_sub(1);
+        self.room.try_update(Ordering::Relaxed, Ordering::Relaxed, less).is_ok()
     }
 
     fn close(&self) {
@@ -248,12 +262,13 @@ fn keep(from: impl Read, printed: &Printed) {
 /// it wrote is in `printed`.
 fn hear(
     from: impl Read,
+    told: &Told,
     process: &Process,
     all: &mpsc::Receiver<()>,
     printed: &Printed,
     mut heard: impl FnMut(Heard),
 ) {
-    let spoke = listen(from, &mut heard);
+    let spoke = listen(from, told, &mut heard);
     let status = process.wait(LAST_WORDS);
     // A program it started may hold its standard error for as long as that
     // one runs.
@@ -269,8 +284,10 @@ fn hear(
     heard(Heard::Ended(Ended { good, how, said }));
 }
 
-/// Hears it as long as what it says reads.
-fn listen(from: impl Read, heard: &mut impl FnMut(Heard)) -> io::Result<()> {
+/// Hears it as long as what it says reads. A picture may be hundreds of
+/// megabytes, so one that nobody has room for is as a message that does not
+/// read: those that wait to be shown would fill the memory.
+fn listen(from: impl Read, told: &Told, heard: &mut impl FnMut(Heard)) -> io::Result<()> {
     let mut from = Receiver::new(BufReader::new(from));
     if from.greeting()?.is_none() {
         return Ok(());
@@ -278,6 +295,9 @@ fn listen(from: impl Read, heard: &mut impl FnMut(Heard)) -> io::Result<()> {
     while let Some(message) = from.heard()? {
         heard(match message {
             wire::Heard::Said(said) => Heard::Said(said),
+            wire::Heard::Painted(_) if !told.has_room() => {
+                return Err(io::Error::other("it sent a picture before its last was shown"));
+            }
             wire::Heard::Painted(painted) => Heard::Painted(painted),
         });
     }

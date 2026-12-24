@@ -50,6 +50,9 @@ const PREVIEWS: [(&str, &str, &str, u32); 6] = [
 const WINDOW: (u32, u32) = (760, 480);
 /// The desktop that shows around it, in points.
 const AROUND: u32 = 28;
+/// The room a program paints in until it is told of the one there is.
+const ROOM_AT_FIRST: Room =
+    Room { width: WINDOW.0 + 2 * AROUND, height: WINDOW.1 + 2 * AROUND, scale: 1.0 };
 
 /// What the session hears, in its order.
 pub struct Script {
@@ -119,8 +122,9 @@ impl Painter {
         let mut programs = self.programs.lock().unwrap();
         let known = programs.entry(number).or_default();
         change(known);
-        if let (Some(room), true) = known {
-            let picture = painted(room.width, room.height, &notes(*room));
+        if let (room, true) = known {
+            let room = room.unwrap_or(ROOM_AT_FIRST);
+            let picture = painted(room.width, room.height, &notes(room));
             self.post.put(Event::Heard(number, Heard::Painted(picture)));
         }
     }
@@ -175,6 +179,11 @@ impl Script {
             took: Duration::from_millis(900),
             warnings: Vec::new(),
         }));
+    }
+
+    /// `dukovo` ended.
+    pub fn ends(&self) {
+        self.post.put_first(Event::Ends);
     }
 
     /// The first build ends well, with all of Notes' previews, and the
@@ -277,24 +286,23 @@ impl Script {
     /// The look `number` at Notes' golden pictures found that two of them
     /// differ.
     pub fn differs(&self, number: u64) {
+        self.differs_in(number, "library-one_note");
+    }
+
+    /// The same of the pictures whose names begin with `stem`.
+    pub fn differs_in(&self, number: u64, stem: &str) {
         let (was, is) = (file_of(false), file_of(true));
         let file = |name: &str, bytes: &[u8]| self.files.write(name, bytes);
         let (left, top, width, height) = MARK;
         let place = Place { left, top, width, height };
-        let one = |stem: &str, variant: &str| Difference {
+        let one = |variant: &str| Difference {
             name: format!("{stem}-{variant}"),
             before: file(&format!("{variant}-before.png"), &was),
             now: file(&format!("{variant}-now.png"), &is),
             differs: Some(file(&format!("{variant}-differs.png"), &is)),
             change: Change::Differs(Differs { places: vec![place], sizes: None, percent: 0.4 }),
         };
-        self.compares(
-            number,
-            vec![
-                one("library-one_note", "high-contrast-100-ltr"),
-                one("library-one_note", "light-100-ltr"),
-            ],
-        );
+        self.compares(number, vec![one("high-contrast-100-ltr"), one("light-100-ltr")]);
     }
 
     /// The look `number` found that `differing` differ.
@@ -306,6 +314,13 @@ impl Script {
             part: false,
         };
         self.post.put(Event::Golden(number, golden::Said::Differ(Ok(seen))));
+    }
+
+    /// The pictures of the look `number` could not be taken for the reason
+    /// `why`.
+    pub fn cannot_take(&self, number: u64, why: &str) {
+        let settled = golden::Said::Settled(Vec::new(), Err(io::Error::other(why)));
+        self.post.put(Event::Golden(number, settled));
     }
 
     /// The program `number` says what its window holds, one button of which

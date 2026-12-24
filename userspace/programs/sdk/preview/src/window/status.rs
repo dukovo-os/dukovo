@@ -31,10 +31,10 @@ impl<S: Starts + 'static> Window<S> {
         let hint = hint.filter(|_| width == Width::Wide);
         status_bar![
             said(first, look),
-            more.map(|more| text(more).caption().single_line()),
+            more.map(|more| said(more, Look::Quiet)),
             also.map(|(also, look)| said(also, look)),
             spacer(),
-            hint.map(|hint| text(hint).caption().single_line()),
+            hint.map(|hint| said(hint, Look::Quiet)),
         ]
     }
 
@@ -87,8 +87,10 @@ impl<S: Starts + 'static> Window<S> {
             Some(since) => t!("status-shown", at = clock(since.at)),
             None => t!("status-builds-first"),
         };
-        let hint = if self.is_inside { t!("status-leave") } else { t!("status-alive") };
-        Line { first: (first, Look::Strong), more, also: None, hint: Some(hint) }
+        let hint = session
+            .since()
+            .map(|_| if self.is_inside { t!("status-leave") } else { t!("status-alive") });
+        Line { first: (first, Look::Strong), more, also: None, hint }
     }
 
     /// How long after the person saved it was there.
@@ -120,7 +122,8 @@ impl<S: Starts + 'static> Window<S> {
         };
         let line = self.shown(width);
         let more = line.more.filter(|_| width != Width::Narrow);
-        Line { more, also: Some(also), hint: Some(t!("status-enter-opens")), ..line }
+        let hint = (count > 0).then(|| t!("status-enter-opens"));
+        Line { more, also: Some(also), hint, ..line }
     }
 
     fn differences_line(&self) -> Line {
@@ -135,10 +138,13 @@ impl<S: Starts + 'static> Window<S> {
             (t!("status-compares"), Look::Strong)
         } else {
             let differing = seen.differing.len();
-            (t!("status-differing", count = differing, all = seen.count), Look::Strong)
+            let look = if differing > 0 { Look::Warn } else { Look::Strong };
+            (t!("status-differing", count = differing, all = seen.count), look)
         };
         let hint = self.chosen_difference();
-        let hint = hint.map(|chosen| t!("status-accept", name = chosen.name.as_str()));
+        // Whole in one argument, a command keeps its order from right to left.
+        let command = |name: &str| format!("dukovo test --accept {name}");
+        let hint = hint.map(|chosen| t!("status-accept", command = command(&chosen.name)));
         Line { first, more, also: None, hint }
     }
 }

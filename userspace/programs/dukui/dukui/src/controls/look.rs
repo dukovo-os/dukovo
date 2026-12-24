@@ -17,7 +17,6 @@ use dukui_text::Laid;
 use dukui_tokens::Resolved;
 
 use crate::access::Action;
-use crate::command::AnyCommand;
 use crate::element::Act;
 use crate::render::Painter;
 use crate::style::{ControlSize, Scheme, token_size};
@@ -375,12 +374,6 @@ impl Touch {
     }
 }
 
-/// The first of `command`'s shortcuts as the screen reader says it after
-/// a control's role ("Increment, button, Control+Up", section 5).
-pub(crate) fn spoken_shortcut(command: &dyn AnyCommand) -> Option<String> {
-    command.attributes().shortcuts.first().and_then(|keys| spoken(keys))
-}
-
 /// One part of a shortcut: a modifier, by the short name a key cap shows
 /// and the whole name the screen reader says, or the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,13 +425,6 @@ pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
     let first = letters.next()?;
     parts.push(ShortcutPart::Key(first.to_uppercase().chain(letters).collect()));
     Some(parts)
-}
-
-/// `shortcut` with each modifier by its whole name, as the screen reader
-/// says it (`Control+Up`).
-fn spoken(shortcut: &str) -> Option<String> {
-    let parts = shortcut_parts(shortcut)?;
-    Some(parts.iter().map(ShortcutPart::spoken).collect::<Vec<_>>().join("+"))
 }
 
 /// `options` for text in a region that reads `reading`, in the person's
@@ -669,21 +655,5 @@ impl PaintCx<'_> {
         shape: &impl dukui_render::geometry::Shape,
     ) {
         painter.stroke(shape, self.color_named("focus"), &StrokeStyle::new(2.0));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::spoken;
-
-    #[test]
-    fn a_shortcut_is_said_with_whole_modifier_names_and_a_capital_letter() {
-        assert_eq!(spoken("Ctrl+Up").as_deref(), Some("Control+Up"));
-        assert_eq!(spoken("Ctrl + Shift + z").as_deref(), Some("Control+Shift+Z"));
-        assert_eq!(spoken("Meta+Alt+Left").as_deref(), Some("Super+Alt+Left"));
-        assert_eq!(spoken("Ctrl++").as_deref(), Some("Control++"));
-        assert_eq!(spoken("F5").as_deref(), Some("F5"));
-        assert_eq!(spoken("Hyper+A"), None);
-        assert_eq!(spoken(""), None);
     }
 }

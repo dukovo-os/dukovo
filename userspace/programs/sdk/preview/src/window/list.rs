@@ -80,11 +80,12 @@ impl<S: Starts + 'static> Window<S> {
             search_field(self.listing.search(), PreviewCommand::SetSearch)
                 .placeholder(t!("preview-find"))
         });
-        let count = self.session.previews().map_or(0, <[Found]>::len);
+        // There are none only once the app was asked for them.
+        let count = self.session.previews().map(<[Found]>::len);
         col![
             search,
             self.list(is_wide).height(Length::Fill),
-            text(t!("preview-count", count = count)).caption(),
+            count.map(|count| text(t!("preview-count", count = count)).caption()),
         ]
         .spacing(Space::Related)
         .padding(Space::Related)
@@ -106,7 +107,7 @@ impl<S: Starts + 'static> Window<S> {
         };
         element
             .accessible_name(t!("preview-list-name"))
-            .context_menu(Self::preview_menu)
+            .context_menu(|_: &Self| Self::preview_menu())
             .id("previews")
     }
 
@@ -163,7 +164,7 @@ impl<S: Starts + 'static> Window<S> {
         text(words).caption().into_element()
     }
 
-    fn preview_menu(&self) -> ContextMenu<PreviewCommand> {
+    fn preview_menu() -> ContextMenu<PreviewCommand> {
         context_menu![
             menu::item(PreviewCommand::OpenInEditor),
             menu::item(PreviewCommand::CopyName),

@@ -284,6 +284,9 @@ pub(crate) fn erased_keyed<C: Commands>() -> Vec<ErasedKeyed> {
 pub(crate) trait AnyCommand: Send + 'static {
     fn id(&self) -> &'static str;
     fn attributes(&self) -> Attributes;
+    /// The keys that reach it with the very value it has, as `bind` gives
+    /// them.
+    fn bound(&self) -> &'static [&'static str];
     fn message(&self) -> Option<Text>;
     fn choice(&self) -> Option<Text>;
     fn in_range(&self) -> bool;
@@ -308,6 +311,17 @@ impl<C: Commands> AnyCommand for C {
 
     fn attributes(&self) -> Attributes {
         Commands::attributes(self)
+    }
+
+    fn bound(&self) -> &'static [&'static str] {
+        let is_this = |made: &KeyedMake<C>| match made {
+            KeyedMake::Whole(command) => self.same(command),
+            KeyedMake::Rebind { id, rebind } => {
+                *id == Commands::id(self) && self.same(&rebind(self.clone()))
+            }
+        };
+        let keyed = C::keyed().into_iter().find(|keyed| is_this(&keyed.make));
+        keyed.map_or(&[], |keyed| keyed.keys)
     }
 
     fn message(&self) -> Option<Text> {
@@ -872,6 +886,13 @@ impl Attributes {
     pub const fn while_locked(mut self) -> Attributes {
         self.while_locked = true;
         self
+    }
+
+    /// The icon a menu shows for it: its own, or that of the standard
+    /// command it handles.
+    pub(crate) fn menu_icon(&self) -> Option<&'static str> {
+        let standard = || Commands::attributes(&crate::Standard::from_id(self.standard?)?).icon;
+        self.icon.or_else(standard)
     }
 
     /// `#[command(standard = ..)]`, with the standard command's ID.

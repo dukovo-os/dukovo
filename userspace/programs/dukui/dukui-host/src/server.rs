@@ -320,9 +320,11 @@ impl Server {
         (room.w, room.h)
     }
 
-    /// The size of the room in points.
-    pub fn room(&self) -> Size {
-        self.room
+    /// The size, in points, no window is larger than as it opens: the room's.
+    /// There is none for the app's first window, whose size makes the room:
+    /// who shows the picture hears of it ([`News::Main`]).
+    pub fn screen(&self) -> Option<Size> {
+        self.main.map(|_| self.room)
     }
 
     /// Says what is only of use as it is now, in the place of what was said
@@ -387,7 +389,11 @@ impl Server {
         };
         let asked = self.sized.filter(|_| first).unwrap_or(options.size);
         let asked = options.limits.fit(asked);
-        let size = if bare { self.room } else { asked };
+        let size = match () {
+            () if bare => self.room,
+            () if first || popup => asked,
+            () => options.limits.fit(self.inside(shape, asked)),
+        };
         let window = Window {
             role: options.role,
             title: options.title.clone(),
@@ -485,7 +491,9 @@ impl Server {
         let window = self.framed_mut(id)?;
         let size = window.limits.fit(size);
         window.asked = size;
-        self.give(id, size)
+        let (shape, limits) = (window.shape, window.limits);
+        let is_main = self.main == Some(id);
+        self.give(id, if is_main { size } else { limits.fit(self.inside(shape, size)) })
     }
 
     /// Makes the window `size`, which its limits allow.

@@ -18,7 +18,9 @@ pub mod post;
 pub mod reading;
 pub mod scene;
 pub mod screen;
+pub mod work;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -38,11 +40,19 @@ use self::grid::Grid;
 use self::post::{Post, Taken, row};
 use self::scene::{Errand, cut};
 use self::screen::{Screen, Starts, Which};
+use self::work::AtWork;
 
 /// How many previews are listed, which is more than anyone finds one in.
 const PREVIEWS_MOST: usize = 2000;
 /// How many crates that were moved to another version are named.
 const MOVED_MOST: usize = 100;
+
+/// How long a window that is told to close has for it: more than all that is
+/// waited for then, its programs, its threads and Cargo.
+const CLOSES_MOST: Duration = Duration::from_secs(12);
+/// How long what is at work is waited for as the window closes. What was
+/// stopped is over at once, and a picture that is taken is soon written.
+const WORKS_MOST: Duration = Duration::from_secs(3);
 
 /// What a thread of the session's heard.
 #[derive(Debug)]
@@ -59,6 +69,8 @@ pub enum Event {
     Grid(u64, grid::Said),
     /// The look of this number at the golden pictures.
     Golden(u64, golden::Said),
+    /// Who started the window wants it closed.
+    Ends,
 }
 
 /// A preview, and the test program that has it.
@@ -125,11 +137,18 @@ pub struct Session<S: Starts = Apps> {
     project: Project,
     resources: PathBuf,
     post: Post<Event>,
+    /// What the threads do that is waited for at the end.
+    at_work: AtWork,
+    /// Dropped before the watches, which clear away the files of its
+    /// programs: Windows keeps the file of one that still runs.
+    screen: Screen<S>,
     /// None in a test.
     watch: Option<Watch>,
     /// Builds the app itself, as long as it has no previews.
     app: Option<Watch>,
     builds: Builds,
+    /// Whether what is wrong in `builds` is of the app itself alone.
+    app_is_wrong: bool,
     /// Whether good builds are shown as they come.
     follows: bool,
     /// The one that came while they were not. The files of the one that
@@ -139,6 +158,8 @@ pub struct Session<S: Starts = Apps> {
     anew: bool,
     /// The number of the last listing, and what ends it.
     listing: (u64, Stop),
+    /// The change of the build that is listed.
+    lists: Option<Change>,
     /// None until the first were listed.
     previews: Option<Vec<Found>>,
     /// Why the last listing failed.
@@ -149,7 +170,10 @@ pub struct Session<S: Starts = Apps> {
     chosen: Option<String>,
     /// The program of the app itself.
     own: Option<PathBuf>,
-    screen: Screen<S>,
+    /// The change that is built now of the app itself.
+    own_change: Option<Change>,
+    /// The last good build of the app itself, until it shows.
+    own_waits: Option<Good>,
     /// The change that the next program shows.
     coming: Option<Change>,
     /// The files that the app reads again, whose picture is still to come.
@@ -164,10 +188,14 @@ pub struct Session<S: Starts = Apps> {
 }
 
 impl<S: Starts> Drop for Session<S> {
-    /// Lets go of the threads, which wait for room in the row else.
+    /// Lets go of the threads, which wait for room in the row else, and lets
+    /// them clear away what they leave.
     fn drop(&mut self) {
         self.post.close();
         self.listing.1.stop();
+        self.grid.stop();
+        self.golden.stop();
+        self.at_work.wait(WORKS_MOST);
     }
 }
 
@@ -190,33 +218,56 @@ impl Session {
         session.golden.read(move |number, said| post.put(Event::Golden(number, said)));
         Ok((session, taken))
     }
+
+    /// Has the window hear that it is to close once `ends` returns, before
+    /// all else that it has yet to hear. One that hangs ends all the same.
+    ///
+    /// # Errors
+    ///
+    /// When there is no thread to wait on.
+    pub fn close_after(&self, ends: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let post = self.post.clone();
+        thread::Builder::new().name("dukovo-ends".into()).spawn(move || {
+            ends();
+            post.put_first(Event::Ends);
+            thread::sleep(CLOSES_MOST);
+            std::process::exit(1);
+        })?;
+        Ok(())
+    }
 }
 
 impl<S: Starts> Session<S> {
     /// A session that follows nothing yet.
     pub(crate) fn with(opening: Opening, post: Post<Event>, starts: S) -> Session<S> {
-        let golden = Golden::new(Pictures::of(&opening.project.package));
+        let at_work = AtWork::default();
+        let golden = Golden::new(Pictures::of(&opening.project.package), at_work.clone());
         Session {
             project: opening.project,
             resources: opening.resources,
             post,
+            at_work: at_work.clone(),
+            screen: Screen::new(starts),
             watch: None,
             app: None,
             builds: Builds::default(),
+            app_is_wrong: false,
             follows: true,
             waits: None,
             anew: false,
             listing: (0, Stop::default()),
+            lists: None,
             previews: None,
             unlisted: None,
             asked: opening.preview,
             chosen: None,
             own: None,
-            screen: Screen::new(starts),
+            own_change: None,
+            own_waits: None,
             coming: None,
             reread: None,
             since: None,
-            grid: Grid::default(),
+            grid: Grid::new(at_work),
             shows_grid: false,
             golden,
             shows_golden: false,
@@ -288,8 +339,8 @@ impl<S: Starts> Session<S> {
     /// Shows good builds as they come, or none until this is said again.
     pub fn follow(&mut self, follows: bool) {
         self.follows = follows;
-        if follows {
-            self.catch_up();
+        if follows && !self.catch_up() && self.own_waits.is_some() {
+            self.show(false);
         }
     }
 
@@ -308,6 +359,8 @@ impl<S: Starts> Session<S> {
             Event::Heard(number, heard) => return self.heard(number, heard),
             Event::Grid(number, said) => self.grid.hear(number, said),
             Event::Golden(number, said) => self.golden.hear(number, said),
+            // It is the window that closes.
+            Event::Ends => {}
         }
         None
     }
@@ -361,8 +414,7 @@ impl<S: Starts> Session<S> {
             }
             News::Failed { problems, .. } => {
                 self.built();
-                self.builds.wrong = problems;
-                self.screen.still(true);
+                self.wrong(problems);
             }
             News::Unchanged => {
                 self.built();
@@ -373,25 +425,63 @@ impl<S: Starts> Session<S> {
     /// The build that went on ended, and nothing is wrong. Gives what it was
     /// for.
     fn built(&mut self) -> Option<Change> {
-        self.builds.wrong.clear();
-        self.screen.still(false);
+        self.right();
         self.builds.now.take()
     }
 
-    /// Hears of the builds of the app itself. What is wrong with the code
-    /// the other builds say too.
+    /// Nothing is wrong with the code any more.
+    fn right(&mut self) {
+        self.app_is_wrong = false;
+        self.builds.wrong.clear();
+        self.screen.still(false);
+    }
+
+    /// The code does not build, for these `problems`.
+    fn wrong(&mut self, problems: Vec<Problem>) {
+        self.builds.wrong = problems;
+        self.screen.still(true);
+    }
+
+    /// Hears of the builds of the app itself, which one with previews has no
+    /// more. What is told here of none of them the other builds tell.
     fn news_of_app(&mut self, news: News) {
-        if let News::Built { programs, .. } = news {
-            self.own = programs.into_iter().next();
-            if self.previews.as_ref().is_some_and(Vec::is_empty) {
-                self.show(false);
-            }
+        if !self.has_no_previews() {
+            return;
         }
+        match news {
+            News::Building { files, saved } => self.own_change = Some(Change { files, saved }),
+            News::Built { programs, .. } => {
+                self.app_is_right();
+                let change = self.own_change.take().filter(|change| !change.files.is_empty());
+                self.own_waits = Some(Good { programs, change });
+                if self.follows || self.screen.number().is_none() {
+                    self.show(false);
+                }
+            }
+            // The previews are built without what is of the app alone.
+            News::Failed { problems, .. } if self.builds.wrong.is_empty() => {
+                self.wrong(problems);
+                self.app_is_wrong = true;
+            }
+            News::Unchanged => self.app_is_right(),
+            _ => {}
+        }
+    }
+
+    fn app_is_right(&mut self) {
+        if self.app_is_wrong {
+            self.right();
+        }
+    }
+
+    /// Whether the app is known to have no previews, so that it shows itself.
+    fn has_no_previews(&self) -> bool {
+        self.previews.as_ref().is_some_and(Vec::is_empty)
     }
 
     /// Shows what `good` built, once its previews are listed.
     fn take(&mut self, good: Good) {
-        self.coming = good.change;
+        self.lists = good.change;
         self.listing.1.stop();
         self.listing = (self.listing.0 + 1, Stop::default());
         let (number, stop) = self.listing.clone();
@@ -423,22 +513,35 @@ impl<S: Starts> Session<S> {
             }
         };
         self.unlisted = None;
+        let change = self.lists.take();
+        let anew = std::mem::take(&mut self.anew);
         if found.is_empty() {
+            let shows_itself = self.has_no_previews();
             self.chosen = None;
             self.grid.clear();
             self.previews = Some(found);
             self.build_app();
-            // Until its next build it is the last one.
-            if self.own.is_some() {
-                self.show(false);
+            if !shows_itself {
+                self.coming = change;
+            }
+            // Its own builds show it, but for one that waits for this.
+            if anew || !shows_itself || self.own_waits.is_some() {
+                self.show(anew);
             }
             return;
         }
-        // Its end waits for Cargo's.
         if let Some(app) = self.app.take() {
-            thread::spawn(|| drop(app));
+            let work = self.at_work.begin();
+            // Its end waits for Cargo's.
+            let ends = move || {
+                drop(app);
+                drop(work);
+            };
+            // Where no thread starts, it is dropped here.
+            let _ = thread::Builder::new().name("preview-app-ends".into()).spawn(ends);
         }
-        self.own = None;
+        (self.own, self.own_waits, self.own_change) = (None, None, None);
+        self.coming = change;
         let there = |test: &String| found.iter().any(|one| one.listed.test == *test);
         if let Some(asked) = &self.asked
             && let Some(one) = found.iter().find(|one| previews::is_called(&one.listed, asked))
@@ -449,7 +552,6 @@ impl<S: Starts> Session<S> {
             self.chosen = found.first().map(|one| one.listed.test.clone());
         }
         self.previews = Some(found);
-        let anew = std::mem::take(&mut self.anew);
         self.show(anew);
         self.ask_grid();
         self.look();
@@ -475,10 +577,14 @@ impl<S: Starts> Session<S> {
                 let test = Some(found.listed.test.clone());
                 Which { program: self.program(found.program.clone()), test }
             }
-            None => match &self.own {
-                Some(own) => Which { program: self.program(own.clone()), test: None },
-                None => return,
-            },
+            None => {
+                if let Some(good) = self.own_waits.take() {
+                    self.own = good.programs.into_iter().next();
+                    self.coming = good.change.or(self.coming.take());
+                }
+                let Some(own) = &self.own else { return };
+                Which { program: self.program(own.clone()), test: None }
+            }
         };
         self.screen.show(which, anew, Instant::now());
     }
@@ -643,10 +749,18 @@ fn list(programs: &[Program], stop: &Stop) -> Option<std::result::Result<Vec<Fou
             Err(error) => return Some(Err(error.to_string())),
         }
     }
-    let place = |one: &Found| (one.listed.file.clone(), one.listed.line);
-    all.sort_by_key(place);
+    Some(Ok(by_place(all)))
+}
+
+/// The previews `all` by their places in the code, each once: a module that
+/// is in the app's library and in its program has its previews in the tests
+/// of both.
+fn by_place(mut all: Vec<Found>) -> Vec<Found> {
+    let place = |one: &Found| (one.listed.file.clone(), one.listed.line, one.listed.test.clone());
+    all.sort_by_key(|one| (place(one), one.program.clone()));
+    all.dedup_by_key(|one| place(one));
     all.truncate(PREVIEWS_MOST);
-    Some(Ok(all))
+    all
 }
 
 #[cfg(test)]

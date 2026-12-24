@@ -89,14 +89,16 @@ fn theme_of(name: &str) -> Option<Theme> {
 
 impl<S: Starts + 'static> Window<S> {
     /// The variants, in as many columns as there is room for in a window
-    /// `room` wide.
-    pub(super) fn all(&self, width: Width, room: f64) -> Element<PreviewCommand> {
+    /// with `room`.
+    pub(super) fn all(&self, width: Width, room: Room) -> Element<PreviewCommand> {
         if self.is_without_previews() {
-            return self.no_previews();
+            return self.no_previews(room);
         }
-        if let Some(why) = self.session.grid().failed() {
-            let words = t!("all-failed", reason = why);
-            return col![self.trouble_bar(), info_bar(InfoKind::Error, words)];
+        let failed = self.session.grid().failed();
+        let failed = failed.map(|why| info_bar(InfoKind::Error, t!("all-failed", reason = why)));
+        // Those drawn before are still there to look at.
+        if failed.is_some() && self.variants.names.is_empty() {
+            return col![self.trouble_bar(), failed];
         }
         let room = self.middle_of(width, room);
         #[expect(
@@ -119,7 +121,7 @@ impl<S: Starts + 'static> Window<S> {
             .context_menu(Self::variant_menu)
             .id("variants")
             .height(Length::Fill);
-        col![self.trouble_bar(), ground(Token::Sunken, None, grid).height(Length::Fill)]
+        col![self.trouble_bar(), failed, ground(Token::Sunken, None, grid).height(Length::Fill)]
             .spacing(0.0)
     }
 
@@ -162,7 +164,6 @@ impl<S: Starts + 'static> Window<S> {
     fn variant(&self, name: &str) -> Element<PreviewCommand> {
         let cell = self.cell(name);
         let (words, look) = self.variant_words(name);
-        let whole = words.clone();
         let picture = cell.and_then(|cell| self.variants.of(cell.picture.as_ref()?));
         let shown = match picture {
             Some(picture) => {
@@ -180,8 +181,7 @@ impl<S: Starts + 'static> Window<S> {
             Look::Bad => framed(Token::Bad, shown),
             Look::Strong | Look::Quiet => shown.border(Border::Normal),
         };
-        // A narrow tile has no room for all that is said of it.
-        col![shown, said(words, look).tooltip(whole)]
+        col![shown, said(words, look)]
             .spacing(Space::Tight)
             .align(Align::Center)
             .padding(Space::Related)

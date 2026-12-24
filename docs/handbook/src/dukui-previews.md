@@ -36,9 +36,12 @@ An app that is packed has none of them.
 
 ## The window
 
-The app in the middle is alive: press it, type in it, scroll it. Beside it
-stands what it is shown with, such as the theme, the text size, the language
-and the size of the window, and whether its permissions are granted.
+The app in the middle is alive: press it, type in it, scroll it. Once you
+press it, every key is the app's; F6 or Escape twice brings you back. Beside
+it stands what it is shown with, such as the theme, the text size, the
+language and the size of the window, and whether its permissions are granted.
+A picture that is larger than its place moves with the wheel until you press
+in it.
 
 - **All at once** shows the preview in every look side by side. A press on
   one opens it.

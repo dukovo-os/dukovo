@@ -22,7 +22,7 @@ use dukui_render::glyph::Antialias;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::look::{Shown, Touch, from_start, same_act, spoken_shortcut};
+use super::look::{Shown, Touch, from_start, same_act};
 use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, Uses};
@@ -91,6 +91,7 @@ impl ElementKind for LinkKind {
 struct LinkWidget {
     kind: LinkKind,
     words: String,
+    shortcut: Option<String>,
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
@@ -101,6 +102,7 @@ impl LinkWidget {
         let mut widget = LinkWidget {
             kind,
             words: String::new(),
+            shortcut: None,
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
@@ -113,6 +115,7 @@ impl LinkWidget {
     fn read(&mut self, env: &Env) {
         let label = || env.label(&*self.kind.act.command);
         self.words = self.kind.words.as_ref().map_or_else(label, |words| env.text(words));
+        self.shortcut = env.spoken_shortcut(&*self.kind.act.command);
         self.shown = Shown::of(env, &self.kind.act);
     }
 
@@ -188,8 +191,8 @@ impl AnyWidget for LinkWidget {
             None => node.name_by_command(&*self.kind.act.command),
         }
         node.show_name();
-        if let Some(keys) = spoken_shortcut(&*self.kind.act.command) {
-            node.set_shortcut(keys);
+        if let Some(keys) = &self.shortcut {
+            node.set_shortcut(keys.clone());
         }
         match &self.shown.reason {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),

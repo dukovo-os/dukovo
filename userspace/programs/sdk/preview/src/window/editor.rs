@@ -8,11 +8,12 @@
 //! and one that is installed and has windows is taken in its place.
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use dukui::prelude::*;
 
@@ -83,8 +84,9 @@ const EDITORS: [(&str, Way); 28] = [
     ("bbedit", Way::Plus),
     ("mate", Way::Line),
     ("notepad++", Way::Joined),
-    ("emacsclient", Way::PlusBoth),
     ("emacs", Way::PlusBoth),
+    // It opens nothing where no Emacs runs.
+    ("emacsclient", Way::PlusBoth),
 ];
 
 /// The editors that run in a terminal.
@@ -99,6 +101,10 @@ const IN_APPLICATIONS: [(&str, &str); 3] = [
     ("zed", "/Applications/Zed.app/Contents/MacOS/cli"),
     ("subl", "/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl"),
 ];
+
+/// How soon an editor says that it cannot open a file. One that ends later was
+/// used.
+const FAILS_WITHIN: Duration = Duration::from_secs(10);
 
 /// A program and what it is given.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,40 +193,34 @@ fn stem(path: &str) -> String {
 }
 
 /// The program of `command` and what it is given with it. A path with
-/// spaces is in quotes, or is the whole of it.
+/// spaces is in quotes, or is the whole of it. Quotes with nothing in them
+/// are a word too, as in `emacsclient -a ''`.
 fn words(command: &str) -> Option<(String, Vec<String>)> {
     let command = command.trim();
     if Path::new(command).is_file() {
         return Some((command.to_owned(), Vec::new()));
     }
     let mut words: Vec<String> = Vec::new();
-    let (mut word, mut quote) = (String::new(), None);
+    let (mut word, mut quote): (Option<String>, _) = (None, None);
     for letter in command.chars() {
         match quote {
             Some(end) if letter == end => quote = None,
-            None if letter == '"' || letter == '\'' => quote = Some(letter),
-            None if letter.is_whitespace() => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
+            None if letter == '"' || letter == '\'' => {
+                quote = Some(letter);
+                word.get_or_insert_default();
             }
-            _ => word.push(letter),
+            None if letter.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(letter),
         }
     }
-    if !word.is_empty() {
-        words.push(word);
-    }
+    words.extend(word);
     (!words.is_empty()).then(|| (words.remove(0), words))
 }
 
 /// The file of the program `name`: in a folder of `PATH`, or where macOS has
 /// it.
 fn installed(name: &str) -> Option<PathBuf> {
-    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
-    let path = env::var_os("PATH").unwrap_or_default();
-    let found = env::split_paths(&path)
-        .flat_map(|folder| endings.iter().map(move |end| folder.join(format!("{name}{end}"))))
-        .find(|file| file.is_file());
+    let found = found_in(&env::var_os("PATH").unwrap_or_default(), name);
     found.or_else(|| {
         let known = IN_APPLICATIONS.iter().find(|(known, _)| *known == name);
         let file = known.map(|(_, file)| PathBuf::from(file)).filter(|_| cfg!(target_os = "macos"));
@@ -228,15 +228,32 @@ fn installed(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Starts it, and does not wait for it.
+/// The file of the program `name` in one of the folders of `path`. A `sbin`
+/// has what runs the computer, and no editor: `zed` is a service of ZFS there.
+fn found_in(path: &OsStr, name: &str) -> Option<PathBuf> {
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
+    env::split_paths(path)
+        .filter(|folder| !folder.ends_with("sbin"))
+        .flat_map(|folder| endings.iter().map(move |end| folder.join(format!("{name}{end}"))))
+        .find(|file| file.is_file())
+}
+
+/// Starts it, and does not wait for it. One that fails after it started says
+/// so where `dukovo preview` was started.
 fn run(start: Start) -> io::Result<()> {
     let mut command = Command::new(&start.program);
     command.args(start.given).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // It goes on when the window, and `dukovo` with it, is ended.
     app_watch::in_a_group(&mut command);
     let mut child = command.spawn()?;
+    let begun = Instant::now();
     // A child that ended stays until somebody asked for it.
-    thread::Builder::new().name("editor".into()).spawn(move || child.wait())?;
+    thread::Builder::new().name("editor".into()).spawn(move || {
+        let failed = child.wait().ok().filter(|ended| !ended.success());
+        if let Some(ended) = failed.filter(|_| begun.elapsed() < FAILS_WITHIN) {
+            eprintln!("The editor did not open: {} failed ({ended}).", start.program.display());
+        }
+    })?;
     Ok(())
 }
 
@@ -280,6 +297,36 @@ mod tests {
         assert!(
             given.ends_with("notepad++.exe -multiInst|-n52|-c9|/home/dana/My notes/src/editor.rs")
         );
+    }
+
+    #[test]
+    fn an_empty_word_that_the_variable_gives_the_editor_stays_one() {
+        let given = started(&[("EDITOR", "emacsclient -c -a ''")], &[]).unwrap();
+        let file = "/home/dana/My notes/src/editor.rs";
+        assert_eq!(given, format!("emacsclient -c|-a||+52:9|{file}"));
+    }
+
+    #[test]
+    fn a_service_of_the_computers_with_an_editors_name_is_none() {
+        let name = format!("dukovo-preview-editor-{}", std::process::id());
+        let folder = env::temp_dir().join(name);
+        let file = |below: &str| {
+            let below = folder.join(below);
+            std::fs::create_dir_all(&below).unwrap();
+            std::fs::write(below.join("zed"), "").unwrap();
+            below
+        };
+        let (sbin, bin) = (file("sbin"), file("bin"));
+        let found = |folders: &[&PathBuf]| found_in(&env::join_paths(folders).unwrap(), "zed");
+        assert_eq!(found(&[&sbin]), None);
+        assert_eq!(found(&[&sbin, &bin]), Some(bin.join("zed")));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn of_the_two_programs_of_emacs_the_one_that_needs_no_other_is_taken() {
+        let given = started(&[], &["emacsclient", "emacs"]).unwrap();
+        assert!(given.starts_with("/usr/bin/emacs +52:9|"), "{given}");
     }
 
     #[test]

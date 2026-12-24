@@ -11,10 +11,10 @@
 //! `.end(..)` are at the bar's other end.
 //!
 //! When the row does not fit, entries leave from its end one at a time,
-//! skipping those marked `.keep_visible()`, into the More button after
-//! the others; they come back in order as the bar grows. The More menu is
-//! built from the entries that left when it opens, so it holds each one's
-//! label, state and shortcut as any menu does.
+//! those marked `.keep_visible()` after all the others, into the More
+//! button, which always shows then; they come back in order as the bar
+//! grows. The More menu is built from the entries that left when it opens,
+//! so it holds each one's label, state and shortcut as any menu does.
 //!
 //! `.customizable(name)` lets the person arrange the bar from its context
 //! menu (`customize`): the entries the app gave and the `.optional(..)`
@@ -43,8 +43,7 @@ use super::customize::{self, MOST_ENTRIES, Mode, Row, Session};
 use crate::access::{self, Action, Role, State};
 use crate::command::label_message;
 use crate::controls::look::{
-    LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act,
-    spoken_shortcut, two_stops,
+    LookState, Shown, Touch, at_start, control_height, from_start, paint_icon, same_act, two_stops,
 };
 use crate::controls::menu::{Check, Entry, MenuArg, MenuSource, Spec, flat_menu_button};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
@@ -136,8 +135,10 @@ impl<C> IntoBarEntries<C> for Kept<C> {
 /// `.keep_visible()` on the entries a command bar takes.
 pub trait KeepVisible<C> {
     /// Keeps the entry in the bar while any other entry can leave into
-    /// More. The log warns, once, when the entries kept do not fit the
-    /// narrowest width a window has.
+    /// More. Where those kept do not fit either, as with a very large text,
+    /// they leave too, from the bar's end, so that each can be reached. The
+    /// log warns, once, when the entries kept do not fit the narrowest
+    /// width a window has.
     #[must_use]
     fn keep_visible(self) -> Kept<C>;
 }
@@ -260,10 +261,11 @@ struct Known {
 
 /// The keys of `specs`, each different from the others: a command's id,
 /// with the message or the words of the choice's label for a radio item,
-/// those of its label for a menu, and for a separator the key of the entry before it, which an entry that
-/// comes or goes elsewhere does not move. They are written to disk, so what
-/// changes from view to view or with a translation is no part of them: a
-/// check item's value, a command's target, a label's English and arguments.
+/// those of its label for a menu, and for a separator the key of the entry
+/// before it, which an entry that comes or goes elsewhere does not move.
+/// They are written to disk, so what changes from view to view or with a
+/// translation is no part of them: a check item's value, a command's
+/// target, a label's English and arguments.
 fn keys_of(specs: &[Spec]) -> Vec<String> {
     fn said(label: &Text) -> &str {
         match label.parts() {
@@ -521,9 +523,9 @@ fn row_width(widths: &[f64], order: &[usize]) -> f64 {
 
 impl BarWidget {
     /// Decides which entries of `present` stay, in the room `inner` wide:
-    /// the entries leave from the end, those kept excepted, until the rest
-    /// and the More button fit. Returns the ones that stay and the ones
-    /// that left, each in order.
+    /// the entries leave from the end, those kept after all the others,
+    /// until the rest and the More button fit. Returns the ones that stay
+    /// and the ones that left, each in order.
     fn fit(
         &mut self,
         widths: &[f64],
@@ -532,16 +534,14 @@ impl BarWidget {
         inner: f64,
     ) -> (Vec<usize>, Vec<usize>) {
         let mut stay = present.to_vec();
-        let mut left = Vec::new();
         if row_width(widths, &stay) > inner {
-            while row_width(widths, &stay) + GAP + more > inner {
-                let Some(at) = stay.iter().rposition(|at| !self.kind.known[*at].keep) else {
-                    break;
-                };
-                left.push(stay.remove(at));
+            let is_kept = |at: &usize| self.kind.known[*at].keep;
+            while !stay.is_empty() && row_width(widths, &stay) + GAP + more > inner {
+                let last = stay.iter().rposition(|at| !is_kept(at));
+                stay.remove(last.unwrap_or(stay.len() - 1));
             }
-            left.reverse();
         }
+        let left = present.iter().copied().filter(|at| !stay.contains(at)).collect();
         self.warn_if_kept_overflow(widths, more, present);
         (stay, left)
     }
@@ -830,7 +830,7 @@ impl ItemWidget {
             Some(label) => env.text(label),
             None => env.label(command),
         };
-        self.shortcut = spoken_shortcut(command);
+        self.shortcut = env.spoken_shortcut(command);
         self.tooltip = env.command_attribute(command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
         self.icon = command.attributes().icon.filter(|name| env.icons.get(name).is_some());

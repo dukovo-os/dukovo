@@ -22,6 +22,11 @@ const LINE_MOST: usize = 500;
 /// How many notifications are kept, which is more than a corner has room
 /// for.
 const NOTICES_MOST: usize = 8;
+/// How long a notification's ID is, in bytes. The app is told it whole, so a
+/// longer one is not cut: its notification is passed over.
+const ID_MOST: usize = 1000;
+/// How many windows are kept, the front ones: more than fit on a screen.
+const WINDOWS_MOST: usize = 64;
 /// How many buttons a notification has.
 const BUTTONS_MOST: usize = 4;
 
@@ -120,7 +125,10 @@ impl Scene {
             News::Empty => self.windows.clear(),
             News::Cursor(cursor) => self.cursor = Some(cursor),
             News::Field(field) => self.field = field,
-            News::Windows(windows) => self.windows = windows,
+            News::Windows(mut windows) => {
+                windows.drain(..windows.len().saturating_sub(WINDOWS_MOST));
+                self.windows = windows;
+            }
             News::Copied(offer) => return Some(Errand::Copy(offer)),
             News::Link(address) => return Some(Errand::Open(address)),
             News::Tree { window, update } => self.reading.hear(window, update),
@@ -130,6 +138,9 @@ impl Scene {
     }
 
     fn notify(&mut self, notice: Notice) {
+        if notice.id.len() > ID_MOST {
+            return;
+        }
         let notice = Notice {
             id: notice.id,
             title: cut(&notice.title),
@@ -152,6 +163,8 @@ pub fn cut(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use dukui_platform::{Area, WindowId};
+
     use super::*;
 
     fn notice(id: usize, title: &str) -> Say {
@@ -182,6 +195,22 @@ mod tests {
         assert_eq!(scene.notices.last().unwrap().id, (2 * NOTICES_MOST - 1).to_string());
         let title = &scene.notices[0].title;
         assert!(title.starts_with("longlong") && title.chars().count() == LINE_MOST, "{title}");
+        let last = scene.notices.last().cloned();
+        let id = "x".repeat(ID_MOST + 1);
+        scene.hear(Say::Notice(Notice { id, ..Notice::default() }));
+        assert_eq!(scene.notices.last().cloned(), last, "one with such an ID is passed over");
+    }
+
+    #[test]
+    fn of_windows_without_end_the_front_ones_are_kept() {
+        let mut scene = Scene::default();
+        let area = Area { x: 0, y: 0, width: 1, height: 1 };
+        let windows = (0..2 * WINDOWS_MOST as u32).map(WindowId);
+        let placed =
+            |window| Placed { window, parent: None, title: String::new(), area, keyboard: false };
+        scene.hear(Say::News(News::Windows(windows.map(placed).collect())));
+        assert_eq!(scene.windows.len(), WINDOWS_MOST);
+        assert_eq!(scene.windows.last().unwrap().window, WindowId(2 * WINDOWS_MOST as u32 - 1));
     }
 
     #[test]

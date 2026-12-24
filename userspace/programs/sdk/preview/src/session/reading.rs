@@ -54,6 +54,9 @@ impl Reading {
         let known = self.windows.iter_mut().find(|(id, _)| *id == window);
         if let Some((_, read)) = known {
             read.apply(update);
+            // The rows of a list come and go for as long as the app runs.
+            let tree = read.tree();
+            self.made.retain(|(of, id), _| *of != window || tree.node(*id).is_some());
         } else {
             if self.windows.len() == WINDOWS_MOST {
                 // The oldest but the first, a menu's that closed long ago.
@@ -183,6 +186,22 @@ mod tests {
         reading.hear(WindowId(1), TreeUpdate { tree: None, ..update("Remove") });
         assert_eq!(reading.lines(|_| true)[1].words, "Remove");
         assert!(reading.lines(|window| window != WindowId(1)).is_empty());
+    }
+
+    #[test]
+    fn what_is_gone_from_a_window_is_forgotten_with_its_place() {
+        let mut reading = Reading::default();
+        reading.hear(WindowId(1), update("Delete"));
+        reading.hear(WindowId(2), update("Delete"));
+        let mut window = Told::new(Kit::Window);
+        window.set_children([5].map(NodeId));
+        let mut row = Told::new(Kit::Button);
+        row.set_author_id("src/library.rs:80");
+        let nodes = vec![(NodeId(1), window), (NodeId(5), row)];
+        reading.hear(WindowId(1), TreeUpdate { nodes, tree: None, ..update("") });
+        let mut made: Vec<_> = reading.made.keys().copied().collect();
+        made.sort_unstable_by_key(|(window, id)| (window.0, *id));
+        assert_eq!(made, [(WindowId(1), 5), (WindowId(2), 3)]);
     }
 
     #[test]

@@ -243,9 +243,16 @@ pub(crate) trait AnyWidget: Any {
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;
 
+    /// Whether it may have a command for its size, `sized`. The window finds
+    /// those that do once a view.
+    fn tells_size(&self) -> bool {
+        false
+    }
+
     /// The command it sends for `size`, which the last layout gave it, at
     /// `scale` device pixels to a logical pixel: none when it was asked
-    /// about both before. The window host asks after each layout.
+    /// about both before. The window host asks one that `tells_size` after
+    /// each layout.
     fn sized(&mut self, _size: Size, _scale: f64) -> Option<Act> {
         None
     }

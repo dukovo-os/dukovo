@@ -26,7 +26,7 @@ use dukui_text::{Laid, TextStyle};
 use super::badge;
 use super::look::{
     Face, Shown, Touch, button_face, control_height, face_ink, from_start, in_the_middle,
-    paint_icon, paint_on_face, same_act, spoken_shortcut, underline,
+    paint_icon, paint_on_face, same_act, underline,
 };
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, Uses};
@@ -195,7 +195,7 @@ impl ButtonWidget {
     /// What the window says of the command.
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.act.command);
-        self.shortcut = spoken_shortcut(&*self.kind.act.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.act.command);
         self.tooltip = env.command_attribute(&*self.kind.act.command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
     }

@@ -17,6 +17,8 @@ use app_watch::previews::{self, Program, Question, Stop};
 use app_watch::variants;
 use dukui_host::report::{Finding, Listed, Seen};
 
+use super::work::AtWork;
+
 /// More than the file of any picture there is.
 const PICTURE_MOST: u64 = 64 * 1024 * 1024;
 
@@ -45,7 +47,6 @@ pub enum Said {
 }
 
 /// The variants of the preview that was asked for last.
-#[derive(Default)]
 pub struct Grid {
     /// The preview's test.
     test: Option<String>,
@@ -56,6 +57,7 @@ pub struct Grid {
     asks: Option<Stop>,
     /// Why the program did not start.
     failed: Option<String>,
+    at_work: AtWork,
 }
 
 impl Drop for Grid {
@@ -65,6 +67,12 @@ impl Drop for Grid {
 }
 
 impl Grid {
+    /// One that no preview was asked for, whose threads say `at_work` that
+    /// they are.
+    pub fn new(at_work: AtWork) -> Grid {
+        Grid { test: None, cells: Vec::new(), number: 0, asks: None, failed: None, at_work }
+    }
+
     /// The variants, in the order they are always in.
     pub fn cells(&self) -> &[Cell] {
         &self.cells
@@ -108,6 +116,7 @@ impl Grid {
         }
         let (number, stop) = (self.number, Stop::default());
         self.asks = Some(stop.clone());
+        let work = self.at_work.begin();
         let asks = thread::Builder::new().name("preview-grid".into());
         let asks = asks.spawn(move || {
             let question =
@@ -115,6 +124,7 @@ impl Grid {
             let seen = |_: &Listed, seen: &Seen| said(number, Said::Seen(cell(seen)));
             let asked = previews::ask(&program, &[preview], &question, &stop, seen);
             said(number, Said::Done(asked.map(drop)));
+            drop(work);
         });
         if let Err(error) = asks {
             self.hear(self.number, Said::Done(Err(error)));
@@ -167,7 +177,8 @@ fn cell(seen: &Seen) -> Cell {
     }
 }
 
-fn read(file: &Path) -> io::Result<Arc<[u8]>> {
+/// The bytes of the picture in `file`, which a program of the app's wrote.
+pub fn read(file: &Path) -> io::Result<Arc<[u8]>> {
     let mut bytes = Vec::new();
     File::open(file)?.take(PICTURE_MOST).read_to_end(&mut bytes)?;
     Ok(bytes.into())
@@ -182,7 +193,7 @@ mod tests {
     /// A grid that was asked of a program that is not there, which came to
     /// nothing.
     fn asked(test: &str) -> Grid {
-        let mut grid = Grid::default();
+        let mut grid = Grid::new(AtWork::default());
         ask(&mut grid, test);
         grid
     }

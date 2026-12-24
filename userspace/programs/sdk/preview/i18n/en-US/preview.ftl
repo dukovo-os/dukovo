@@ -56,7 +56,7 @@ preview-take = Take the new one
 preview-leave = Leave it
 preview-take-all-of-preview = Take all of this preview
 preview-take-all = Take all
-preview-allow = Allow
+preview-allow = Always allow
 preview-allow-once = Allow once
 preview-refuse = Don't allow
 
@@ -69,6 +69,7 @@ preview-is-largest = It is as large as it gets.
 preview-shows-whole = All of it shows.
 preview-is-real-size = It has its real size.
 preview-is-gone = There is no preview with this name any more.
+preview-compares = The pictures are being compared.
 
 preview-printed-title = What it printed
 preview-printed-nothing = It printed nothing.
@@ -290,7 +291,7 @@ status-differing =
 status-compares = Comparing the pictures…
 status-not-compared = The pictures could not be compared.
 status-compared = `dukovo test`, { DATETIME($at, timeStyle: "short", timeZone: "UTC") }, { $seconds } s
-status-accept = In a terminal: dukovo test --accept { $name }
+status-accept = In a terminal: { $command }
 
 ## All at once
 
@@ -371,7 +372,6 @@ none-words = This is the app as it starts. A preview shows it in any state you n
 
 ## The person's editor
 
-editor-spot = { $file }:{ NUMBER($line, useGrouping: "false") }
 editor-not-started = { $program } did not start: { $reason }
 editor-in-a-terminal = { $program } runs in a terminal, which this window has none of. Set VISUAL to an editor with a window of its own.
 editor-none = No editor was found. Set VISUAL to the program of yours.

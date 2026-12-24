@@ -64,6 +64,23 @@ mod stand_ins {
         }
     }
 
+    /// Paints twice, though it may have been told of room for one.
+    #[test]
+    fn paints() {
+        if asked() {
+            let mut to = window();
+            let mut from = Receiver::new(BufReader::new(io::stdin()));
+            assert_eq!(from.told().unwrap(), Some(Tell::Painted));
+            let changed = vec![dukui_platform::Rect { x: 0, y: 0, width: 1, height: 1 }];
+            let picture = dukui_host::Picture { width: 1, height: 1, pixels: &[7], changed };
+            for _ in 0..2 {
+                to.picture(&picture).unwrap();
+            }
+            while from.told().unwrap().is_some_and(|told| told != Tell::End) {}
+            std::process::exit(0);
+        }
+    }
+
     /// Writes to the pipe what is no message.
     #[test]
     fn babbles() {
@@ -141,6 +158,16 @@ fn what_is_no_message_ends_the_program_and_says_so() {
     let (_alive, heard) = start(&folder, "babbles");
     let Heard::Ended(ended) = heard.recv().unwrap() else { panic!("it goes on") };
     assert!(ended.said.last().unwrap().contains("does not read"), "{ended:?}");
+}
+
+#[test]
+fn a_program_that_paints_with_no_room_for_a_picture_is_ended_and_says_so() {
+    let folder = Scratch::new("alive-paints");
+    let (alive, heard) = start(&folder, "paints");
+    alive.tell(Tell::Painted);
+    assert!(matches!(heard.recv().unwrap(), Heard::Painted(_)));
+    let Heard::Ended(ended) = heard.recv().unwrap() else { panic!("it goes on") };
+    assert!(ended.said.last().unwrap().contains("before its last was shown"), "{ended:?}");
 }
 
 #[test]

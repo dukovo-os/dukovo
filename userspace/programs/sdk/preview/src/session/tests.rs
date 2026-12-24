@@ -5,7 +5,7 @@ use app_build::cargo::Package;
 use app_build::kit::{About, Kit};
 use app_watch::Level;
 use app_watch::alive::Ended;
-use dukui_host::wire::Tell;
+use dukui_host::wire::{Say, Tell};
 use dukui_platform::{Modifiers, PointerKind};
 
 use super::screen::tests::{Asked, Fakes, Log, pixel, started};
@@ -54,18 +54,17 @@ impl Rig {
     fn fails(&mut self) {
         let saved = SystemTime::now();
         self.hear(News::Building { files: vec!["src/main.rs".into()], saved });
-        let problem = Problem {
-            level: Level::Error,
-            code: None,
-            message: "expected `;`".into(),
-            file: None,
-            line: 0,
-            column: 0,
-            text: String::new(),
-            marked: (0, 0),
-            rendered: String::new(),
-        };
-        self.hear(News::Failed { problems: vec![problem], saved });
+        self.hear(News::Failed { problems: vec![problem()], saved });
+    }
+
+    /// The change of `files` builds well, of the app itself.
+    fn builds_app(&mut self, program: &str, files: &[&str]) {
+        let files = files.iter().map(PathBuf::from).collect();
+        let saved = SystemTime::now();
+        self.session.hear(Event::App(News::Building { files, saved }));
+        let (programs, warnings) = (vec![program.into()], Vec::new());
+        let built = News::Built { programs, saved, took: Duration::ZERO, warnings };
+        self.session.hear(Event::App(built));
     }
 
     /// The last build's previews are `names`, each in its module.
@@ -87,6 +86,20 @@ impl Rig {
 
     fn chosen(&self) -> Option<&str> {
         self.session.chosen().map(|one| &*one.listed.test)
+    }
+}
+
+fn problem() -> Problem {
+    Problem {
+        level: Level::Error,
+        code: None,
+        message: "expected `;`".into(),
+        file: None,
+        line: 0,
+        column: 0,
+        text: String::new(),
+        marked: (0, 0),
+        rendered: String::new(),
     }
 }
 
@@ -238,8 +251,8 @@ fn what_was_built_waits_while_the_code_is_not_followed() {
     assert_eq!(rig.session.listing.0, listed);
     rig.session.follow(true);
     assert_eq!(rig.session.listing.0, listed + 1, "only the last one is listed");
-    let coming = rig.session.coming.as_ref().unwrap();
-    assert_eq!(coming.files, [Path::new("src/b.rs")]);
+    let lists = rig.session.lists.as_ref().unwrap();
+    assert_eq!(lists.files, [Path::new("src/b.rs")]);
 }
 
 #[test]
@@ -273,18 +286,97 @@ fn an_app_with_no_previews_shows_itself_until_it_has_one() {
     rig.builds(&[]);
     rig.lists(&[]);
     assert!(rig.starts().is_empty(), "the app itself is not built yet");
-    rig.session.hear(Event::App(News::Built {
-        programs: vec!["notes".into()],
-        saved: SystemTime::now(),
-        took: Duration::ZERO,
-        warnings: Vec::new(),
-    }));
+    rig.builds_app("notes", &[]);
     assert_eq!(rig.starts(), [(1, Asked::Started { test: None, fresh: true })]);
     assert!(rig.session.chosen().is_none());
     rig.paints(1);
     rig.builds(&["src/editor.rs"]);
     rig.lists(&["long"]);
     assert_eq!(rig.starts(), [(2, started(&test_of("long"), true))]);
+}
+
+/// One whose app has no previews and shows itself.
+fn showing_itself() -> Rig {
+    let mut rig = Rig::new(None);
+    rig.builds(&[]);
+    rig.lists(&[]);
+    rig.builds_app("notes", &[]);
+    rig.paints(1);
+    rig.log.take();
+    rig
+}
+
+#[test]
+fn an_app_that_shows_itself_is_started_once_for_a_change_and_says_which() {
+    let mut rig = showing_itself();
+    rig.builds(&["src/main.rs"]);
+    rig.lists(&[]);
+    assert!(rig.starts().is_empty(), "its own program is still the last one");
+    rig.builds_app("notes", &["src/main.rs"]);
+    assert_eq!(rig.starts(), [(2, Asked::Started { test: None, fresh: false })]);
+    let ended = Ended { good: true, how: String::new(), said: Vec::new() };
+    rig.session.hear(Event::Heard(1, Heard::Ended(ended)));
+    rig.paints(2);
+    let since = rig.session.since().unwrap();
+    assert_eq!(since.change.as_ref().unwrap().files, [Path::new("src/main.rs")]);
+}
+
+#[test]
+fn an_app_that_shows_itself_waits_too_while_the_code_is_not_followed() {
+    let mut rig = showing_itself();
+    rig.session.follow(false);
+    rig.builds_app("a", &["src/a.rs"]);
+    rig.builds_app("b", &["src/b.rs"]);
+    assert!(rig.starts().is_empty());
+    rig.session.follow(true);
+    assert_eq!(rig.starts().len(), 1);
+    assert_eq!(rig.session.own.as_deref(), Some(Path::new("b")));
+    rig.session.follow(false);
+    rig.builds(&["src/c.rs"]);
+    rig.session.begin_anew();
+    rig.lists(&[]);
+    assert_eq!(rig.starts(), [(3, Asked::Started { test: None, fresh: true })]);
+}
+
+#[test]
+fn what_is_wrong_with_the_app_alone_is_said_until_it_is_right() {
+    let mut rig = showing_itself();
+    rig.session
+        .hear(Event::App(News::Failed { problems: vec![problem()], saved: SystemTime::now() }));
+    assert!(rig.session.is_dimmed());
+    assert_eq!(rig.session.builds().wrong.len(), 1);
+    rig.builds_app("notes", &["src/main.rs"]);
+    assert!(!rig.session.is_dimmed());
+    // What the other builds say of the same code stays.
+    rig.fails();
+    rig.builds_app("notes", &["src/main.rs"]);
+    assert!(rig.session.is_dimmed());
+}
+
+#[test]
+fn a_preview_that_shows_while_a_build_is_listed_does_not_show_its_change() {
+    let mut rig = Rig::showing();
+    rig.builds(&["src/editor.rs"]);
+    rig.session.choose(&test_of("quick"));
+    rig.paints(2);
+    assert_eq!(rig.session.since().unwrap().change, None, "it is of the build before");
+    rig.lists(&["long", "quick"]);
+    rig.session.hear(Event::Heard(2, Heard::Said(Say::NotSaved("full".into()))));
+    let ended = Ended { good: true, how: String::new(), said: Vec::new() };
+    rig.session.hear(Event::Heard(2, Heard::Ended(ended)));
+    rig.paints(3);
+    assert!(rig.session.since().unwrap().change.is_some());
+}
+
+#[test]
+fn a_preview_in_the_library_and_in_the_program_is_listed_once() {
+    let in_both = |name| [found(name), Found { program: "notes-library".into(), ..found(name) }];
+    let mut other = found("quick");
+    other.listed.line = 90;
+    let all = in_both("long").into_iter().chain([other.clone()]).chain(in_both("quick"));
+    let listed = by_place(all.collect());
+    let first = |name| in_both(name)[1].clone();
+    assert_eq!(listed, [first("long"), first("quick"), other]);
 }
 
 #[test]

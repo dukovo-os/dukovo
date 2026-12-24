@@ -16,6 +16,7 @@ description = "Writes the pictures of every preview in every variant into a fold
 shortcut = ["Ctrl+Shift+S"]
 
 [commands.save-pictures]
+icon = "document-save"
 flags = ["view"]
 description = "Writes those of the chosen preview into a folder."
 
@@ -35,6 +36,7 @@ args = [{ name = "value", type = "spot" }]
 value = "value"
 
 [commands.show-printed]
+icon = "utilities-terminal"
 flags = ["view"]
 description = "Shows what the app wrote to its standard error."
 
@@ -77,6 +79,7 @@ args = [{ name = "value", type = "string" }]
 value = "value"
 
 [commands.copy-name]
+icon = "edit-copy"
 flags = ["view"]
 description = "Copies the name of the chosen preview."
 

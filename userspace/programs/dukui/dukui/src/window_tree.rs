@@ -810,7 +810,14 @@ impl WindowTree {
             }
             let window = geometry::Transform::scale(self.env.text_size);
             if self.read_apart.is_empty() {
-                access::describe(root, window, &mut Vec::new(), &mut self.numbers, &mut nodes);
+                access::describe(
+                    root,
+                    window,
+                    &mut Vec::new(),
+                    &self.env.keymap,
+                    &mut self.numbers,
+                    &mut nodes,
+                );
             } else {
                 // The root is the host's stack, which is neither moved nor
                 // read itself, so its children are described as it would
@@ -818,7 +825,14 @@ impl WindowTree {
                 for (index, child) in root.children.iter_mut().enumerate() {
                     if child.laid.placed && !self.read_apart.contains(&index) {
                         let mut path = vec![index];
-                        access::describe(child, window, &mut path, &mut self.numbers, &mut nodes);
+                        access::describe(
+                            child,
+                            window,
+                            &mut path,
+                            &self.env.keymap,
+                            &mut self.numbers,
+                            &mut nodes,
+                        );
                     }
                 }
             }
@@ -906,7 +920,14 @@ impl WindowTree {
         }
         let mut nodes = Vec::new();
         let window = geometry::Transform::identity();
-        access::describe(node, window, &mut path.to_vec(), &mut self.numbers, &mut nodes);
+        access::describe(
+            node,
+            window,
+            &mut path.to_vec(),
+            &self.env.keymap,
+            &mut self.numbers,
+            &mut nodes,
+        );
         let [node] = nodes.as_slice() else { return None };
         node.node.words(&self.env).filter(|words| !words.trim().is_empty())
     }
@@ -928,7 +949,7 @@ impl WindowTree {
             if child.laid.placed {
                 at.push(index);
                 let window = geometry::Transform::identity();
-                access::describe(child, window, &mut at, numbers, &mut nodes);
+                access::describe(child, window, &mut at, &env.keymap, numbers, &mut nodes);
                 at.pop();
             }
             let name = match nodes.as_slice() {

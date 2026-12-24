@@ -46,7 +46,7 @@ impl Alive {
     /// Hears them until the program `number` shows these words.
     fn until_words(&mut self, number: u64, words: &str) {
         self.until(|screen| {
-            let lines = screen.scene().map(Scene::lines).unwrap_or_default();
+            let lines = screen.scene().map_or_else(Vec::new, Scene::lines);
             screen.number() == Some(number) && lines.iter().any(|line| line.words.contains(words))
         });
     }
@@ -81,4 +81,10 @@ fn a_program_is_used_and_the_next_build_of_it_goes_on_from_there() {
     alive.build();
     alive.until_words(2, "What the screen reader says");
     assert_eq!(alive.screen.kept(), None, "all of what was done is there");
+
+    let recording = alive.screen.starts.recording();
+    let folder = recording.parent().unwrap();
+    assert!(folder.exists());
+    drop(alive);
+    assert!(!folder.exists(), "it leaves nothing behind");
 }
