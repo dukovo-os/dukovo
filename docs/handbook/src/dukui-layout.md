@@ -36,8 +36,9 @@ is full, and `stack!` lays elements over one another.
 ## Splits and scrolls
 
 `split!` puts panes side by side with handles the person drags. `pane(content)` may have a
-`.min_width(..)` and a `.title(..)` and be `.collapsible()`. In a compact window a split shows
-one pane at a time. Give it an `.id(..)` so that its sizes are kept. `scroll(content)` scrolls
+`.min_width(..)` and a `.title(..)` and be `.collapsible()`. With `.compact_pane(pane, make)` a
+compact window shows one pane at a time, with Back to the pane before it. Give a split an
+`.id(..)` so that its sizes are kept. `scroll(content)` scrolls
 what does not fit. A list, table or tree scrolls by itself.
 
 ## Adaptive layout

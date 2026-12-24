@@ -1,6 +1,9 @@
 format = 1
 prefix = "step"
 
+[commands.add]
+description = "Adds a step to the recipe."
+
 [internal.read]
 args = [{ name = "value", type = "native" }]
 value = "value"

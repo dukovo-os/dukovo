@@ -3,13 +3,10 @@
 
 //! What a component waits to hear, by a timer for tea.
 
-use std::time::Duration;
-
 use dukui::Subscription;
 use dukui::access::Role;
 use dukui::format::DurationStyle;
 use dukui::prelude::*;
-use dukui::system;
 use dukui::testing::TestApp;
 
 use crate::shown;
@@ -32,9 +29,10 @@ enum StopwatchCommand {
 
 // ANCHOR: every
 // ANCHOR: Subscription
-/// A tick each second, also while the window cannot be seen.
+/// A tick each second while the window can be seen. A window that comes back
+/// into sight counts on from the time the tick carries.
 fn ticks() -> Subscription<StopwatchCommand> {
-    every(Duration::from_secs(1), StopwatchCommand::Tick).in_background()
+    every(Duration::from_secs(1), StopwatchCommand::Tick)
 }
 // ANCHOR_END: Subscription
 // ANCHOR_END: every

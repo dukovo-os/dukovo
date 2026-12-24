@@ -18,6 +18,7 @@ fact-to = To
 fact-porto = Porto
 fact-nights = Nights
 fact-three = 3
+step-add = Add step
 step-do = Step { $n }
 pane-inbox = Inbox
 pane-sent = Sent

@@ -9,5 +9,6 @@ memo-question = { $count ->
    *[other] Delete { $count } memos?
 }
 memo-question-detail = The text of each memo is lost.
+memo-none = There are no memos.
 page-of-memo-set-text = Memo
 page-of-memo-done = Done

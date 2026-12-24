@@ -4,10 +4,9 @@
 //! Numbers, by the price of a day of a trip.
 
 use dukui::access::Role;
-use dukui::format::{bytes, decimal_point, number, percent};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError};
+use dukui::{Number, NumberError, NumberStyle, ParseDecimalError};
 
 use crate::shown;
 
@@ -33,17 +32,16 @@ impl Component for Budget {
         col![
             number_field(self.price, BudgetCommand::Price).format(euros),
             // ANCHOR: number
-            text(number(1_234_567)),
+            text(format::number(1_234_567)),
             // ANCHOR_END: number
             // ANCHOR: percent
-            text(percent(0.256)),
+            text(format::percent(0.256)),
             // ANCHOR_END: percent
             // ANCHOR: bytes
-            text(bytes(1_500_000)),
+            text(format::bytes(1_500_000)),
             // ANCHOR_END: bytes
             other.map(|currency| text(Text::data(currency.as_str()))),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -131,7 +129,7 @@ fn a_column_is_headed_by_its_sign() {
 fn a_typed_amount_is_read_with_the_person_s_separator() {
     // ANCHOR: decimal_point
     let typed = "12.50";
-    let amount: Option<Decimal> = Decimal::parse(&typed.replace(decimal_point(), "."));
+    let amount: Option<Decimal> = Decimal::parse(&typed.replace(format::decimal_point(), "."));
     // ANCHOR_END: decimal_point
     assert_eq!(amount, Decimal::new(1250, 2));
 }

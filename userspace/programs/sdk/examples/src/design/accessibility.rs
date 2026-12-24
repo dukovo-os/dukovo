@@ -5,7 +5,6 @@
 
 use dukui::prelude::*;
 use dukui::style::NamedColor;
-use dukui::swatch;
 
 struct Chores {
     wrong: bool,
@@ -23,24 +22,16 @@ impl Chores {
         ];
         col![
             text(t!("duty-week")).group_header(),
-            dukui::layout::col(
-                chores
-                    .into_iter()
-                    .map(|(chore, color, state)| {
-                        row![
-                            swatch(color, state.clone()),
-                            text(chore),
-                            spacer(),
-                            (!self.wrong).then(|| text(state).caption()),
-                        ]
-                        .spacing(Space::Related)
-                        .align(Align::Center)
-                    })
-                    .collect::<Vec<_>>()
-            )
-            .spacing(Space::Related),
+            col(chores.into_iter().map(|(chore, color, state)| {
+                row![
+                    swatch(color, state.clone()),
+                    text(chore),
+                    spacer(),
+                    (!self.wrong).then(|| text(state).caption()),
+                ]
+                .align(Align::Center)
+            })),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 }

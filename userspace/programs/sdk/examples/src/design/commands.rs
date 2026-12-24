@@ -3,7 +3,6 @@
 
 //! Commands and menus: the few commands that show, and the rest in a menu.
 
-use dukui::command_bar;
 use dukui::prelude::*;
 
 struct Darkroom {

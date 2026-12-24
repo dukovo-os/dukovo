@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{card, text};
 
 use crate::shown;
 
@@ -28,8 +27,6 @@ impl Component for Trip {
                 [text(t!("fact-nights")).caption(), text(t!("fact-three"))],
             ])
             // ANCHOR_END: grid
-            .into_element()
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 
@@ -57,7 +54,6 @@ impl Component for Albums {
         // ANCHOR: grid_auto
         grid_auto(90.0, years.map(|year| card(text(Text::data(year))).into_element().key(year)))
             // ANCHOR_END: grid_auto
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 

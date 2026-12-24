@@ -5,7 +5,6 @@
 //! machine.
 
 use dukui::access::Role;
-use dukui::layout::{Children, Constraints, Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::testing::{
     Ending, Explore, MachineApp, Step, TestApp, TestFile, TestFolder, TestStream, Variants,
@@ -38,9 +37,8 @@ fn a_file_of_the_test_is_handed_to_the_app() {
 
 #[test]
 fn a_test_drives_a_stream_of_the_app() {
-    let folder;
     let mut app = TestApp::showing(Chores { shared: true, ..Chores::default() });
-    folder = app.test_folder();
+    let folder = app.test_folder();
     let entry = file_ref(folder.file("Feed the cat", "").path());
     // ANCHOR: TestStream
     let mut stream: TestStream<'_> = app.stream("shared");

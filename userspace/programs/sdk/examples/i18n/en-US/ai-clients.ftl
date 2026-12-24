@@ -7,10 +7,10 @@ notebook-count = { $count ->
     [one] { $count } note
    *[other] { $count } notes
 }
-notebook-gone = The note is gone
+notebook-gone = The note is gone.
 notebook-ask = Summarize this note.
 
 weather-fetch = Fetch forecast
-weather-sent = The request may be sent
+weather-sent = Fetching the forecast…
 notebook-prompt-summarize = Summarize the note.
     .description = Summarize a note

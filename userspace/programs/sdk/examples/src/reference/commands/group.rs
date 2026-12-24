@@ -6,7 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{ActsOn, Attributes, Choices, Commands, NewId, SetsValue, StandardGroup, Uses};
+use dukui::{ActsOn, Attributes, Choices, NewId, StandardGroup};
 
 use crate::shown;
 
@@ -29,7 +29,7 @@ struct TrackId(u64);
 #[derive(Commands)]
 enum PlayerCommand {
     /// Starts or pauses the music.
-    #[command(view, shortcut = "Ctrl+P")]
+    #[command(view, shortcut = "Ctrl+Shift+Space")]
     Play,
     /// Sets how loud the music is, from 0 to 100.
     #[command(view, range = 0..=100)]
@@ -57,10 +57,9 @@ impl Component for Player {
         col![
             text(t!("player-tracks", count = self.tracks.len())),
             row![button(PlayerCommand::Play).primary(), button(PlayerCommand::Add)],
-            volume_stepper(self.volume, PlayerCommand::Volume),
+            form![volume_stepper(self.volume, PlayerCommand::Volume)],
             button(PlayerCommand::Remove),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -70,10 +69,12 @@ impl Component for Player {
             PlayerCommand::Volume(volume) => self.volume = volume,
             PlayerCommand::Add => {
                 let id: TrackId = fresh(cx);
-                cx.reply(TrackId(id.0));
+                cx.reply(id.clone());
                 self.tracks.push(id);
             }
-            PlayerCommand::Remove => drop(self.tracks.pop()),
+            PlayerCommand::Remove => {
+                self.tracks.pop();
+            }
         }
     }
 

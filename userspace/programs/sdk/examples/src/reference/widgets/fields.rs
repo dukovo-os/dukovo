@@ -6,10 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{
-    NumberFormat, TextDocument, combo_field, number_field, password_field, search_field, stepper,
-    text_area, text_editor, text_field, token_field,
-};
+use dukui::{Edit, TextDocument};
 
 use crate::shown;
 
@@ -40,7 +37,7 @@ impl Component for SignIn {
     type Command = SignInCommand;
 
     fn view(&self) -> Element<SignInCommand> {
-        col![
+        form![
             // ANCHOR: text_field
             text_field(&self.address, SignInCommand::Address)
                 .placeholder(t!("signin-hint"))
@@ -58,7 +55,6 @@ impl Component for SignIn {
             text_area(&self.note, SignInCommand::Signature).max_length(200),
             // ANCHOR_END: text_area
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -84,7 +80,7 @@ fn filled_sign_in() -> SignIn {
 
 #[dukui::preview]
 fn text_field_picture() -> App {
-    shown(filled_sign_in, 300.0, 210.0)
+    shown(filled_sign_in, 400.0, 230.0)
 }
 
 #[dukui::preview]
@@ -134,7 +130,7 @@ enum BookingCommand {
     Guests(Vec<String>),
     /// Edits the notes.
     #[command(internal)]
-    Notes(dukui::Edit),
+    Notes(Edit),
 }
 
 impl Booking {
@@ -159,7 +155,7 @@ impl Component for Booking {
     type Command = BookingCommand;
 
     fn view(&self) -> Element<BookingCommand> {
-        col![
+        form![
             // ANCHOR: combo_field
             combo_field(&self.city, BookingCommand::City, Self::cities),
             // ANCHOR_END: combo_field
@@ -181,7 +177,6 @@ impl Component for Booking {
                 .height(Length::Fixed(64.0)),
             // ANCHOR_END: text_editor
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -201,7 +196,7 @@ impl Component for Booking {
 
 #[dukui::preview]
 fn combo_field_picture() -> App {
-    shown(Booking::default, 300.0, 250.0)
+    shown(Booking::default, 300.0, 350.0)
 }
 
 #[dukui::preview]

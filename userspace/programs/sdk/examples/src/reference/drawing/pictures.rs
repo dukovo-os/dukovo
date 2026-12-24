@@ -4,8 +4,7 @@
 //! Pictures and icons, by the cover of an album.
 
 use dukui::access::Role;
-use dukui::icon;
-use dukui::image::{Alpha, Image, ImageError, ImageSource, decorative, retry_button};
+use dukui::image::{Alpha, ImageError, decorative, retry_button};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
@@ -53,8 +52,7 @@ impl Component for Album {
                 icon("image-x-generic", t!("picture-photos")),
                 text(t!("picture-name")),
                 thumbnail
-            ]
-            .spacing(Space::Related),
+            ],
             // ANCHOR_END: icon
             // ANCHOR: decorative_or
             // A name read from a file may be misspelled, so there is another.
@@ -62,7 +60,6 @@ impl Component for Album {
             // ANCHOR_END: decorative_or
             photo,
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

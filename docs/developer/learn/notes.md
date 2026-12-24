@@ -30,8 +30,6 @@ hour.
 
 - [Your first app](../../handbook/src/first-dukui-app.md), done: it sets up
   `dukovo` and explains components, commands and messages.
-- A computer with Linux. The app's window builds there, for its tests and
-  previews.
 
 Each step starts from the one before it, so keep one project and change it as
 you go. A page shows the parts that change. Files that a step does not mention
@@ -44,7 +42,11 @@ changes too. Write it again from the code with:
 $ DUKUI_BLESS=1 dukovo test
 ```
 
-To read the finished app next to your own, make a copy of it in another folder
-with `dukovo new notes-finished --from notes`.
+On Windows, delete `commands/notes.toml` and run `dukovo test`, which writes a
+missing record.
+
+To read a finished app next to your own, make a copy of it with
+`dukovo new notes-finished --from notes` in the folder where you keep your
+projects. It has more previews and tests than the steps show.
 
 Start with [step 1](notes/1-window.md).

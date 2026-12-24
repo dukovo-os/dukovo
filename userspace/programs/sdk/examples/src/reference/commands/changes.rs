@@ -5,7 +5,6 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::subscription::changed_keys;
 use dukui::testing::TestApp;
 
 #[derive(Default)]
@@ -55,19 +54,17 @@ impl Component for Queue {
 
     fn view(&self) -> Element<QueueCommand> {
         let newest = self.newest.map(|track| text(t!("queue-newest", track = track)));
-        col![newest, button(PlaylistCommand::Append)].spacing(Space::Related).padding(Space::Margin)
+        col![newest, button(PlaylistCommand::Append)].padding(Space::Margin)
     }
 
     // ANCHOR: Changed
     fn subscriptions(&self) -> Subscriptions<QueueCommand> {
-        Subscriptions::none().add(changed_keys(&Shared::<Playlist>::of_app(), QueueCommand::Heard))
+        subscriptions![changed_keys(&Shared::<Playlist>::of_app(), QueueCommand::Heard)]
     }
 
     fn run(&mut self, command: QueueCommand, _cx: &mut Cx<Self>) {
         match command {
-            QueueCommand::Heard(changed) => {
-                self.newest = changed.keys().to_vec().last().copied();
-            }
+            QueueCommand::Heard(changed) => self.newest = changed.keys().iter().max().copied(),
         }
     }
     // ANCHOR_END: Changed

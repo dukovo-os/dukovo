@@ -32,7 +32,6 @@ impl Component for Page {
             text(t!("page-lines", count = lines)),
         ]
         // ANCHOR_END: TextDocument
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

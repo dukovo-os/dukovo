@@ -51,7 +51,7 @@ a `Secret` is internal, so give the field its name with `.accessible_name`. Call
 ## Checks and errors
 
 Check what was typed in your own code, and give the field `.error(Some(message))`. The message
-shows under the field and the screen reader says that the value is refused. `None` clears it.
+shows under the field, and the screen reader reads it and says that the value is refused. `None` clears it.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:error}}

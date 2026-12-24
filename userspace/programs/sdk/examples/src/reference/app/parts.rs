@@ -29,7 +29,7 @@ impl Component for Folder {
         let count =
             memo(&self.unread, || text(t!("folder-unread", count = self.unread)).into_element());
         // ANCHOR_END: memo
-        col![count, button(FolderCommand::ReadAll)].spacing(Space::Related)
+        col![count, button(FolderCommand::ReadAll)]
     }
 
     fn run(&mut self, command: FolderCommand, _cx: &mut Cx<Self>) {
@@ -61,7 +61,6 @@ impl Component for Mailbox {
         // ANCHOR: part
         col![text(t!("folder-inbox")).heading(), part!(self.inbox)]
             // ANCHOR_END: part
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 

@@ -4,7 +4,7 @@ prefix = "player"
 [commands.play]
 flags = ["view"]
 description = "Starts or pauses the music."
-shortcut = ["Ctrl+P"]
+shortcut = ["Ctrl+Shift+Space"]
 
 [commands.volume]
 flags = ["view"]

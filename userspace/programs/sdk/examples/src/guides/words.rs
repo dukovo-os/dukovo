@@ -35,7 +35,6 @@ impl Component for Parcel {
             text(Text::data(&self.sender)).caption(),
             button(ParcelCommand::Receive).primary(),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
     // ANCHOR_END: view

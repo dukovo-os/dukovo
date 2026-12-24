@@ -25,7 +25,6 @@ impl Component for RecipeBox {
 
     fn view(&self) -> Element<RecipeCommand> {
         col![text(t!("recipe-count", count = self.recipes)), button(RecipeCommand::Add)]
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 

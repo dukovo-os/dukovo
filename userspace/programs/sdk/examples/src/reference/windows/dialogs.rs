@@ -6,13 +6,13 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{dialog, task_dialog};
 
-#[derive(Default)]
 struct Packing {
+    name: String,
     items: u32,
     asking: bool,
-    renaming: Option<String>,
+    /// The new name as it is typed, while the dialog shows.
+    typed: Option<String>,
 }
 
 #[derive(Commands)]
@@ -24,12 +24,15 @@ enum PackingCommand {
     /// Empties the list.
     #[command(destructive)]
     Empty,
-    /// Keeps the list as it is.
+    /// Closes the dialog and keeps the list as it is.
+    #[command(internal)]
     Keep,
+    /// Asks for a new name.
+    AskRename,
     /// Types the name of the list.
     #[command(view)]
     Name(String),
-    /// Names the list.
+    /// Gives the list the typed name.
     Rename,
 }
 
@@ -38,11 +41,14 @@ impl Component for Packing {
 
     fn view(&self) -> Element<PackingCommand> {
         col![
+            text(&self.name).heading(),
             text(t!("packing-count", count = self.items)),
-            row![button(PackingCommand::Add), button(PackingCommand::AskEmpty)],
-            button(PackingCommand::Rename),
+            row![
+                button(PackingCommand::Add),
+                button(PackingCommand::AskRename),
+                button(PackingCommand::AskEmpty),
+            ],
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
         .dialog(self.question())
     }
@@ -57,13 +63,13 @@ impl Component for Packing {
             }
             PackingCommand::Keep => {
                 self.asking = false;
-                self.renaming = None;
+                self.typed = None;
             }
-            PackingCommand::Name(name) => self.renaming = Some(name),
+            PackingCommand::AskRename => self.typed = Some(self.name.clone()),
+            PackingCommand::Name(name) => self.typed = Some(name),
             PackingCommand::Rename => {
-                self.renaming = match self.renaming {
-                    Some(_) => None,
-                    None => Some(String::new()),
+                if let Some(name) = self.typed.take() {
+                    self.name = name;
                 }
             }
         }
@@ -72,11 +78,7 @@ impl Component for Packing {
 
 impl Packing {
     fn question(&self) -> Option<Dialog<PackingCommand>> {
-        if self.asking {
-            Some(empty_question())
-        } else {
-            self.renaming.as_deref().map(rename_dialog)
-        }
+        if self.asking { Some(empty_question()) } else { self.typed.as_deref().map(rename_dialog) }
     }
 }
 
@@ -92,7 +94,7 @@ fn empty_question() -> Dialog<PackingCommand> {
 // ANCHOR: Dialog
 // ANCHOR: dialog
 fn rename_dialog(name: &str) -> Dialog<PackingCommand> {
-    dialog(text_field(name, PackingCommand::Name))
+    dialog(form![text_field(name, PackingCommand::Name)])
         .button(PackingCommand::Rename)
         .primary()
         .on_cancel(PackingCommand::Keep)
@@ -100,29 +102,41 @@ fn rename_dialog(name: &str) -> Dialog<PackingCommand> {
 // ANCHOR_END: dialog
 // ANCHOR_END: Dialog
 
-fn asking() -> Packing {
-    Packing { items: 3, asking: true, renaming: None }
+fn list() -> Packing {
+    Packing { name: "Lisbon".to_owned(), items: 3, asking: false, typed: None }
 }
 
 #[dukui::preview]
 fn task_dialog_picture() -> App {
-    App::new("org.example.packing").window(|| Window::new(asking()).size(480.0, 320.0))
+    App::new("org.example.packing")
+        .window(|| Window::new(Packing { asking: true, ..list() }).size(480.0, 180.0))
 }
 
 #[dukui::preview]
 fn dialog_picture() -> App {
     App::new("org.example.packing").window(|| {
-        let packing = Packing { items: 3, asking: false, renaming: Some("Lisbon".into()) };
-        Window::new(packing).size(480.0, 320.0)
+        Window::new(Packing { typed: Some("Lisbon in June".into()), ..list() }).size(480.0, 180.0)
     })
 }
 
 #[test]
 fn the_list_is_emptied_only_at_the_persons_word() {
-    let mut app = TestApp::showing(asking());
+    let mut app = TestApp::showing(list());
+    app.click(Role::Button, "Empty list…");
     app.click(Role::Button, "Cancel");
     app.expect(Role::Label, "3 things to pack");
     app.click(Role::Button, "Empty list…");
     app.click(Role::Button, "Empty list");
     app.expect(Role::Label, "Nothing to pack");
+}
+
+#[test]
+fn the_list_takes_the_typed_name() {
+    let mut app = TestApp::showing(list());
+    app.click(Role::Button, "Rename…");
+    app.click(Role::TextField, "Name of the list");
+    app.press("Ctrl+A");
+    app.type_text("Porto");
+    app.click(Role::Button, "Rename");
+    app.expect(Role::Heading, "Porto");
 }

@@ -56,7 +56,6 @@ impl Component for Player {
             self.newest.map(|number| text(t!("radio-newest", number = number + 1))),
             button(RadioCommand::Add),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

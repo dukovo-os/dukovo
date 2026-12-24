@@ -6,7 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{TestApp, file_ref};
-use dukui::{Files, InfoBar, InfoKind, Opened, RelativePath};
+use dukui::{InfoBar, RelativePath};
 
 // ANCHOR: add_line
 /// Puts `line` at the end of a text file, keeping the file whole if the disk
@@ -22,7 +22,7 @@ async fn add_line(file: FileRef, line: String) -> Result<(), FileError> {
 // ANCHOR: pictures
 async fn pictures(folder: FileRef) -> Vec<RelativePath> {
     let mut found = Vec::new();
-    let mut files: Files = folder.children();
+    let mut files = folder.children();
     while let Some(file) = files.next().await {
         let Ok(file) = file else { continue };
         if file.kind().is(FileKind::Image)
@@ -50,6 +50,7 @@ async fn reopen(recent: Vec<FileToken>) -> Vec<FileRef> {
 #[derive(Default)]
 struct Diary {
     files: Vec<FileRef>,
+    links: Vec<Url>,
     photo: Option<FileRef>,
     problem: Option<FileError>,
 }
@@ -61,7 +62,7 @@ enum DiaryCommand {
     Open,
     #[command(internal)]
     OpenChosen(Option<Vec<FileRef>>),
-    /// Receives what the person opened the app with.
+    /// Receives the links the person followed to the app.
     #[command(internal)]
     Opened(Opened),
     /// Adds today's line to the first page.
@@ -74,7 +75,8 @@ impl Component for Diary {
     type Command = DiaryCommand;
 
     fn view(&self) -> Element<DiaryCommand> {
-        let pages = self.files.iter().map(|file| text(Text::data(&file.name())).key(file.name()));
+        let pages = self.files.iter().map(|file| text(Text::data(&file.name())).key(file.path()));
+        let links = self.links.iter().map(|link| text(Text::data(link.as_str())));
         // ANCHOR: image
         let photo =
             self.photo.as_ref().map(|file| image(ImageSource::file(file), t!("diary-photo")));
@@ -82,10 +84,10 @@ impl Component for Diary {
         col![
             row![button(DiaryCommand::Open), button(DiaryCommand::Note)],
             col(pages),
+            col(links),
             photo,
             self.problem_bar(),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -94,7 +96,7 @@ impl Component for Diary {
             DiaryCommand::Open => choose_pages(cx),
             DiaryCommand::OpenChosen(Some(files)) => self.files = files,
             DiaryCommand::OpenChosen(None) => {}
-            DiaryCommand::Opened(opened) => self.files.extend(opened.files().iter().cloned()),
+            DiaryCommand::Opened(opened) => self.links.extend_from_slice(opened.links()),
             DiaryCommand::Note => {
                 if let Some(page) = self.files.first().cloned() {
                     cx.spawn(add_line(page, "Arrived.".into()), DiaryCommand::Noted);
@@ -149,7 +151,7 @@ fn a_chosen_page_gets_a_line() {
     let mut app = TestApp::new(diary());
     let folder = app.test_folder();
     let page = folder.file("oslo.md", "Day one.\n");
-    app.click(Role::Button, "Open");
+    app.click(Role::Button, "Open…");
     app.answer_file_chooser([page.path()]);
     app.click(Role::Button, "Add line");
     app.settle();
@@ -174,4 +176,11 @@ fn a_page_the_app_is_started_with_has_a_window() {
     let folder = app.test_folder();
     app.open_files([&folder.file("oslo.md", "")]);
     app.expect(Role::Label, "oslo.md");
+}
+
+#[test]
+fn a_link_followed_to_the_app_is_listed() {
+    let mut app = TestApp::new(diary());
+    app.open_link("diary://oslo", Origin::Person);
+    app.expect(Role::Label, "diary://oslo");
 }

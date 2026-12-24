@@ -57,8 +57,9 @@ Replace the messages in `i18n/en-US/main.ftl`:
 A `#[dukui::preview]` function shows the app in a state worth seeing.
 `dukovo preview` opens it, and `dukovo test` checks that it opens.
 
-Then write the record of the commands, which is now
-empty, with `DUKUI_BLESS=1 dukovo test`.
+The commands of the counter are gone, so delete `commands/counter.toml`. Then
+write the record of the app's own commands, which is empty, with
+`DUKUI_BLESS=1 dukovo test`.
 
 ![A window that says No notes yet](picture:docs/developer/learn/notes/step-1/src/main.rs#library)
 

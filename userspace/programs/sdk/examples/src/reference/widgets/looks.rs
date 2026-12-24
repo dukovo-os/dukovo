@@ -4,10 +4,8 @@
 //! The standard looks, by a row of tags that an app draws itself.
 
 use dukui::prelude::*;
-use dukui::style::Token;
 use dukui::testing::TestApp;
 use dukui::widget::{Look, LookState};
-use dukui::{TextStyle, canvas};
 
 use crate::shown;
 

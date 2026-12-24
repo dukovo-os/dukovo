@@ -13,14 +13,14 @@ use dukui::testing::TestApp;
 #[settings(prefix = "prefs")]
 struct WritePrefs {
     /// Whether long lines wrap.
-    #[setting(shortcut = "Ctrl+Shift+W")]
+    #[setting(shortcut = "Ctrl+Shift+L")]
     wrap_lines: bool,
 
     /// The size of the text.
     #[setting(range = 8..=72)]
     font_size: u16,
 
-    /// The size of a page, which is part of the work.
+    /// Whether the page is wide. It is part of the work, so Ctrl+Z takes it back.
     #[setting(undo)]
     wide_page: bool,
 }
@@ -34,8 +34,9 @@ impl Default for WritePrefs {
 // ANCHOR_END: model
 
 // ANCHOR: window
-#[derive(Default)]
-struct WriteWindow;
+struct WriteWindow {
+    prefs: Shared<WritePrefs>,
+}
 
 #[derive(Commands)]
 #[commands(prefix = "write-window", uses(WritePrefsCommand))]
@@ -45,14 +46,12 @@ impl Component for WriteWindow {
     type Command = WriteWindowCommand;
 
     fn view(&self) -> Element<WriteWindowCommand> {
-        let shared = Shared::<WritePrefs>::of_app();
-        let prefs = shared.get();
-        col![
+        let prefs = self.prefs.get();
+        form![
             toggle(prefs.wrap_lines, WritePrefsCommand::WrapLines),
             stepper(prefs.font_size, WritePrefsCommand::FontSize),
             toggle(prefs.wide_page, WritePrefsCommand::WidePage),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -66,7 +65,7 @@ impl Component for WriteWindow {
 fn write() -> App {
     App::new("org.example.write")
         .stored::<WritePrefs>()
-        .window(|| Window::new(WriteWindow).size(320.0, 160.0))
+        .window(|| Window::new(WriteWindow { prefs: Shared::of_app() }).size(400.0, 130.0))
 }
 // ANCHOR_END: app
 
@@ -80,6 +79,6 @@ fn a_setting_is_changed_from_the_window() {
     let mut app = TestApp::new(write());
     app.click(Role::CheckBox, "Wrap lines");
     assert!(app.find(Role::CheckBox, "Wrap lines").is_checked());
-    app.press("Ctrl+Shift+W");
+    app.press("Ctrl+Shift+L");
     assert!(!app.find(Role::CheckBox, "Wrap lines").is_checked());
 }

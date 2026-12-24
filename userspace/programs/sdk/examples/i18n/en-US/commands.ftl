@@ -9,7 +9,7 @@ player-tracks = { $count ->
     [one] { $count } track
    *[other] { $count } tracks
 }
-player-nothing = There is no track
+player-nothing = There are no tracks.
 player-queue = Queue
 play-order-in-order = In order
 play-order-shuffled = Shuffled

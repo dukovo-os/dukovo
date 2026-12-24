@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-walk-add = Add
-walk-undo = Undo
+walk-add = Add stop
+walk-remove-last = Remove stop
 walk-marker = Stop { $number }
 
 picture-cover = Cover of the album

@@ -36,7 +36,7 @@ fn every_row_is_done_when_the_scope_ends() {
 fn a_list_is_cut_into_one_part_for_each_cpu() {
     let photos = [0; 100];
     // ANCHOR: workers
-    let part = photos.len().div_ceil(par::workers().max(1));
+    let part = photos.len().div_ceil(par::workers());
     // ANCHOR_END: workers
     assert!(part > 0);
 }

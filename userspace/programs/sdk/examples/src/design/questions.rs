@@ -4,7 +4,6 @@
 //! Questions and undo: a question whose buttons say what happens.
 
 use dukui::prelude::*;
-use dukui::task_dialog;
 
 struct Shoebox {
     wrong: bool,
@@ -85,7 +84,6 @@ impl Notes {
             task_dialog(t!("jot-ask")).button(JotCommand::Trash).on_cancel(JotCommand::Keep)
         });
         col![text(t!("jot-shopping")), text(t!("jot-garden")), text(t!("jot-birthday")),]
-            .spacing(Space::Related)
             .padding(Space::Margin)
             .height(Length::Fill)
             .dialog(question)

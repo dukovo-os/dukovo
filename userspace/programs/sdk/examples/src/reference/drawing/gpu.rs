@@ -47,11 +47,11 @@ fn renderer(vulkan: Vulkan) -> Option<Renderer> {
 // ANCHOR: Format
 // ANCHOR: ImageLayout
 // ANCHOR: Semaphore
-/// The image to draw into, when the renderer can: its format is one it
-/// knows, and the semaphore to wait on before the first write.
-fn target(frame: &FrameImage<'_>) -> Option<(Image, ImageLayout, Option<Semaphore>)> {
+/// The image to draw into, if the renderer knows its format, and the
+/// semaphores to wait on before the first write.
+fn target<'a>(frame: &FrameImage<'a>) -> Option<(Image, ImageLayout, &'a [Semaphore])> {
     let known = [Format::B8G8R8A8_UNORM, Format::B8G8R8A8_SRGB].contains(&frame.format);
-    known.then(|| (frame.image, frame.layout, frame.wait.first().copied()))
+    known.then_some((frame.image, frame.layout, frame.wait))
 }
 // ANCHOR_END: Semaphore
 // ANCHOR_END: ImageLayout

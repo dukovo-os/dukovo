@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{choice, choices};
 
 use crate::shown;
 
@@ -61,7 +60,6 @@ impl Component for Filters {
             choices(self.diets.clone(), FilterCommand::Diets),
             // ANCHOR_END: choices
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

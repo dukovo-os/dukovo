@@ -4,7 +4,6 @@
 //! People's names, by the sender of a message.
 
 use dukui::access::Role;
-use dukui::format::person_name;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
@@ -25,13 +24,12 @@ impl Component for Sender {
         col![
             // ANCHOR: person_name
             // ANCHOR: NameStyle
-            text(person_name(&ada, NameStyle::Long)).heading(),
-            text(person_name(&ada, NameStyle::Short)),
-            text(person_name(&ada, NameStyle::Initials)),
+            text(format::person_name(&ada, NameStyle::Long)).heading(),
+            text(format::person_name(&ada, NameStyle::Short)),
+            text(format::person_name(&ada, NameStyle::Initials)),
             // ANCHOR_END: NameStyle
             // ANCHOR_END: person_name
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

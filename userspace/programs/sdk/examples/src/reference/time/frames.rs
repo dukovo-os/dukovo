@@ -3,8 +3,6 @@
 
 //! A step of each frame, by a globe that turns while a route loads.
 
-use std::time::Duration;
-
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
@@ -39,15 +37,13 @@ impl Component for Globe {
 
     fn run(&mut self, command: GlobeCommand, _cx: &mut Cx<Self>) {
         // ANCHOR: Frame
-        // A quarter turn each second, at any refresh rate.
-        let GlobeCommand::Turn(frame) = command;
-        self.turned += frame.since_last().as_secs_f64() * 90.0;
         // ANCHOR: FrameTime
+        // A quarter turn in one second, at any refresh rate.
+        let GlobeCommand::Turn(frame) = command;
         let started: FrameTime = *self.started.get_or_insert(frame.shown_at());
+        let seconds = (frame.shown_at() - started).as_secs_f64();
+        self.turned = (seconds * 90.0).min(90.0);
         // ANCHOR_END: FrameTime
-        if frame.shown_at() - started > Duration::from_secs(1) {
-            self.turned = 90.0;
-        }
         // ANCHOR_END: Frame
     }
 }

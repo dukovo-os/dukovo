@@ -3,7 +3,7 @@
 
 # ANCHOR: scan
 scan-start = Start
-scan-open-settings = Open Settings
+scan-open-settings = Open settings
 scan-off = The camera is turned off for Scanner.
 scan-looking = Looking for a code
 scan-why = Scanner reads the code in front of the camera.

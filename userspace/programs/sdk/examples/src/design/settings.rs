@@ -36,18 +36,16 @@ impl Reader {
                 button(NovelCommand::Apply),
             ]
         });
-        col![
+        let settings = form![
             section![
                 t!("novel-reading"),
                 toggle(true, NovelCommand::Awake).switch(),
                 toggle(true, NovelCommand::Numbers).switch(),
                 toggle(false, NovelCommand::Margins).switch(),
             ],
-            section![t!("novel-library"), toggle(false, NovelCommand::Downloads).switch(),],
-            buttons,
-        ]
-        .spacing(Space::Section)
-        .padding(Space::Margin)
+            section![t!("novel-library"), toggle(false, NovelCommand::Downloads).switch()],
+        ];
+        col![settings, buttons].spacing(Space::Section).padding(Space::Margin)
     }
 }
 

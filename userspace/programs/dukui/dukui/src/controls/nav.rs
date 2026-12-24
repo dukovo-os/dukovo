@@ -24,8 +24,9 @@
 //! heading with its icon, its name in bold and an arrow, which a press, or
 //! Right and Left, opens and closes. Its rows stand under it on a thin
 //! line, with no icons, and the row shown is a plate with an ember line at
-//! its start (in high contrast the lit plate alone). The group of that row is always open, and every group is
-//! while the whole tree fits the height of the pane; when it does not,
+//! its start (in high contrast the lit plate alone). The group of that row
+//! is always open, and every group is while the whole tree fits the height
+//! of the pane, or two thirds of it where the pane scrolls; in less room
 //! the others are closed until the person opens them. What the person
 //! opened or closed stays so. A `nav_item` beside the groups looks as they
 //! do, and is a group that is its own page. The reader says a row with its
@@ -90,6 +91,11 @@ const ON_LINE: f64 = 25.0;
 const GROUPED_ROW: f64 = 26.0;
 const GROUP_GAP: f64 = 7.0;
 const ARROW: f64 = 9.0;
+
+/// How much of the tree a pane that scrolls shows at least while every
+/// group is open: with less in sight, the page that the person looks for is
+/// found sooner among the names of the groups.
+const IN_SIGHT: f64 = 2.0 / 3.0;
 
 /// The room between an icon and a name in such a pane, and between a
 /// row's edge and the name in it.
@@ -515,7 +521,8 @@ struct PaneWidget {
     /// The groups that the person opened or closed, by key, and whether
     /// each is open since.
     groups: HashMap<String, bool>,
-    /// Whether the whole tree fits the pane's height.
+    /// Whether enough of the tree fits the pane's height for every group to
+    /// be open.
     fits: bool,
     /// Where the last layout put each row; none for one that is hidden.
     places: Vec<Option<Rect>>,
@@ -538,9 +545,10 @@ impl PaneWidget {
         self.kind.expansion.closed.replace(closed);
     }
 
-    /// Whether every row fits in `height` with every group open, once each
-    /// row is measured in `room`.
+    /// Whether every row fits in `height` with every group open, or enough of
+    /// them in a pane that scrolls, once each row is measured in `room`.
     fn all_fit(&self, cx: &mut LayoutCx<'_>, room: Constraints, height: f64) -> bool {
+        let share = if self.kind.within.is_some() { IN_SIGHT } else { 1.0 };
         let mut down = 0.0;
         for at in 0..cx.len() {
             down += cx.measure(at, room).height;
@@ -548,7 +556,7 @@ impl PaneWidget {
                 down += GROUP_GAP;
             }
         }
-        down <= height
+        down * share <= height
     }
 
     /// Opens or closes the row at `at`.

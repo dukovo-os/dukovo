@@ -40,7 +40,7 @@ to. With no note open the place stays empty.
 
 `split!` puts its children side by side with a divider that the person can
 drag. `.min_width` keeps the list wide enough to read.
-[Layout and text](../../../handbook/src/dukui-layout.md) explains sizes.
+[Layout](../../../handbook/src/dukui-layout.md) explains sizes.
 
 ## Changing the note
 

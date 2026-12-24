@@ -4,15 +4,15 @@
 //! The menu bar, context menu and popup buttons of a photo viewer.
 
 use dukui::access::Role;
-use dukui::menu::{ContextMenu, Entry, IntoEntries, Menu, MenuBar, PopupButton, radio_items_of};
+use dukui::menu::{Entry, IntoEntries, PopupButton, radio_items_of};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{context_menu, menu, menu_bar, submenu};
 
 use crate::shown;
 
-#[derive(CommandArg, Clone, Copy, Debug, PartialEq)]
+#[derive(CommandArg, Clone, Copy, Debug, Default, PartialEq)]
 enum PhotoOrder {
+    #[default]
     Date,
     Name,
 }
@@ -21,7 +21,7 @@ enum PhotoOrder {
 struct Viewer {
     photos: u32,
     captions: bool,
-    order: Option<PhotoOrder>,
+    order: PhotoOrder,
     actual_size: bool,
     /// The names of the person's albums.
     albums: Vec<String>,
@@ -64,9 +64,8 @@ impl Component for Viewer {
             self.bar(),
             col![
                 text(t!("viewer-count", count = self.photos)).context_menu(Self::photo_menu),
-                row![self.add_button(), self.more_button()].spacing(Space::Related),
+                row![self.add_button(), self.more_button()],
             ]
-            .spacing(Space::Related)
             .padding(Space::Margin),
         ]
     }
@@ -75,7 +74,7 @@ impl Component for Viewer {
         match command {
             ViewerCommand::Import => self.photos += 1,
             ViewerCommand::Captions(shown) => self.captions = shown,
-            ViewerCommand::Order(order) => self.order = Some(order),
+            ViewerCommand::Order(order) => self.order = order,
             ViewerCommand::Fit => self.actual_size = false,
             ViewerCommand::ActualSize => self.actual_size = true,
             ViewerCommand::Album(album) => self.album = album,
@@ -91,7 +90,7 @@ impl Viewer {
     fn bar(&self) -> MenuBar<ViewerCommand> {
         menu_bar![
             self.file_menu(),
-            dukui::menu::view![
+            menu::view![
                 check_item(self.captions, ViewerCommand::Captions),
                 separator(),
                 self.sizes(),
@@ -133,7 +132,7 @@ impl Viewer {
     // ANCHOR: submenu
     // ANCHOR: IntoEntries
     fn sort_menu(&self) -> impl IntoEntries<ViewerCommand> + use<> {
-        submenu![t!("viewer-sort"), sort_items(self.order.unwrap_or(PhotoOrder::Date))]
+        submenu![t!("viewer-sort"), sort_items(self.order)]
     }
     // ANCHOR_END: IntoEntries
     // ANCHOR_END: submenu

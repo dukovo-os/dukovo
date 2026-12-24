@@ -27,30 +27,33 @@ enum WorkbenchCommand {
 
 impl Toolbelt {
     fn page(&self) -> Element<WorkbenchCommand> {
-        let buttons = [
-            button(WorkbenchCommand::Plan),
-            button(WorkbenchCommand::Keep),
-            button(WorkbenchCommand::Servings),
-            button(WorkbenchCommand::Cook),
-        ];
-        let buttons: Vec<_> =
-            buttons
-                .into_iter()
-                .map(|button| {
-                    if self.wrong {
-                        button.icon_only().into_element()
-                    } else {
-                        button.into_element()
-                    }
-                })
-                .collect();
+        let bar = if self.wrong {
+            row![
+                button(WorkbenchCommand::Plan).icon_only(),
+                button(WorkbenchCommand::Keep).icon_only(),
+                button(WorkbenchCommand::Servings).icon_only(),
+                button(WorkbenchCommand::Cook).icon_only(),
+            ]
+            .spacing(Space::Tight)
+            .padding(Space::Related)
+        } else {
+            command_bar![
+                item(WorkbenchCommand::Plan).keep_visible(),
+                item(WorkbenchCommand::Keep).keep_visible(),
+                item(WorkbenchCommand::Servings).keep_visible(),
+                item(WorkbenchCommand::Cook).keep_visible(),
+            ]
+            .into_element()
+        };
         col![
-            text(t!("workbench-recipe")).group_header(),
-            text(t!("workbench-about")).caption(),
-            wrap(buttons).spacing(Space::Related),
+            bar,
+            col![
+                text(t!("workbench-recipe")).group_header(),
+                text(t!("workbench-about")).caption(),
+            ]
+            .spacing(Space::Label)
+            .padding(Space::Margin),
         ]
-        .spacing(Space::Related)
-        .padding(Space::Margin)
     }
 }
 

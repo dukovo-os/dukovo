@@ -15,5 +15,5 @@ booking-form-who = Who is coming
 booking-form-wishes = Wishes
 booking-form-booked = Your table is booked.
 booking-form-no-name = Type a name first.
-booking-form-no-digits = A name has no digits.
+booking-form-no-digits = Type the name without digits.
 # ANCHOR_END: words

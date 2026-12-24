@@ -101,7 +101,8 @@ built without it offers no command to scripts or AI clients. Keep it in
 the source tree: a test fails when the commands and their file differ,
 and shows the difference. `DUKUI_BLESS=1 dukovo test` writes the file
 again from the code, and with the `CI` variable set a missing file fails
-like a difference.
+like a difference. On Windows, delete the file and run `dukovo test`, which
+writes a missing one.
 
 ## See it as you write it
 
@@ -143,9 +144,6 @@ It is signed with your developer key, which `dukovo` makes the first time:
 `dukovo key copy` saves a copy, without which the people who have your app
 get no more updates from you.
 
-Inside a checkout of the Dukovo source tree, `dukui new` and `dukui run`
-(dukui(1)) work with the tree's own DukUI in place of an SDK's.
-
 ## More windows
 
 Every window has New Window (Ctrl+Shift+N), which opens another window
@@ -180,14 +178,15 @@ drives window `n` from then on.
 
 ## Next
 
-[Components and commands](dukui-components.md) goes on from here, followed
-by [Layout and text](dukui-layout.md),
-[Lists](dukui-lists.md), [Forms](dukui-forms.md),
-[Windows](dukui-windows.md),
-[Subscriptions](dukui-subscriptions.md), [Testing](dukui-testing.md),
-[Previews](dukui-previews.md), the [inspector](dukui-inspector.md) and
-[Accessibility](dukui-accessibility.md). dukui-gallery(1) shows DukUI's
-widgets.
+The tutorial "The Notes app, in nine steps" on developer.dukovo.org builds a
+larger app from here. For one subject at a time, begin with
+[Commands and menus](dukui-commands.md) and
+[Components and models](dukui-components.md). Then read what your app needs:
+[Lists, tables and trees](dukui-lists.md), [Forms](dukui-forms.md),
+[Layout](dukui-layout.md), [Words and languages](dukui-words.md),
+[Windows and dialogs](dukui-windows.md),
+[Tasks and subscriptions](dukui-subscriptions.md), [Files](dukui-files.md) or
+[Testing](dukui-testing.md).
 
 ## When something goes wrong
 

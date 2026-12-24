@@ -4,9 +4,7 @@
 //! Days of a calendar, by the countdown to a trip.
 
 use dukui::access::Role;
-use dukui::format::date;
 use dukui::prelude::*;
-use dukui::system;
 use dukui::testing::TestApp;
 use dukui::time::Weekday;
 
@@ -24,17 +22,16 @@ impl Component for Countdown {
 
     fn view(&self) -> Element<CountdownCommand> {
         // ANCHOR: today
-        let nights_left = system::today().days_until(self.start);
+        let days_left = system::today().days_until(self.start);
         // ANCHOR_END: today
         // ANCHOR: Weekday
         let weekend = matches!(self.start.weekday(), Weekday::Saturday | Weekday::Sunday);
         // ANCHOR_END: Weekday
         col![
-            text(date(self.start, DateStyle::Full)).heading(),
-            text(t!("countdown-days", days = nights_left)),
+            text(format::date(self.start, DateStyle::Full)).heading(),
+            text(t!("countdown-days", days = days_left)),
             weekend.then(|| text(t!("countdown-weekend"))),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -62,8 +59,8 @@ fn the_days_to_a_trip_are_counted_from_today() {
 
 #[test]
 fn a_month_later_is_the_same_day_of_the_month() {
-    let Some(start) = Date::new(2026, 1, 31) else { panic!("January has 31 days") };
     // ANCHOR: Date
+    let start = Date::new(2026, 1, 31).expect("January has 31 days");
     let next_month = start.plus_months(1);
     let week_of = start.start_of_week(Weekday::Monday);
     // ANCHOR_END: Date

@@ -52,11 +52,12 @@ the command runs at once with the present state.
 
 ## Outside a test
 
-No service of the system asks for a permission in this release. Outside a
-test, `Notifications` reads `Granted` and every other kind `NotAsked`, a
-request is answered with that state, and the app's log says so. Write the
-refused and the unanswered paths as above, so that your app is ready for
-every answer.
+`dukovo preview` shows the question as a card, and you pick the answer.
+
+On a Dukovo, a request made with `cx.request_permission` shows no question.
+`Notifications` reads `Granted` and every other kind `NotAsked`, a request is
+answered with that state, and the app's log says so. Write the refused and the
+unanswered paths as above, so that your app is ready for every answer.
 
 ## Testing
 
@@ -72,7 +73,7 @@ wrong.
 
 ## Troubleshooting
 
-- A request returns `NotAsked` on a computer: nothing asks yet. The app's log
+- A request returns `NotAsked` on a Dukovo: no question shows there. The app's log
   has a line that says so.
 - No question appears in a test: the state is not `NotAsked`, or a client
   began the chain.

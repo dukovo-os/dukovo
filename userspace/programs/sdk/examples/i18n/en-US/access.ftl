@@ -3,4 +3,5 @@
 
 speaker-volume = Volume
 speaker-mute = Mute
+speaker-off = Off
 speaker-muted = The sound is off

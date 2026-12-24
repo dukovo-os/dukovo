@@ -4,7 +4,6 @@
 //! Sounds and taps, by an upload of photos.
 
 use dukui::access::Role;
-use dukui::button;
 use dukui::feedback::Haptic;
 use dukui::prelude::*;
 use dukui::testing::TestApp;

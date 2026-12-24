@@ -3,10 +3,11 @@
 
 //! The booking form of the guide to forms.
 
+use std::mem::replace;
+
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{form, section};
 
 use crate::shown;
 
@@ -76,12 +77,17 @@ impl Component for Booking {
     fn run(&mut self, command: BookingCommand, cx: &mut Cx<Self>) {
         match command {
             BookingCommand::SetName(name) => {
-                let before = std::mem::replace(&mut self.name, name);
-                cx.undo(BookingCommand::SetName(before));
+                cx.undo(BookingCommand::SetName(replace(&mut self.name, name)));
             }
-            BookingCommand::SetGuests(guests) => self.guests = guests,
-            BookingCommand::SetSeating(seating) => self.seating = seating,
-            BookingCommand::SetRemind(remind) => self.remind = remind,
+            BookingCommand::SetGuests(guests) => {
+                cx.undo(BookingCommand::SetGuests(replace(&mut self.guests, guests)));
+            }
+            BookingCommand::SetSeating(seating) => {
+                cx.undo(BookingCommand::SetSeating(replace(&mut self.seating, seating)));
+            }
+            BookingCommand::SetRemind(remind) => {
+                cx.undo(BookingCommand::SetRemind(replace(&mut self.remind, remind)));
+            }
             BookingCommand::SetCode(code) => self.code = code,
             BookingCommand::Book => cx.announce(t!("booking-form-booked")),
         }

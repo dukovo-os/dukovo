@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{SettingsPage, system};
 
 use crate::shown;
 
@@ -76,7 +75,7 @@ fn a_refusal_offers_settings() {
     app.click(Role::Button, "Start");
     assert_eq!(app.permission_question().map(|(kind, _)| kind), Some(PermissionKind::Camera));
     app.answer_permission(PermissionState::Denied);
-    app.click(Role::Button, "Open Settings");
+    app.click(Role::Button, "Open settings");
     assert_eq!(app.opened_settings(), [SettingsPage::Permissions]);
 }
 // ANCHOR_END: test

@@ -6,19 +6,16 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{card, col, text};
 
 use crate::shown;
 
 struct Photo {
-    // ANCHOR: layout-Transform
-    view: Transform,
-    // ANCHOR_END: layout-Transform
+    zoom: f64,
 }
 
 impl Default for Photo {
     fn default() -> Photo {
-        Photo { view: Transform { rotation: -6.0, ..Transform::default() } }
+        Photo { zoom: 1.0 }
     }
 }
 
@@ -32,22 +29,17 @@ impl Component for Photo {
     type Command = PhotoCommand;
 
     fn view(&self) -> Element<PhotoCommand> {
-        col![
-            card(text(t!("photo-name")).display()).into_element().transform(self.view),
-            button(PhotoCommand::ZoomIn),
-        ]
-        .spacing(Space::Unrelated)
-        .padding(Space::Margin)
+        let photo = card(text(t!("photo-name")).display()).into_element();
+        // ANCHOR: layout-Transform
+        let tilted = Transform { scale: self.zoom, rotation: -6.0, ..Transform::default() };
+        let photo = photo.transform(tilted);
+        // ANCHOR_END: layout-Transform
+        col![photo, button(PhotoCommand::ZoomIn)].spacing(Space::Unrelated).padding(Space::Margin)
     }
 
     fn run(&mut self, command: PhotoCommand, _cx: &mut Cx<Self>) {
         match command {
-            // Zooms about the middle of the photo.
-            PhotoCommand::ZoomIn => {
-                let size = Size::new(200.0, 60.0);
-                let middle = Point::new(size.width / 2.0, size.height / 2.0);
-                self.view = self.view.zoomed_about(middle, 1.1, size);
-            }
+            PhotoCommand::ZoomIn => self.zoom *= 1.1,
         }
     }
 }
@@ -60,5 +52,8 @@ fn layout_transform_picture() -> App {
 #[test]
 fn the_photo_can_be_zoomed() {
     let mut app = TestApp::showing(Photo::default());
+    let before = app.find(Role::Label, "Porto.jpg").place();
     app.click(Role::Button, "Zoom in");
+    app.settle();
+    assert_ne!(app.find(Role::Label, "Porto.jpg").place(), before);
 }

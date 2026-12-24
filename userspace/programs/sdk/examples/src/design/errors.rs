@@ -4,7 +4,6 @@
 //! Errors: what happened, and what the person can do.
 
 use dukui::prelude::*;
-use dukui::{InfoKind, info_bar};
 
 struct Courier {
     wrong: bool,
@@ -32,7 +31,6 @@ impl Courier {
                 text(t!("courier-to")).caption(),
                 text(t!("courier-body")),
             ]
-            .spacing(Space::Related)
             .padding(Space::Margin),
         ]
     }

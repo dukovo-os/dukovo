@@ -3,10 +3,10 @@
 
 //! The saved links of the guide to components and models.
 
+use dukui::ActsOn;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{ActsOn, Model, ModelCx, Part, part};
 
 // ANCHOR: model
 /// The saved links, which every window shares.
@@ -73,14 +73,14 @@ impl Component for Reader {
 
     fn view(&self) -> Element<ReaderCommand> {
         let field = text_field(&self.address, ReaderCommand::SetAddress)
+            .placeholder(t!("reader-set-address"))
             .on_submit(ReaderCommand::Keep)
             .id("address");
         col![
-            row![field.width(Length::Fill), button(ReaderCommand::Keep)].spacing(Space::Related),
+            row![field.width(Length::Fill), button(ReaderCommand::Keep)],
             col(self.bookmarks.get().links.iter().map(|link| text(Text::data(link)))),
             part!(self.total),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -117,7 +117,6 @@ impl Component for Total {
             text(t!("reader-total", count = count)).caption(),
             button(BookmarkCommand::RemoveNewest),
         ]
-        .spacing(Space::Related)
     }
 
     fn run(&mut self, command: TotalCommand, _cx: &mut Cx<Self>) {

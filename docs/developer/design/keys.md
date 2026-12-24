@@ -12,7 +12,7 @@ A person brings their keys with them from every other app. The ones they know wo
 
 ## Use the standard commands
 
-Copy, Paste, Undo, Find, Select All, Quit and the other standard commands have the keys of the desktop style. Use `Standard` for them and do not give those keys another meaning.
+Copy, Paste, Undo, Find, Select All, Quit and the other standard commands have the keys of the desktop style. Mark your command with `#[command(standard = Delete)]` or another of `Standard` to get them, and do not give those keys another meaning.
 
 | Keys | Does |
 | --- | --- |

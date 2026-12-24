@@ -11,7 +11,7 @@ description = "Copies the password of the account."
 description = "Pastes a link into the list."
 
 [commands.import]
-description = "Reads the links the app comes with."
+description = "Reads the links of the app's own file."
 
 [internal.pasted]
 args = [{ name = "value", type = "native" }]

@@ -32,13 +32,13 @@ impl Component for Pantry {
     type Command = CellarCommand;
 
     fn view(&self) -> Element<CellarCommand> {
-        let field =
-            text_field(&self.draft, CellarCommand::SetDraft).accessible_name(t!("cellar-jar"));
+        let field = text_field(&self.draft, CellarCommand::SetDraft)
+            .placeholder(t!("cellar-jar"))
+            .accessible_name(t!("cellar-jar"));
         col![
             row![field.width(Length::Fill), button(CellarCommand::Store)],
             text(t!("cellar-count", count = self.jars.len())),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

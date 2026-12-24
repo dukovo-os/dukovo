@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::style::{ColorError, ColorSpace, DataColor, NamedColor};
 use dukui::testing::TestApp;
-use dukui::{canvas, col, row, swatch, text};
 
 use crate::shown;
 
@@ -42,10 +41,8 @@ impl Component for Calendars {
     fn view(&self) -> Element<CalendarCommand> {
         let custom = typed("#b5651d").ok();
         col![
-            row![swatch(color_of(None), t!("colors-work")), text(t!("colors-work"))]
-                .spacing(Space::Related),
-            row![swatch(color_of(custom), t!("colors-home")), text(t!("colors-home"))]
-                .spacing(Space::Related),
+            row![swatch(color_of(None), t!("colors-work")), text(t!("colors-work"))],
+            row![swatch(color_of(custom), t!("colors-home")), text(t!("colors-home"))],
             canvas(|painter, cx| {
                 // ANCHOR: Token
                 // A token follows the scheme and the theme.
@@ -62,7 +59,6 @@ impl Component for Calendars {
             .into_element()
             .height(Length::Fixed(20.0)),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

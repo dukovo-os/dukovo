@@ -3,7 +3,7 @@
 
 cellar-jar = Jar
 cellar-store = Store
-cellar-unnamed = Name the jar first
+cellar-unnamed = Name the jar first.
 cellar-count = { $count ->
     [one] { $count } jar on the shelf
    *[other] { $count } jars on the shelf

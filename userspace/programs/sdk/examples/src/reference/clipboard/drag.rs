@@ -34,16 +34,13 @@ impl Component for Board {
         col![
             text(t!("board-todo", count = self.todo.len())),
             button(BoardCommand::MoveFirst),
-            // ANCHOR: DragData
-            self.todo.first().map(|_| text(t!("board-first")).drag(Self::carry)),
-            // ANCHOR_END: DragData
+            self.todo.first().map(|task| text(&task.0).drag(Self::carry)),
             text(t!("board-done", count = self.done.len()))
                 .drop(&[DataKind::own::<Task>()], |data| {
                     BoardCommand::Finish(Carried::new(data))
                 })
                 .accepts(Self::accept),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -66,13 +63,17 @@ impl Component for Board {
 }
 
 impl Board {
+    // ANCHOR: DragData
     // ANCHOR: DropOperation
+    /// What `.drag(Self::carry)` hands over: the task for this app, and its
+    /// words for any other. It leaves this list, so it is a move.
     fn carry(&self) -> DragData {
-        let task = self.todo.first().cloned().unwrap_or(Task(String::new()));
+        let task = self.todo[0].clone();
         let text = DragData::text(task.0.clone());
         DragData::own(task).and(text).operations(&[DropOperation::Move])
     }
     // ANCHOR_END: DropOperation
+    // ANCHOR_END: DragData
 
     // ANCHOR: DropOffer
     /// Takes a task only as a move.
@@ -94,6 +95,6 @@ fn drag_picture() -> App {
 #[test]
 fn a_task_dragged_to_done_is_finished() {
     let mut app = TestApp::showing(board());
-    app.drag((Role::Label, "Drag the first task"), (Role::Label, "Nothing is done"));
+    app.drag((Role::Label, "Book the flights"), (Role::Label, "Nothing is done"));
     app.expect(Role::Label, "1 task done");
 }

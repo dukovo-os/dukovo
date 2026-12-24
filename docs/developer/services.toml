@@ -182,6 +182,15 @@ note = "A program in a sandbox is not given it. A debugger runs without one."
 page = "../man/manifest.json.5.scd"
 
 [[service]]
+what = "Its own shortcuts while another app is in front"
+code = ["Cx::global_shortcut"]
+asked = "Each shortcut, on a card"
+since = "1.0"
+note = "The person takes the key, chooses another or gives it none."
+page = "../handbook/src/dukui-commands.md"
+used-by = "userspace/programs/sdk/examples/src/guides/commands.rs"
+
+[[service]]
 what = "Administering the computer"
 permission = [
     "admin.users", "admin.services", "admin.network", "admin.firewall", "admin.storage",
@@ -191,12 +200,6 @@ permission = [
 since = "1.0"
 note = "One permission for each part, such as `admin.network`. A program in a sandbox is given none of them: use the commands of the manuals in a terminal."
 page = "../man/manifest.json.5.scd"
-
-[[service]]
-what = "Its own shortcuts while another app is in front"
-code = ["Cx::global_shortcut"]
-permission = ["shortcuts.global"]
-note = "The call says at once that it was refused, and the app shows no shortcut."
 
 [[service]]
 what = "Signing in on a web page"
@@ -256,6 +259,11 @@ note = "Compute on the processor, with `Cx::spawn_compute`."
 what = "Drivers for hardware"
 permission = ["devices.hardware"]
 note = "An app cannot be one."
+
+[[service]]
+what = "Shortcuts that hold without a card"
+permission = ["shortcuts.global"]
+note = "Propose each with `Cx::global_shortcut`."
 
 [[service]]
 what = "Typing and pressing in other apps"

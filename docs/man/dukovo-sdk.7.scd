@@ -10,12 +10,12 @@ dukovo-sdk - what Dukovo's SDK is, and where it is kept
 # DESCRIPTION
 
 An app for Dukovo is built with an SDK. One SDK belongs to one release of
-Dukovo and has its number, such as 1.1; one for a release that is to come
-has the number of its beta, 1.2-beta.1. An app names the SDK it is built
+Dukovo and has its number, such as 1.0; one for a release that is to come
+has the number of its beta, 1.1-beta.1. An app names the SDK it is built
 with in its _bundle.toml_:
 
 ```
-sdk = "1.1"
+sdk = "1.0"
 ```
 
 It runs on the release of that number and on every later one. Several SDKs
@@ -46,7 +46,7 @@ An SDK is made of packages, each fetched when it is first needed:
 
 The *rust* package takes one nightly of Rust's, which *rustup*(1) installs
 beside the toolchains of your own, which stay as they are. *dukovo* makes a
-toolchain of its own of it, _dukovo-1.1_, which the _rust-toolchain.toml_ of
+toolchain of its own of it, _dukovo-1.0_, which the _rust-toolchain.toml_ of
 an app names, so that editors find it.
 
 The first command that needs a package says what it will fetch, how large
@@ -63,8 +63,8 @@ on Windows. It holds what can be fetched or made again:
 
 [[ *Folder*
 :[ *What it holds*
-|  _sdk/1.1/_
-:  The packages of SDK 1.1, a folder each
+|  _sdk/1.0/_
+:  The packages of SDK 1.0, a folder each
 |  _toolchains/_
 :  The toolchains made for the SDKs
 |  _machines/_
@@ -94,7 +94,7 @@ _dukovo-os/sdk_ on GitHub. Proxies are taken from *HTTPS_PROXY*,
 
 A company or a school may serve the packages itself, on a web server or in
 a folder that its computers share. A mirror holds the files of the releases
-in folders of the releases' names: _index/_, _1.1/_ and so on. It is
+in folders of the releases' names: _index/_, _1.0/_ and so on. It is
 named by *DUKOVO_SDK_MIRROR*, an _https_, _http_ or _file_ address, or the
 path of a folder. A mirror's files are checked as the project's are, so
 a mirror need not be trusted; it must only be brought up to date before its

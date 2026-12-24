@@ -54,8 +54,8 @@ DukUI keeps each window's place, and, with it, the scroll of named lists, the cu
 in named text fields, the sizes of splits and the columns of named tables. Name them with
 `.id(..)`.
 
-To have a window open again after a sign out or a crash, implement `Restore` and list the
-component with `.restores`. `name` is the window's lasting name, `save` gives what to keep, and
+To have a window open again after a sign out, an update or a crash, implement `Restore` and
+list the component with `.restores`. `name` is the window's lasting name, `save` gives what to keep, and
 `restore` builds the component from it. Start work such as reading a file in
 `Component::start`.
 
@@ -71,7 +71,7 @@ A test can sign the person out and start the app again:
 
 ## Troubleshooting
 
-- A window does not come back: the app does not call `.restores`, or two open windows have the
-  same name.
+- A window does not come back: the person closed it or quit the app, the app does not call
+  `.restores`, or two open windows have the same name.
 - A second window opens for the same thing: give it `.unique(key)`.
 - A dialog does not close: the command of its button does not clear the state that shows it.

@@ -3,10 +3,10 @@
 
 //! A window for each trip, opened from a list of them.
 
+use dukui::WindowKey;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{WindowKey, WindowKind};
 
 use crate::shown;
 
@@ -37,7 +37,8 @@ impl Component for Trips {
             TripsCommand::Open => {
                 cx.open_window(trip_window("Lisbon"));
             }
-            TripsCommand::ToggleMap => match self.map.take() {
+            // The person may have closed the map themselves.
+            TripsCommand::ToggleMap => match self.map.filter(|map| system::window_is_open(*map)) {
                 Some(map) => cx.close_window_id(map),
                 None => self.map = Some(cx.open_window(map_window())),
             },
@@ -96,7 +97,7 @@ fn only_one<C: Component>(window: Window<C>, key: impl WindowKey) -> Window<C> {
 
 #[dukui::preview]
 fn window_picture() -> App {
-    shown(Trips::default, 320.0, 120.0)
+    shown(Trips::default, 240.0, 80.0)
 }
 
 #[test]

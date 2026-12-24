@@ -50,8 +50,9 @@ fn remind(day: Date) -> Notification<BackupCommand> {
 }
 // ANCHOR_END: later
 
-#[derive(Default)]
-struct Panel;
+struct Panel {
+    backups: Shared<Backups>,
+}
 
 #[derive(Commands)]
 #[commands(prefix = "backup-panel", uses(BackupCommand))]
@@ -61,7 +62,7 @@ impl Component for Panel {
     type Command = PanelCommand;
 
     fn view(&self) -> Element<PanelCommand> {
-        let shown = Shared::<Backups>::of_app().get().shown;
+        let shown = self.backups.get().shown;
         col![button(BackupCommand::Run), shown.then(|| text(t!("backup-newest")))]
             .padding(Space::Margin)
     }
@@ -74,7 +75,7 @@ impl Component for Panel {
 fn backups() -> App {
     App::new("org.example.backups")
         .model(Backups::default())
-        .window(|| Window::new(Panel).size(260.0, 120.0))
+        .window(|| Window::new(Panel { backups: Shared::of_app() }).size(260.0, 120.0))
 }
 
 #[dukui::preview]
@@ -86,17 +87,17 @@ fn model_picture() -> App {
 #[test]
 fn a_press_on_the_banner_shows_the_backup() {
     let mut app = TestApp::new(backups());
-    app.click(Role::Button, "Back Up Now");
+    app.click(Role::Button, "Back up now");
     assert_eq!(app.notifications()[0].title(), "Backup done");
-    app.press_notification("backup", Some("Show Backup"));
+    app.press_notification("backup", Some("Show backup"));
     app.expect(Role::Label, "Today's backup");
 }
 // ANCHOR_END: test
 
 #[test]
 fn a_reminder_waits_for_its_time() {
-    let tomorrow = Date::new(2027, 1, 5).expect("a date");
+    let day = Date::new(2027, 1, 5).expect("a date");
     let mut app = TestApp::new(backups());
-    app.run(BackupCommand::Remind(tomorrow));
+    app.run(BackupCommand::Remind(day));
     assert_eq!(app.notifications()[0].title(), "Back up your disks");
 }

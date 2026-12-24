@@ -3,15 +3,14 @@
 
 //! A canvas drawn on with a mouse, a finger or a pen, by a sketch in a note.
 
+use dukui::CursorShape;
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::style::Token;
 use dukui::testing::TestApp;
 use dukui::widget::{
     KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture, PointerButton,
     PointerButtons, PointerId, PointerKind, PointerSample, Tilt, Tool,
 };
-use dukui::{CursorShape, canvas, pen_gesture};
 
 use crate::shown;
 
@@ -36,7 +35,7 @@ enum SketchCommand {
     #[command(internal)]
     Dot { x: f64, y: f64, radius: f64 },
     /// Takes the last dot away.
-    Undo,
+    RemoveLast,
     /// Changes between the pen and the eraser.
     SwitchTool,
 }
@@ -44,8 +43,8 @@ enum SketchCommand {
 // ANCHOR: PointerEvent
 // ANCHOR: PointerPhase
 fn draw(event: PointerEvent) -> Option<SketchCommand> {
-    let down = event.phase() == PointerPhase::Down || !held(event.buttons()).is_empty();
-    if !down || event.phase() == PointerPhase::Up {
+    let drawing = matches!(event.phase(), PointerPhase::Down | PointerPhase::Move);
+    if !drawing || !pressed(event.buttons()) {
         return None;
     }
     let at = event.position();
@@ -67,8 +66,9 @@ fn width(kind: PointerKind, pressure: Option<f32>) -> f64 {
 
 // ANCHOR: PointerButtons
 // ANCHOR: PointerButton
-fn held(buttons: &PointerButtons) -> Vec<PointerButton> {
-    buttons.iter().filter(|&button| button == PointerButton::Primary).collect()
+/// Whether the pen, the finger or the mouse's main button is down.
+fn pressed(buttons: &PointerButtons) -> bool {
+    buttons.contains(PointerButton::Primary)
 }
 // ANCHOR_END: PointerButton
 // ANCHOR_END: PointerButtons
@@ -98,7 +98,7 @@ fn eraser(event: &PointerEvent) -> (PointerId, bool) {
 // ANCHOR: KeyCode
 fn key(event: KeyEvent) -> Option<SketchCommand> {
     (event.phase() == KeyPhase::Down && event.code() == KeyCode::Backspace)
-        .then_some(SketchCommand::Undo)
+        .then_some(SketchCommand::RemoveLast)
 }
 // ANCHOR_END: KeyCode
 // ANCHOR_END: KeyPhase
@@ -116,7 +116,7 @@ fn panning(held: &KeySet) -> bool {
 // ANCHOR: PadControl
 fn pad(event: PadEvent) -> Option<SketchCommand> {
     match event.control() {
-        PadControl::Button { .. } => Some(SketchCommand::Undo),
+        PadControl::Button { .. } => Some(SketchCommand::RemoveLast),
         _ => None,
     }
 }
@@ -139,7 +139,7 @@ impl Component for Sketch {
         // ANCHOR: PenGesture
         .gesture(pen_gesture(|gesture| match gesture {
             PenGesture::DoubleTap => Some(SketchCommand::SwitchTool),
-            PenGesture::Squeeze => Some(SketchCommand::Undo),
+            PenGesture::Squeeze => Some(SketchCommand::RemoveLast),
             _ => None,
         }))
         // ANCHOR_END: PenGesture
@@ -152,8 +152,13 @@ impl Component for Sketch {
 
     fn run(&mut self, command: SketchCommand, _cx: &mut Cx<Self>) {
         match command {
+            SketchCommand::Dot { x, y, .. } if self.erasing => {
+                self.dots.retain(|dot| (dot.0 - x).hypot(dot.1 - y) > 8.0);
+            }
             SketchCommand::Dot { x, y, radius } => self.dots.push((x, y, radius)),
-            SketchCommand::Undo => drop(self.dots.pop()),
+            SketchCommand::RemoveLast => {
+                self.dots.pop();
+            }
             SketchCommand::SwitchTool => self.erasing = !self.erasing,
         }
     }

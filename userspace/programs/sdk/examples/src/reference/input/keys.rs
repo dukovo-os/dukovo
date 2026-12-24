@@ -3,22 +3,21 @@
 
 //! A shared list of keys, by the notes a search finds.
 
-use dukui::prelude::*;
-use dukui::widget;
-use dukui::{FileErrorKind, col, text};
-
 use dukui::access::Role;
+use dukui::prelude::*;
 use dukui::testing::TestApp;
+use dukui::{FileErrorKind, widget};
 
 use crate::shown;
 
 struct Notes {
     all: Keys<u32>,
+    read: Keys<u32>,
 }
 
 impl Default for Notes {
     fn default() -> Notes {
-        Notes { all: [3, 1, 2].into_iter().collect() }
+        Notes { all: Keys::from([3, 1, 2]), read: Keys::from([1]) }
     }
 }
 
@@ -28,8 +27,8 @@ enum HintCommand {}
 impl Notes {
     // ANCHOR: Keys
     /// `Keys` clones in constant time, so a list and a menu can share it.
-    fn odd(&self) -> Keys<u32> {
-        self.all.iter().copied().filter(|id| id % 2 == 1).collect()
+    fn unread(&self) -> Keys<u32> {
+        self.all.iter().copied().filter(|id| !self.read.contains(id)).collect()
     }
     // ANCHOR_END: Keys
 }
@@ -49,7 +48,7 @@ impl Component for Notes {
 
     fn view(&self) -> Element<HintCommand> {
         col![
-            text(t!("hint-odd", count = self.odd().len())),
+            text(t!("hint-unread", count = self.unread().len())),
             text(advice(FileErrorKind::Full)),
             // ANCHOR: widget-Edge
             // The tooltip opens above its element.
@@ -59,7 +58,6 @@ impl Component for Notes {
                 .placement(widget::Edge::Top),
             // ANCHOR_END: widget-Edge
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

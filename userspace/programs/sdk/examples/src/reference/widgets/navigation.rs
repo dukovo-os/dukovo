@@ -4,13 +4,10 @@
 //! Tabs, a navigation pane, a stack of pages, a breadcrumb and a
 //! disclosure, by a mail program and a file list.
 
+use dukui::NavItem;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{
-    Crumb, NavItem, Page, breadcrumb, disclosure, nav_group, nav_item, nav_pane, nav_pane_within,
-    nav_section, pages, responsive, tab, tabs, text,
-};
 
 use crate::shown;
 
@@ -18,7 +15,7 @@ use crate::shown;
 enum Mailbox {
     Inbox,
     Sent,
-    Archive,
+    Receipts,
 }
 
 #[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,15 +69,15 @@ impl Component for Mail {
                 &self.open,
                 PostboxCommand::Open,
                 [
-                    nav_item("postbox-unread", t!("postbox-inbox"), Mailbox::Inbox),
+                    nav_item("internet-mail", t!("postbox-inbox"), Mailbox::Inbox),
                     // ANCHOR: nav_section
                     nav_section(
                         t!("postbox-folders"),
                         [
                             // ANCHOR: nav_item
-                            nav_item("postbox-send", t!("postbox-sent"), Mailbox::Sent),
+                            nav_item("message-rfc822", t!("postbox-sent"), Mailbox::Sent),
                             // ANCHOR_END: nav_item
-                            self.mailbox("Receipts", Mailbox::Archive),
+                            self.mailbox("Receipts", Mailbox::Receipts),
                         ]
                     ),
                     // ANCHOR_END: nav_section
@@ -238,10 +235,11 @@ enum PlannerCommand {
 impl Planner {
     // ANCHOR: Page
     fn page(&self, step: &Step) -> Page<PlannerCommand> {
-        match step {
-            Step::Trips => Page::new(t!("planner-trips"), text(t!("planner-all"))),
-            Step::Porto => Page::new(t!("planner-porto"), text(t!("planner-nights"))),
-        }
+        let (title, words) = match step {
+            Step::Trips => (t!("planner-trips"), t!("planner-all")),
+            Step::Porto => (t!("planner-porto"), t!("planner-nights")),
+        };
+        Page::new(title, text(words).padding(Space::Margin))
     }
     // ANCHOR_END: Page
 }
@@ -250,11 +248,9 @@ impl Component for Planner {
     type Command = PlannerCommand;
 
     fn view(&self) -> Element<PlannerCommand> {
-        col![
-            // ANCHOR: pages
-            pages(&self.path, PlannerCommand::Path, Self::page),
-            // ANCHOR_END: pages
-        ]
+        // ANCHOR: pages
+        pages(&self.path, PlannerCommand::Path, Self::page).into_element()
+        // ANCHOR_END: pages
     }
 
     fn run(&mut self, command: PlannerCommand, _cx: &mut Cx<Self>) {

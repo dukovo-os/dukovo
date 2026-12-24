@@ -3,7 +3,6 @@
 
 //! Keys: the ones people know from other apps, and ones they have to learn.
 
-use dukui::keys_label;
 use dukui::prelude::*;
 
 struct Memos {
@@ -24,16 +23,12 @@ impl Memos {
             [t!("jotting-new"), t!("jotting-find"), t!("jotting-rename"), t!("jotting-delete")];
         col![
             text(t!("jotting-keys")).group_header(),
-            dukui::layout::col(
-                names
-                    .into_iter()
-                    .zip(keys)
-                    .map(|(name, key)| row![text(name), spacer(), keys_label(key)])
-                    .collect::<Vec<_>>()
-            )
-            .spacing(Space::Related),
+            col(names.into_iter().zip(keys).map(|(name, key)| row![
+                text(name),
+                spacer(),
+                keys_label(key)
+            ])),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 }

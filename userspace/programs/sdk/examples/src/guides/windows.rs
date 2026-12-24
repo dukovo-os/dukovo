@@ -5,7 +5,6 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::task_dialog;
 use dukui::testing::{Ending, TestApp};
 
 struct Memos {
@@ -40,7 +39,6 @@ impl Component for Memos {
                 .on_cancel(MemoCommand::Keep)
         });
         row![button(MemoCommand::Open).primary(), button(MemoCommand::Ask)]
-            .spacing(Space::Related)
             .padding(Space::Margin)
             .dialog(question)
     }
@@ -63,6 +61,15 @@ impl Component for Memos {
         }
     }
     // ANCHOR_END: open
+
+    fn command_state(&self, command: &MemoCommand) -> CommandState {
+        match command {
+            MemoCommand::Open | MemoCommand::Ask if self.titles.is_empty() => {
+                CommandState::unavailable(t!("memo-none"))
+            }
+            _ => CommandState::available(),
+        }
+    }
 }
 
 struct Memo {
@@ -88,7 +95,6 @@ impl Component for Memo {
             text_area(&self.text, PageCommand::SetText).height(Length::Fill),
             button(PageCommand::Done),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
         .window_title(Text::data(&self.title))
     }

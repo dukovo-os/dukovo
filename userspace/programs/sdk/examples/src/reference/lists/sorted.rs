@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Keys, Sorted, list};
 
 use crate::shown;
 
@@ -51,7 +50,8 @@ enum AlarmCommand {
 impl Tasks {
     fn row(&self, id: &u32) -> Element<AlarmCommand> {
         let hour = self.due.get(id).copied().unwrap_or_default();
-        row![text(t!("alarm-at", task = *id, hour = hour))].padding(Space::Related)
+        let time = format::time(Time::new(hour, 0));
+        row![text(t!("alarm-at", task = *id, time = time))].padding(Space::Related)
     }
 }
 
@@ -79,7 +79,7 @@ fn sorted_picture() -> App {
 #[test]
 fn a_task_put_off_moves_down() {
     let mut app = TestApp::showing(Tasks::default());
-    app.expect(Role::ListItem, "Task 2 at 9:00");
-    app.double_click(Role::ListItem, "Task 2 at 9:00");
+    app.expect(Role::ListItem, "Task 2 at 09:00");
+    app.double_click(Role::ListItem, "Task 2 at 09:00");
     app.expect(Role::ListItem, "Task 2 at 10:00");
 }

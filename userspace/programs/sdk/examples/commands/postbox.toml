@@ -12,7 +12,7 @@ args = [{ name = "value", type = "section" }]
 value = "value"
 
 [types.mailbox]
-variants = ["inbox", "sent", "archive"]
+variants = ["inbox", "sent", "receipts"]
 
 [types.section]
 variants = ["general", "signature"]

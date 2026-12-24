@@ -5,7 +5,6 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::{Files, subscription};
 
 use crate::shown;
 
@@ -59,17 +58,14 @@ impl Component for Chores {
                 button(HouseworkCommand::Add),
                 button(HouseworkCommand::Clear),
                 button(HouseworkCommand::Remind),
-            ]
-            .spacing(Space::Related),
+            ],
             row![
                 button(HouseworkCommand::SignIn),
                 button(HouseworkCommand::Help),
                 button(HouseworkCommand::Save),
-            ]
-            .spacing(Space::Related),
+            ],
             self.list(),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

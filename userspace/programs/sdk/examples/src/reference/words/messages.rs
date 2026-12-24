@@ -43,7 +43,6 @@ impl Component for Shelf {
         // ANCHOR: contains
         let found = self.books.iter().filter(|book| contains(book, &self.search));
         // ANCHOR_END: contains
-        let found = found.map(|book| text(book).into_element());
         // ANCHOR: t
         let count = text(t!("words-books", count = self.books.len()));
         // ANCHOR_END: t
@@ -54,15 +53,13 @@ impl Component for Shelf {
         // ANCHOR_END: Text
         let failed = self.failed.as_ref().map(|error| text(error.reason()));
         col![
-            row![text(title).heading(), text(owner).caption(), text(maker).caption()]
-                .spacing(Space::Related),
+            row![text(title).heading(), text(owner).caption(), text(maker).caption()],
             search_field(&self.search, BooksCommand::Search),
-            col(found.collect::<Vec<_>>()),
+            col(found.map(text)),
             count,
             failed,
             button(BooksCommand::Borrow),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

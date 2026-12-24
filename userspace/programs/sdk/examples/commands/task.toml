@@ -12,7 +12,7 @@ args = [{ name = "value", type = "priority" }]
 value = "value"
 
 [commands.remind-me]
-description = "Reminds you when the task is due."
+description = "Reminds the person when the task is due."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 

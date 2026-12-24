@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Keys, TreeChildren, tree};
 
 use crate::shown;
 
@@ -19,8 +18,6 @@ impl Default for Folders {
         Folders { expanded: [1].into_iter().collect() }
     }
 }
-
-const NAMES: [&str; 5] = ["", "Inbox", "Receipts", "Travel", "Archive"];
 
 #[derive(Commands)]
 enum DriveCommand {
@@ -48,7 +45,13 @@ impl Folders {
     // ANCHOR_END: TreeChildren
 
     fn row(&self, folder: &u32) -> Element<DriveCommand> {
-        row![text(Text::data(NAMES.get(*folder as usize).copied().unwrap_or_default()))]
+        let name = match folder {
+            1 => "Inbox",
+            2 => "Receipts",
+            3 => "Travel",
+            _ => "Archive",
+        };
+        text(Text::data(name)).into_element()
     }
 }
 

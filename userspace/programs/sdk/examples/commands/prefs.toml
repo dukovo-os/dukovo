@@ -6,7 +6,7 @@ owner = "model"
 description = "Whether long lines wrap."
 args = [{ name = "value", type = "bool" }]
 value = "value"
-shortcut = ["Ctrl+Shift+W"]
+shortcut = ["Ctrl+Shift+L"]
 
 [commands.font-size]
 description = "The size of the text."
@@ -15,6 +15,6 @@ value = "value"
 range = "8..=72"
 
 [commands.wide-page]
-description = "The size of a page, which is part of the work."
+description = "Whether the page is wide. It is part of the work, so Ctrl+Z takes it back."
 args = [{ name = "value", type = "bool" }]
 value = "value"

@@ -6,7 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{TestApp, file_ref};
-use dukui::{Connection, Files, Subscription, subscription};
+use dukui::{Connection, Subscription};
 
 use crate::shown;
 
@@ -16,6 +16,7 @@ struct Inbox {
     archive: Option<FileRef>,
     letters: Vec<String>,
     offline: bool,
+    problem: Option<Text>,
 }
 
 #[derive(Commands)]
@@ -48,6 +49,7 @@ impl Component for Inbox {
         col![
             col(self.letters.iter().map(|letter| text(letter).key(letter.clone()))),
             self.offline.then(|| text(t!("inbox-offline"))),
+            self.problem.clone().map(text),
         ]
         .padding(Space::Margin)
     }
@@ -68,8 +70,11 @@ impl Component for Inbox {
     fn run(&mut self, command: InboxCommand, _cx: &mut Cx<Self>) {
         match command {
             InboxCommand::Open(folder) => self.folder = Some(folder),
-            InboxCommand::Found(Ok(letter)) => self.letters.push(letter.name()),
-            InboxCommand::Found(Err(_)) => {}
+            InboxCommand::Found(Ok(letter)) => {
+                self.letters.push(letter.name());
+                self.problem = None;
+            }
+            InboxCommand::Found(Err(error)) => self.problem = Some(error.reason()),
             InboxCommand::Connection(connection) => {
                 self.offline = connection == Connection::Offline;
             }

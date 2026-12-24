@@ -3,7 +3,6 @@
 
 //! Lists: rows that are read, and rows that are full of buttons.
 
-use dukui::command_bar;
 use dukui::prelude::*;
 
 #[derive(Clone, PartialEq)]

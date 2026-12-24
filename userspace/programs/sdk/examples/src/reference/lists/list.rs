@@ -6,7 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Keys, MarkKind, ScrollMark, Visible, list};
+use dukui::{MarkKind, Visible};
 
 use crate::shown;
 
@@ -58,22 +58,26 @@ impl Playlist {
     }
 
     // ANCHOR: MarkKind
+    /// Marks the song that plays on the scroll bar, by its title.
     fn marks(&self) -> Vec<ScrollMark<SongCommand>> {
-        self.playing.map(|id| ScrollMark::at_key(id, MarkKind::Match)).into_iter().collect()
+        let playing = self.songs.iter().filter(|song| Some(song.id) == self.playing);
+        let mark =
+            |song: &Song| ScrollMark::at_key(song.id, MarkKind::Label(Text::data(song.title)));
+        playing.map(mark).collect()
     }
     // ANCHOR_END: MarkKind
 
     // ANCHOR: Move
     // ANCHOR: Place
     fn move_songs(&mut self, moved: Move<u32>) {
-        let (mut taken, mut songs): (Vec<Song>, Vec<Song>) =
+        let (taken, mut songs): (Vec<Song>, Vec<Song>) =
             self.songs.drain(..).partition(|song| moved.keys.contains(&song.id));
         let at = match moved.to {
             Place::Before(id) => songs.iter().position(|song| song.id == id),
             _ => None,
         };
         let at = at.unwrap_or(songs.len());
-        songs.splice(at..at, taken.drain(..));
+        songs.splice(at..at, taken);
         self.songs = songs;
     }
     // ANCHOR_END: Place
@@ -98,10 +102,10 @@ impl Component for Playlist {
             .selection(&self.selected, SongCommand::Select)
             // ANCHOR_END: Selection
             .on_activate(SongCommand::Play)
+            // ANCHOR_END: list
             .reorder(SongCommand::Move)
             .on_visible(SongCommand::Show)
             .marks(Self::marks)
-            // ANCHOR_END: list
             .accessible_name(t!("song-songs"))
     }
 

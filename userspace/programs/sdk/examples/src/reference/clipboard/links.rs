@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::clipboard::{ClipboardData, PasteError, SECRET_EXPIRY};
 use dukui::prelude::*;
-use dukui::system::clipboard;
 use dukui::testing::TestApp;
 
 use crate::shown;
@@ -14,6 +13,7 @@ use crate::shown;
 #[derive(Default)]
 struct Links {
     saved: Vec<String>,
+    problem: Option<Text>,
 }
 
 #[derive(Commands)]
@@ -27,11 +27,11 @@ enum LinkCommand {
     /// Takes what was pasted.
     #[command(internal)]
     Pasted(Result<ClipboardData, PasteError>),
-    /// Reads the links the app comes with.
+    /// Reads the links of the app's own file.
     Import,
-    /// Takes the links a task read.
+    /// Takes the text a task read.
     #[command(internal)]
-    Imported(Carried<Vec<String>>),
+    Imported(Carried<std::io::Result<String>>),
 }
 
 impl Component for Links {
@@ -44,35 +44,41 @@ impl Component for Links {
             newest,
             row![button(LinkCommand::Add), button(LinkCommand::CopyNewest)],
             row![button(LinkCommand::CopyPassword), button(LinkCommand::Import)],
+            self.problem.clone().map(text),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
-    // ANCHOR: ClipboardData
-    // ANCHOR: PasteError
     fn run(&mut self, command: LinkCommand, cx: &mut Cx<Self>) {
+        self.problem = None;
         match command {
+            // ANCHOR: ClipboardData
             LinkCommand::CopyNewest => {
-                let link = self.saved.last().cloned().unwrap_or_default();
-                cx.copy(ClipboardData::text(link));
+                if let Some(link) = self.saved.last() {
+                    cx.copy(ClipboardData::text(link.clone()));
+                }
             }
-            LinkCommand::CopyPassword => cx.copy(ClipboardData::secret("correct horse")),
+            LinkCommand::CopyPassword => {
+                cx.copy(ClipboardData::secret("correct horse"));
+                cx.show_note(password_note());
+            }
             LinkCommand::Add => cx.paste(&[DataKind::Text], LinkCommand::Pasted),
             LinkCommand::Pasted(Ok(data)) => {
                 self.saved.extend(data.as_text().map(str::to_owned));
             }
-            LinkCommand::Pasted(Err(error)) => {
-                cx.show_note(Text::data(&error.to_string()));
-            }
-            // ANCHOR_END: PasteError
             // ANCHOR_END: ClipboardData
+            LinkCommand::Pasted(Err(error)) => self.problem = Some(paste_problem(error)),
             // ANCHOR: Carried
             LinkCommand::Import => {
-                let read = async { vec!["https://example.org/start".to_owned()] };
-                cx.spawn(read, LinkCommand::Imported);
+                let file = app::data_folder().join("links.txt");
+                // A command can be cloned and an `io::Error` cannot, so `Carried` holds it.
+                let read = || Carried::new(std::fs::read_to_string(file));
+                cx.spawn_blocking(read, LinkCommand::Imported);
             }
-            LinkCommand::Imported(links) => self.saved.extend(links.into_inner()),
+            LinkCommand::Imported(read) => match read.into_inner() {
+                Ok(text) => self.saved.extend(text.lines().map(str::to_owned)),
+                Err(error) => self.problem = Some(FileError::from(error).reason()),
+            },
             // ANCHOR_END: Carried
         }
     }
@@ -80,7 +86,7 @@ impl Component for Links {
     // ANCHOR: clipboard
     fn command_state(&self, command: &LinkCommand) -> CommandState {
         match command {
-            LinkCommand::Add => clipboard().paste_state(&[DataKind::Text]),
+            LinkCommand::Add => system::clipboard().paste_state(&[DataKind::Text]),
             LinkCommand::CopyNewest if self.saved.is_empty() => {
                 CommandState::unavailable(t!("link-none"))
             }
@@ -89,6 +95,17 @@ impl Component for Links {
     }
     // ANCHOR_END: clipboard
 }
+
+// ANCHOR: PasteError
+/// Why nothing was pasted, in words for the person.
+fn paste_problem(error: PasteError) -> Text {
+    match error {
+        PasteError::NothingFits => t!("link-paste-empty"),
+        PasteError::TooLarge => t!("link-paste-large"),
+        _ => t!("link-paste-failed"),
+    }
+}
+// ANCHOR_END: PasteError
 
 // ANCHOR: SECRET_EXPIRY
 /// What the app says after it copied a password.
@@ -112,8 +129,22 @@ fn a_pasted_link_can_be_copied_again() {
     app.click(Role::Button, "Copy newest");
     let copied = app.clipboard().and_then(|data| data.as_text().map(str::to_owned));
     assert_eq!(copied.as_deref(), Some("https://example.org"));
+}
+
+#[test]
+fn links_are_imported_from_the_app_s_file() -> std::io::Result<()> {
+    let mut app = TestApp::showing(Links::default());
+    std::fs::create_dir_all(app.data_folder())?;
+    std::fs::write(app.data_folder().join("links.txt"), "https://example.org/start\n")?;
     app.click(Role::Button, "Import links");
     app.settle();
     app.expect(Role::Label, "https://example.org/start");
-    assert_ne!(password_note(), t!("link-none"));
+    Ok(())
+}
+
+#[test]
+fn a_paste_that_fails_says_why() {
+    let mut app = TestApp::showing(Links::default());
+    app.run(LinkCommand::Pasted(Err(PasteError::TooLarge)));
+    app.expect(Role::Label, "The text on the clipboard is too long.");
 }

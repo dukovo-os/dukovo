@@ -5,4 +5,4 @@ app-name = Examples
 
 note-new = New note
 note-delete = Delete
-notes-none = There is no note
+notes-none = There are no notes.

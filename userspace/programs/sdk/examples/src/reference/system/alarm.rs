@@ -29,7 +29,6 @@ impl Component for Eggs {
 
     fn view(&self) -> Element<EggCommand> {
         col![button(EggCommand::Boil), self.ate.then(|| text(t!("egg-enjoy")))]
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 

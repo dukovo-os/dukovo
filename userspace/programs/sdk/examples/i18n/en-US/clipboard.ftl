@@ -10,7 +10,10 @@ link-count = { $count ->
     [one] { $count } link
    *[other] { $count } links
 }
-link-none = There is no link
+link-none = There are no links.
+link-paste-empty = The clipboard holds no text.
+link-paste-large = The text on the clipboard is too long.
+link-paste-failed = The clipboard could not be read.
 link-password-note = The password leaves the clipboard after { $seconds } seconds.
 
 board-todo = { $count ->
@@ -19,7 +22,6 @@ board-todo = { $count ->
    *[other] { $count } tasks to do
 }
 board-move-first = Finish first task
-board-first = Drag the first task
 board-done = { $count ->
     [0] Nothing is done
     [one] { $count } task done

@@ -51,7 +51,7 @@ for an app built in the tree.
 	image. A PNG icon needs Dukovo 1.1. Required, except for a bundle of
 	files.
 
-*sdk* = _"1.1"_
+*sdk* = _"1.0"_
 	The SDK the app is built with, which is the release of Dukovo it
 	belongs to. It becomes the manifest's *requires_os*, so that
 	*bundle*(1) refuses to install the app on an older release.
@@ -234,7 +234,7 @@ The rest of the manifest has no key here:
 id = "org.example.notes"
 name = "Notes"
 icon = "accessories-text-editor"
-sdk = "1.1"
+sdk = "1.0"
 
 [permissions]
 notifications = "Reminds you of a note on its day."

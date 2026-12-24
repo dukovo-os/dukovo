@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{card, text};
 
 use crate::shown;
 

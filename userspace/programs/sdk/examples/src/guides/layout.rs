@@ -5,7 +5,6 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::split;
 use dukui::testing::TestApp;
 
 use crate::shown;
@@ -50,19 +49,15 @@ impl Recipe {
             text(t!("dinner-title")).heading(),
             text(t!("dinner-serves", count = self.servings)).caption(),
             scroll(text(t!("dinner-steps"))).height(Length::Fill),
-            row![spacer(), button(DinnerCommand::Send), button(DinnerCommand::Keep).primary()]
-                .spacing(Space::Related),
+            row![spacer(), button(DinnerCommand::Send), button(DinnerCommand::Keep).primary()],
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
         .width(Length::Fill)
     }
     // ANCHOR_END: columns
 
     fn contents(&self) -> Element<DinnerCommand> {
-        col![text(t!("dinner-ingredients")), text(t!("dinner-method"))]
-            .spacing(Space::Related)
-            .padding(Space::Margin)
+        col![text(t!("dinner-ingredients")), text(t!("dinner-method"))].padding(Space::Margin)
     }
 }
 
@@ -82,7 +77,6 @@ impl Component for Facts {
                 [text(t!("facts-prepare")).caption(), text(t!("facts-ten"))],
                 [text(t!("facts-cook")).caption(), text(t!("facts-forty"))],
             ])
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 
@@ -132,7 +126,6 @@ fn styles<C: 'static>() -> Element<C> {
         text(t!("facts-forty")).caption(),
         text(t!("dinner-steps")).max_lines(2),
     ]
-    .spacing(Space::Related)
     .padding(Space::Margin)
 }
 // ANCHOR_END: text

@@ -2,5 +2,9 @@ format = 1
 prefix = "preferences"
 uses = ["cooking"]
 
-[commands.export]
-description = "Saves a shopping list beside the settings."
+[commands.save-list]
+description = "Keeps a shopping list beside the settings."
+
+[internal.saved]
+args = [{ name = "value", type = "native" }]
+value = "value"

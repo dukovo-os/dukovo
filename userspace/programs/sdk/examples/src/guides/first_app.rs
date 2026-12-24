@@ -43,10 +43,14 @@ impl Component for Toolbox {
         button(ToolCommand::Details).into_element()
     }
 
-    fn run(&mut self, ToolCommand::Details: ToolCommand, cx: &mut Cx<Self>) {
-        // ANCHOR: open_window
-        cx.open_window(Window::new(Details).min_size(320.0, 240.0).unique("details"));
-        // ANCHOR_END: open_window
+    fn run(&mut self, command: ToolCommand, cx: &mut Cx<Self>) {
+        match command {
+            ToolCommand::Details => {
+                // ANCHOR: open_window
+                cx.open_window(Window::new(Details).min_size(320.0, 240.0).unique("details"));
+                // ANCHOR_END: open_window
+            }
+        }
     }
 }
 

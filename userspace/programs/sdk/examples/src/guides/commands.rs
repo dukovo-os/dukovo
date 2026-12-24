@@ -4,11 +4,8 @@
 //! The counter of the guide to commands and menus.
 
 use dukui::access::Role;
-use dukui::menu::{ContextMenu, MenuBar, item, separator};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Model, ModelCx};
-use dukui::{command_bar, context_menu, menu, menu_bar};
 
 use crate::shown;
 
@@ -45,10 +42,8 @@ impl Component for Counter {
             command_bar![item(CounterCommand::Reset)],
             col![
                 text(t!("counter-count", count = self.count)).heading(),
-                row![button(CounterCommand::Decrement), button(CounterCommand::Increment)]
-                    .spacing(Space::Related),
+                row![button(CounterCommand::Decrement), button(CounterCommand::Increment)],
             ]
-            .spacing(Space::Related)
             .padding(Space::Margin)
             .context_menu(Self::count_menu),
         ]

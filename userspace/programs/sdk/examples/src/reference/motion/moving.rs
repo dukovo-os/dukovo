@@ -3,17 +3,20 @@
 
 //! Motion, by the packing list of a trip.
 
+use dukui::Frame;
 use dukui::access::Role;
 use dukui::motion::{Spring, ease};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Frame, card, col, progress, text};
 
 use crate::shown;
 
+const THINGS: [&str; 4] = ["Rain jacket", "Walking shoes", "Map", "Camera"];
+
+/// How many of the things are in the bag.
 #[derive(Default)]
 struct Packing {
-    items: Vec<u32>,
+    packed: usize,
 }
 
 #[derive(Commands)]
@@ -26,8 +29,8 @@ impl Component for Packing {
     type Command = LuggageCommand;
 
     fn view(&self) -> Element<LuggageCommand> {
-        let cards = self.items.iter().map(|item| {
-            card(text(t!("luggage-item", n = *item)))
+        let cards = THINGS[..self.packed].iter().map(|thing| {
+            card(text(Text::data(thing)))
                 .into_element()
                 // ANCHOR: Motion
                 // Glides to its new place when the list around it changes.
@@ -36,26 +39,35 @@ impl Component for Packing {
                 // ANCHOR: Transition
                 .transition(Transition::Fade.and(Transition::Grow))
                 // ANCHOR_END: Transition
-                .key(*item)
+                .key(*thing)
         });
-        col![
-            button(LuggageCommand::AddItem),
-            col(cards).spacing(Space::Related),
-            // ANCHOR: ease
-            // A third of the time has passed: most of the way is done.
-            progress(ease(1.0 / 3.0)).accessible_name(t!("luggage-done")),
-            // ANCHOR_END: ease
-        ]
-        .spacing(Space::Related)
-        .padding(Space::Margin)
+        col![button(LuggageCommand::AddItem), col(cards)].padding(Space::Margin)
     }
 
     fn run(&mut self, command: LuggageCommand, _cx: &mut Cx<Self>) {
         match command {
-            LuggageCommand::AddItem => self.items.push(self.items.len() as u32 + 1),
+            LuggageCommand::AddItem => self.packed += 1,
+        }
+    }
+
+    fn command_state(&self, command: &LuggageCommand) -> CommandState {
+        match command {
+            LuggageCommand::AddItem if self.packed == THINGS.len() => {
+                CommandState::unavailable(t!("luggage-full"))
+            }
+            LuggageCommand::AddItem => CommandState::available(),
         }
     }
 }
+
+// ANCHOR: ease
+/// How far a line that takes a second to draw is, `since` it began: most of
+/// it in the first third, and the rest slowly.
+#[allow(dead_code, reason = "a canvas calls it from its frames")]
+fn drawn(since: Duration) -> f64 {
+    ease(since.as_secs_f64())
+}
+// ANCHOR_END: ease
 
 // ANCHOR: Spring
 /// Moves a needle that a canvas draws, once a frame, toward `target`.
@@ -67,7 +79,7 @@ fn follow(needle: &mut Spring, target: f64, frame: Frame) -> f64 {
 
 #[dukui::preview]
 fn motion_picture() -> App {
-    shown(|| Packing { items: vec![1, 2] }, 240.0, 180.0)
+    shown(|| Packing { packed: 2 }, 240.0, 180.0)
 }
 
 #[dukui::preview]
@@ -80,5 +92,11 @@ fn a_new_thing_shows_in_the_list() {
     let mut app = TestApp::showing(Packing::default());
     app.click(Role::Button, "Add item");
     app.settle();
-    app.expect(Role::Label, "Thing 1");
+    app.expect(Role::Label, "Rain jacket");
+}
+
+#[test]
+fn most_of_a_line_is_drawn_in_the_first_third() {
+    assert!(drawn(Duration::from_millis(333)) > 0.6);
+    assert_eq!(drawn(Duration::from_secs(2)), 1.0);
 }

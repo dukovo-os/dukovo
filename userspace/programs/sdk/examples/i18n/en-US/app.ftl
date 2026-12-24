@@ -17,8 +17,8 @@ chore-count = { $count ->
    *[other] { $count } tasks to do
 }
 chore-finished = Finished { $title }
-chore-nothing-typed = Nothing is typed
-chore-none = There is no task
+chore-nothing-typed = Type the task first.
+chore-none = There are no tasks to do.
 chore-hint = What needs doing?
 
 shelf-add = Add book
@@ -41,9 +41,9 @@ folder-unread = { $count ->
    *[other] { $count } unread messages
 }
 
-cooking-metric = Metric
+cooking-metric = Metric units
 cooking-awake = Keep screen on
-preferences-export = Export shopping list
+preferences-save-list = Save shopping list
 
 feed-follow = Follow feed
 feed-none = No feed is open

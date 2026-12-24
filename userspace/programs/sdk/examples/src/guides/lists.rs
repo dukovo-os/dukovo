@@ -6,22 +6,23 @@
 use std::collections::BTreeMap;
 
 use dukui::access::Role;
-use dukui::menu::{ContextMenu, item};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Keys, Sorted, TreeChildren, context_menu, list, table, table_column, tree};
 
 use crate::shown;
 
 struct Pantry {
-    foods: BTreeMap<u32, (&'static str, u32)>,
-    order: Sorted<u32, (&'static str, u32)>,
+    /// The name of each food, and how many packets there are.
+    foods: BTreeMap<u32, (String, u32)>,
+    order: Sorted<u32, (String, u32)>,
     selection: Selection<u32>,
 }
 
 impl Default for Pantry {
     fn default() -> Pantry {
-        let foods = BTreeMap::from([(1, ("Rice", 2)), (2, ("Beans", 0)), (3, ("Oats", 1))]);
+        let foods = [("Rice", 2), ("Beans", 0), ("Oats", 1)];
+        let foods = foods.map(|(name, packets)| (name.to_owned(), packets));
+        let foods = (1..).zip(foods).collect();
         let mut pantry = Pantry { foods, order: Sorted::new(), selection: Selection::default() };
         pantry.sort();
         pantry
@@ -38,6 +39,9 @@ enum PantryCommand {
     /// Removes foods from the pantry.
     #[command(standard = Delete)]
     Delete { foods: Keys<u32> },
+    /// Fills the pantry as it was, for Undo.
+    #[command(internal)]
+    PutBack(BTreeMap<u32, (String, u32)>),
 }
 
 impl Pantry {
@@ -46,7 +50,7 @@ impl Pantry {
     /// places that item alone.
     fn sort(&mut self) {
         let foods = &self.foods;
-        self.order.rebuild(foods.keys(), |id| foods.get(id).map(|(name, _)| (*name, *id)));
+        self.order.rebuild(foods.keys(), |id| foods.get(id).map(|(name, _)| (name.clone(), *id)));
     }
 
     fn remove(&mut self, gone: &Keys<u32>) {
@@ -54,7 +58,8 @@ impl Pantry {
             self.foods.remove(id);
         }
         let foods = &self.foods;
-        self.order.update(gone.iter().copied(), |id| foods.get(id).map(|(name, _)| (*name, *id)));
+        let place = |id: &u32| foods.get(id).map(|(name, _)| (name.clone(), *id));
+        self.order.update(gone.iter().copied(), place);
     }
     // ANCHOR_END: sorted
 
@@ -63,12 +68,12 @@ impl Pantry {
     }
 
     fn name(&self, id: &u32) -> Text {
-        Text::data(self.foods[id].0)
+        Text::data(&self.foods[id].0)
     }
 
     fn row(&self, id: &u32) -> Element<PantryCommand> {
-        let (name, packets) = self.foods[id];
-        row![text(Text::data(name)), spacer(), text(t!("pantry-packets", count = packets))]
+        let (name, packets) = &self.foods[id];
+        row![text(name), spacer(), text(t!("pantry-packets", count = *packets))]
             .padding(Space::Related)
     }
 
@@ -103,12 +108,20 @@ impl Component for Pantry {
         match command {
             PantryCommand::Select(change) => self.selection.apply(change),
             PantryCommand::Use(food) => {
+                cx.undo(PantryCommand::PutBack(self.foods.clone()));
                 if let Some((_, packets)) = self.foods.get_mut(&food) {
                     *packets = packets.saturating_sub(1);
                 }
                 cx.reveal("foods", food);
             }
-            PantryCommand::Delete { foods } => self.remove(&foods),
+            PantryCommand::Delete { foods } => {
+                cx.undo(PantryCommand::PutBack(self.foods.clone()));
+                self.remove(&foods);
+            }
+            PantryCommand::PutBack(foods) => {
+                cx.undo(PantryCommand::PutBack(std::mem::replace(&mut self.foods, foods)));
+                self.sort();
+            }
         }
     }
 }
@@ -238,6 +251,8 @@ fn a_selected_food_is_deleted_and_the_rest_stay_in_order() {
     app.click(Role::ListItem, "Oats");
     app.press("Delete");
     app.expect_none(Role::ListItem, "Oats");
+    app.press("Ctrl+Z");
+    app.expect(Role::ListItem, "Oats");
 }
 
 #[test]

@@ -3,7 +3,6 @@
 
 //! Notifications: a title and a body that say what happened.
 
-use dukui::card;
 use dukui::prelude::*;
 
 struct Banner {

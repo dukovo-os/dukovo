@@ -4,7 +4,6 @@
 //! Empty places: what a window says before there is anything in it.
 
 use dukui::prelude::*;
-use dukui::status_page;
 
 struct Snapshots {
     wrong: bool,

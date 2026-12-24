@@ -11,8 +11,8 @@ description = "Asks whether to empty the list."
 flags = ["destructive"]
 description = "Empties the list."
 
-[commands.keep]
-description = "Keeps the list as it is."
+[commands.ask-rename]
+description = "Asks for a new name."
 
 [commands.name]
 flags = ["view"]
@@ -21,4 +21,6 @@ args = [{ name = "value", type = "string" }]
 value = "value"
 
 [commands.rename]
-description = "Names the list."
+description = "Gives the list the typed name."
+
+[internal.keep]

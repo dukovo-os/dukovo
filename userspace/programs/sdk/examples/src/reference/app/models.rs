@@ -64,10 +64,9 @@ impl Component for Reading {
         // The app's one shelf, which every window reads.
         let owned = Shared::<Shelf>::of_app().get().books.len();
         col![text(t!("shelf-owned", count = owned)), button(ShelfCommand::Add)]
-            // ANCHOR_END: Shared
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
+    // ANCHOR_END: Shared
 
     fn run(&mut self, command: ReadingCommand, _cx: &mut Cx<Self>) {
         match command {}
@@ -87,10 +86,9 @@ impl Component for Wishing {
         col![text(t!("shelf-wished", count = wished)), button(ShelfCommand::Add)]
             // The button's command goes to this window's own shelf.
             .model(&self.wishes)
-            // ANCHOR_END: Read
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
+    // ANCHOR_END: Read
 
     fn run(&mut self, command: WishingCommand, _cx: &mut Cx<Self>) {
         match command {}

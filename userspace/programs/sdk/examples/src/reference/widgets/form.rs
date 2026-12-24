@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{choice, form, section, text_field, toggle};
 
 use crate::shown;
 
@@ -34,7 +33,7 @@ enum TaskCommand {
     Title(String),
     /// Says how urgent the task is.
     Priority(Priority),
-    /// Reminds you when the task is due.
+    /// Reminds the person when the task is due.
     RemindMe(bool),
 }
 

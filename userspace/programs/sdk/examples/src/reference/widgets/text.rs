@@ -3,10 +3,10 @@
 
 //! Text, by a recipe and the steps a search found.
 
+use dukui::Mark;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Mark, text};
 
 use crate::shown;
 

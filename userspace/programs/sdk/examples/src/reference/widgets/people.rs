@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Presence, avatar, avatar_stack};
 
 use crate::shown;
 
@@ -33,7 +32,6 @@ impl Component for Thread {
             avatar_stack([&ada, &grace, &alan].map(|name| avatar(name, None))).most(2),
             // ANCHOR_END: avatar_stack
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

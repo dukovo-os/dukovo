@@ -14,3 +14,7 @@ args = [{ name = "foods", type = "keys", of = "u32" }]
 [internal.select]
 args = [{ name = "value", type = "native" }]
 value = "value"
+
+[internal.put-back]
+args = [{ name = "value", type = "native" }]
+value = "value"

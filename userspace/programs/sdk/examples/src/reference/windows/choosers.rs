@@ -11,14 +11,16 @@ use dukui::{OpenMany, OpenOne, SaveAs};
 #[derive(Default)]
 struct Album {
     photos: Vec<FileRef>,
+    folder: Option<FileRef>,
     cover: Option<FileRef>,
+    problem: Option<FileError>,
 }
 
 #[derive(Commands)]
 enum AlbumCommand {
     /// Asks for photos to add.
     Add,
-    /// Asks for the folder to read photos from.
+    /// Asks for the folder that keeps the album.
     Folder,
     /// Asks for a picture for the cover.
     Cover,
@@ -27,9 +29,18 @@ enum AlbumCommand {
     /// Takes the photos the person chose.
     #[command(internal)]
     Added(Option<Vec<FileRef>>),
-    /// Takes the file or the folder the person chose.
+    /// Takes the folder the person chose.
     #[command(internal)]
-    Chosen(Option<FileRef>),
+    FolderChosen(Option<FileRef>),
+    /// Takes the picture the person chose.
+    #[command(internal)]
+    CoverChosen(Option<FileRef>),
+    /// Writes the list to the file the person named.
+    #[command(internal)]
+    ExportTo(Option<FileRef>),
+    /// Takes how the writing went.
+    #[command(internal)]
+    Exported(Result<(), FileError>),
 }
 
 impl Component for Album {
@@ -38,11 +49,12 @@ impl Component for Album {
     fn view(&self) -> Element<AlbumCommand> {
         col![
             text(t!("album-count", count = self.photos.len())),
-            self.cover.as_ref().map(|file| text(Text::data(&file.name()))),
+            self.folder.as_ref().map(|file| text(t!("album-kept-in", name = file.name()))),
+            self.cover.as_ref().map(|file| text(t!("album-cover-is", name = file.name()))),
             row![button(AlbumCommand::Add), button(AlbumCommand::Folder)],
             row![button(AlbumCommand::Cover), button(AlbumCommand::Export)],
+            self.problem.as_ref().map(|error| text(error.reason())),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -52,13 +64,21 @@ impl Component for Album {
             // ANCHOR: FolderRequest
             AlbumCommand::Folder => {
                 let request = FolderRequest::new().title(t!("album-folder-title"));
-                cx.choose_folder(request, AlbumCommand::Chosen);
+                cx.choose_folder(request, AlbumCommand::FolderChosen);
             }
+            // `None` is a cancel, which keeps the folder chosen before.
+            AlbumCommand::FolderChosen(chosen) => self.folder = chosen.or(self.folder.take()),
             // ANCHOR_END: FolderRequest
-            AlbumCommand::Cover => cx.choose_file(one_photo(), AlbumCommand::Chosen),
-            AlbumCommand::Export => cx.save_file(list_file(), AlbumCommand::Chosen),
+            AlbumCommand::Cover => cx.choose_file(one_photo(), AlbumCommand::CoverChosen),
+            AlbumCommand::CoverChosen(chosen) => self.cover = chosen.or(self.cover.take()),
+            AlbumCommand::Export => cx.save_file(list_file(), AlbumCommand::ExportTo),
+            AlbumCommand::ExportTo(None) => {}
+            AlbumCommand::ExportTo(Some(file)) => {
+                let list: String = self.photos.iter().map(|photo| photo.name() + "\n").collect();
+                cx.spawn(async move { file.write(list).await }, AlbumCommand::Exported);
+            }
+            AlbumCommand::Exported(result) => self.problem = result.err(),
             AlbumCommand::Added(files) => self.photos.extend(files.unwrap_or_default()),
-            AlbumCommand::Chosen(file) => self.cover = file,
         }
     }
 }
@@ -87,4 +107,14 @@ fn chosen_photos_are_added() {
     app.click(Role::Button, "Add photos…");
     app.answer_file_chooser(["/photos/tram.jpg", "/photos/river.jpg"]);
     app.expect(Role::Label, "2 photos");
+}
+
+#[test]
+fn a_cancel_keeps_the_cover() {
+    let mut app = TestApp::showing(Album::default());
+    app.click(Role::Button, "Choose cover…");
+    app.answer_file_chooser(["/photos/tram.jpg"]);
+    app.expect(Role::Label, "Cover: tram.jpg");
+    app.run(AlbumCommand::CoverChosen(None));
+    app.expect(Role::Label, "Cover: tram.jpg");
 }

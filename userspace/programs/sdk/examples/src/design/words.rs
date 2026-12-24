@@ -4,7 +4,6 @@
 //! Words: what a person reads before they press a button.
 
 use dukui::prelude::*;
-use dukui::task_dialog;
 
 struct Lens {
     wrong: bool,

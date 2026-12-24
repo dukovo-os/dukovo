@@ -30,7 +30,7 @@ every command.
 ## What it fetches
 
 An SDK has the number of the Dukovo release it belongs to, and an app says
-which one it wants in `bundle.toml`: `sdk = "1.1"`. It runs on that release
+which one it wants in `bundle.toml`: `sdk = "1.0"`. It runs on that release
 and later ones. Each SDK is a few packages, fetched when first needed and
 listed in a signed index: a package that does not match it is thrown away.
 `dukovo` asks before it fetches, never needs an administrator, and never looks
@@ -38,7 +38,7 @@ for a newer SDK by itself.
 
 ```sh
 dukovo sdk list
-dukovo sdk install 1.1
+dukovo sdk install 1.0
 dukovo sdk remove --all
 ```
 
@@ -131,7 +131,7 @@ the tools and their bounds.
 ## Your Rust stays as it is
 
 `dukovo` asks rustup for the one nightly the SDK was built with, and makes a
-toolchain of its own from it, named `dukovo-1.1`. The `rust-toolchain.toml`
+toolchain of its own from it, named `dukovo-1.0`. The `rust-toolchain.toml`
 of a new project names it, so Cargo and your editor use it in that folder
 alone. An app's `Cargo.toml` and `Cargo.lock` name what crates.io has, and
 the crates that need a change to run on Dukovo come from the SDK when

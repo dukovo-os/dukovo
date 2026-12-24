@@ -4,7 +4,6 @@
 //! A canvas with its own marks, by a map of the stops of a walk.
 
 use dukui::access::Role;
-use dukui::layout::{Circle, Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::widget::PenGesture;
@@ -21,7 +20,7 @@ enum WalkCommand {
     /// Adds a stop.
     Add,
     /// Removes the last stop.
-    Undo,
+    RemoveLast,
     #[command(internal)]
     Stop(Point),
 }
@@ -31,7 +30,7 @@ fn draw(stops: &[Point], painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>) {
     for stop in stops {
         painter.fill(&Circle::new(*stop, 6.0), cx.color(Token::Accent));
     }
-    let count = format!("{}", stops.len());
+    let count = stops.len().to_string();
     cx.text(painter, &count, &TextStyle::caption(), Point::new(8.0, 8.0), cx.color(Token::Text));
 }
 // ANCHOR_END: CanvasCx
@@ -55,8 +54,9 @@ impl Component for Walk {
         // ANCHOR: double_tap_at
         // ANCHOR: pen_gesture
         let taps: Gesture<WalkCommand> = double_tap_at(WalkCommand::Stop);
-        let squeeze =
-            pen_gesture(|gesture| (gesture == PenGesture::Squeeze).then_some(WalkCommand::Undo));
+        let squeeze = pen_gesture(|gesture| {
+            (gesture == PenGesture::Squeeze).then_some(WalkCommand::RemoveLast)
+        });
         let map = canvas(move |painter, cx| draw(&stops, painter, cx))
             .gesture(taps)
             .gesture(squeeze)
@@ -68,8 +68,7 @@ impl Component for Walk {
         // ANCHOR_END: double_tap_at
         // ANCHOR_END: Gesture
         // ANCHOR_END: canvas
-        col![map, row![button(WalkCommand::Add), button(WalkCommand::Undo)]]
-            .spacing(Space::Related)
+        col![map, row![button(WalkCommand::Add), button(WalkCommand::RemoveLast)]]
             .padding(Space::Margin)
     }
 
@@ -79,7 +78,9 @@ impl Component for Walk {
                 let step = self.stops.len() as f64;
                 self.stops.push(Point::new(30.0 + 50.0 * step, 70.0));
             }
-            WalkCommand::Undo => drop(self.stops.pop()),
+            WalkCommand::RemoveLast => {
+                self.stops.pop();
+            }
             WalkCommand::Stop(at) => self.stops.push(at),
         }
     }
@@ -98,6 +99,8 @@ fn canvas_picture() -> App {
 #[test]
 fn a_stop_added_to_the_map_can_be_found() {
     let mut app = TestApp::showing(walk());
-    app.click(Role::Button, "Add");
+    app.click(Role::Button, "Add stop");
     app.expect(Role::Image, "Stop 4");
+    app.click(Role::Button, "Remove stop");
+    app.expect_none(Role::Image, "Stop 4");
 }

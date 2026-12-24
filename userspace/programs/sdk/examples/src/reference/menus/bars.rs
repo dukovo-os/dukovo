@@ -6,8 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{CommandBar, InfoKind, IntoBarEntries};
-use dukui::{command_bar, info_bar, status_bar};
+use dukui::{CommandBar, IntoBarEntries};
 
 use crate::shown;
 

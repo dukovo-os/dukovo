@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 plant-remind = Remind me
-plant-forget = Forget it
+plant-forget = Cancel reminder
 plant-watered = Watered
 plant-title = Water the plants
 plant-thanks = The plants are happy
 
 shop-near = Find shops
-shop-settings = Open Settings
+shop-settings = Open settings
 shop-why = To list the shops near you.
+shop-looking = Looking for shops near you…
 shop-not-asked = Your location is not shared.
 shop-no = Location is off for this app.
 

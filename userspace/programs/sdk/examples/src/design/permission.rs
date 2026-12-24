@@ -28,7 +28,6 @@ impl Bakery {
                 text(t!("bakery-blocked-detail")),
                 button(BakeryCommand::Allow).primary(),
             ]
-            .spacing(Space::Related)
             .padding(Space::Margin);
         }
         col![
@@ -40,10 +39,8 @@ impl Bakery {
                     .accessible_name(t!("bakery-town"))
                     .width(Length::Fill),
                 button(BakeryCommand::Search).primary(),
-            ]
-            .spacing(Space::Related),
+            ],
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 }

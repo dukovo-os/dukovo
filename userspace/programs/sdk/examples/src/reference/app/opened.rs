@@ -3,6 +3,7 @@
 
 //! What an app is opened with and who asked, by a reader of feeds.
 
+use dukui::ClientName;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
@@ -29,11 +30,10 @@ impl Component for Feeds {
 
     fn view(&self) -> Element<FeedCommand> {
         let address = match &self.address {
-            Some(address) => text(Text::data(&address.to_string())),
+            Some(address) => text(Text::data(address.as_str())),
             None => text(t!("feed-none")),
         };
         col![address, self.asked_by.clone().map(text), button(FeedCommand::Follow)]
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 
@@ -59,7 +59,7 @@ impl Component for Feeds {
 }
 
 // ANCHOR: ClientName
-fn client_line(client: &dukui::ClientName) -> Text {
+fn client_line(client: &ClientName) -> Text {
     t!("feed-followed-by", client = client.name())
 }
 // ANCHOR_END: ClientName

@@ -32,7 +32,7 @@ The room between things says what belongs together. A person sees the groups of 
 
 ## One main button
 
-Mark the button that most people want with `.primary()`. DukUI draws it as the default button, which Enter presses. End a form with `button_row![..]`, which orders the buttons as the desktop style does.
+Mark the button that most people want with `.primary()`. DukUI draws it as the default button, and Enter presses it in a dialog. End a form with `button_row![..]`, which orders the buttons as the desktop style does.
 
 ## Let the layout stretch
 
@@ -51,5 +51,5 @@ Previews are also shown 400 points wide and with text at 200 percent. Look at bo
 ## More
 
 - [Layout](page:guides/layout)
-- [form](page:guides/forms)
+- [Forms](page:guides/forms)
 - [Space](reference:Space)

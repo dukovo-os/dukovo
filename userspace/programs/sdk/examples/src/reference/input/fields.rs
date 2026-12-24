@@ -6,7 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{Capitalize, SubmitLabel, col, text_field};
+use dukui::{Capitalize, SubmitLabel};
 
 use crate::shown;
 
@@ -30,7 +30,7 @@ impl Component for Address {
     type Command = AddressCommand;
 
     fn view(&self) -> Element<AddressCommand> {
-        col![
+        form![
             // ANCHOR: Capitalize
             text_field(&self.city, AddressCommand::City).capitalize(Capitalize::Words),
             // ANCHOR_END: Capitalize
@@ -43,7 +43,6 @@ impl Component for Address {
                 .on_submit(AddressCommand::Find),
             // ANCHOR_END: SubmitLabel
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -62,7 +61,7 @@ fn a_trip() -> Address {
 
 #[dukui::preview]
 fn capitalize_picture() -> App {
-    shown(a_trip, 240.0, 120.0)
+    shown(a_trip, 380.0, 100.0)
 }
 
 #[dukui::preview]

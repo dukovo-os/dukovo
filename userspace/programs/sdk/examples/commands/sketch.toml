@@ -1,7 +1,7 @@
 format = 1
 prefix = "sketch"
 
-[commands.undo]
+[commands.remove-last]
 description = "Takes the last dot away."
 
 [commands.switch-tool]

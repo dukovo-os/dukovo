@@ -6,7 +6,7 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{ColumnLayout, MOST_SORTS, Sorts, table, table_column, table_copy};
+use dukui::{ColumnLayout, MOST_SORTS, table_copy};
 
 use crate::shown;
 
@@ -19,7 +19,7 @@ enum By {
 #[derive(Clone, PartialEq)]
 struct Document {
     name: &'static str,
-    size: u32,
+    size: u64,
 }
 
 struct Documents {
@@ -31,9 +31,9 @@ struct Documents {
 impl Default for Documents {
     fn default() -> Documents {
         let files = vec![
-            Document { name: "Boarding pass", size: 84 },
-            Document { name: "Hotel", size: 212 },
-            Document { name: "Train tickets", size: 130 },
+            Document { name: "Boarding pass", size: 84_000 },
+            Document { name: "Hotel", size: 212_000 },
+            Document { name: "Train tickets", size: 130_000 },
         ];
         Documents { files, sorts: Sorts::by(By::Name), layout: ColumnLayout::new() }
     }
@@ -93,7 +93,7 @@ impl Component for Documents {
                 .required(),
                 // ANCHOR_END: table_column
                 table_column(t!("documents-size"), |_: &Self, file: &Document| {
-                    text(t!("documents-kilobytes", count = file.size))
+                    text(format::bytes(file.size))
                 })
                 .id("size")
                 .sort_key(By::Size)
@@ -101,7 +101,7 @@ impl Component for Documents {
                 .cell_align(Align::End),
             ],
         )
-        .key_by(|file: &Document| file.name.to_owned())
+        .key_by(|file: &Document| file.name)
         // ANCHOR: Sort
         .sort(self.sorts, DocumentCommand::Sort)
         // ANCHOR_END: Sort
@@ -156,6 +156,7 @@ fn column_layout_picture() -> App {
 fn a_click_on_a_header_sorts_by_it() {
     let mut app = TestApp::showing(Documents::default());
     app.click(Role::ColumnHeader, "Size");
+    let mut top = |name| app.find(Role::RowHeader, name).place().map(|[_, top, ..]| top);
+    assert!(top("Train tickets") < top("Hotel"));
     assert_eq!(kept(&Sorts::by(By::Size)), [By::Size]);
-    app.expect(Role::Cell, "212 kB");
 }

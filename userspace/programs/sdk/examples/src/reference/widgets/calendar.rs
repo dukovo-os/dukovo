@@ -4,7 +4,6 @@
 //! The month of a task list, with a dot under the days that have work.
 
 use dukui::access::Role;
-use dukui::calendar;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 

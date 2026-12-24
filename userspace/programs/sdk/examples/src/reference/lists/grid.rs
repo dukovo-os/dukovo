@@ -4,7 +4,6 @@
 //! A grid list, by the albums of a photo library.
 
 use dukui::access::Role;
-use dukui::grid_list;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 

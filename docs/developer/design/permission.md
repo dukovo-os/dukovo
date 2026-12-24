@@ -22,11 +22,11 @@ Write what the person gets, not what the program does. Ask for nothing the app d
 
 ## When Dukovo asks
 
-Dukovo grants some permissions at install, such as network access. It asks about others, such as a folder of the person's, the first time the app wants them, at the console. The person allows it once, always or not at all, and takes it back with `bundle revoke`.
+Dukovo grants some permissions at install, such as network access. It asks about others, such as a folder of the person's, the first time an app that names them runs. The question shows at the system's own prompt, which a person at the desktop reaches with Ctrl+Alt+Delete, so no app can fake it. They allow it once, always or not at all, and take it back with `bundle revoke`.
 
 ## Ask at the moment of need
 
-Ask when the person does the thing that needs it, never when the app starts. `cx.request_permission` takes a request with a reason. A request made from inside the app shows no question on Dukovo today: it is answered with the present state, which is `NotAsked` for every kind but notifications. Treat that like a refusal.
+Ask when the person does the thing that needs it, never when the app starts. `cx.request_permission` takes a request with a reason. `dukovo preview` shows the question. On a Dukovo such a request shows none: it is answered with the present state, which is `NotAsked` for every kind but notifications. Treat that like a refusal.
 
 ## Work without it
 

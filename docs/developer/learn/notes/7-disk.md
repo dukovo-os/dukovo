@@ -46,6 +46,9 @@ another thread and sends the result back as a command:
 {{#include step-7/src/main.rs:save}}
 ```
 
+A command that carries a value of any type, such as the notes that were read,
+holds it in a `Carried`. `into_inner` takes the value out again.
+
 `app::data_folder` needs no permission. `.latest(note)` lets a newer write of a
 note replace one that waits.
 
@@ -96,7 +99,8 @@ Two windows would each hold their own notes and write over each other's files.
 
 ## Try it
 
-Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Make a note, close the
-window and run the app again: the note is there.
+Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Make a note and
+close the app's window, but leave the test machine's window open, since the
+machine starts as new each time. Run `dukovo run` again: the note is there.
 
 Next: [8. Tests](8-tests.md).

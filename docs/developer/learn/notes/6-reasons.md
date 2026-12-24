@@ -49,8 +49,8 @@ the column's width.
 {{#include step-6/i18n/en-US/main.ftl}}
 ```
 
-The keys start with `notes-`, the app's own prefix, which keeps them apart from
-other messages.
+The name of each message starts with `notes-`, the app's own prefix, which keeps
+it apart from other messages.
 
 ![The app with one note selected and Delete available](picture:docs/developer/learn/notes/step-6/src/main.rs#library)
 
@@ -60,7 +60,7 @@ Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. The editor's place says
 "Pick a note, or make a new one". Delete is dimmed: rest the pointer on it to
 read why. Make a note and Delete becomes available.
 
-[Command state](../../../handbook/src/dukui-components.md) also covers
-`CommandState::gone`, for a command whose subject no longer exists.
+[When a command cannot be used](../../../handbook/src/dukui-commands.md#when-a-command-cannot-be-used)
+also covers `CommandState::gone`, for a command whose subject does not exist.
 
 Next: [7. Files](7-disk.md).

@@ -45,12 +45,14 @@ fn copy(progress: &Progress) -> u32 {
 }
 // ANCHOR_END: Progress
 
+// ANCHOR: Priority
 // ANCHOR: Spawning
 /// Sets what every copy of an import has in common.
 fn quietly(task: &mut Spawning<'_, ImportCommand>) {
     task.priority(Priority::Utility).on_progress(ImportCommand::Reported);
 }
 // ANCHOR_END: Spawning
+// ANCHOR_END: Priority
 
 impl Component for Import {
     type Command = ImportCommand;
@@ -60,25 +62,19 @@ impl Component for Import {
             progress(self.done).accessible_name(t!("import-progress")),
             self.status.clone().map(text),
             (self.found > 0).then(|| text(t!("import-seen", count = self.found))),
-            row![button(ImportCommand::Start).primary(), button(ImportCommand::Stop)]
-                .spacing(Space::Related),
+            row![button(ImportCommand::Start).primary(), button(ImportCommand::Stop)],
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
     fn run(&mut self, command: ImportCommand, cx: &mut Cx<Self>) {
         match command {
             ImportCommand::Start => {
-                // ANCHOR: Priority
-                // ANCHOR: TaskEnd
                 let mut task = cx.spawn_blocking_with_progress(
                     |progress| copy(&progress),
                     ImportCommand::Copied,
                 );
                 quietly(task.replacing("copy").on_end(ImportCommand::Ended));
-                // ANCHOR_END: TaskEnd
-                // ANCHOR_END: Priority
                 // ANCHOR: Sender
                 let sender = cx.sender();
                 // A thread of the app's own, or a library's callback.
@@ -93,14 +89,14 @@ impl Component for Import {
             }
             // ANCHOR_END: Report
             ImportCommand::Found(count) => self.found = count,
+            // ANCHOR: TaskEnd
+            ImportCommand::Ended(TaskEnd::Canceled(reason)) => self.status = Some(reason),
+            // A newer copy replaced it and reports by itself.
+            ImportCommand::Ended(_) => {}
+            // ANCHOR_END: TaskEnd
             ImportCommand::Copied(count) => {
                 self.done = 1.0;
                 self.status = Some(t!("import-done", count = count));
-            }
-            ImportCommand::Ended(end) => {
-                if let TaskEnd::Canceled(reason) = end {
-                    self.status = Some(reason);
-                }
             }
         }
     }

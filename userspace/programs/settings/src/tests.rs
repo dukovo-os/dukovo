@@ -156,6 +156,18 @@ impl Stage {
     }
 
     fn go(&mut self, page: &str) {
+        // The list of pages is higher than the window, and scrolls.
+        let low = |app: &mut TestApp, role, name| {
+            let [_, y, _, height] = app.find(role, name).place().unwrap();
+            y + height
+        };
+        let below =
+            low(&mut self.app, Role::TreeItem, page) - low(&mut self.app, Role::Window, "Settings");
+        if below > 0 {
+            // It stands still at its end, past which a touchpad pulls it.
+            self.app.scroll(Role::TreeItem, "System", Vector::new(0.0, f64::from(below)));
+            self.app.settle();
+        }
         self.app.click(Role::TreeItem, page);
         self.app.settle();
     }
@@ -3036,7 +3048,7 @@ fn a_person_who_may_not_change_the_power_mode_sees_it_dimmed_with_why() {
 }
 
 #[test]
-fn the_window_opens_high_enough_for_every_page_in_its_tree() {
+fn the_window_opens_with_every_group_of_its_tree_open() {
     let folder = Folder::with("", "");
     let mut app = TestApp::new(app(folder.files(), false));
     app.settle();

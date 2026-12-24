@@ -42,7 +42,6 @@ impl Component for Chores {
             count_line(self.open.len()),
             row![button(ChoreCommand::Add).primary(), button(ChoreCommand::Finish)],
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -59,7 +58,10 @@ impl Component for Chores {
                 cx.offer_undo(t!("chore-finished", title = done.as_str()));
                 cx.undo(ChoreCommand::Reopen(done));
             }
-            ChoreCommand::Reopen(title) => self.open.insert(0, title),
+            ChoreCommand::Reopen(title) => {
+                self.open.insert(0, title);
+                cx.undo(ChoreCommand::Finish);
+            }
         }
     }
     // ANCHOR_END: Cx
@@ -99,4 +101,6 @@ fn a_typed_task_can_be_finished() {
     app.expect(Role::Label, "1 task to do");
     app.click(Role::Button, "Finish task");
     app.expect(Role::Label, "No tasks to do");
+    app.press("Ctrl+Z");
+    app.expect(Role::Label, "1 task to do");
 }

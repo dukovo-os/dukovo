@@ -4,7 +4,7 @@ prefix = "walk"
 [commands.add]
 description = "Adds a stop."
 
-[commands.undo]
+[commands.remove-last]
 description = "Removes the last stop."
 
 [internal.stop]

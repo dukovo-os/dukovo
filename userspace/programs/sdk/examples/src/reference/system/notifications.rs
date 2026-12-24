@@ -34,12 +34,9 @@ impl Component for Plants {
             row![button(PlantCommand::Remind), button(PlantCommand::Forget)],
             self.watered.then(|| text(t!("plant-thanks"))),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
-    // ANCHOR: Notification
-    // ANCHOR: NotificationKey
     fn run(&mut self, command: PlantCommand, cx: &mut Cx<Self>) {
         match command {
             PlantCommand::Remind => cx.notify(reminder(cx.today())),
@@ -47,38 +44,31 @@ impl Component for Plants {
             PlantCommand::Watered => self.watered = true,
         }
     }
-    // ANCHOR_END: NotificationKey
-    // ANCHOR_END: Notification
 }
 
-/// The one key of the reminder, so that a new one replaces it.
+// ANCHOR: NotificationKey
+/// The one key of the reminder: a new reminder replaces the one before, and
+/// `cx.withdraw(key())` takes it back.
 fn key() -> NotificationKey {
     "water".into()
 }
+// ANCHOR_END: NotificationKey
 
-// ANCHOR: NotifyAt
+// ANCHOR: Notification
 // ANCHOR: Recurrence
 // ANCHOR: LockScreen
 fn reminder(today: Date) -> Notification<PlantCommand> {
-    let notification = Notification::new(t!("plant-title"))
+    Notification::new(t!("plant-title"))
         .id(key())
+        .at_local(today, Time::new(18, 0))
         .repeat(Recurrence::Weekly(vec![Weekday::Saturday]))
         .urgency(Urgency::Low)
         .lock_screen(LockScreen::TitleOnly)
-        .action(PlantCommand::Watered);
-    schedule(notification, NotifyAt::Local(today, Time::new(18, 0)))
+        .action(PlantCommand::Watered)
 }
 // ANCHOR_END: LockScreen
 // ANCHOR_END: Recurrence
-
-fn schedule<C: Commands>(notification: Notification<C>, when: NotifyAt) -> Notification<C> {
-    match when {
-        NotifyAt::Now => notification,
-        NotifyAt::Instant(instant) => notification.at(instant),
-        NotifyAt::Local(date, time) => notification.at_local(date, time),
-    }
-}
-// ANCHOR_END: NotifyAt
+// ANCHOR_END: Notification
 
 #[dukui::preview]
 fn notification_picture() -> App {
@@ -88,9 +78,14 @@ fn notification_picture() -> App {
 #[test]
 fn the_reminder_s_button_says_the_plants_are_watered() {
     let mut app = TestApp::showing(Plants::default());
+    app.set_now("2026-06-12T09:00:00Z".parse().expect("an instant"));
     app.click(Role::Button, "Remind me");
     let posted = app.notifications();
     assert_eq!(posted[0].title(), "Water the plants");
+    // ANCHOR: NotifyAt
+    let day = Date::new(2026, 6, 12).expect("June has a 12th");
+    assert_eq!(posted[0].at(), NotifyAt::Local(day, Time::new(18, 0)));
+    // ANCHOR_END: NotifyAt
     // The reminder is for a Saturday evening, within a week.
     app.advance(Duration::from_hours(8 * 24));
     app.press_notification("water", Some("Watered"));

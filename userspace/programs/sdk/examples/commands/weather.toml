@@ -5,6 +5,6 @@ prefix = "weather"
 description = "Fetches the forecast."
 uses = ["network.outbound"]
 
-[internal.fetched]
+[internal.allowed]
 args = [{ name = "value", type = "native" }]
 value = "value"

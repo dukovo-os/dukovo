@@ -5,10 +5,7 @@
 
 use dukui::access::Role;
 use dukui::clipboard::ClipboardData;
-use dukui::format::{
-    DurationStyle, date, duration, in_words, month_day, month_year, relative, time,
-    time_with_seconds, weekday,
-};
+use dukui::format::DurationStyle;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
@@ -17,6 +14,8 @@ use crate::shown;
 struct Flight {
     day: Date,
     leaves: Time,
+    /// What `cx.now()` said last.
+    now: DateTime,
 }
 
 #[derive(Commands)]
@@ -27,9 +26,10 @@ enum FlightCommand {
 
 impl Flight {
     // ANCHOR: in_words
-    /// The clipboard takes words, in the language of now.
+    /// The clipboard takes a `String`: the time as the person's language
+    /// writes it.
     fn copy_time(&self, cx: &mut Cx<Self>) {
-        cx.copy(ClipboardData::text(in_words(&time(self.leaves))));
+        cx.copy(ClipboardData::text(format::in_words(&format::time(self.leaves))));
     }
     // ANCHOR_END: in_words
 }
@@ -38,41 +38,39 @@ impl Component for Flight {
     type Command = FlightCommand;
 
     fn view(&self) -> Element<FlightCommand> {
-        let landed = self.day.at(self.leaves);
         col![
             // ANCHOR: month_year
-            text(month_year(self.day)).heading(),
+            text(format::month_year(self.day)).heading(),
             // ANCHOR_END: month_year
             // ANCHOR: date
             // ANCHOR: DateStyle
-            text(date(self.day, DateStyle::Long)),
+            text(format::date(self.day, DateStyle::Long)),
             // ANCHOR_END: DateStyle
             // ANCHOR_END: date
             // ANCHOR: month_day
-            text(month_day(self.day)),
+            text(format::month_day(self.day)),
             // ANCHOR_END: month_day
             // ANCHOR: weekday
             // ANCHOR: Width
-            text(weekday(self.day.weekday(), Width::Long)),
+            text(format::weekday(self.day.weekday(), Width::Long)),
             // ANCHOR_END: Width
             // ANCHOR_END: weekday
             // ANCHOR: time
-            text(time(self.leaves)),
+            text(format::time(self.leaves)),
             // ANCHOR_END: time
             // ANCHOR: time_with_seconds
-            text(time_with_seconds(self.leaves)),
+            text(format::time_with_seconds(self.leaves)),
             // ANCHOR_END: time_with_seconds
             // ANCHOR: duration
             // ANCHOR: DurationStyle
-            text(duration(Duration::from_mins(135), DurationStyle::Spoken)),
+            text(format::duration(Duration::from_mins(135), DurationStyle::Spoken)),
             // ANCHOR_END: DurationStyle
             // ANCHOR_END: duration
             // ANCHOR: relative
-            text(relative(landed, landed.plus(Duration::from_hours(3)))),
+            text(format::relative(self.day.at(self.leaves), self.now)),
             // ANCHOR_END: relative
             button(FlightCommand::CopyTime),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -85,12 +83,12 @@ impl Component for Flight {
 
 fn flight() -> Flight {
     let day = Date::new(2026, 6, 12).expect("June has a 12th");
-    Flight { day, leaves: Time::new(15, 30) }
+    Flight { day, leaves: Time::new(15, 30), now: day.at(Time::new(18, 30)) }
 }
 
 #[dukui::preview]
 fn date_picture() -> App {
-    shown(flight, 280.0, 320.0)
+    shown(flight, 280.0, 270.0)
 }
 
 #[test]

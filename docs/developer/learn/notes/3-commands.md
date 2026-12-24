@@ -21,16 +21,16 @@ the File and Edit menus.
 ## The state
 
 ```rust
-{{#include step-3/src/main.rs:imports}}
-```
-
-```rust
 {{#include step-3/src/main.rs:state}}
 ```
 
 `last` makes sure that a new note never takes the number of an earlier one.
 
 ## Buttons and menus
+
+```rust
+{{#include step-3/src/main.rs:imports}}
+```
 
 ```rust
 {{#include step-3/src/main.rs:menus}}
@@ -80,7 +80,7 @@ Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Press Ctrl+N: a note called
 "Untitled" appears. Press Delete and it is gone. Open the File and Edit menus to
 find both commands with their keys.
 
-[Components and commands](../../../handbook/src/dukui-components.md) covers
-commands in full.
+[Commands and menus](../../../handbook/src/dukui-commands.md) covers commands in
+full.
 
 Next: [4. An editor](4-editor.md).

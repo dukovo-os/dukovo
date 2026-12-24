@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::toggle;
 
 use crate::shown;
 
@@ -43,7 +42,6 @@ impl Component for Sharing {
             toggle(self.favorites, SharingCommand::FavoritesOnly).as_button(),
             // ANCHOR_END: toggle
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

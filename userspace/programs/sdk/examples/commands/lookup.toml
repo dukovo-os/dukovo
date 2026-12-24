@@ -22,7 +22,7 @@ args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.dish-came]
-args = [{ name = "value", type = "native" }]
+args = [{ name = "value", type = "option", of = "string" }]
 value = "value"
 
 [internal.arrived]

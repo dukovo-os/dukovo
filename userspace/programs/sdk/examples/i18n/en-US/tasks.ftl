@@ -5,8 +5,14 @@ import-start = Start
 import-stop = Stop
 import-progress = Import
 import-copying = Copying photo { $photo } of 40
-import-seen = { $count } photos on the camera
-import-done = Copied { $count } photos
+import-seen = { $count ->
+    [one] { $count } photo on the camera
+   *[other] { $count } photos on the camera
+}
+import-done = { $count ->
+    [one] Copied { $count } photo
+   *[other] Copied { $count } photos
+}
 
 radio-add = Add
 radio-songs = { $count ->

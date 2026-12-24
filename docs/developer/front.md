@@ -5,8 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Write an app for Dukovo
 
-In Rust, on the computer you have. Two commands bring you to a running app,
-and it shows each change as you save it.
+In Rust, on the computer you have. `dukovo new` makes a running app, and
+`dukovo preview` shows each change as you save it.
 
 ```sh
 # Linux, macOS or Windows, with Rust

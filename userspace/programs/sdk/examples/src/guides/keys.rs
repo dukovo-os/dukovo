@@ -32,10 +32,7 @@ enum CardsCommand {
     Next,
     /// Says how hard the card was.
     #[command(bind("Ctrl+1", 1), bind("Ctrl+2", 2), bind("Ctrl+3", 3))]
-    Rate(u8),
-    /// Moves the dial by a step.
-    #[command(internal)]
-    Dial(u8),
+    Rate(#[command(range = 1..=3)] u8),
 }
 // ANCHOR_END: commands
 
@@ -51,10 +48,9 @@ impl Component for Cards {
         col![
             text(Text::data(if self.turned { back } else { front })).heading(),
             text_field(&self.typed, CardsCommand::Answer).id("answer"),
-            row![button(CardsCommand::Turn), button(CardsCommand::Next)].spacing(Space::Related),
+            row![button(CardsCommand::Turn), button(CardsCommand::Next)],
             self.dial(),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
     // ANCHOR_END: order
@@ -71,7 +67,7 @@ impl Component for Cards {
                 cx.focus("answer");
             }
             // ANCHOR_END: focus
-            CardsCommand::Rate(level) | CardsCommand::Dial(level) => self.level = level,
+            CardsCommand::Rate(level) => self.level = level,
         }
     }
 
@@ -100,8 +96,8 @@ impl Cards {
                 return None;
             }
             match event.code() {
-                KeyCode::ArrowLeft => Some(CardsCommand::Dial(level.saturating_sub(1).max(1))),
-                KeyCode::ArrowRight => Some(CardsCommand::Dial((level + 1).min(3))),
+                KeyCode::ArrowLeft => Some(CardsCommand::Rate((level - 1).max(1))),
+                KeyCode::ArrowRight => Some(CardsCommand::Rate((level + 1).min(3))),
                 _ => None,
             }
         })

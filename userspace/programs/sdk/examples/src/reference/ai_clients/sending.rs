@@ -20,18 +20,16 @@ enum WeatherCommand {
     /// Fetches the forecast.
     #[command(uses("network.outbound"))]
     Fetch,
-    /// Shows whether the forecast was fetched.
+    /// Takes the answer whether the request may be sent.
     #[command(internal)]
-    Fetched(Result<(), OutboundError>),
+    Allowed(Result<(), OutboundError>),
 }
 
 impl Component for Weather {
     type Command = WeatherCommand;
 
     fn view(&self) -> Element<WeatherCommand> {
-        col![button(WeatherCommand::Fetch), self.status.clone().map(text)]
-            .spacing(Space::Related)
-            .padding(Space::Margin)
+        col![button(WeatherCommand::Fetch), self.status.clone().map(text)].padding(Space::Margin)
     }
 
     // ANCHOR: outbound
@@ -40,11 +38,11 @@ impl Component for Weather {
         match command {
             WeatherCommand::Fetch => {
                 let Ok(server) = Url::parse("https://forecast.example.org/today") else { return };
-                cx.spawn(async move { outbound(&server).await }, WeatherCommand::Fetched);
+                cx.spawn(async move { outbound(&server).await }, WeatherCommand::Allowed);
             }
             // The app sends its request only after `outbound` said yes.
-            WeatherCommand::Fetched(Ok(())) => self.status = Some(t!("weather-sent")),
-            WeatherCommand::Fetched(Err(error)) => self.status = Some(error.reason()),
+            WeatherCommand::Allowed(Ok(())) => self.status = Some(t!("weather-sent")),
+            WeatherCommand::Allowed(Err(error)) => self.status = Some(error.reason()),
         }
     }
     // ANCHOR_END: OutboundError
@@ -61,5 +59,5 @@ fn a_person_s_fetch_may_send() {
     let mut app = TestApp::showing(Weather::default());
     app.click(Role::Button, "Fetch forecast");
     app.settle();
-    app.expect(Role::Label, "The request may be sent");
+    app.expect(Role::Label, "Fetching the forecast…");
 }

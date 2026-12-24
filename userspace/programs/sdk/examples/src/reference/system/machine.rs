@@ -5,9 +5,6 @@
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::system::{
-    accessibility, idiom, locale, network, power, size_class, supports, window_is_open,
-};
 use dukui::testing::{TestApp, TestNetwork};
 use dukui::{PowerSource, Thermal};
 
@@ -34,13 +31,12 @@ impl Component for Camera {
             camera_line(),
             text(locale_line()),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
     // ANCHOR: SystemEvent
     fn subscriptions(&self) -> Subscriptions<CameraCommand> {
-        Subscriptions::none().add(dukui::system::events(CameraCommand::System))
+        subscriptions![system::events(CameraCommand::System)]
     }
 
     fn run(&mut self, command: CameraCommand, cx: &mut Cx<Self>) {
@@ -58,7 +54,7 @@ impl Component for Camera {
 // ANCHOR: Thermal
 /// Records in a lighter format on a battery or a hot machine.
 fn video_mode() -> Text {
-    let power = power();
+    let power = system::power();
     if power.source() == PowerSource::Battery || power.thermal() >= Thermal::Serious {
         t!("camera-light")
     } else {
@@ -72,7 +68,7 @@ fn video_mode() -> Text {
 // ANCHOR: network
 // ANCHOR: Connectivity
 fn upload_line<C>() -> Element<C> {
-    let network = network();
+    let network = system::network();
     let line = match network.connectivity() {
         Connectivity::Online if !network.metered() => t!("camera-upload"),
         _ => t!("camera-upload-later"),
@@ -85,14 +81,14 @@ fn upload_line<C>() -> Element<C> {
 // ANCHOR: supports
 // ANCHOR: Feature
 fn camera_line<C>() -> Option<Element<C>> {
-    (!supports(Feature::Camera)).then(|| text(t!("camera-missing")).into_element())
+    (!system::supports(Feature::Camera)).then(|| text(t!("camera-missing")).into_element())
 }
 // ANCHOR_END: Feature
 // ANCHOR_END: supports
 
 // ANCHOR: locale
 fn locale_line() -> Text {
-    t!("camera-language", tag = locale().to_string())
+    t!("camera-language", tag = system::locale().to_string())
 }
 // ANCHOR_END: locale
 
@@ -100,7 +96,7 @@ fn locale_line() -> Text {
 // ANCHOR: SizeClass
 /// Whether the controls go beside the picture or under it.
 fn beside() -> bool {
-    size_class() != SizeClass::Compact
+    system::size_class() != SizeClass::Compact
 }
 // ANCHOR_END: SizeClass
 // ANCHOR_END: size_class
@@ -109,20 +105,21 @@ fn beside() -> bool {
 // ANCHOR: Idiom
 /// Bigger controls for a person on the couch.
 fn big_controls() -> bool {
-    idiom() == Idiom::Couch
+    system::idiom() == Idiom::Couch
 }
 // ANCHOR_END: Idiom
 // ANCHOR_END: idiom
 
 // ANCHOR: accessibility
 fn fade_time() -> Duration {
-    if accessibility().reduce_motion() { Duration::ZERO } else { Duration::from_millis(200) }
+    let reduced = system::accessibility().reduce_motion();
+    if reduced { Duration::ZERO } else { Duration::from_millis(200) }
 }
 // ANCHOR_END: accessibility
 
 // ANCHOR: window_is_open
 fn inspector_open(camera: &Camera) -> bool {
-    camera.inspector.is_some_and(window_is_open)
+    camera.inspector.is_some_and(system::window_is_open)
 }
 // ANCHOR_END: window_is_open
 

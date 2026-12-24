@@ -3,7 +3,6 @@
 
 //! Windows and glass: a window with one title bar, and one that draws a second.
 
-use dukui::command_bar;
 use dukui::prelude::*;
 
 struct Atlas {
@@ -38,7 +37,6 @@ impl Atlas {
                 text(t!("atlas-second")),
                 text(t!("atlas-third")),
             ]
-            .spacing(Space::Related)
             .padding(Space::Margin),
         ]
     }

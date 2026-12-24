@@ -14,6 +14,7 @@ use crate::shown;
 struct Account {
     password: Secret,
     signed_in: bool,
+    problem: Option<Text>,
 }
 
 #[derive(Commands)]
@@ -37,8 +38,8 @@ impl Component for Account {
             self.password_row(),
             button(AccountCommand::SignIn),
             self.signed_in.then(|| text(t!("account-done"))),
+            self.problem.clone().map(text),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -54,7 +55,10 @@ impl Component for Account {
                 // No cookies of earlier sessions.
                 session.private();
             }
-            AccountCommand::Answered(answer) => self.signed_in = answer.is_ok(),
+            AccountCommand::Answered(answer) => {
+                self.signed_in = answer.is_ok();
+                self.problem = answer.err();
+            }
         }
     }
     // ANCHOR_END: Url

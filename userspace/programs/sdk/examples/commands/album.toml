@@ -5,7 +5,7 @@ prefix = "album"
 description = "Asks for photos to add."
 
 [commands.folder]
-description = "Asks for the folder to read photos from."
+description = "Asks for the folder that keeps the album."
 
 [commands.cover]
 description = "Asks for a picture for the cover."
@@ -17,6 +17,18 @@ description = "Asks where to save a list of the photos."
 args = [{ name = "value", type = "native" }]
 value = "value"
 
-[internal.chosen]
+[internal.folder-chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.cover-chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.export-to]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.exported]
 args = [{ name = "value", type = "native" }]
 value = "value"

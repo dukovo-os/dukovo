@@ -3,12 +3,9 @@
 
 //! Sliders, progress and meters, by a music player.
 
-use std::ops::RangeInclusive;
-
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{meter, progress, slider};
 
 use crate::shown;
 
@@ -35,7 +32,7 @@ impl Component for Player {
     type Command = SoundCommand;
 
     fn view(&self) -> Element<SoundCommand> {
-        col![
+        form![
             // ANCHOR: slider
             slider(self.volume, SoundCommand::Volume).range(0..=100).step(5),
             // ANCHOR_END: slider
@@ -45,7 +42,6 @@ impl Component for Player {
                 .range(Duration::ZERO..=Duration::from_secs(230)),
             // ANCHOR_END: SliderValue
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
@@ -77,7 +73,6 @@ impl Component for Library {
     type Command = LibraryCommand;
 
     fn view(&self) -> Element<LibraryCommand> {
-        let used = 0.0..=64.0;
         col![
             // ANCHOR: progress
             progress(0.4).accessible_name(t!("library-copying")),
@@ -88,22 +83,17 @@ impl Component for Library {
             // ANCHOR: ring
             progress::ring().accessible_name(t!("library-syncing")),
             // ANCHOR_END: ring
-            storage(52.0, used),
+            // ANCHOR: meter
+            // A full disk is the poor end, so the best value is the low one.
+            meter(52.0, 0.0..=64.0).high(48.0).optimum(0.0).accessible_name(t!("library-storage")),
+            // ANCHOR_END: meter
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
     fn run(&mut self, command: LibraryCommand, _cx: &mut Cx<Self>) {
         match command {}
     }
-}
-
-fn storage(gigabytes: f64, disk: RangeInclusive<f64>) -> Element<LibraryCommand> {
-    // ANCHOR: meter
-    // A full disk is the poor end, so the best value is the low one.
-    meter(gigabytes, disk).high(48.0).optimum(0.0).accessible_name(t!("library-storage"))
-    // ANCHOR_END: meter
 }
 
 #[dukui::preview]

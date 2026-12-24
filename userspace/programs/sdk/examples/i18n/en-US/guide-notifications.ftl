@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # ANCHOR: backup
-backup-run = Back Up Now
-backup-show = Show Backup
+backup-run = Back up now
+backup-show = Show backup
 backup-done = Backup done
 backup-done-detail = All disks are backed up.
 # ANCHOR_END: backup

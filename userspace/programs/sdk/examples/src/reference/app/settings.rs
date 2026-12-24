@@ -4,7 +4,6 @@
 //! Settings that are kept between runs, by the units of a recipe.
 
 use dukui::access::Role;
-use dukui::app::{cache_folder, data_folder, stored_status};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{StoredFile, StoredStatus};
@@ -23,13 +22,17 @@ struct Cooking {
 #[derive(Default)]
 struct Preferences {
     thumbnails: Vec<Vec<u8>>,
+    failed: Option<FileError>,
 }
 
 #[derive(Commands)]
 #[commands(uses(CookingCommand))]
 enum PreferencesCommand {
-    /// Saves a shopping list beside the settings.
-    Export,
+    /// Keeps a shopping list beside the settings.
+    SaveList,
+    /// Takes how the saving went.
+    #[command(internal)]
+    Saved(Result<(), FileError>),
 }
 
 impl Component for Preferences {
@@ -41,21 +44,21 @@ impl Component for Preferences {
             toggle(cooking.get().metric, CookingCommand::Metric),
             toggle(cooking.get().awake, CookingCommand::Awake),
             save_line(),
-            button(PreferencesCommand::Export),
+            button(PreferencesCommand::SaveList),
+            self.failed.as_ref().map(|error| text(error.reason())),
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 
     // ANCHOR: data_folder
     fn run(&mut self, command: PreferencesCommand, cx: &mut Cx<Self>) {
         match command {
-            PreferencesCommand::Export => {
-                let path = data_folder().join("shopping.txt");
-                if let Err(error) = std::fs::write(path, "Flour\nEggs\n") {
-                    cx.show_note(Text::data(&error.to_string()));
-                }
+            PreferencesCommand::SaveList => {
+                let list = FileRef::at(app::data_folder().join("shopping.txt"));
+                let save = async move { list.write("Flour\nEggs\n").await };
+                cx.spawn(save, PreferencesCommand::Saved);
             }
+            PreferencesCommand::Saved(saved) => self.failed = saved.err(),
         }
     }
     // ANCHOR_END: data_folder
@@ -72,14 +75,14 @@ impl Component for Preferences {
 // ANCHOR: cache_folder
 /// Where a thumbnail that can be made again is kept.
 fn thumbnail_of(recipe: &str) -> std::path::PathBuf {
-    cache_folder().join(recipe).with_extension("png")
+    app::cache_folder().join(recipe).with_extension("png")
 }
 // ANCHOR_END: cache_folder
 
 // ANCHOR: stored_status
 // ANCHOR: StoredStatus
 fn save_line<C>() -> Option<Element<C>> {
-    match stored_status::<Cooking>() {
+    match app::stored_status::<Cooking>() {
         StoredStatus::Failed(error) => Some(text(error.reason()).into_element()),
         _ => None,
     }
@@ -108,10 +111,11 @@ fn settings_picture() -> App {
 #[test]
 fn a_switch_sets_the_stored_setting() {
     let mut app = TestApp::new(preferences());
-    app.click(Role::CheckBox, "Metric");
-    assert!(app.find(Role::CheckBox, "Metric").is_checked());
-    app.click(Role::Button, "Export shopping list");
+    app.click(Role::CheckBox, "Metric units");
+    assert!(app.find(Role::CheckBox, "Metric units").is_checked());
+    app.click(Role::Button, "Save shopping list");
+    app.settle();
     assert!(app.data_folder().join("shopping.txt").exists());
     assert_eq!(file_name::<Cooking>(), "cooking.toml");
-    assert!(thumbnail_of("soup").is_relative() || thumbnail_of("soup").ends_with("soup.png"));
+    assert!(thumbnail_of("soup").ends_with("soup.png"));
 }

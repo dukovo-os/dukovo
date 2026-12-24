@@ -7,10 +7,10 @@ countdown-days = { $days ->
 }
 countdown-weekend = It starts on a weekend.
 
-forecast-degrees = { $degrees } degrees
+forecast-celsius = { $degrees } °C
+forecast-fahrenheit = { $degrees } °F
 forecast-kilometers = Wind { $speed } km/h
 forecast-miles = Wind { $speed } mph
-forecast-noon-12 = Warmest at 12 PM
-forecast-noon-23 = Warmest at 12:00
+forecast-warmest = Warmest at { $time }
 
 globe-degrees = { $degrees } degrees

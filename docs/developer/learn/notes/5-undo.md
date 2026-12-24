@@ -62,7 +62,7 @@ Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Make a note and type a few
 words. Press Ctrl+Z until the words and then the note are gone. Press
 Ctrl+Shift+Z to bring them back. Select a note, delete it and undo that too.
 
-[Effects and undo](../../../handbook/src/dukui-components.md) says what counts
-as one step.
+[Undo](../../../handbook/src/dukui-commands.md#undo) says what counts as one
+step.
 
 Next: [6. Reasons](6-reasons.md).

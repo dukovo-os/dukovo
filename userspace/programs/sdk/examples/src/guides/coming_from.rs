@@ -13,9 +13,14 @@ use dukui::prelude::*;
 // ANCHOR_END: use
 
 // ANCHOR: app
+struct Task {
+    title: String,
+    done: bool,
+}
+
 #[derive(Default)]
 struct Tasks {
-    tasks: Vec<(String, bool)>,
+    tasks: Vec<Task>,
     draft: String,
 }
 
@@ -39,12 +44,14 @@ impl Component for Tasks {
     type Command = TaskCommand;
 
     fn view(&self) -> Element<TaskCommand> {
-        let left = self.tasks.iter().filter(|(_, done)| !done).count();
-        let tasks = (0u32..).zip(&self.tasks).map(|(task, (title, done))| {
+        let left = self.tasks.iter().filter(|task| !task.done).count();
+        let tasks = (0u32..).zip(&self.tasks).map(|(task, Task { title, done })| {
             let check = toggle(*done, move |done| TaskCommand::SetDone { task, done });
             row![check, text(Text::data(title))].accessible_name(Text::data(title)).key(task)
         });
-        let field = text_field(&self.draft, TaskCommand::SetDraft).on_submit(TaskCommand::Add);
+        let field = text_field(&self.draft, TaskCommand::SetDraft)
+            .placeholder(t!("coming-from-set-draft"))
+            .on_submit(TaskCommand::Add);
         col![
             row![field.width(Length::Fill), button(TaskCommand::Add)],
             scroll(col(tasks)).height(Length::Fill),
@@ -56,11 +63,15 @@ impl Component for Tasks {
     fn run(&mut self, command: TaskCommand, cx: &mut Cx<Self>) {
         match command {
             TaskCommand::SetDraft(draft) => self.draft = draft,
-            TaskCommand::Add => self.tasks.push((std::mem::take(&mut self.draft), false)),
+            TaskCommand::Add => {
+                let title = std::mem::take(&mut self.draft);
+                self.tasks.push(Task { title, done: false });
+            }
             TaskCommand::SetDone { task, done } => {
-                let Some(found) = self.tasks.get_mut(task as usize) else { return };
-                found.1 = done;
-                cx.undo(TaskCommand::SetDone { task, done: !done });
+                if let Some(found) = self.tasks.get_mut(task as usize) {
+                    found.done = done;
+                    cx.undo(TaskCommand::SetDone { task, done: !done });
+                }
             }
         }
     }
@@ -76,8 +87,10 @@ impl Component for Tasks {
 
 /// Three tasks, one of them done.
 fn three_tasks() -> Tasks {
-    let tasks = [("Water the plants", true), ("Call the bakery", false), ("Pack for Oslo", false)];
-    Tasks { tasks: tasks.map(|(title, done)| (title.to_owned(), done)).into(), ..Tasks::default() }
+    let tasks = [("Water the plants", true), ("Call the bakery", false), ("Pack for Oslo", false)]
+        .map(|(title, done)| Task { title: title.to_owned(), done })
+        .into();
+    Tasks { tasks, ..Tasks::default() }
 }
 
 // ANCHOR: page

@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{col, row, text};
 
 use crate::shown;
 
@@ -31,11 +30,9 @@ impl Component for Player {
     type Command = RoomCommand;
 
     fn view(&self) -> Element<RoomCommand> {
-        col![
-            // ANCHOR: adaptive
-            adaptive(Self::narrow).regular(Self::wide),
-            // ANCHOR_END: adaptive
-        ]
+        // ANCHOR: adaptive
+        adaptive(Self::narrow).regular(Self::wide).into_element()
+        // ANCHOR_END: adaptive
     }
 
     fn run(&mut self, command: RoomCommand, _cx: &mut Cx<Self>) {
@@ -54,11 +51,9 @@ struct Cover;
 impl Cover {
     // ANCHOR: Room
     fn cover(&self, room: Room) -> Element<RoomCommand> {
-        let side = room.size().width.min(room.size().height);
-        let square = card(text(t!("room-song")))
-            .into_element()
-            .width(Length::Fixed(side - 24.0))
-            .height(Length::Fixed(side - 24.0));
+        // A square that takes half of the shorter side.
+        let side = Length::Fixed(room.size().width.min(room.size().height) / 2.0);
+        let square = card(text(t!("room-song"))).into_element().width(side).height(side);
         col![square].align(Align::Center).padding(Space::Margin)
     }
     // ANCHOR_END: Room

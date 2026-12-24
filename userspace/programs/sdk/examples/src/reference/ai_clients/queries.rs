@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
+use dukui::Query;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::{TestApp, json};
-use dukui::{Query, queries};
 
 use crate::shown;
 
@@ -83,7 +83,6 @@ impl Component for Notebook {
 
     fn view(&self) -> Element<NotebookCommand> {
         col![text(t!("notebook-count", count = self.notes.len())), button(NotebookCommand::Add)]
-            .spacing(Space::Related)
             .padding(Space::Margin)
     }
 

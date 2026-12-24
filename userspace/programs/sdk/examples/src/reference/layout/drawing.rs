@@ -4,10 +4,8 @@
 //! Shapes on a canvas, by the route of a trip.
 
 use dukui::access::Role;
-use dukui::canvas;
 use dukui::prelude::*;
 use dukui::render::{StrokeStyle, Transform};
-use dukui::style::Token;
 use dukui::testing::TestApp;
 
 use crate::shown;

@@ -20,15 +20,17 @@ A notification interrupts someone who is doing something else. Send one only for
 
 Send for a message from a person, a reminder the person set, or a long job that ended. Do not send for what the person did a moment ago, or to bring them back.
 
-Give `.id(..)` to a notification about one thing, and `.urgency(..)` to say how much it matters. A critical one stays until the person dismisses it, so keep it for harm that is about to happen.
+Give `.id(..)` to a notification about one thing, and `.urgency(..)` to say how much it matters. A `TimeSensitive` one stays until the person acts on it and comes through do not disturb, so keep it for a call, an alarm or harm that is about to happen. It needs the permission `notifications.critical`.
 
 ## What shows on Dukovo
 
-The desktop shows a banner, and a console a line at the foot of the screen. Both show the title and the body. Buttons, replies, progress and pictures do not show, so the text must be enough on its own. A notification with a time is posted by the app, so the app has to be running then. Up to 10 show from one program in 10 seconds, and more are refused.
+The desktop shows a banner and keeps the notification in the notification center. Both can have buttons, a field to answer in, a bar and a picture. A console shows a line with the title and the body, so the text must be enough on its own. A notification with a time shows then, whether or not the app runs. From the fifth in a minute they show no banner, and more than 10 in 10 seconds are refused.
 
-## Ask first
+Name a button after what it does, such as "Reply" or "Show photos", and offer the same action in the app.
 
-An app names `notifications` in its bundle, with the reason. The person can take it away.
+## The person decides
+
+An app names `notifications` in its bundle, with the reason. Its first notifications ask the person whether to keep them, keep them quietly or turn them off. So let the first one be worth having.
 
 ## What dukovo check looks for
 

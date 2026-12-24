@@ -3,10 +3,8 @@
 
 //! What a painter draws with, by the cover of a route.
 
-use dukui::layout::{Circle, Line, Point, Rect, RoundedRect, Size, Vector};
 use dukui::prelude::*;
 use dukui::render::{BlendMode, Cap, Join, Mask, Paint, Shadow, StrokeStyle};
-use dukui::style::Gradient;
 
 use crate::shown;
 

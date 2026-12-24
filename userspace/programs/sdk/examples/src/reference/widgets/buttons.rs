@@ -27,7 +27,7 @@ impl Component for Notes {
 
     fn view(&self) -> Element<NoteCommand> {
         // ANCHOR: button
-        row![button(NoteCommand::New).primary(), button(NoteCommand::Delete),]
+        row![button(NoteCommand::New).primary(), button(NoteCommand::Delete)]
             // ANCHOR_END: button
             .padding(Space::Margin)
     }
@@ -35,7 +35,9 @@ impl Component for Notes {
     fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Self>) {
         match command {
             NoteCommand::New => self.notes.push(String::new()),
-            NoteCommand::Delete => drop(self.notes.pop()),
+            NoteCommand::Delete => {
+                self.notes.pop();
+            }
         }
     }
 
@@ -51,7 +53,7 @@ impl Component for Notes {
 
 #[dukui::preview]
 fn button_picture() -> App {
-    shown(Notes::default, 320.0, 120.0)
+    shown(Notes::default, 240.0, 80.0)
 }
 
 #[test]

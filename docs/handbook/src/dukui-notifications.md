@@ -20,37 +20,70 @@ window is open.
 
 ## Replacing and withdrawing
 
-Posting again with the same `.id` replaces the earlier notification, and
-`cx.withdraw("backup")` removes it from what the app keeps. An ID is a
-string, a number, a typed ID or a pair of them, such as `("message", id)`,
-so one value names the same notification in every run of the app.
+Posting again with the same `.id` replaces the earlier notification and
+shows it again. If only its `.progress` differs, the bar moves and no
+banner shows. `cx.withdraw("backup")` takes a notification back, whether it
+has shown or still waits for its time. An ID is a string, a number, a typed
+ID or a pair of them, such as `("message", id)`, so one value names the same
+notification in every run of the app. It has at most 128 characters.
 
 ## Later
 
 `.at(time)` shows a notification at one instant. `.at_local(date, time)`
-shows it at a time of day in the person's time zone. The app posts it then,
-so it shows only while the app runs. Use the local form for reminders, since it
-means the same time of day wherever the person is.
+shows it at a time of day in the person's time zone. Use the local form for
+reminders, since it means the same time of day wherever the person is.
+Dukovo keeps the notification until then, so it shows whether or not the
+app runs. If the person is not signed in then, it shows when they sign in, up
+to a day later. `.repeat(Recurrence::Daily)` shows it again each day until you
+withdraw it. The other choices are `Weekly`, `Monthly`, `Yearly` and `Every`.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/notifications.rs:later}}
 ```
 
-## What a banner shows
+## What a notification shows
 
-A banner shows the title, the body and the urgency. It does not show
-buttons, replies, progress, pictures, threads or repeats, and withdrawing or
-replacing a notification does not change a banner already on screen. Offer
-each action in the app's window too, so that no action is reached only from a
-banner. A notification posted at a client's or a web page's request says so
-in its first line. The `notifications` command lists what the system took.
+- The title and the body.
+- Up to four buttons, one for each `.action(command)`, with the command's
+  label.
+- A field to answer in, with `.reply(make)`.
+- A bar with `.progress(0.4)`, and a picture with `.image(source)`: a PNG or
+  JPEG file of at most 1 MiB.
+
+Those with one `.thread` stand together in the notification center.
+`.default_action(command)` is what pressing the notification itself sends.
+
+`.urgency` says how much it matters:
+
+| Urgency | What happens |
+| --- | --- |
+| `Low` | It goes to the notification center without a banner |
+| `Normal` | A banner shows for a few seconds |
+| `TimeSensitive` | The banner stays until the person acts, also in do not disturb |
+
+`TimeSensitive` needs the permission `notifications.critical`. Without it
+the notification shows as a normal one.
+
+The first notifications of an app ask the person whether to keep them, keep
+them quietly or turn them off. One that the app posts at the request of an
+AI client or a web page says so in its first line.
+
+## When the app is closed
+
+While the app runs, a press on a button runs its command. If the app is
+closed, the press starts it, and the commands of the last run are gone. Give
+`App::on_notification` an internal command to hear of the press. It gets a
+`NotificationEvent`, which names the notification's ID and the command ID of
+the button. It also says when a notification was closed or refused.
 
 ## Limits
 
-The app keeps the last 256 notifications that have shown, and apart from
-them up to 4,096 that wait for their time. Past either number the oldest is
-forgotten, and the app's log says which. Give notifications that replace each
-other one `.id`, so that neither number fills up.
+- 10 notifications in any 10 seconds. More are refused.
+- From the fifth within a minute, they go to the notification center without
+  a banner.
+- 64 can wait for their time.
+- Dukovo keeps the last 50 of an app, for 14 days.
+- A title is cut at 120 characters and a body at 1000.
 
 ## Testing
 
@@ -66,7 +99,8 @@ result is covered.
 
 ## Troubleshooting
 
-- No banner shows: the app's log says why the system did not take it.
-- A later notification never shows: the app quit before its time.
-- A button is missing on the banner: banners have none. Put the action in the
-  window.
+- No banner shows: the person chose to keep the app's notifications quietly
+  or to turn them off, or do not disturb is on. If the system did not take
+  it, the app's log says why.
+- A button does nothing after the app was closed: the app has no
+  `on_notification`.

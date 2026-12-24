@@ -3,10 +3,7 @@
 
 //! Instants and time zones, by the departure of a flight.
 
-use std::time::Duration;
-
 use dukui::prelude::*;
-use dukui::system;
 use dukui::time::{DateTimeError, ParseError, TimeZone};
 
 #[test]

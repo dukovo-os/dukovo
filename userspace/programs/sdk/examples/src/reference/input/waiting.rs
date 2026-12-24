@@ -4,7 +4,6 @@
 //! A button that waits for a key, by the key for a jump in a game.
 
 use dukui::access::Role;
-use dukui::next_keys;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::widget::{Key, Named};
@@ -47,7 +46,7 @@ impl Component for Controls {
         // ANCHOR: next_keys
         // Once it is pressed, the next key goes to it and nowhere else.
         let jump = row![text(t!("controls-jump")), text(name_of(&self.jump))];
-        next_keys(jump.spacing(Space::Related))
+        next_keys(jump)
             .on_keys(|pressed| Some(ControlCommand::Jump(pressed.key().clone())))
             // ANCHOR_END: next_keys
             .padding(Space::Margin)

@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::style::{Corner, NamedColor};
 use dukui::testing::TestApp;
-use dukui::{card, keys_label, popover_button, status_page, swatch, text};
 
 use crate::shown;
 
@@ -53,10 +52,8 @@ impl Component for Trips {
                 // ANCHOR: popover_button
                 popover_button(self.filters, JourneyCommand::Filters, || self.filter_list()),
                 // ANCHOR_END: popover_button
-            ]
-            .spacing(Space::Related),
+            ],
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

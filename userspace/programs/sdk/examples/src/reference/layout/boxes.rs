@@ -6,7 +6,6 @@
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
-use dukui::{button_row, col, row, stack, text, wrap};
 
 use crate::shown;
 
@@ -49,7 +48,7 @@ impl Component for Recipe {
             // ANCHOR_END: button_row
         ]
         // ANCHOR: Space
-        .spacing(Space::Related)
+        .spacing(Space::Unrelated)
         .padding(Space::Margin)
         // ANCHOR_END: Space
         // ANCHOR_END: col
@@ -115,7 +114,6 @@ impl Component for Cover {
             card(text(t!("cover-artist"))).width(Length::Fill),
             // ANCHOR_END: Length
         ]
-        .spacing(Space::Related)
         .padding(Space::Margin)
     }
 

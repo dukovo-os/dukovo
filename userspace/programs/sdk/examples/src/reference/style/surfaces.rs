@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::style::{Border, ControlSize, Corner, Elevation};
 use dukui::testing::TestApp;
-use dukui::{button, card, col, row, text};
 
 use crate::shown;
 
@@ -25,9 +24,8 @@ impl Component for Recipe {
 
     fn view(&self) -> Element<DishCommand> {
         col![
-            text(t!("dish-title"))
+            card(text(t!("dish-title")))
                 .into_element()
-                .padding(Space::Margin)
                 // ANCHOR: Border
                 .border(Border::Strong)
                 // ANCHOR_END: Border
@@ -48,7 +46,6 @@ impl Component for Recipe {
                 button(DishCommand::Cook).into_element().control_size(ControlSize::Large),
                 // ANCHOR_END: ControlSize
             ]
-            .spacing(Space::Related)
             .align(Align::Center),
             // ANCHOR: Scheme
             // A part that stays dark in every scheme, as around a video.

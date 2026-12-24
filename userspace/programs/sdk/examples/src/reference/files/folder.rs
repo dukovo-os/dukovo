@@ -51,13 +51,11 @@ impl Component for Journal {
     type Command = JournalCommand;
 
     fn view(&self) -> Element<JournalCommand> {
-        let pages = self.pages.iter().map(|page| text(page).key(page.clone()));
+        let pages = col(self.pages.iter().map(|page| text(page).key(page.clone())));
         // ANCHOR: FileError
         let failed = self.failed.as_ref().map(|error| text(error.reason()));
         // ANCHOR_END: FileError
-        col![col(pages.collect::<Vec<_>>()), failed, self.gone.then(|| text(t!("journal-gone")))]
-            .spacing(Space::Related)
-            .padding(Space::Margin)
+        col![pages, failed, self.gone.then(|| text(t!("journal-gone")))].padding(Space::Margin)
     }
 
     fn start(&self, cx: &mut Cx<Self>) {
@@ -76,7 +74,10 @@ impl Component for Journal {
                 self.folder = Some(folder);
                 self.read(cx);
             }
-            JournalCommand::Listed(Ok(pages)) => self.pages = pages,
+            JournalCommand::Listed(Ok(pages)) => {
+                self.pages = pages;
+                self.failed = None;
+            }
             JournalCommand::Listed(Err(error)) => self.failed = Some(error),
             // ANCHOR: FileChange
             JournalCommand::FolderChanged(change) => match change {

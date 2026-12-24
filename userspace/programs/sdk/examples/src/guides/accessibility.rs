@@ -41,6 +41,7 @@ impl Component for Board {
         // ANCHOR: names
         let field = text_field(&self.draft, PinnedCommand::SetDraft)
             .on_submit(PinnedCommand::Add)
+            .placeholder(t!("pinned-new"))
             .accessible_name(t!("pinned-new"));
         let newest = self.notes.last().map(|note| {
             row![
@@ -50,9 +51,7 @@ impl Component for Board {
         });
         // ANCHOR_END: names
         let entry = row![field.width(Length::Fill), button(PinnedCommand::Add)];
-        col![entry, newest, toggle(self.pinned, PinnedCommand::SetPinned)]
-            .spacing(Space::Related)
-            .padding(Space::Margin)
+        col![entry, newest, toggle(self.pinned, PinnedCommand::SetPinned)].padding(Space::Margin)
     }
 
     // ANCHOR: announce
