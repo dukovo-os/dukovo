@@ -648,10 +648,8 @@ impl Platform for Wayland {
         if let Some(presenter) = &mut link.presenter {
             presenter.forget(window);
         }
-        let told = &mut link.told;
-        if told.keyboard.focus == Some(window) {
-            told.keyboard.left();
-        }
+        let (told, display) = (&mut link.told, link.connection.display());
+        told.close_with_keyboard(window, || display.sync(&link.queue.handle(), Settles));
         if told.pointer.over == Some(window) {
             told.pointer.over = None;
         }
@@ -1060,6 +1058,26 @@ impl Dispatch<wl_callback::WlCallback, ()> for Told {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             told.answered = true;
+        }
+    }
+}
+
+/// A round trip after which it is known where the keyboard went
+/// ([`Told::keyboard_settled`]).
+#[derive(Debug)]
+struct Settles;
+
+impl Dispatch<wl_callback::WlCallback, Settles> for Told {
+    fn event(
+        told: &mut Told,
+        callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &Settles,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            told.keyboard_settled(callback);
         }
     }
 }

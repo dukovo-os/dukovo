@@ -48,7 +48,9 @@ impl DesktopCommand {
             IconsAct::Add(launcher) => {
                 DesktopCommand::Change(Change::Add { launcher, at: None, before: None })
             }
-            IconsAct::Remove(launchers) => DesktopCommand::Change(Change::Remove(launchers)),
+            IconsAct::Remove(launchers) => {
+                DesktopCommand::Change(Change::Remove(launchers, Vec::new()))
+            }
             IconsAct::Pin(pins, ids) => DesktopCommand::Pin(pins, ids),
             IconsAct::Size(size) => DesktopCommand::Size(size),
             IconsAct::Grid(on) => DesktopCommand::Grid(on),

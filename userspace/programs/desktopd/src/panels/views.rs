@@ -104,7 +104,7 @@ fn spread_all<T: Component>(key: ShellKey, desk: &Shared<Desk>, cx: &mut Cx<T>) 
 }
 
 /// The name of the app of `entry`, or "Program" for one without.
-fn app_name(entry: &Entry) -> Text {
+pub(super) fn app_name(entry: &Entry) -> Text {
     if entry.app.is_empty() { t!("a-program") } else { Text::data(&entry.app) }
 }
 

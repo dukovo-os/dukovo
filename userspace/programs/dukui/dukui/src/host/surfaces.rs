@@ -289,8 +289,6 @@ pub(super) struct Surfaces {
     /// events were last handled: unless another of them has it once they
     /// are, it left the app.
     keyboard_leaving: bool,
-    /// It left the app, and has not come back.
-    keyboard_away: bool,
     /// The surfaces dismissed whose widgets still answer them, by the
     /// widget's serial and the version: they stay closed until the widget
     /// answers another.
@@ -328,12 +326,6 @@ impl Surfaces {
         self.keyboard.is_some()
     }
 
-    /// Whether the keyboard left the window and its surfaces, and did not
-    /// come back.
-    pub(super) fn keyboard_away(&self) -> bool {
-        self.keyboard_away
-    }
-
     /// The layer at place `index`, if it is open.
     fn get(&self, index: usize) -> Option<&Layer> {
         self.layers.get(index)?.as_ref()
@@ -363,6 +355,12 @@ impl Surfaces {
     /// Whether a popup that grabs is open, as a menu is.
     pub(super) fn grabbing(&self) -> bool {
         self.open().any(|(_, layer)| layer.grabs())
+    }
+
+    /// The path of the widget whose menu is open: a submenu is its menu's.
+    fn menu_owner(&self) -> Option<&[usize]> {
+        let (_, menu) = self.open().find(|(_, layer)| layer.is_menu())?;
+        Some(&menu.owner)
     }
 
     /// The widget that had the focus before the menus it is in, at
@@ -855,6 +853,8 @@ impl WindowHost {
     /// one, which then gives it back there when it closes.
     fn close_layer<P: Platform>(&mut self, app: &mut Common<P>, index: usize, layer: Layer) {
         if let Some(window) = layer.window {
+            // The platform tells of the window it was opened from next.
+            self.surfaces.keyboard.take_if(|had| *had == window);
             app.platform.close(window);
             app.render.note(Note::Closed(window));
             // What its field was told ends with it, and what its reader
@@ -932,7 +932,7 @@ impl WindowHost {
     pub(super) fn keyboard_settled<P: Platform>(&mut self, app: &mut Common<P>) {
         if std::mem::take(&mut self.surfaces.keyboard_leaving) && self.surfaces.keyboard.is_none() {
             self.keyboard_left(app);
-            self.surfaces.keyboard_away = true;
+            self.tree.keyboard_away(true);
             self.tell_focus_within(app);
         }
     }
@@ -960,7 +960,7 @@ impl WindowHost {
                 // widget for it: only once none has it did it leave.
                 if focused {
                     self.surfaces.keyboard = Some(window);
-                    self.surfaces.keyboard_away = false;
+                    self.tree.keyboard_away(false);
                     self.tell_focus_within(app);
                 } else if self.surfaces.keyboard.is_none_or(|had| had == window) {
                     self.surfaces.keyboard = None;
@@ -1377,6 +1377,19 @@ impl WindowHost {
         match self.pointer_layer {
             Some(layer) => self.tree.hit_layer(layer, at),
             None => self.tree.hit(at),
+        }
+    }
+
+    /// The widgets the pointer lights and rests on at `at`. Under an open
+    /// menu that is what it lit as the menu opened and nothing else, as a
+    /// press there closes the menu and does no more.
+    pub(super) fn lit_at(&self, at: Point) -> Vec<Vec<usize>> {
+        let layer = self.pointer_layer.and_then(|layer| layer.checked_sub(FIRST));
+        let on_menu = layer.and_then(|layer| self.surfaces.get(layer)).is_some_and(Layer::is_menu);
+        // The titles of a menu bar open its menus in turn.
+        match self.surfaces.menu_owner().filter(|_| !on_menu) {
+            Some(owner) if self.tree.menu_bar_path().as_deref() != Some(owner) => self.hovered(),
+            _ => self.hit_at(at),
         }
     }
 

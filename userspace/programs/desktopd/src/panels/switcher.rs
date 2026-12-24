@@ -314,7 +314,7 @@ impl Component for SwitcherPanel {
         let size = arrangement.size;
         let windows = at(size, true, self.windows(&arrangement));
         let frame = self.desk.get().on_frame();
-        let panel = ground(Ground::Frame, list(t!("windows-list"), windows)).scheme(frame);
+        let panel = ground(Ground::Frame, list(t!("windows-list"), windows).scheme(frame));
         let takes = Takes {
             keys: SwitcherPanel::keys(),
             any: None,

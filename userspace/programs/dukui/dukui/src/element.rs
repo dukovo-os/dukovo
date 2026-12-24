@@ -992,6 +992,13 @@ pub trait IntoElement<C>: Sized {
         crate::drag::drop_target(self.into_element(), kinds, make)
     }
 
+    /// Outlines nothing while a drop would go to the element: for a ground
+    /// that fills its window, where the outline would say nothing.
+    #[track_caller]
+    fn drop_unmarked(self) -> Element<C> {
+        crate::drag::dragging(self.into_element(), |dragging| dragging.unmarked = true)
+    }
+
     /// The operations a drop on the element supports; all three when not
     /// given.
     #[track_caller]

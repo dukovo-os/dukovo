@@ -654,7 +654,10 @@ impl WindowHost {
                     let highlight = in_window(found.highlight);
                     (found.place.clone(), highlight, found.spring, found.onto.clone())
                 }
-                None => (PlaceAny::default(), self.tree.window_place(&path), false, None),
+                None => {
+                    let whole = (!dragging.unmarked).then(|| self.tree.window_place(&path));
+                    (PlaceAny::default(), whole.flatten(), false, None)
+                }
             };
             let mut ask = |place: &PlaceAny| {
                 let proposed = propose(modifiers, &allowed, dragging.supports())?;

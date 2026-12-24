@@ -915,7 +915,9 @@ pub trait Platform {
     /// When the window server lacks what a window needs.
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError>;
 
-    /// Closes the window. Closing one that is not open does nothing.
+    /// Closes the window. Closing one that is not open does nothing. The
+    /// window a popup was opened from is told next where the keyboard went
+    /// that the popup had ([`Event::Focus`]).
     fn close(&mut self, window: WindowId);
 
     /// Gives the window another title.

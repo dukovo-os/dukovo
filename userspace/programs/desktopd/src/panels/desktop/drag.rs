@@ -8,12 +8,10 @@ use dukui::drag::DragData;
 use dukui::layout::Point;
 use dukui::prelude::*;
 
-use super::{Desktop, DesktopCommand};
-use crate::desktop_icons::grid::{ABOVE, LINE};
-use crate::icons::Side;
-use crate::look::words;
+use super::cell::{Cell, cell};
+use super::{Desktop, DesktopCommand, name, picture};
+use crate::panels::Dragged;
 use crate::panels::views::parts::{Lie, at};
-use crate::panels::{Dragged, app_icon};
 
 /// Icons of the desktop on their way to another place of it.
 #[derive(Clone, Debug, PartialEq, CommandArg)]
@@ -56,19 +54,19 @@ impl Desktop {
     /// which the pointer holds where it went down.
     pub(super) fn copies(&self) -> Element<DesktopCommand> {
         let desk = self.desk.get();
-        let size = desk.icon_settings().size;
-        let side = f64::from(size);
-        let chosen = self.icons(&desk).into_iter();
-        let chosen = chosen.filter(|icon| self.surface.is_chosen(icon.launcher()));
+        let icons = self.icons(&desk).into_iter();
+        let chosen = icons.filter(|icon| self.surface.is_chosen(icon.launcher()));
         let copies = chosen.map(|icon| {
-            let picture = app_icon(&desk, Some(icon.launcher()), Side::Desktop(size as u16), side);
-            let name = words(Text::data(&icon.name)).two_lines().centered().halo();
-            let copy = col![picture, name.into_element().height(Length::Fixed(2.0 * LINE))]
-                .spacing(0.0)
-                .padding(ABOVE)
-                .align(Align::Center)
-                .width(Length::Fill);
-            (icon.rect, Lie::Fill, copy.into_element())
+            let copy = Cell {
+                launcher: icon.launcher().to_owned(),
+                name: Text::data(&icon.name),
+                icon: f64::from(desk.icon_settings().size),
+                chosen: false,
+                shaded: false,
+                position: (1, 1),
+            };
+            let copy = cell(copy, picture(&desk, icon.launcher()), name(&icon.name));
+            (icon.rect, Lie::Fill, copy.key(icon.launcher().to_owned()))
         });
         at(self.area(&desk), true, copies.collect())
     }

@@ -211,7 +211,7 @@ impl WindowHost {
     /// none while it is in another app's window, and in all while a menu or
     /// a dialog of the window's is open.
     pub(super) fn tell_focus_within<P: Platform>(&mut self, app: &mut Common<P>) {
-        let keyboard = self.may_have_keyboard() && !self.surfaces.keyboard_away();
+        let keyboard = self.may_have_keyboard() && !self.tree.keyboard_is_away();
         let dispatched = self.tree.tell_focus_within(keyboard, self.surfaces.takes_input());
         self.send(app, &dispatched.sent);
     }

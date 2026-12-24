@@ -925,7 +925,7 @@ impl Desk {
         let off: Vec<String> =
             icons.filter(|id| gone.contains(id) || removed(id)).cloned().collect();
         if !off.is_empty()
-            && let Err(why) = self.preferences.change_icons(IconChange::Remove(off))
+            && let Err(why) = self.preferences.change_icons(IconChange::Remove(off, Vec::new()))
         {
             log::say(&english(&why));
         }

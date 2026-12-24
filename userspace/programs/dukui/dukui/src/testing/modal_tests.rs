@@ -667,6 +667,81 @@ fn the_keyboard_moving_from_the_window_to_its_popup_stays_in_the_app() {
 }
 
 #[test]
+fn the_focus_ring_hides_while_the_keyboard_is_in_another_program() {
+    reset();
+    let mut app = TestApp::showing(Asking { asking: false });
+    app.press("Tab");
+    let window = app.engine().window();
+    let ring = |app: &TestApp| app.engine().host.shown().tree().ring_shown();
+    assert!(ring(&app));
+    app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused: false });
+    app.show();
+    assert!(!ring(&app));
+    app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused: true });
+    app.show();
+    assert!(ring(&app), "it is where it was");
+}
+
+/// A button with a menu beside another.
+struct Two;
+
+impl Component for Two {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let one = button(Cmd::Keep).context_menu(crate::context_menu![menu::item(Cmd::Pick)]);
+        // The menu does not reach the other.
+        crate::row![one, button(Cmd::Save)].spacing(400.0).into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Two>) {}
+}
+
+#[test]
+fn the_ring_hides_when_the_keyboard_that_a_menu_had_leaves_the_app_as_the_menu_closes() {
+    reset();
+    let mut app = TestApp::showing(Two);
+    let ring = |app: &TestApp| app.engine().host.shown().tree().ring_shown();
+    let focus = |app: &mut TestApp, window, focused| {
+        app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused });
+        app.show();
+    };
+    app.press("Tab");
+    app.press("Shift+Tab");
+    let window = app.engine().window();
+    for back in [true, false] {
+        app.press("Shift+F10");
+        let menu = app.surfaces()[0].0;
+        focus(&mut app, window, false);
+        focus(&mut app, menu, true);
+        app.press("Escape");
+        assert!(app.surfaces().is_empty());
+        // The menu's surface is gone, and nothing tells of it.
+        focus(&mut app, window, back);
+        assert_eq!(ring(&app), back);
+    }
+}
+
+#[test]
+fn nothing_else_under_an_open_context_menu_is_lit() {
+    reset();
+    let mut app = TestApp::showing(Two);
+    let lit = |app: &TestApp| app.engine().host.shown().hovered();
+    app.hover(Role::Button, "Save");
+    let other = lit(&app);
+    app.right_click(Role::Button, "Keep");
+    let pressed = lit(&app);
+    assert_ne!(pressed, other);
+    app.hover(Role::Button, "Save");
+    assert_eq!(lit(&app), pressed, "a press there would only close the menu");
+    app.hover(Role::MenuItem, "Pick");
+    assert!(![&other, &pressed].contains(&&lit(&app)));
+    app.press("Escape");
+    app.hover(Role::Button, "Save");
+    assert_eq!(lit(&app), other);
+}
+
+#[test]
 fn a_popup_is_measured_no_wider_than_the_screen() {
     /// A popup whose content fills the width it is given.
     struct Wide;
