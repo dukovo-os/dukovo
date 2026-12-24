@@ -14,6 +14,7 @@ use file_work::ask::{
     Answer, Ask, Asked, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
     VERSION, Work,
 };
+use file_work::inside;
 use file_work::plan::{Act, Item, Moment, Person, Seen, Step, Word};
 use file_work::said::{Checked, Ended, Group, How, Left, Limits, Progress, Report, Why};
 
@@ -649,6 +650,31 @@ fn items_come_in_lines_of_their_own() {
     world.asks(ONE, 2, Ask::Items(items("b", true)));
     world.asks(ONE, 2, Ask::Items(items("/c", true)));
     assert_eq!(world.answers(ONE, 2), [Answer::Refused(Refusal::Words)]);
+}
+
+#[test]
+fn what_is_in_a_file_is_asked_and_unasked() {
+    let mut world = World::new();
+    let ask = |file: &str, side| inside::Ask::Preview { file: file.into(), side };
+    for (file, side) in [("a", 1), ("/a/../b", 1), ("/a", 0), ("/a", inside::SIDE_MAX + 1)] {
+        world.asks(ONE, 1, Ask::Inside(ask(file, side)));
+        assert_eq!(world.answers(ONE, 1), [Answer::Refused(Refusal::Words)]);
+        world.asks(ONE, 1, Ask::Jobs);
+        world.answers(ONE, 1);
+        world.asks(ONE, 1, Ask::Close);
+    }
+    assert_eq!(world.does(), []);
+    let ask = ask("/a", 1);
+    world.asks(ONE, 2, Ask::Inside(ask.clone()));
+    assert_eq!(world.does(), [Does::Inside { conn: ONE, id: 2, ask: ask.clone() }]);
+    world.asks(ONE, 2, Ask::Close);
+    assert_eq!(world.does(), [Does::Unwanted { conn: ONE, id: 2 }]);
+    // One that was answered is over.
+    world.asks(ONE, 3, Ask::Inside(ask));
+    world.hears(Heard::Listed { conn: ONE, id: 3 });
+    world.does();
+    world.asks(ONE, 3, Ask::Close);
+    assert_eq!(world.does(), []);
 }
 
 #[test]

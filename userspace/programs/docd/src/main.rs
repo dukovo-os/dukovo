@@ -12,10 +12,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use docd::authd::Authd;
+use docd::looks::Looks;
+use docd::looks::kept::{self, Kept};
 use docd::outside::{Given, Outside};
 use docd::process::file_job;
 use docd::report::{report, report_faults};
 use docd::trash::Trash;
+use file_inside::Workers;
 use file_work::plan::Person;
 use settings_file::files;
 use sysapi::{lineage, net};
@@ -35,10 +38,11 @@ fn given() -> io::Result<Given> {
     let state = home.join(STATE);
     let home_text = home.to_str().ok_or_else(|| io::Error::other("the home is no text"))?;
     let person = Person { uid, home: home_text.to_owned() };
+    let settings = (files::SYSTEM.into(), home.join(files::PERSONAL));
     let trash = Trash {
         person: person.clone(),
         known: state.join("trash.json"),
-        settings: (files::SYSTEM.into(), home.join(files::PERSONAL)),
+        settings: settings.clone(),
         clock: CLOCK.into(),
         turn: Arc::default(),
     };
@@ -48,6 +52,7 @@ fn given() -> io::Result<Given> {
         trash,
         authd: Authd::at(Path::new(accounts::SOCKET)),
         start: Box::new(file_job),
+        looks: Looks::new(Workers::new(), Kept::new(kept::folder(uid)), settings),
         peer: |stream| {
             let process = u32::try_from(lineage::peer(stream)?).unwrap_or_default();
             Ok((process, net::peer_user(stream)?))

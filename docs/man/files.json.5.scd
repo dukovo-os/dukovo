@@ -39,6 +39,7 @@ Each is one JSON object, which has no comments:
   "endings": true,
   "check_boxes": "auto",
   "folder_sizes": "here",
+  "pictures": "here",
   "units": 1000,
   "ask_trash": false,
   "sidebar": {
@@ -110,6 +111,12 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	Whether what each folder holds is counted for its size: *"always"*,
 	*"never"*, or *"here"*, on the drives of this computer and on none
 	that is reached over a network. *"here"* as built.
+
+*pictures*
+	Whether a file shows a small picture of what is in it, as a photo
+	does, in place of its kind's icon: *"always"*, *"never"*, or *"here"*,
+	on the drives of this computer and on none that is reached over a
+	network. *"here"* as built.
 
 *units*
 	How many bytes a kilobyte is where a size is shown: *1000*, as the

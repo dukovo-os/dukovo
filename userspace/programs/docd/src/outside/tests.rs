@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use accounts::request::{Answer as Said, Request};
+use file_inside::words;
 use file_job::system::System;
 use file_work::allow::{Asked as AskedOfAuthd, Refused, Told};
 use file_work::ask::{
@@ -23,11 +24,15 @@ use file_work::ask::{
 };
 use file_work::plan::{Act, Item, Moment, Person, Plan};
 use file_work::said::{Group, How};
-use file_work::{join, lines};
+use file_work::wire::Reader;
+use file_work::{inside, join, lines};
 use sysapi::net;
 
 use super::{CONNS_MAX, Given, Outside};
 use crate::authd::Authd;
+use crate::looks::Looks;
+use crate::looks::kept::Kept;
+use crate::looks::tests::{plain, played};
 use crate::process::Process;
 use crate::trash::Trash;
 
@@ -81,6 +86,14 @@ impl Computer {
             state,
             authd: Authd::at(&self.folder.join("authd")),
             start: Box::new(job_on_a_thread),
+            looks: Looks::new(
+                played(|question| match question.ask {
+                    words::Ask::Picture { side } => vec![plain(side)],
+                    _ => vec![],
+                }),
+                Kept::new(self.folder.join("kept")),
+                (self.folder.join("none"), self.folder.join("none")),
+            ),
             peer: |stream| Ok((7, net::peer_user(stream)?)),
         };
         self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
@@ -301,6 +314,42 @@ fn work_is_done_undone_and_done_again() {
     assert_eq!(program.done(Ask::Empty { drive: None }).ended.left, 0);
     assert_eq!(program.trash(), []);
     computer.ends();
+}
+
+#[test]
+fn a_program_sees_what_is_in_a_file() {
+    let computer = Computer::new("inside");
+    fs::write(computer.home("a"), "a").unwrap();
+    let mut program = computer.connect_only();
+    program.write(&Hello { version: VERSION });
+    let ask = |file| inside::Ask::Picture { file, side: 64, large: false };
+    program.asks(Ask::Inside(ask(computer.home("a"))));
+    program.asks(Ask::Inside(ask("a".into())));
+    program.asks(Ask::Jobs);
+    let mut reader = Reader::default();
+    let mut answers: Vec<Answered> = Vec::new();
+    let mut hears_hello = false;
+    let mut beside = Vec::new();
+    while answers.len() < 3 {
+        let Some(line) = reader.line().unwrap() else {
+            assert!(reader.receive(&program.to).unwrap());
+            continue;
+        };
+        if hears_hello {
+            answers.push(serde_json::from_slice(line).unwrap());
+            let count = answers.last().unwrap().answer.beside();
+            beside.append(&mut reader.beside(count).unwrap());
+        }
+        hears_hello = true;
+    }
+    // It holds nothing else up, so the order is any.
+    answers.sort_by_key(|answered| answered.id);
+    let picture = inside::Picture { width: 64, height: 32, frames: vec![] };
+    let bytes = picture.bytes().unwrap() as u64;
+    assert_eq!(answers[0].answer, Answer::Inside(inside::Answer::Picture(picture)));
+    assert_eq!(answers[1].answer, Answer::Refused(Refusal::Words));
+    assert_eq!(beside.len(), 1);
+    assert_eq!(File::from(beside.remove(0)).metadata().unwrap().len(), bytes);
 }
 
 #[test]

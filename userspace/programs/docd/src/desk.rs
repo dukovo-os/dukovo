@@ -34,6 +34,8 @@ pub enum Open {
     Back,
     /// A folder is looked into, or the Trash is listed.
     Looks,
+    /// What is in a file is read.
+    Inside,
 }
 
 /// One connection.

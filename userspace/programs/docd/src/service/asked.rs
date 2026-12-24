@@ -9,7 +9,6 @@ use file_work::allow::Refused;
 use file_work::ask::{
     Answer, Ask, Asked, End, Hello, ITEMS_MAX, Items, Refusal, Row, Say, Saying, VERSION, Work,
 };
-use file_work::inside;
 use file_work::is_plain;
 use file_work::lines::grouped;
 use file_work::plan::{Act, Item, Word};
@@ -140,15 +139,12 @@ impl Service {
                 self.answer(conn, id, Answer::Ok);
             }
             Ask::Close => self.closed(conn, id),
-            Ask::Inside(_) => {
-                let nothing = inside::Answer::Nothing(inside::Nothing::Busy);
-                self.answer(conn, id, Answer::Inside(nothing));
-            }
+            Ask::Inside(ask) => self.inside(conn, id, ask)?,
         }
         Ok(())
     }
 
-    fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
+    pub(super) fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
         self.desks.get_mut(&conn).map_or(Ok(()), |desk| desk.open(id, open))
     }
 
@@ -219,7 +215,11 @@ impl Service {
     /// Takes that nobody waits for the request `id` any more. Work goes on
     /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
-        self.close(conn, id);
+        let was = self.desks.get_mut(&conn).and_then(|desk| desk.close(id));
+        if was == Some(Open::Inside) {
+            self.does.push(Does::Unwanted { conn, id });
+            return;
+        }
         let mut in_vain = None;
         for job in self.jobs.iter_mut() {
             job.asker = job.asker.filter(|asker| *asker != (conn, id));

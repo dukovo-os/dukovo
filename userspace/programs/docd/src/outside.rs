@@ -34,6 +34,7 @@ use sysapi::poll::{PollFd, poll};
 use crate::authd::{AsRoot, Authd, Line};
 use crate::desk::Conn;
 use crate::jobs::Order;
+use crate::looks::Looks;
 use crate::outbox::Outbox;
 use crate::process::{Process, Processes, Start, attend, thread};
 use crate::records::{Loaded, Note, Record, Records};
@@ -70,6 +71,8 @@ pub struct Given {
     pub authd: Authd,
     /// Starts a process for a job.
     pub start: Box<Start>,
+    /// What is inside files.
+    pub looks: Looks,
     /// Who is at the other end of a connection: the number of the process
     /// and of its account.
     pub peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
@@ -124,6 +127,7 @@ pub struct Outside {
     /// at it.
     serves: Option<UnixStream>,
     processes: Arc<Processes>,
+    insides: Looks,
     /// Where the words of the jobs go that run.
     words: BTreeMap<u64, Sender<Word>>,
     /// The prompts that are open, by their jobs: their numbers, and the
@@ -155,7 +159,7 @@ impl Outside {
     ///
     /// Why it cannot go on.
     pub fn new(given: Given) -> io::Result<Outside> {
-        let Given { person, state, trash, authd, start, peer } = given;
+        let Given { person, state, trash, authd, start, looks: insides, peer } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
         let (records, cut_off) = match opened(&state.join("jobs")) {
             Ok((records, cut_off)) => (Some(records), cut_off),
@@ -189,6 +193,7 @@ impl Outside {
             last: 0,
             serves: None,
             processes: Arc::new(Processes::new(start)),
+            insides,
             words: BTreeMap::new(),
             prompts: BTreeMap::new(),
             writes,
@@ -234,6 +239,7 @@ impl Outside {
         if self.looks <= tick {
             self.looks = tick + LOOKS_EVERY;
             self.look_for_old();
+            self.insides.sweep();
         }
         if self.service.next_tick().is_some_and(|next| next <= tick) {
             self.heard.push_back(Heard::Ticked);
@@ -256,6 +262,7 @@ impl Outside {
                     && let Some(program) = self.programs.remove(&conn)
                 {
                     program.end();
+                    self.insides.left(conn);
                 }
                 if let Heard::Over { job } = heard {
                     self.words.remove(&job);
@@ -373,6 +380,18 @@ impl Outside {
                     send(to, Heard::Listed { conn, id });
                 });
             }
+            Does::Inside { conn, id, ask } => {
+                let Some(program) = self.programs.get(&conn) else { return };
+                let (outbox, to) = (program.outbox.clone(), self.to.clone());
+                self.insides.ask((conn, id), ask, move |told| {
+                    for (answer, beside) in told {
+                        let answer = Answer::Inside(answer);
+                        outbox.put_with(&Answered { id, answer }, beside);
+                    }
+                    send(&to, Heard::Listed { conn, id });
+                });
+            }
+            Does::Unwanted { conn, id } => self.insides.drop((conn, id)),
             Does::Start { job, order } => {
                 let (words, hears) = self.words_to(job);
                 self.processes.run(order, words, hears);

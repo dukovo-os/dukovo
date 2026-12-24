@@ -12,6 +12,7 @@ publish.workspace = true
 
 [dependencies]
 accounts = { path = "../accounts" }
+file-inside = { path = "../file-inside" }
 file-job = { path = "../file-job" }
 file-work = { path = "../file-work" }
 libc = "0.2.191"
@@ -19,6 +20,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
 settings-file = { path = "../settings-file" }
 sysapi = { path = "../sysapi" }
+# Reads the small pictures that docd wrote itself. Without its SIMD
+# features, which are its only unsafe code; programs that link both build it
+# so.
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

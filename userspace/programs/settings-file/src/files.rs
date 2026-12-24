@@ -119,7 +119,7 @@ impl Look {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum When {
     /// Where it makes sense: boxes to tick with a touch screen, the sizes
-    /// of folders on the drives of this computer.
+    /// of folders and small pictures on the drives of this computer.
     #[default]
     Fitting,
     /// Always.
@@ -132,6 +132,8 @@ impl When {
     /// The words of `check_boxes`.
     pub const CHECK_BOXES: [(&str, When); 3] =
         [("auto", When::Fitting), ("always", When::Always), ("never", When::Never)];
+    /// The words of `pictures`.
+    pub const PICTURES: [(&str, When); 3] = When::FOLDER_SIZES;
     /// The words of `folder_sizes`.
     pub const FOLDER_SIZES: [(&str, When); 3] =
         [("here", When::Fitting), ("always", When::Always), ("never", When::Never)];
@@ -207,6 +209,8 @@ pub struct Files {
     pub check_boxes: When,
     /// `folder_sizes`: whether what folders hold is counted.
     pub folder_sizes: When,
+    /// `pictures`: whether files show a small picture of what is in them.
+    pub pictures: When,
     /// `units`: whether a kilobyte is 1,024 bytes, and not 1,000.
     pub in_1024s: bool,
     /// `ask_trash`: whether a question comes before a move to the Trash.
@@ -235,6 +239,7 @@ impl Default for Files {
             endings: true,
             check_boxes: When::Fitting,
             folder_sizes: When::Fitting,
+            pictures: When::Fitting,
             in_1024s: false,
             ask_trash: false,
             sidebar: Sidebar {
@@ -272,6 +277,9 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     }),
     ("folder_sizes", |set, file, key, value| {
         put(&mut set.folder_sizes, file.word(key, value, &When::FOLDER_SIZES));
+    }),
+    ("pictures", |set, file, key, value| {
+        put(&mut set.pictures, file.word(key, value, &When::PICTURES));
     }),
     ("units", |set, file, key, value| put(&mut set.in_1024s, file.units(key, value))),
     ("ask_trash", |set, file, key, value| put(&mut set.ask_trash, file.flag(key, value))),
@@ -515,6 +523,7 @@ mod tests {
             "endings": false,
             "check_boxes": "always",
             "folder_sizes": "never",
+            "pictures": "always",
             "units": 1024,
             "ask_trash": true,
             "sidebar": {
@@ -541,6 +550,7 @@ mod tests {
             endings: false,
             check_boxes: When::Always,
             folder_sizes: When::Never,
+            pictures: When::Always,
             in_1024s: true,
             ask_trash: true,
             sidebar: Sidebar {

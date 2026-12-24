@@ -1802,6 +1802,7 @@ name = "docd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "file-inside",
  "file-job",
  "file-work",
  "libc",
@@ -1809,6 +1810,7 @@ dependencies = [
  "serde_json",
  "settings-file",
  "sysapi",
+ "zune-jpeg",
 ]
 
 [[package]]

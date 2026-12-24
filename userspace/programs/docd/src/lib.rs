@@ -12,6 +12,7 @@ pub mod authd;
 pub mod desk;
 pub mod history;
 pub mod jobs;
+pub mod looks;
 pub mod outbox;
 pub mod outside;
 pub mod process;

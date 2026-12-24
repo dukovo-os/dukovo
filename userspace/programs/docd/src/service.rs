@@ -12,6 +12,7 @@
 //! closed.
 
 mod asked;
+mod inside;
 mod reports;
 #[cfg(test)]
 mod tests;
@@ -118,7 +119,7 @@ pub enum Heard {
         /// The path without a link on the way.
         folder: String,
     },
-    /// [`Does::List`] was answered.
+    /// [`Does::List`] or [`Does::Inside`] was answered.
     Listed {
         /// The connection.
         conn: Conn,
@@ -176,6 +177,22 @@ pub enum Does {
     },
     /// Answers a request with what is in the Trash.
     List {
+        /// The connection.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+    },
+    /// Finds out what is inside a file, and answers with it.
+    Inside {
+        /// The connection.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// What is asked.
+        ask: file_work::inside::Ask,
+    },
+    /// Takes that nobody waits for that any more.
+    Unwanted {
         /// The connection.
         conn: Conn,
         /// Its request.
