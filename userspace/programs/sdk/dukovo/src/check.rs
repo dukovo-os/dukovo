@@ -3,19 +3,21 @@
 
 //! `dukovo check`: what a run of an app does not show.
 //!
-//! It is done in two parts. [`of_project`] reads the project alone:
+//! It is done in three parts. [`of_project`] reads the project alone:
 //! `bundle.toml`, `Cargo.toml`, what the `commands/` folder offers (two
 //! commands with one prefix, a shortcut used twice, as dukui-commands(5)
 //! lists under THE BUNDLE BUILD) and the words a person sees. [`of_program`]
 //! reads the built program too: a permission the code uses that
 //! `bundle.toml` does not ask for, and a command of the last packed version
 //! that is gone or takes something else while the major version is the
-//! same. An [`Level::Error`] keeps `dukovo pack` from packing; advice does
-//! not.
+//! same. [`of_previews`] shows the app's previews on this computer and holds
+//! what is drawn to rules. An [`Level::Error`] keeps `dukovo pack` from
+//! packing; advice does not.
 //!
 //! What a macro already refuses at compile time is not checked again: `t!`
 //! holds that a message is in the English files and is given its arguments.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -34,7 +36,11 @@ use crate::pack;
 use crate::say::{Tone, printable};
 use crate::{outside, work};
 
+mod allowed;
+mod previews;
 mod takes;
+
+pub use previews::{Looked, look as of_previews};
 
 /// The most source files that are read for places, and the biggest of them:
 /// more than any app has, so that a folder cannot take all of the memory.
@@ -89,7 +95,9 @@ pub const CHECK: Command = Command {
     help: "Reads the project and builds it, and says what is wrong or could be better:\n\
            a permission the code uses and bundle.toml does not ask for, a command that\n\
            the last packed version had and this one lacks, a shortcut used twice, words\n\
-           that are not translated. Errors end it with 1; advice does not.",
+           that are not translated. Then it shows every preview in each theme, size and\n\
+           language, and says what a person could not read, reach or make out. Errors\n\
+           end it with 1; advice does not. dukovo-check(7) has every rule.",
     flags: &[
         flag("fix", None, "change what has one sure change"),
         flag("sarif", Some("FILE"), "also write the findings as SARIF 2.1.0"),
@@ -135,7 +143,7 @@ pub struct Finding {
     /// Whether it keeps the app from being packed.
     pub level: Level,
     /// The name of the rule.
-    pub rule: &'static str,
+    pub rule: Cow<'static, str>,
     /// What is wrong.
     pub message: String,
     /// Where, if it is in one place.
@@ -148,19 +156,37 @@ pub struct Finding {
     pub fix: Option<String>,
     /// The change `--fix` makes, when there is one sure one.
     pub edit: Option<Edit>,
+    /// Where it was seen, if a preview shows it.
+    pub shows: Option<Shows>,
+}
+
+/// The previews that show what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shows {
+    /// Their names.
+    pub previews: Vec<String>,
+    /// The names of the variants they show it in.
+    pub variants: Vec<String>,
+    /// Both as a sentence.
+    pub words: String,
 }
 
 impl Finding {
-    fn new(level: Level, rule: &'static str, message: impl Into<String>) -> Finding {
+    fn new(
+        level: Level,
+        rule: impl Into<Cow<'static, str>>,
+        message: impl Into<String>,
+    ) -> Finding {
         Finding {
             level,
-            rule,
+            rule: rule.into(),
             message: printable(&message.into(), MESSAGE_MAX),
             place: None,
             column: None,
             code: None,
             fix: None,
             edit: None,
+            shows: None,
         }
     }
 
@@ -193,6 +219,8 @@ impl Finding {
             "line": place.map(|p| p.line),
             "column": self.column,
             "fix": self.fix,
+            "previews": self.shows.as_ref().map(|shows| &shows.previews),
+            "variants": self.shows.as_ref().map(|shows| &shows.variants),
         })
     }
 }
@@ -712,6 +740,9 @@ fn shown(env: &Env, finding: &Finding) -> String {
             text.push_str(&format!("    {code}"));
         }
     }
+    if let Some(shows) = &finding.shows {
+        text.push_str(&format!("\n  {}", shows.words));
+    }
     for line in finding.fix.iter().flat_map(|fix| fix.lines()) {
         text.push_str(&format!("\n  {line}"));
     }
@@ -732,11 +763,15 @@ fn sarif(findings: &[Finding], below: &str) -> Value {
             if let Some(column) = finding.column {
                 region["startColumn"] = column.into();
             }
-            let uri = uri(&format!("{below}{}", place.file));
+            let uri = uri(&within(below, &place.file));
+            let mut message = finding.message.clone();
+            if let Some(shows) = &finding.shows {
+                message.push_str(&format!(". {}", shows.words));
+            }
             json!({
                 "ruleId": finding.rule,
                 "level": match finding.level { Level::Error => "error", Level::Advice => "note" },
-                "message": { "text": finding.message },
+                "message": { "text": message },
                 "locations": [{ "physicalLocation": {
                     "artifactLocation": { "uri": uri },
                     "region": region,
@@ -744,7 +779,7 @@ fn sarif(findings: &[Finding], below: &str) -> Value {
             })
         })
         .collect();
-    let rules: BTreeSet<&str> = findings.iter().map(|finding| finding.rule).collect();
+    let rules: BTreeSet<&str> = findings.iter().map(|finding| &*finding.rule).collect();
     let rules: Vec<Value> = rules.into_iter().map(|id| json!({ "id": id })).collect();
     json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -755,6 +790,20 @@ fn sarif(findings: &[Finding], below: &str) -> Value {
             "results": results,
         }],
     })
+}
+
+/// The path of `file` in the repository that `below` is a folder of, where
+/// `file` begins in that folder and may leave it with `..`.
+fn within(below: &str, file: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in below.split('/').chain(file.split('/')).filter(|part| !part.is_empty()) {
+        if part == ".." {
+            parts.pop();
+        } else {
+            parts.push(part);
+        }
+    }
+    parts.join("/")
 }
 
 /// `path`, with `/` between its parts, as a relative URI: every byte that is
@@ -835,9 +884,15 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         }
     }
     let mut findings = read.findings.clone();
+    let mut previews = 0;
     if let Some(project) = read.project.as_ref().filter(|_| errors(&findings) == 0) {
-        findings.extend(pack::build(env, project, Profile::Run)?.look(env, &read)?.0);
+        let built = pack::build(env, project, Profile::Run)?;
+        findings.extend(built.look(env, &read)?.0);
+        let looked = built.previews(env, project)?;
+        findings.extend(looked.findings);
+        previews = looked.count;
     }
+    cut(&mut findings);
     print(env, &findings);
     if let Some(file) = given.value("sarif") {
         let path = env.here.join(file);
@@ -849,13 +904,23 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         return Err(Error::new(format!("{wrong} to fix before the app can be packed")));
     }
     let advice = findings.len();
-    let text = if advice == 0 {
-        "nothing to fix".to_string()
-    } else {
-        format!("no errors, {advice} to think about")
-    };
-    env.say.news(Tone::Good, "checked", &text, &[("advice", json!(advice))]);
+    let fields = [("advice", json!(advice)), ("previews", json!(previews))];
+    env.say.news(Tone::Good, "checked", &outcome(advice, previews), &fields);
     Ok(())
+}
+
+/// How a check without errors went, that looked at `previews` and has
+/// `advice` things to say.
+fn outcome(advice: usize, previews: usize) -> String {
+    let looked_at = match previews {
+        0 => String::new(),
+        1 => " in 1 preview".to_string(),
+        many => format!(" in {many} previews"),
+    };
+    match advice {
+        0 => format!("nothing found{looked_at}"),
+        _ => format!("no errors{looked_at}, {advice} to think about"),
+    }
 }
 
 #[cfg(test)]

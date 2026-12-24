@@ -173,6 +173,19 @@ impl Built {
         findings.extend(check::of_icon(project, &self.icons));
         Ok((findings, before))
     }
+
+    /// What the previews of `project`, the app that was built, show to be
+    /// wrong. A bundle of files has none.
+    ///
+    /// # Errors
+    ///
+    /// As for [`check::of_previews`].
+    pub fn previews(&self, env: &Env, project: &Project) -> Result<check::Looked> {
+        match &self.ready {
+            Some(ready) => check::of_previews(env, project, ready),
+            None => Ok(check::Looked::default()),
+        }
+    }
 }
 
 /// Checks the app at hand, builds it with `profile` and makes its bundle's
@@ -184,12 +197,16 @@ impl Built {
 /// If the check finds an error, or the app does not build.
 pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     let folder = work::app_folder(env)?;
-    let read = check::of_project(&folder)?;
+    let mut read = check::of_project(&folder)?;
     stop_on_errors(env, &read.findings, purpose)?;
     let Some(project) = &read.project else {
         return Err(Error::new("the project cannot be read"));
     };
     let built = build(env, project, profile)?;
+    // A run is there to look at the app, and does not wait for this.
+    if purpose == For::Pack {
+        read.findings.extend(built.previews(env, project)?.findings);
+    }
     let licenses = match &built.ready {
         Some(ready) => {
             let version = project.version()?;
