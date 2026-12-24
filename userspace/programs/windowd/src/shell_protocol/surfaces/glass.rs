@@ -200,7 +200,7 @@ impl Scene<'_> {
             let (_, zoom) = self.windows.on_at(area.loc.to_f64());
             let Some(pane) = theme.zoomed(zoom).pane else { continue };
             renderer.upscale_filter(smoothing(zoom))?;
-            let onto = Onto::new(area, zoom.number());
+            let onto = self.onto(area, zoom.number());
             let under = Under { onto, frame: onto.rect(area), zoom, pane, ground: theme.ground };
             for layer in &layers[..=last] {
                 self.glaze_layer(renderer, *layer, (screen, area), &under)?;

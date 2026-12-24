@@ -6,7 +6,7 @@
 //! follows, which windows have none, and that a desktop at rest draws none.
 
 use display_pattern::pattern;
-use input::abi::{KEY_D, KEY_ENTER, KEY_LEFT, KEY_LEFTMETA, KEY_RIGHT};
+use input::abi::{KEY_D, KEY_ENTER, KEY_LEFT, KEY_LEFTMETA, KEY_RIGHT, KEY_SYSRQ};
 use window_protocols::shell::{EVERY_DESKTOP, PICTURES_MOST, WHOLE};
 use window_protocols::title_bar::{Kind, bar};
 use window_test::Client;
@@ -15,7 +15,9 @@ use window_test::panels::{Ink, Layer, Lies, Paper, PictureOf, Pictured};
 use super::super::any::Any;
 use super::super::desks::{SUPER_CTRL, chord};
 use super::{Desk, TASKBAR, corner, set};
+use crate::clients::Kind as Whose;
 use crate::screens::BACKGROUND;
+use crate::tests::screen_pictures::at;
 use crate::tests::{Program, World, framed, middle};
 
 /// The box a picture has in a panel here, and its panel in the corner at
@@ -138,8 +140,17 @@ impl Desk {
 /// A desktop with a window of `size` with the quarters of `colors`, and
 /// desktopd with the window's picture in a panel.
 fn with_picture(size: (u32, u32), colors: [[u8; 3]; 4]) -> (World, Program, Desk, usize) {
+    with_picture_of(Whose::Own, size, colors)
+}
+
+/// The same with a window of a program that is `whose`.
+fn with_picture_of(
+    whose: Whose,
+    size: (u32, u32),
+    colors: [[u8; 3]; 4],
+) -> (World, Program, Desk, usize) {
     let mut world = World::one_screen();
-    let program = world.program();
+    let program = world.program_as(whose);
     quarters(&mut world, &program, size, colors);
     let desk = Desk::on(&mut world);
     let panel = desk.thumbnail(&mut world);
@@ -227,6 +238,32 @@ fn a_picture_follows_its_window_and_stays_as_it_was_once_that_is_minimized() {
     // And so does one of a window of another desktop.
     chord(&mut world, &SUPER_CTRL, KEY_D);
     shows_quarters(&mut world, taller, COLORS);
+}
+
+#[test]
+fn a_picture_of_the_screen_has_the_small_ones_but_those_with_an_elevated_window() {
+    let size = (640, 300);
+    for (whose, in_picture) in [(Whose::Own, RED), (Whose::Elevated, PAPER)] {
+        let (mut world, _program, desk, panel) = with_picture_of(whose, size, COLORS);
+        for of in [desk.first(&mut world), PictureOf::Desktop(0)] {
+            desk.pictures(&mut world, panel, &[whole(of)]);
+            // The window's first quarter, in its own picture and in that of
+            // the desktop, which has the screen's shape.
+            let (left, top) = middle(size);
+            let inside = match of {
+                PictureOf::Window(_) => within(size, (160, 75)),
+                PictureOf::Desktop(_) => {
+                    (20 + (left as i32 + 160) * 200 / 1024, 10 + (top as i32 + 75) * 150 / 768)
+                }
+            };
+            has(&mut world, inside, RED);
+            world.chord(KEY_LEFTMETA, KEY_SYSRQ);
+            let taken = world.picture();
+            assert_eq!(at(&taken.pixels, (inside.0 as u32, inside.1 as u32)), (in_picture, 255));
+            // The screen has it as before.
+            has(&mut world, inside, RED);
+        }
+    }
 }
 
 #[test]

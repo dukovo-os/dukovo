@@ -20,9 +20,12 @@
 //! `updated`, which are passed on to the programs, `picture W H`, which
 //! comes with a memory file that the window server draws a scaled copy
 //! of its first screen in, `ai-service comes`, which comes with what the
-//! service that answers AI clients needs (`consent::service`), `level KIND PERCENT`, the brightness or the
-//! battery to show on the screen for a moment (`crate::osd`), `battery
-//! TEXT`, what the battery is doing, for the list of windows,
+//! service that answers AI clients needs (`consent::service`),
+//! `notifications comes`, which comes with the connection to notifyd that
+//! desktopd is handed (`shell_protocol::area`), `level KIND PERCENT`, the
+//! brightness or the battery to show on the screen for a moment
+//! (`crate::osd`), `battery TEXT`, what the battery is doing, for the list
+//! of windows,
 //! `battery-low PERCENT SECONDS`, which a notification warns of, and
 //! `lid closed`, `lid open` and `console-done`, which this server acts
 //! on none of. A line it does not know is passed over, so that a later
@@ -32,8 +35,9 @@
 //! when what the person set of locking, or how their desktop looks, is
 //! known or changes, `lock` and `console N` when the person asks for
 //! one, `brightness up`, `down`, `cycle` or `least` for a brightness key,
-//! `verify` when a program asks to confirm the person, `picture`
-//! once the picture is drawn, and `sign-out ready` and `sign-out
+//! `verify` when a program asks to confirm the person, `notifications`
+//! when desktopd asks for that connection, `picture` once the picture is
+//! drawn, and `sign-out ready` and `sign-out
 //! canceled` as the sign-out goes. No line is longer than
 //! [`LINE_MAX`](display::screen_link::LINE_MAX) bytes with its newline: a longer one that arrives is
 //! dropped whole, and one is never sent.
@@ -47,7 +51,7 @@
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 
-pub use display::screen_link::{LevelKind, Said, Says, Step};
+pub use display::screen_link::{LevelKind, Said, Says, Step, VolumeKey};
 use screen_loan::LineLink;
 
 /// The window server's end of the link.
@@ -62,9 +66,9 @@ impl ScreenLink {
     ///
     /// What fcntl(2) fails with.
     pub fn new(end: OwnedFd) -> io::Result<ScreenLink> {
-        // One memory file comes with a `picture` line and two descriptors
-        // with an `ai-service` one, and each line's are taken before the
-        // next line's.
+        // One memory file comes with a `picture` line, two descriptors with
+        // an `ai-service` one and one with a `notifications` one, and each
+        // line's are taken before the next line's.
         LineLink::new("desktop", "sessiond".to_owned(), end)
             .map(|link| ScreenLink(link.keeping_fds(4)))
     }

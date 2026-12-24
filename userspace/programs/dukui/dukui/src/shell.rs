@@ -23,10 +23,10 @@ use std::os::unix::net::UnixStream;
 pub use dukui_platform::Size;
 use dukui_platform::WindowColor;
 pub use dukui_platform::shell::{
-    Backdrop, EVERY_DESKTOP, How, Layer, Panel, PanelKeyboard, PanelPlace, Picture, PictureOf,
-    Pictured, Progress, SceneKind, SceneStep, SceneTarget, SceneTold, Screen, ScreenId,
+    Backdrop, EVERY_DESKTOP, Handed, How, Layer, Panel, PanelKeyboard, PanelPlace, Picture,
+    PictureOf, Pictured, Progress, SceneKind, SceneStep, SceneTarget, SceneTold, Screen, ScreenId,
     ShellDesktops, ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook,
-    ShellRequest, ShellSession, ShellWindow, WHOLE, WindowLayout, edge, state,
+    ShellRequest, ShellSession, ShellWindow, Shot, WHOLE, WindowLayout, edge, state,
 };
 
 pub use crate::subscription::shell_events as events;

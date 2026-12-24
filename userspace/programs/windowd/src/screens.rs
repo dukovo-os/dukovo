@@ -35,6 +35,8 @@ mod direct;
 mod feedback;
 pub mod layout;
 pub mod pace;
+#[cfg(feature = "test-input")]
+pub mod tally;
 
 use std::cell::Cell;
 use std::io;
@@ -68,6 +70,7 @@ use crate::magnify::{self, View};
 use crate::near::Near;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
+use crate::screen_picture::taking::On;
 use crate::settings::screens::{ScreensSet, Turn, Zoom};
 use crate::shell::Shell;
 use screen_colors::filter::{Filter, Part};
@@ -667,9 +670,11 @@ where
             preview: None,
             banners: &banners,
             level: None,
-            acting: None,
+            acting: &[],
             mark: None,
             locator: None,
+            plates: None,
+            picturing: None,
         };
         self.first_frames(renderer, &scene)?;
         // The change above stopped showing them.
@@ -928,6 +933,24 @@ where
             (screen.output.clone(), timing(screen), size)
         };
         self.shown.iter().map(beat).collect()
+    }
+
+    /// The frames of all screens since this was last called.
+    #[cfg(feature = "test-input")]
+    pub fn take_tally(&mut self) -> tally::Tally {
+        let all = self.shown.iter_mut().map(|screen| screen.pace.tally.take());
+        all.fold(tally::Tally::default(), tally::Tally::and)
+    }
+
+    /// The screens as a picture is taken of them, in their order.
+    pub fn as_pictured(&self) -> Vec<On> {
+        let on = |screen: &Screen<L>| {
+            let (width, height) = (screen.on.mode.width as i32, screen.on.mode.height as i32);
+            let sideways = screen.named.turn.sideways();
+            let size = if sideways { (height, width) } else { (width, height) };
+            On { area: screen.area(), zoom: screen.named.zoom, size }
+        };
+        self.shown.iter().map(on).collect()
     }
 
     /// When the next frame is to be drawn, on the monotonic clock, if
@@ -1556,7 +1579,12 @@ fn few(rects: Vec<Rectangle<i32, Physical>>) -> Vec<Rectangle<i32, Physical>> {
 /// frame that it stands for, byte by byte, so that the byte order is
 /// the frame's. A side of `to` that is more than the frame's repeats the
 /// frame's pixels, so that the result always has `to`'s size.
-fn scale_down(bytes: &[Cell<u8>], row_bytes: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+pub fn scale_down(
+    bytes: &[Cell<u8>],
+    row_bytes: usize,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Vec<u8> {
     let to = (to.0.max(1) as usize, to.1.max(1) as usize);
     let from = (from.0 as usize, from.1 as usize);
     let mut scaled = Vec::with_capacity(to.0 * to.1 * 4);

@@ -119,6 +119,7 @@ use crate::manager::Asked;
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
 use crate::reader::{self, Reader};
+use crate::screen_picture;
 use crate::session_protocol::Sessions;
 use crate::settings::{Choice, TitleBars};
 use crate::shake::Shaken;
@@ -247,6 +248,9 @@ pub struct Shell {
     pub badges: taskbar_protocol::Badges,
     /// Kept for as long as programs may say what their buttons show.
     _taskbar: GlobalId,
+    /// The picture desktopd or a window's menu asked for, until the desktop
+    /// next settles: one at a time, as the person asks.
+    pub picture_asked: Option<screen_picture::Asked>,
     /// The programs' objects for the times of input events.
     pub stamps: Stamps,
     /// The files the programs' pixels are in.
@@ -376,6 +380,7 @@ impl Shell {
             shook: None,
             answers: Answers::default(),
             ends: Vec::new(),
+            picture_asked: None,
             changed: Changed::default(),
             lights: None,
         }

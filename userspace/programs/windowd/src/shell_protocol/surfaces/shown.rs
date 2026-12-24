@@ -69,6 +69,11 @@ impl Panel {
         self.now.corner(self.place, self.drawn_size().unwrap_or(self.place.size))
     }
 
+    /// The part of the desktop that it covers, as desktopd last drew it.
+    pub fn area(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(self.at(), self.drawn_size().unwrap_or(self.place.size))
+    }
+
     /// How large desktopd last drew it, if it did.
     pub(super) fn drawn_size(&self) -> Option<Size<i32, Logical>> {
         with_renderer_surface_state(&self.surface, |state| state.surface_size()).flatten()
@@ -182,6 +187,35 @@ impl Surfaces {
     /// back.
     pub fn shown(&self, layer: Layer, screen: &Output) -> impl DoubleEndedIterator<Item = &Panel> {
         self.panels.iter().rev().filter(move |panel| panel.layer == layer && panel.shows_on(screen))
+    }
+
+    /// Each screen that a panel named `name` shows on, and whether all of
+    /// it is seen there: with no window that fills the screen over it, and in
+    /// the part of the screen that the magnifier shows, if that is `viewed`,
+    /// the area of the screen it enlarges and that part. One that lies under
+    /// the windows counts as not seen.
+    pub fn named(
+        &self,
+        name: &str,
+        windows: &Windows,
+        viewed: Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)>,
+    ) -> Vec<(Rectangle<i32, Logical>, bool)> {
+        let screens = windows.space.outputs().filter_map(|screen| {
+            let area = windows.space.output_geometry(screen)?;
+            let shows = viewed.filter(|(of, _)| *of == area).map_or(area, |(_, part)| part);
+            let covered = windows.over_panels(&screen.name()) > 0;
+            let named = |panel: &&Panel| panel.name == name && panel.shows_on(screen);
+            let seen = self.panels.iter().filter(named).map(|panel| {
+                let over = match panel.layer {
+                    Layer::Background => false,
+                    Layer::Panel => !covered,
+                    Layer::Top => true,
+                };
+                over && shows.contains_rect(panel.place)
+            });
+            Some((area, seen.reduce(|seen, other| seen || other)?))
+        });
+        screens.collect()
     }
 
     /// Whether a panel shows on `screen` over the window that fills it.

@@ -18,6 +18,12 @@
 //! long as consoled says something is asked for at its prompt. A press
 //! on it does nothing.
 //!
+//! notifyd's notifications show here only while desktopd(8) does not show
+//! them ([`Banners::leave`]). One that comes meanwhile is held until
+//! desktopd was found to run after it came, and shows here if it was not,
+//! so that none is lost to a desktopd that hangs. windowd's own, as of the
+//! battery, always show here: notifyd does not have them.
+//!
 //! A banner is no window. It never has the keyboard, and the pointer
 //! over it is over nothing: [`Banners::holds`] says where that is. How
 //! a banner looks is the frame library's ([`window_frame::banner`]).
@@ -38,13 +44,13 @@ use crate::settings::Notifications;
 pub const SHOWN_MOST: usize = 4;
 
 /// How many notifications wait their turn at most. Of more, the one
-/// that waited longest and is not critical is dropped.
+/// that waited longest and is not critical is dropped. No more are held
+/// for desktopd.
 pub const WAITING_MOST: usize = 64;
 
 /// A banner that shows.
 #[derive(Debug)]
 struct Shown {
-    kind: Kind,
     /// The banner's box on the desktop. Its place is the stack's to
     /// say.
     area: Rectangle<i32, Logical>,
@@ -71,13 +77,7 @@ impl Shown {
         let bounds = banner::place(&theme, letters, banner).bounds;
         let picture =
             Picture::of(zoom, bounds, |canvas| banner::draw(&theme, letters, banner, canvas));
-        Shown {
-            kind: banner.kind,
-            area: Rectangle::from_size(placed.size.into()),
-            picture,
-            until,
-            notice: None,
-        }
+        Shown { area: Rectangle::from_size(placed.size.into()), picture, until, notice: None }
     }
 
     /// The banner of the notification `notice` drawn for a screen at
@@ -125,6 +125,10 @@ pub struct Banners {
     /// Whether the screen is locked: no notification shows, and those
     /// that come wait for the unlock.
     locked: bool,
+    /// Whether desktopd shows notifyd's notifications.
+    left: bool,
+    /// Those that came for it, each with when, until it was found to run.
+    held: VecDeque<(u64, Notice)>,
 }
 
 impl Banners {
@@ -243,11 +247,16 @@ impl Banners {
     }
 
     /// The notification `notice` came at `now_ns`, with the pointer on
-    /// the screen whose area and zoom are `on`. Returns whether what
-    /// shows changed.
+    /// the screen whose area and zoom are `on`. It takes the place of the
+    /// one with its number. Returns whether what shows changed.
     pub fn notified(&mut self, dress: &Dress, notice: Notice, now_ns: u64, on: On) -> bool {
-        if self.set.do_not_disturb && !notice.critical {
-            return false;
+        let replaced = notice.id.is_some_and(|id| self.gone(dress, &[id], now_ns));
+        if self.left && notice.id.is_some() {
+            if self.held.len() == WAITING_MOST {
+                self.held.pop_front();
+            }
+            self.held.push_back((now_ns, notice));
+            return replaced;
         }
         if self.is_empty() {
             (self.screen, self.zoom) = on;
@@ -257,7 +266,47 @@ impl Banners {
             self.waiting.remove(plain.unwrap_or_default());
         }
         self.waiting.push_back(notice);
-        self.fill(dress, now_ns)
+        self.fill(dress, now_ns) || replaced
+    }
+
+    /// Whether desktopd shows notifyd's notifications.
+    pub fn is_left(&self) -> bool {
+        self.left
+    }
+
+    /// From `now_ns` on desktopd shows notifyd's notifications, if `left`,
+    /// and those here go: notifyd tells it of them. Otherwise windowd does,
+    /// from those on that desktopd may not have read, with the pointer on
+    /// the screen whose area and zoom are `on`. Returns whether what shows
+    /// changed.
+    pub fn leave(&mut self, dress: &Dress, left: bool, now_ns: u64, on: On) -> bool {
+        self.left = left;
+        if left {
+            return self.take_back(dress, now_ns, |notice| notice.id.is_some());
+        }
+        let held = core::mem::take(&mut self.held).into_iter();
+        held.fold(false, |changed, (_, notice)| self.notified(dress, notice, now_ns, on) || changed)
+    }
+
+    /// desktopd ran at `ran_ns`: it has what came until then. Returns
+    /// whether something came since.
+    pub fn read_by(&mut self, ran_ns: u64) -> bool {
+        self.held.retain(|(came_ns, _)| *came_ns > ran_ns);
+        !self.held.is_empty()
+    }
+
+    /// Whether something is held for a desktopd that ran at `ran_ns`.
+    pub fn holds_since(&self, ran_ns: u64) -> bool {
+        self.held.iter().any(|(came_ns, _)| *came_ns > ran_ns)
+    }
+
+    /// The notifications of the numbers `ids` are gone at `now_ns`: they
+    /// were answered elsewhere, or taken back. Returns whether what shows
+    /// changed.
+    pub fn gone(&mut self, dress: &Dress, ids: &[u64], now_ns: u64) -> bool {
+        let gone = |notice: &Notice| notice.id.is_some_and(|id| ids.contains(&id));
+        self.held.retain(|(_, notice)| !gone(notice));
+        self.take_back(dress, now_ns, gone)
     }
 
     /// `asked` is asked for at the console's prompt, or nothing is any
@@ -334,13 +383,17 @@ impl Banners {
         went
     }
 
-    /// Takes away the notification `notice` at `now_ns`, whether it shows
-    /// or waits: what it says is no longer so. Returns whether what shows
-    /// changed.
-    pub fn take_back(&mut self, dress: &Dress, notice: &Notice, now_ns: u64) -> bool {
-        self.waiting.retain(|waiting| waiting != notice);
+    /// Takes away at `now_ns` the notifications that are `these`, whether
+    /// they show or wait. Returns whether what shows changed.
+    pub fn take_back(
+        &mut self,
+        dress: &Dress,
+        now_ns: u64,
+        these: impl Fn(&Notice) -> bool,
+    ) -> bool {
+        self.waiting.retain(|waiting| !these(waiting));
         let before = self.shown.len();
-        self.shown.retain(|shown| shown.notice.as_ref() != Some(notice));
+        self.shown.retain(|shown| !shown.notice.as_ref().is_some_and(&these));
         let went = self.shown.len() != before;
         if went {
             self.stack(&dress.theme);
@@ -356,10 +409,6 @@ impl Banners {
             return false;
         }
         self.set = set;
-        if set.do_not_disturb {
-            self.shown.retain(|shown| shown.kind == Kind::Critical);
-            self.waiting.retain(|notice| notice.critical);
-        }
         self.stack(&dress.theme);
         self.fill(dress, now_ns);
         true
@@ -411,6 +460,7 @@ mod tests {
 
     fn notice(title: &str, critical: bool) -> Notice {
         Notice {
+            id: None,
             from: "backup".into(),
             title: title.into(),
             body: String::new(),
@@ -449,6 +499,31 @@ mod tests {
         }
         assert_eq!(banners.waiting.len(), WAITING_MOST);
         assert_eq!(banners.waiting[0].title, "5");
+    }
+
+    #[test]
+    fn no_more_are_held_for_desktopd_than_may_wait_and_none_that_it_has_or_that_is_gone() {
+        let dress = Dress::default();
+        let mut banners = Banners::default();
+        assert!(!banners.leave(&dress, true, 0, screen()));
+        let of = |id: u64| Notice { id: Some(id), ..notice(&format!("{id}"), false) };
+        let held = |banners: &Banners| -> Vec<u64> {
+            banners.held.iter().filter_map(|(_, notice)| notice.id).collect()
+        };
+        for id in 0..=WAITING_MOST as u64 {
+            assert!(!banners.notified(&dress, of(id), id, screen()));
+        }
+        assert_eq!((banners.held.len(), held(&banners)[0]), (WAITING_MOST, 1));
+        assert!(banners.read_by(WAITING_MOST as u64 - 3));
+        assert_eq!(held(&banners), [62, 63, 64]);
+        banners.gone(&dress, &[63], 70);
+        // One that takes the place of another is the last to have come.
+        banners.notified(&dress, of(62), 70, screen());
+        assert_eq!(held(&banners), [64, 62]);
+        assert!(banners.leave(&dress, false, 80, screen()));
+        let shown = banners.notices().map(|(notice, _)| notice.id);
+        assert_eq!(shown.collect::<Vec<_>>(), [Some(62), Some(64)]);
+        assert!(banners.held.is_empty() && !banners.read_by(0));
     }
 
     #[test]

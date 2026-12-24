@@ -65,6 +65,12 @@ pub enum Icon {
     Desktops,
     /// A screen.
     Screen,
+    /// A picture of the screen: a pane between four corners.
+    Picture,
+    /// A window.
+    Window,
+    /// A time to wait: a clock.
+    Clock,
     /// To close: a disc with a bar.
     Close,
     /// One more: a disc with a plus.
@@ -335,7 +341,7 @@ const GRAY: Colour = Colour::rgb(0x8A_97A6);
 pub(crate) const RED: Colour = Colour::rgb(0xD0_3A32);
 
 /// Draws `icon` in the square box `at`, dimmed for a line that is off.
-fn draw_icon(canvas: &mut Canvas<'_>, theme: &Theme, icon: Icon, at: Rect, off: bool) {
+pub fn draw_icon(canvas: &mut Canvas<'_>, theme: &Theme, icon: Icon, at: Rect, off: bool) {
     let ground = off.then(|| theme.consent.pane.covering(255));
     let mut drawing = Drawing { canvas, at, ground };
     match icon {
@@ -354,6 +360,25 @@ fn draw_icon(canvas: &mut Canvas<'_>, theme: &Theme, icon: Icon, at: Rect, off: 
             drawing.fill((8, 12, 2, 3), GRAY);
             drawing.fill((5, 15, 8, 1), GRAY);
             drawing.body((1, 2, 16, 11), 2, BLUE);
+        }
+        Icon::Picture => {
+            drawing.body((4, 5, 10, 8), 1, BLUE);
+            for (x, along) in [(1.5, 4.0), (16.5, -4.0)] {
+                for (y, down) in [(2.5, 3.5), (15.5, -3.5)] {
+                    let corner = [((x, y), (x + along, y)), ((x, y), (x, y + down))];
+                    drawing.strokes(&corner, 1.6, GRAY);
+                }
+            }
+        }
+        Icon::Window => {
+            drawing.body((1, 2, 16, 14), 2, BLUE);
+            drawing.fill((2, 6, 14, 9), Colour::WHITE);
+        }
+        Icon::Clock => {
+            drawing.body((1, 1, 16, 16), 8, BLUE);
+            drawing.body((3, 3, 12, 12), 6, Colour::WHITE);
+            let hands = [((9.0, 9.0), (9.0, 5.0)), ((9.0, 9.0), (11.5, 10.5))];
+            drawing.strokes(&hands, 1.4, Colour::BLACK);
         }
         Icon::Close => {
             drawing.body((1, 1, 16, 16), 8, RED);
@@ -483,7 +508,8 @@ mod tests {
         let rect = place(&theme, WIDTH, &[Entry::Choice(bare)]).entries[0];
         let column = Rect::new(rect.x, rect.y, UPRIGHT_AT, rect.h);
         let beside = Rect::new(column.right(), rect.y, rect.w - column.w, rect.h);
-        let icons = [Icon::Layouts, Icon::Desktops, Icon::Screen, Icon::Close, Icon::More];
+        let icons =
+            [Icon::Layouts, Icon::Desktops, Icon::Screen, Icon::Picture, Icon::Close, Icon::More];
         let with_icon = icons.map(|icon| Choice { icon: Some(icon), ..bare });
         let checked = [Check::On, Check::One].map(|check| Choice { check, ..bare });
         let mut seen: Vec<Vec<u8>> = Vec::new();

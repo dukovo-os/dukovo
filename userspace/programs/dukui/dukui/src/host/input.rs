@@ -63,6 +63,8 @@ pub(super) struct Pointer {
     landed: Point,
     /// The buttons down.
     held: Vec<PointerButton>,
+    /// Whether a panel that is only lent the keyboard has it.
+    pub(super) lent: Lent,
     /// A finger's touch, until it lifts.
     touched: Option<Touched>,
     /// Where it was heard of last, and over which surface's layer; none
@@ -78,6 +80,20 @@ pub(super) struct Pointer {
     /// The shape it shows, and the window or surface it shows it over,
     /// once it was set.
     pub(super) cursor: Option<(WindowId, CursorShape)>,
+}
+
+/// Whether a panel that is only lent the keyboard has it
+/// ([`dukui_platform::shell::Panel::lent`]).
+#[derive(Debug, Default)]
+pub(super) enum Lent {
+    /// It has it from no press.
+    #[default]
+    No,
+    /// A press gave it the keyboard, which goes back once the press is over.
+    Pressed,
+    /// The press was in a field: it has the keyboard until this widget, the
+    /// one with the focus, goes.
+    Used(NodeRef),
 }
 
 /// A finger's touch that has not lifted yet.
@@ -108,6 +124,11 @@ impl Pointer {
         if let Some(touched) = &mut self.touched {
             touched.long = None;
         }
+    }
+
+    /// Whether a button is down, also one whose press a drag took over.
+    pub(super) fn is_down(&self) -> bool {
+        self.holds_press() || !self.held.is_empty()
     }
 
     /// Whether a press holds the pointer, which its widgets keep until
@@ -288,6 +309,9 @@ impl WindowHost {
                         return;
                     }
                 }
+                if self.panel.is_some_and(|placed| placed.panel.lent) {
+                    self.pointer.lent = Lent::Pressed;
+                }
                 self.tree.show_ring(false);
                 self.keys.used = false;
                 self.tree.focus_pressed(&chain);
@@ -339,6 +363,8 @@ impl WindowHost {
             sent.extend(dispatched.sent);
         }
         self.send(app, &sent);
+        // Nothing may change that would lay the window out.
+        self.return_lent_keyboard(app);
     }
 
     /// A finger touched the platform's window `window` at `(x, y)`, in

@@ -250,9 +250,16 @@ impl Component for Notice {
                 cx.send(&self.desk, DeskCommand::Read);
             }
             NoticeCommand::Keys => {
-                let (app, task) = ("help".to_owned(), Some("desktop".to_owned()));
-                let open = DeskCommand::Open { app, task, how: How::Person, typed: String::new() };
-                cx.send(&self.desk, open);
+                cx.send(
+                    &self.desk,
+                    DeskCommand::Open {
+                        app: "help".to_owned(),
+                        task: Some("desktop".to_owned()),
+                        folder: None,
+                        how: How::Person,
+                        typed: String::new(),
+                    },
+                );
                 cx.send(&self.desk, DeskCommand::Read);
             }
         }

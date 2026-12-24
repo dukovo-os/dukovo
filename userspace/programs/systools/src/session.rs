@@ -251,6 +251,20 @@ pub(crate) fn tell(request: &str) -> Result<bool, Fail> {
     }
 }
 
+/// Whether this program runs in a session at the screens. Without sessiond
+/// there is none.
+pub(crate) fn is_at_the_screens() -> Result<bool, Fail> {
+    match try_send("state")? {
+        Some(mut reader) => Ok(is_screen(&answer_of(&mut reader)?)),
+        None => Ok(false),
+    }
+}
+
+/// Whether `state`, the text of a `state` answer, names a session.
+fn is_screen(state: &str) -> bool {
+    state.starts_with("screen ")
+}
+
 /// Sends sessiond `request`, and gives the connection to read its answer.
 fn send(request: &str) -> Result<BufReader<UnixStream>, Fail> {
     try_send(request)?.ok_or_else(|| fail(NOT_RUNNING.to_string()))
@@ -405,6 +419,12 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn only_a_session_at_the_screens_is_one() {
+        assert!(is_screen("screen 41 front") && is_screen("screen 41 locked"));
+        assert!(!is_screen("not a screen session") && !is_screen(""));
     }
 
     #[test]

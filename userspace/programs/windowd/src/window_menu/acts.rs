@@ -8,6 +8,7 @@ use smithay::desktop::Window;
 
 use super::Does;
 use super::lines::named_app;
+use crate::screen_picture;
 use crate::settings::Choice as Kept;
 use crate::shell::Shell;
 use crate::windows::Framed;
@@ -79,6 +80,9 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
             if let Some(app) = named_app(window) {
                 share_bar(shell, app, shares);
             }
+        }
+        Does::Picture => {
+            shell.picture_asked = Some(screen_picture::Asked::Window(window.clone()));
         }
         Does::ToDesk(desk) => {
             let screen = shell.windows.framed(window).map(|framed| framed.screen().to_owned());

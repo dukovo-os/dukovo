@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 use std::{io, thread};
@@ -163,6 +163,9 @@ pub enum DeskCommand {
         app: String,
         /// The task's ID.
         task: Option<String>,
+        /// The folder to start it in, which only a program of the system's
+        /// takes.
+        folder: Option<PathBuf>,
         /// As whom.
         how: How,
         /// What was typed.
@@ -193,6 +196,8 @@ pub enum DeskCommand {
     Removed(String, Result<(), Text>),
     /// What was asked of another program was done, or was not, and why.
     Done(Result<(), Text>),
+    /// Make the volume of this name safe to pull out.
+    Eject(String),
     /// The person has read what was said.
     Read,
     /// Turn the dark theme on, or off when it is on.
@@ -208,6 +213,21 @@ pub enum DeskCommand {
     Preview(PreviewCommand),
     /// Something was done with the icons on the desktop.
     Desktop(DesktopCommand),
+}
+
+impl DeskCommand {
+    /// Runs the task `task` of the system's launcher for updates, as the
+    /// administrator that the person is.
+    #[must_use]
+    pub fn update(task: &str) -> DeskCommand {
+        DeskCommand::Open {
+            app: "updates".to_owned(),
+            task: Some(task.to_owned()),
+            folder: None,
+            how: How::Administrator,
+            typed: String::new(),
+        }
+    }
 }
 
 impl Commands for DeskCommand {
@@ -237,6 +257,7 @@ impl Commands for DeskCommand {
             DeskCommand::Remove { .. } => "desk.remove",
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
+            DeskCommand::Eject(_) => "desk.eject",
             DeskCommand::Read => "desk.read",
             DeskCommand::DarkTheme => "desk.dark-theme",
             DeskCommand::Opened(_) => "desk.opened",
@@ -460,6 +481,12 @@ impl Desk {
         self.index = Index::new(&joined, &self.language);
         self.apps = joined;
         changes
+    }
+
+    /// What it follows.
+    #[must_use]
+    pub fn follows(&self) -> &Follows {
+        &self.follows
     }
 
     /// The person.
@@ -705,6 +732,8 @@ impl Desk {
                 self.key(key, cx);
             }
             ShellEvent::Scene(screen, told) => self.view_scene(screen, told),
+            // The notifications' model and the taskbar have these.
+            ShellEvent::Notifications(_) | ShellEvent::Acting { .. } => {}
             ShellEvent::Launched { token, refused } => {
                 let app = self.launches.remove(&token);
                 if let (Some(app), Some(why)) = (app, refused) {
@@ -753,7 +782,7 @@ impl Desk {
         cx: &mut ModelCx<Desk>,
     ) {
         match taskbar::press(button, how) {
-            Deed::Start { app, how } => self.start_app(&app, None, how, "", cx),
+            Deed::Start { app, how } => self.start_app(&app, None, None, how, "", cx),
             Deed::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             Deed::Minimize(window) => cx.ask_shell(ShellRequest::Minimize(window)),
             Deed::Previews => self.open_previews(screen, button.key.clone(), keyboard, cx),
@@ -765,6 +794,7 @@ impl Desk {
         &mut self,
         app: &str,
         task: Option<String>,
+        folder: Option<PathBuf>,
         how: How,
         typed: &str,
         cx: &mut ModelCx<Desk>,
@@ -777,6 +807,7 @@ impl Desk {
             token: self.launched,
             launcher: app.to_owned(),
             task,
+            folder,
             how,
         });
     }
@@ -784,7 +815,7 @@ impl Desk {
     fn act(&mut self, action: Action, cx: &mut ModelCx<Desk>) {
         let done = match action {
             Action::Start { app, task, how } => {
-                self.start_app(&app, task, how, "", cx);
+                self.start_app(&app, task, None, how, "", cx);
                 Ok(())
             }
             Action::Pin(pins, id) => self.preferences.pin(pins, &id),
@@ -830,6 +861,7 @@ impl Desk {
             | Action::Uninstall(_)
             | Action::AllApps
             | Action::Search
+            | Action::Notes(_)
             | Action::EveryWindow => Ok(()),
         };
         self.changed(done, cx);
@@ -1175,8 +1207,8 @@ impl Model for Desk {
                     self.changed(done, cx);
                 }
             }
-            DeskCommand::Open { app, task, how, typed } => {
-                self.start_app(&app, task, how, &typed, cx);
+            DeskCommand::Open { app, task, folder, how, typed } => {
+                self.start_app(&app, task, folder, how, &typed, cx);
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             DeskCommand::Do(action) => self.act(action, cx),
@@ -1200,6 +1232,10 @@ impl Model for Desk {
                 if let Err(why) = done {
                     self.refused(why);
                 }
+            }
+            DeskCommand::Eject(name) => {
+                let socket = self.places.sessiond.clone();
+                cx.spawn_blocking(move || session::eject(&socket, &name), DeskCommand::Done);
             }
             DeskCommand::Read => self.read(),
             DeskCommand::DarkTheme => {
@@ -1298,6 +1334,7 @@ mod tests {
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
             sessiond: nowhere,
+            notifyd: None,
         };
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };

@@ -121,7 +121,7 @@ fn the_previews_stay_while_the_pointer_is_on_a_card() {
     let mut stage = open_web();
     // The way there is over what is no card, for less than 300 ms.
     stage.app.window(0);
-    stage.app.hover(Role::Image, "Volume 60%");
+    stage.app.hover(Role::Button, "Volume 60%");
     stage.app.window(2);
     stage.app.hover(Role::ListItem, "Projects, Web");
     wait(&mut stage, 1000);
@@ -160,7 +160,7 @@ fn the_previews_close_300_ms_after_the_pointer_left() {
     let mut stage = desktop_with(three());
     stage.app.hover(Role::Button, WEB);
     wait(&mut stage, 400);
-    stage.app.hover(Role::Image, "Volume 60%");
+    stage.app.hover(Role::Button, "Volume 60%");
     wait(&mut stage, 299);
     assert_eq!(stage.open(), 3);
     wait(&mut stage, 1);
@@ -246,7 +246,7 @@ fn a_rest_on_the_strip_looks_through_the_windows_until_the_pointer_leaves() {
     stage.app.hover(Role::Button, "Show the desktop");
     wait(&mut stage, 500);
     assert!(matches!(stage.asked()[..], [ShellRequest::LookThrough(ScreenId(1), true)]));
-    stage.app.hover(Role::Image, "Volume 60%");
+    stage.app.hover(Role::Button, "Volume 60%");
     stage.app.settle();
     assert!(matches!(stage.asked()[..], [ShellRequest::LookThrough(ScreenId(1), false)]));
 }

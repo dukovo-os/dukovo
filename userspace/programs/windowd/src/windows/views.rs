@@ -346,6 +346,23 @@ impl Windows {
         Stack { over, before, peeked, outlines: views.outlines.picture(screen), under }
     }
 
+    /// The windows that somebody sees and where each shows, from the front
+    /// to the back: in their own places, or on their own screens where a
+    /// view of the desktop's has them.
+    pub fn seen(&self) -> Vec<(&Framed, Rectangle<i32, Logical>)> {
+        if self.at_rest() {
+            return self.stacked().map(|framed| (framed, framed.frame())).collect();
+        }
+        let mut seen = Vec::new();
+        for (screen, _) in self.screens() {
+            let Stack { over, peeked, under, .. } = self.stack_on(&screen);
+            let all = over.into_iter().chain(peeked).chain(under);
+            let own = all.filter(|placed| placed.framed.screen == screen);
+            seen.extend(own.map(|placed| (placed.framed, placed.pose.place.to_i32_round())));
+        }
+        seen
+    }
+
     /// Whether the edge that a window left as the desk was cleared is under
     /// the place `at` of the desktop.
     pub fn edge_under(&self, at: Point<f64, Logical>) -> bool {

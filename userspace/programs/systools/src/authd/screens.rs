@@ -54,6 +54,7 @@ use accounts::request::Answer;
 use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
+use display::screen_link::is_folder;
 use launchers::System;
 use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -1002,7 +1003,7 @@ impl Authd {
     ) -> Result<u64, String> {
         let shows = if log { signin::ACTIONS_LOG } else { &[] };
         let command = [&[signin::TERMINAL], shows].concat();
-        let process = self.start_in_screen(files, number, user, &command)?;
+        let process = self.start_in_screen(files, number, user, &command, None)?;
         audit!("{} started a terminal in screen session {number}: process {process}", user.name);
         Ok(process)
     }
@@ -1011,14 +1012,15 @@ impl Authd {
     /// launcher `name` of the system's own on the desktop, or its task
     /// `task`: its program starts as a terminal does. The file in the
     /// sealed image says what that is, so whoever asks chooses one of a few
-    /// commands and gives none (ADR 1203). As the `administrator` it runs
+    /// commands and gives none (ADR 1203). It starts in `folder`, if one was
+    /// chosen that the person may enter, and else in their home. As the `administrator` it runs
     /// through elevate(8), which asks on the secure screen as for a command
     /// typed in a terminal.
     pub(super) fn screen_program(
         &mut self,
         files: &Files,
         number: u64,
-        (name, task): (&str, Option<&str>),
+        (name, task, folder): (&str, Option<&str>, Option<&str>),
         administrator: bool,
         peer: Peer,
     ) -> Answer {
@@ -1026,6 +1028,9 @@ impl Authd {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
+        if !folder.is_none_or(is_folder) {
+            return failed("a program starts in an absolute path of at most 1024 bytes");
+        }
         let command = launchers::system_launcher(Path::new(launchers::DIR), name)
             .and_then(|launcher| command_of(&launcher, task, administrator));
         let command = match command {
@@ -1033,7 +1038,7 @@ impl Authd {
             Err(why) => return failed(&why),
         };
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
-        match self.start_in_screen(files, number, &user, &command) {
+        match self.start_in_screen(files, number, &user, &command, folder) {
             Ok(process) => {
                 let whose = if administrator { " as the administrator" } else { "" };
                 audit!(
@@ -1049,21 +1054,25 @@ impl Authd {
     }
 
     /// Starts `command`, a path of the system's and its arguments, in
-    /// `user`'s screen session `number`: its process number.
+    /// `user`'s screen session `number`: its process number. It starts in
+    /// `folder`, if one is named that they may enter, and else in their home
+    /// folder.
     pub(super) fn start_in_screen(
         &mut self,
         files: &Files,
         number: u64,
         user: &User,
         command: &[&str],
+        folder: Option<&str>,
     ) -> Result<u64, String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
         let null = fs::File::open("/devices/null")
             .map_err(|err| format!("cannot open /devices/null: {err}"))?;
         let groups = guest::other_groups(files, user);
         let domain = self.people.of(user);
-        let null = null.as_fd();
-        let process = signin::start_in_screen(names, user, &groups, number, null, domain, command)?;
+        let folder = folder.unwrap_or(&user.home);
+        let runs = signin::InScreen { number, null: null.as_fd(), domain, command, folder };
+        let process = signin::start_in_screen(names, user, &groups, &runs)?;
         if command.first() == Some(&signin::TERMINAL)
             && let Some(screen) = self.screens.by_number(number)
         {
@@ -1172,6 +1181,7 @@ impl Authd {
         }
         // Asked as the person asks for themselves.
         let asker = Peer { process: peer.process, user: user.uid, login: 0 };
+        self.family.look_again();
         (managing::ask_time(files, minutes, asker), now)
     }
 
@@ -1409,6 +1419,14 @@ impl Authd {
         if let Some(number) = self.screens.of(uid).map(|screen| screen.number) {
             let until = until.and_then(|at| u64::try_from(at).ok()).unwrap_or(0);
             self.tell_screen_events(&ScreenEvent::Frozen { number, until });
+        }
+    }
+
+    /// Tells sessiond that the programs of person `uid`'s screen session, if
+    /// they have one, pause a moment from now.
+    pub(super) fn tell_pausing(&mut self, uid: u32) {
+        if let Some(number) = self.screens.of(uid).map(|screen| screen.number) {
+            self.tell_screen_events(&ScreenEvent::Pausing { number });
         }
     }
 

@@ -90,6 +90,9 @@ pub struct Pace {
     latch_ns: Option<u64>,
     /// From one beat to the next, if the screen's refresh is known.
     period_ns: Option<u64>,
+    /// How the frames came, for a test.
+    #[cfg(feature = "test-input")]
+    pub tally: super::tally::Tally,
 }
 
 impl Pace {
@@ -145,6 +148,8 @@ impl Pace {
     pub fn drawn(&mut self, took_ns: u64) {
         self.took_ns.rotate_right(1);
         self.took_ns[0] = took_ns;
+        #[cfg(feature = "test-input")]
+        self.tally.drew(self.since_ns, took_ns);
         (self.stale, self.since_ns, self.waits) = (false, None, Waits::Beat);
         // The deadline was this beat's. The next one comes with the
         // beat's event.
@@ -163,7 +168,10 @@ impl Pace {
         (self.waits, self.deadline_ns) = (Waits::Nothing, Some(deadline_ns));
         self.period_ns = period_ns;
         if let Some(period) = period_ns {
-            self.latch_ns = Some(beat_ns.saturating_add(period).saturating_sub(deadline_ns));
+            let latch = beat_ns.saturating_add(period).saturating_sub(deadline_ns);
+            self.latch_ns = Some(latch);
+            #[cfg(feature = "test-input")]
+            self.tally.shown(beat_ns, period, latch);
         }
     }
 
@@ -179,6 +187,8 @@ impl Pace {
     /// The card's latch is the card's, and holds.
     pub fn reset(&mut self) {
         (self.waits, self.deadline_ns) = (Waits::Nothing, None);
+        #[cfg(feature = "test-input")]
+        self.tally.forget();
     }
 
     /// Whether a frame is on its way to the screen.

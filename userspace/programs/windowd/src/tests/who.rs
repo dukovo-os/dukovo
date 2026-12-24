@@ -113,11 +113,12 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
     let (layout, corner) = framed(SIZE);
     world.shows_frame(&layout, corner, &elevated(true));
     world.shows_own(&layout, corner, 7);
-    // Its menu has no line to let it: the lines of a window that never
-    // asked.
+    // Its menu has no line to let it, nor one to take its picture: the
+    // other lines of a window that never asked.
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    let menu = menu_of(&["Restore"], &[], false);
+    let mut menu = menu_of(&["Restore"], &[], false);
+    menu.retain(|entry| !matches!(entry, Entry::Choice(line) if line.words.contains("picture")));
     world.shows_menu(&menu, None, (corner.0, corner.1 + 36));
 }
 

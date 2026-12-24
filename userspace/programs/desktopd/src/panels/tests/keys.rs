@@ -74,7 +74,7 @@ fn the_taskbar_key_goes_to_the_first_button() {
 fn the_area_key_goes_to_the_notification_area() {
     let mut stage = Stage::new(&["terminal"]);
     stage.key(ShellKeyKind::Area, 0);
-    assert!(has_focus(&mut stage, Role::Image, "Connected by cable, 192.168.1.20"));
+    assert!(has_focus(&mut stage, Role::Button, "Connected by cable, 192.168.1.20"));
 }
 
 #[test]

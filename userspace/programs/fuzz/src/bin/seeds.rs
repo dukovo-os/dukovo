@@ -809,6 +809,24 @@ fn main() {
         put("launchers", name, text.as_bytes());
     }
 
+    // notification-lines: how many bytes come at a time, then lines, one of
+    // them with a picture after it.
+    for (name, lines) in [
+        (
+            "send",
+            &b"\x07{\"ask\":\"send\",\"title\":\"Build done\",\"body\":\"In 4 minutes\",\"key\":\"build\",\
+               \"actions\":[{\"id\":\"log\",\"label\":\"Show the log\"}],\"progress\":{\"percent\":40}}\n"[..],
+        ),
+        (
+            "picture",
+            b"\x20{\"ask\":\"send\",\"title\":\"A picture\",\"picture\":{\"kind\":\"png\",\"bytes\":8}}\n\
+              \x89PNG\r\n\x1a\n{\"ask\":\"withdraw\",\"key\":\"build\"}\n",
+        ),
+        ("list", b"\xff{\"ask\":\"list\"}\n{\"ask\":\"answers\"}\n"),
+    ] {
+        put("notification-lines", name, lines);
+    }
+
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each
     // a byte naming it and the bytes of its arguments (see the target).
     for (name, seed) in [

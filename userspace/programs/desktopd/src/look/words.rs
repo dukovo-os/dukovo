@@ -41,6 +41,7 @@ pub struct Words {
     style: TextStyle,
     ink: Ink,
     centered: bool,
+    said: bool,
     /// How high each line is, for words on two of them.
     two_lines: Option<f64>,
 }
@@ -71,9 +72,28 @@ pub fn small_heading(words: impl Into<Text>) -> Words {
     Words::of(words.into(), style, Ink::Theme(Token::Muted))
 }
 
+/// `words` in the text's own color, for a name on a sheet.
+#[must_use]
+pub fn name(words: impl Into<Text>) -> Words {
+    let style = TextStyle::body().size(12.0).weight(Weight::Semibold);
+    Words::of(words.into(), style, Ink::Theme(Token::Text))
+}
+
+/// [`name`] on the accent color.
+#[must_use]
+pub fn on_accent(words: impl Into<Text>) -> Words {
+    Words { ink: Ink::Theme(Token::OnAccent), ..name(words) }
+}
+
+/// `words` smaller and dimmer than the text, for what stands beside it.
+#[must_use]
+pub fn aside(words: impl Into<Text>) -> Words {
+    Words::of(words.into(), TextStyle::caption().size(11.0), Ink::Theme(Token::Muted))
+}
+
 impl Words {
     fn of(words: Text, style: TextStyle, ink: Ink) -> Words {
-        Words { words, style, ink, centered: false, two_lines: None }
+        Words { words, style, ink, centered: false, said: true, two_lines: None }
     }
 
     /// In `style`, whose color is not used.
@@ -86,6 +106,12 @@ impl Words {
     #[must_use]
     pub fn halo(self) -> Words {
         Words { ink: Ink::Halo, ..self }
+    }
+
+    /// Left out by the screen reader, which has them from what they are on.
+    #[must_use]
+    pub fn unsaid(self) -> Words {
+        Words { said: false, ..self }
     }
 
     /// On two lines where one does not hold them, broken at a space where
@@ -220,7 +246,9 @@ impl<C: Commands> Widget<C> for Written {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
-        node.set_role(Role::Label);
-        node.set_name(self.words.words.clone());
+        if self.words.said {
+            node.set_role(Role::Label);
+            node.set_name(self.words.words.clone());
+        }
     }
 }

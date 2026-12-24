@@ -24,8 +24,10 @@ the `user` command now, the web console and the desktop later.
   later `permission`), when it was asked, and its state: `waiting`,
   `yes`, `no` or `lapsed`. A line that cannot be read is said in the log
   and left out, and its number is not given again.
-- An ask for what waits already is the ask that waits; an ask for time
-  takes the minutes of the one before. A person has at most 20 asks
+- An ask for what waits already is the ask that waits. One for more
+  minutes than the one that waits takes its place under its own number,
+  and the managers are told of it, so that a yes gives no more than its
+  manager saw. A person has at most 20 asks
   waiting. An ask lapses after seven days, and goes 30 days after it
   was answered or lapsed.
 - `user ask time MINUTES` asks for time; bundled(8) asks for an app

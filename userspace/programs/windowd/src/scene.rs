@@ -50,9 +50,12 @@ use window_frame::{Colour, Shape, Theme};
 use window_protocols::shell::Layer;
 
 use crate::banners::Banners;
+use crate::consent::Status;
 use crate::copies::{self, Asked, Of};
 use crate::near;
 use crate::picture::{Fit, Laid, Picture};
+use crate::screen_picture::Stage;
+use crate::screen_picture::taking::Plate;
 use crate::shell_protocol::surfaces::Surfaces;
 use crate::shell_protocol::wallpaper::{self, Wallpapers};
 use crate::windows::zones::Fills;
@@ -426,7 +429,7 @@ impl Mark<'_> {
 
 /// `colour` as the renderer takes one: each of red, green and blue
 /// already times how much the colour covers.
-fn solid(colour: Colour) -> Color32F {
+pub fn solid(colour: Colour) -> Color32F {
     let cover = f32::from(colour.cover) / 255.0;
     let part = |part: u8| f32::from(part) / 255.0 * cover;
     Color32F::new(part(colour.red), part(colour.green), part(colour.blue), cover)
@@ -469,17 +472,23 @@ pub struct Scene<'a> {
     /// The card that asks the person ([`crate::cards`]), over everything
     /// but the reading mark.
     pub card: Option<Over<'a>>,
-    /// The mark of the AI clients that act ([`crate::consent`]), over
+    /// The marks of the AI clients that act ([`crate::consent`]), over
     /// everything but the card.
-    pub acting: Option<Over<'a>>,
+    pub acting: &'a [Status],
     /// The on-screen level ([`crate::osd`]), over everything but the card
-    /// and that mark.
+    /// and those marks.
     pub level: Option<Over<'a>>,
     /// The box around what the screen reader reads, in front of all
     /// but the pointer locator's rings.
     pub mark: Option<Mark<'a>>,
     /// The pointer locator's rings, while they show, in front of all.
     pub locator: Option<Over<'a>>,
+    /// In a picture of the screen, what stands in the place of the windows
+    /// that it leaves out. `None` for a frame, which shows them.
+    pub plates: Option<&'a [Plate]>,
+    /// What the person marks for a picture, which is all a screen shows
+    /// while they do.
+    pub picturing: Option<&'a Stage>,
 }
 
 /// A screen as a frame is drawn for it: where the top left corner of
@@ -499,12 +508,19 @@ pub struct Onto {
     strength: f32,
     /// Whether that is a window at another size than its own.
     scaled: bool,
+    /// Whether it is for a picture of the screen, which leaves windows out.
+    pictured: bool,
 }
 
 impl Onto {
     /// How many of its pixels a point of the desktop is across.
     pub fn zoom(self) -> f64 {
         self.zoom
+    }
+
+    /// Whether it is for a picture of the screen, not for a frame.
+    pub fn pictured(self) -> bool {
+        self.pictured
     }
 
     /// The screen whose area of the desktop is `screen`, at `zoom`.
@@ -515,7 +531,8 @@ impl Onto {
     /// That screen drawn at `zoom` pixels to a point, with what would
     /// lie at the pixel `shift` in its frame's corner.
     pub fn seen_from(screen: Rectangle<i32, Logical>, zoom: f64, shift: (i32, i32)) -> Onto {
-        Onto { corner: screen.loc, zoom, shift: shift.into(), strength: 1.0, scaled: false }
+        let shift = shift.into();
+        Onto { corner: screen.loc, zoom, shift, strength: 1.0, scaled: false, pictured: false }
     }
 
     /// The place of the desktop `at` as a place of the frame, to the
@@ -540,6 +557,12 @@ impl Onto {
 }
 
 impl Scene<'_> {
+    /// The screen whose area of the desktop is `screen` as the scene is
+    /// drawn on it at `zoom`.
+    pub fn onto(&self, screen: Rectangle<i32, Logical>, zoom: f64) -> Onto {
+        Onto { pictured: self.plates.is_some(), ..Onto::new(screen, zoom) }
+    }
+
     /// What the frame of the screen whose area of the desktop is
     /// `screen` is drawn from, as `onto` has the screen drawn, from the
     /// front to the back.
@@ -555,6 +578,14 @@ impl Scene<'_> {
     ) -> Result<Vec<Piece>, PixmanError> {
         let mut pieces = Vec::with_capacity(PIECES);
         let theme = self.windows.theme();
+        match self.picturing {
+            Some(Stage::Marking(shown)) => {
+                shown.pieces(renderer, screen, (theme, onto), &mut pieces)?;
+                return Ok(pieces);
+            }
+            Some(Stage::Counting(counting)) => pieces.push(onto.own(renderer, counting.over())?),
+            None => {}
+        }
         if let Some(locator) = self.locator {
             pieces.push(onto.own(renderer, locator)?);
         }
@@ -562,8 +593,8 @@ impl Scene<'_> {
             mark.pieces(theme, onto, &mut pieces);
         }
         let own =
-            self.card.into_iter().chain(self.acting).chain(self.level).chain(self.banners.overs());
-        for over in own {
+            self.card.into_iter().chain(self.acting.iter().map(Status::over)).chain(self.level);
+        for over in own.chain(self.banners.overs()) {
             pieces.push(onto.own(renderer, over)?);
         }
         let output = self.windows.output_of(screen);
@@ -589,7 +620,7 @@ impl Scene<'_> {
             let asked = Asked::on(output, Of::Window(window.clone()), place.size);
             let size = place.size.to_physical_precise_round(onto.zoom());
             let lies = Rectangle::new(onto.place(place.loc), size);
-            self.panels.copies.piece(&asked, lies, lies, 1.0)
+            self.panels.copies.piece(&asked, lies, lies, (1.0, onto.pictured))
         })
     }
 }
@@ -670,12 +701,13 @@ impl Scene<'_> {
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
         if !self.over.is_empty()
             || self.card.is_some()
-            || self.acting.is_some()
+            || !self.acting.is_empty()
             || self.level.is_some()
             || self.mark.is_some()
             || self.locator.is_some()
             || self.help.is_some()
             || self.preview.is_some()
+            || self.picturing.is_some()
             || !self.banners.is_empty()
             || !self.windows.at_rest()
             || self.windows.output_of(screen).is_some_and(|output| self.panels.covers(output))

@@ -546,7 +546,7 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     // Down chooses the first line that can be chosen: a window that is
     // neither maximized nor minimized has nothing to restore.
     world.tap(KEY_DOWN);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 11"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 12"]);
     // The menu a line opens is read as one of its own, and so is the way
     // back.
     for _ in 0..5 {
@@ -558,10 +558,10 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     world.tap(KEY_LEFT);
     assert_eq!(
         says_of_own(&mut own, world.reader_told(&reader)),
-        ["Move to desktop, 7 of 11, collapsed"]
+        ["Move to desktop, 7 of 12, collapsed"]
     );
     world.tap(KEY_K);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 11"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 12"]);
 }
 
 /// Takes what the reader was told of the desktop's own things into `own`,
@@ -609,7 +609,7 @@ fn the_layouts_beside_a_window_s_menu_are_read_while_the_keys_are_among_them() {
     }
     says(&mut world, &reader, &mut own);
     world.tap(KEY_DOWN);
-    let line = "Put it in a layout, 6 of 11";
+    let line = "Put it in a layout, 6 of 12";
     assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
     world.tap(KEY_RIGHT);
     assert_eq!(says(&mut world, &reader, &mut own), ["two halves, left, 1 of 11, 1"]);
@@ -757,7 +757,7 @@ fn what_sticky_keys_and_mouse_keys_do_is_said() {
 }
 
 #[test]
-fn super_and_n_asks_the_reader_for_the_notifications_and_with_shift_closes_them() {
+fn super_shift_and_n_closes_the_notifications_and_the_reader_says_how_many() {
     let mut world = World::one_screen();
     let reader = world.reads();
     let mut own = Tree::default();
@@ -765,10 +765,6 @@ fn super_and_n_asks_the_reader_for_the_notifications_and_with_shift_closes_them(
     notify(&mut world, notice("Backup done"));
     notify(&mut world, notice("Backup started"));
     world.reader_told(&reader);
-    // The reader's own key for them, as if its key were held.
-    world.chord(KEY_LEFTMETA, KEY_N);
-    let told = world.reader_told(&reader);
-    assert!(told.contains(&Told::Key(KEY_N, false)), "{told:?}");
     let mut close = |world: &mut World| {
         world.key(KEY_LEFTMETA, true);
         world.chord(KEY_LEFTSHIFT, KEY_N);
@@ -1114,6 +1110,21 @@ fn opening_the_details_of_a_card_does_not_say_it_again() {
     world.answers(Spot::Details);
     let said = says_of_own(&mut own, world.reader_told(&reader));
     assert!(said.iter().all(|said| !said.starts_with("AI client:")), "{said:?}");
+}
+
+#[test]
+fn an_ai_client_is_said_too_while_its_mark_is_on_desktopd_s_taskbar() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    let actionsd = Actionsd::on(&mut world);
+    let _desktopd = super::area::marked_taskbar(&mut world);
+    says_of_own(&mut own, world.reader_told(&reader));
+    actionsd.consent.client(1, "Assistant", "reading Notes").unwrap();
+    actionsd.catches_up(&mut world);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert_eq!(said, ["Assistant, an AI client, is acting."]);
+    assert!(world.desktop.status().is_empty());
 }
 
 #[test]

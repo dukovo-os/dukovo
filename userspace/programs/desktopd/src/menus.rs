@@ -13,6 +13,7 @@
 pub mod desktop;
 
 use dukui::{Text, t};
+use notifications::{Does, Group, Notification, Show, Switch};
 use settings_file::desktop::Desktop;
 use window_protocols::shell::{How, Layout, ScreenId};
 
@@ -117,6 +118,26 @@ pub enum Action {
     Session(Ask),
     /// Something of the icons on the desktop.
     Icons(IconsAct),
+    /// Ask notifyd.
+    Notes(NoteAsk),
+}
+
+/// What a line of a menu asks of notifyd.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteAsk {
+    /// What a press on the button of this ID asks, of the notification with
+    /// this number.
+    Press(u64, String),
+    /// How an app's notifications show.
+    Show(Group, Show),
+    /// Do not disturb.
+    Quiet(Switch),
+    /// Be done with this one.
+    Remove(u64),
+    /// Be done with these.
+    Clear(Vec<u64>),
+    /// Be done with all.
+    ClearAll,
 }
 
 /// The icon of a line.
@@ -138,7 +159,7 @@ impl Action {
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
             Action::Uninstall(_) => "edit-delete",
-            Action::Forget(_) => "list-remove",
+            Action::Forget(_) | Action::Notes(NoteAsk::Remove(_)) => "list-remove",
             Action::AllApps => "view-grid",
             Action::Search => "edit-find",
             Action::Desktop => "user-desktop",
@@ -158,7 +179,8 @@ impl Action {
             | Action::Show(..)
             | Action::Arrange(..)
             | Action::Row(..)
-            | Action::Session(_) => return None,
+            | Action::Session(_)
+            | Action::Notes(_) => return None,
         }))
     }
 
@@ -176,6 +198,12 @@ impl Action {
             Action::Icons(act) => act.keys(),
             _ => &[],
         }
+    }
+
+    /// The key that asks it of what the menu is of, which the panel takes.
+    #[must_use]
+    pub fn key_here(&self) -> Option<&'static str> {
+        matches!(self, Action::Notes(NoteAsk::Remove(_))).then_some("Delete")
     }
 }
 
@@ -567,6 +595,75 @@ pub fn desktops(screen: ScreenId, names: Vec<Text>, shown: u32, most: usize) -> 
         [new, Some(name), close].into_iter().flatten().collect(),
         vec![line("every-desktop", t!("every-desktop"), row(RowAct::EveryDesktop))],
     ])
+}
+
+/// The menu of `note`, which is from `sender`: its own buttons, how that
+/// one's show, which is `shown`, and the ways to be done with it and with
+/// `all` of theirs.
+#[must_use]
+pub fn notification(note: &Notification, sender: &str, shown: Show, all: Vec<u64>) -> Vec<Entry> {
+    let ask = |id: &str, words: Text, ask: NoteAsk| line(id, words, Action::Notes(ask));
+    let own = note.actions.iter().map(|action| {
+        let icon = match action.does {
+            Some(Does::OpenFolder(_)) => Some("folder-open"),
+            Some(Does::Eject(_)) => Some("media-eject"),
+            _ => (note.open.as_ref() == Some(&action.id)).then_some("folder-open"),
+        };
+        let press = NoteAsk::Press(note.id, action.id.clone());
+        let line = ask(&format!("own:{}", action.id), Text::data(&action.label), press);
+        Line { icon: icon.map(Icon::Set), ..line }
+    });
+    let mut menu = joined([own.collect()]);
+    if !menu.is_empty() {
+        menu.push(Entry::Separator);
+    }
+    // The person chooses about all of the system's at once.
+    let group = note.group();
+    menu.push(Entry::Heading(match group {
+        Group::System => t!("from-system"),
+        _ => t!("from-app", app = Text::data(sender)),
+    }));
+    for (id, words, show) in [
+        ("banners", t!("show-banners"), Show::Banner),
+        ("quietly", t!("show-quietly"), Show::Center),
+        ("off", t!("turn-off"), Show::Off),
+    ] {
+        menu.push(Entry::Choice(show == shown, ask(id, words, NoteAsk::Show(group.clone(), show))));
+    }
+    menu.push(Entry::Separator);
+    let remove = ask("remove", t!("remove-note"), NoteAsk::Remove(note.id));
+    let all = ask("remove-all", t!("remove-all-of-app"), NoteAsk::Clear(all));
+    menu.extend([remove, all].map(Entry::Line));
+    menu
+}
+
+/// For how long do not disturb is to be on, and while it is `on` that it is
+/// not to be: the lines of the bell's menu and of the tile's.
+#[must_use]
+pub fn quiet(on: bool) -> Vec<Entry> {
+    let switch = |name: &str, words: Text, switch: Switch| {
+        Entry::Line(line(name, words, Action::Notes(NoteAsk::Quiet(switch))))
+    };
+    let mut lines = vec![
+        switch("quiet-hour", t!("quiet-hour"), Switch::Hour),
+        switch("quiet-tomorrow", t!("quiet-tomorrow"), Switch::Tomorrow),
+        switch("quiet-on", t!("quiet-on"), Switch::On),
+    ];
+    if on {
+        lines.push(switch("quiet-off", t!("quiet-off"), Switch::Off));
+    }
+    lines
+}
+
+/// The menu of the bell while do not disturb is `on` or not.
+#[must_use]
+pub fn bell(on: bool) -> Vec<Entry> {
+    let mut clear = line("clear-all", t!("clear-all"), Action::Notes(NoteAsk::ClearAll));
+    clear.icon = Some(Icon::Set("list-remove"));
+    let mut menu = vec![Entry::Heading(t!("do-not-disturb"))];
+    menu.extend(quiet(on));
+    menu.extend([Entry::Separator, Entry::Line(clear)]);
+    menu
 }
 
 #[cfg(test)]

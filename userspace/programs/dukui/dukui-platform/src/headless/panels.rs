@@ -378,6 +378,7 @@ mod tests {
             keyboard: PanelKeyboard::OnDemand,
             backdrop: Backdrop::None,
             dismiss: true,
+            lent: false,
         }
     }
 

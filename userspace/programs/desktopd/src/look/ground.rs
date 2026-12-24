@@ -35,6 +35,10 @@ pub enum Ground {
     Head,
     /// The strip at the bottom of a sheet, with a line over it.
     Foot,
+    /// A card on a sheet, such as a notification in the center.
+    Card,
+    /// The day that it is, in a month.
+    Today,
     /// A line that fades out at both ends, between two groups.
     Rule,
     /// A line between two parts of a sheet that lie beside each other.
@@ -82,6 +86,14 @@ impl<C: Commands> Widget<C> for Laid {
             }
             Ground::Head => strip(cx, painter, bounds, bounds.bottom() - 1.0),
             Ground::Foot => strip(cx, painter, bounds, bounds.top()),
+            Ground::Card => {
+                painter.fill(&RoundedRect::new(bounds, 3.0), cx.color(Token::Pane));
+                let edge = RoundedRect::new(bounds.inset(0.5), 3.0);
+                painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+            }
+            Ground::Today => {
+                painter.fill(&RoundedRect::new(bounds, 3.0), cx.color(Token::Accent));
+            }
             Ground::Rule => rule(cx, painter, bounds),
             Ground::Divide => painter.fill(&bounds, cx.color(Token::Border)),
         }

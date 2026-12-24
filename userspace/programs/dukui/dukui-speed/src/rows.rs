@@ -10,6 +10,7 @@
 //! steps. The others measure themselves.
 
 mod counter;
+mod desktop;
 mod editor;
 mod hung;
 mod many;
@@ -123,8 +124,8 @@ pub struct Row {
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
     let first = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS, pictures::ROWS];
-    let rest = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
-    first.into_iter().chain(rest).flatten()
+    let more = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
+    first.into_iter().chain(more).chain([desktop::ROWS]).flatten()
 }
 
 impl Row {
@@ -173,7 +174,7 @@ fn count(stage: &mut Stage, pace: Pace, mut step: Step, report: &mut Report) -> 
     cost::pace(pace.steps, pace.every, |number| step(stage, number))?;
     let before = cost::settled(stage)?;
     cost::pace(pace.steps, pace.every, |number| step(stage, pace.steps + number))?;
-    let after = cost::settled(stage)?;
+    let after = cost::settled_since(stage, &before)?;
     report.say_cost(&after.since(&before), pace.steps);
     Ok(())
 }

@@ -173,7 +173,8 @@ choices, after an administrator's password.
 # NOTIFICATIONS
 
 consoled shows the notifications *notifyd*(8) passes on, such as
-*notify-send*(1)'s, on the bottom line of the screen, over the shown
+*notify-send*(1)'s, that the settings of the account they are for let show
+as a banner (*notifications*(1)), on the bottom line of the screen, over the shown
 console's last line: the name of the program that sent it, its title
 and its body on one line, cut with *...* if it is too long, in white on
 blue, or in red for a critical one and grey for a low one (ADR 0212). It
@@ -187,8 +188,9 @@ A console shows whoever is signed in on it their own notifications and
 the system's, those that root's programs send (ADR 1210), and root every
 account's. While a console asks for a name it shows the system's alone.
 Another account's never takes one off the line. consoled logs *showing
-notifications from notifyd* when it finds notifyd, and tries again every
-5 seconds while it is not running.
+notifications from notifyd* when it finds notifyd. While it is not
+running consoled tries again: after a tenth of a second, then after twice
+as long each time, up to 5 seconds.
 
 # PASSWORDS
 

@@ -185,6 +185,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::None,
         dismiss: false,
+        lent: false,
     })
 }
 

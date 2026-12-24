@@ -47,6 +47,8 @@ pub enum Does {
     Hide(bool),
     /// Has its application share the title bar, or not.
     SharesBar(bool),
+    /// Takes a picture of it, with its contents.
+    Picture,
     /// Closes it.
     Close,
     /// Moves it to the desktop at this place of its screen.
@@ -173,6 +175,13 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         let full = !shell.title_bars.lets(&app);
         let shares = |full: bool| Does::SharesBar(!full);
         lines.push(turns("Full title bar for this app", full, shares, false));
+    }
+    // An elevated window is in no picture, and one that hides its contents
+    // is taken from here alone.
+    if !elevated(window) {
+        let key = if hides || own { "" } else { "Alt+Print" };
+        let picture = line("Take a picture of it", key, Does::Picture, false);
+        lines.push(with_icon(picture, Icon::Picture));
     }
     lines.extend([gap(), with_icon(line("Close", "Alt+F4", Does::Close, false), Icon::Close)]);
     lines

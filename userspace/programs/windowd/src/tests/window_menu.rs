@@ -53,6 +53,7 @@ pub(super) fn menu_of(off: &[&str], on: &[&str], bar: bool) -> Vec<Entry<'static
     if bar {
         entries.push(plain("Full title bar for this app"));
     }
+    entries.push(line("Take a picture of it", "Alt+Print", Some(Icon::Picture), false));
     entries.extend([Entry::Gap, line("Close", "Alt+F4", Some(Icon::Close), false)]);
     entries
 }

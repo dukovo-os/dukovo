@@ -138,6 +138,12 @@ impl WindowTree {
         self.focus.ring && !self.focus.away && self.focus.path.is_some()
     }
 
+    /// Whether the keyboard left the window and its surfaces for another
+    /// program's, and did not come back.
+    pub(crate) fn keyboard_is_away(&self) -> bool {
+        self.focus.away
+    }
+
     /// Hides the ring while the keyboard is `away`, in another program's
     /// window, and shows it again as it was once it is back.
     pub(crate) fn keyboard_away(&mut self, away: bool) {

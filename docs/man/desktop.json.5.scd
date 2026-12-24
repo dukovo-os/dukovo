@@ -28,7 +28,10 @@ Each is one JSON object, which has no comments:
 ```
 {
   "taskbar": {
-    "pinned": ["terminal"]
+    "pinned": ["terminal"],
+    "hidden_icons": [],
+    "date": true,
+    "seconds": false
   },
   "main_screen": "DEL U2720Q",
   "super_menu": {
@@ -57,6 +60,13 @@ Each is one JSON object, which has no comments:
       "virtio0/1": {"picture": "/users/ada/Pictures/hills.png", "fit": "fit"}
     }
   },
+  "center": {
+    "tiles": ["do-not-disturb", "night-light", "dark-theme",
+              "accessibility", "power-mode", "network"]
+  },
+  "clock": {
+    "week_numbers": false
+  },
   "desktops": {
     "DP-1": [{"name": "Work"}, {}, {"name": "Music"}]
   }
@@ -79,6 +89,18 @@ monitor's maker and model, or by its name.
 	The launchers that are always on the taskbar, in their order, 256 at
 	the most, each ID of 256 bytes at the most. A launcher written twice
 	counts once. *["terminal"]* as built.
+
+*taskbar.hidden_icons*
+	The signs beside the clock that do not show, 32 at the most:
+	*"network"*, *"volume"* and *"battery"*. As built none. A name that is
+	none of these is passed over and stays in the list. A chevron before
+	the signs shows those that are hidden, and *Choose which icons show...*
+	in the menu of each changes the list.
+
+*taskbar.date*, *taskbar.seconds*
+	Whether the clock has the date under the time, and the seconds in it:
+	each *true* or *false*. As built it has the date and no seconds, which
+	have the taskbar drawn once each second. The clock's menu changes both.
 
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on
@@ -190,6 +212,24 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 	An object from a screen to what it has of its own: a *picture*, a
 	*fit* or both, 64 screens at the most. It has none as built. While
 	*wallpaper.span* is *true* it is not looked at.
+
+# QUICK SETTINGS
+
+*center.tiles*
+	The tiles of the quick settings that show, in their order:
+	*"do-not-disturb"*, *"night-light"*, *"dark-theme"*,
+	*"accessibility"*, *"power-mode"* and *"network"*. As built all six.
+	A name that is none of these is passed over. A tile that the
+	computer cannot have does not show and stays in the list. The
+	center's gear and a tile's menu change the list.
+
+# MONTH
+
+*clock.week_numbers*
+	Whether the month says the number of each week: *true* or *false*.
+	*false* as built. Where the week begins on Monday the numbers are
+	those of ISO 8601, and else the week with the first of January is
+	week 1. The month's menu changes it.
 
 # DESKTOPS
 

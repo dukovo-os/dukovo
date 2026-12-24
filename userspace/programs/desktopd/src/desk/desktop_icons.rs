@@ -147,7 +147,7 @@ impl Desk {
             DesktopCommand::Sort(sort) => self.sort_icons(sort),
             DesktopCommand::Open(apps) => {
                 for app in apps {
-                    self.start_app(&app, None, How::Person, "", cx);
+                    self.start_app(&app, None, None, How::Person, "", cx);
                 }
                 Ok(())
             }

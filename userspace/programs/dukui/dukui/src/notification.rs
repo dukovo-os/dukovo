@@ -7,9 +7,8 @@
 //! The runtime keeps each posted notification (`runtime/notifications.rs`)
 //! until it is withdrawn, replaced, pressed or answered, so that a press
 //! reaches the component or model that posted it. A running app hands each
-//! to notifyd(8) when its time comes (`outbox.rs`). notifyd shows a title,
-//! a body and an urgency; what else a notification says is kept here and in
-//! a test's record, and docs/deferred.md says what each waits for. When a
+//! to notifyd(8) as it is posted, one with a time too, which notifyd keeps
+//! until then, and hears the person's answers from it (`outbox.rs`). When a
 //! banner does not show, the app's log says why notifyd did not take it,
 //! and `notifications` lists what it took.
 
@@ -31,7 +30,7 @@ use crate::{Commands, Component, Cx, DateTime, Model, ModelCx, Text};
 
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use outbox::line_taken;
-pub(crate) use outbox::{Outbox, Posting};
+pub(crate) use outbox::{Heard, OPEN, Outbox, Posting, Words};
 
 /// What names a notification, a thread of them, or one to withdraw: text,
 /// so one value names the same notification in every run of the app. It is
@@ -86,6 +85,88 @@ impl<A: Into<NotificationKey>, B: Into<NotificationKey>> From<(A, B)> for Notifi
         let (first, second) = (first.into(), second.into());
         NotificationKey(format!("{}{PAIR}{}", first.0, second.0).into())
     }
+}
+
+/// The character a pair's two halves have between them on the wire, which
+/// takes no control character.
+const WIRE_PAIR: char = '\u{241f}';
+
+impl NotificationKey {
+    /// The key as notifyd keeps it.
+    pub(crate) fn wire(&self) -> String {
+        self.0.replace(PAIR, WIRE_PAIR.encode_utf8(&mut [0; 4]))
+    }
+
+    /// The app's key that notifyd keeps as `wire`; none for one DukUI made
+    /// up for a notification the app gave no key.
+    pub(crate) fn from_wire(wire: &str) -> Option<NotificationKey> {
+        let own = !wire.starts_with(UNNAMED);
+        own.then(|| NotificationKey(wire.replace(WIRE_PAIR, PAIR.encode_utf8(&mut [0; 4])).into()))
+    }
+}
+
+/// How the key begins that DukUI gives a notification with none of the app's,
+/// to know the answers to it by.
+pub(crate) const UNNAMED: &str = "dukui:";
+
+/// What the person did with a notification, or what became of it, where no
+/// command the app holds for it runs: what [`App::on_notification`] makes a
+/// command of. A notification's own buttons, reply and default action run
+/// by themselves while the app that posted it runs. An app that a press
+/// started holds none of them, and hears of the press here.
+///
+/// [`App::on_notification`]: crate::App::on_notification
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationEvent {
+    /// The person pressed one of its buttons, or the notification itself.
+    Pressed {
+        /// The key `.id` gave it, if it gave one.
+        id: Option<NotificationKey>,
+        /// The command ID of the button, such as `backup.show`; none for
+        /// the notification itself. A second button of one command ID is
+        /// `backup.show#2`, and so on.
+        action: Option<String>,
+    },
+    /// The person replied in its field.
+    Replied {
+        /// The key `.id` gave it, if it gave one.
+        id: Option<NotificationKey>,
+        /// What they wrote.
+        text: String,
+    },
+    /// The person was done with it, or it made room for others.
+    Closed {
+        /// The key `.id` gave it.
+        id: NotificationKey,
+    },
+    /// notifyd did not take it, or not its picture.
+    Refused {
+        /// The key `.id` gave it, if it gave one.
+        id: Option<NotificationKey>,
+        /// What was not shown, and why.
+        error: crate::Error,
+    },
+}
+
+/// The names of `buttons` on the wire: each command's ID, and a number after
+/// one that another button before it has.
+fn action_id(before: &[Button], id: &str) -> String {
+    let same = before.iter().filter(|button| button.command.id() == id).count();
+    if same == 0 { id.to_owned() } else { format!("{id}#{}", same + 1) }
+}
+
+/// One button of a notification.
+pub(crate) struct Button {
+    /// Its name on the wire, which an answer has.
+    pub(crate) id: String,
+    pub(crate) label: Text,
+    pub(crate) command: Box<dyn AnyCommand>,
+}
+
+/// The picture of a notification.
+pub(crate) enum NotificationPicture {
+    Source(ImageSource),
+    Bytes(Arc<[u8]>),
 }
 
 /// How urgently a notification asks for the person.
@@ -164,11 +245,13 @@ pub(crate) struct Notice {
     pub(crate) at: NotifyAt,
     pub(crate) repeat: Option<Recurrence>,
     pub(crate) urgency: Urgency,
-    pub(crate) buttons: Vec<(Text, Box<dyn AnyCommand>)>,
+    pub(crate) buttons: Vec<Button>,
     pub(crate) default_action: Option<Box<dyn AnyCommand>>,
     pub(crate) reply: Option<Reply>,
+    /// The words of the empty reply field, if not DukUI's own.
+    pub(crate) reply_label: Option<Text>,
     pub(crate) progress: Option<Option<f64>>,
-    pub(crate) image: Option<ImageSource>,
+    pub(crate) image: Option<NotificationPicture>,
     pub(crate) lock_screen: LockScreen,
     pub(crate) sound: Option<Option<Sound>>,
 }
@@ -196,6 +279,7 @@ impl<C: Commands> Notification<C> {
                 buttons: Vec::new(),
                 default_action: None,
                 reply: None,
+                reply_label: None,
                 progress: None,
                 image: None,
                 lock_screen: LockScreen::TitleOnly,
@@ -213,7 +297,8 @@ impl<C: Commands> Notification<C> {
     }
 
     /// Names it: posting the same key again replaces it, and `cx.withdraw`
-    /// takes it back.
+    /// takes it back, also one that waits for its time. A key of more than
+    /// 128 characters is refused.
     #[must_use]
     pub fn id(mut self, key: impl Into<NotificationKey>) -> Self {
         self.notice.key = Some(key.into());
@@ -232,7 +317,10 @@ impl<C: Commands> Notification<C> {
     #[must_use]
     pub fn action(mut self, command: C) -> Self {
         match command.message() {
-            Some(label) => self.notice.buttons.push((label, Box::new(command))),
+            Some(label) => {
+                let id = action_id(&self.notice.buttons, command.id());
+                self.notice.buttons.push(Button { id, label, command: Box::new(command) });
+            }
             None => crate::log::bug(format_args!(
                 "{} has no message to label a notification's button, so it has no button",
                 command.id()
@@ -252,6 +340,14 @@ impl<C: Commands> Notification<C> {
     #[must_use]
     pub fn reply(mut self, make: impl FnOnce(String) -> C + 'static) -> Self {
         self.notice.reply = Some(Box::new(move |text| Box::new(make(text))));
+        self
+    }
+
+    /// The words of the reply field while it is empty, in place of
+    /// "Reply": `.reply(ChatCommand::Send).reply_label(t!("write-to-lisa"))`.
+    #[must_use]
+    pub fn reply_label(mut self, label: impl Into<Text>) -> Self {
+        self.notice.reply_label = Some(label.into());
         self
     }
 
@@ -292,10 +388,23 @@ impl<C: Commands> Notification<C> {
         self
     }
 
-    /// A picture beside the text.
+    /// A picture beside the text: a PNG or JPEG file of at most 1 MiB,
+    /// from [`ImageSource::file`] or [`ImageSource::asset`]. Any other
+    /// shows the notification without it, and
+    /// [`NotificationEvent::Refused`] says why. Pixels the app holds are
+    /// no file, so they are refused too.
     #[must_use]
     pub fn image(mut self, source: impl Into<ImageSource>) -> Self {
-        self.notice.image = Some(source.into());
+        self.notice.image = Some(NotificationPicture::Source(source.into()));
+        self
+    }
+
+    /// A picture beside the text from the bytes of a PNG or JPEG file, held
+    /// to the same limits as [`Notification::image`]:
+    /// `.image_bytes(avatar_png)`.
+    #[must_use]
+    pub fn image_bytes(mut self, bytes: impl Into<Arc<[u8]>>) -> Self {
+        self.notice.image = Some(NotificationPicture::Bytes(bytes.into()));
         self
     }
 

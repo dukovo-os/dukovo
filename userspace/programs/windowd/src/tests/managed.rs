@@ -742,7 +742,7 @@ fn the_window_menu_does_what_the_buttons_do_and_has_the_keys_move_and_resize() {
     world.shows_menu(&menu(false), Some(1), under_bar);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_menu(&menu(false), Some(13), under_bar);
+    world.shows_menu(&menu(false), Some(14), under_bar);
     for _ in 0..4 {
         world.tap(KEY_DOWN);
     }

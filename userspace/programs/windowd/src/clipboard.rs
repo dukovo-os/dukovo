@@ -8,7 +8,9 @@
 //! data it has, as MIME types, and the clipboard holds its word that
 //! it writes one out when asked: a program that pastes names a kind
 //! and brings a pipe, which windowd passes to the program that copied.
-//! No byte of what was copied passes through windowd.
+//! No byte of what was copied passes through windowd, but for a picture of
+//! the screen: that is windowd's own copy, which it holds and writes out
+//! itself ([`own`]).
 //!
 //! Two sets of programs are told what the clipboard holds:
 //!
@@ -46,6 +48,7 @@
 pub mod control;
 pub mod drag;
 pub mod input;
+mod own;
 pub mod primary;
 
 use std::os::fd::{AsFd, OwnedFd};
@@ -69,6 +72,7 @@ use self::drag::Drag;
 use self::input::{Inputs, Refused, say_refused};
 use self::primary::Primary;
 use crate::clients::{Kind, Peer};
+use crate::screen_picture::saving::Png;
 use crate::shell::Shell;
 
 /// How many kinds of data one copy has at most: what a program says
@@ -160,35 +164,39 @@ pub enum Source {
     Device(WlDataSource),
     /// As a program that watches the clipboard does.
     Watcher(ExtDataControlSourceV1),
+    /// windowd itself, with a picture of the screen (ADR 1211).
+    Picture(Png),
 }
 
 impl Source {
-    fn said(&self) -> Option<&Said> {
-        match self {
+    /// The kinds of data it has.
+    fn kinds(&self) -> Vec<String> {
+        let said: Option<&Said> = match self {
             Source::Device(source) => source.data(),
             Source::Watcher(source) => source.data(),
-        }
+            Source::Picture(_) => return vec![own::KIND.to_owned()],
+        };
+        said.map_or_else(Vec::new, Said::kinds)
     }
 
-    /// The kinds of data its program has.
-    fn kinds(&self) -> Vec<String> {
-        self.said().map_or_else(Vec::new, Said::kinds)
-    }
-
-    /// Its program, while it runs.
-    fn client(&self) -> Option<Client> {
-        match self {
+    /// What copied it is to the desktop, while it is there: windowd's own
+    /// copy is the person's, which they paste into any program.
+    fn by(&self) -> Option<Kind> {
+        let client = match self {
             Source::Device(source) => source.client(),
             Source::Watcher(source) => source.client(),
-        }
+            Source::Picture(_) => return Some(Kind::Own),
+        };
+        client.map(|client| Peer::of(&client).who.kind.clone())
     }
 
     /// Asks its program to write the data of the kind `kind` into
-    /// `pipe`.
+    /// `pipe`, or writes windowd's own there.
     fn write(&self, kind: String, pipe: &OwnedFd) {
         match self {
             Source::Device(source) => source.send(kind, pipe.as_fd()),
             Source::Watcher(source) => source.send(kind, pipe.as_fd()),
+            Source::Picture(png) => own::write(png, pipe),
         }
     }
 
@@ -197,6 +205,7 @@ impl Source {
         match self {
             Source::Device(source) => source.cancelled(),
             Source::Watcher(source) => source.cancelled(),
+            Source::Picture(_) => {}
         }
     }
 }
@@ -277,7 +286,7 @@ impl Clipboard {
     /// that gets the keyboard for it is not told of what nobody
     /// answers for.
     fn readable_by(&self, program: &Client) -> Option<&Source> {
-        let copied = self.copied.as_ref().filter(|copied| copied.source.client().is_some())?;
+        let copied = self.copied.as_ref().filter(|copied| copied.source.by().is_some())?;
         may_read(&copied.by, &Peer::of(program).who.kind).then_some(&copied.source)
     }
 
@@ -315,13 +324,18 @@ impl Clipboard {
     /// or nothing. The program whose copy it held is told that its
     /// copy is in it no longer.
     fn copy(&mut self, source: Option<Source>) {
-        let by = |source: &Source| Some(Peer::of(&source.client()?).who.kind.clone());
-        let copied = source.and_then(|source| Some(Copied { by: by(&source)?, source }));
+        let copied = source.and_then(|source| Some(Copied { by: source.by()?, source }));
         let before = std::mem::replace(&mut self.copied, copied);
         if let Some(before) = before {
             before.source.cancel();
         }
         self.tell();
+    }
+
+    /// The clipboard holds the picture of the screen `png` from now on,
+    /// until something else is copied.
+    pub fn copy_picture(&mut self, png: Png) {
+        self.copy(Some(Source::Picture(png)));
     }
 
     /// What `source` was is gone, with its program or before it.

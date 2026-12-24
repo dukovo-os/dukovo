@@ -224,10 +224,14 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Plus, Super+Minus, Super+Esc | Turn the magnifier on or make it larger, make it smaller, and turn it off ([Colors and the magnifier](#colors-and-the-magnifier)). Super with the mouse's wheel does the first two. |
 | Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
 | Super+Ctrl+C | Turns the color filter you chose on and off. |
-| Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
+| Super+N | With the taskbar, opens the center with the notifications and puts it away. So does a tap of four fingers on the touchpad. |
+| Super+Shift+N | Closes the notifications that the desktop shows itself ([Notifications](#notifications)). |
 | Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
+| Print | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
+| Alt+Print, Super+Print | Take a picture of the window you work in, or of the screen the pointer is on. |
+| The volume keys | In a graphical session, louder or quieter by 5 in a hundred, and mute, with the level shown on the screen. |
 | Ctrl+Alt+T | Opens a terminal in the desktop. It does nothing while the screen is locked. |
 | Ctrl+Alt+F1 to Ctrl+Alt+F12 | Show the console of that number. The desktop stays in the console you started it at: that console's key shows it again, as it was, and its programs go on meanwhile. |
 | Ctrl+Alt+Backspace | Ends the desktop. Its program is asked to end. |
@@ -809,7 +813,15 @@ type it` until then (prompt.toml(5)).
 ## Notifications
 
 A notification a program sends, as with `notify-send`, shows as a
-banner in the top right corner of the screen the pointer is on: an
+banner. With the taskbar, banners stand at the bottom right beside the
+notification area, at most three, for six seconds unless the program asked
+for another time or you set one. A banner can have buttons and a field to
+reply in. Its ✕ puts it into the center, where it waits for you. The first
+notifications of an app ask whether to keep them: *Keep*, *Quietly* (in the
+center only) or *Turn off*.
+
+Without the taskbar, or while it has stopped, a banner shows in the top
+right corner of the screen the pointer is on: an
 icon, the program's name, the title and a few lines of the text.
 
 - A banner goes by itself after five seconds, or after the time its
@@ -831,14 +843,51 @@ Where and for how long they show is yours to set:
 {
   "notifications": {
     "position": "bottom-right",
-    "timeout_seconds": 10,
-    "do_not_disturb": false
+    "timeout_seconds": 10
   }
 }
 ```
 
-With `do_not_disturb` set to `true`, only critical notifications
-show.
+The corner is for a desktop with no taskbar, and for one whose taskbar has
+stopped. The seconds count with the taskbar too.
+
+## The center and quick settings
+
+The clock, the bell, the marks of the network, sound and battery, Super+N
+and a tap of four fingers open the center beside the screen's edge.
+
+- At the top are the quick settings: do not disturb, night light, dark
+  theme, accessibility, power mode and network, then the volume and the
+  output it plays on, the brightness and the battery. The gear chooses the
+  tiles and their order.
+- Below them are your notifications, grouped by sender. More than three of
+  one are folded into one line. *Clear all* removes them.
+- At the foot is the month.
+
+A right press on a mark is the short way to what you change most: the
+output that plays, the power mode, an hour of quiet, the address of the
+computer. *Choose which icons show...* there hides the marks you do not need
+behind a small arrow, and a right press on the clock adds the seconds or
+takes the date away.
+
+Do not disturb can be on for an hour, until tomorrow morning or until you
+turn it off; `notifications set schedule` gives it hours (notifications(1)).
+
+## Sticks and cards
+
+A USB stick or a memory card you put in is mounted, and a notification says
+so, with *Open* and *Eject*. While it is there, a sign in the notification
+area lists it with its free room. Eject it before you pull it out. If a
+program still uses it, you are told which.
+
+## Pictures of the screen
+
+Press Print. The screens stand still and dim: drag to mark a part, click a
+window, or press Enter for the whole screen. Esc leaves, and *In 5 seconds*
+gives you time to open a menu. The picture is saved in
+`~/pictures/screenshots` and copied, and a notification shows it. A window
+that hides its contents, and one that runs as the administrator, are a plain
+plate in it. No program can take a picture of the screen.
 
 ## Cards that ask you
 
@@ -876,8 +925,7 @@ desktop is read to you: the window that has the keyboard, the thing in
 it the keyboard is on, what a terminal's programs write, and each
 notification. Nothing is set in the desktop for it; `reader on` is
 enough ([The screen reader](screen-reader.md),
-[Braille displays](braille-displays.md)). Super+N has the reader
-say the notifications that show.
+[Braille displays](braille-displays.md)).
 
 ## Copy and paste
 

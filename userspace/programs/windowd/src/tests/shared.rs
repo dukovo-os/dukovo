@@ -72,10 +72,11 @@ impl World {
     /// front, by the keys.
     pub(super) fn choose_full_bar(&mut self) {
         self.chord(KEY_LEFTALT, KEY_SPACE);
-        // Up from no line is the last, Close; the one above it is the
-        // bar's.
-        self.tap(KEY_UP);
-        self.tap(KEY_UP);
+        // Up from no line is the last, Close; above it are the picture's
+        // and the bar's.
+        for _ in 0..3 {
+            self.tap(KEY_UP);
+        }
         self.tap(KEY_ENTER);
         self.settle();
     }
@@ -334,8 +335,9 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.settle();
     let under_bar = (corner.0, corner.1 + 36);
     world.shows_menu(&menu(false), None, under_bar);
-    world.tap(KEY_UP);
-    world.tap(KEY_UP);
+    for _ in 0..3 {
+        world.tap(KEY_UP);
+    }
     world.settle();
     world.shows_menu(&menu(false), Some(12), under_bar);
     world.tap(KEY_ENTER);
@@ -354,8 +356,9 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     world.shows_menu(&menu(true), None, under_bar);
-    world.tap(KEY_UP);
-    world.tap(KEY_UP);
+    for _ in 0..3 {
+        world.tap(KEY_UP);
+    }
     world.tap(KEY_ENTER);
     world.settle();
     assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(SHARED_BAR));

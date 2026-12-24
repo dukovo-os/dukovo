@@ -5,11 +5,14 @@
 
 use dukui::prelude::*;
 use dukui::shell::ScreenId;
+use notifications::{Change, Request};
 
+use super::center::notes::press;
 use super::super_menu::{self, At};
 use super::{leave, remove, views};
 use crate::desk::{Desk, DeskCommand};
-use crate::menus::{Action, RowAct};
+use crate::menus::{Action, NoteAsk, RowAct};
+use crate::notes::{self, Notes, NotesCommand};
 
 /// Does what `action` asks, from a panel on `screen`: what opens a panel
 /// opens it there, and the rest is the desk's.
@@ -30,6 +33,20 @@ pub(super) fn act<T: Component>(
             views::overview(screen, Some(place as usize), desk, cx);
         }
         Action::Row(screen, RowAct::EveryDesktop) => views::overview(screen, None, desk, cx),
+        Action::Notes(NoteAsk::Press(id, button)) => {
+            press(id, Some(&button), screen, &Shared::of_app(), desk, cx);
+        }
+        Action::Notes(ask) => {
+            let request = match ask {
+                NoteAsk::Press(..) => return,
+                NoteAsk::Show(app, show) => notes::choose(app, show),
+                NoteAsk::Quiet(switch) => Request::Set { change: Change::DoNotDisturb(switch) },
+                NoteAsk::Remove(id) => Request::Clear { ids: vec![id] },
+                NoteAsk::Clear(ids) => Request::Clear { ids },
+                NoteAsk::ClearAll => Request::ClearAll,
+            };
+            cx.send(&Shared::<Notes>::of_app(), NotesCommand::Ask(request));
+        }
         action => {
             cx.send(desk, DeskCommand::Do(action));
         }

@@ -3,15 +3,29 @@
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
 # fails when a count is more than 2 percent over the one here (10 percent for
-# the row `clocks`), which one wake-up over none is. `window` is what the app
-# and the window server take for a step and `machine` what the whole machine
-# does, both in instructions; memory is in KiB, `program` and `read` are in
-# bytes and `wakes` are times.
+# the row `clocks`), which one wake-up over none is. `window` is what the app,
+# the window server and the row's desktop, if it has one, take for a step,
+# `desktop` the desktop's part of it and `machine` what the whole machine does,
+# all in instructions; memory is in KiB, `program` and `read` are in bytes and
+# `wakes` are times.
 #
 # `ob bench --dukui --bless --why TEXT` writes this file. Do not edit it by
 # hand, and settle a conflict in it by blessing again.
 
 qemu = "8.2.2"
+
+[rows.alt_tab]
+why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh"
+[rows.alt_tab.counted]
+desktop = 3_418_111
+machine = 18_397_183
+window = 18_189_736
+
+[rows.center]
+[rows.center.counted]
+desktop = 22_876_409
+machine = 27_556_884
+window = 27_318_447
 
 [rows.clocks]
 [rows.clocks.counted]
@@ -20,6 +34,35 @@ wakes = 1_189
 wakes_1 = 505
 wakes_2 = 518
 window = 117_574_105
+
+[rows.desktop_rest]
+[rows.desktop_rest.counted]
+desktop = 5_101_243
+machine = 8_954_694
+private = 24_592
+private_used = 27_676
+program = 10_296
+program_used = 11_032
+window = 5_583_674
+windows = 4_216
+windows_used = 4_216
+
+[rows.desktop_start]
+[rows.desktop_start.counted]
+desktop = 1_116_246_318
+machine = 1_164_266_361
+read = 1_050_156
+window = 1_159_038_555
+
+[rows.desktop_title]
+[rows.desktop_title.counted]
+desktop = 1_648_154
+machine = 5_379_334
+window = 5_288_834
+
+[rows.desktop_window]
+[rows.desktop_window.counted]
+desktop = 3_406_269
 
 [rows.full_screen]
 [rows.full_screen.counted]
@@ -86,6 +129,12 @@ program = 29_877_344
 read = 20_685_389
 window = 529_963_626
 
+[rows.previews]
+why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh"
+[rows.previews.counted]
+machine = 95_240_283
+window = 95_219_400
+
 [rows.redraw_split]
 [rows.redraw_split.counted]
 machine = 9_703_111
@@ -102,6 +151,19 @@ why = "The first desktop of Phase 25 in DukUI and the window server, and lists t
 machine = 6_550_716
 window = 6_524_519
 
+[rows.search]
+[rows.search.counted]
+desktop = 22_238_619
+machine = 24_015_690
+window = 23_830_449
+
+[rows.spread]
+why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh"
+[rows.spread.counted]
+desktop = 44_603_067
+machine = 225_486_099
+window = 225_073_727
+
 [rows.start_counter]
 [rows.start_counter.counted]
 machine = 83_259_946
@@ -115,6 +177,18 @@ machine = 176_751_249
 program = 29_877_344
 read = 1_685_389
 window = 168_946_561
+
+[rows.super_menu]
+[rows.super_menu.counted]
+desktop = 24_180_281
+machine = 29_456_478
+window = 29_265_067
+
+[rows.super_menu_first]
+[rows.super_menu_first.counted]
+desktop = 86_326_890
+machine = 96_098_012
+window = 92_689_645
 
 [rows.tabs]
 [rows.tabs.counted]

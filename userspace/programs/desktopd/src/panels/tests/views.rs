@@ -42,11 +42,12 @@ fn seven() -> Vec<ShellWindow> {
     windows
 }
 
-/// A desktop with `windows`.
+/// A desktop with `windows`, which has asked for what it needs at first.
 fn with_windows(windows: Vec<ShellWindow>) -> Stage {
     let mut stage = Stage::new(&[]);
     stage.windows(windows);
     stage.app.settle();
+    stage.asked();
     stage
 }
 
@@ -334,6 +335,7 @@ fn spread_opens_a_scene_and_a_panel_on_every_screen_and_its_key_closes_it() {
     windows[2].screen = Some(ScreenId(2));
     stage.windows(windows);
     stage.app.settle();
+    stage.asked();
     spread(&mut stage);
     // A taskbar, a desktop and a panel on each of the two screens.
     assert_eq!(stage.open(), 6);

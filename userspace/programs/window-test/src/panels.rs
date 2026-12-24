@@ -18,7 +18,8 @@ use wayland_client::{Proxy, delegate_noop};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use window_protocols::client::{
-    Accessible, FrameClock, Shell, ShellSurface, ShellWindows, Wallpaper, request,
+    Accessible, FrameClock, Shell, ShellArea, ShellSurface, ShellTold, ShellWindows, Wallpaper,
+    request,
 };
 use window_protocols::shell::{MANAGER, manager};
 
@@ -146,6 +147,35 @@ impl Client {
     pub fn desktop(&mut self) -> Outcome<&Shell> {
         self.be_the_desktop()?;
         self.desk()
+    }
+
+    /// Takes the notification area from the window server, until what this
+    /// returns is dropped.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn take_area(&mut self) -> Outcome<ShellArea> {
+        self.be_the_desktop()?;
+        let area = self.desk()?.area()?;
+        self.caught_up()?;
+        Ok(area)
+    }
+
+    /// Answers each ping that came, as a desktopd that runs does.
+    ///
+    /// # Errors
+    ///
+    /// When the program is not the desktop, or the window server is gone.
+    pub fn answer_pings(&mut self) -> Outcome {
+        self.caught_up()?;
+        let desk = self.desk()?;
+        for told in desk.told() {
+            if let ShellTold::Ping(serial) = told {
+                desk.pong(serial)?;
+            }
+        }
+        self.caught_up()
     }
 
     /// desktopd's manager, once it is bound.
@@ -540,8 +570,8 @@ impl Client {
     /// # Errors
     ///
     /// When the program is not desktopd.
-    pub fn has_said(&mut self, words: &str) -> Outcome {
-        self.desk()?.say(words)?;
+    pub fn has_said(&mut self, words: &str, now: bool) -> Outcome {
+        self.desk()?.say(words, now)?;
         self.sent()
     }
 

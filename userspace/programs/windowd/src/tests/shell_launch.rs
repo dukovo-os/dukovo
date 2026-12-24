@@ -11,7 +11,7 @@ use display::screen_link::{Launches, Says};
 use input::abi::KEY_A;
 use launchers::{Launcher, System, Task};
 use window_protocols::client::ShellTold as Told;
-use window_protocols::shell::{How, ID_MOST, state};
+use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, state};
 
 use super::desks::active;
 use super::desktopd::{Desktopd, shows, titled};
@@ -59,7 +59,7 @@ fn with_launchers() -> (World, Desktopd) {
 
 /// Asks for `launcher`, and returns the start the session is to do.
 fn asked(world: &mut World, desktopd: &Desktopd, launcher: &str, serial: u32) -> Start {
-    desktopd.shell.launch(7, launcher, "", How::Person, serial).unwrap();
+    desktopd.shell.launch(7, launcher, "", "", How::Person, serial).unwrap();
     desktopd.catches_up(world);
     let mut starts = world.desktop.take_launches();
     assert_eq!(starts.len(), 1);
@@ -74,7 +74,7 @@ fn why(
     task: &str,
     how: How,
 ) -> Option<String> {
-    desktopd.shell.launch(9, launcher, task, how, 0).unwrap();
+    desktopd.shell.launch(9, launcher, task, "", how, 0).unwrap();
     let told = desktopd.told(world);
     match (&told[..], world.desktop.take_launches().len()) {
         ([], 1) => None,
@@ -87,8 +87,8 @@ fn why(
 fn a_start_is_given_to_the_session_and_its_answer_to_desktopd_under_its_own_number() {
     let (mut world, desktopd) = with_launchers();
     let [serial, another] = [(); 2].map(|()| desktopd.serial(&mut world));
-    desktopd.shell.launch(70, NOTES, "new", How::Person, serial).unwrap();
-    desktopd.shell.launch(71, "logs", "", How::Administrator, another).unwrap();
+    desktopd.shell.launch(70, NOTES, "new", "", How::Person, serial).unwrap();
+    desktopd.shell.launch(71, "logs", "", "", How::Administrator, another).unwrap();
     desktopd.catches_up(&mut world);
     let starts = world.desktop.take_launches();
     let [notes, logs] = &starts[..] else { panic!("{starts:?}") };
@@ -121,11 +121,11 @@ fn sessiond_starts_what_a_launcher_names_and_its_answer_reaches_desktopd() {
     let (mut world, desktopd) = with_launchers();
     world.desktop.sessiond_is_there(true);
     let [serial, another] = [(); 2].map(|()| desktopd.serial(&mut world));
-    desktopd.shell.launch(70, NOTES, "new", How::Person, serial).unwrap();
+    desktopd.shell.launch(70, NOTES, "new", "", How::Person, serial).unwrap();
     // One serial covers one start.
-    desktopd.shell.launch(71, NOTES, "", How::Person, serial).unwrap();
-    desktopd.shell.launch(72, "logs", "boot", How::Person, 0).unwrap();
-    desktopd.shell.launch(73, "terminal", "", How::Administrator, another).unwrap();
+    desktopd.shell.launch(71, NOTES, "", "", How::Person, serial).unwrap();
+    desktopd.shell.launch(72, "logs", "boot", "", How::Person, 0).unwrap();
+    desktopd.shell.launch(73, "terminal", "", "", How::Administrator, another).unwrap();
     desktopd.catches_up(&mut world);
     let starts = sessiond_starts(&mut world);
     let asked: Vec<_> = starts
@@ -193,13 +193,48 @@ fn what_cannot_be_started_is_refused_at_once_with_words() {
 }
 
 #[test]
+fn a_program_of_the_system_s_starts_in_the_folder_it_is_asked_to_and_an_app_does_not() {
+    let (mut world, desktopd) = with_launchers();
+    world.desktop.sessiond_is_there(true);
+    let folder = "/volumes/My stick";
+    desktopd.shell.launch(70, "terminal", "", folder, How::Person, 0).unwrap();
+    desktopd.shell.launch(71, "terminal", "", "", How::Person, 0).unwrap();
+    desktopd.shell.launch(72, NOTES, "", folder, How::Person, 0).unwrap();
+    let why = "Only the system's own programs start in a folder.".to_owned();
+    assert_eq!(desktopd.told(&mut world), [Told::NotLaunched { token: 72, why }]);
+    let starts = sessiond_starts(&mut world);
+    let folders: Vec<_> = starts
+        .iter()
+        .map(|says| match says {
+            Says::Launch { launcher, folder, .. } => (&**launcher, folder.as_deref()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(folders, [("terminal", Some(folder)), ("terminal", None)]);
+}
+
+#[test]
+fn a_folder_that_is_no_absolute_path_or_is_too_long_ends_the_connection() {
+    let longest = "/f".repeat(FOLDER_MOST / 2);
+    for folder in ["home", "../etc", "/a\nb"] {
+        let (mut world, desktopd) = with_launchers();
+        desktopd.shell.launch(1, "terminal", "", folder, How::Person, 0).unwrap();
+        assert!(desktopd.is_ended(&mut world), "{folder:?}");
+    }
+    let (mut world, desktopd) = with_launchers();
+    desktopd.shell.launch(1, "terminal", "", &longest, How::Person, 0).unwrap();
+    assert_eq!(desktopd.told(&mut world), []);
+    assert_eq!(world.desktop.take_launches()[0].folder.as_deref(), Some(&*longest));
+}
+
+#[test]
 fn a_launcher_s_id_that_is_too_long_or_holds_a_control_character_ends_the_connection() {
     for id in ["a\nb".to_owned(), "\u{7f}".to_owned()] {
         let (mut world, desktopd) = with_launchers();
-        desktopd.shell.launch(1, &id, "", How::Person, 0).unwrap();
+        desktopd.shell.launch(1, &id, "", "", How::Person, 0).unwrap();
         assert!(desktopd.is_ended(&mut world), "{id:?}");
         let (mut world, desktopd) = with_launchers();
-        desktopd.shell.launch(1, "logs", &id, How::Person, 0).unwrap();
+        desktopd.shell.launch(1, "logs", &id, "", How::Person, 0).unwrap();
         assert!(desktopd.is_ended(&mut world), "{id:?}");
     }
     let (mut world, desktopd) = with_launchers();
@@ -211,7 +246,7 @@ fn a_launcher_s_id_that_is_too_long_or_holds_a_control_character_ends_the_connec
 fn no_more_starts_wait_than_the_bound_and_one_that_is_answered_makes_room() {
     let (mut world, desktopd) = with_launchers();
     for token in 0..17 {
-        desktopd.shell.launch(token, "terminal", "", How::Person, 0).unwrap();
+        desktopd.shell.launch(token, "terminal", "", "", How::Person, 0).unwrap();
     }
     let why = "Too many apps are being started.".to_owned();
     assert_eq!(desktopd.told(&mut world), [Told::NotLaunched { token: 16, why }]);
@@ -219,7 +254,7 @@ fn no_more_starts_wait_than_the_bound_and_one_that_is_answered_makes_room() {
     assert_eq!(starts.len(), 16);
     world.desktop.launched(starts[3].token, Ok(40));
     assert_eq!(desktopd.told(&mut world), [Told::Launched(3)]);
-    desktopd.shell.launch(17, "terminal", "", How::Person, 0).unwrap();
+    desktopd.shell.launch(17, "terminal", "", "", How::Person, 0).unwrap();
     assert_eq!(desktopd.told(&mut world), []);
     assert_eq!(world.desktop.take_launches().len(), 1);
 }

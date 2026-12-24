@@ -42,6 +42,7 @@ linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
 mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
+notifications = { path = "../notifications" }
 png = "0.18.1"
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
@@ -262,6 +263,13 @@ bench = false
 [[bin]]
 name = "launchers"
 path = "fuzz_targets/launchers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notification-lines"
+path = "fuzz_targets/notification-lines.rs"
 test = false
 doc = false
 bench = false

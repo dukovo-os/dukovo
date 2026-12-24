@@ -7,7 +7,7 @@
 
 use input::abi::{
     KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_ESC, KEY_F4, KEY_GRAVE, KEY_LEFT, KEY_LEFTALT,
-    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_S, KEY_SPACE, KEY_T, KEY_TAB, KEY_W, KEY_X,
+    KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T, KEY_TAB, KEY_W, KEY_X,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::ShellTold as Told;
@@ -62,7 +62,7 @@ fn each_key_of_the_desktop_s_goes_to_desktopd_and_to_no_program() {
     let desktopd = Desktopd::on(&mut world);
     told(&mut world, &program);
     tap_super(&mut world);
-    for key in [KEY_S, KEY_X, KEY_1, KEY_9, KEY_T, KEY_B] {
+    for key in [KEY_S, KEY_X, KEY_1, KEY_9, KEY_T, KEY_B, KEY_N] {
         chord(&mut world, SUPER, key);
     }
     chord(&mut world, SUPER_SHIFT, KEY_1 + 1);
@@ -78,6 +78,7 @@ fn each_key_of_the_desktop_s_goes_to_desktopd_and_to_no_program() {
         (Key::App, 9),
         (Key::Taskbar, 0),
         (Key::Area, 0),
+        (Key::Center, 0),
         (Key::NewWindow, 2),
         (Key::Spread, 0),
         (Key::SpreadApp, 0),
@@ -103,7 +104,7 @@ fn without_desktopd_super_shows_the_list_and_the_other_keys_are_the_program_s() 
     let desktopd = started(&mut world);
     let _shell = world.ask(&desktopd, |client| client.is_the_desktop().unwrap());
     told(&mut world, &program);
-    for key in [KEY_S, KEY_X, KEY_1, KEY_T, KEY_B, KEY_W, KEY_TAB, KEY_SPACE] {
+    for key in [KEY_S, KEY_X, KEY_1, KEY_T, KEY_B, KEY_N, KEY_W, KEY_TAB, KEY_SPACE] {
         chord(&mut world, SUPER, key);
         let pressed = Heard::Key { code: key.into(), pressed: true };
         assert!(told(&mut world, &program).contains(&pressed), "{key}");
@@ -111,6 +112,24 @@ fn without_desktopd_super_shows_the_list_and_the_other_keys_are_the_program_s() 
     }
     tap_super(&mut world);
     put_away(&mut world);
+}
+
+#[test]
+fn four_fingers_tapped_are_the_key_of_the_center_and_nothing_without_desktopd() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    told(&mut world, &program);
+    let tap = |world: &mut World| {
+        let now = world.now();
+        world.desktop.four_tapped(now);
+    };
+    tap(&mut world);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Center, 0)]);
+    desktopd.program.ends(&mut world);
+    tap(&mut world);
+    assert_eq!(told(&mut world, &program), []);
+    assert!(!lists(&world));
 }
 
 #[test]

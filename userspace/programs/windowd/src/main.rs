@@ -83,6 +83,7 @@ mod reader;
 mod scene;
 mod scenes;
 mod screen_link;
+mod screen_picture;
 mod screens;
 mod session;
 mod session_protocol;
@@ -121,7 +122,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use display::Holder;
@@ -412,12 +413,16 @@ fn serve_on(
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
         service,
-        desktopd: (screen.is_some() || tests_desktopd())
-            .then(|| Program::new(desktop_program::PROGRAM.into())),
+        desktopd: screen
+            .is_some()
+            .then(|| desktop_program::PROGRAM.into())
+            .or_else(test_desktopd)
+            .map(Program::new),
         app_list: None,
         says_shown: None,
         up,
         screen,
+        saver: None,
     };
     // The desktop is up: `desktop` starts the person's command in it, and
     // sessiond lends the screens, which it is told once desktopd has drawn
@@ -435,12 +440,15 @@ fn serve_on(
     })
 }
 
-/// Whether a desktop started at a console has desktopd all the same, which
+/// The desktopd that a desktop started at a console has all the same, which
 /// a test image's window server is told by `WINDOWD_TEST_DESKTOPD`: the
+/// installed one for `1`, or else the program at that path. The
 /// desktop-restart test ends desktopd, and nothing outside a screen session
-/// can send a signal into it.
-fn tests_desktopd() -> bool {
-    cfg!(feature = "test-input") && std::env::var_os("WINDOWD_TEST_DESKTOPD").is_some()
+/// can send a signal into it; dukui-speed brings one of its own.
+fn test_desktopd() -> Option<PathBuf> {
+    let said = std::env::var_os("WINDOWD_TEST_DESKTOPD");
+    let said = said.filter(|_| cfg!(feature = "test-input"))?;
+    Some(if said == "1" { desktop_program::PROGRAM.into() } else { said.into() })
 }
 
 /// A command's words on one line, for the person to read.

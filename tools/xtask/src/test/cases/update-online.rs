@@ -77,7 +77,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::super::*;
-use super::update_stage::{power_off, restart, run, started};
+use super::update_stage::{power_off, restart, run, started, type_command};
 
 pub const CASE: Case = Case {
     name: "update-online",
@@ -935,16 +935,17 @@ fn update_online(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // Staged, as the update command does, through the sysupdate-stage
     // service, which holds the root's system subvolumes and no home folder
     // (ADR 0473); then the release keys withdraw it, and the server
-    // publishes that: updated's next check unstages it.
+    // publishes that: updated's next check unstages it. That may be the
+    // check that `update apply` had the service begin, or the one asked for
+    // here, so the service's log says it.
     run(vm, "update apply", &[
         &format!("sysupdate: staged Dukovo {year} in slot A: it starts at the next restart"),
         &format!("update: Dukovo {year} is staged: it starts at the next restart you choose"),
     ])?;
     server.serve(&dir.join("system"));
-    run(vm, "updated --once; sysupdate status", &[
-        &format!("updated: Dukovo {year}, which was staged, was withdrawn: {TEST_PULL}"),
-        "Next start: slot B",
-    ])?;
+    type_command(vm, "service reload updated")?;
+    vm.expect(&format!("updated: Dukovo {year}, which was staged, was withdrawn: {TEST_PULL}"))?;
+    run(vm, "sysupdate status", &["Next start: slot B"])?;
     run(vm, "sysupdate check", &[&format!(
         "sysupdate: Dukovo {year} was withdrawn: {TEST_PULL}; nothing to do"
     )])?;

@@ -15,6 +15,7 @@ use dukui_platform::shell::{
 };
 use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
+use super::input::Lent;
 use super::opening::MadeWindow;
 use super::windows::or_logged;
 use super::{AppHost, Common, WindowHost};
@@ -194,16 +195,45 @@ impl WindowHost {
         }
     }
 
-    /// Whether the screen reader hears what the window says: it reads the
-    /// window with the keyboard, which a panel may not be.
-    fn is_heard(&self) -> bool {
+    /// Has a panel that a press lent the keyboard give it back, once the
+    /// buttons are up and nothing that the press opened takes input. After a
+    /// press in a field the person types in it, and may go on in the panel
+    /// with the keys: it goes back when what they are at goes, as an answer
+    /// that was sent does.
+    pub(super) fn return_lent_keyboard<P: Platform>(&mut self, app: &mut Common<P>) {
+        let busy = self.pointer.is_down()
+            || self.surfaces.takes_input()
+            || self.focus_back.is_some()
+            || self.tree.needs_layout();
+        if busy {
+            return;
+        }
+        let focused = self.tree.focused_ref();
+        let kept = match std::mem::take(&mut self.pointer.lent) {
+            Lent::No => return,
+            Lent::Pressed => focused.filter(|_| self.tree.focused_text_input().is_some()),
+            Lent::Used(before) => {
+                let shows = self.tree.find(&before).is_some();
+                shows.then(|| focused.unwrap_or(before))
+            }
+        };
+        match kept {
+            Some(at) => self.pointer.lent = Lent::Used(at),
+            None => self.leave_keyboard(app),
+        }
+    }
+
+    /// Whether the keys that are pressed may go to the window: a panel may
+    /// show without the keyboard, and has it only when it was given it.
+    pub(super) fn may_have_keyboard(&self) -> bool {
         self.panel.is_none() || self.surfaces.has_keyboard()
     }
 
     /// Has the screen reader say `words`, which the app announced in the
     /// window.
     pub(super) fn say_for_app<P: Platform>(&mut self, app: &mut Common<P>, words: String) {
-        if self.is_heard() {
+        // The screen reader reads the window with the keyboard.
+        if self.may_have_keyboard() {
             self.tree.say(words, Politeness::Polite);
             return;
         }

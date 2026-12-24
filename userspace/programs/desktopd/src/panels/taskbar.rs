@@ -10,26 +10,36 @@
 mod area;
 mod desktops;
 
+use area::NAMED_FOR;
+
 use std::iter;
+use std::net::IpAddr;
 use std::sync::{Arc, PoisonError};
 
+use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::shell::{
     self, Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId, ShellEvent, ShellKey,
     ShellKeyKind, ShellRequest, edge,
 };
-use dukui::{Attributes, Commands};
+use dukui::{Attributes, CommandState, Commands};
 use window_protocols::shell::{Progress, WHOLE};
 
 use super::previews::{self, BarShape};
 use super::super_menu::{self, At};
-use super::{BAR, Dragged, acts, app_icon, drags, lines, notice, own_picture, takes, views};
+use super::{
+    BAR, Dragged, acts, app_icon, banners, center, drags, lines, lists, notice, own_picture, takes,
+    views,
+};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
 use crate::icons::Side;
 use crate::look::{AppFace, Face, Ground, ground, mark, plate, words};
 use crate::menus::{self, Line};
+use crate::notes::Notes;
 use crate::pictures::Own;
+use crate::quick::{Beside, List, Quick, QuickCommand};
 use crate::taskbar::{self, BESIDE, Button, From, GAP, Key, ORB, Press, SIZE, Who};
+use crate::text::english;
 
 /// The most that a badge says, past which it says "99+".
 const BADGE_MOST: u32 = 99;
@@ -67,10 +77,36 @@ pub(super) enum TaskbarCommand {
     Step(i32),
     /// The window server told something.
     Told(ShellEvent),
+    /// The clock, the bell or a sign that opens the center was pressed.
+    Center,
     /// The minute changed.
     Minute(DateTime),
     /// The desktop's state changed.
     Look,
+    /// The sign of the volumes was pressed.
+    Volumes,
+    /// A sign or its menu changes a quick setting.
+    Quick(QuickCommand),
+    /// The sound on the output of this name, which is called the second.
+    Output(String, String),
+    /// Open the center at this list.
+    OpenAt(List),
+    /// Show the signs that are hidden, or hide them again.
+    HiddenSigns,
+    /// Copy the address of the computer.
+    CopyAddress(IpAddr),
+    /// Copy the date and the time.
+    CopyClock,
+    /// Open a terminal in the volume of this name.
+    OpenVolume(String),
+    /// Make the volume of this name safe to pull out.
+    Eject(String),
+    /// A line that only says how something is.
+    Nothing(Text),
+    /// The AI clients' mark was pressed.
+    Clients,
+    /// The newest AI client's name has shown long enough.
+    Named,
 }
 
 impl Commands for TaskbarCommand {
@@ -88,14 +124,31 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Overview => "taskbar.overview",
             TaskbarCommand::Step(_) => "taskbar.step",
             TaskbarCommand::Told(_) => "taskbar.told",
+            TaskbarCommand::Center => "taskbar.center",
             TaskbarCommand::Minute(_) => "taskbar.minute",
             TaskbarCommand::Look => "taskbar.look",
+            TaskbarCommand::Volumes => "taskbar.volumes",
+            TaskbarCommand::Quick(_) => "taskbar.quick",
+            TaskbarCommand::Output(..) => "taskbar.output",
+            TaskbarCommand::OpenAt(_) => "taskbar.open-at",
+            TaskbarCommand::HiddenSigns => "taskbar.hidden-signs",
+            TaskbarCommand::CopyAddress(_) => "taskbar.copy-address",
+            TaskbarCommand::CopyClock => "taskbar.copy-clock",
+            TaskbarCommand::OpenVolume(_) => "taskbar.open-volume",
+            TaskbarCommand::Eject(_) => "taskbar.eject",
+            TaskbarCommand::Nothing(_) => "taskbar.nothing",
+            TaskbarCommand::Clients => "taskbar.clients",
+            TaskbarCommand::Named => "taskbar.named",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
             TaskbarCommand::Act(line) => lines::attributes(line),
+            TaskbarCommand::CopyAddress(_) | TaskbarCommand::CopyClock => {
+                Attributes::new().icon("edit-copy")
+            }
+            TaskbarCommand::OpenAt(List::Network) => Attributes::new().icon("network-workgroup"),
             _ => Attributes::new(),
         }
     }
@@ -104,6 +157,16 @@ impl Commands for TaskbarCommand {
         match self {
             TaskbarCommand::Listed(_, name) => Some(name.clone()),
             TaskbarCommand::Act(line) => lines::message(line),
+            TaskbarCommand::Nothing(said) => Some(said.clone()),
+            TaskbarCommand::Quick(command) => command.message(),
+            TaskbarCommand::Output(_, label) => Some(Text::data(label)),
+            TaskbarCommand::OpenAt(List::Network) => Some(t!("network-status")),
+            TaskbarCommand::OpenAt(List::Power) => Some(t!("what-uses-power")),
+            TaskbarCommand::OpenAt(_) => Some(t!("choose-signs")),
+            TaskbarCommand::CopyAddress(_) => Some(t!("address-copy")),
+            TaskbarCommand::CopyClock => Some(t!("clock-copy")),
+            TaskbarCommand::OpenVolume(name) => Some(t!("open-volume", name = Text::data(name))),
+            TaskbarCommand::Eject(name) => Some(t!("eject-volume", name = Text::data(name))),
             _ => None,
         }
     }
@@ -132,6 +195,24 @@ pub(super) struct Taskbar {
     /// How often previews had opened and Escape had left them when it last
     /// looked.
     seen: (u64, u64),
+    quick: Shared<Quick>,
+    /// Whether the signs the person hid show for now.
+    hidden_show: bool,
+    acting: Acting,
+    notes: Shared<Notes>,
+    /// The banners' panel, if this is the main screen's and it opened one.
+    banners: Option<WindowId>,
+}
+
+/// The AI clients that act for the person.
+#[derive(Default)]
+struct Acting {
+    names: Vec<String>,
+    more: u32,
+    /// Whether the newest name still shows.
+    named: bool,
+    /// Until when it does.
+    until: Option<DateTime>,
 }
 
 /// The taskbar on `screen`.
@@ -143,6 +224,11 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         said: None,
         shape: BarShape::default(),
         seen: (0, 0),
+        quick: Shared::of_app(),
+        hidden_show: false,
+        acting: Acting::default(),
+        notes: Shared::of_app(),
+        banners: None,
     };
     Window::new(bar).panel(Panel {
         screen,
@@ -152,6 +238,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::Glass,
         dismiss: false,
+        lent: true,
     })
 }
 
@@ -375,6 +462,7 @@ impl Taskbar {
         }
         match key.kind {
             ShellKeyKind::Menu => self.open_or_close(cx),
+            ShellKeyKind::Center => self.center(cx),
             ShellKeyKind::OrbMenu => {
                 cx.take_keyboard();
                 cx.show_menu(Part::Orb);
@@ -404,6 +492,11 @@ impl Taskbar {
             // The icons on the desktop have this.
             ShellKeyKind::Desk => {}
         }
+    }
+
+    /// Opens the center on this screen, or closes it.
+    fn center(&self, cx: &mut Cx<Taskbar>) {
+        center::toggle(self.screen, &self.notes, &self.quick, &self.desk, cx);
     }
 
     /// Shows what the desk has to say, if this is the main screen's.
@@ -444,6 +537,16 @@ impl Taskbar {
             cx.focus(Part::App(at));
         }
         self.seen = (opened, escapes);
+    }
+
+    /// Opens the banners, if this is the main screen's and some show.
+    fn show_banners(&mut self, cx: &mut Cx<Taskbar>) {
+        let main = self.desk.get().main_screen() == Some(self.screen);
+        let shows = !self.notes.get().banners().is_empty();
+        if main && shows && !self.banners.is_some_and(system::window_is_open) {
+            self.banners =
+                Some(banners::open(self.screen, &self.notes, &self.quick, &self.desk, cx));
+        }
     }
 
     /// Opens the Super menu over this taskbar, or closes it.
@@ -491,6 +594,7 @@ impl Component for Taskbar {
     fn command_state(&self, command: &TaskbarCommand) -> CommandState {
         match command {
             TaskbarCommand::Act(line) if line.dimmed => CommandState::unavailable(t!("no-windows")),
+            TaskbarCommand::Nothing(_) => CommandState::unavailable(t!("only-says")),
             _ => CommandState::available(),
         }
     }
@@ -533,24 +637,67 @@ impl Component for Taskbar {
             TaskbarCommand::Overview => views::overview(screen, None, &self.desk, cx),
             TaskbarCommand::Step(by) => self.step(by, cx),
             TaskbarCommand::Told(ShellEvent::Key(key)) => self.told(key, cx),
+            TaskbarCommand::Told(ShellEvent::Acting { names, more }) => {
+                if names.first() != self.acting.names.first() {
+                    self.acting.named = !names.is_empty();
+                    self.acting.until = Some(cx.now().plus(NAMED_FOR));
+                }
+                (self.acting.names, self.acting.more) = (names, more);
+            }
             TaskbarCommand::Told(_) => {}
+            TaskbarCommand::Named => (self.acting.named, self.acting.until) = (false, None),
+            TaskbarCommand::Center => self.center(cx),
+            TaskbarCommand::Volumes => {
+                lists::volumes(screen, &self.quick, &self.desk, cx);
+            }
+            TaskbarCommand::Quick(command) => {
+                cx.send(&self.quick, command);
+            }
+            TaskbarCommand::Output(name, _) => {
+                cx.send(&self.quick, QuickCommand::Output(name));
+            }
+            TaskbarCommand::OpenAt(list) => {
+                center::open_at(list, screen, &self.notes, &self.quick, &self.desk, cx);
+            }
+            TaskbarCommand::HiddenSigns => self.hidden_show = !self.hidden_show,
+            TaskbarCommand::CopyAddress(address) => {
+                cx.copy(ClipboardData::text(address.to_string()));
+            }
+            TaskbarCommand::CopyClock => {
+                let (time, day) = (format::time(self.now.time()), self.now.date());
+                let copied = t!("clock", time = time, date = format::date(day, DateStyle::Full));
+                // Both are in the person's own way already.
+                cx.copy(ClipboardData::text(english(&copied)));
+            }
+            TaskbarCommand::OpenVolume(name) => lists::open(&name, &self.quick, cx),
+            TaskbarCommand::Eject(name) => {
+                cx.send(&self.desk, DeskCommand::Eject(name));
+            }
+            TaskbarCommand::Nothing(_) => {}
+            TaskbarCommand::Clients => cx.ask_shell(ShellRequest::ShowClients),
             TaskbarCommand::Minute(now) => self.now = now,
             TaskbarCommand::Look => {
                 self.say(cx);
                 self.follow_previews(cx);
+                self.show_banners(cx);
             }
         }
     }
 
     fn start(&self, cx: &mut Cx<Taskbar>) {
         cx.run_next(TaskbarCommand::Look);
+        cx.ask_shell(ShellRequest::Mark(Some("taskbar")));
     }
 
     fn subscriptions(&self) -> Subscriptions<TaskbarCommand> {
+        let seconds = self.quick.get().clock_has(Beside::Seconds);
+        let tick = Duration::from_secs(if seconds { 1 } else { 60 });
         subscriptions![
             shell::events(TaskbarCommand::Told),
-            every(Duration::from_secs(60), TaskbarCommand::Minute),
+            every(tick, TaskbarCommand::Minute),
             changes(&self.desk, TaskbarCommand::Look),
+            self.acting.until.map(|until| at(until, |_| TaskbarCommand::Named)),
+            changes(&self.notes, TaskbarCommand::Look),
         ]
     }
 }
