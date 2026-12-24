@@ -5,15 +5,20 @@
 
 mod model;
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::Sorts;
 use dukui::prelude::*;
+use dukui::serde::{Deserialize, Serialize};
 
 use model::{MOST_TITLE, Task, TaskCommand, Tasks, tidy};
 
-/// The columns the table sorts by.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+/// The columns the table sorts by. A recording of the app, which `dukovo run
+/// --watch` makes, holds what commands carry, so it can be written down.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(crate = "dukui::serde")]
 enum Column {
     Title,
     Added,
@@ -103,8 +108,9 @@ impl TasksWindow {
             TasksWindow::listed,
             [
                 table_column(t!("tasks-title"), |window: &TasksWindow, number: &u32| {
-                    text(window.title(*number)).single_line()
+                    text(window.title(*number)).single_line().tooltip(window.title(*number))
                 })
+                .width(Length::Share(2))
                 .sort_key(Column::Title),
                 table_column(t!("tasks-added"), |window: &TasksWindow, number: &u32| {
                     let added = window.tasks.get().task(*number).map(|task| task.added.date());
@@ -145,11 +151,10 @@ impl Component for TasksWindow {
             ],
             search_field(&self.filter, TasksCommand::SetFilter),
             self.table(),
-            row![
+            wrap![
                 button(TaskCommand::Finish { tasks: selected.clone() }),
                 button(TaskCommand::Reopen { tasks: selected.clone() }),
                 button(TaskCommand::Delete { tasks: selected }),
-                spacer(),
                 button(TaskCommand::ClearFinished),
             ],
         ]
@@ -179,8 +184,13 @@ impl Component for TasksWindow {
     }
 }
 
+/// The app with no tasks and no window yet.
+fn app() -> App {
+    App::new("org.example.tasks")
+}
+
 fn tasks() -> App {
-    App::new("org.example.tasks").stored::<Tasks>().window(TasksWindow::new)
+    app().stored::<Tasks>().window(TasksWindow::new)
 }
 
 fn main() -> dukui::Result {

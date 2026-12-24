@@ -5,6 +5,8 @@
 
 mod prefs;
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::prelude::*;
@@ -65,11 +67,13 @@ impl Component for Water {
     }
 }
 
+/// The app with its preferences and no window yet.
+fn app() -> App {
+    App::new("org.example.preferences").stored::<Prefs>()
+}
+
 fn water() -> App {
-    App::new("org.example.preferences")
-        .stored::<Prefs>()
-        .window(Water::new)
-        .preferences(PrefsWindow::new)
+    app().window(Water::new).preferences(PrefsWindow::new)
 }
 
 fn main() -> dukui::Result {

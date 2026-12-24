@@ -68,9 +68,26 @@ where words of its size need 4.5: #72767e is the nearest color that is enough
 
 A preview is a function that gives the app in a state worth seeing, with
 `#[dukui::preview]` on it, and `dukovo preview` shows it as you write it
-([Previews of DukUI apps](dukui-previews.md)). dukovo-check(7) has every rule, why it matters
-and how to put it right, and how one place is let through with a reason.
-`dukovo pack` looks for the same, and does not pack an app with an error.
+([Previews of DukUI apps](dukui-previews.md)). Give each window two or three:
+empty, with real content, and when something failed. In each of them the check
+looks for
+
+- words that are hard to see on what is behind them, or that are cut off
+- controls that have no name, that the keyboard does not reach, that are
+  too small for a finger or that cover each other
+- a window that never comes to rest, and one that shows nothing once its
+  permissions are refused.
+
+Where the app means it so, let that one place through and say why:
+
+```
+#[dukui::allow(contrast, reason = "the name is in the title too")]
+fn faint_name(&self) -> Element<EditorCommand> {
+```
+
+The check says so when the line is needed no more. dukovo-check(7) has
+every rule, why it matters and how to put it right. `dukovo pack` looks for
+the same, and does not pack an app with an error.
 
 ## Your Rust stays as it is
 
