@@ -349,7 +349,8 @@ impl Sessions {
     pub fn run(&mut self, start: &Start, command: OwnedFd) -> u32 {
         let serial = self.next_number();
         let administrator = start.how == How::Administrator;
-        self.says.push(Says::Run { serial, terminal: start.terminal, administrator });
+        let launcher = Some(start.launcher.clone()).filter(|launcher| !launcher.is_empty());
+        self.says.push(Says::Run { serial, terminal: start.terminal, administrator, launcher });
         self.commands.push((serial, command));
         serial
     }

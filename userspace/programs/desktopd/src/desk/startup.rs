@@ -13,6 +13,9 @@ use super::*;
 pub enum StartupCommand {
     /// The next one is due.
     Next,
+    /// The apps that were open have had their time to come back to a window
+    /// server that started again.
+    Returned,
     /// Open these again, which the person was asked about.
     OpenAgain(Vec<String>),
     /// Have "Open my apps again" on or off.
@@ -21,11 +24,18 @@ pub enum StartupCommand {
     Wrote,
 }
 
+/// Takes the apps that have a window in `list` out of `open`.
+fn leave_out(open: &mut Vec<String>, list: &ShellList) {
+    open.retain(|id| list.windows.iter().all(|window| window.launcher.as_ref() != Some(id)));
+}
+
 impl Desk {
     /// Lines up what a sign-in starts, once the apps are known and the
-    /// desktop shows.
+    /// desktop shows. After a window server started again it waits for the
+    /// apps that come back by themselves, or the question would name them for
+    /// a moment.
     pub(super) fn sign_in(&mut self) {
-        if !(self.apps_listed && self.own_listed && self.shows()) {
+        if !(self.apps_listed && self.own_listed && self.shows()) || self.startup.returns() {
             return;
         }
         let Some(found) = self.startup.found() else { return };
@@ -35,7 +45,10 @@ impl Desk {
         let apps: Vec<&str> = session.starts().take(most).collect();
         let open: Vec<String> =
             found.open.into_iter().filter(|id| self.apps.get(id).is_some()).collect();
-        let open = if session.open_again { open } else { Vec::new() };
+        let mut open = if session.open_again { open } else { Vec::new() };
+        if found.crashed {
+            leave_out(&mut open, &self.list);
+        }
         if found.crashed && !open.is_empty() {
             self.startup.line_up(&[], &apps);
             self.said = Some(Said::OpenAgain(open));
@@ -70,6 +83,22 @@ impl Desk {
         self.startup.windows(open, self.now);
     }
 
+    /// Takes the apps that have windows out of the question what to open
+    /// again, also while it waits behind another notice. It goes with the last
+    /// of them.
+    pub(super) fn answer_by_windows(&mut self) {
+        let list = &self.list;
+        let left = |open: &mut Vec<String>| {
+            leave_out(open, list);
+            !open.is_empty()
+        };
+        self.said.take_if(|said| match said {
+            Said::OpenAgain(open) => !left(open),
+            _ => false,
+        });
+        self.unanswered.take_if(|open| !left(open));
+    }
+
     /// The window server told how the session is: whether it signs out is
     /// its word alone, as a sign-out may come from the secure screen and be
     /// canceled on the window server's own sheet.
@@ -96,7 +125,12 @@ impl Desk {
                     self.start_quietly(&id, cx);
                 }
             }
-            StartupCommand::OpenAgain(open) => self.startup.line_up(&open, &[]),
+            StartupCommand::Returned => self.startup.returned(),
+            StartupCommand::OpenAgain(mut open) => {
+                // One may have come back as the button went down.
+                leave_out(&mut open, &self.list);
+                self.startup.line_up(&open, &[]);
+            }
             StartupCommand::Wrote => self.startup.wrote(),
             StartupCommand::Keep(on) => {
                 let done = self.preferences.set_open_again(on);

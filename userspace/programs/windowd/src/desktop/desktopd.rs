@@ -196,6 +196,19 @@ where
         self.shell.desktopd.windows.owners_changed();
     }
 
+    /// The process `process` was started for `launcher` while another window
+    /// server was in this one's place, as sessiond says.
+    pub fn was_started_for(&mut self, process: u64, launcher: &str) {
+        self.shell.desktopd.owners.started.add(process, launcher, None);
+        self.shell.desktopd.windows.owners_changed();
+    }
+
+    /// sessiond said that of each program that runs. A desktopd that was
+    /// started before, as the answer came late, is told of its windows anew.
+    pub fn launchers_said(&mut self) {
+        self.settle();
+    }
+
     /// The bundles' launchers are `bundles`, as bundled(8) lists them for
     /// the person.
     pub fn set_bundles(&mut self, bundles: Vec<launchers::Launcher>) {

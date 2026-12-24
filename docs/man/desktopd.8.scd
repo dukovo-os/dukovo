@@ -176,8 +176,8 @@ _$XDG_RUNTIME_DIR/desktopd-session_
 	The number of the session, a space and the number of the window
 	server's process. A desktopd that finds both as they are was started
 	again within a session, and starts nothing. One that finds its session
-	with another window server asks about the apps that were open and
-	starts no startup app.
+	with another window server asks about the apps that were open and do
+	not come back within 4 seconds, and starts no startup app.
 
 _~/.local/state/desktopd/first-time_
 	That the first notice has shown.

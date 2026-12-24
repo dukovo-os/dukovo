@@ -89,7 +89,6 @@ use crate::settings::screens::ScreensSet;
 use crate::settings::{Choice, Colors, Keys, Magnifying, Settings, Tint};
 use crate::shell::Shell;
 use crate::shell_protocol::Desktopd;
-use crate::shell_protocol::started::TERMINAL;
 use crate::shell_protocol::surfaces::keyboard::Key as TypedKey;
 #[cfg(feature = "test-input")]
 use crate::test_input;
@@ -1709,7 +1708,7 @@ where
     /// `process`.
     pub fn terminal_started(&mut self, process: u64) {
         self.shell.typed.add_terminal(process);
-        self.shell.desktopd.owners.started.add(process, TERMINAL, None);
+        self.shell.desktopd.owners.started.add_terminal(process);
         self.shell.consents.terminal(process);
     }
 

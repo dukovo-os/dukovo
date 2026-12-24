@@ -365,7 +365,10 @@ fn serve_on(
         Lent::BySessiond { holder, link, clients } => {
             let link =
                 ScreenLink::new(link).map_err(|err| format!("the link to sessiond: {err}"))?;
-            let screen = Screen::new(link, !again);
+            let mut screen = Screen::new(link, !again);
+            if again {
+                screen.ask_launchers(time::monotonic_ns());
+            }
             let service = Service::new(clients, service::PROGRAM.into());
             (Borrowed::none(), holder, None, Some(screen), Some(service))
         }

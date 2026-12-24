@@ -392,10 +392,16 @@ fn a_command_of_the_person_s_reaches_sessiond_with_its_file_and_its_window_is_it
             other => panic!("{other:?}"),
         })
         .collect();
-    let run = |serial, terminal, administrator| Says::Run { serial, terminal, administrator };
+    let run = |serial, terminal, administrator, launcher: Option<&str>| {
+        let launcher = launcher.map(str::to_owned);
+        Says::Run { serial, terminal, administrator, launcher }
+    };
     // What runs as the administrator is answered in a terminal.
-    let expected =
-        [run(numbers[0], false, false), run(numbers[1], false, false), run(numbers[2], true, true)];
+    let expected = [
+        run(numbers[0], false, false, Some("own/backup")),
+        run(numbers[1], false, false, None),
+        run(numbers[2], true, true, None),
+    ];
     assert_eq!(says, expected);
     for number in &numbers {
         let file = world.desktop.take_command(*number).unwrap();
@@ -414,6 +420,38 @@ fn a_command_of_the_person_s_reaches_sessiond_with_its_file_and_its_window_is_it
     let list = desktopd.list(&mut world);
     let launchers: Vec<_> = list.windows.iter().map(|w| w.launcher.as_deref()).collect();
     assert_eq!(launchers, [Some("own/backup"), None, Some("terminal")]);
+}
+
+#[test]
+fn a_window_that_came_back_to_another_window_server_is_of_the_launcher_sessiond_says() {
+    // This one has started nothing itself, and hears of each before desktopd
+    // is there.
+    let mut world = World::one_screen();
+    world.desktop.set_system_launchers(system());
+    for (process, launcher) in [(40, "settings"), (41, "terminal"), (42, "own/backup")] {
+        world.desktop.was_started_for(process, launcher);
+    }
+    // What ran in a terminal is said as one of them too, once the desktop is
+    // up.
+    world.desktop.terminal_started(41);
+    world.desktop.terminal_started(42);
+    let programs = [40, 41, 42, 43].map(|process| program(&mut world, process, Kind::Own));
+    programs.iter().for_each(|program| shows(&mut world, program, "Back"));
+    let desktopd = Desktopd::on(&mut world);
+    let list = desktopd.list(&mut world);
+    let launchers: Vec<_> = list.windows.iter().map(|w| w.launcher.as_deref()).collect();
+    assert_eq!(launchers, [Some("settings"), Some("terminal"), Some("own/backup"), None]);
+}
+
+#[test]
+fn a_window_that_was_told_before_sessiond_answered_is_told_again_as_its_launcher_s() {
+    let (mut world, desktopd) = with_launchers();
+    let back = program(&mut world, 40, Kind::Own);
+    shows(&mut world, &back, "Settings");
+    assert_eq!(desktopd.list(&mut world).windows[0].launcher, None);
+    world.desktop.was_started_for(40, "settings");
+    world.desktop.launchers_said();
+    assert_eq!(desktopd.list(&mut world).windows[0].launcher.as_deref(), Some("settings"));
 }
 
 #[test]

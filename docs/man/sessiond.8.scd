@@ -460,6 +460,16 @@ From sessiond:
 	*up terminal* or *terminal*. A window server that starts again is
 	told of each there was.
 
+*launcher* _PROCESS_ _LAUNCHER_, *launchers-done*
+	The answer to *launchers*: a line for each program of the session that
+	was started for a launcher and still runs, with the process that
+	*started* named and the launcher's ID (*launchers*(5)), and a last
+	line once there are no more. A terminal is of the launcher *terminal*,
+	unless one of the person's own runs in it. sessiond keeps them for the
+	last 256 that it had started. After it was started again itself, it
+	has the terminals, which *authd*(8) names, and what is started from
+	then on.
+
 *started* _SERIAL_ _PROCESS_, *not-started* _SERIAL_ _WORDS_
 	The answer to *app*: the process of the app's runner, or why there
 	is none.
@@ -483,6 +493,12 @@ From the window server:
 	The server is up. With *terminal*, the person's settings name no
 	command of their own to start with, and authd starts the terminal
 	(*screen-ready* _N_ *terminal*).
+
+*launchers*
+	Said before *up* by a window server that was started again. The
+	windows that come back to it are of programs that it did not start,
+	and it asks what each was started for (*launcher*), to know that
+	before *desktopd*(8) is told of a window.
 
 *look* _SCHEME_ _COLOR_ _INTENSITY_ _SIZE_
 	The person's look, for the lock screen.
@@ -522,9 +538,10 @@ From the window server:
 	alone, runs one through *elevate*(8). The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
 
-*run* _SERIAL_ *window*|*terminal* *person*|*administrator*
+*run* _SERIAL_ *window*|*terminal* *person*|*administrator* [_LAUNCHER_]
 	The person started a command of their own on the desktop: one they
-	typed, or a launcher they made (*launchers*(5)). The command comes with
+	typed, or a launcher they made (*launchers*(5)), whose ID is then the
+	last word, *own/backup-photos*. The command comes with
 	the line, as a descriptor of a memory file that is sealed against every
 	change and holds the folder it starts in and its words. sessiond checks
 	the seals and the bounds, and has *authd*(8) start it (*screen-run*).

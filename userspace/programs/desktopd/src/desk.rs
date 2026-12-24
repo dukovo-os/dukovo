@@ -41,7 +41,7 @@ use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
 use crate::settings_pages::{self, Page};
-use crate::startup::{APPS_MOST, EVERY, Startup};
+use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
 use crate::taskbar::ink::Ink;
 use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
@@ -108,8 +108,8 @@ pub enum Said {
     First(Notice),
     /// A launcher of theirs was removed, which can be undone for a moment.
     Removed(Gone),
-    /// The session ended without a sign-out: whether these apps, which were
-    /// open, are to be opened again.
+    /// The session ended without a sign-out, or its window server did: whether
+    /// these apps, which were open and have no window, are to be opened again.
     OpenAgain(Vec<String>),
 }
 
@@ -815,6 +815,7 @@ impl Desk {
                 self.history.windows(&list.windows, self.now);
                 self.list = list;
                 self.note_open();
+                self.answer_by_windows();
             }
             ShellEvent::Key(key) => self.key(key, cx),
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
@@ -1433,6 +1434,10 @@ impl Model for Desk {
             starting.then(|| every(FILLS_EVERY, |_| DeskCommand::Starting)),
             (self.startup.waiting() && self.shows())
                 .then(|| every(EVERY, |_| DeskCommand::Startup(StartupCommand::Next))),
+            self.startup.returns().then(|| {
+                let by = self.clock.began.1.plus(RETURNS_WITHIN);
+                at(by, |_| DeskCommand::Startup(StartupCommand::Returned)).in_background()
+            }),
             keep.map(|due| at(due, |_| DeskCommand::Keep).in_background()),
             self.copies_due().map(|due| {
                 at(due, |_| DeskCommand::Copies(CopiesCommand::Late)).in_background()

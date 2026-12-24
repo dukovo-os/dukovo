@@ -822,8 +822,11 @@ with *Open them* and *Not now*, so that an app that ends the desktop is
 not started again and again.
 
 A window server that is started again within your session, after a crash
-or an update, is no sign-in: the desktop asks in the same way about the
-apps that were open, and starts no startup app a second time.
+or an update, is no sign-in, and no startup app starts a second time. Most
+apps come back to it with their windows by themselves. Four seconds after
+the desktop started, it asks in the same way about those that were open and
+did not. An app that comes later leaves the question, which goes with the
+last of them; where all are back, nothing is asked.
 
 # AT SIGN-IN
 

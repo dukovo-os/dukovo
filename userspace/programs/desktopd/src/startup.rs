@@ -16,7 +16,9 @@
 //! window server's process, tells the starts within a session apart from a
 //! sign-in: a desktopd that is started again starts nothing, and one whose
 //! window server started again asks about the apps that were open and
-//! starts no startup app a second time.
+//! starts no startup app a second time. Most of those come back to the new
+//! window server by themselves, so it asks after [`RETURNS_WITHIN`], and
+//! about the others alone.
 //!
 //! How long each startup app took to its first window is in `startup.json`
 //! beside the note, for the Settings program.
@@ -53,6 +55,14 @@ pub const APPS_MOST: usize = 32;
 
 /// How far apart two starts are.
 pub const EVERY: Duration = Duration::from_millis(200);
+
+/// How long the apps that were open have to come back to a window server that
+/// started again before the person is asked about the others, from when the
+/// desktop starts. An app of DukUI's tries to connect at once and, where that
+/// fails, again 1 and 3 seconds later (`TRIES` in its host's `connection.rs`):
+/// this is time for the third try and for its window. One that comes later
+/// leaves the question then.
+pub const RETURNS_WITHIN: Duration = Duration::from_secs(4);
 
 /// How long a window is waited for to time an app: what takes longer is not
 /// its start any more.
@@ -170,6 +180,8 @@ pub struct Startup {
     home: Option<PathBuf>,
     /// What a sign-in found, until the apps are known.
     found: Option<Found>,
+    /// Whether the apps it names may still come back by themselves.
+    returns: bool,
     queue: VecDeque<String>,
     started: HashSet<String>,
     /// The startup apps among them, whose time is measured.
@@ -225,6 +237,7 @@ impl Startup {
         // Within a session nothing ends with a sign-out.
         let crashed = !(signed_in && note.signed_out);
         startup.found = Some(Found { open, crashed, signed_in });
+        startup.returns = !signed_in;
         // What was found is opened once.
         startup.note_due = true;
         let wrong = store::replace(&mark, started.mark().as_bytes()).err();
@@ -241,6 +254,18 @@ impl Startup {
     #[must_use]
     pub fn finds(&self) -> bool {
         self.found.is_some()
+    }
+
+    /// Whether the apps that were open may still come back by themselves, as
+    /// they do for [`RETURNS_WITHIN`] after a window server started again.
+    #[must_use]
+    pub fn returns(&self) -> bool {
+        self.returns
+    }
+
+    /// They have had their time for that.
+    pub fn returned(&mut self) {
+        self.returns = false;
     }
 
     /// Has `open` and then `apps` be started, none that has been.
@@ -466,12 +491,16 @@ mod tests {
         let mut again = starts(&home, 7, 71);
         let found = Found { open: ids(&["a"]), crashed: true, signed_in: false };
         assert_eq!(again.found(), Some(found));
+        assert!(again.returns());
+        again.returned();
+        assert!(!again.returns());
         // It ended while the session was on its way out.
         has(&mut again, &["a"]);
         again.leave();
         assert!(starts(&home, 7, 72).found().unwrap().crashed);
         // The next session is one, though its window server has the number.
-        assert!(starts(&home, 8, 72).found().unwrap().signed_in);
+        let mut next = starts(&home, 8, 72);
+        assert!(next.found().unwrap().signed_in && !next.returns());
         fs::remove_dir_all(home).unwrap();
     }
 

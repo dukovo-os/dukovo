@@ -941,6 +941,11 @@ there are several, and a program of the system to the launcher it was
 started for. Every other window, and one that runs as the administrator, is
 a program's, whose application ID proves nothing. windowd
 follows the launchers of the person's bundles as *bundled*(8) lists them.
+A window server that was started again in a screen session asks *sessiond*(8)
+what the programs that still run were started for, and starts desktopd once
+it knows or half a second has passed. One that was started again at a console
+has nobody to ask: the windows of the system's programs that come back to it
+are of no launcher.
 
 *What desktopd asks for* is held to the person. Raising a window, closing
 one and closing all of an app's each need the serial of a key or button

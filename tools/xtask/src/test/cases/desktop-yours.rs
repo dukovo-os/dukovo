@@ -24,8 +24,9 @@
 //! - The clipboard's history is turned on in Settings. Of two copies made in
 //!   a terminal, Super+V pastes the one that is chosen, by its words and by
 //!   an arrow. A copy that is marked as a secret is not found.
-//! - Another window server takes the place of the first within the session,
-//!   and the startup app does not run again.
+//! - Another window server takes the place of the first within the session:
+//!   the terminal's window comes back to it, and the startup app does not run
+//!   again.
 //!
 //! In the second boot alice signs in at the screen, where sessiond, authd
 //! and consoled have their parts. No program of a test reaches that desktop,
@@ -44,8 +45,12 @@
 //!   ran once more and the history has nothing.
 //!
 //! Not checked here: that an app with `files.home` can add no startup
-//! program and no launcher, which `desktop-files` has the means for, and
-//! what the panels look like, which their own tests compare with pictures.
+//! program and no launcher, which `desktop-files` has the means for; what
+//! the panels look like, which their own tests compare with pictures; and
+//! that the windows which come back to another window server are of their
+//! launchers, and that only the apps which do not come back are asked about.
+//! sessiond tells the launchers, and it has no part in a desktop at a
+//! console: its tests, windowd's and desktopd's have both.
 
 use super::super::*;
 use super::desktop_games::{MACHINE, said, shown};

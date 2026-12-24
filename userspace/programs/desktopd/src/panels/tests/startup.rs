@@ -155,9 +155,10 @@ fn a_sign_out_from_the_secure_screen_is_noted_though_the_desktop_did_not_ask_for
     assert_eq!(noted(&mut stage), (true, ids(&["notes", "paint"])));
 }
 
-#[test]
-fn a_window_server_that_started_again_starts_no_startup_app_and_asks_about_the_open_ones() {
-    let note = serde_json::json!({ "open": ["paint"], "signed_out": false }).to_string();
+/// A desktop whose window server started again within the session, in which
+/// `open` had windows.
+fn server_again(open: &[&str]) -> Stage {
+    let note = serde_json::json!({ "open": open, "signed_out": false }).to_string();
     let mut stage = Stage::made(STARTUP, |home| {
         crate::first_time::shown(home).unwrap();
         fs::create_dir_all(home.join(".run")).unwrap();
@@ -166,10 +167,90 @@ fn a_window_server_that_started_again_starts_no_startup_app_and_asks_about_the_o
         fs::write(home.join(".run").join(crate::startup::MARK), "1 9").unwrap();
     });
     stage.apps(Vec::new());
+    stage
+}
+
+/// The time passes in which apps come back.
+fn returned(stage: &mut Stage) {
+    stage.app.advance(crate::startup::RETURNS_WITHIN);
+    stage.app.settle();
+}
+
+#[test]
+fn a_window_server_that_started_again_starts_no_startup_app_and_asks_about_the_open_ones() {
+    let mut stage = server_again(&["paint"]);
+    assert_eq!(starts(&mut stage), []);
+    returned(&mut stage);
     assert_eq!(starts(&mut stage), []);
     stage.app.window(1);
     stage.app.click(Role::Button, "Open them");
     assert_eq!(starts(&mut stage), quietly(&["paint"]));
+}
+
+#[test]
+fn only_the_apps_that_did_not_come_back_to_another_window_server_are_asked_about() {
+    let mut stage = server_again(&["paint", "notes"]);
+    // Nothing is asked while an app may still come back.
+    assert_eq!(stage.open(), 1);
+    has(&mut stage, &["notes"]);
+    assert_eq!(starts(&mut stage), []);
+    assert_eq!(stage.open(), 1);
+    returned(&mut stage);
+    stage.app.window(1);
+    let words = "The desktop ended before you signed out. These apps were open: Paint.";
+    stage.app.expect(Role::Label, words);
+    stage.app.click(Role::Button, "Open them");
+    assert_eq!(starts(&mut stage), quietly(&["paint"]));
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn nothing_is_asked_where_every_app_came_back() {
+    let mut stage = server_again(&["paint", "notes"]);
+    for back in [&["notes"][..], &["notes", "paint"]] {
+        has(&mut stage, back);
+        assert_eq!(stage.open(), 1);
+    }
+    returned(&mut stage);
+    assert_eq!(starts(&mut stage), []);
+    assert_eq!(stage.open(), 1);
+    // It is not asked about an app that is closed later either.
+    has(&mut stage, &[]);
+    returned(&mut stage);
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn an_app_that_comes_back_late_leaves_the_question_which_goes_with_the_last() {
+    let mut stage = server_again(&["paint", "notes"]);
+    returned(&mut stage);
+    assert_eq!(stage.open(), 2);
+    has(&mut stage, &["paint"]);
+    stage.app.settle();
+    stage.app.window(1);
+    let words = "The desktop ended before you signed out. These apps were open: Notes.";
+    stage.app.expect(Role::Label, words);
+    // An answer about both, given as the first came, opens the other alone.
+    let both = crate::desk::StartupCommand::OpenAgain(ids(&["paint", "notes"]));
+    stage.app.run(DeskCommand::Startup(both));
+    assert_eq!(starts(&mut stage), quietly(&["notes"]));
+    has(&mut stage, &["paint", "notes"]);
+    stage.app.settle();
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn a_question_that_waits_behind_another_notice_does_not_come_back_once_its_apps_have() {
+    let mut stage = server_again(&["paint"]);
+    returned(&mut stage);
+    stage.app.run(DeskCommand::Done(Err(dukui::Text::verbatim("No."))));
+    stage.app.settle();
+    has(&mut stage, &["paint"]);
+    stage.app.window(1);
+    stage.app.expect(Role::Label, "No.");
+    stage.app.click(Role::Button, "Close");
+    stage.app.settle();
+    assert_eq!(stage.open(), 1);
 }
 
 #[test]

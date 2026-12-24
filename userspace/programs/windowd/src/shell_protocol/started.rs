@@ -9,6 +9,11 @@
 //! bundle's app, which lives as long as the app does. Whoever started a
 //! program so says whose its windows are ([`super::belongs`]), which the
 //! program itself has no part in.
+//!
+//! In a screen session a window server that takes another's place started
+//! none of the programs whose windows come back to it. sessiond, which has
+//! each of them started, tells it what they were started for before desktopd
+//! is there to be told of a window.
 
 use std::collections::VecDeque;
 
@@ -68,6 +73,17 @@ impl Started {
             self.programs.pop_front();
         }
         self.programs.push_back(Program { process, launcher: launcher.to_owned(), first });
+    }
+
+    /// The process `process` is a terminal that the system started, and its
+    /// windows are the terminal's. One whose launcher is known already stays
+    /// that launcher's: sessiond says each terminal again when it or the
+    /// window server was started again, also one that a launcher of the
+    /// person's own runs in.
+    pub fn add_terminal(&mut self, process: u64) {
+        if self.launcher_of(process).is_none() {
+            self.add(process, TERMINAL, None);
+        }
     }
 
     /// The programs that still run.
@@ -141,6 +157,21 @@ mod tests {
         started.add(41, TERMINAL, None);
         assert_eq!(started.launcher_of(41), Some(TERMINAL));
         assert_eq!(started.programs.len(), 2);
+    }
+
+    #[test]
+    fn a_terminal_is_the_terminal_s_unless_it_was_started_for_another_launcher() {
+        let mut started = Started::default();
+        started.add_terminal(40);
+        assert_eq!(started.launcher_of(40), Some(TERMINAL));
+        started.add(41, "own/backup", None);
+        started.add_terminal(41);
+        assert_eq!(started.launcher_of(41), Some("own/backup"));
+        // One that ended has no say in whose the next of its number is.
+        started.running_as(|process| process != 41);
+        started.add_terminal(41);
+        started.running_as(|_| true);
+        assert_eq!(started.launcher_of(41), Some(TERMINAL));
     }
 
     #[test]

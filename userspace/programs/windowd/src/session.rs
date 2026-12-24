@@ -114,6 +114,11 @@ pub static CHILD: Caught = Caught::new();
 /// again.
 const READER_AGAIN: &str = "The screen reader started again";
 
+/// How long sessiond has to say which programs that run were started for a
+/// launcher. It answers in its next turn: one that does not, as it is started
+/// again itself, is not to keep the desktop from coming up.
+const LAUNCHERS_WITHIN_NS: u64 = 500_000_000;
+
 /// The last text console that Ctrl+Alt+F1 to F6 ask sessiond for.
 const CONSOLES_MOST: u32 = 6;
 
@@ -218,6 +223,9 @@ pub struct Screen {
     told_look: Option<Look>,
     /// Whether sessiond said that the session is locked.
     locked: bool,
+    /// By when sessiond is to have said which programs that run were started
+    /// for a launcher, while that is waited for.
+    launchers_by: Option<u64>,
     /// What was on at the sign-in, until it is laid over the settings;
     /// only for the first window server of the session.
     sign_in: Option<SignIn>,
@@ -243,8 +251,23 @@ impl Screen {
             look: None,
             told_look: None,
             locked: false,
+            launchers_by: None,
             sign_in: first.then(SignIn::default),
         }
+    }
+
+    /// Asks sessiond at `now_ns` which programs that run were started for a
+    /// launcher, for a window server that takes another's place and started
+    /// none of them itself.
+    pub fn ask_launchers(&mut self, now_ns: u64) {
+        self.link.say(&Says::Launchers);
+        self.launchers_by = Some(now_ns.saturating_add(LAUNCHERS_WITHIN_NS));
+    }
+
+    /// Whether sessiond's answer to that is still waited for at `now_ns`.
+    fn awaits_launchers(&mut self, now_ns: u64) -> bool {
+        self.launchers_by = self.launchers_by.filter(|by| now_ns < *by);
+        self.launchers_by.is_some()
     }
 
     /// Tells sessiond `locking` and `look`, each unless it was told
@@ -838,6 +861,13 @@ impl Session {
                     eprintln!("desktop: the lid {}", if closed { "closed" } else { "opened" });
                 }
                 Said::Terminal(process) => self.desktop.terminal_started(process),
+                Said::Launcher { process, launcher } => {
+                    self.desktop.was_started_for(process, &launcher);
+                }
+                Said::LaunchersDone => {
+                    self.screen.iter_mut().for_each(|screen| screen.launchers_by = None);
+                    self.desktop.launchers_said();
+                }
                 Said::Started { serial, process } => {
                     self.desktop
                         .app_started(serial, process.as_ref().copied().map_err(|why| &**why));
@@ -1106,6 +1136,22 @@ mod tests {
             String::from_utf8_lossy(&got[..read]),
             "settings lock_after=300 lock_on_lid=yes\nlook dark - - normal\nlook dark - - larger\n"
         );
+    }
+
+    #[test]
+    fn the_launchers_are_asked_for_once_and_waited_for_only_a_moment() {
+        let (link, mut sessiond) = linked();
+        let mut screen = Screen::new(link, false);
+        assert!(!screen.awaits_launchers(10));
+        screen.ask_launchers(10);
+        let mut got = [0u8; 64];
+        let read = sessiond.read(&mut got).unwrap();
+        assert_eq!(String::from_utf8_lossy(&got[..read]), "launchers\n");
+        assert!(screen.awaits_launchers(9 + LAUNCHERS_WITHIN_NS));
+        assert_eq!(screen.launchers_by, Some(10 + LAUNCHERS_WITHIN_NS));
+        // One that never answers holds nothing up, nor wakes anyone again.
+        assert!(!screen.awaits_launchers(10 + LAUNCHERS_WITHIN_NS));
+        assert_eq!(screen.launchers_by, None);
     }
 
     #[test]

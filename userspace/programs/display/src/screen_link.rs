@@ -265,6 +265,17 @@ pub enum Said {
     /// program of the person's chose how it runs, so what it says of
     /// their typing counts (ADR 1098).
     Terminal(u64),
+    /// A program that runs in the session was started for a launcher, and its
+    /// windows are that launcher's (ADR 1200): said of each there is as the
+    /// answer to [`Says::Launchers`].
+    Launcher {
+        /// Its process, as [`Said::Started`] named it.
+        process: u64,
+        /// The launcher's ID (launchers(5)).
+        launcher: String,
+    },
+    /// Each of those was said.
+    LaunchersDone,
     /// The answer to [`Says::App`] of `serial`.
     Started {
         /// The request's number.
@@ -425,6 +436,12 @@ impl Said {
             ("sleep", None, _) => Said::Sleep,
             ("wake", Some(seconds), None) => Said::Wake(number_of(seconds)?),
             ("terminal", Some(process), None) => Said::Terminal(process_of(process)?),
+            ("launcher", Some(process), Some(launcher))
+                if is_launcher(launcher) && words.next().is_none() =>
+            {
+                Said::Launcher { process: process_of(process)?, launcher: launcher.to_owned() }
+            }
+            ("launchers-done", None, _) => Said::LaunchersDone,
             ("started", Some(serial), Some(process)) if words.next().is_none() => {
                 Said::Started { serial: number_of(serial)?, process: Ok(process_of(process)?) }
             }
@@ -496,6 +513,8 @@ impl fmt::Display for Said {
             Said::Sleep => f.write_str("sleep"),
             Said::Wake(seconds) => write!(f, "wake {seconds}"),
             Said::Terminal(process) => write!(f, "terminal {process}"),
+            Said::Launcher { process, launcher } => write!(f, "launcher {process} {launcher}"),
+            Said::LaunchersDone => f.write_str("launchers-done"),
             Said::Started { serial, process: Ok(process) } => {
                 write!(f, "started {serial} {process}")
             }
@@ -539,6 +558,11 @@ pub enum Says {
         /// starts it then, and it is known for the system's.
         terminal: bool,
     },
+    /// A window server that takes the place of one of the session's asks,
+    /// before it is up, which programs of the session were started for a
+    /// launcher: a [`Said::Launcher`] for each and [`Said::LaunchersDone`]
+    /// answer.
+    Launchers,
     /// How the person's desktop looks.
     Look(Look),
     /// What the person set of locking.
@@ -639,6 +663,9 @@ pub enum Says {
         /// Whether it runs as the administrator, once the secure screen has
         /// a password.
         administrator: bool,
+        /// The ID of the person's own launcher it is of, `own/NAME`, if it is
+        /// of one.
+        launcher: Option<String>,
     },
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
@@ -805,6 +832,7 @@ impl Says {
         let said = match (head, rest) {
             ("up", "") => Says::Up { terminal: false },
             ("up", "terminal") => Says::Up { terminal: true },
+            ("launchers", "") => Says::Launchers,
             ("lock", "") => Says::Lock,
             ("switch", "") => Says::Switch,
             ("console", number) => Says::Console(number_of(number)?),
@@ -867,6 +895,7 @@ impl fmt::Display for Says {
         match self {
             Says::Up { terminal: false } => f.write_str("up"),
             Says::Up { terminal: true } => f.write_str("up terminal"),
+            Says::Launchers => f.write_str("launchers"),
             Says::Look(look) => {
                 let intensity = look.intensity.map(|i| i.to_string());
                 let (color, intensity) = (set(&look.color), set(&intensity));
@@ -897,10 +926,11 @@ impl fmt::Display for Says {
                 write!(f, "launch {serial} {} {launcher}", how.word())?;
                 task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))
             }
-            Says::Run { serial, terminal, administrator } => {
+            Says::Run { serial, terminal, administrator, launcher } => {
                 let place = if *terminal { "terminal" } else { "window" };
                 let whose = if *administrator { "administrator" } else { "person" };
-                write!(f, "run {serial} {place} {whose}")
+                write!(f, "run {serial} {place} {whose}")?;
+                launcher.as_ref().map_or(Ok(()), |launcher| write!(f, " {launcher}"))
             }
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
@@ -995,11 +1025,7 @@ fn launch_of(rest: &str) -> Option<Says> {
     let mut words = rest.split(' ');
     let (serial, how, launcher) = (words.next()?, words.next()?, words.next()?);
     let task = words.next();
-    let known = match launcher.split_once('/') {
-        Some((bundle, launcher)) => is_full_id(bundle) && is_id(launcher),
-        None => is_id(launcher),
-    };
-    if !known || !task.is_none_or(is_task) || words.next().is_some() {
+    if !is_launcher(launcher) || !task.is_none_or(is_task) || words.next().is_some() {
         return None;
     }
     Some(Says::Launch {
@@ -1010,20 +1036,32 @@ fn launch_of(rest: &str) -> Option<Says> {
     })
 }
 
-/// The `run` of `SERIAL window|terminal person|administrator`.
+/// The `run` of `SERIAL window|terminal person|administrator[ own/NAME]`.
 fn run_of(rest: &str) -> Option<Says> {
     let mut words = rest.split(' ');
     let (serial, place, whose) = (words.next()?, words.next()?, words.next()?);
     let one_of =
         |word: &str, not: &str, is: &str| (word == not || word == is).then_some(word == is);
-    if words.next().is_some() {
+    let launcher = words.next();
+    let own = |launcher: &str| launcher.strip_prefix("own/").is_some_and(is_id);
+    if !launcher.is_none_or(own) || words.next().is_some() {
         return None;
     }
     Some(Says::Run {
         serial: number_of(serial)?,
         terminal: one_of(place, "window", "terminal")?,
         administrator: one_of(whose, "person", "administrator")?,
+        launcher: launcher.map(str::to_owned),
     })
+}
+
+/// A launcher's ID: `BUNDLE/LAUNCHER`, `own/NAME`, or one word for one of the
+/// system's.
+fn is_launcher(text: &str) -> bool {
+    match text.split_once('/') {
+        Some((of, launcher)) => is_full_id(of) && is_id(launcher),
+        None => is_id(text),
+    }
 }
 
 /// What of a launcher is started: the ID of a task or of a page, or a page
@@ -1227,6 +1265,9 @@ mod tests {
             Said::Sleep,
             Said::Wake(3600),
             Said::Terminal(5_000_000_123),
+            Said::Launcher { process: 5_000_000_123, launcher: "settings".into() },
+            Said::Launcher { process: 813, launcher: "org.dukovo.notes@2/main".into() },
+            Said::LaunchersDone,
             Said::Started { serial: 4, process: Ok(812) },
             Said::Started { serial: 5, process: Err("the app  is not installed".into()) },
             Said::Started { serial: 6, process: Err(String::new()) },
@@ -1313,6 +1354,13 @@ mod tests {
             "terminal 0",
             "terminal +7",
             "terminal 7 8",
+            "launcher 7",
+            "launcher 0 settings",
+            "launcher settings 7",
+            "launcher 7 org.dukovo.notes/",
+            "launcher 7 org.dukovo.notes/main/more",
+            "launcher 7 settings more",
+            "launchers-done 3",
             "started 4",
             "started 4 0",
             "started 4 7 more",
@@ -1363,8 +1411,14 @@ mod tests {
                 task: Some("added-by-you/backup-photos".into()),
                 how: Launches::InFront,
             },
-            Says::Run { serial: 9, terminal: false, administrator: false },
-            Says::Run { serial: 10, terminal: true, administrator: true },
+            Says::Run { serial: 9, terminal: false, administrator: false, launcher: None },
+            Says::Run {
+                serial: 10,
+                terminal: true,
+                administrator: true,
+                launcher: Some("own/backup-photos".into()),
+            },
+            Says::Launchers,
             Says::AiActions(5, String::new()),
             Says::AiActions(6, "Terminal's client".into()),
             Says::AskManager("Desk Helper".into()),
@@ -1443,12 +1497,16 @@ mod tests {
             how: Launches::Administrator,
         };
         assert!(longest.line().len() <= LINE_MAX);
+        let launcher = format!("{id}@{id}/{id}");
+        assert!(Said::Launcher { process: u64::MAX, launcher }.line().len() <= LINE_MAX);
     }
 
     #[test]
     fn a_run_of_no_known_words_is_none() {
         let wrong = ["", "1", "1 window", "x window person", "1 full person", "1 window root"];
-        for rest in wrong.into_iter().chain(["1 window person ls"]) {
+        // The launcher of one is the person's own, and never another's.
+        let more = ["1 window person ls", "1 window person own/", "1 window person own/a b"];
+        for rest in wrong.into_iter().chain(more).chain(["1 window person org.dukovo.notes/a"]) {
             assert_eq!(Says::parse(&format!("run {rest}")), None, "{rest:?}");
         }
     }
@@ -1494,6 +1552,7 @@ mod tests {
             "brightness up now",
             "",
             "up now",
+            "launchers now",
             "console",
             "console -1",
             "console 99999999999",

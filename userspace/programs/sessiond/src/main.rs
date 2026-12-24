@@ -689,21 +689,23 @@ impl Sessiond {
                         Opens::Nothing => request::Opens::Nothing,
                     };
                     let request = Request::ScreenApp { number, id, opens, launched: None };
-                    self.authd.ask(request, &[], For::App(number, serial), now);
+                    self.authd.ask(request, &[], For::App(number, serial, None), now);
                 }
                 Do::Launch { number, serial, launcher, task, how } => {
                     match launch::request(number, &launcher, task, how) {
                         Ok(request) => {
-                            self.authd.ask(request, &[], For::App(number, serial), now);
+                            let asked = For::App(number, serial, Some(launcher));
+                            self.authd.ask(request, &[], asked, now);
                         }
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
                 }
-                Do::Run { number, serial, terminal, administrator } => {
+                Do::Run { number, serial, terminal, administrator, launcher } => {
                     match std::mem::replace(&mut self.command, NO_COMMAND) {
                         Ok(command) => {
                             let request = launch::run(number, command, terminal, administrator);
-                            self.authd.ask(request, &[], For::App(number, serial), now);
+                            let asked = For::App(number, serial, launcher);
+                            self.authd.ask(request, &[], asked, now);
                         }
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
@@ -1085,16 +1087,20 @@ impl Sessiond {
             (For::Terminal(number), Answer::Refused(words)) => {
                 eprintln!("sessiond: session {number}'s terminal did not start: {words}");
             }
-            (For::App(number, serial), Answer::Done(answer)) => {
+            (For::App(number, serial, launcher), Answer::Done(answer)) => {
                 let started = launch::started(&answer);
                 if matches!(started, Some((_, true))) {
                     self.has_terminal(number, &answer, now);
                 }
                 let process = started.map(|(process, _)| process);
+                if let Some((process, launcher)) = process.zip(launcher) {
+                    self.sessions.forget_ended(number, runs);
+                    self.sessions.launched(number, process, &launcher);
+                }
                 let process = process.ok_or_else(|| "authd did not say its process".to_owned());
                 self.app_started(number, serial, process);
             }
-            (For::App(number, serial), Answer::Refused(words)) => {
+            (For::App(number, serial, _), Answer::Refused(words)) => {
                 self.app_started(number, serial, Err(refusal_words(&words)));
             }
             (For::AiService(number), Answer::Done(_)) => self.ai_service(number),
@@ -1562,6 +1568,9 @@ impl Sessiond {
                         // such line has its own.
                         let link = self.links.get_mut(&number);
                         self.command = link.map_or(NO_COMMAND, Link::take_command);
+                    }
+                    if says == Says::Launchers {
+                        self.sessions.forget_ended(number, runs);
                     }
                     self.going = self.going.and_then(|going| going.heard(number, &says, now));
                     match self.sessions.said(number, says, now) {
@@ -2866,6 +2875,11 @@ impl Status {
         }
         status
     }
+}
+
+/// Whether the process `number` runs, as far as `/processes` says.
+fn runs(number: u64) -> bool {
+    Status::of(number).is_some()
 }
 
 /// Why confirming the person of `session`, whose tile is `tile`, is
