@@ -67,7 +67,7 @@ fn nothing_counted() -> Counter {
     Counter::default()
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn a_large_count() -> Counter {
     Counter { count: 1_234_567 }
 }

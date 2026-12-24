@@ -8,7 +8,7 @@ fn nothing_on_the_timer() -> Clock {
     Clock::default()
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn a_minute_and_a_half_left() -> Clock {
     let ends = system::now().plus(Duration::from_secs(90));
     Clock { timer: Timer::Running { ends }, rang: false }

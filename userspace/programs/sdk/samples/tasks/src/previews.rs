@@ -37,7 +37,7 @@ fn no_tasks() -> App {
     holding(&[], "")
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn some_tasks() -> App {
     holding(&TITLES, "")
 }
