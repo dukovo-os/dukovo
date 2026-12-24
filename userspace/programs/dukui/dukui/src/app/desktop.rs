@@ -4,16 +4,22 @@
 //! An app on Dukovo's desktop: one process, its connection to the window
 //! server, and its start again after an update.
 
+#[cfg(any(test, feature = "shell"))]
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dukui_platform::{Platform, PlatformError, Wayland, WindowOptions};
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::Platform as _;
+use dukui_platform::{PlatformError, Wayland, WindowOptions};
 
+use super::beside::{self, Copies};
+use super::past::Asked;
+use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
 use crate::error::{Error, Result};
-use crate::host::AppHost;
+use crate::host::{AppHost, OwnWindows};
 use crate::i18n::{Catalog, Translations};
 use crate::image::Pictures;
 use crate::launch::single::{self, Joined};
@@ -47,22 +53,29 @@ pub(super) fn run(mut app: App) -> Result {
         ));
     };
     let request = Request::of_this_process();
+    if Asked::is_past() {
+        return run_past(app, windows, catalog, bundle);
+    }
     let serving = match joined(&id, &request) {
         Ok(Some(Joined::HandedOver)) => return Ok(()),
         Ok(Some(Joined::App(serving))) => Some(serving),
         Ok(None) => None,
         Err(error) => return Err(Error::new(format!("{id} could not start"), error)),
     };
+    let folders = folders(&id, in_bundle);
+    let past = Asked::of(&app, &folders.data)?;
+    past.begins(&mut app);
+    let data = folders.data.clone();
     let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
-    let mut host = app.host(platform, catalog, bundle)?;
-    if request.quiet {
-        host.open_quietly(windows);
-    } else {
-        host.open_first(windows, request).map_err(|error| desktop_error(&id, &error))?;
+    let mut host = app.host(platform, folders, catalog, bundle.clone())?;
+    if past.records() {
+        host.shows_beside(Copies::of_this_program(&data, host.waker(), None));
     }
+    past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
     host.serve(serving);
-    let ran = host.run();
+    let ran =
+        if past.leaves() { run_developed(&mut host, &past, bundle.as_deref()) } else { host.run() };
     let again = host.starts_again();
     // With it go the app's lock and its last notifications.
     drop(host);
@@ -70,6 +83,27 @@ pub(super) fn run(mut app: App) -> Result {
         start_again(in_bundle);
     }
     ran.map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
+}
+
+/// Runs `app` as the copy that shows it as it was, for the app that started
+/// it ([`beside`]).
+fn run_past(
+    mut app: App,
+    windows: OwnWindows,
+    catalog: Catalog,
+    bundle: Option<PathBuf>,
+) -> Result {
+    let id = app.id.clone();
+    // The app's own words go where its errors do from here on.
+    let to = sysapi::output::take()
+        .map_err(|error| Error::new(format!("{id} cannot say that it shows its past"), error))?;
+    let folders = folders(&id, bundle.is_some());
+    let past = Asked::of(&app, &folders.data)?;
+    past.begins(&mut app);
+    let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
+    let mut host = app.host(platform, folders, catalog, bundle)?;
+    let shown = past.opens(&mut host, windows, Request::default());
+    shown.and_then(|()| beside::run_past(&mut host, to)).map_err(|error| desktop_error(&id, &error))
 }
 
 impl App {
@@ -86,7 +120,8 @@ impl App {
             ));
         }
         let panels = std::mem::take(&mut self.panels);
-        let mut host = self.host(platform, Catalog::new(), None)?;
+        let folders = folders(&id, false);
+        let mut host = self.host(platform, folders, Catalog::new(), None)?;
         host.be_desktop(panels);
         host.send_notifications(Outbox::to_notifyd());
         match host.run() {
@@ -95,19 +130,18 @@ impl App {
         }
     }
 
-    /// Starts the app on `platform`, with the messages of `catalog` and, for
-    /// one in a bundle, the bundle's folder: its models are made, and it has
-    /// no window yet.
+    /// Starts the app on `platform`, with its files in `folders`, the
+    /// messages of `catalog` and, for one in a bundle, the bundle's folder:
+    /// its models are made, and it has no window yet.
     fn host(
         self,
         platform: Wayland,
+        folders: Folders,
         catalog: Catalog,
         bundle: Option<PathBuf>,
     ) -> Result<AppHost<Wayland>> {
         let id = self.id.clone();
         let image_cache = self.image_cache;
-        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let folders = Folders::of(&id, &home, bundle.is_some());
         let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
@@ -123,6 +157,44 @@ impl App {
         host.follow_machine();
         Ok(host)
     }
+}
+
+/// The folders of the app `id`, which is in a bundle or not.
+fn folders(id: &str, in_bundle: bool) -> Folders {
+    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    Folders::of(id, &home, in_bundle)
+}
+
+/// Runs the app of `host` as [`AppHost::run`] does, for `dukovo run
+/// --watch`: it reads its words and pictures again from `bundle` when they
+/// change, and leaves its recording when its next version comes.
+fn run_developed(
+    host: &mut AppHost<Wayland>,
+    past: &Asked,
+    bundle: Option<&Path>,
+) -> std::result::Result<(), PlatformError> {
+    match Told::hear(host.waker()) {
+        Ok(()) => {
+            past.forget_left();
+            eprintln!("{HEARS}");
+        }
+        Err(error) => {
+            log::info(format_args!("the app begins afresh at each change: {error}"));
+        }
+    }
+    host.run_with(|host| {
+        match Told::take() {
+            Some(Told::End) => {
+                past.leave(host);
+                return false;
+            }
+            Some(Told::Reread) => {
+                host.read_again(bundle.map_or_else(Catalog::new, Catalog::read));
+            }
+            None => {}
+        }
+        true
+    })
 }
 
 /// Has the program start again as it is installed now, without the files

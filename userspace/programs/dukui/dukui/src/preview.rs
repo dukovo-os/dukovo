@@ -15,12 +15,19 @@
 //! Nothing of it reaches the developer's own files or accounts: the app's
 //! data folder and the home its choosers show are made for the run and go
 //! with it (`stay`).
+//!
+//! With the feature `window` an app that `cargo run` starts opens a window
+//! of the developer's own system, and so does the window of `dukovo
+//! preview`, which is an app of DukUI's too ([`native`]).
 
 mod alive;
+#[cfg(all(feature = "window", not(target_os = "radix")))]
+pub mod native;
+mod past;
 mod stay;
 mod variants;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, PROJECT, RESOURCES};
@@ -77,6 +84,14 @@ pub(crate) fn launch(app: App) -> Result {
     alive::run(app).map_err(|error| Error::new(format!("{id} cannot be previewed"), error))
 }
 
+/// The error of an app that names no window of its own.
+fn no_window(id: &str) -> Error {
+    Error::new(
+        format!("{id} has no window to show"),
+        "`App::window` names the function that makes the app's first window",
+    )
+}
+
 /// Has the app of `host` be allowed what `shown` says: the network, and what
 /// it asks the person for.
 pub(crate) fn allow<P: Platform>(host: &mut AppHost<P>, shown: &Shown) {
@@ -95,11 +110,16 @@ pub(crate) fn allow<P: Platform>(host: &mut AppHost<P>, shown: &Shown) {
 /// shown with: the project's words and pictures, and Dukovo's fonts and
 /// icons.
 fn shared(cache: usize) -> Shared {
-    let (project, resources) = (project(), resources());
-    let catalog = catalog();
+    shared_of(project(), catalog(), cache)
+}
+
+/// The same for an app whose pictures are in `folder` and whose words are
+/// in `catalog`.
+fn shared_of(folder: Option<PathBuf>, catalog: Catalog, cache: usize) -> Shared {
+    let resources = resources();
     let mut shared = Shared::new(Shaper::new(fonts(resources.as_ref())), catalog);
     shared.icons = Rc::new(icons(resources.as_ref()));
-    shared.pictures = Rc::new(Pictures::new(project, cache));
+    shared.pictures = Rc::new(Pictures::new(folder, cache));
     shared
 }
 
@@ -125,9 +145,21 @@ pub(crate) fn zones() -> Option<PathBuf> {
 }
 
 /// The folder of Dukovo's own fonts, icons and time zones, which `dukovo`
-/// names.
+/// names. An app that Cargo runs finds that of the SDK it is built with.
 fn resources() -> Option<PathBuf> {
-    std::env::var_os(RESOURCES).map(PathBuf::from)
+    std::env::var_os(RESOURCES)
+        .map(PathBuf::from)
+        .or_else(|| of_toolchain(Path::new(&std::env::var_os("CARGO")?)))
+}
+
+/// The folder with the resources of the SDK whose toolchain has the program
+/// `cargo`: `dukovo.toml` in the toolchain names the SDK's package, which
+/// the one that has them is beside. None for a toolchain of Rust's own.
+fn of_toolchain(cargo: &Path) -> Option<PathBuf> {
+    let made_of = cargo.parent()?.with_file_name("dukovo.toml");
+    let made_of: toml::Table = std::fs::read_to_string(made_of).ok()?.parse().ok()?;
+    let package = Path::new(made_of.get("package")?.as_str()?);
+    Some(package.with_file_name("dev")).filter(|folder| folder.join("fonts/index").is_file())
 }
 
 /// The fonts of `resources`, or without them those of the tests.
@@ -147,4 +179,30 @@ fn icons(resources: Option<&PathBuf>) -> IconSet {
         crate::log::info(format_args!("no icon shows: {error}"));
         IconSet::empty(folder)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn an_app_that_the_sdk_s_cargo_runs_finds_its_fonts() {
+        let home = std::env::temp_dir().join(format!("dukui-toolchain-{}", std::process::id()));
+        let (tools, dev) = (home.join("toolchain"), home.join("sdk/dev"));
+        fs::create_dir_all(dev.join("fonts")).unwrap();
+        fs::create_dir_all(tools.join("bin")).unwrap();
+        let cargo = tools.join("bin/cargo");
+        assert_eq!(of_toolchain(&cargo), None, "it is Rust's own");
+        let made_of = toml::Table::from_iter([(
+            "package".to_owned(),
+            home.join("sdk/rust").to_str().unwrap().into(),
+        )]);
+        fs::write(tools.join("dukovo.toml"), made_of.to_string()).unwrap();
+        assert_eq!(of_toolchain(&cargo), None, "it has no fonts");
+        fs::write(dev.join("fonts/index"), "").unwrap();
+        assert_eq!(of_toolchain(&cargo), Some(dev));
+        fs::remove_dir_all(home).unwrap();
+    }
 }

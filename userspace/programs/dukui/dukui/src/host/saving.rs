@@ -99,6 +99,18 @@ pub(super) struct Returning {
     unknown: Option<Unknown>,
 }
 
+impl Returning {
+    /// A window that kept `place` alone.
+    pub(super) fn to(place: Place) -> Returning {
+        Returning { place, unknown: None }
+    }
+
+    /// The same window, which last kept `place`.
+    pub(super) fn at(self, place: Place) -> Returning {
+        Returning { place, ..self }
+    }
+}
+
 /// A saved window that can open again.
 struct Ready {
     component: TypeId,
@@ -413,6 +425,8 @@ impl<P: Platform> AppHost<P> {
             Some(name) => format!("{}:{name}", lasting.kind),
             None => lasting.kind.clone(),
         };
+        // One of the app's past has a place of its own on the screen.
+        let whole = if self.app.past.is_some() { format!("past {whole}") } else { whole };
         // Room is left for a number.
         let whole = if whole.len() > NAME_MOST - 10 { digest(whole.as_bytes()) } else { whole };
         let taken = |name: &String| {
@@ -666,6 +680,17 @@ impl Places {
 impl WindowHost {
     /// What the window keeps now.
     fn place(&mut self) -> Place {
-        Place { splits: self.here.splits.borrow().to_save(), ..self.tree.place() }
+        let place = self.tree.place();
+        self.with_splits(place)
+    }
+
+    /// What it keeps now, of the elements without an id too.
+    pub(super) fn exact_place(&mut self) -> Place {
+        let place = self.tree.exact_place();
+        self.with_splits(place)
+    }
+
+    fn with_splits(&self, place: Place) -> Place {
+        Place { splits: self.here.splits.borrow().to_save(), ..place }
     }
 }

@@ -9,7 +9,7 @@ use crate::machine::Stop;
 use crate::outside::Scratch;
 use crate::say::{Form, Say, hold};
 
-fn env(folder: &Scratch) -> Env {
+pub(super) fn env(folder: &Scratch) -> Env {
     Env {
         say: Say::uncolored(Form::Lines),
         home: Home::in_folder(&folder.0),
@@ -219,7 +219,7 @@ fn the_summary_says_what_ran_how_long_and_the_slowest() {
     assert_eq!(said[0], "failed   1 of 3 tests: broken in 3.0 s, 2 skipped");
 }
 
-fn given(line: &str) -> Given {
+pub(super) fn given(line: &str) -> Given {
     let line: Vec<String> = line.split_whitespace().map(String::from).collect();
     cli::read(COMMANDS, &line).unwrap().1
 }

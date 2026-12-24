@@ -91,6 +91,18 @@ pub enum Input {
     Close,
 }
 
+impl Input {
+    /// Whether nothing is lost when this is told in the place of `before`,
+    /// which was not told yet: of moves of the pointer that follow each
+    /// other the last alone counts, and so it is with sizes.
+    #[must_use]
+    pub fn replaces(&self, before: &Input) -> bool {
+        let moves = |input: &Input| matches!(input, Input::Pointer { kind: PointerKind::Move, .. });
+        let sizes = |input: &Input| matches!(input, Input::Room(_));
+        (moves(self) && moves(before)) || (sizes(self) && sizes(before))
+    }
+}
+
 /// What the pointer looks like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cursor {
@@ -283,7 +295,7 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use dukui_platform::{Content, Event, Platform};
+    use dukui_platform::{Button, Content, Event, Platform};
 
     use super::*;
     use crate::stage::Stage;
@@ -307,5 +319,20 @@ mod tests {
         assert_eq!(stage.events(), [Event::Clipboard(vec!["image/png".into()])]);
         desk.input(Input::Clipboard(offer("text/html")));
         assert_eq!(stage.clipboard().kinds(), ["text/html"]);
+    }
+    #[test]
+    fn a_move_and_a_size_take_the_place_of_one_that_waits_and_nothing_else_does() {
+        let modifiers = Modifiers::default();
+        let pointer = |kind| Input::Pointer { kind, x: 1.0, y: 1.0, modifiers };
+        let (moves, enters) = (pointer(PointerKind::Move), pointer(PointerKind::Enter));
+        let press = pointer(PointerKind::Button { button: Button::Primary, pressed: true });
+        let room = Input::Room(Room { width: 1, height: 1, scale: 1.0 });
+        let all = [moves, enters, press, room, Input::Close];
+        for (first, before) in all.iter().enumerate() {
+            for (second, input) in all.iter().enumerate() {
+                let lost = first == second && matches!(first, 0 | 3);
+                assert_eq!(input.replaces(before), lost, "{input:?} after {before:?}");
+            }
+        }
     }
 }

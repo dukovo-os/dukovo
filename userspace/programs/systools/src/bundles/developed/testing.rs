@@ -8,7 +8,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::{folder, opened};
 use crate::bundles::minisign::SecretKey;
+use crate::bundles::protocol::Found;
+use crate::bundles::registry::Place;
+use crate::bundles::run::Sealed;
 use crate::bundles::{MANIFEST, signed};
 
 /// A key that is the same each time for the same `seed`.
@@ -91,6 +95,26 @@ impl App {
     pub(crate) fn at(&self, name: &str) -> PathBuf {
         if name.is_empty() { self.0.clone() } else { Path::new(&self.0).join(name) }
     }
+}
+
+/// What bundled finds of `app` now.
+pub(crate) fn found(app: &App) -> Found {
+    let folder = folder::open(app.path()).unwrap();
+    let signed = folder::read_signed(&folder, own_uid()).unwrap();
+    Found {
+        place: Place::User(own_uid()),
+        id: "org.example.notes.dev".into(),
+        key: signed.key,
+        list: signed.list,
+        folder: "notes-dev".into(),
+        name: "notes-dev".into(),
+        developed: Some(app.path().into()),
+    }
+}
+
+/// The folder of the app `found`, as its runner opens it.
+pub(crate) fn opened(found: &Found) -> Result<Sealed, String> {
+    opened::open(found, found.developed.as_deref().unwrap(), "/users/alex/applications")
 }
 
 impl Drop for App {

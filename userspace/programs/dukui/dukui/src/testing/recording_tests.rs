@@ -5,6 +5,8 @@
 //! the same state again by what was written down, and says so where it
 //! cannot be.
 
+mod past;
+
 use std::cell::Cell;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::{Ending, TestApp};
 use crate::access::Role;
 use crate::element::IntoElement;
+use crate::layout::{Length, Vector, scroll};
 use crate::{
     App, Commands, Component, Cx, DateTime, Element, FileRef, FileRequest, Model, ModelCx,
     PermissionRequest, PermissionState, Recording, Restore, Secret, Shared, Stored, Subscriptions,
@@ -497,4 +500,62 @@ fn an_app_that_reads_chance_by_itself_goes_another_way() {
     let played = TestApp::new(ledger()).replay(&recording);
     assert_eq!((played.steps(), played.differs_from()), (140, Some(100)));
     assert_eq!(played.to_string(), "Kept all 140 steps. It went another way before step 100");
+}
+
+/// A window whose elements have no id.
+#[derive(Default)]
+struct Form {
+    fields: [String; 2],
+}
+
+#[derive(Commands)]
+#[commands(prefix = "recorded-form")]
+enum FormCommand {
+    #[command(internal)]
+    First(String),
+    #[command(internal)]
+    Second(String),
+}
+
+impl Component for Form {
+    type Command = FormCommand;
+
+    fn view(&self) -> Element<FormCommand> {
+        let lines = (0..60).map(|line| text(Text::data(&format!("Line {line}"))));
+        col![
+            text_field(&self.fields[0], FormCommand::First).accessible_name(Text::data("First")),
+            text_field(&self.fields[1], FormCommand::Second).accessible_name(Text::data("Second")),
+            scroll(col(lines)).height(Length::Fixed(120.0)),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: FormCommand, _: &mut Cx<Form>) {
+        match command {
+            FormCommand::First(typed) => self.fields[0] = typed,
+            FormCommand::Second(typed) => self.fields[1] = typed,
+        }
+    }
+}
+
+#[test]
+fn the_focus_the_caret_and_the_scrolls_are_where_they_were() {
+    let form = || App::new("org.example.form").window(Form::default);
+    let mut app = TestApp::new(form());
+    app.click(Role::TextField, "Second");
+    app.type_text("lam");
+    app.press("Left");
+    app.scroll(Role::Label, "Line 0", Vector::new(0.0, 90.0));
+    let stands = |app: &mut TestApp| app.find(Role::Label, "Line 5").place();
+    let (stood, recording) = (stands(&mut app), saved(&app.recording()));
+    drop(app);
+    let mut app = TestApp::new(form());
+    let at_first = stands(&mut app);
+    drop(app);
+    assert_ne!(stood, at_first, "it is scrolled");
+    let mut app = TestApp::new(form());
+    app.replay(&recording);
+    assert_eq!(stands(&mut app), stood);
+    app.type_text("p");
+    assert_eq!(app.find(Role::TextField, "Second").value(), "lapm");
 }

@@ -5,16 +5,18 @@
 //! comes in from outside. While none is kept, each of these is one look at
 //! an empty option.
 
+use std::time::{Duration, Instant};
+
 use super::{EditBy, Queued, Runtime, called};
 use crate::command::AnyCommand;
 use crate::deferred::{Idiom, SizeClass};
 use crate::ids::{Address, InstanceId};
-use crate::inspector::record::Via;
+use crate::inspector::record::{Via, written};
 use crate::key::ModelKey;
 use crate::recording::batch::{Asked, By, How, Input, Opened, Told};
 use crate::recording::kept::Own;
 use crate::recording::past::{Past, Step, Whose};
-use crate::recording::{Recording, is_own_window};
+use crate::recording::{Left, Recording, is_own_window};
 use crate::task::tasks::Came;
 use crate::{Component, Origin};
 
@@ -42,9 +44,17 @@ impl Runtime {
         self.tasks.count_spawned();
     }
 
-    /// What was written down so far, if anything is.
-    pub(crate) fn recording(&self) -> Option<Recording> {
-        self.past.as_ref().map(|past| past.recording())
+    /// What was written down so far, if anything is, of windows that show
+    /// what `left` has.
+    pub(crate) fn recording(&self, left: Left) -> Option<Recording> {
+        self.past.as_ref().map(|past| past.recording(left))
+    }
+
+    /// As [`Self::recording`], with the batch that a command may have broken
+    /// the app in.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn recording_of_broken(&self) -> Option<Recording> {
+        self.past.as_ref().map(|past| past.recording_of_broken())
     }
 
     /// Whether what comes in is written down.
@@ -253,26 +263,42 @@ impl Runtime {
         self.written().and_then(|past| past.names.window(root))
     }
 
-    /// `item`, a command that is not of DukUI's own windows, is about to
-    /// run: what the check number tells of it.
-    pub(super) fn step_begins(&self, item: &Queued) -> Option<(Step, Option<serde_json::Value>)> {
-        self.past.as_deref().filter(|past| past.names.has(item.to))?;
-        let whose = Whose::of(item.via, item.chain.origin());
-        let step = Step { id: item.command.id(), to: self.type_name(item.to), whose, at: self.now };
-        // What came from outside is in the recording as it is.
-        let with = (whose == Whose::App).then(|| Told::of(&*item.command).with);
-        Some((step, with))
+    /// Which window of the app's past, by which it was to open, has `root`.
+    pub(crate) fn nth_window(&self, root: InstanceId) -> Option<usize> {
+        self.past.as_ref()?.names.window(root)
     }
 
-    /// The command of `began` ran and did what `ran` says.
+    /// `item`, a command that is not of DukUI's own windows, is about to
+    /// run: what the check number tells of it.
+    pub(super) fn step_begins(&self, item: &Queued) -> Option<Counted> {
+        self.past.as_deref().filter(|past| past.names.has(item.to))?;
+        let whose = Whose::of(item.via, item.chain.origin());
+        let step = Step {
+            id: item.command.id(),
+            to: self.type_name(item.to),
+            whose,
+            via: item.via,
+            at: self.now,
+            what: written(&*item.command).into(),
+            took: Duration::ZERO,
+        };
+        // What came from outside is in the recording as it is.
+        let with = (whose == Whose::App).then(|| Told::of(&*item.command).with);
+        Some(Counted { step, with, began: Instant::now() })
+    }
+
+    /// The command that was `counted` ran and did what `ran` says. Returns
+    /// its number among the app's steps, the first of which is 1.
     pub(super) fn step_ended(
         &mut self,
-        (step, with): (Step, Option<serde_json::Value>),
+        counted: Counted,
         ran: &called::Ran<'_>,
         undone_by: &[Box<dyn AnyCommand>],
-    ) {
-        let Some(past) = &mut self.past else { return };
-        past.step(step, |check| {
+    ) -> Option<usize> {
+        let past = self.past.as_mut()?;
+        let Counted { step, with, began } = counted;
+        let before = past.steps().len();
+        past.step(Step { took: began.elapsed(), ..step }, |check| {
             if let Some(with) = with {
                 check.add(with.to_string().as_bytes());
             }
@@ -287,7 +313,28 @@ impl Runtime {
             keys(ran.touched);
             keys(ran.removed);
         });
+        let now = past.steps().len();
+        (now > before).then_some(now)
     }
+
+    /// Has none kept from now on.
+    #[cfg(test)]
+    pub(crate) fn lose_past(&mut self) {
+        self.past = None;
+    }
+
+    /// The app's past, if one is kept.
+    pub(crate) fn kept_past(&self) -> Option<&Past> {
+        self.past.as_deref()
+    }
+}
+
+/// A command that runs, for the app's past.
+pub(super) struct Counted {
+    step: Step,
+    /// What it carries, where the check number counts that.
+    with: Option<serde_json::Value>,
+    began: Instant,
 }
 
 /// What the person was asked, for [`Runtime::note_answer`].

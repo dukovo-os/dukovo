@@ -39,7 +39,6 @@ pub(crate) enum Switch {
     Network,
     Version,
     Display,
-    Record,
     Feature(Feature),
 }
 
@@ -79,7 +78,6 @@ impl Switch {
             Switch::Network,
             Switch::Version,
             Switch::Display,
-            Switch::Record,
         ];
         all.extend(Feature::ALL.map(Switch::Feature));
         all
@@ -100,7 +98,6 @@ impl Switch {
             Switch::Network => "network",
             Switch::Version => "version",
             Switch::Display => "display",
-            Switch::Record => "record",
             // A feature is a name in the app's code, in every language.
             Switch::Feature(feature) => {
                 return message("switch-feature").arg("name", format!("{feature:?}"));
@@ -115,7 +112,7 @@ impl Switch {
         let named = |name: &str| message(&format!("option-{name}"));
         match self {
             Switch::Scheme => SCHEMES.map(|(name, _)| named(name)).to_vec(),
-            Switch::WindowColor | Switch::Display | Switch::Record => Vec::new(),
+            Switch::WindowColor | Switch::Display => Vec::new(),
             Switch::TextSize => {
                 TEXT_SIZES.map(|percent| named("percent").arg("percent", percent)).to_vec()
             }
@@ -141,7 +138,6 @@ impl Switch {
             Switch::WindowColor => Some(message("no-window-color")),
             Switch::Version if versions().is_empty() => Some(message("no-versions")),
             Switch::Display => Some(message("no-display")),
-            Switch::Record => Some(message("no-record")),
             _ => None,
         }
     }
@@ -324,7 +320,7 @@ mod tests {
                     Switch::Feature(feature) => {
                         switches.features().any(|told| told == (feature, option == 1))
                     }
-                    Switch::WindowColor | Switch::Display | Switch::Record => false,
+                    Switch::WindowColor | Switch::Display => false,
                 };
                 assert!(turned, "{switch:?} {option}");
             }

@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use dukui_host::report::Listed;
+
 use super::*;
 
 /// The lines of an app's `src/main.rs`: a preview, a function that lets a
@@ -222,20 +224,6 @@ fn an_exception_in_code_the_previews_may_lack_is_not_said_to_be_idle() {
         found(&mut files, &looks(&BTreeSet::new()), &[answer("Empty", &[], &[])]).len()
     };
     assert_eq!((idle(""), idle("#[cfg(target_os = \"radix\")]\n")), (1, 0));
-}
-
-#[test]
-fn a_preview_in_two_programs_is_one_with_a_name_that_can_be_told() {
-    let listed = |name: &str, line: u32| Listed { line, ..answer(name, &[], &[]).preview };
-    let mut known = Known::new();
-    let long = "x".repeat(NAME_MOST + 1);
-    let mut library = vec![listed("a\x1b[2J", 1), listed(&long, 5), listed(&long, 5)];
-    add_known(&mut library, &mut known);
-    let names: Vec<_> = library.iter().map(|one| &*one.name).collect();
-    assert_eq!(names, ["a [2J", &long[1..]]);
-    let mut program = vec![listed(&long, 5), listed(&long, 9)];
-    add_known(&mut program, &mut known);
-    assert_eq!(program.iter().map(|one| one.line).collect::<Vec<_>>(), [9]);
 }
 
 #[test]

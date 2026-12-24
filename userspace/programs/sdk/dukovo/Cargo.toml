@@ -19,6 +19,9 @@ app-watch = { path = "../app-watch" }
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
 # The signing and packing of a .dkv file, and the developer key's form.
 dkv = { path = "../../dkv" }
+# Where the tests of an app leave what differs, and which test uses the app
+# at random.
+dukui-render = { path = "../../dukui/dukui-render" }
 # The app's Fluent files, read as DukUI reads them (`words`).
 fluent-syntax = "0.12.0"
 # What a preview is shown with, and what is said to be wrong with it.

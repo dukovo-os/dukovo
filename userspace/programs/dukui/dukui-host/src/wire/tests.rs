@@ -59,6 +59,8 @@ fn what_the_person_does_comes_out_as_it_went_in() {
         })),
         Tell::Shown(Box::default()),
         Tell::Play("a file.dkr".into()),
+        Tell::Past { file: "a file.dkr".into(), step: 118 },
+        Tell::PastShows { kept: 117, stopped: Some("`AddNote` is gone".into()), differs: Some(3) },
         Tell::End,
     ];
     let bytes = written(|to| told.iter().try_for_each(|told| to.tell(told)));
@@ -95,10 +97,10 @@ fn what_a_test_harness_prints_first_is_passed_over() {
     let mut bytes = b"\nrunning 1 test\ntest editor::long_titles::dukui_preview ... ".to_vec();
     let before = bytes.len();
     Sender::new(&mut bytes).greet().unwrap();
-    Sender::new(&mut bytes).say(&Say::Settled).unwrap();
+    Sender::new(&mut bytes).say(&Say::Saved { steps: 3 }).unwrap();
     let mut from = Receiver::new(&bytes[..]);
     assert_eq!(from.greeting().unwrap().unwrap(), &bytes[..before]);
-    assert_eq!(from.heard().unwrap(), Some(Heard::Said(Say::Settled)));
+    assert_eq!(from.heard().unwrap(), Some(Heard::Said(Say::Saved { steps: 3 })));
 }
 
 #[test]

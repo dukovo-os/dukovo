@@ -159,6 +159,7 @@ impl<P: Platform> AppHost<P> {
             new_window: false,
             preferences: false,
             inspector: None,
+            past: None,
             switches: Switches::default(),
             machine: Machine::default(),
             #[cfg(feature = "testing")]
@@ -183,6 +184,8 @@ impl<P: Platform> AppHost<P> {
             serving: None,
             service: Service::default(),
             inspecting: None,
+            beside: None,
+            past_played: None,
             peeked: 0,
             #[cfg(feature = "testing")]
             selected: None,
@@ -367,14 +370,12 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// What wakes the app's loop, for a thread that has something for it.
-    #[cfg(feature = "preview")]
     pub(crate) fn waker(&self) -> dukui_platform::Waker {
         self.app.event_loop.waker()
     }
 
     /// Reads the app's words anew, from `catalog`, and its pictures from
     /// their files, and shows both.
-    #[cfg(feature = "preview")]
     pub(crate) fn read_again(&mut self, catalog: crate::i18n::Catalog) {
         self.app.shared.read_again(catalog);
         for window in &mut self.windows {
@@ -907,6 +908,10 @@ impl WindowHost {
     /// with none the window closes, unless it is a panel that stays on its
     /// screen, as the taskbar does.
     pub(super) fn ask_close<P: Platform>(&mut self, app: &mut Common<P>) {
+        if app.past_in(self.root).is_some() {
+            // The app's code runs no more.
+            return self.close(app);
+        }
         if let Some(view) = self.view.clone() {
             let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
             let reachable = self.reachable_from(app, &view, &focus);

@@ -53,6 +53,12 @@ impl Voice {
         self.with(|duty| duty.said.push_back(said));
     }
 
+    /// The window showed the last picture: there is room for the next, and
+    /// for whatever changed since.
+    pub fn picture_was_shown(&self) {
+        self.with(|duty| (duty.room, duty.changed) = (true, true));
+    }
+
     fn with(&self, change: impl FnOnce(&mut Duty)) {
         change(&mut self.duty.0.lock().unwrap_or_else(PoisonError::into_inner));
         self.duty.1.notify_one();
@@ -171,10 +177,7 @@ fn hear<R: Read>(
     loop {
         match from.told() {
             Ok(Some(Tell::Input(input))) => desk.input(input),
-            // The stage may have changed since: what there is, is painted.
-            Ok(Some(Tell::Painted)) => {
-                voice.with(|duty| (duty.room, duty.changed) = (true, true));
-            }
+            Ok(Some(Tell::Painted)) => voice.picture_was_shown(),
             Ok(Some(tell)) => told(tell),
             Ok(None) => return,
             Err(error) => {

@@ -37,7 +37,7 @@ const MOST_ELEMENTS: usize = 512;
 
 /// The longest name, in bytes: an app's names are short, and a longer one
 /// holds data.
-const LONGEST_NAME: usize = 512;
+pub(crate) const LONGEST_NAME: usize = 512;
 
 /// The text an element of the name `id` is known again by, or none for a
 /// name too long to keep.

@@ -11,10 +11,16 @@
 //!
 //! [`results`] reads what libtest writes. When a test on the machine finds
 //! no app, what `bundle develop` said is shown above the results.
+//!
+//! A golden picture that differs is left by its test in `target/dukovo/`:
+//! [`pictures`] takes it for the one that should be. [`explore`] goes on with
+//! the tests that use the app at random.
 
+mod explore;
+mod pictures;
 mod results;
 
-use std::io::{BufReader, Read, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -22,13 +28,14 @@ use std::time::{Duration, Instant};
 use app_build::bundle::{Bundle, Kind};
 use app_build::cargo::Profile;
 use app_build::{Context, Error, Result};
+use app_watch::pictures::Pictures;
 use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::machine::{self, Machine, Stream, Wanted};
-use crate::outside::Lines;
+use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
 use crate::say::{Tone, printable};
@@ -40,8 +47,6 @@ use self::results::{Case, Outcome, Results};
 /// What the name of a test of `#[dukui::test(machine)]` ends in: the macro
 /// makes a module of the function's name with this test in it.
 const ON_A_DUKOVO: &str = "::on_a_dukovo";
-/// A line of libtest or of a test is cut after this many bytes.
-const LINE_MOST: usize = 4096;
 /// The slowest tests the summary names.
 const SLOWEST: usize = 3;
 /// The folder of the app on the machine, as for `dukovo run`.
@@ -55,10 +60,15 @@ pub const TEST: Command = Command {
     brief: "run its tests",
     help: "Runs the tests of the app on this computer, then those marked\n\
            #[dukui::test(machine)] on a test machine. NAME runs the tests whose names\n\
-           contain it, and what follows -- is given to the test programs.",
+           contain it, and what follows -- is given to the test programs.\n\
+           \n\
+           With --accept, the golden pictures that differ become as the app draws them\n\
+           now: those whose names begin with NAME, or all of them, after asking.",
     flags: &[
         flag("on", Some("MACHINE"), "another test machine"),
         flag("junit", Some("FILE"), "also write the results as JUnit XML"),
+        flag("accept", None, "take the pictures that differ as they are drawn now"),
+        flag("explore", Some("TIME"), "go on with the random tests for 60s, 5m or 1h"),
     ],
     words: &[],
     run: Some(test),
@@ -74,12 +84,30 @@ fn test(env: &Env, given: &Given) -> Result<()> {
         return Err(Error::new("a bundle of files has nothing to test")
             .hint("`dukovo check` says what is wrong with it."));
     }
+    if given.has("accept") {
+        return pictures::accept(env, given, name, std::env::var_os("CI").is_some());
+    }
+    let time = given.value("explore").map(explore::time).transpose()?;
     let ready = work::ready(env)?;
     // A name of a machine that there is not is said before the tests run.
     let wanted = wanted(env, given, &ready.bundle.sdk, std::env::consts::OS)?;
 
     let began = Instant::now();
-    let mut results = host_tests(env, &ready, name, &given.rest)?;
+    let pictures = Pictures::of(&ready.package);
+    pictures::forget(&pictures)?;
+    let mut tests = ready.cargo().host("test");
+    tests.envs([pictures.variable()]);
+    let keep = ready.cargo().folder();
+    let explored = time.map(|_| explore::Explorers::new(&keep)).transpose()?;
+    if let Some(explored) = &explored {
+        tests.envs([explored.variable()]);
+    }
+    let mut results = host_tests(tests, name, &given.rest, |results, line| {
+        hear(env, results, line, "here");
+    })?;
+    if let (Some(time), Some(explored)) = (time, explored) {
+        explore::go_on(env, &pictures, &keep, explored.all()?, time, &mut results)?;
+    }
     let machine_tests: Vec<String> = results
         .cases
         .iter()
@@ -100,6 +128,7 @@ fn test(env: &Env, given: &Given) -> Result<()> {
             ),
         }
     }
+    pictures::say(env, &pictures)?;
     finish(env, given, &ready, &results, began.elapsed())
 }
 
@@ -127,9 +156,14 @@ fn wanted(env: &Env, given: &Given, sdk: &str, system: &str) -> Result<Option<Wa
     Ok((system != "radix").then_some(wanted))
 }
 
-/// Runs `cargo test` on this computer and reads what it says.
-fn host_tests(env: &Env, ready: &Ready, name: Option<&str>, words: &[String]) -> Result<Results> {
-    let mut cargo = ready.cargo().host("test");
+/// Runs `cargo test`, which is `cargo`, on this computer and has `hear` take
+/// in what it says.
+fn host_tests(
+    mut cargo: std::process::Command,
+    name: Option<&str>,
+    words: &[String],
+    mut hear: impl FnMut(&mut Results, &str),
+) -> Result<Results> {
     cargo.arg("--no-fail-fast").args(name);
     // The SDK's toolchain is a nightly, which gives each test's time.
     cargo.args(["--", "-Zunstable-options", "--report-time"]).args(words);
@@ -140,7 +174,7 @@ fn host_tests(env: &Env, ready: &Ready, name: Option<&str>, words: &[String]) ->
         .context(|| "running cargo".to_string())?;
     let out = child.stdout.take().ok_or_else(|| Error::new("cargo has no output"))?;
     let mut results = Results::default();
-    each_line(out, |line| hear(env, &mut results, line, "here"))
+    each_line(out, |line| hear(&mut results, line))
         .context(|| "reading what `cargo test` wrote".to_string())?;
     let status = child.wait().context(|| "running cargo".to_string())?;
     if !status.success() && results.count(Outcome::Failed) == 0 {
@@ -151,25 +185,15 @@ fn host_tests(env: &Env, ready: &Ready, name: Option<&str>, words: &[String]) ->
     Ok(results)
 }
 
-/// Hands each line of `out` to `line`.
-fn each_line(out: impl Read, mut line: impl FnMut(&str)) -> std::io::Result<()> {
-    let mut out = BufReader::new(out);
-    let mut lines = Lines::new(LINE_MOST);
-    let mut chunk = [0; 4096];
-    loop {
-        let count = out.read(&mut chunk)?;
-        if count == 0 {
-            lines.finish(&mut line);
-            return Ok(());
-        }
-        lines.push(&chunk[..count], &mut line);
-    }
+/// A line of libtest without what would steer the terminal.
+fn plain(line: &str) -> String {
+    let parts: Vec<String> = line.split('\t').map(|part| printable(part, LINE_MOST)).collect();
+    parts.join("\t")
 }
 
 /// Takes in a line of libtest, and shows it.
 fn hear(env: &Env, results: &mut Results, line: &str, place: &str) {
-    let line: Vec<String> = line.split('\t').map(|part| printable(part, LINE_MOST)).collect();
-    let line = line.join("\t");
+    let line = plain(line);
     env.say.lines(&line.replace(ON_A_DUKOVO, ""));
     if let Some(case) = results.line(&line) {
         env.say.object(&json!({

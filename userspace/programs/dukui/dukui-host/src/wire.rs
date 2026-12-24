@@ -80,8 +80,38 @@ pub enum Tell {
     },
     /// The app is to write what it recorded so far into this file.
     Save(PathBuf),
-    /// The app is to play this recording, before anything of it shows.
+    /// The app is to play this recording, before anything of it shows. This
+    /// comes before the first [`Tell::Shown`]. It answers [`Say::Played`] and
+    /// waits.
     Play(PathBuf),
+    /// The app is to play the recording in this file up to this step and
+    /// show how it was then, and do nothing else: it is a copy, beside the
+    /// app that asked for it ([`Say::Past`]). This comes before the first
+    /// [`Tell::Shown`], in place of [`Tell::Play`]. It answers
+    /// [`Say::Played`] once it shows, and waits for nobody.
+    Past {
+        /// The recording.
+        file: PathBuf,
+        /// The step it stands after.
+        step: u64,
+    },
+    /// The copy the app asked for ([`Say::Past`]) shows, and how far it was
+    /// played, as in its [`Say::Played`].
+    PastShows {
+        /// How many steps were played.
+        kept: u64,
+        /// Why no more were.
+        stopped: Option<String>,
+        /// The step after which it is known to have gone another way.
+        differs: Option<u64>,
+    },
+    /// The person closed the copy.
+    PastClosed,
+    /// The copy could not be shown, and why, as a sentence with no period.
+    PastFailed(String),
+    /// The one before it has ended: the app that played its recording takes
+    /// over its files as they are, and shows.
+    TakeOver,
     /// The app is to end, as if its last window closed.
     End,
 }
@@ -117,10 +147,6 @@ pub enum Say {
         /// Why, in the app's words.
         reason: String,
     },
-    /// Its first picture is complete: nothing of it is still on its way.
-    Settled,
-    /// It never comes to rest: this is what goes on.
-    Restless(String),
     /// It wrote what it recorded into the file it was told: so many steps.
     Saved {
         /// How many steps of the person's it holds.
@@ -130,12 +156,38 @@ pub enum Say {
     NotSaved(String),
     /// It played the recording.
     Played {
-        /// The last step that was played, and how many there are.
+        /// How many steps were played.
         kept: u64,
         /// How many there are.
         steps: u64,
-        /// Why the rest was not, as a sentence.
+        /// Why the rest was not, as a sentence with no period: "`AddNote`
+        /// takes one thing more". With no step at all, the recording is
+        /// none of this app's, which starts afresh.
         stopped: Option<String>,
+        /// The step after which the app is known to have gone another way
+        /// than it did then.
+        differs: Option<u64>,
+    },
+    /// Its inspector asks for a copy of the app that shows how it was after
+    /// this step of the recording in this file ([`Tell::Past`]), in a window
+    /// of its own. It takes the place of the one there is once it shows; of
+    /// several asked for meanwhile, the last counts.
+    Past {
+        /// The recording, which may have more steps by the time it is read.
+        file: PathBuf,
+        /// The step.
+        step: u64,
+    },
+    /// The copy is asked for no more.
+    PastEnd,
+    /// Its inspector asks for a test in the app's project that plays the
+    /// recording in this file.
+    Test {
+        /// The recording, up to the step and no further. It is another once
+        /// the next test is asked for.
+        file: PathBuf,
+        /// The step it ends with.
+        step: u64,
     },
 }
 

@@ -11,14 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::thread;
 
 use app_build::bundle::At;
 use app_build::project::{self, Project};
 use app_build::{Context, Error, Result};
-use app_watch::previews::{self, Answer, Program, Question, Stop};
-use app_watch::{Level as Matters, News, Problem, Wanted, build_once};
-use dukui_host::report::{self, Listed, Seen, Variant};
+use app_watch::previews::{self, Answer, Question, Stop};
+use app_watch::{Level as Matters, Problem};
+use dukui_host::report::{self, Seen, Variant};
 use dukui_host::shown::{Allowed, Clock, LONG_WORDS, Shown};
 use dukui_platform::{Scheme, Size};
 
@@ -27,8 +26,9 @@ use super::weight::{Opening, Openings};
 use super::{Finding, Level, SOURCE_MAX, Source, Spot, sources, spot_in};
 use crate::advice::Place;
 use crate::packages::{self, Part};
+use crate::preview::{programs, running, until_stopped};
 use crate::say::printable;
-use crate::{Env, machine, outside, work};
+use crate::{Env, outside, work};
 
 /// What every clock says, so that the same project has the same findings on
 /// another day. The names of its weekday and month are the longest English
@@ -154,29 +154,6 @@ pub fn look(env: &Env, project: &Project, ready: &work::Ready, timed: bool) -> R
     })
 }
 
-/// Does `work` with what Ctrl+C stops meanwhile, since the programs that
-/// are run do not hear it themselves.
-fn until_stopped<T>(work: impl FnOnce(&Stop) -> T) -> T {
-    let (stop, mut pressed) = (Stop::default(), machine::ctrl_c());
-    let (over, is_over) = tokio::sync::oneshot::channel::<()>();
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread().build();
-            // Without one, Ctrl+C ends `dukovo` as it does anywhere.
-            let Ok(runtime) = runtime else { return drop(pressed) };
-            runtime.block_on(async {
-                tokio::select! {
-                    Some(()) = pressed.recv() => stop.stop(),
-                    _ = is_over => {}
-                }
-            });
-        });
-        let done = work(&stop);
-        drop(over);
-        done
-    })
-}
-
 /// What the previews of `app` answered in `looks`, or why they do not build.
 /// None if it was stopped.
 fn show(
@@ -187,29 +164,11 @@ fn show(
     timed: bool,
     stop: &Stop,
 ) -> Result<Option<std::result::Result<Answered, Vec<Problem>>>> {
-    let news = |news| {
-        if let News::Said(line) = news {
-            env.say.progress(line.trim());
-        }
+    let programs = match programs(env, app, resources, stop)? {
+        Some(Ok(programs)) => programs,
+        Some(Err(problems)) => return Ok(Some(Err(problems))),
+        None => return Ok(None),
     };
-    let mut built = match build_once(app, Wanted::Previews, stop, &news) {
-        Ok(Some(built)) => built,
-        Ok(None) => return Ok(None),
-        Err(problems) => return Ok(Some(Err(problems))),
-    };
-    let running = || "running the app's previews".to_string();
-    // Cargo names them as each is done, which differs from run to run.
-    built.programs.sort();
-    let (mut programs, mut known) = (Vec::new(), Known::new());
-    for path in built.programs {
-        let resources = Some(resources.to_path_buf());
-        let program = Program { path, project: app.folder.clone(), resources };
-        let Some(mut listed) = previews::list(&program, stop).context(running)? else {
-            return Ok(None);
-        };
-        add_known(&mut listed, &mut known);
-        programs.push((program, listed));
-    }
     let question = Question {
         variants: looks.iter().map(|look| look.variant.clone()).collect(),
         pictures: false,
@@ -239,19 +198,6 @@ fn show(
         }
     }
     Ok(Some(Ok((answers, openings))))
-}
-
-/// Previews by their tests and their places in the code.
-type Known = BTreeSet<(String, PathBuf, u32)>;
-
-/// Leaves of the previews `listed` those that are not `known` yet, with names
-/// that can be told. A module that is in the app's library and in its program
-/// has its previews in the tests of both.
-fn add_known(listed: &mut Vec<Listed>, known: &mut Known) {
-    listed.retain(|one| known.insert((one.test.clone(), one.file.clone(), one.line)));
-    for preview in listed {
-        preview.name = printable(&preview.name, NAME_MOST);
-    }
 }
 
 /// The question that times a preview, which is opened a few times.

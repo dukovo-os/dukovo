@@ -27,7 +27,7 @@ use crate::ids::InstanceId;
 use crate::inspector::record::{Ended, Via};
 use crate::network::Network;
 use crate::runtime::Undone;
-use crate::{App, Origin};
+use crate::{App, Origin, Recording};
 
 /// How far ahead the next timer is still fired after a client's command:
 /// a daily one is, one next week is not.
@@ -41,11 +41,13 @@ pub(super) struct Failure {
     /// The check that failed, by which a shrunk run fails the same way.
     pub(super) kind: &'static str,
     pub(super) message: String,
+    /// What entered the app until it failed.
+    pub(super) recording: Option<Recording>,
 }
 
 impl Failure {
     pub(super) fn new(kind: &'static str, message: String) -> Failure {
-        Failure { kind, message }
+        Failure { kind, message, recording: None }
     }
 
     pub(super) fn panic(message: &str) -> Failure {

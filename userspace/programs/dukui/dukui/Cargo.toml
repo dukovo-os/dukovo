@@ -43,6 +43,10 @@ testing = [
 # the app itself, alive in the window of `dukovo preview`, and in every theme,
 # language and size. `dukovo` turns it on; it is never in a bundle.
 preview = ["testing", "dep:dukui-host"]
+# An app that `cargo run` starts opens a window of the developer's own
+# system, on Linux and Windows and in a debug build, and so does the window
+# of `dukovo preview` everywhere. It is for a build that is not for Dukovo.
+window = ["preview", "dukui-host/window"]
 
 [dependencies]
 # Numbers, dates, lists, sorting and case folding in the person's language
@@ -129,6 +133,10 @@ dukui-host = { path = "../dukui-host", optional = true }
 window-protocols = { path = "../../window-protocols", optional = true }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
+
+[target.'cfg(any(target_os = "radix", target_os = "linux"))'.dependencies]
+# The names of the signals `dukovo run --watch` tells an app by.
+libc = "0.2.191"
 
 [dev-dependencies]
 dukui-platform = { path = "../dukui-platform", features = ["wayland"] }

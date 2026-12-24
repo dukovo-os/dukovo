@@ -20,6 +20,7 @@ mod frames;
 mod log;
 mod package;
 mod report;
+mod reread;
 mod watch;
 
 use std::fs::{File, TryLockError};
@@ -39,6 +40,7 @@ use crate::machine::{self, Machine, Wanted};
 use crate::pack::{self, For, Staged};
 use crate::packages::{self, Part};
 use crate::permissions::{self, Asked};
+use crate::played::{self, Played};
 use crate::say::{Held, Tone};
 use crate::times;
 use crate::work;
@@ -49,6 +51,8 @@ use self::log::{Log, Outcome, Shown};
 /// The folder of apps below the person's home on the machine. An app keeps
 /// its folder, so that the next run sends only what changed.
 const THERE: &str = ".cache/dukovo";
+/// The recording an app begins with, in its bundle's folder.
+const RECORDING: &str = "dukovo-replay.jsonl";
 /// The files one run can hand to the app: more is a mistake in a script.
 const OPEN_MOST: usize = 32;
 /// What ended a run that a later one took the place of.
@@ -97,8 +101,17 @@ impl Where {
     /// computer that runs `system`.
     fn of(env: &Env, given: &Given, sdk: &str, system: &str) -> Result<Where> {
         let (here, on) = (given.has("here"), given.value("on"));
-        if here && on.is_some() {
-            return Err(Error::new("--here and --on name two places; give one of them"));
+        // Said by `dukovo replay`, which opens a window without it.
+        let machine = given.has("machine");
+        if let (true, Some(_)) = (here || machine, on) {
+            let other = if here { "here" } else { "machine" };
+            return Err(Error::new(format!(
+                "--{other} and --on name two places; give one of them"
+            )));
+        }
+        if machine && system == "radix" {
+            return Err(Error::new("there is no test machine on Dukovo")
+                .hint("Without --machine the app runs on this computer."));
         }
         let wanted = |name: Option<&str>| -> Result<Wanted> {
             Ok(Wanted {
@@ -205,6 +218,15 @@ impl App {
     }
 }
 
+/// The recording that an app begins with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Begins {
+    /// Its file, on this computer.
+    pub recording: PathBuf,
+    /// The step it is played up to, if not to its end.
+    pub to: Option<usize>,
+}
+
 /// What the line asks of `bundle develop`.
 #[derive(Debug, Default)]
 struct Options<'a> {
@@ -214,6 +236,10 @@ struct Options<'a> {
     open: Vec<PathBuf>,
     /// The words for the app.
     words: &'a [String],
+    /// Whether its next version goes on where it stands.
+    watched: bool,
+    /// The recording it begins with.
+    begins: Option<&'a Begins>,
 }
 
 impl<'a> Options<'a> {
@@ -228,7 +254,24 @@ impl<'a> Options<'a> {
             release_id: given.has("release-id"),
             open,
             words: &given.rest,
+            watched: given.has("watch"),
+            begins: None,
         })
+    }
+
+    /// What is asked of an app of the kind `kind` through its environment
+    /// (`dukui`'s `app::past`), which `goes_on` where another stood, or not.
+    fn asks(&self, kind: Kind, goes_on: bool) -> Vec<String> {
+        let mut asks = Vec::new();
+        if self.watched && kind == Kind::App {
+            asks.push(format!("DUKUI_RECORD={}", if goes_on { "next" } else { "1" }));
+        }
+        if let Some(begins) = self.begins {
+            // As the app sees its own folder.
+            asks.push(format!("DUKUI_REPLAY={RECORDING}"));
+            asks.extend(begins.to.map(|step| format!("DUKUI_REPLAY_TO={step}")));
+        }
+        asks
     }
 }
 
@@ -244,7 +287,7 @@ fn run(env: &Env, given: &Given) -> Result<()> {
 /// that is not 0.
 fn drive(env: &Env, given: &Given) -> Result<Option<u8>> {
     match given.operands.as_slice() {
-        [] => project(env, given),
+        [] => project(env, given, None),
         [_] if given.has("watch") => {
             Err(Error::new("--watch follows the code of a project, and is given no file"))
         }
@@ -257,8 +300,16 @@ fn drive(env: &Env, given: &Given) -> Result<Option<u8>> {
     }
 }
 
-/// Runs the app of the project at hand.
-fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
+/// Starts the app of the project at hand on a Dukovo with a recording.
+pub fn replay(env: &Env, given: &Given, begins: &Begins) -> Result<()> {
+    if let Some(code) = project(env, given, Some(begins))? {
+        std::process::exit(i32::from(code));
+    }
+    Ok(())
+}
+
+/// Runs the app of the project at hand, which may begin with a recording.
+fn project(env: &Env, given: &Given, begins: Option<&Begins>) -> Result<Option<u8>> {
     let folder = work::app_folder(env)?;
     let bundle = Bundle::read(&folder)?;
     if bundle.kind == Kind::Files {
@@ -269,7 +320,7 @@ fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
     // A mistake in the project is said before anything is fetched or
     // started.
     pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
-    let options = Options::of(env, given)?;
+    let options = Options { begins, ..Options::of(env, given)? };
     // Both are needed before the two threads start, which then ask nothing
     // and make nothing twice.
     let key = key::get(env)?;
@@ -279,6 +330,14 @@ fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
     }
     let making = making(env, &bundle.id)?;
     let (machine, staged) = build_and_open(env, &place, &bundle.sdk)?;
+    if let Some(begins) = begins {
+        // Before it is signed: a folder holds only what was. The next run
+        // makes the folder anew without it.
+        let recording = std::fs::read(&begins.recording)
+            .context(|| format!("reading {}", begins.recording.display()))?;
+        let there = staged.folder.join(RECORDING);
+        std::fs::write(&there, recording).context(|| format!("writing {}", there.display()))?;
+    }
     pack::sign(&staged.folder, key.secret(), times::now())?;
     let asked = permissions::asked(&permissions::read_bundle(&folder)?);
     let app = app_of(staged, &bundle, asked)?;
@@ -360,12 +419,15 @@ fn develop(
     options: &Options<'_>,
     making: File,
 ) -> Result<Option<u8>> {
-    let words = send(machine, app, options, true)?;
+    let asks = options.asks(app.kind, false);
+    let is_asked = !asks.is_empty();
+    let words = with(asks, send(machine, app, options, true)?);
     drop(making);
 
     let turn = Turn::take(&app.keep(), machine.name())?;
     let command = app.kind == Kind::Command;
-    let shown = Shown { machine: machine.name().to_string(), command, told: false };
+    let name = machine.name().to_string();
+    let shown = Shown { machine: name, command, told: false, asked: is_asked };
     let mut log = Log::new(env.say, shown, seen_before(env, app));
     let mut hear = |stream, bytes: &[u8]| log.hear(stream, bytes);
     let code = machine.run(&words, &mut hear, &mut machine::ctrl_c())?;
@@ -378,6 +440,11 @@ fn develop(
     advise(env, app, outcome.end.is_some(), &outcome.seen.end())?;
     if stopped {
         return Ok(None);
+    }
+    let begins = options.begins.is_some();
+    if begins && matches!(outcome.played, Some(Played::Not { .. })) {
+        // For which it ended, and is not at fault.
+        played::check(outcome.played.as_ref())?;
     }
     let ended = outcome.end.as_ref();
     let code = ended.map_or(code, |end| end.code);
@@ -393,6 +460,9 @@ fn develop(
         say_bad_end(env, machine.name(), app, &outcome, code)?;
         return Ok(Some(exit_code(command, code)));
     }
+    if begins {
+        played::check(outcome.played.as_ref())?;
+    }
     Ok((code != 0).then(|| exit_code(command, code)))
 }
 
@@ -406,7 +476,7 @@ fn send(
 ) -> Result<Vec<String>> {
     let there = format!("{THERE}/{}", app.id);
     machine.send(&app.folder, &there)?;
-    let mut words: Vec<String> = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
+    let mut words = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
     if options.fresh && first {
         words.push("--fresh".into());
     }
@@ -421,6 +491,14 @@ fn send(
         words.extend_from_slice(options.words);
     }
     Ok(words)
+}
+
+/// The words that run `words` with the settings `asks` in its environment.
+fn with(asks: Vec<String>, words: Vec<String>) -> Vec<String> {
+    if asks.is_empty() {
+        return words;
+    }
+    [vec!["env".to_string()], asks, words].concat()
 }
 
 /// What the runs before this one showed of the app's permissions, to go on

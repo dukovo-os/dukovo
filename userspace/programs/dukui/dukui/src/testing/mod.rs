@@ -87,6 +87,7 @@ mod keyboard;
 #[cfg(test)]
 mod keys_tests;
 mod layout;
+mod left;
 #[cfg(test)]
 mod locale_tests;
 mod machine;

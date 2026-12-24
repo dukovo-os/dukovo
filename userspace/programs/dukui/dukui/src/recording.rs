@@ -27,6 +27,7 @@ mod names;
 pub(crate) mod past;
 pub(crate) mod play;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::Path;
@@ -35,8 +36,10 @@ use std::sync::Arc;
 use batch::{Batch, FORMAT, Head};
 pub(crate) use names::is_own_window;
 pub use play::Played;
+use serde::{Deserialize, Serialize};
 
 use crate::DateTime;
+use crate::keep::Place;
 
 /// The largest file read as a recording: twice what one holds.
 const LARGEST: u64 = 128 << 20;
@@ -53,6 +56,24 @@ pub struct Recording {
     /// The batches, each a line of the file.
     batches: Vec<Arc<str>>,
     steps: usize,
+    /// What its windows showed as it was made, the last line of the file.
+    left: Left,
+}
+
+/// How far each open window was scrolled, its selections and its focus:
+/// no command says those, and an app that is played goes on with them.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Left {
+    /// Each window by which it was to open.
+    #[serde(rename = "left")]
+    pub(crate) windows: BTreeMap<usize, Place>,
+}
+
+impl Left {
+    /// What `line` of a file says, if it says this and not a batch.
+    fn read(line: &str) -> Option<Left> {
+        line.starts_with("{\"left\":").then(|| serde_json::from_str(line).ok()).flatten()
+    }
 }
 
 impl Recording {
@@ -71,7 +92,17 @@ impl Recording {
         Recording::parse(&text).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))
     }
 
-    fn parse(text: &str) -> Result<Recording, String> {
+    /// The recording at `path`, if it can be read and is one of the app `id`,
+    /// or else why not, as a sentence for the developer with no period.
+    pub(crate) fn of_app(id: &str, path: &Path) -> Result<Recording, String> {
+        let recording = Recording::read(path).map_err(|error| error.to_string())?;
+        if recording.app() != id {
+            return Err(format!("it is a recording of {}", recording.app()));
+        }
+        Ok(recording)
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Recording, String> {
         let mut lines = text.lines();
         let head: Head = serde_json::from_str(lines.next().unwrap_or_default())
             .map_err(|_| "the file is no recording".to_owned())?;
@@ -82,14 +113,18 @@ impl Recording {
             ));
         }
         let mut batches: Vec<Arc<str>> = Vec::new();
-        let mut steps = 0;
+        let (mut steps, mut left) = (0, Left::default());
         for (index, line) in lines.enumerate() {
+            if let Some(windows) = Left::read(line) {
+                left = windows;
+                continue;
+            }
             let batch: Batch = serde_json::from_str(line)
                 .map_err(|why| format!("line {} of the recording is damaged: {why}", index + 2))?;
             steps += batch.steps as usize;
             batches.push(line.into());
         }
-        Ok(Recording { head: Arc::new(head), batches, steps })
+        Ok(Recording { head: Arc::new(head), batches, steps, left })
     }
 
     /// Writes the recording to `path`, as text: a JSON object to a line.
@@ -98,13 +133,37 @@ impl Recording {
     ///
     /// When the file cannot be written.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        fs::write(path, self.text()?)
+    }
+
+    /// The text of the recording's file.
+    pub(crate) fn text(&self) -> io::Result<String> {
         let mut text = serde_json::to_string(&*self.head)?;
         for line in &self.batches {
             text.push('\n');
             text.push_str(line);
         }
+        if !self.left.windows.is_empty() {
+            text.push('\n');
+            text.push_str(&serde_json::to_string(&self.left)?);
+        }
         text.push('\n');
-        fs::write(path, text)
+        Ok(text)
+    }
+
+    /// The recording up to the step `step`, and what came at one moment with
+    /// it. What the windows showed is left out: that was at the end.
+    pub(crate) fn up_to(&self, step: usize) -> Recording {
+        let (mut steps, mut batches) = (0, Vec::new());
+        for (batch, line) in self.batches() {
+            // What runs nothing after the step is of the step after it.
+            if steps >= step {
+                break;
+            }
+            steps += batch.steps as usize;
+            batches.push(Arc::clone(line));
+        }
+        Recording { head: Arc::clone(&self.head), batches, steps, left: Left::default() }
     }
 
     /// How many commands the app ran.
@@ -123,6 +182,12 @@ impl Recording {
     pub(crate) fn last_at(&self) -> DateTime {
         let last = self.batches.last().and_then(|line| serde_json::from_str::<Batch>(line).ok());
         last.map_or(self.head.at, |batch| batch.at)
+    }
+
+    /// What the window that was the `nth` to open showed as the recording
+    /// was made.
+    pub(crate) fn left(&self, nth: usize) -> Option<&Place> {
+        self.left.windows.get(&nth)
     }
 
     pub(crate) fn head(&self) -> &Arc<Head> {

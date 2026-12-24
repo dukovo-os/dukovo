@@ -35,7 +35,7 @@ impl Runtime {
         }
         let mut past = Past::new(&head.app, self.now, &self.rng);
         past.has_head(Arc::clone(head));
-        past.player = Some(Player { until, differs: None });
+        past.player = Some(Player { until, ..Player::default() });
         self.past = Some(Box::new(past));
         self.play_around(&head.around);
         self.store.begin_with(head.stored.clone());
@@ -44,11 +44,18 @@ impl Runtime {
         self.permissions.hold_questions(true);
     }
 
+    /// The first check number the app did not come to, by the count of
+    /// commands it stands after.
+    pub(crate) fn play_differs(&self) -> Option<usize> {
+        self.past.as_ref()?.player.as_ref()?.differs
+    }
+
     /// Ends the playing: the app goes on from here by itself, and what is
-    /// still open starts. Returns the first check number it did not come
-    /// to.
-    pub(crate) fn end_play(&mut self) -> Option<usize> {
-        let differs = self.past.as_mut().and_then(|past| past.player.take())?.differs;
+    /// still open starts.
+    pub(crate) fn end_play(&mut self) {
+        if self.past.as_mut().and_then(|past| past.player.take()).is_none() {
+            return;
+        }
         self.input.clear();
         self.later.clear();
         self.now = (self.clock)();
@@ -56,13 +63,47 @@ impl Runtime {
         self.permissions.hold_questions(false);
         self.ask_first();
         self.store.was_played();
-        differs
+    }
+
+    /// The app stays as it is now that the recording was played, to be
+    /// looked at: its clock stands, and nothing that comes for a component
+    /// or a model of the app's reaches it any more. DukUI's own windows, as
+    /// the inspector is one, go on.
+    pub(crate) fn stand_still(&mut self) {
+        let Some(player) = self.past.as_mut().and_then(|past| past.player.as_mut()) else {
+            return;
+        };
+        player.stands = true;
+        let now = self.now;
+        self.clock = Box::new(move || now);
+        self.let_app_be();
+    }
+
+    /// Whether the app stands still ([`Runtime::stand_still`]).
+    pub(crate) fn is_still(&self) -> bool {
+        let player = self.past.as_ref().and_then(|past| past.player.as_ref());
+        player.is_some_and(|player| player.stands)
+    }
+
+    /// Lets go of what came for the app itself.
+    pub(super) fn let_app_be(&mut self) {
+        let Some(past) = &self.past else { return };
+        let is_apps = |item: &Queued| past.names.has(item.to);
+        self.input.retain(|group| !group.iter().any(is_apps));
+        self.later.retain(|item| !is_apps(item));
+    }
+
+    /// Whether `whose` is a part of the app, and that stands still.
+    pub(super) fn is_still_app_s(&self, whose: Address) -> bool {
+        let named = |past: &Past| past.names.has(whose);
+        self.is_still() && self.past.as_deref().is_some_and(named)
     }
 
     /// Whether the playing has come to the command it was to go up to.
     pub(crate) fn play_is_over(&self) -> bool {
         let Some(past) = &self.past else { return false };
-        let until = past.player.as_ref().and_then(|player| player.until);
+        let player = past.player.as_ref().filter(|player| !player.stands);
+        let until = player.and_then(|player| player.until);
         until.is_some_and(|until| past.steps().len() >= until)
     }
 

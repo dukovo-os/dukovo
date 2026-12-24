@@ -12,7 +12,7 @@
 //! run again for the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -27,7 +27,7 @@ use crate::job;
 /// How long a program may tell nothing while it shows previews. One that
 /// does not come to rest says so itself, after five seconds in each of the
 /// few steps that it is opened in.
-const SILENT_MOST: Duration = Duration::from_secs(40);
+pub(crate) const SILENT_MOST: Duration = Duration::from_secs(40);
 /// More previews than any app has.
 const PREVIEWS_MOST: usize = 10_000;
 /// How many of the last lines a program wrote are told when it ended.
@@ -39,7 +39,7 @@ const FOLDERS_MOST: u32 = 1000;
 /// first, and Windows looks for the others in turn.
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 
-/// A test program of an app's.
+/// A program of an app's for this computer, mostly a test program.
 #[derive(Clone, Debug)]
 pub struct Program {
     /// Its file.
@@ -131,7 +131,7 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
         }
         has_room
     };
-    match program.run(report::LIST.as_ref(), None, cores(), stop, SILENT_MOST, heard)? {
+    match program.previews(report::LIST.into(), None, cores(), stop, SILENT_MOST, heard)? {
         End::Ended { good: true, .. } => {}
         End::Ended { good: false, said } => {
             return Err(io::Error::other(format!(
@@ -147,6 +147,14 @@ pub fn list(program: &Program, stop: &Stop) -> io::Result<Option<Vec<Listed>>> {
     // Two that a macro makes are at one line.
     previews.sort_by(|a, b| (&a.file, a.line, &a.test).cmp(&(&b.file, b.line, &b.test)));
     Ok(Some(previews))
+}
+
+/// Whether the person means `preview` with `name`: as they read it, or as
+/// its function is called.
+#[must_use]
+pub fn is_called(preview: &Listed, name: &str) -> bool {
+    let function = preview.test.rsplit("::").nth(1);
+    preview.name.eq_ignore_ascii_case(name) || function == Some(name)
 }
 
 /// Has `program` show `previews` as `question` says, and calls `seen` with
@@ -280,7 +288,7 @@ impl<F: FnMut(&Listed, &Seen)> Asking<'_, F> {
         let mut begun = BTreeSet::new();
         let (program, stop, silent_most) = (self.program, self.stop, self.silent_most);
         let temp = Some(self.folder);
-        let end = program.run(file.as_ref(), temp, threads, stop, silent_most, |line| {
+        let end = program.previews(file.into(), temp, threads, stop, silent_most, |line| {
             let Some(told) = Told::read(line) else { return false };
             let (test, variant) = match &told {
                 Told::Begins { test, variant } => (test, variant),
@@ -360,7 +368,7 @@ fn tail(said: &str) -> String {
 
 /// How a run of a program ended.
 #[derive(Debug)]
-enum End {
+pub enum End {
     /// By itself.
     Ended {
         /// It says that all is well.
@@ -375,32 +383,58 @@ enum End {
 }
 
 impl Program {
+    /// The command that runs it, which finds here what a Dukovo has.
+    #[must_use]
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.path);
+        cmd.env(report::PROJECT, &self.project);
+        if let Some(resources) = &self.resources {
+            cmd.env(report::RESOURCES, resources);
+        }
+        cmd
+    }
+
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
-    /// what they are to do, until the program ends or `heard` had no line of
-    /// its output for `silent_most` that it took for an answer. What the
-    /// program keeps for a while goes to the folder `temp`, if there is one:
-    /// a preview that is ended leaves the home it was given.
-    fn run(
+    /// what they are to do, as [`Self::run`] does. What the program keeps for
+    /// a while goes to the folder `temp`, if there is one: a preview that is
+    /// ended leaves the home it was given.
+    fn previews(
         &self,
-        mode: &OsStr,
+        mode: OsString,
         temp: Option<&Path>,
         threads: usize,
         stop: &Stop,
         silent_most: Duration,
+        heard: impl FnMut(&str) -> bool,
+    ) -> io::Result<End> {
+        let words = [report::TEST, "--nocapture", "--test-threads", &threads.to_string()];
+        let mut variables = vec![(report::MODE, mode)];
+        if let Some(temp) = temp {
+            variables.extend(TEMP.map(|name| (name, temp.into())));
+        }
+        self.run(&words, &variables, silent_most, stop, heard)
+    }
+
+    /// Runs the tests that `words` name with `variables` set, until the
+    /// program ends or `heard` had no line of its output for `silent_most`
+    /// that it took for an answer.
+    ///
+    /// # Errors
+    ///
+    /// When the program does not start, or its output cannot be read.
+    pub fn run(
+        &self,
+        words: &[&str],
+        variables: &[(&str, OsString)],
+        silent_most: Duration,
+        stop: &Stop,
         mut heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
         let Some(own) = stop.next() else { return Ok(End::Stopped) };
-        let mut cmd = Command::new(&self.path);
-        cmd.args([report::TEST, "--nocapture", "--test-threads", &threads.to_string()])
+        let mut cmd = self.command();
+        cmd.args(words)
             .current_dir(&self.project)
-            .env(report::PROJECT, &self.project)
-            .env(report::MODE, mode);
-        if let Some(resources) = &self.resources {
-            cmd.env(report::RESOURCES, resources);
-        }
-        if let Some(temp) = temp {
-            cmd.envs(TEMP.map(|name| (name, temp)));
-        }
+            .envs(variables.iter().map(|(name, value)| (name, value)));
         let (answers, answered) = mpsc::channel();
         let (ran, silent) = thread::scope(|scope| {
             let (own, answered) = (&own, answered);

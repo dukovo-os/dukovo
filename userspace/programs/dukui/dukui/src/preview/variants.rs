@@ -99,7 +99,7 @@ fn show(
     make: &(dyn Fn() -> App + Sync),
     seen: &mut Seen,
 ) -> io::Result<()> {
-    let stay = Stay::new()?;
+    let stay = Stay::new(None)?;
     let began = Instant::now();
     let app = make();
     let shared = shared(app.image_cache_size());

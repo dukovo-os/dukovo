@@ -6,6 +6,9 @@
 //! host for the rest. It reads nothing of the app itself, so what it shows
 //! is always of one moment.
 
+mod commands;
+
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,17 +20,18 @@ use super::memory::LEVELS;
 use super::seen::{Ask, Asks, Chart, Key, Look, Panel, Seen, message};
 use super::switches::Switch;
 use crate::command::{Attributes, Commands, SetsValue};
+use crate::controls::tabs_among;
 use crate::controls::{form, section};
 use crate::element::{Element, IntoElement};
 use crate::layout::{Align, Arrangement, Length, Space, arrange, scroll};
 use crate::window::{Window, WindowKind};
 use crate::{
-    CommandState, Component, Cx, Keys, Selection, SelectionChange, Text, TreeChildren, button,
-    canvas, choice, icon, nav_item, nav_pane, pane, split, text, toggle, tree,
+    CommandState, Component, Cx, FileRef, Keys, Selection, SelectionChange, Text, TreeChildren,
+    button, canvas, choice, icon, pane, split, tab, text, toggle, tree,
 };
 
 /// The window's size, in logical pixels.
-const SIZE: (f64, f64) = (860.0, 640.0);
+const SIZE: (f64, f64) = (880.0, 660.0);
 
 /// How tall the chart of the frames is.
 const CHART: f64 = 120.0;
@@ -54,6 +58,23 @@ pub(crate) enum Cmd {
     Clear,
     Trim(u32),
     Switch(Switch, u32),
+    /// Shows the app as it was after a step: this one, the one before or
+    /// after the one the line of time stands at, or the chosen row's.
+    Go(usize),
+    Back,
+    Forward,
+    GoHere,
+    /// Shows it so no more.
+    Now,
+    /// Makes a test that begins after the step the line of time stands at.
+    MakeTest,
+    /// The file for the recording that such a test plays.
+    TestSaved(Option<FileRef>),
+    /// Saves the recording, into this file.
+    Save,
+    Saved(Option<FileRef>),
+    /// Copies the chosen row's command.
+    Copy,
 }
 
 impl Commands for Cmd {
@@ -70,12 +91,31 @@ impl Commands for Cmd {
             Cmd::Clear => "dukui-inspector.clear",
             Cmd::Trim(_) => "dukui-inspector.trim",
             Cmd::Switch(..) => "dukui-inspector.switch",
+            Cmd::Go(_) => "dukui-inspector.go",
+            Cmd::Back => "dukui-inspector.back",
+            Cmd::Forward => "dukui-inspector.forward",
+            Cmd::GoHere => "dukui-inspector.go-here",
+            Cmd::Now => "dukui-inspector.now",
+            Cmd::MakeTest => "dukui-inspector.make-test",
+            Cmd::TestSaved(_) => "dukui-inspector.test-saved",
+            Cmd::Save => "dukui-inspector.save",
+            Cmd::Saved(_) => "dukui-inspector.saved",
+            Cmd::Copy => "dukui-inspector.copy",
         }
     }
 
-    // Internal, so that no palette, menu or client offers them.
+    // What only a control of the window sends is internal, so that no
+    // palette or menu offers it. No client is told of the window at all.
     fn attributes(&self) -> Attributes {
-        Attributes::new().internal()
+        let attributes = Attributes::new();
+        match self {
+            Cmd::Back => attributes.icon("go-previous"),
+            Cmd::Forward => attributes.icon("go-next"),
+            Cmd::Clear | Cmd::GoHere | Cmd::Now | Cmd::MakeTest | Cmd::Save | Cmd::Copy => {
+                attributes
+            }
+            _ => attributes.internal(),
+        }
     }
 
     fn message(&self) -> Option<Text> {
@@ -90,7 +130,20 @@ impl Commands for Cmd {
                 LEVELS.get(*level as usize).map_or("", |level| level.0)
             )),
             Cmd::Switch(switch, _) => switch.label(),
-            Cmd::Seen(_) | Cmd::Chosen(_) | Cmd::Opened(_) | Cmd::Reveal(_) => return None,
+            Cmd::Back => message("back"),
+            Cmd::Forward => message("forward"),
+            Cmd::GoHere => message("go-here"),
+            Cmd::Now => message("now"),
+            Cmd::MakeTest => message("make-test"),
+            Cmd::Save => message("save"),
+            Cmd::Copy => message("copy"),
+            Cmd::Seen(_)
+            | Cmd::Chosen(_)
+            | Cmd::Opened(_)
+            | Cmd::Reveal(_)
+            | Cmd::Go(_)
+            | Cmd::TestSaved(_)
+            | Cmd::Saved(_) => return None,
         })
     }
 }
@@ -134,6 +187,8 @@ pub(crate) struct Inspector {
     /// The lines that have shown in the panel, which stay closed where the
     /// person closed them.
     met: HashSet<Key>,
+    /// How wide the line of time was drawn, for the step under the pointer.
+    line_drawn: Rc<Cell<commands::Drawn>>,
 }
 
 impl Inspector {
@@ -146,6 +201,7 @@ impl Inspector {
             selection: Selection::default(),
             open: Keys::default(),
             met: HashSet::new(),
+            line_drawn: Rc::default(),
         };
         Window::new(inspector).kind(WindowKind::Utility).size(SIZE.0, SIZE.1).unique(())
     }
@@ -219,7 +275,6 @@ impl Inspector {
         }
         match self.seen.panel {
             Panel::Elements => row.push(toggle(self.seen.picking, Cmd::Pick).into_element()),
-            Panel::Commands => row.push(button(Cmd::Clear).into_element()),
             Panel::Frames => row.push(toggle(self.seen.flashing, Cmd::Flash).into_element()),
             Panel::Memory => {
                 let levels = 0..u32::try_from(LEVELS.len()).unwrap_or_default();
@@ -360,48 +415,36 @@ impl Component for Inspector {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        const ICONS: [&str; 8] = [
-            "view-grid",
-            "audio-volume-high",
-            "command-arrow",
-            "view-refresh",
-            "view-list-details",
-            "document-properties",
-            "network-signal",
-            "gear",
-        ];
-        let panels = Panel::ALL
-            .into_iter()
-            .zip(ICONS)
-            .map(|(panel, icon)| nav_item(icon, message(panel.name()), panel));
-        let panels = nav_pane(&self.seen.panel, Cmd::Show, panels).width(Length::Fixed(168.0));
-        let shown = match self.seen.panel {
-            Panel::Switches => self.switches(),
-            _ => split([
-                pane(self.lines()).min_width(240.0).title(message("lines")),
-                pane(self.facts()).min_width(160.0).title(message("facts")),
-            ])
-            .into_element()
-            .width(Length::Fill)
-            .height(Length::Fill),
+        let page = |panel| {
+            tab(message(Panel::name(panel)), move || match panel {
+                Panel::Switches => self.switches(),
+                Panel::Commands => self.commands(),
+                _ => split([
+                    pane(self.lines()).min_width(240.0).title(message("lines")),
+                    pane(self.facts()).min_width(160.0).title(message("facts")),
+                ])
+                .into_element()
+                .padding(Space::Related)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            })
         };
-        arrange(Arrangement::Row, [panels, shown])
-            .spacing(0.0)
+        let of = self.seen.windows.get(self.seen.window as usize);
+        let pages = Panel::ALL.map(page).into();
+        tabs_among(&Panel::ALL, &self.seen.panel, Cmd::Show, pages, Some(self.recording()))
             .width(Length::Fill)
             .height(Length::Fill)
-            .window_title(message("title"))
+            .window_title(match of {
+                Some(window) => message("title-of").arg("window", window.clone()),
+                None => message("title"),
+            })
     }
 
     fn command_state(&self, command: &Cmd) -> CommandState {
-        match command {
-            Cmd::Clear if self.seen.outline.roots.is_empty() => {
-                CommandState::unavailable(message("no-commands"))
-            }
-            _ => CommandState::available(),
-        }
+        self.why_not(command).map_or_else(CommandState::available, CommandState::unavailable)
     }
 
-    fn run(&mut self, command: Cmd, _cx: &mut Cx<Inspector>) {
+    fn run(&mut self, command: Cmd, cx: &mut Cx<Inspector>) {
         let ask = match command {
             Cmd::Seen(Look(seen)) => {
                 if seen.panel != self.seen.panel || seen.window != self.seen.window {
@@ -409,7 +452,8 @@ impl Component for Inspector {
                     self.open = Keys::default();
                     self.met.clear();
                 }
-                self.seen = seen;
+                let before = std::mem::replace(&mut self.seen, seen);
+                self.follow(&before, cx);
                 return self.open_new();
             }
             Cmd::Opened(open) => {
@@ -436,6 +480,19 @@ impl Component for Inspector {
             Cmd::Clear => Ask::Clear,
             Cmd::Trim(level) => Ask::Trim(level),
             Cmd::Switch(switch, option) => Ask::Switch(switch, option),
+            Cmd::Go(_)
+            | Cmd::Back
+            | Cmd::Forward
+            | Cmd::GoHere
+            | Cmd::Now
+            | Cmd::MakeTest
+            | Cmd::TestSaved(_)
+            | Cmd::Save
+            | Cmd::Saved(_)
+            | Cmd::Copy => match self.of_time(command, cx) {
+                Some(ask) => ask,
+                None => return,
+            },
         };
         self.asks.push(ask);
     }

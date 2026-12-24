@@ -66,7 +66,7 @@ pub fn unconfigure(cmd: &mut Command) {
 /// when `ob` is not run as the wrapper.
 pub fn internal(argv: &[String]) -> Option<ExitCode> {
     let maps = std::env::var(MAPS).ok()?;
-    identity::run("ob", argv, &Maps::decode(&maps), std::env::var_os(NEXT))
+    identity::run("ob", argv, &Maps::decode(&maps), None, std::env::var_os(NEXT))
 }
 
 #[cfg(test)]

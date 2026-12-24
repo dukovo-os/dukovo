@@ -48,6 +48,11 @@ pub const RESOURCES: &str = "DUKUI_RESOURCES";
 /// shows. Without it, it is the one Cargo names to a test it runs.
 pub const PROJECT: &str = "DUKUI_PREVIEW_PROJECT";
 
+/// The variable with the folder that a live preview keeps its files in: one
+/// of the window's that shows it, so that the app's next build goes on with
+/// them. Without it the app makes one and removes it.
+pub const HOME: &str = "DUKUI_PREVIEW_HOME";
+
 /// The end of the name of every preview's test.
 pub const TEST: &str = "::dukui_preview";
 

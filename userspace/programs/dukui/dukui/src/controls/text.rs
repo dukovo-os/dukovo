@@ -150,6 +150,13 @@ impl Words {
         self.role(TextStyle::caption(), Tone::Caption, None)
     }
 
+    /// The same words in the muted color, for what stands beside what
+    /// matters more.
+    pub(crate) fn muted(mut self) -> Words {
+        self.0.tone = Tone::Caption;
+        self
+    }
+
     /// Code and fixed-width text (12/18 in the mono family).
     #[must_use]
     pub fn mono(self) -> Words {
