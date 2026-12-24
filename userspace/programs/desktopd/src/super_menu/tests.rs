@@ -267,7 +267,7 @@ fn found(query: &str) -> Results {
 #[test]
 fn typing_shows_rows_that_enter_opens_with_the_first_chosen() {
     let mut shown = menu(1920);
-    shown.typed("lock", &found("lock"));
+    shown.typed("loc", &found("loc"));
     assert_eq!((shown.view(), shown.area()), (&View::Search, Area::Field));
     let headings: Vec<_> = shown.results().iter().map(|r| r.heading).collect();
     assert_eq!(headings, [Heading::Best, Heading::Windows, Heading::Actions].map(Some));
@@ -372,8 +372,8 @@ fn a_model_made_anew_keeps_what_is_chosen() {
 #[test]
 fn a_result_stays_chosen_while_windows_come_and_go() {
     let mut shown = menu(1920);
-    let before = found("lock");
-    shown.typed("lock", &before);
+    let before = found("loc");
+    shown.typed("loc", &before);
     shown.key(Key::Down);
     let window = |menu: &Menu| menu.result().map(|at| menu.results()[at].hit.target.clone());
     assert_eq!(window(&shown), Some(Target::Window(7)));
