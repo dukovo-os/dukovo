@@ -272,6 +272,70 @@ pub(crate) mod tests {
         assert_eq!(small.bytes[..4], [255; 4]);
     }
 
+    /// A QOI file of 2 by 1 pixels, both of the color (9, 8, 7).
+    const QOI: &[u8] = b"qoif\0\0\0\x02\0\0\0\x01\x04\0\xfe\x09\x08\x07\xc0";
+
+    /// A gray TIFF file of 1 by 1 pixel that names its camera.
+    fn tiff() -> Vec<u8> {
+        let tags: &[(u16, u16, u32, u32)] = &[
+            (256, 3, 1, 1),
+            (257, 3, 1, 1),
+            (258, 3, 1, 8),
+            (262, 3, 1, 1),
+            (272, 2, 4, u32::from_le_bytes(*b"Cam\0")),
+            (273, 4, 1, 8),
+            (279, 4, 1, 1),
+        ];
+        // The one pixel, then the directory.
+        let mut out = b"II*\0\x0a\0\0\0\x09\0".to_vec();
+        out.extend(u16::try_from(tags.len()).unwrap().to_le_bytes());
+        for &(tag, kind, count, value) in tags {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        }
+        out.extend([0; 4]);
+        out
+    }
+
+    /// A BMP and an ICO file of one red pixel.
+    fn bitmaps() -> [Vec<u8>; 2] {
+        // An info header of 24 bits, then the row.
+        let dib = |height: u8| {
+            let mut dib = vec![40, 0, 0, 0, 1, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
+            dib.resize(40, 0);
+            dib.extend([0, 0, 255, 0]);
+            dib
+        };
+        let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0".to_vec();
+        bmp.extend(dib(1));
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 24, 0, 48, 0, 0, 0, 22, 0, 0, 0];
+        // Twice the height, for the mask that follows the pixels.
+        ico.extend(dib(2));
+        ico.extend([0; 4]);
+        [bmp, ico]
+    }
+
+    #[test]
+    fn tiff_bmp_ico_and_qoi_files_are_pictures() {
+        let [bmp, ico] = bitmaps();
+        for (file, first) in
+            [(bmp, [255, 0, 0, 255]), (ico, [255, 0, 0, 255]), (QOI.into(), [9, 8, 7, 255])]
+        {
+            assert!(super::is_one(&file));
+            assert_eq!(picture(given("a", &file), 8).unwrap().bytes[..4], first);
+        }
+        assert!(super::is_one(&tiff()));
+        let look = preview(given("a.tif", &tiff()), 8).unwrap();
+        assert_eq!(look.pixels, [9, 9, 9, 255]);
+        let size = Fact::Size { width: 1, height: 1 };
+        assert_eq!(look.preview.facts, [size, Fact::Camera("Cam".into())]);
+        // Texts that begin as a bitmap or an icon might.
+        assert!(!super::is_one(b"BMX bikes of the year, and where to ride them"));
+        assert!(!super::is_one(b"\0\0\x01\0\0\0"));
+    }
+
     #[test]
     fn what_is_no_picture_or_a_broken_one_is_said_to_be_so() {
         let mut cut = png(300, 100, [9, 8, 7]);
