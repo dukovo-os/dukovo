@@ -2415,6 +2415,19 @@ fn a_container_s_other_settings_are_checked_as_the_file_s_are() {
 }
 
 #[test]
+fn a_container_names_who_asked_for_it() {
+    let read = |line: &str| service::from_toml(&container_file(line)).map(|s| s.container.unwrap());
+    assert_eq!(read("").unwrap().asker, None);
+    let volumes = "volumes = [\"/shared/www:/www:ro\", \"data:/data\"]";
+    let container = read(&format!("asker = \"alice\"\n{volumes}")).unwrap();
+    assert_eq!(container.asker.as_deref(), Some("alice"));
+    assert!(container.mounts("/shared/www") && !container.mounts("/shared/data"));
+    assert_eq!(read("asker = \"root\"").unwrap().asker.as_deref(), Some("root"));
+    let refused = error(&container_file("asker = \"Alice:0\""));
+    assert!(refused.contains("container.asker: `Alice:0` is not an account's name"), "{refused}");
+}
+
+#[test]
 fn a_container_view_adds_podman_s_folder_and_the_devices_linuxd_serves() {
     use service::{ALWAYS, CONTAINER_ALWAYS, CONTAINER_ROOT, PODMAN, PODMAN_BUNDLE};
     assert!(PODMAN.starts_with(&format!("{PODMAN_BUNDLE}/")));

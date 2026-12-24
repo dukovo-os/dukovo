@@ -25,6 +25,7 @@
 //! stop the rest being read. A kernel without the files has an empty
 //! record, which is no error.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -190,13 +191,28 @@ pub(crate) struct Dimm {
     pub(crate) bytes: Option<u64>,
     pub(crate) corrected: u64,
     pub(crate) uncorrected: u64,
+    /// Whether another device has the same locator, as two processors'
+    /// slots on some boards do.
+    #[serde(skip)]
+    pub(crate) shared_locator: bool,
+}
+
+/// What to call the memory device with SMBIOS handle `handle`: its
+/// locator, with the handle when the locator is `shared`, else the handle
+/// as the kernel writes it. The series, the alerts and the ledger are
+/// keyed by this name.
+pub(crate) fn device_name(locator: Option<&str>, handle: u32, shared: bool) -> String {
+    match locator {
+        Some(locator) if shared => format!("{locator} ({handle:#06x})"),
+        Some(locator) => locator.to_string(),
+        None => format!("{handle:#06x}"),
+    }
 }
 
 impl Dimm {
-    /// What to call it: its locator, else its handle as the kernel
-    /// writes it.
+    /// What to call it ([`device_name`]).
     pub(crate) fn name(&self) -> String {
-        self.locator.clone().unwrap_or_else(|| format!("{:#06x}", self.handle))
+        device_name(self.locator.as_deref(), self.handle, self.shared_locator)
     }
 
     /// Whether it has any error.
@@ -238,8 +254,10 @@ pub(crate) struct Record {
 impl Record {
     /// The record in `dir`; a file that is not there is an empty one.
     pub(crate) fn read(dir: &Path) -> Record {
-        let errors = fs::read_to_string(dir.join("errors")).ok();
+        // The counts first: the lines then hold every error they count,
+        // but for lines that the record dropped.
         let counts = fs::read_to_string(dir.join("counts")).ok();
+        let errors = fs::read_to_string(dir.join("errors")).ok();
         Record::parse(errors.as_deref(), counts.as_deref())
     }
 
@@ -342,6 +360,13 @@ pub(crate) fn parse_counts(text: &str) -> (Counts, usize) {
             skipped += 1;
         }
     }
+    let mut seen = HashMap::new();
+    for locator in counts.dimms.iter().filter_map(|dimm| dimm.locator.as_ref()) {
+        *seen.entry(locator.clone()).or_insert(0) += 1;
+    }
+    for dimm in &mut counts.dimms {
+        dimm.shared_locator = dimm.locator.as_ref().is_some_and(|locator| seen[locator] > 1);
+    }
     (counts, skipped)
 }
 
@@ -401,7 +426,14 @@ fn count_line(counts: &mut Counts, line: &str) -> bool {
                 None => (None, middle),
             };
             let locator = (!locator.is_empty()).then(|| locator.join(" "));
-            counts.dimms.push(Dimm { handle, locator, bytes: size, corrected, uncorrected });
+            counts.dimms.push(Dimm {
+                handle,
+                locator,
+                bytes: size,
+                corrected,
+                uncorrected,
+                shared_locator: false,
+            });
             true
         }
         _ => false,
@@ -561,7 +593,8 @@ mod tests {
                 locator: Some("DIMM_A1".into()),
                 bytes: Some(16384 << 20),
                 corrected: 16,
-                uncorrected: 0
+                uncorrected: 0,
+                shared_locator: false,
             }
         );
         // A device with neither locator nor size is named by its handle.

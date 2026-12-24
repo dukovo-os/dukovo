@@ -90,7 +90,7 @@ impl Rig {
     }
 }
 
-fn opening(preview: Option<&str>) -> Opening {
+pub fn opening(preview: Option<&str>) -> Opening {
     let package = Package {
         manifest: "/home/ada/notes/Cargo.toml".into(),
         name: "notes".into(),

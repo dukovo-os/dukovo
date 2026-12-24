@@ -34,6 +34,7 @@ mod disclosure;
 mod field;
 mod form;
 mod keys_label;
+mod link;
 pub(crate) mod look;
 pub mod menu;
 mod meter;
@@ -85,6 +86,7 @@ pub use field::{
 pub(crate) use field::{Offered, SuggestionsAsk};
 pub use form::{form, section};
 pub use keys_label::{KeysLabel, keys_label};
+pub use link::{Link, link};
 pub use meter::{Meter, meter};
 pub use nav::{NavItem, nav_item, nav_pane, nav_section};
 pub use pages::{Page, pages};

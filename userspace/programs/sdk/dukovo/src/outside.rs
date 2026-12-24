@@ -9,7 +9,7 @@
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
-use app_build::{Context, Error, Result};
+use app_build::{Context, Error, Result, beside};
 
 /// The text of `path`, of at most `most` bytes.
 ///
@@ -87,15 +87,6 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// The file beside `path` in which this process writes what goes there once
-/// it is whole.
-#[must_use]
-pub fn beside(path: &Path) -> PathBuf {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".{}.new", std::process::id()));
-    PathBuf::from(beside)
-}
-
 /// The folder of the Cargo workspace that `folder` belongs to: the nearest
 /// at or above it whose `Cargo.toml` has a `[workspace]` table.
 #[must_use]
@@ -123,13 +114,29 @@ pub const CARGO_TOML_MOST: u64 = 1 << 20;
 pub struct Lines {
     held: Vec<u8>,
     most: usize,
+    /// The start of the lines that may be longer, and how long.
+    long: Option<(&'static str, usize)>,
 }
 
 impl Lines {
     /// Lines of at most `most` bytes.
     #[must_use]
     pub fn new(most: usize) -> Lines {
-        Lines { held: Vec::new(), most }
+        Lines { held: Vec::new(), most, long: None }
+    }
+
+    /// Lines that begin with `start`, which is shorter than any may be, are
+    /// handed on at `most` bytes.
+    #[must_use]
+    pub fn longer(self, start: &'static str, most: usize) -> Lines {
+        Lines { long: Some((start, most)), ..self }
+    }
+
+    /// Whether the line that is held may have `more` bytes.
+    fn has_room(&self, more: usize) -> bool {
+        let is_long = |start: &str| self.held.starts_with(start.as_bytes());
+        let long = self.long.filter(|(start, _)| is_long(start));
+        self.held.len() + more <= long.map_or(self.most, |(_, most)| most)
     }
 
     /// Takes in `bytes` and hands each line they end to `line`, without the
@@ -140,11 +147,15 @@ impl Lines {
                 Some(piece) => (piece, true),
                 None => (piece, false),
             };
-            while self.held.len() + piece.len() > self.most {
-                let (fits, rest) = piece.split_at(self.most - self.held.len());
+            while !self.has_room(piece.len()) {
+                let fits = self.most.saturating_sub(self.held.len());
+                let (fits, rest) = piece.split_at(fits);
                 self.held.extend_from_slice(fits);
-                self.hand_on(&mut line);
                 piece = rest;
+                // With its start there, it may be one that is longer.
+                if !self.has_room(piece.len()) {
+                    self.hand_on(&mut line);
+                }
             }
             self.held.extend_from_slice(piece);
             if ends {
@@ -228,6 +239,22 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_that_begin_as_long_ones_do_are_cut_later() {
+        let long = format!("go: {}", "a".repeat(16));
+        let text = format!("{long}\nno: {}\n{long}bcdefgh\nend\n", "b".repeat(8));
+        for size in [1, 3, 7, text.len()] {
+            let mut lines = Lines::new(8).longer("go: ", 20);
+            let mut found = Vec::new();
+            for piece in text.as_bytes().chunks(size) {
+                lines.push(piece, |line| found.push(line.to_string()));
+            }
+            assert_eq!(found[..3], [&long, "no: bbbb", "bbbb"], "in pieces of {size}");
+            assert_eq!(found[3..].concat(), format!("{long}bcdefghend"), "in pieces of {size}");
+            assert!(found[3..].iter().all(|line| line.len() <= 20), "{found:?}");
+        }
+    }
 
     #[test]
     fn lines_come_whole_however_the_bytes_are_cut_and_a_long_one_is_cut() {

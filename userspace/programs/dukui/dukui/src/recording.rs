@@ -11,8 +11,8 @@
 //! again and ends in the same state, with nothing done outside of it: no
 //! task starts, no file is written and nothing is sent.
 //!
-//! An app keeps one in a debug build with `DUKUI_RECORD=1`, as `dukovo run
-//! --watch` and `dukovo preview` set it, and each
+//! An app keeps one in a debug build, for the inspector's line of time and
+//! for its next build ([`crate::app`]), and each
 //! [`TestApp`](crate::testing::TestApp) keeps its own.
 //!
 //! A recording holds what the person typed and opened. It is written

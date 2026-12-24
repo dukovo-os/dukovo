@@ -9,6 +9,12 @@ use std::collections::VecDeque;
 /// The frames a timeline keeps.
 const KEPT: usize = 256;
 
+/// How far, in nanoseconds, the stamp of a frame that showed at its refresh
+/// may lie after the refresh predicted, which is counted from an earlier
+/// stamp: some microseconds, and far from the 4 milliseconds between two
+/// refreshes of a 240 Hz screen.
+const DRIFT: u64 = 1_000_000;
+
 /// One frame, as the render thread drew it. Times are nanoseconds on the
 /// monotonic clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,6 +23,9 @@ pub struct Record {
     pub number: u64,
     /// When the earliest input it answers came.
     pub input: Option<u64>,
+    /// When the earliest configure that gave the window another size, and
+    /// that this frame is the first to answer, came.
+    pub configured: Option<u64>,
     /// When the UI thread started and finished building it; none for a
     /// frame the render thread drew by itself.
     pub build: Option<(u64, u64)>,
@@ -43,7 +52,7 @@ impl Record {
     /// missed frame.
     #[must_use]
     pub fn missed(&self) -> bool {
-        self.presented.is_some_and(|presented| presented > self.predicted)
+        self.presented.is_some_and(|presented| presented > self.predicted + DRIFT)
     }
 }
 
@@ -62,18 +71,18 @@ impl Timeline {
         self.records.push_back(record);
     }
 
-    /// The frame `number` showed at `time`.
-    pub(crate) fn presented(&mut self, number: u64, time: u64) {
-        if let Some(record) = self.find(number) {
-            record.presented = Some(time);
-        }
+    /// The frame `number`, if it is kept, showed at `time`.
+    pub(crate) fn presented(&mut self, number: u64, time: u64) -> Option<&Record> {
+        let record = self.find(number)?;
+        record.presented = Some(time);
+        Some(record)
     }
 
-    /// The frame `number` never showed.
-    pub(crate) fn discarded(&mut self, number: u64) {
-        if let Some(record) = self.find(number) {
-            record.discarded = true;
-        }
+    /// The frame `number`, if it is kept, never showed.
+    pub(crate) fn discarded(&mut self, number: u64) -> Option<&Record> {
+        let record = self.find(number)?;
+        record.discarded = true;
+        Some(record)
     }
 
     /// Its frames, oldest first.
@@ -93,13 +102,14 @@ mod tests {
     #[test]
     fn a_timeline_keeps_the_recent_frames_and_hears_how_they_showed() {
         let mut timeline = Timeline::default();
+        let refresh = 4_000_000;
         for number in 0..300 {
-            timeline.push(Record { number, predicted: number * 10, ..Record::default() });
+            timeline.push(Record { number, predicted: number * refresh, ..Record::default() });
         }
         assert_eq!(timeline.records().count(), KEPT);
         assert_eq!(timeline.records().next().map(|record| record.number), Some(44));
-        timeline.presented(299, 2_990);
-        timeline.presented(298, 2_995);
+        timeline.presented(299, 299 * refresh + 5_000);
+        timeline.presented(298, 299 * refresh);
         timeline.discarded(297);
         timeline.presented(1, 5);
         let last: Vec<&Record> = timeline.records().rev().take(3).collect();

@@ -119,9 +119,10 @@ pub(crate) struct Runtime {
     /// Parts made and not yet shown, with the commands sent to them,
     /// which run once a view shows them.
     unshown: HashMap<InstanceId, Vec<Queued>>,
-    history: Vec<UndoStep>,
+    /// The steps to undo, the last one last.
+    history: VecDeque<UndoStep>,
     /// The steps undone, the last undone last, which redo runs.
-    redo: Vec<UndoStep>,
+    redo: VecDeque<UndoStep>,
     /// The steps that ran, or were dropped, while tasks still held them
     /// open, emptied: what a result records after that comes back as a step
     /// under the same name (section 9.10).
@@ -669,8 +670,8 @@ impl Runtime {
             later: Vec::new(),
             held: HashMap::new(),
             unshown: HashMap::new(),
-            history: Vec::new(),
-            redo: Vec::new(),
+            history: VecDeque::new(),
+            redo: VecDeque::new(),
             cut_short: Vec::new(),
             shortfall: Shortfall::default(),
             fell_short: None,
@@ -1704,11 +1705,11 @@ impl Runtime {
             if !state.is_gone() {
                 return Undone::Refused(state);
             }
-            let step = self.take_step(at, redo);
+            let Some(step) = self.take_step(at, redo) else { return Undone::Nothing };
             let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
             return Undone::Gone { lead: step.lead, edit: step.edit, reason };
         }
-        let step = self.take_step(at, redo);
+        let Some(step) = self.take_step(at, redo) else { return Undone::Nothing };
         // The history changed under any run of edits: the next edit is a
         // step of its own.
         self.end_runs();
@@ -1739,12 +1740,12 @@ impl Runtime {
 
     /// Takes the step at `at` out of the history, or out of the redo steps.
     /// What its open tasks record later is a step again.
-    fn take_step(&mut self, at: usize, redo: bool) -> UndoStep {
-        let step = if redo { self.redo.remove(at) } else { self.history.remove(at) };
+    fn take_step(&mut self, at: usize, redo: bool) -> Option<UndoStep> {
+        let step = if redo { self.redo.remove(at) } else { self.history.remove(at) }?;
         if step.open > 0 {
             self.cut_short.push(CutShort { step: step.emptied(), redo });
         }
-        step
+        Some(step)
     }
 
     /// How the undo or the redo that just ran fell short, if it did: a
@@ -1782,6 +1783,7 @@ impl Runtime {
         &mut self,
         calls: impl FnOnce(&mut Runtime, bool) -> bool,
     ) -> bool {
+        let _marked = crate::marks::turn();
         self.arriving = Via::App;
         if let Some(record) = &mut self.recorder {
             record.batch_began();
@@ -2165,7 +2167,7 @@ impl Runtime {
     /// oldest ones past the most it keeps.
     fn push_step(&mut self, step: UndoStep) {
         let window = step.window;
-        self.history.push(step);
+        self.history.push_back(step);
         // A step that is still empty undoes nothing yet.
         let counts = |step: &UndoStep| step.window == window && !step.inverses.is_empty();
         let over = self.history.iter().filter(|step| counts(step)).count();
@@ -2288,7 +2290,7 @@ impl Runtime {
                     ages: replay.ages,
                 };
                 let stack = if replay.redo { &mut self.redo } else { &mut self.history };
-                stack.push(rest);
+                stack.push_back(rest);
                 Undone::Refused(CommandState::unavailable(reason))
             });
         }
@@ -2313,7 +2315,7 @@ impl Runtime {
         if replay.redo {
             self.push_step(made);
         } else {
-            self.redo.push(made);
+            self.redo.push_back(made);
         }
     }
 
@@ -2335,7 +2337,7 @@ impl Runtime {
                 let ages = (step.ages.0, age_now());
                 let step = UndoStep { inverses, ages, ..step };
                 if redo {
-                    self.redo.push(step);
+                    self.redo.push_back(step);
                 } else {
                     self.redo.clear();
                     self.recorded.push((step.window, Some(id)));
@@ -2824,7 +2826,9 @@ impl Runtime {
         priority: Option<Priority>,
         reports: bool,
     ) -> Option<(CxCore, Reads)> {
-        let _named = NamedPanic { of: self.type_name(to), running: Some(id) };
+        let of = self.type_name(to);
+        let _named = NamedPanic { of, running: Some(id) };
+        let _marked = crate::marks::command(of, id, chain.origin().is_person());
         let mut core = self.core(to, Arc::clone(chain), priority).running(&*command);
         core.clipboard.reports = reports;
         context::start_reads();
@@ -3378,7 +3382,10 @@ impl Runtime {
         context::set_memos(Some(std::mem::take(&mut found.memos)));
         context::start_view_reads();
         let named = NamedPanic { of: type_name, running: None };
+        let marked = crate::marks::view(type_name);
         let node = reach(&mut self.roots, &self.instances, id, |component| component.view());
+        drop(marked);
+        measure!(crate::measure::viewed());
         drop(named);
         let reads = context::stop_reads();
         let mut memos = context::set_memos(None).unwrap_or_default();

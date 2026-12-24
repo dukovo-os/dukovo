@@ -74,8 +74,10 @@ use super::names;
 use super::protocol::{AddOn, Answer, FOLDERS_MAX, Find, Found, Lines, Request};
 use super::registry::Place;
 use super::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
+use super::started::Hearing;
 use super::started::{self, Said as Says};
 use super::sums::{self, Entry, LIST, SIGNATURE};
+use super::tracing;
 use super::{MANIFEST, answer, ask};
 use crate::args::Args;
 use crate::bundled;
@@ -253,24 +255,28 @@ impl ChoiceOptions {
 /// `bundle run [--command NAME | --launcher ID [--task ID]] WORD
 /// [ARGUMENT...]`: WORD is the bundle's ID, its folder's name, or one of its
 /// commands, which runs unless `choice` names what does (ADR 0931). What
-/// happens to an app that runs from its developer's folder is written to
-/// `news`, if it is given.
-pub fn run(
+/// `hearing` wants to hear of an app that runs from its developer's folder is
+/// written there, and only such an app is traced.
+pub(super) fn run(
     word: &str,
     choice: Choice,
     args: Vec<OsString>,
-    news: Option<&File>,
+    hearing: Option<Hearing<'_>>,
 ) -> Result<i32, Fail> {
     super::protocol::check_bundle_word(word).map_err(usage)?;
     match locate(&Find::Id(word.into()))? {
         Target::Bundle(found, said) => {
-            let news = news.filter(|_| found.developed.is_some());
+            if hearing.is_some_and(|hearing| hearing.trace.is_some()) {
+                tracing::may(found.developed.is_some(), true)
+                    .map_err(|why| fail(format!("{}: {why}", found.id)))?;
+            }
+            let hearing = hearing.filter(|_| found.developed.is_some());
             let named = word == found.id || word == found.folder || word == found.name;
             let choice = match choice {
                 Choice::First if !named => Choice::Command(word.into()),
                 choice => choice,
             };
-            start(&found, &said, choice, args, news)
+            start(&found, &said, choice, args, hearing)
         }
         Target::AddOn(add_on) if choice == Choice::First => run_add_on(&add_on, word, args),
         Target::AddOn(_) => Err(fail(format!(
@@ -1337,11 +1343,11 @@ fn start(
     said: &[Grant],
     choice: Choice,
     args: Vec<OsString>,
-    news: Option<&File>,
+    hearing: Option<Hearing<'_>>,
 ) -> Result<i32, Fail> {
     let options: Vec<OsString> = options(&args);
     let mut caller = caller_environment();
-    let mut ended = start_once(found, said, &choice, args, (&caller, news))?;
+    let mut ended = start_once(found, said, &choice, args, (&caller, hearing))?;
     let again = choice.again();
     caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
     loop {
@@ -1351,7 +1357,7 @@ fn start(
                 let Target::Bundle(now, said) = locate(&Find::Id(found.id.clone()))? else {
                     return Err(fail("bundled answered out of turn".into()));
                 };
-                ended = start_once(&now, &said, &again, options.clone(), (&caller, news))?;
+                ended = start_once(&now, &said, &again, options.clone(), (&caller, hearing))?;
             }
         }
     }
@@ -1365,20 +1371,27 @@ pub(super) fn options(args: &[OsString]) -> Vec<OsString> {
 }
 
 /// Runs the program once, for a caller whose environment is `caller` and who
-/// hears of it through `news`: through authd, for what runs in the sandbox of
+/// hears of it as `hearing` says: through authd, for what runs in the sandbox of
 /// a person's app.
 fn start_once(
     found: &Found,
     said: &[Grant],
     choice: &Choice,
     args: Vec<OsString>,
-    (caller, news): (&[(String, String)], Option<&File>),
+    (caller, hearing): (&[(String, String)], Option<Hearing<'_>>),
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = chosen(&sealed, choice).map_err(fail)?;
-    if chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid()) {
-        return started::ask(found, choice, args, caller, news).map(Ended::With);
+    let by_authd =
+        chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid());
+    if hearing.is_some_and(|hearing| hearing.trace.is_some()) {
+        let boxed = by_authd && sealed.manifest.runtime != Runtime::Linux;
+        tracing::may(true, boxed).map_err(|why| fail(format!("{}: {why}", found.id)))?;
     }
+    if by_authd {
+        return started::ask(found, choice, args, caller, hearing).map(Ended::With);
+    }
+    let news = hearing.map(|hearing| hearing.to);
     start_chosen(found, said, (&sealed, &chosen), &args, By::itself(caller.to_vec(), news))
 }
 
@@ -1482,6 +1495,9 @@ fn start_chosen(
         }
         env.extend(first_window(&by.caller, by.windowless));
     }
+    env.extend(
+        by.developed.filter(|developed| developed.trace.is_next()).map(|_| tracing::setting()),
+    );
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
     // Opened before the sandbox takes its slots, as reading anything is.
@@ -1689,6 +1705,7 @@ pub(crate) mod sandbox {
     };
     use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::protocol::Answer;
+    use crate::bundles::tracing::{self, Tracing};
     use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
     use crate::signin::{self, Spares};
@@ -1734,19 +1751,28 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
-        let following = Following::of(plan);
+        let tracing = Tracing::of(plan)?;
+        // A process has one trace.
+        let following = if tracing.is_none() { Following::of(plan) } else { None };
         let spares = Spares::new(7).map_err(|e| format!("no slots: {e}"))?;
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number = build_and_start(plan, &slots, &links)?;
+        let number = build_and_start(plan, &slots, &links, tracing.as_ref())?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
             run.runs(&plan.sealed.manifest);
         }
-        let advice =
-            following.zip(trace).and_then(|(following, trace)| following.start(trace, number));
+        let (tracing, advice) = match (trace, tracing, following) {
+            (Some(trace), Some(tracing), _) => {
+                let started = tracing.start(trace, number);
+                let started = started.inspect_err(|err| eprintln!("bundle: no trace: {err}"));
+                (started.ok(), None)
+            }
+            (Some(trace), None, Some(following)) => (None, following.start(trace, number)),
+            _ => (None, None),
+        };
         // Only now: a connection taken while the spares were held could
         // land in one of their slots, which dropping them empties.
         if let Some(served) = plan.keyring {
@@ -1762,6 +1788,10 @@ pub(crate) mod sandbox {
             run.ended();
         }
         followed.ended(plan.run);
+        // The trace is whole before the app's end is said.
+        if let Some(tracing) = tracing {
+            tracing.ended(code);
+        }
         // All that was refused is said before the app's end is.
         let heard = advice.is_some_and(Listening::ended);
         if let Some(developed) = plan.developed.filter(|_| !heard) {
@@ -1921,6 +1951,7 @@ pub(crate) mod sandbox {
         plan: &Plan<'_>,
         s: &Slots,
         links: &[(String, Vec<u8>)],
+        tracing: Option<&Tracing>,
     ) -> Result<u64, String> {
         // Without the bypass right or control, whatever this program's
         // root has: the view acts for whoever runs it, as the owners and
@@ -2061,6 +2092,10 @@ pub(crate) mod sandbox {
                 shares.push((slot, startup::SLOT_FD_BASE + fd as u32));
             }
         }
+        if let Some(tracing) = tracing {
+            let marks = sysapi::kernel::slot_of(tracing.marks());
+            shares.push((marks, startup::SLOT_FD_BASE + tracing::MARKS));
+        }
         for (from, to) in shares {
             process::share(&SYS, s.child, from, to, Rights::ALL, 0)
                 .map_err(failed("giving it its capabilities".into()))?;
@@ -2079,9 +2114,12 @@ pub(crate) mod sandbox {
         let program = sys::slot_of(plan.program.as_raw_fd());
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
         // From its first call on, so before it starts.
-        if let Some(flags) = advice::followed(plan.developed)
-            && let Err(status) =
-                process::trace_new(&SYS, startup::SLOT_PROCESS, s.child, flags, s.trace)
+        let trace =
+            |flags| process::trace_new(&SYS, startup::SLOT_PROCESS, s.child, flags, s.trace);
+        if tracing.is_some() {
+            trace(tracing::FLAGS).map_err(failed("tracing it".into()))?;
+        } else if let Some(flags) = advice::followed(plan.developed)
+            && let Err(status) = trace(flags)
         {
             let why = sys::status_name(status.0);
             eprintln!("bundle: {}: what it is refused is not said: {why}", plan.path);

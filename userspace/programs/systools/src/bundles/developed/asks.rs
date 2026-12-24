@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a developer asks of an app through the environment of `bundle
-//! develop`, which DukUI reads (`dukui`'s `app::past`): that it keeps a
-//! recording of what enters it, that it begins with one, and that it opens
-//! its inspector.
+//! develop`, which DukUI reads (`dukui`'s `app::past` and `app::desktop`):
+//! that it keeps a recording of what enters it, that it begins with one,
+//! that it opens its inspector, and that it says when it first shows.
 //!
 //! The sandbox of an installed app is given none of it, whoever starts it
 //! with whatever environment: the app would write down what its person does
@@ -20,7 +20,7 @@ use crate::bundles::run::Sealed;
 /// one in the app's folder, wherever the app sees that.
 const REPLAY: &str = "DUKUI_REPLAY";
 /// Everything a developer asks.
-const ASKS: [&str; 4] = ["DUKUI_RECORD", "DUKUI_INSPECT", REPLAY, "DUKUI_REPLAY_TO"];
+const ASKS: [&str; 5] = ["DUKUI_RECORD", "DUKUI_INSPECT", REPLAY, "DUKUI_REPLAY_TO", "DUKUI_TELL"];
 
 /// What is asked of the app `found` in `caller`, the environment of who
 /// starts it.
@@ -65,16 +65,20 @@ mod tests {
             ("LD_PRELOAD", "/tmp/x.so"),
             ("DUKUI_REPLAY_TO", "12"),
             ("DUKUI_INSPECT", "1"),
+            ("DUKUI_TELL", "1"),
         ]);
         let asked = of(&found, &caller);
         let names: Vec<&str> = asked.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["DUKUI_RECORD", "DUKUI_REPLAY", "DUKUI_REPLAY_TO", "DUKUI_INSPECT"]);
+        let theirs =
+            ["DUKUI_RECORD", "DUKUI_REPLAY", "DUKUI_REPLAY_TO", "DUKUI_INSPECT", "DUKUI_TELL"];
+        assert_eq!(names, theirs);
         let sealed = opened(&found).unwrap();
         let theirs = [
             "DUKUI_RECORD=1",
             "DUKUI_REPLAY=/users/alex/applications/notes-dev/recording.jsonl",
             "DUKUI_REPLAY_TO=12",
             "DUKUI_INSPECT=1",
+            "DUKUI_TELL=1",
         ];
         assert_eq!(settings(&sealed, &asked), theirs);
         assert_eq!(settings(&sealed, &caller), theirs);

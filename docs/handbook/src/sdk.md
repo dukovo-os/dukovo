@@ -67,8 +67,10 @@ where words of its size need 4.5: #72767e is the nearest color that is enough
 ```
 
 A preview is a function that gives the app in a state worth seeing, with
-`#[dukui::preview]` on it. Give each window two or three: empty, with real
-content, and when something failed. In each of them the check looks for
+`#[dukui::preview]` on it, and `dukovo preview` shows it as you write it
+([Previews of DukUI apps](dukui-previews.md)). Give each window two or three:
+empty, with real content, and when something failed. In each of them the check
+looks for
 
 - words that are hard to see on what is behind them, or that are cut off
 - controls that have no name, that the keyboard does not reach, that are

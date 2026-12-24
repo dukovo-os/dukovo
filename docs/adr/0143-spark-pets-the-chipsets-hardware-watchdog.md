@@ -54,7 +54,9 @@ has a watchdog of its own (Phase 11e). Neither can be tested in QEMU.
   (`--watchdog <seconds>` on the kernel command line sets another, 0
   none), and pets it every third of that from its loop. A native boot
   program, which Spark waits for, runs before it starts the watchdog; a
-  POSIX one, which Spark watches as it supervises, runs with it.
+  POSIX one, which Spark watches as it supervises, runs with it. A pet does
+  not wait for a watchdog that is slow to take it, as a BMC's is (ADR
+  0661).
 - kdb pets a running watchdog about once a second while it waits for a
   command, since it stops the CPU Spark may need, and after a panic
   every CPU: whoever is at the debugger is not a hung machine.

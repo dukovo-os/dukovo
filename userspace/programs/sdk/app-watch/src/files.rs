@@ -31,6 +31,9 @@ const READ_MOST: u64 = 1 << 20;
 /// written this shortly before a look may be written again with the same
 /// time.
 const CLOCK_TICK: Duration = Duration::from_secs(2);
+/// How far the clock of the other systems' files is behind at most: each
+/// counts at the beat of its timer, which is 15.6 ms on Windows.
+const FINE_TICK: Duration = Duration::from_millis(20);
 
 /// What a file holds, as far as telling it from what it held before goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,9 +117,14 @@ impl Files {
     }
 
     /// Looks as [`Self::look`] does, and follows `followed` from here on. A
-    /// file that was not followed before is no change, and neither is one
+    /// file that was not followed before is no change, but for one that was
+    /// written after the time that `since` gives for it, and neither is one
     /// that is not from now on.
-    pub(crate) fn follow(&mut self, followed: Followed) -> Result<Vec<Change>> {
+    pub(crate) fn follow(
+        &mut self,
+        followed: Followed,
+        since: impl Fn(&Path) -> Option<SystemTime>,
+    ) -> Result<Vec<Change>> {
         // What changed of the files followed until now is told, and what
         // the others hold is learned.
         let known: BTreeSet<PathBuf> = self.held.keys().cloned().collect();
@@ -126,7 +134,10 @@ impl Files {
         changes.retain(|Change { path, .. }| {
             // One that is named by itself from now on was met by no walk.
             let was_met = before.holds(path) && !now.files.contains(path);
-            now.holds(path) && (known.contains(path) || was_met)
+            let written = self.held.get(path).and_then(|held| held.written);
+            let is_newer =
+                written.zip(since(path)).is_some_and(|(at, since)| may_be_since(at, since));
+            now.holds(path) && (known.contains(path) || was_met || is_newer)
         });
         Ok(changes)
     }
@@ -304,6 +315,26 @@ impl Followed {
     }
 }
 
+/// The time by the clock that gives the files in `folder` theirs. For a folder
+/// that is shared it is that of another computer.
+pub(crate) fn now_in(folder: &Path) -> SystemTime {
+    let file = folder.join(format!("dukovo-clock.{}", std::process::id()));
+    let written = std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(&file, []))
+        .and_then(|()| std::fs::metadata(&file)?.modified());
+    let _ = std::fs::remove_file(&file);
+    written.unwrap_or_else(|_| SystemTime::now())
+}
+
+/// Whether a file with the time `written` may have been written `since` that
+/// time, by a clock that may be behind.
+fn may_be_since(written: SystemTime, since: SystemTime) -> bool {
+    let after = written.duration_since(SystemTime::UNIX_EPOCH);
+    let counts_seconds = after.is_ok_and(|after| after.subsec_nanos() == 0);
+    let tick = if counts_seconds { CLOCK_TICK } else { FINE_TICK };
+    written.checked_add(tick).is_none_or(|last| last > since)
+}
+
 /// What the file at `path` holds, whose size and time are as given.
 fn read(path: &Path, size: u64, written: Option<SystemTime>) -> Content {
     let sum = || -> io::Result<Content> {
@@ -444,12 +475,42 @@ mod tests {
             files: vec![folder.path().join("Cargo.toml")],
             not: Vec::new(),
         };
-        let changes = files.follow(more).unwrap();
+        let changes = files.follow(more, |_| None).unwrap();
         assert_eq!(names(&folder, &changes), ["app/main.rs", "app/more.rs"]);
         folder.write("part/lib.rs", "two");
         folder.write("Cargo.toml", "two");
         assert_eq!(names(&folder, &files.look().unwrap()), ["Cargo.toml", "part/lib.rs"]);
         assert!(files.folders().contains(folder.path()), "for the file in it");
+    }
+
+    #[test]
+    fn what_was_written_since_a_time_is_a_change_though_it_was_not_followed() {
+        let folder = Scratch::new("files-since");
+        folder.write("app/main.rs", "one");
+        let since = SystemTime::now();
+        let write = |file: &str, written: SystemTime| {
+            folder.write(file, "one");
+            let file = File::options().write(true).open(folder.at(file)).unwrap();
+            file.set_modified(written).unwrap();
+        };
+        write("old", since - Duration::from_secs(1));
+        write("new", since + Duration::from_secs(1));
+        let mut files =
+            Files::new(Followed { folders: vec![folder.at("app")], ..Followed::default() })
+                .unwrap();
+        let named = vec![folder.at("old"), folder.at("new")];
+        let named = Followed { files: named, ..files.followed().clone() };
+        let changes = files.follow(named, |_| Some(since)).unwrap();
+        assert_eq!(names(&folder, &changes), ["new"]);
+        assert!(changes[0].before.is_none() && changes[0].after.is_some());
+    }
+
+    #[test]
+    fn a_files_clock_may_be_behind_by_as_much_as_it_counts_in() {
+        let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        assert!(may_be_since(at(10_250), at(10_260)) && !may_be_since(at(10_250), at(10_280)));
+        assert!(may_be_since(at(10_000), at(11_900)) && !may_be_since(at(10_000), at(12_100)));
+        assert!(may_be_since(at(10_250), at(9_000)));
     }
 
     #[test]
@@ -467,7 +528,7 @@ mod tests {
             files: Vec::new(),
             not: vec![folder.at("app/other")],
         };
-        assert_eq!(names(&folder, &files.follow(less).unwrap()), ["app/main.rs"]);
+        assert_eq!(names(&folder, &files.follow(less, |_| None).unwrap()), ["app/main.rs"]);
     }
 
     #[test]
@@ -506,7 +567,7 @@ mod tests {
         }
         assert_eq!(*files.folders(), [folder.at("a"), folder.at("app")].into());
         let named = Followed { files: vec![folder.at("app/b/more.rs")], ..app };
-        assert_eq!(files.follow(named).unwrap(), [], "it is no new file");
+        assert_eq!(files.follow(named, |_| None).unwrap(), [], "it is no new file");
         assert!(files.folders().contains(&folder.at("b")));
         assert!(!files.met(&folder.at("app/b/more.rs")), "it is followed by its name");
         folder.write("b/more.rs", "two");

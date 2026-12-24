@@ -18,6 +18,17 @@
 //! reach its types through `dukui`.
 #![forbid(unsafe_code)]
 
+/// Runs a statement in measuring builds alone, so that no other build pays
+/// for a count.
+macro_rules! measure {
+    ($counted:expr) => {
+        #[cfg(feature = "measure")]
+        {
+            $counted;
+        }
+    };
+}
+
 pub mod color;
 pub mod compose;
 pub mod damage;
@@ -32,11 +43,14 @@ pub mod icon;
 pub mod image;
 pub mod kept;
 pub mod layer;
+#[cfg(feature = "measure")]
+pub mod measure;
 pub mod motion;
 pub mod painter;
 pub mod picture;
 pub mod scene;
 pub mod stroke;
 pub mod tiles;
+pub mod tuning;
 #[cfg(feature = "testing")]
 pub mod words;

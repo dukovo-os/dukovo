@@ -62,6 +62,7 @@
   .svc-tbl th[scope="row"] { display: block; padding: .286rem .571rem; border: 0; }
   .svc-tbl td:empty { display: none; }
   .svc-filter .field { flex-basis: 100%; max-width: none; }
+  .svc-filter .input { height: 3.143rem; }
   .svc-actions, .svc-action { align-items: stretch; width: 100%; }
   .svc-actions .btn, .svc-action .btn { width: 100%; }
   .svc-boot { min-height: 3.143rem; }

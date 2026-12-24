@@ -4,9 +4,9 @@
 //! The record of hardware errors (`/kernel/ras`, ADR 0662): the last
 //! [`radix_mca::record::RING_ENTRIES`] errors reported, by the CPUs'
 //! machine-check banks ([`crate::mce`]), the firmware ([`crate::apei`])
-//! or PCIe devices, with the counts of them by severity, by kind and by
-//! memory device and processor package, and how much of the log they may
-//! take.
+//! or PCIe devices, and the last serious ones of those before them, with
+//! the counts of them by severity, by kind and by memory device and
+//! processor package, and how much of the log they may take.
 //!
 //! Every error is recorded and counted. The log is limited to
 //! [`radix_mca::record::LOGGED_PER_WINDOW`] lines a minute for each part
@@ -71,6 +71,9 @@ pub const KEY_BANK: u64 = 1 << 32;
 pub const KEY_FIRMWARE: u64 = 2 << 32;
 /// A PCIe function, by its segment, bus, device and function.
 pub const KEY_PCIE: u64 = 3 << 32;
+/// A PCIe port, as [`KEY_PCIE`] has it, for what the log says of it that is
+/// no error of its own.
+pub const KEY_PORT: u64 = 4 << 32;
 
 /// An error to record.
 pub struct Report<'a> {
@@ -139,6 +142,13 @@ pub fn record(report: &Report<'_>) -> Log {
     });
     let log = record.limit.check(key, now);
     if report.severity.corrected() { log } else { Log::Line { left_out: 0, over: Minutes(1) } }
+}
+
+/// Whether the log should have a line that is about the part `key` (a `KEY_`
+/// constant with its number) and that stands for no error of the record.
+pub fn limit(key: u64) -> Log {
+    let now = sched::now_ns();
+    RECORD.lock_irq().limit.check(key, now)
 }
 
 /// The memory errors reported by anything but the machine-check banks:

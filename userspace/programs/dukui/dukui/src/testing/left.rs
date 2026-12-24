@@ -10,8 +10,9 @@ use std::{env, thread};
 
 use dukui_render::kept::{FOLDER, Kind};
 
-/// The file Cargo marks its `target` with.
-const MARK: &str = "CACHEDIR.TAG";
+/// The files of Cargo by which its `target` is known. It writes the first
+/// only into a `target` that it made itself, and the second at each build.
+const MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
 
 /// The folder for what is left of `kind`.
 pub(super) fn folder(kind: Kind) -> PathBuf {
@@ -32,7 +33,8 @@ fn all() -> PathBuf {
 
 /// Cargo's `target`, which `program` is in.
 fn target_of(program: &Path) -> Option<&Path> {
-    program.ancestors().skip(1).find(|folder| folder.join(MARK).is_file())
+    let is_target = |folder: &&Path| MARKS.iter().any(|mark| folder.join(mark).is_file());
+    program.ancestors().skip(1).find(is_target)
 }
 
 /// The name of the test that runs, with its modules before it.
@@ -52,6 +54,12 @@ mod tests {
         let folder = folder(Kind::Recordings);
         assert_eq!(folder, target.join("dukovo").join("recordings").join("dukui"));
         assert_eq!(target_of(Path::new("/bin/app")), None);
+        // Somebody else made this one before Cargo built into it.
+        let made = env::temp_dir().join(format!("dukui-left-{}", std::process::id()));
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join(MARKS[1]), "{}").unwrap();
+        assert_eq!(target_of(&made.join("debug/deps/app")), Some(made.as_path()));
+        std::fs::remove_dir_all(&made).unwrap();
         assert!(test().ends_with("what_a_test_leaves_is_in_cargos_target_by_its_crate"));
     }
 }

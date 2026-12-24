@@ -127,7 +127,8 @@ test('the age of a disk is in years and months, then months, days and hours', ()
   assert.equal(ageWords(8766), '1 year powered on (8,766 hours)');
   assert.equal(ageWords(2000), '3 months powered on (2,000 hours)');
   assert.equal(ageWords(100), '4 days powered on (100 hours)');
-  assert.equal(ageWords(12), '12 hours powered on (12 hours)');
+  assert.equal(ageWords(12), '12 hours powered on');
+  assert.equal(ageWords(1), '1 hour powered on');
   assert.equal(ageWords(null), null);
   assert.equal(ageWords(-1), null);
 });

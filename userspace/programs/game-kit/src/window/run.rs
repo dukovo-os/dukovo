@@ -172,14 +172,13 @@ impl Run {
     /// end. `due` is when the game next has something to do.
     fn wait(&mut self, due: Option<Instant>) -> Result<(), Failed> {
         let next = sooner(due, self.search.as_ref().map(Search::due));
-        let timeout = next.map(|next| next.saturating_duration_since(Instant::now()));
         let sends = if self.full { POLLIN | POLLOUT } else { POLLIN };
         let ready = {
             let mut waited = [
                 PollFd::new(self.stop.as_fd(), POLLIN),
                 PollFd::optional(self.desktop.as_ref().map(Desktop::waited), sends),
             ];
-            match poll::poll(&mut waited, timeout) {
+            match poll::poll_until(&mut waited, next) {
                 Ok(_) => [waited[0].revents(), waited[1].revents()],
                 // A signal: what it says is in its pipe, for the next wait.
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(()),

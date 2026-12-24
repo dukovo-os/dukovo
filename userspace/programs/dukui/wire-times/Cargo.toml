@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "wire-times"
+description = "A relay between apps and their window server that says when each key, motion, wheel step and size went to an app and when the commit that answers it came back, on Dukovo and on Linux, for any toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The event poll waits for on the listening socket.
+libc = "0.2.191"
+# The descriptors that go along the sockets, the monotonic clock the times
+# are on, and poll.
+sysapi = { path = "../../sysapi" }
+
+[lints]
+workspace = true

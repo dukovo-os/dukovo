@@ -90,6 +90,8 @@ app's name, version and SDK.
 	One of which only words and pictures changed reads them and runs on.
 	Code that does not build says what is wrong and leaves the app as it
 	is. Ctrl+C ends it, with what the app was refused in all its starts.
+	*Make a Test of This* in the app's inspector writes a test that begins
+	at the chosen step, with its recording in _tests/recordings/_.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.
@@ -135,10 +137,42 @@ app's name, version and SDK.
 	no Fluent file holds, and for what would keep the app from being packed
 	or installed. Then it shows every preview in each theme, size and
 	language, and says what a person could not read, reach or make out.
-	*dukovo-check*(7) has every rule. *--fix* corrects what has one right answer, and says each
-	change before it makes it. *--sarif* writes the findings as SARIF, with
-	the paths that the files have in the Git repository, and code hosts show
-	them beside the code.
+	*dukovo-check*(7) has every rule. *--fix* corrects what has one right
+	answer, and says each change before it makes it. *--sarif* writes the
+	findings as SARIF, with the paths that the files have in the Git
+	repository, and code hosts show them beside the code.
+
+*trace* [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--profile trace*] [*--data*] [*--summary*] [*--save* _file_] [*--export chrome*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_]
+	Runs the app as *run* does, taking the place of one that runs, and
+	writes down each call it makes of the system: when, on which thread,
+	how long it took and waited, and the line of the app's code it came
+	from. Beside them are the app's commands, its views, layouts and
+	frames, and the spans it marks itself with *dukui::span!*. When the app
+	has ended, by itself, by its window or by Ctrl+C, a window shows all of
+	that along the time, with the frames that came late and why. *Trace
+	again* in it runs the app once more.
+
+	The names of files and services and the addresses the app reached are
+	in a trace. What it read and wrote is not: it is left out where the
+	calls are written down, and *--data* asks for the first bytes of each.
+	The app is slower for being watched, and the trace says by how much.
+
+	An app is built as *run* builds it. *--profile trace* builds it as
+	*pack* does, with the marks and the lines of its code: that shows how
+	long things take in what others get. The other options are those of
+	*run*. Only an app that runs from its folder is traced, never one that is
+	installed.
+
+	*--summary* prints the ten calls that took longest and each late frame
+	with what held it up, *--save* writes the trace to _file_, and *--export
+	chrome* writes it as JSON that _https://ui.perfetto.dev_ opens, to the
+	file of *--save* or to _name_-trace.json in this folder. With any of them
+	no window opens. The exit status is about the trace, and not about how
+	the app ended.
+
+*trace* _file_ [*--summary*] [*--save* _file_] [*--export chrome*]
+	Shows the trace in _file_, which *--save* wrote, here or on another
+	computer.
 
 *replay* _file_ [*--to* _step_] [*--on* _machine_] [*--machine*]
 	Builds the app and starts it as it stood at the end of the recording
@@ -430,7 +464,8 @@ _target/dukovo/_
 	What a build and the runs leave: _advice.json_, which says what the
 	app was refused and which permissions its last runs used, the reports
 	of runs that ended badly, the pictures that differed in the last tests,
-	the recordings of tests that failed as they explored, and in _packed/_
+	the recordings of tests that failed as they explored, the last trace
+	(_latest.dktrace_), and in _packed/_
 	the manifest of the version last packed and what it weighs.
 
 _~/.local/share/dukovo_
@@ -489,6 +524,13 @@ A permission and a second language:
 ```
 dukovo permissions add network.outbound --why "Syncs your notes."
 dukovo words add de
+```
+
+What held the app up, and the same for a report of a fault:
+
+```
+dukovo trace --summary
+dukovo trace --save slow.dktrace
 ```
 
 A first version for everybody, and the next one:

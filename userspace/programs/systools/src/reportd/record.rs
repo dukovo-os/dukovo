@@ -46,8 +46,8 @@ pub struct Record {
     pub fp: u64,
     /// The program's path, if the kernel knew it whole.
     pub path: Option<String>,
-    /// The resource domain it ran in: a service's processes run in one
-    /// named after the service.
+    /// The path of the resource domain it ran in: `services/NAME` for a
+    /// service's process.
     pub domain: String,
     pub mappings: Vec<Mapping>,
     /// The stack's bytes from `sp` up.
@@ -177,7 +177,7 @@ impl Record {
 }
 
 /// The mappings `bytes` holds, one after another and nothing else.
-fn mappings_of(bytes: &[u8]) -> Vec<Mapping> {
+pub fn mappings_of(bytes: &[u8]) -> Vec<Mapping> {
     let (wires, _) = bytes.as_chunks::<{ Wire::SIZE }>();
     wires
         .iter()
@@ -255,18 +255,26 @@ pub fn encode(record: &Record) -> Vec<u8> {
     put(Header::OFFSET_PATH, path);
     put(Header::OFFSET_DOMAIN_LEN, &(record.domain.len() as u32).to_le_bytes());
     put(Header::OFFSET_DOMAIN, record.domain.as_bytes());
-    for (i, mapping) in record.mappings.iter().enumerate() {
-        let at = Header::SIZE + i * Wire::SIZE;
-        put(at + Wire::OFFSET_START, &mapping.start.to_le_bytes());
-        put(at + Wire::OFFSET_END, &mapping.end.to_le_bytes());
-        put(at + Wire::OFFSET_OFFSET, &mapping.offset.to_le_bytes());
-        let (flags, path) = path_of(mapping.path.as_deref());
-        put(at + Wire::OFFSET_PATH_FLAGS, &flags.to_le_bytes());
-        put(at + Wire::OFFSET_PATH_LEN, &(path.len() as u32).to_le_bytes());
-        put(at + Wire::OFFSET_PATH, path);
-    }
+    put(Header::SIZE, &encode_mappings(&record.mappings));
     let stack_at = Header::SIZE + record.mappings.len() * Wire::SIZE;
     put(stack_at, &record.stack);
+    bytes
+}
+
+/// `mappings` one after another, as the kernel lays them out.
+#[cfg(test)]
+pub fn encode_mappings(mappings: &[Mapping]) -> Vec<u8> {
+    let mut bytes = vec![0u8; mappings.len() * Wire::SIZE];
+    for (wire, mapping) in bytes.chunks_mut(Wire::SIZE).zip(mappings) {
+        let mut put = |at: usize, value: &[u8]| wire[at..at + value.len()].copy_from_slice(value);
+        put(Wire::OFFSET_START, &mapping.start.to_le_bytes());
+        put(Wire::OFFSET_END, &mapping.end.to_le_bytes());
+        put(Wire::OFFSET_OFFSET, &mapping.offset.to_le_bytes());
+        let (flags, path) = path_of(mapping.path.as_deref());
+        put(Wire::OFFSET_PATH_FLAGS, &flags.to_le_bytes());
+        put(Wire::OFFSET_PATH_LEN, &(path.len() as u32).to_le_bytes());
+        put(Wire::OFFSET_PATH, path);
+    }
     bytes
 }
 
@@ -307,7 +315,7 @@ mod tests {
             sp: 0x7fff_0000,
             fp: 0x7fff_0010,
             path: Some("/system/tests/report/crash-test".into()),
-            domain: "crash-test".into(),
+            domain: "services/crash-test".into(),
             mappings: vec![Mapping {
                 start: 0x10_0000,
                 end: 0x20_0000,

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use radix_abi::capability::Rights;
 use radix_abi::process::{Credentials, ExecFilterFlags, LimitKind, NamespaceKind};
+use radix_abi::resource_domain::IO_WEIGHT_DEFAULT;
 use radix_abi::startup;
 
 use super::layout::{Attach, Entry, Kind, Layout, Look, Source};
@@ -24,8 +25,9 @@ pub(crate) struct Fake {
     next: u32,
     /// The call, by its first word, that fails.
     pub(crate) failing: Option<&'static str>,
-    /// The paths `open_program` finds.
+    /// The paths `open_program` finds, and those it refuses.
     programs: BTreeSet<String>,
+    refused: BTreeSet<String>,
     /// The places a space has, which `places` says.
     links: Vec<Link>,
     /// How many `publish` calls succeed before the next one fails.
@@ -36,6 +38,8 @@ pub(crate) struct Fake {
     /// `cpu_cap` and `cpu_sets` say.
     cap: CpuCap,
     sets: (Vec<u8>, u64),
+    /// The disk weight and rates it has, which `io` says.
+    io: (u32, [u64; 4]),
     /// The state linuxd describes, as JSON.
     pub(crate) linuxd_state: serde_json::Value,
     /// Why linuxd refuses an `adopt`, if it does.
@@ -47,7 +51,8 @@ pub(crate) struct Fake {
 impl Fake {
     pub(crate) fn new() -> Fake {
         let linuxd_state = serde_json::json!({"version": 1, "netlink": {"last": 0, "sockets": {}}});
-        Fake { next: 1000, linuxd_state, ..Fake::default() }
+        let io = (IO_WEIGHT_DEFAULT, [NO_LIMIT; 4]);
+        Fake { next: 1000, linuxd_state, io, ..Fake::default() }
     }
 
     pub(crate) fn call(&mut self, words: String) -> Result<(), Failed> {
@@ -123,8 +128,15 @@ impl Spaces for Fake {
             port.container
         ))
     }
-    fn unpublish(&mut self, space: u32, protocol: Protocol, host: u16) -> Result<(), Failed> {
-        self.call(format!("unpublish {space} {} {host}", protocol.name()))
+    fn unpublish(
+        &mut self,
+        space: u32,
+        protocol: Protocol,
+        host: u16,
+        address: Option<IpAddr>,
+    ) -> Result<(), Failed> {
+        let address = address.map_or(String::new(), |address| format!(" on {address}"));
+        self.call(format!("unpublish {space} {} {host}{address}", protocol.name()))
     }
     fn make_segment(&mut self, spec: &SegmentSpec) -> Result<u32, Failed> {
         self.make(format!("make_segment {}", spec.name))
@@ -168,6 +180,16 @@ impl System for Fake {
         pages: u64,
     ) -> Result<u32, Failed> {
         self.make(format!("create_domain {parent} {name} {weight} {pages}"))
+    }
+    fn set_weight(&mut self, domain: u32, weight: u32) -> Result<(), Failed> {
+        self.call(format!("set_weight {domain} {weight}"))
+    }
+    fn set_memory_limit(&mut self, domain: u32, pages: u64) -> Result<(), Failed> {
+        self.call(format!("set_memory_limit {domain} {pages}"))
+    }
+    fn io(&mut self, domain: u32) -> Result<(u32, [u64; 4]), Failed> {
+        self.call(format!("io {domain}"))?;
+        Ok(self.io)
     }
     fn set_threads(&mut self, domain: u32, limit: u32) -> Result<(), Failed> {
         self.call(format!("set_threads {domain} {limit}"))
@@ -229,8 +251,8 @@ impl System for Fake {
     fn map_owners(&mut self, tree: u32, map: u32) -> Result<u32, Failed> {
         self.make(format!("map_owners {tree} {map}"))
     }
-    fn memory_filesystem(&mut self, of: u32) -> Result<u32, Failed> {
-        self.make(format!("memory_filesystem {of}"))
+    fn memory_filesystem(&mut self, of: u32, size: u64, domain: u32) -> Result<u32, Failed> {
+        self.make(format!("memory_filesystem {of} size={size} domain={domain}"))
     }
 
     fn pts_instance(&mut self, of: u32) -> Result<u32, Failed> {
@@ -242,6 +264,8 @@ impl System for Fake {
     fn open_program(&mut self, from: u32, path: &str) -> Result<Option<u32>, Failed> {
         if self.programs.contains(path) {
             self.make(format!("open_program {from} {path}")).map(Some)
+        } else if self.refused.contains(path) {
+            Err("permission denied".into())
         } else {
             self.call(format!("open_program {from} {path} missing")).map(|()| None)
         }
@@ -249,8 +273,8 @@ impl System for Fake {
     fn make_endpoint(&mut self) -> Result<u32, Failed> {
         self.make("make_endpoint")
     }
-    fn serve_fuse(&mut self, connection: u32) -> Result<u32, Failed> {
-        self.make(format!("serve_fuse {connection}"))
+    fn serve_fuse(&mut self, connection: u32, map: u32) -> Result<u32, Failed> {
+        self.make(format!("serve_fuse {connection} {map}"))
     }
     fn make_view(&mut self, of: u32) -> Result<u32, Failed> {
         self.make(format!("make_view {of}"))
@@ -258,12 +282,20 @@ impl System for Fake {
     fn attach(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach {view} {at} {what}"))
     }
-    fn attach_folder(&mut self, view: u32, at: &str, what: u32) -> Result<bool, Failed> {
+    fn attach_folder(
+        &mut self,
+        view: u32,
+        at: &str,
+        what: u32,
+        under: bool,
+    ) -> Result<bool, Failed> {
         if self.views_own.contains(at) {
             self.call(format!("views_own {view} {at} {what}"))?;
             return Ok(false);
         }
-        self.attach(view, at, what).map(|()| true)
+        let attached =
+            if under { self.attach_under(view, at, what) } else { self.attach(view, at, what) };
+        attached.map(|()| true)
     }
     fn attach_under(&mut self, view: u32, at: &str, what: u32) -> Result<(), Failed> {
         self.call(format!("attach_under {view} {at} {what}"))
@@ -329,7 +361,16 @@ impl System for Fake {
         self.call(format!("local_number {numbers} {machine}"))?;
         Ok(machine - 5000 - 990)
     }
-    fn exec(&mut self, child: u32, program: u32, block: &[u8]) -> Result<(), Failed> {
+    fn exec(
+        &mut self,
+        child: u32,
+        program: u32,
+        block: &[u8],
+        umask: Option<u32>,
+    ) -> Result<(), Failed> {
+        if let Some(mask) = umask {
+            self.call(format!("umask {mask:03o}"))?;
+        }
         // The block's strings, NUL-ended after a header of 16 bytes.
         let strings: Vec<String> = block[16..]
             .split(|&byte| byte == 0)
@@ -405,13 +446,13 @@ fn layout() -> Layout {
         attaches: vec![
             under("/", Source::Rootfs(String::new())),
             attach("/usr", Source::Rootfs("usr".into()), true, true),
-            under("/dev", Source::Memory),
+            under("/dev", Source::Memory { size: 65536 << 10 }),
             attach("/proc", Source::Linuxd("proc".into()), true, true),
             attach("/dev/null", Source::Person("/devices/null".into()), true, false),
             attach("/dev/shm", Source::Ipc, true, true),
             attach("/dev/pts", Source::Pts, true, true),
-            attach("/tmp", Source::Memory, true, true),
-            attach("/usr/lib", Source::Memory, false, true),
+            attach("/tmp", Source::Memory { size: 0 }, true, true),
+            attach("/usr/lib", Source::Memory { size: 0 }, false, true),
             attach("/dev/fd", Source::Link("/proc/self/fd".into()), true, false),
             attach(
                 "/devices",
@@ -539,11 +580,16 @@ const JOINED: Joined = Joined {
 /// Process 1's descriptors, as `create` sends them to the keeper.
 const FIRST_FDS: [(u32, u32); 4] = [(64, 0), (65, 1), (66, 2), (67, 3)];
 
+/// A filter of two instructions and no flags.
+fn filter() -> Filter {
+    Filter { program: vec![0; 16], flags: ExecFilterFlags::NONE }
+}
+
 /// Process 1 as the keeper makes it from `plan` with `filter`, failing at
 /// `failing`: what came of it, and the fake's record.
 fn first_of(
     plan: &Plan,
-    filter: Option<&[u8]>,
+    filter: Option<&Filter>,
     failing: Option<&'static str>,
 ) -> (Result<Made, String>, Fake) {
     let mut fake = Fake::new();
@@ -585,9 +631,50 @@ fn a_folder_that_is_a_views_own_is_attached_entry_by_entry() {
     assert!(fake.all(&format!("attach {view} system ")).is_empty());
 }
 
+#[test]
+fn a_views_own_folder_with_places_beneath_it_gives_its_other_entries() {
+    let place = |at: &str, source, under| Attach {
+        at: at.into(),
+        source,
+        write: true,
+        folder: true,
+        under,
+    };
+    let commands = Source::Within { folder: "/system".into(), path: "commands".into() };
+    let attaches = [
+        place("/host", Source::Person("/system".into()), true),
+        place("/host/commands", commands, true),
+        place("/host/commands/hidden", Source::Memory { size: 0 }, false),
+    ];
+    let mut fake = Fake::new();
+    fake.views_own.insert("host".into());
+    attach_all(&mut fake, 9, &attaches, &sources(false), &Listing).unwrap();
+    // The folder of a place is the layout's, under it, and attached once.
+    let order: Vec<usize> = [
+        "views_own 9 host ",
+        "attach 9 host/motd ",
+        "attach_link 9 host/current commands",
+        "attach_under 9 host/commands ",
+        "attach 9 host/commands/hidden ",
+    ]
+    .map(|call| fake.at(call))
+    .to_vec();
+    assert!(order.is_sorted(), "{:#?}", fake.calls);
+    assert!(!fake.has("attach 9 host/commands "), "{:#?}", fake.calls);
+}
+
 /// The person's root in slot 5, opened from `by_parts`.
 fn sources(by_parts: bool) -> Sources {
-    Sources { rootfs: None, person: 5, by_parts, fs_root: 0, memory: 0, ipc: 0, processes: 0 }
+    Sources {
+        rootfs: None,
+        person: 5,
+        by_parts,
+        fs_root: 0,
+        memory: 0,
+        domain: 0,
+        ipc: 0,
+        processes: 0,
+    }
 }
 
 #[test]
@@ -656,7 +743,7 @@ fn a_place_within_a_folder_is_opened_from_the_folder() {
 }
 
 #[test]
-fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
+fn the_domain_is_named_for_the_id_with_the_plans_limits() {
     let linux = ALL.replace(
         r#""namespaces""#,
         r#""resources": {"memory": {"limit": 67108864}, "pids": {"limit": 32},
@@ -664,13 +751,13 @@ fn the_domain_is_named_for_the_id_cut_to_23_bytes_with_the_plans_limits() {
     );
     let (result, fake) = assembled(&plan_of(ROOT_SHELL, &linux, ""), None);
     result.unwrap();
-    let domain =
-        format!("create_domain {} 0123456789abcdef0123456 100 16384", startup::SLOT_DOMAIN);
+    let name = domain_name("/system/state/hull/1000", ID);
+    let domain = format!("create_domain {} {name} 100 16384", startup::SLOT_DOMAIN);
     assert_eq!(fake.calls[0], format!("{domain} -> 1000"));
     // 32 of the container's own, and linuxd's.
     assert_eq!(fake.calls[1], format!("set_threads 1000 {}", 32 + sysapi::domain::LINUXD_THREADS));
     let no = u64::MAX;
-    assert_eq!(fake.calls[2], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
+    assert_eq!(fake.calls[3], format!("set_io 1000 4950 [{no}, {no}, {no}, {no}]"));
 }
 
 /// The calls `create` makes for a plan whose `linux.resources` is `resources`.
@@ -764,7 +851,7 @@ fn the_spaces_are_made_from_the_plan() {
 
 #[test]
 fn process_1_joins_the_spaces_before_its_filter_and_credentials() {
-    let (made, fake) = first_of(&plan(), Some(&[0u8; 16]), None);
+    let (made, fake) = first_of(&plan(), Some(&filter()), None);
     let first = made.unwrap().slot;
     let order = [
         format!("join {first} 91"),
@@ -908,7 +995,7 @@ fn a_process_with_a_terminal_leads_a_session_on_it() {
 fn every_process_joins_the_ipc_and_cgroup_files_after_its_numbers() {
     let joined = Joined { ipc: Some(96), cgroup: Some(97), ..JOINED };
     let mut fake = Fake::new();
-    let made = make_process(&mut fake, &joined, &plan().process, Some(&[0u8; 16]), &FIRST_FDS);
+    let made = make_process(&mut fake, &joined, &plan().process, Some(&filter()), &FIRST_FDS);
     let first = made.unwrap().slot;
     // A join of the numbers makes the process's record whole, so those of
     // the files come after it; then the network, and the filter.
@@ -960,7 +1047,9 @@ fn linuxd_starts_in_the_domain_with_its_slots_before_the_view_is_built() {
     let made = &fake.calls[fake.at("create_process_in")];
     let domain = made.split_whitespace().nth(1).unwrap();
     assert!(fake.at(&format!("set_server {domain} {linuxd}")) < exec);
-    let fs_root = fake.made("serve_fuse 70");
+    // Its files' owners are the container's ids.
+    let users = fake.made("make_user_map");
+    let fs_root = fake.made(&format!("serve_fuse 70 {users}"));
     assert!(fake.at(&format!("open {fs_root} proc")) > exec);
     assert!(fake.has(&format!("share {linuxd} 70 {} ", startup::SLOT_FD_BASE + 3)));
     assert!(fake.has(&format!("share {linuxd} {fs_root} {} ", startup::SLOT_FD_BASE + 4)));
@@ -1056,6 +1145,24 @@ fn each_place_is_opened_from_its_source_and_attached() {
     let memory = fake.calls[lib - 3].rsplit(' ').next().unwrap().to_string();
     assert!(fake.calls[lib - 3].starts_with("memory_filesystem"));
     assert!(fake.calls[lib - 2].starts_with(&format!("narrow {memory} read")));
+}
+
+#[test]
+fn memory_filesystems_are_the_containers_to_pay_for_and_as_large_as_its_file_says() {
+    let mounts = r#", "mounts": [
+        {"destination": "/dev/shm", "type": "tmpfs", "source": "shm", "options": ["size=64m"]}]"#;
+    let (result, fake) = assembled(&plan_of(ROOT_SHELL, ALL, mounts), None);
+    result.unwrap();
+    let base = fake.made(&format!("narrow {} given", startup::SLOT_ROOT));
+    let domain = fake.made("create_domain");
+    let made: Vec<_> = fake
+        .all("memory_filesystem ")
+        .into_iter()
+        .map(|call| call.rsplit_once(" ->").unwrap().0.to_string())
+        .collect();
+    let of = |size: u64| format!("memory_filesystem {base} size={size} domain={domain}");
+    // /dev/shm, which is made first, then /dev, /tmp and the masked folder.
+    assert_eq!(made, [of(64 << 20), of(65536 << 10), of(0), of(0)]);
 }
 
 #[test]
@@ -1182,8 +1289,9 @@ fn the_filter_takes_no_new_privs_only_when_the_process_asks() {
 
 #[test]
 fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
-    let filter = [0u8; 16];
+    let filter = Filter { flags: ExecFilterFlags::LOG, ..filter() };
     for (asked, flags) in [("false", 0), ("true", NO_NEW_PRIVS.0)] {
+        let with_log = flags | ExecFilterFlags::LOG.0;
         let process = format!(
             r#"{{"cwd": "/", "args": ["sh"], "user": {{"uid": 5}},
                 "noNewPrivileges": {asked}}}"#
@@ -1191,13 +1299,19 @@ fn process_1_and_an_exec_are_given_no_new_privs_as_no_new_privileges_says() {
         let plan = plan_of(&process, ALL, "");
         let (made, fake) = first_of(&plan, Some(&filter), None);
         let first = made.unwrap().slot;
-        assert!(fake.has(&format!("exec_filter {first} 16 {flags}")), "{:#?}", fake.calls);
+        assert!(fake.has(&format!("exec_filter {first} 16 {with_log}")), "{:#?}", fake.calls);
+        // Without a profile, no_new_privs comes with a filter that allows
+        // every call, of one instruction.
+        let (made, fake) = first_of(&plan, None, None);
+        let bare = format!("exec_filter {} 8 {flags}", made.unwrap().slot);
+        assert_eq!(fake.has(&bare), asked == "true", "{:#?}", fake.calls);
+        assert_eq!(fake.has("exec_filter"), asked == "true", "{:#?}", fake.calls);
         let mut fake = Fake::new();
         fake.programs.insert("/bin/sh".into());
         let joined = Joined { host: None, ..JOINED };
         exec_process(&mut fake, &joined, &plan.process, Some(&filter), &[]).unwrap();
         let child = fake.made("create_process_in");
-        assert!(fake.has(&format!("exec_filter {child} 16 {flags}")), "{:#?}", fake.calls);
+        assert!(fake.has(&format!("exec_filter {child} 16 {with_log}")), "{:#?}", fake.calls);
     }
 }
 
@@ -1220,13 +1334,42 @@ fn the_program_is_execed_from_the_first_path_that_has_it() {
         args: vec!["sh".into(), "-c".into(), "true".into()],
         env: vec!["PATH=/usr/bin:/bin".into()],
         cwd: "/".into(),
+        umask: 0o077,
     };
     exec_in_view(&mut fake, 5, 6, &program).unwrap();
     assert!(fake.has("open_program 5 /usr/bin/sh missing"));
     let exec = &fake.calls[fake.at("exec 6 ")];
     assert!(exec.ends_with("sh -c true PATH=/usr/bin:/bin / /bin/sh"), "{exec}");
+    assert_eq!(fake.at("umask 077") + 1, fake.at("exec 6 "));
     let mut empty = Fake::new();
     assert_eq!(exec_in_view(&mut empty, 5, 6, &program).unwrap_err(), not_found("sh"));
+}
+
+#[test]
+fn a_search_in_path_goes_on_past_what_cannot_be_run_and_a_path_is_refused_as_it_is() {
+    let mut fake = Fake::new();
+    fake.refused.insert("/usr/bin/sh".into());
+    fake.programs.insert("/bin/sh".into());
+    let mut program = Program {
+        args: vec!["sh".into()],
+        env: vec!["PATH=/usr/bin:/bin".into()],
+        cwd: "/".into(),
+        umask: 0o022,
+    };
+    exec_in_view(&mut fake, 5, 6, &program).unwrap();
+    assert!(fake.calls[fake.at("exec 6 ")].ends_with("/bin/sh"), "{:#?}", fake.calls);
+    fake.programs.clear();
+    assert_eq!(exec_in_view(&mut fake, 5, 6, &program).unwrap_err(), not_found("sh"));
+    program.args = vec!["/usr/bin/sh".into()];
+    let refused = exec_in_view(&mut fake, 5, 6, &program).unwrap_err();
+    assert_eq!(refused, "exec: \"/usr/bin/sh\": permission denied");
+}
+
+#[test]
+fn a_program_starts_with_the_mask_of_its_user_or_runcs() {
+    let given = r#"{"cwd": "/", "args": ["sh"], "user": {"uid": 5, "umask": 63}}"#;
+    assert_eq!(program_of(&plan_of(given, ALL, "").process).umask, 0o077);
+    assert_eq!(program_of(&plan().process).umask, 0o022);
 }
 
 #[test]
@@ -1234,11 +1377,60 @@ fn limits_and_names_map_to_the_kernels() {
     assert_eq!(limit_kind("RLIMIT_NOFILE"), Some(LimitKind::Files));
     assert_eq!(limit_kind("RLIMIT_RTTIME"), Some(LimitKind::RealtimeTime));
     assert_eq!(limit_kind("RLIMIT_NOPE"), None);
-    assert_eq!(domain_name("short"), "short");
     let ranges = [IdRange { inside: 0, outside: 1000, size: 1 }];
     assert_eq!(triples(&ranges).len(), 12);
-    let limits = Limits { threads: Some(u64::MAX), ..Limits::default() };
-    assert_eq!(domain_settings(&limits), (Some(NO_THREAD_LIMIT - 1), None));
+    assert_eq!(thread_limit(u64::from(u32::MAX) + 1), NO_THREAD_LIMIT - 1);
+    assert_eq!(thread_limit(NO_THREADS), NO_THREAD_LIMIT);
+}
+
+#[test]
+fn a_domain_is_named_so_that_ids_that_start_alike_are_told_apart() {
+    let full = "a".repeat(NAME_MAX as usize);
+    assert_eq!(domain_name("/r", "short"), "short");
+    assert_eq!(domain_name("/r", &full), full);
+    let ids = ["myservice-production-web-1", "myservice-production-web-2"];
+    let [one, two] = ids.map(|id| domain_name("/r", id));
+    assert_eq!(one.len(), NAME_MAX as usize);
+    assert!(one.starts_with("myservice-prod-") && two.starts_with("myservice-prod-"));
+    assert_ne!(one, two);
+    assert_ne!(one, domain_name("/other", ids[0]));
+}
+
+#[test]
+fn an_update_sets_what_it_is_given_over_what_the_domain_has() {
+    let updated = |limits: Limits| {
+        let mut fake = Fake::new();
+        fake.io = (200, [1000, 2000, NO_LIMIT, 40]);
+        update(&mut fake, 7, &limits).unwrap();
+        fake.calls
+    };
+    assert!(updated(Limits::default()).is_empty());
+    let io = IoLimits { weight: Some(300), ..IoLimits::default() };
+    assert_eq!(
+        updated(Limits { io, ..Limits::default() }),
+        ["io 7".to_string(), format!("set_io 7 300 [1000, 2000, {NO_LIMIT}, 40]")]
+    );
+    // A rate of 0 takes the rate away.
+    let io = IoLimits { read_bytes: Some(5), write_bytes: Some(0), ..IoLimits::default() };
+    assert_eq!(
+        updated(Limits { io, ..Limits::default() })[1],
+        format!("set_io 7 200 [5, {NO_LIMIT}, {NO_LIMIT}, 40]")
+    );
+    // No limit is a limit given.
+    let none = Limits {
+        cpu_weight: Some(50),
+        memory_pages: Some(NO_LIMIT),
+        threads: Some(NO_THREADS),
+        ..Limits::default()
+    };
+    assert_eq!(
+        updated(none),
+        [
+            "set_weight 7 50".to_string(),
+            format!("set_memory_limit 7 {NO_LIMIT}"),
+            format!("set_threads 7 {NO_THREAD_LIMIT}"),
+        ]
+    );
 }
 
 #[test]
@@ -1247,7 +1439,7 @@ fn an_exec_joins_the_containers_spaces_before_its_filter_and_runs_in_the_view() 
     fake.programs.insert("/bin/sh".into());
     let plan = plan();
     let (local, machine) =
-        exec_process(&mut fake, &JOINED, &plan.process, Some(&[0; 16]), &[(64, 0), (65, 1)])
+        exec_process(&mut fake, &JOINED, &plan.process, Some(&filter()), &[(64, 0), (65, 1)])
             .unwrap();
     let child = fake.made("create_process_in 89");
     assert_eq!((local, machine), (u64::from(child) - 990, u64::from(child) + 5000));
@@ -1403,8 +1595,16 @@ fn a_container_with_no_network_namespace_is_on_the_persons_network() {
 
 #[test]
 fn a_port_that_cannot_be_published_takes_the_ones_before_it_back() {
-    let port = |host, protocol| Publish { host, container: 80, protocol, address: None };
-    let ports = [port(8080, Protocol::Tcp), port(8081, Protocol::Udp), port(8082, Protocol::Tcp)];
+    let port = |host, protocol, address: &str| {
+        let address = address.parse().ok();
+        Publish { host, container: 80, protocol, address }
+    };
+    // One port on two addresses is two publications, each taken back alone.
+    let ports = [
+        port(8080, Protocol::Tcp, "127.0.0.1"),
+        port(8080, Protocol::Tcp, "192.0.2.1"),
+        port(8082, Protocol::Udp, ""),
+    ];
     let mut fake = Fake::new();
     fake.publishes_allowed = Some(2);
     let refused = publish_ports(&mut fake, 1000, &ports).unwrap_err();
@@ -1419,11 +1619,11 @@ fn a_port_that_cannot_be_published_takes_the_ones_before_it_back() {
     assert_eq!(
         published,
         [
-            "publish 1000 tcp 8080 80",
-            "publish 1000 udp 8081 80",
-            "publish 1000 tcp 8082",
-            "unpublish 1000 udp 8081",
-            "unpublish 1000 tcp 8080",
+            "publish 1000 tcp 8080 80 on 127.0.0.1",
+            "publish 1000 tcp 8080 80 on 192.0.2.1",
+            "publish 1000 udp 8082",
+            "unpublish 1000 tcp 8080 on 192.0.2.1",
+            "unpublish 1000 tcp 8080 on 127.0.0.1",
         ]
     );
     let mut fake = Fake::new();

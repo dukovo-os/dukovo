@@ -114,7 +114,7 @@ impl WindowTree {
     /// Paints the whole window again.
     #[cfg(feature = "testing")]
     pub(crate) fn repaint_window(&mut self) {
-        self.damage = super::Damage::All;
+        self.damaged.anew = true;
         self.mark_painted_again();
     }
 
@@ -125,7 +125,7 @@ impl WindowTree {
     /// scene, all of which is drawn again.
     pub(super) fn repaint_over(&mut self) {
         if !self.layered {
-            self.damage = super::Damage::All;
+            self.damaged.anew = true;
         }
         self.mark_painted_again();
     }

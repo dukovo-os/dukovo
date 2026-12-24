@@ -11,14 +11,28 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The windows' trees, for what the screen reader says of them.
+accesskit = "0.25.2"
 app-build = { path = "../app-build" }
 # Follows the project, builds it and runs its previews.
 app-watch = { path = "../app-watch" }
+# The window is an app like those it shows, and its live picture a widget of
+# its own.
+dukui = { path = "../../dukui/dukui", features = ["unstable-widget-api"] }
 # What a preview is shown with, and its end of the pipe.
 dukui-host = { path = "../../dukui/dukui-host" }
 dukui-platform = { path = "../../dukui/dukui-platform" }
 # The stream of what is heard, which the window takes.
 futures-core = "0.3"
+# What the screen reader says of a tree.
+reading = { path = "../../reading" }
+
+[target.'cfg(not(target_os = "radix"))'.dependencies]
+# On the person's own computer it is in a window of their system's.
+dukui = { path = "../../dukui/dukui", features = ["window"] }
+
+[dev-dependencies]
+dukui = { path = "../../dukui/dukui", features = ["testing", "preview"] }
 
 [lints]
 workspace = true

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_build::{Context, Error, Result};
 
-use crate::files::{Change, Files, Followed};
+use crate::files::{self, Change, Files, Followed};
 use crate::inputs::Packages;
 use crate::job::Stop;
 use crate::kept::Kept;
@@ -218,6 +218,8 @@ struct Running {
     stop: Stop,
     saved: SystemTime,
     began: Instant,
+    /// When Cargo began to read the files, or soon will.
+    reads: SystemTime,
     asked: bool,
     /// Whether it is at its first step.
     settles: bool,
@@ -421,7 +423,8 @@ impl Follow {
                 self.count += 1;
                 let (stop, began) = (Stop::default(), Instant::now());
                 let settles = !std::mem::replace(&mut self.is_settled, true);
-                self.running = Some(Running { stop, saved, began, asked, settles });
+                let reads = self.now_in_files();
+                self.running = Some(Running { stop, saved, began, reads, asked, settles });
                 self.tell(News::Building { files, saved });
                 if settles {
                     self.order(Step::Settle);
@@ -454,7 +457,15 @@ impl Follow {
     /// The crates are settled, and the build goes on with them.
     fn settled(&mut self, packages: Packages) {
         self.kinds.packages = packages;
-        let changes = self.files.follow(self.followed());
+        // The build reads those that are followed anew from here on. What
+        // names the crates was read before, so that it may be older there.
+        let settled = self.running.as_ref().map(|running| running.reads);
+        let since = |path: &Path| settled.filter(|_| Kinds::settles(path));
+        let changes = self.files.follow(self.followed(), since);
+        let reads = self.now_in_files();
+        if let Some(running) = &mut self.running {
+            running.reads = reads;
+        }
         self.compile();
         self.take_in(changes);
         if let Some(running) = &mut self.running {
@@ -499,6 +510,8 @@ impl Follow {
         let Some(running) = self.running.take() else { return };
         self.outside = self.outside_of(&compiled.inputs);
         self.kinds.built_from(compiled.inputs);
+        // Before the news of it, after which one of them may be saved.
+        let changes = self.follow_outside(running.reads);
         let is_same = compiled.same && self.was_built && !running.asked;
         self.was_built = true;
         self.tell(if is_same {
@@ -513,16 +526,23 @@ impl Follow {
         });
         let next = self.turn.ended(true);
         self.act(next);
-        self.follow_outside();
+        self.take_in(changes);
     }
 
-    /// Follows what [`Self::outside`] holds by now.
-    fn follow_outside(&mut self) {
+    /// Follows what [`Self::outside`] holds by now. Gives what changed of the
+    /// files, with those followed anew that were saved after a build began to
+    /// read them, at `reads`: it may have them as they were before.
+    fn follow_outside(&mut self, reads: SystemTime) -> Result<Vec<Change>> {
         let followed = self.followed();
-        if followed != *self.files.followed() {
-            let changes = self.files.follow(followed);
-            self.take_in(changes);
+        if followed == *self.files.followed() {
+            return Ok(Vec::new());
         }
+        self.files.follow(followed, |_| Some(reads))
+    }
+
+    /// The time by the clock of the project's files.
+    fn now_in_files(&self) -> SystemTime {
+        files::now_in(&self.commands.package().target)
     }
 
     fn failed(&mut self, problems: Vec<Problem>) {
@@ -535,7 +555,8 @@ impl Follow {
         let named = self.outside_of(&named.collect());
         self.outside.extend(named);
         // Before the news of it, after which one of them may be saved.
-        self.follow_outside();
+        let changes = self.follow_outside(running.reads);
+        self.take_in(changes);
         if self.look.is_some() && self.notices.is_some() {
             // Files are being saved, which may be what mends it.
             self.look();

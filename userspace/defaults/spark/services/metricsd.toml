@@ -35,8 +35,10 @@ memory = "32M"
 # and the summaries diskhealth(8) writes, which have each disk's
 # temperature. And the BMC's interface, /devices/ipmi0, where a machine has
 # one: its temperatures, fans and power are series, and its event log's new
-# entries are told (ADR 0661).
+# entries are told (ADR 0661). And the firmware's tables, read only, which
+# say which memory module each slot has (ADR 0669).
 [permissions]
 network.listen = [9100]
+admin.hardware-read = true
 files.read-write = ["/system/state/metrics", "/system/live/metrics", "/devices/ipmi0"]
 files.read = ["/processes", "/system/live/diskhealth"]

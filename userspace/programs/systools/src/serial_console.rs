@@ -56,10 +56,10 @@
 //! shows each port with what it does at this start. The boot tests
 //! serial-firmware and install-serial cover it.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
@@ -676,13 +676,16 @@ fn run(port: &Port, session: &Session, shared: &Shared) -> io::Result<i32> {
 }
 
 /// Opens `port`'s line, not as its process's controlling terminal, set as
-/// a new terminal is.
+/// a new terminal is, and root's alone, as agetty(8) makes it: the last
+/// session's person was given it, and must not open it under the next one.
 fn open_line(port: &Port) -> io::Result<File> {
     let line = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_CLOEXEC)
         .open(&port.line)?;
+    std::os::unix::fs::fchown(&line, Some(0), Some(0))?;
+    line.set_permissions(Permissions::from_mode(0o600))?;
     set_line(&line, port.format)?;
     Ok(line)
 }

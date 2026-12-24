@@ -368,6 +368,18 @@ pub fn now_ns() -> u64 {
     Arch::now_ns()
 }
 
+/// Nanoseconds the running thread has run up to `now`, the time.
+/// [`Thread::runtime_ns`] is behind that by the time since its run queue
+/// last charged it: at a switch or a tick.
+pub fn ran_ns(now: u64) -> u64 {
+    let Some(me) = running() else { return 0 };
+    let guard = CPUS.get(Arch::current_cpu()).rq.lock_irq();
+    // The thread may run on another CPU since its number was read, where it
+    // was charged as it came.
+    let uncharged = guard.as_ref().map_or(0, |rq| rq.uncharged(&me, now));
+    me.runtime_ns() + uncharged
+}
+
 /// A number no thread or process has had since boot.
 pub fn take_number() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
@@ -890,7 +902,8 @@ pub fn spawn(
         return Err(SpawnError::Stopping);
     }
     let charged = options.stack_pages as u64 + 1;
-    domain.charge(charged).map_err(|err| match err {
+    let server = options.user.as_ref().is_some_and(|user| user.process.is_server());
+    domain.charge_for(charged, server).map_err(|err| match err {
         DomainError::OverLimit => SpawnError::OverLimit,
         _ => SpawnError::NoMemory,
     })?;
@@ -1674,6 +1687,7 @@ fn requeue(thread: &ThreadRef, state: &mut State) {
                 // Still the one on the CPU: mark it so, and let the CPU
                 // choose again.
                 rq.mark_current();
+                rq.renew_grant(Arch::now_ns());
                 slot.publish(rq);
                 drop(guard);
                 kick(cpu);
@@ -1732,6 +1746,23 @@ pub fn place_within(domain: &Domain) {
     let registry = REGISTRY.lock_irq();
     for thread in registry.iter().flatten().filter(|t| t.domain().is_within(domain)) {
         place(thread, &mut thread.state.lock_irq(), &online);
+    }
+}
+
+/// Has each CPU that runs a thread of `domain`, or of a domain below it,
+/// take the thread's grants anew, after the domain's CPU quota changed (ADR
+/// 0940): a thread alone on its CPU would run on under the quota before for
+/// as long as nothing else runs there.
+pub fn renew_grants(domain: &Domain) {
+    for cpu in online().iter() {
+        let slot = CPUS.get(cpu);
+        let mut guard = slot.rq.lock_irq();
+        let Some(rq) = guard.as_mut().filter(|rq| rq.current.domain().is_within(domain)) else {
+            continue;
+        };
+        rq.renew_grant(Arch::now_ns());
+        drop(guard);
+        kick(cpu);
     }
 }
 

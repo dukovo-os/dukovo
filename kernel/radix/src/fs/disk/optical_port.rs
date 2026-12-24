@@ -46,7 +46,7 @@ use radix_scsi::{Cdb, Data, Reply, TransportError};
 use radix_sync::{Once, SpinLock};
 
 use super::optical::{READY_NS, STOPPED, Then, judge, wait_us};
-use super::queue::{self, Controller, Disk, Op, Outcome, PARTS, SLOTS};
+use super::queue::{self, Controller, Disk, Op, Outcome, PARTS, SLOTS, Submitted};
 use crate::sched::{self, ThreadRef};
 
 /// How long the thread sleeps at most while it waits for the port, before
@@ -562,7 +562,12 @@ impl Controller for DiscReads {
         self.gone.get().is_some() || !self.waiting.full()
     }
 
-    fn submit(&mut self, slot: u8, request: &queue::Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(
+        &mut self,
+        slot: u8,
+        request: &queue::Request<'_>,
+        _more: bool,
+    ) -> Result<Submitted, Error> {
         if self.gone.get().is_some() {
             return Err(Error::Io);
         }
@@ -582,7 +587,7 @@ impl Controller for DiscReads {
         self.frames[at..at + request.data.len()].copy_from_slice(request.data);
         self.waiting.push(Waiting { slot, block, blocks, frames: request.data.len() });
         self.send_next();
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {

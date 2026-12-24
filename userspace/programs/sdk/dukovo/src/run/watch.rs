@@ -110,7 +110,7 @@ pub fn run(
         pack::sign(&staged.folder, key.secret(), times::now())?;
         let asked = permissions::asked(&permissions::read_bundle(folder)?);
         let bundle = staged.project.bundle.clone();
-        Ok((app_of(staged, &bundle, asked)?, making))
+        Ok((app_of(staged, &bundle, Some(asked))?, making))
     };
     let news = {
         let events = events.clone();
@@ -362,6 +362,11 @@ impl<'a> Follower<'a> {
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
             if let Some(run) = &mut self.run {
                 run.log.hear(stream, line);
+                if let Some(test) = run.log.take_test() {
+                    let program = self.program.as_deref().and_then(Path::file_name);
+                    let program = program.unwrap_or_default().to_string_lossy();
+                    test.write(self.env.say, self.folder, &program);
+                }
             }
             self.say_running();
         }

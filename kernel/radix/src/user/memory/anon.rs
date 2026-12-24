@@ -130,18 +130,44 @@ pub(super) type Chunk = (u64, Vec<u64, Kmalloc>);
 
 /// The pages a memory filesystem's files and segments may hold together,
 /// and how many they hold (ADR 0490): what `df` shows of `/devices/shm`.
+///
+/// A room may lie within another, whose pages its own are too, and be a
+/// resource domain's (ADR 0614): a container's memory filesystem then
+/// holds no more than its size, than all memory files may together and
+/// than the container's memory limit, whoever writes there, and however
+/// long a file of it outlives the container.
 pub struct Room {
     max: u64,
     used: AtomicU64,
+    /// The room it is a part of.
+    within: Option<RoomRef>,
+    /// The domain its pages are charged to.
+    domain: Option<DomainRef>,
 }
 
 /// A memory filesystem's room, shared by its files and segments.
 pub type RoomRef = Arc<Room, Kmalloc>;
 
 impl Room {
-    /// Room for `max` pages, none used.
+    /// Room for `max` pages, none used, of no other room's and no
+    /// domain's.
     pub fn new(max: u64) -> Result<RoomRef> {
-        let room = Room { max, used: AtomicU64::new(0) };
+        Self::make(Room { max, used: AtomicU64::new(0), within: None, domain: None })
+    }
+
+    /// Room for `max` pages, or as many as `within` holds if that is
+    /// fewer, each of which takes one of `within`'s and is charged to
+    /// `domain`, if one is given.
+    pub fn part(within: &RoomRef, max: u64, domain: Option<DomainRef>) -> Result<RoomRef> {
+        Self::make(Room {
+            max: max.min(within.max),
+            used: AtomicU64::new(0),
+            within: Some(within.clone()),
+            domain,
+        })
+    }
+
+    fn make(room: Room) -> Result<RoomRef> {
         Arc::try_new_in(room, super::kmalloc()).map_err(|_| error(Kernel::NoMemory))
     }
 
@@ -150,22 +176,43 @@ impl Room {
         self.max
     }
 
-    /// The pages it holds.
-    pub fn used(&self) -> u64 {
-        self.used.load(Ordering::Relaxed)
+    /// How many more pages it, and what it is a part of, have room for.
+    pub fn free(&self) -> u64 {
+        let own = self.max.saturating_sub(self.used.load(Ordering::Relaxed));
+        self.within.as_ref().map_or(own, |outer| own.min(outer.free()))
     }
 
-    /// Counts one more page, if there is room for it.
+    /// Counts one more page in it, in what it is a part of and against its
+    /// domain, if each has room for it; otherwise in none of them. It goes
+    /// outwards as far as rooms are made within each other: a filesystem's
+    /// files', its own and all memory files'.
     fn take(&self) -> bool {
-        self.used
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                (used < self.max).then_some(used + 1)
-            })
-            .is_ok()
+        let counted = self.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            (used < self.max).then_some(used + 1)
+        });
+        if counted.is_err() {
+            return false;
+        }
+        if self.within.as_ref().is_none_or(|outer| outer.take()) {
+            if self.domain.as_ref().is_none_or(|domain| domain.charge(1).is_ok()) {
+                return true;
+            }
+            if let Some(outer) = &self.within {
+                outer.give_back(1);
+            }
+        }
+        self.used.fetch_sub(1, Ordering::Relaxed);
+        false
     }
 
     fn give_back(&self, pages: u64) {
         self.used.fetch_sub(pages, Ordering::Relaxed);
+        if let Some(outer) = &self.within {
+            outer.give_back(pages);
+        }
+        if let Some(domain) = &self.domain {
+            domain.uncharge(pages);
+        }
     }
 }
 
@@ -174,8 +221,9 @@ impl Room {
 pub enum Lack {
     /// The page is past the end of its file.
     Past,
-    /// Its filesystem's room is full, or the domain of the program that
-    /// made a file with no name has no room for another page.
+    /// Its filesystem's room is full, or the domain a file's pages are
+    /// charged to, its maker's or its filesystem's, has no room for
+    /// another page.
     NoRoom,
     /// A mapping's domain has no room for another page, or memory ran
     /// out.
@@ -191,7 +239,8 @@ enum Charge {
     /// thread that touched it ([`Lack::NoMemory`]).
     Mapping(Option<DomainRef>),
     /// A memory file's or a System V segment's (ADR 0490): its
-    /// filesystem's room.
+    /// filesystem's room, or a memory file's own, and the domain either
+    /// is of.
     Room(RoomRef),
     /// A memory file with no name's (ADR 0851): the domain of the program
     /// that made the file. The file is handed to programs of other
@@ -684,7 +733,8 @@ impl SpaceObject {
     /// Charges `pages` more pages of anonymous memory to its domain.
     pub(super) fn charge(&self, pages: u64) -> Result<()> {
         if let Some(domain) = &self.domain {
-            domain.charge(pages).map_err(|_| error(Kernel::NoMemory))?;
+            let server = self.server.load(Ordering::Relaxed);
+            domain.charge_for(pages, server).map_err(|_| error(Kernel::NoMemory))?;
         }
         self.anon_pages.fetch_add(pages, Ordering::Relaxed);
         Ok(())
@@ -1217,7 +1267,11 @@ impl SpaceObject {
         // allocation does.
         let mut tries = if swap::on_any() { SHORT_TRIES } else { 0 };
         let fault = loop {
-            match self.resolve_page(page, write, execute, tries == 0) {
+            let fault = {
+                let regions = self.regions.lock();
+                self.resolve_page(&regions, page, write, execute, tries == 0)
+            };
+            match fault {
                 Fault::Short => {
                     tries -= 1;
                     if !swap::reclaim(SHORT_WAIT_NS) {
@@ -1228,19 +1282,32 @@ impl SpaceObject {
             }
         };
         if fault == Fault::Resolved {
-            self.faults.fetch_add(1, Ordering::Relaxed);
-            // On the CPU the thread runs on now, which a move since only
-            // shares a line with another for once.
-            super::FAULTS.this().fetch_add(1, Ordering::Relaxed);
+            self.count_fault();
         }
         fault
     }
 
-    /// [`resolve`](Self::resolve), at page `page`: [`Fault::Short`] if
-    /// memory ran short and not `wait`.
-    fn resolve_page(&self, page: u64, write: bool, execute: bool, wait: bool) -> Fault {
-        let regions = self.regions.lock();
-        let Some(region) = regions.get(first_after(&regions, page)).filter(|r| r.start <= page)
+    /// Counts a page made for this space.
+    fn count_fault(&self) {
+        self.faults.fetch_add(1, Ordering::Relaxed);
+        // On the CPU the thread runs on now, which a move since only
+        // shares a line with another for once.
+        super::FAULTS.this().fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// [`resolve`](Self::resolve), at page `page`, with the space's
+    /// regions locked and given: [`Fault::Short`] if memory ran short and
+    /// not `wait`.
+    #[inline]
+    fn resolve_page(
+        &self,
+        regions: &[Region],
+        page: u64,
+        write: bool,
+        execute: bool,
+        wait: bool,
+    ) -> Fault {
+        let Some(region) = regions.get(first_after(regions, page)).filter(|r| r.start <= page)
         else {
             return Fault::Refused;
         };
@@ -1609,34 +1676,35 @@ impl SpaceObject {
         true
     }
 
-    /// Makes sure the page at `address` of anonymous memory is there, as
-    /// the program would find it, and this space's alone, and returns its
-    /// frame: for writing a new program's stack and relocations before any
-    /// thread runs in the space. A page of a program's file kept for every
+    /// Makes sure the page at `address` of private anonymous memory is
+    /// there, as the program would find it, and this space's alone, and
+    /// returns its frame, for the caller to write with the regions still
+    /// locked: once they are let go of, the page may be unmapped, or moved
+    /// to another frame. Only for a space no thread runs in yet, which
+    /// writes no page meanwhile. A page of a program's file kept for every
     /// space that maps it (ADR 0563) is copied first, as a write would.
-    pub fn touch(&self, address: u64) -> Result<u64> {
+    pub(super) fn own_page(&self, regions: &[Region], address: u64) -> Result<u64> {
         let page = address & !(PAGE_SIZE - 1);
+        let region = regions
+            .get(first_after(regions, page))
+            .filter(|region| region.start <= page)
+            .filter(
+                |region| matches!(&region.backing, Backing::Anon(anon) if anon.shared.is_none()),
+            )
+            .ok_or(error(Kernel::BadAddress))?;
         if Arch::query_entry(&self.arch, page).is_none() {
-            match self.resolve(page, false, false) {
-                Fault::Resolved => {}
+            match self.resolve_page(regions, page, false, false, true) {
+                Fault::Resolved => self.count_fault(),
                 Fault::Io | Fault::Poisoned => return Err(radix_abi::errors::File::Io.status(0)),
                 Fault::NoMemory | Fault::Short => return Err(error(Kernel::NoMemory)),
                 Fault::Refused => return Err(error(Kernel::BadAddress)),
             }
         }
-        let shared = |phys| FRAMES.info(phys).is_some_and(|info| info.share_count() > 1);
-        let (phys, _) = Arch::query_entry(&self.arch, page).ok_or(error(Kernel::BadAddress))?;
-        // The caller writes it, and a copy keeps the mark.
-        self.note_written(page);
-        // No thread runs here and nothing forks the space, so a page only
-        // it maps stays its own.
-        if !shared(phys) {
-            return Ok(phys);
-        }
-        let regions = self.regions.lock();
         let (phys, access) =
             Arch::query_entry(&self.arch, page).ok_or(error(Kernel::BadAddress))?;
-        if !shared(phys) {
+        // The caller writes it, and a copy keeps the mark.
+        self.note_written(page);
+        if FRAMES.info(phys).is_none_or(|info| info.share_count() <= 1) {
             return Ok(phys);
         }
         let copy =
@@ -1650,10 +1718,19 @@ impl SpaceObject {
             return Err(error(Kernel::NoMemory));
         }
         unshare(phys);
-        if let Some(region) = regions.get(first_after(&regions, page)).filter(|r| r.start <= page) {
-            region.trim_kept_page(page);
-        }
+        region.trim_kept_page(page);
         Ok(copy)
+    }
+
+    /// Calls `write` with the frame of the page at `address` of private
+    /// anonymous memory of this space, which no thread runs in yet, made
+    /// as needed and the space's alone. The regions stay locked until it
+    /// returns, so that the page keeps that frame (`own_page`): `write`
+    /// neither sleeps nor keeps the address.
+    pub fn write_new_page(&self, address: u64, write: impl FnOnce(u64)) -> Result<()> {
+        let regions = self.regions.lock();
+        write(self.own_page(&regions, address)?);
+        Ok(())
     }
 
     /// Writes `bytes` at `address` of this space, which no thread runs in
@@ -1665,8 +1742,9 @@ impl SpaceObject {
             let at = address + done as u64;
             let in_page = (PAGE_SIZE - at % PAGE_SIZE) as usize;
             let n = in_page.min(bytes.len() - done);
-            let phys = self.touch(at)?;
-            Arch::write_frames(phys + at % PAGE_SIZE, &bytes[done..done + n]);
+            self.write_new_page(at, |phys| {
+                Arch::write_frames(phys + at % PAGE_SIZE, &bytes[done..done + n]);
+            })?;
             done += n;
         }
         Ok(())

@@ -22,6 +22,7 @@ use dukui_host::report::{HOME, LIVE, MODE, PROJECT, RESOURCES};
 use dukui_host::wire::{self, Painted, Receiver, Say, Sender, Tell};
 
 use crate::job;
+use crate::kept;
 use crate::previews::Program;
 
 /// How long the program has to end once it was asked to.
@@ -101,7 +102,7 @@ impl Alive {
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         job::in_a_group(&mut cmd);
-        let mut child = cmd.spawn()?;
+        let mut child = kept::start(&mut cmd)?;
         let ends = child.stdin.take().zip(child.stdout.take()).zip(child.stderr.take());
         let running = Mutex::new(Running { child, ended: false });
         let process = Arc::new(Process { running, end: Condvar::new() });

@@ -13,7 +13,7 @@ use accesskit::{
 use reading::tree::{Action, Command, Live, Range, Role, State, Update};
 use window_protocols::accessibility::Action as Reader;
 
-use super::{Listener, PIECE_MOST, WHOLE_MOST, fitted, pieces, role_of_kind};
+use super::{AsRead, Listener, PIECE_MOST, WHOLE_MOST, fitted, pieces, role_of_kind};
 
 const WINDOW: NodeId = NodeId(1);
 
@@ -45,7 +45,7 @@ fn changes(nodes: Vec<(NodeId, KitNode)>) -> TreeUpdate {
 
 fn listening() -> Listener {
     let mut listener = Listener::default();
-    assert!(listener.listen(true));
+    assert!(listener.listen(true, true));
     listener
 }
 
@@ -344,12 +344,28 @@ fn after_the_whole_tree_only_what_changed_is_sent() {
 }
 
 #[test]
+fn what_the_reader_keeps_follows_the_changes_after_the_whole_tree() {
+    let button = |name: &str| {
+        let mut button = node(Kit::Button);
+        button.set_label(name);
+        button
+    };
+    let mut read = AsRead::default();
+    read.apply(changes(vec![(NodeId(2), button("Save"))]));
+    assert!(read.tree().root().is_none(), "it waits for the whole tree");
+    read.apply(whole(vec![(NodeId(2), button("Save")), (NodeId(3), button("Close"))]));
+    read.apply(changes(vec![(NodeId(2), button("Saved"))]));
+    let name = |id| read.tree().node(id).map(|node| node.name.clone());
+    assert_eq!((name(2).as_deref(), name(3).as_deref()), (Some("Saved"), Some("Close")));
+}
+
+#[test]
 fn nobody_listening_is_sent_nothing_and_a_new_listener_waits_for_the_whole_tree() {
     let mut listener = Listener::default();
     let tree = || whole(vec![(NodeId(2), node(Kit::Button))]);
     assert!(listener.take(tree(), WHOLE_MOST).is_none(), "nobody listens");
-    assert!(listener.listen(true));
-    assert!(!listener.listen(true), "it listened already");
+    assert!(listener.listen(true, true));
+    assert!(!listener.listen(true, false), "it listened already");
     assert!(listener.take(changes(vec![(NodeId(2), node(Kit::Label))]), WHOLE_MOST).is_none());
     assert!(sent(&mut listener, tree()).is_some_and(|update| update.root == Some(1)));
     assert!(listener.take(changes(vec![(NodeId(2), node(Kit::Label))]), WHOLE_MOST).is_some());
@@ -366,14 +382,29 @@ fn the_stop_at_64_waiting_updates_starts_the_reader_over_with_the_whole_tree() {
         assert!(listener.take(change(Kit::Button), WHOLE_MOST).is_some());
     }
     // windowd's `wanted` without the tree: 64 updates wait.
-    assert!(listener.listen(false));
+    assert!(listener.listen(false, false));
     assert!(listener.take(change(Kit::Label), WHOLE_MOST).is_none());
     assert!(listener.request(2, Reader::Press, "").is_none(), "nobody listens to ask");
     // The reader read them, and windowd wants the tree again.
-    assert!(listener.listen(true));
+    assert!(listener.listen(true, true));
     assert!(listener.take(change(Kit::Button), WHOLE_MOST).is_none(), "a change of a tree it lost");
     let again = sent(&mut listener, tree()).unwrap();
     assert_eq!((again.root, again.nodes.len()), (Some(1), 2));
+}
+
+#[test]
+fn a_reader_that_stopped_and_began_between_two_looks_is_sent_the_whole_tree() {
+    let mut listener = listening();
+    let tree = || whole(vec![(NodeId(2), node(Kit::Button))]);
+    sent(&mut listener, tree()).unwrap();
+    assert!(listener.listen(true, true), "the app is told, though a reader listens as before");
+    let change = changes(vec![(NodeId(2), node(Kit::Label))]);
+    assert!(listener.take(change, WHOLE_MOST).is_none(), "a change of a tree the reader never had");
+    let again = sent(&mut listener, tree()).unwrap();
+    assert_eq!((again.root, again.nodes.len()), (Some(1), 2));
+    // One that began and stopped again is not there to be told anything.
+    assert!(listener.listen(false, true));
+    assert!(!listener.listen(false, true));
 }
 
 #[test]

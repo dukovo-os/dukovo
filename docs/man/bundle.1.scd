@@ -75,7 +75,7 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 
-*bundle develop* _folder_ [*--news*] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
+*bundle develop* _folder_ [*--news*] [*--trace* [*--data*]] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
 
 *bundle develop --add-key* [*--from* _name_]
 
@@ -611,17 +611,35 @@ _.dev_ app has; a command that runs with your access has yours.
 	after *SIGTERM* and is then killed. *SIGUSR1* is the app's: the news
 	that it runs has in _process_ which process to send it to.
 
+*--trace*
+	Writes the news, and between its lines a trace of the app (ADR 1249):
+	every call that the app and the processes it starts make of the system,
+	with what each went to, how long it took, how much of that it waited
+	and where in the app's code it came from, and what an app made with
+	DukUI marks of itself. A piece of the trace is the byte 0x1e, its
+	length in 4 bytes, least first, and as many bytes; *dukovo trace*
+	reads it. What the app reads and writes is left out where the trace is
+	made. A trace that starts while the app runs would lack its beginning,
+	so what runs of the app ends first here too. Only an app that runs
+	from its folder, in the sandbox, is traced: an installed one never is,
+	and nobody's but your own. An app that is traced gets no advice about
+	its permissions in the same run.
+
+*--data*
+	With *--trace*: keeps the first bytes that each call reads and writes,
+	at most 256 of each. What is in your files is then in the trace.
+
 Of your environment an app in a sandbox has what an installed one has, and
-four settings of a developer's, which no sandbox of an installed app is
+five settings of a developer's, which no sandbox of an installed app is
 given. An app made with DukUI reads them:
 
 *DUKUI_RECORD*=1
 	What enters the app is kept as a recording, which it leaves in its data
 	when it is asked to end by *SIGTERM*, as the next build of it asks.
 	With *next* in place of 1, the app plays what the last one left and
-	goes on from there; with 1 it removes that. With either it reads its words and pictures again
-	at *SIGUSR1*, once it wrote *dukovo-hears: SIGUSR1* to its standard
-	error; before that, the signal ends it.
+	goes on from there; with 1 it removes that. With either it reads its
+	words and pictures again at *SIGUSR1*, once it wrote *dukovo-hears:
+	SIGUSR1* to its standard error; before that, the signal ends it.
 
 *DUKUI_REPLAY*=_file_
 	The app begins with the recording _file_, which it has to see: a _file_
@@ -632,6 +650,11 @@ given. An app made with DukUI reads them:
 
 *DUKUI_INSPECT*=1
 	It opens its inspector.
+
+*DUKUI_TELL*=1
+	Once its first window shows, it writes *dukovo-shown:* and a line of
+	JSON to its standard error: _after\_ms_, the milliseconds since it
+	started, and the window's _width_ and _height_.
 
 An app that shows windows shows them on the desktop you start it on.
 Started over SSH, it shows them on the screen you are signed in at, on

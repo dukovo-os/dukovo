@@ -18,6 +18,8 @@ wayland = ["dep:wayland-client", "dep:wayland-protocols", "dep:xkbcommon"]
 # What the person does and the look as text, for a recording of an app and for
 # the pipe between a preview and its window.
 serde = ["dep:serde", "window-protocols/serde"]
+# Counts what this crate does, for DukUI's measuring builds.
+measure = []
 
 [dependencies]
 # What a window holds, as DukUI's adapter gives it for the screen reader.

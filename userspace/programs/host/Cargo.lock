@@ -417,6 +417,7 @@ dependencies = [
  "dkv",
  "fluent-syntax 0.12.0",
  "manifest",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2303,6 +2304,7 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
+ "trace-model",
  "tuf",
  "unic-langid",
  "zeroize",
@@ -2334,11 +2336,14 @@ dependencies = [
 name = "dukovo-preview"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accesskit",
  "app-build",
  "app-watch",
+ "dukui",
  "dukui-host",
  "dukui-platform",
  "futures-core",
+ "reading",
 ]
 
 [[package]]
@@ -2362,6 +2367,7 @@ dependencies = [
  "futures-core",
  "gif",
  "http",
+ "iana-time-zone",
  "icu_casemap",
  "icu_collator",
  "icu_datetime",
@@ -2453,6 +2459,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-notes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "dukui-platform"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -2492,10 +2507,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-speed"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "display",
+ "dukui",
+ "dukui-actions-protocol",
+ "dukui-driver",
+ "dukui-notes",
+ "libc",
+ "serde_json",
+ "sysapi",
+ "window-protocols",
+ "wire-times",
+]
+
+[[package]]
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [
- "accesskit",
  "dukui",
  "dukui-driver",
  "dukui-platform",
@@ -8507,6 +8537,8 @@ dependencies = [
  "startup-image",
  "sysapi",
  "tuf",
+ "zstd",
+ "zstd-sys",
 ]
 
 [[package]]
@@ -8967,6 +8999,15 @@ name = "tower-service"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
+
+[[package]]
+name = "trace-model"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dkv",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "tracing"
@@ -9663,6 +9704,7 @@ dependencies = [
  "window-pointers",
  "window-protocols",
  "window-test",
+ "wire-times",
 ]
 
 [[package]]
@@ -9946,6 +9988,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "wire-times"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
 ]
 
 [[package]]

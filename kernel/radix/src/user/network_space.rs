@@ -30,12 +30,15 @@ use radix_abi::network_space::{
 };
 use radix_cap::{Capability, Derivation, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
+use radix_linux::credentials::CAP_NET_ADMIN;
 use radix_net::subnet::StaticRoute;
 use radix_net::{IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
+use super::credentials::Credentials;
 use super::memory::cap_rights;
 use super::methods::{Answer, answer};
 use super::objects::{self, Object};
+use super::users::{self, UserMapRef};
 use super::{Result, UserRef, cap_error, error};
 use crate::Arch;
 use crate::caps;
@@ -51,6 +54,20 @@ const PORTS: u32 = 65_536;
 /// The longest setting name and value, in bytes.
 const SETTING_NAME_MAX: usize = 32;
 const SETTING_VALUE_MAX: usize = 64;
+
+/// The rights to a network space owned by the user map `guard` (the
+/// machine's for `None`) that a process with `credentials` is given: those
+/// with which it is used, and the control right, which changes its links,
+/// addresses and settings and publishes the machine's ports for it, only
+/// with CAP_NET_ADMIN over `guard`, as Linux asks for each such change.
+pub fn rights_with(credentials: &Credentials, guard: Option<&UserMapRef>) -> Rights {
+    let rights = ObjectKind::NetworkSpace.rights();
+    if users::capable(credentials, guard, CAP_NET_ADMIN) {
+        rights
+    } else {
+        rights.difference(Rights::CONTROL)
+    }
+}
 
 /// The space in `user`'s slot `slot`, if its capability has the rights
 /// `needs`: wrong_kind for a segment.
@@ -131,7 +148,8 @@ fn optional_v6(buffer: UserBuffer) -> Result<Option<Ipv6Address>> {
 }
 
 /// The address a publication is for, `buffer` holding the family, 4 or 6,
-/// and 16 bytes of the address; none if it is empty.
+/// and 16 bytes of the address, zeros for every address of the family;
+/// none if it is empty.
 fn publish_address(buffer: UserBuffer) -> Result<Option<IpAddress>> {
     let mut bytes = [0u8; 17];
     match read(buffer, &mut bytes)? {
@@ -212,7 +230,7 @@ impl Records {
 }
 
 /// How many addresses a SpaceLink lists, and the bytes of one.
-const LINK_ADDRESSES: usize = 4;
+const LINK_ADDRESSES: usize = space::LO_GIVEN_MAX;
 const ADDRESS_SIZE: usize = 24;
 
 /// Writes `address`, a SpaceAddress, in `bytes`.
@@ -352,7 +370,10 @@ fn place_record(place: &Where) -> [u8; SpacePlace::SIZE] {
         let start = SpacePlace::OFFSET_RX_BYTES + at * 8;
         bytes[start..start + 8].copy_from_slice(&count.to_le_bytes());
     }
-    let flags = if place.default { PlaceFlags::NONE } else { PlaceFlags::NO_DEFAULT_ROUTE };
+    let mut flags = if place.default { PlaceFlags::NONE } else { PlaceFlags::NO_DEFAULT_ROUTE };
+    if place.internal {
+        flags = flags.union(PlaceFlags::INTERNAL);
+    }
     // At most ROUTES_MAX.
     let routes = place.routes as u32;
     let words = [
@@ -450,8 +471,8 @@ fn route_in(bytes: &[u8]) -> Result<StaticRoute> {
 }
 
 /// The place `bytes`, a PlaceRequest, asks for: invalid_argument for a
-/// name longer than its field, a flag it does not know, a `has_` byte that
-/// is neither 0 nor 1, a MAC address that is not a unicast one, or
+/// name longer than its field, a flag that no request takes, a `has_` byte
+/// that is neither 0 nor 1, a MAC address that is not a unicast one, or
 /// reserved bytes that are not zero. The name, and whether the segment's
 /// links take a MAC address, are the space's to check.
 fn place_request(bytes: &[u8; PlaceRequest::SIZE]) -> Result<(Request<'static>, [u8; 16], usize)> {
@@ -470,6 +491,7 @@ fn place_request(bytes: &[u8; PlaceRequest::SIZE]) -> Result<(Request<'static>, 
     mac.copy_from_slice(&bytes[PlaceRequest::OFFSET_MAC..PlaceRequest::OFFSET_MAC + 6]);
     let mac = flag(PlaceRequest::OFFSET_HAS_MAC)?.then_some(mac);
     if name_len > space::LINK_NAME_MAX
+        || flags.contains(PlaceFlags::INTERNAL)
         || mac.is_some_and(|mac| !radix_nic::usable_mac(mac))
         || bytes[PlaceRequest::OFFSET_RESERVED..PlaceRequest::SIZE].iter().any(|&byte| byte != 0)
     {
@@ -563,7 +585,9 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
         abi::UNPUBLISH => {
             let a = UnpublishArgs::decode(args)?;
             let (_, space) = lookup(user, slot, Rights::CONTROL)?;
-            space::unpublish(&space, protocol_of(a.protocol), port_of(a.host_port)?)?;
+            let host = port_of(a.host_port)?;
+            let address = publish_address(a.address)?;
+            space::unpublish(&space, protocol_of(a.protocol), host, address)?;
             answer(label, 0, [0; 8])
         }
         abi::LINKS => links(user, slot, label, args),

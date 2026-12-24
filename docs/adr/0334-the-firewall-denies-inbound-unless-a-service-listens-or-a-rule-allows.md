@@ -52,7 +52,9 @@ on (`network.listen`, ADR 0184).
   with `exec` (the script for a script), and each socket records its
   owner at bind. `firewall status` lists every listener, its program and
   process and who reaches it, with the one command that allows it,
-  `firewall allow program PATH`, kept in the rules file.
+  `firewall allow program PATH`, kept in the rules file. The kernel notes
+  256 listeners, of which it keeps 64 for those with the inbound right, so
+  that no person's sockets keep other machines from a service.
 - **The firewall capability** (kind 23, radix-firewall(2), read and
   control) holds the rules. The kernel gives it to Spark; Spark gives a
   copy to a service whose file asks for `admin.firewall`: the

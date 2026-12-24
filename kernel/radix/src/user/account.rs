@@ -32,7 +32,7 @@
 
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use radix_abi::errors::Kernel;
 use radix_mm::{Flags, HEAP, Kmalloc, PAGE_SIZE};
@@ -59,6 +59,13 @@ pub struct Account {
     /// How many watches of watch files its process's calls hold now
     /// (`WATCHES_MAX`).
     watches: AtomicU32,
+    /// How many watch files its process made that are still there
+    /// (`WATCH_FILES_MAX`).
+    watch_files: AtomicU32,
+    /// Whether its process is its domain's server, or may yet become it,
+    /// and so charges past the domain's limit into the reserve kept for
+    /// the server (ADR 0953).
+    server: AtomicBool,
 }
 
 /// The bit of an account's `bytes` that says its domain holds a page more
@@ -152,13 +159,30 @@ impl Stock {
 impl Account {
     /// A new account in `domain`, with nothing charged.
     pub fn new(domain: DomainRef) -> Option<AccountRef> {
-        let account = Account { domain, bytes: AtomicU64::new(0), watches: AtomicU32::new(0) };
+        let account = Account {
+            domain,
+            bytes: AtomicU64::new(0),
+            watches: AtomicU32::new(0),
+            watch_files: AtomicU32::new(0),
+            server: AtomicBool::new(false),
+        };
         Arc::try_new_in(account, HEAP.with(Flags::MAY_SLEEP)).ok()
     }
 
     /// The domain it charges.
     pub fn domain(&self) -> &DomainRef {
         &self.domain
+    }
+
+    /// Whether it charges as its domain's server does.
+    pub fn serves(&self) -> bool {
+        self.server.load(Ordering::Relaxed)
+    }
+
+    /// Has it charge as its domain's server does from here on, or as every
+    /// other process.
+    pub fn set_serves(&self, serves: bool) {
+        self.server.store(serves, Ordering::Relaxed);
     }
 
     /// The bytes charged now.
@@ -179,7 +203,10 @@ impl Account {
             // A spare page takes the new bytes before the domain is asked.
             let more = pages(after).saturating_sub(held(word));
             if more > 0 {
-                account.domain.charge(more).map_err(|_| error(Kernel::NoMemory))?;
+                account
+                    .domain
+                    .charge_for(more, account.serves())
+                    .map_err(|_| error(Kernel::NoMemory))?;
             }
             // The spare stays one if the new bytes did not reach into it.
             let spare = if held(word) > pages(after) { SPARE } else { 0 };
@@ -231,12 +258,35 @@ impl Account {
     }
 }
 
-/// One of an account's [`WATCHES_MAX`] watches, given back when it is
-/// dropped.
+/// One of an account's [`WATCHES_MAX`] watches or [`WATCH_FILES_MAX`]
+/// watch files, given back when it is dropped.
 ///
 /// [`WATCHES_MAX`]: radix_abi::file::WATCHES_MAX
+/// [`WATCH_FILES_MAX`]: radix_abi::file::WATCH_FILES_MAX
 pub struct WatchSlot {
     account: AccountRef,
+    /// The account's count it is one of.
+    count: fn(&Account) -> &AtomicU32,
+}
+
+impl WatchSlot {
+    fn take(
+        account: &AccountRef,
+        count: fn(&Account) -> &AtomicU32,
+        most: u32,
+    ) -> Result<WatchSlot> {
+        let held = count(account).fetch_add(1, Ordering::Relaxed);
+        if held >= most {
+            count(account).fetch_sub(1, Ordering::Relaxed);
+            return Err(error(Kernel::NoRoom));
+        }
+        Ok(WatchSlot { account: account.clone(), count })
+    }
+
+    /// The account it is one of.
+    pub fn account(&self) -> &AccountRef {
+        &self.account
+    }
 }
 
 impl Account {
@@ -246,18 +296,22 @@ impl Account {
     ///
     /// `no_room` once the account holds `WATCHES_MAX`.
     pub fn take_watch(account: &AccountRef) -> Result<WatchSlot> {
-        let held = account.watches.fetch_add(1, Ordering::Relaxed);
-        if held >= radix_abi::file::WATCHES_MAX {
-            account.watches.fetch_sub(1, Ordering::Relaxed);
-            return Err(error(Kernel::NoRoom));
-        }
-        Ok(WatchSlot { account: account.clone() })
+        WatchSlot::take(account, |account| &account.watches, radix_abi::file::WATCHES_MAX)
+    }
+
+    /// Counts one more watch file against the account.
+    ///
+    /// # Errors
+    ///
+    /// `no_room` once the account holds `WATCH_FILES_MAX`.
+    pub fn take_watch_file(account: &AccountRef) -> Result<WatchSlot> {
+        WatchSlot::take(account, |account| &account.watch_files, radix_abi::file::WATCH_FILES_MAX)
     }
 }
 
 impl Drop for WatchSlot {
     fn drop(&mut self) {
-        self.account.watches.fetch_sub(1, Ordering::Relaxed);
+        (self.count)(&self.account).fetch_sub(1, Ordering::Relaxed);
     }
 }
 

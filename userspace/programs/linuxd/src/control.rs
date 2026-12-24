@@ -32,17 +32,26 @@
 //! a freeze never holds its threads, so Hull may ask while the container is
 //! frozen and settled. The thread that serves this socket never calls the
 //! kernel for a program and never waits for one: it holds only the sockets'
-//! table, briefly, as a worker does. When Hull closes its end the thread
-//! ends and linuxd goes on.
+//! table, briefly, as a worker does.
+//!
+//! The container's keeper holds the other end for as long as it runs, so
+//! the end of the stream means that the keeper has gone. Nothing else could
+//! end the container then: the kernel lets a process signal those of its
+//! own session or resource domain, and only linuxd is in the container's.
+//! linuxd ends every other process of the domain ([`end_rest`]) and then
+//! itself. It goes by the domain and not by the number space, which a
+//! container may share with another that lives on: process 1 is that one's
+//! then, and in its domain.
 //!
 //! When a checkpoint misses a socket's state, run `{"request":"describe"}`
 //! through the socket by hand from a program that holds Hull's end and
 //! compare it with the `.netlink` folder of linuxd's filesystem. The host
 //! tests of this module cover the requests and the errors.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -174,6 +183,60 @@ impl Control {
                 return;
             }
         }
+    }
+}
+
+/// Waits for the keeper's end of `stream` to close, passing over what
+/// still comes on it.
+pub fn wait_for_the_keepers_end(mut stream: &UnixStream) {
+    // A stream that cannot be read has no other end either.
+    let _ = io::copy(&mut stream, &mut io::sink());
+}
+
+/// The processes of the container's resource domain, as the end of a
+/// container whose keeper has gone asks after them.
+pub trait Domain {
+    /// The machine numbers of those that have not ended, but for this
+    /// linuxd's own.
+    ///
+    /// # Errors
+    ///
+    /// If they cannot be listed.
+    fn others(&self) -> io::Result<Vec<u64>>;
+
+    /// Kills the process whose machine number is `machine`.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's refusal.
+    fn kill(&self, machine: u64) -> io::Result<()>;
+}
+
+/// How long to wait between two looks at what still lives in the domain.
+const LOOK: Duration = Duration::from_millis(20);
+
+/// Kills every other process of `domain`, and those they made before they
+/// ended, until none is left.
+///
+/// # Errors
+///
+/// The processes that still live after `time`, and why one could not be
+/// killed; or that they cannot be listed.
+pub fn end_rest(domain: &dyn Domain, time: Duration) -> Result<(), String> {
+    let began = Instant::now();
+    loop {
+        let left =
+            domain.others().map_err(|error| format!("cannot list its processes: {error}"))?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        let refused = left.iter().filter_map(|&machine| domain.kill(machine).err()).last();
+        if began.elapsed() >= time {
+            let left: Vec<String> = left.iter().map(u64::to_string).collect();
+            let why = refused.map_or_else(String::new, |error| format!(": {error}"));
+            return Err(format!("still running are {}{why}", left.join(", ")));
+        }
+        std::thread::sleep(LOOK.min(time));
     }
 }
 
@@ -336,6 +399,75 @@ mod tests {
         drop(answers);
         drop(hull);
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn the_keeper_has_gone_only_once_its_end_is_closed() {
+        let (hull, linuxd) = UnixStream::pair().unwrap();
+        let (told, gone) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            wait_for_the_keepers_end(&linuxd);
+            told.send(()).unwrap();
+        });
+        // The rest of a request that was refused is no end.
+        (&hull).write_all(&[b'x'; 4096]).unwrap();
+        assert!(gone.recv_timeout(Duration::from_millis(100)).is_err());
+        drop(hull);
+        gone.recv().unwrap();
+        thread.join().unwrap();
+    }
+
+    /// A domain of processes that end when they are killed, each leaving
+    /// the ones it had made by then; `kept` refuse the signal.
+    #[derive(Default)]
+    struct Processes {
+        live: std::cell::RefCell<Vec<u64>>,
+        made: std::cell::RefCell<std::collections::BTreeMap<u64, u64>>,
+        kept: Vec<u64>,
+    }
+
+    impl Domain for Processes {
+        fn others(&self) -> io::Result<Vec<u64>> {
+            Ok(self.live.borrow().clone())
+        }
+
+        fn kill(&self, machine: u64) -> io::Result<()> {
+            if self.kept.contains(&machine) {
+                return Err(io::Error::from_raw_os_error(libc::EPERM));
+            }
+            let mut live = self.live.borrow_mut();
+            assert!(live.contains(&machine), "{machine} is no process of the domain");
+            live.retain(|&other| other != machine);
+            live.extend(self.made.borrow_mut().remove(&machine));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_container_in_anothers_number_space_is_ended_and_the_other_is_left() {
+        // Machine process 100 is number 1 of the space these two are in,
+        // and another container's: `kill` takes none that is not listed.
+        assert_eq!(control().container.machine(1), Some(100));
+        let domain = Processes { live: vec![200, 201].into(), ..Processes::default() };
+        assert_eq!(end_rest(&domain, Duration::from_secs(5)), Ok(()));
+        assert!(domain.live.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_process_made_before_its_parent_ended_is_ended_too() {
+        let made = std::collections::BTreeMap::from([(200, 300), (300, 301)]);
+        let domain =
+            Processes { live: vec![200].into(), made: made.into(), ..Processes::default() };
+        assert_eq!(end_rest(&domain, Duration::from_secs(5)), Ok(()));
+        assert!(domain.live.borrow().is_empty() && domain.made.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_ended_is_named() {
+        let domain =
+            Processes { live: vec![200, 201].into(), kept: vec![201], ..Default::default() };
+        let why = end_rest(&domain, Duration::from_millis(5)).unwrap_err();
+        assert!(why.starts_with("still running are 201: Operation not permitted"), "{why}");
     }
 
     #[test]

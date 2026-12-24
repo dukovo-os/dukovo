@@ -238,7 +238,7 @@ impl Site {
         let Place::GitHub(pages) = &self.place else {
             return Err(Error::new(gone).hint("Publish a higher version first."));
         };
-        let folder = outside::beside(&std::env::temp_dir().join("dukovo-release"));
+        let folder = app_build::beside(&std::env::temp_dir().join("dukovo-release"));
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
         let name = crate::pack::file_name(&self.project, &version.version);
         let bytes =

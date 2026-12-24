@@ -14,7 +14,7 @@ resolver = "3"
 # members of the workspace. The SDK's samples are projects of their own,
 # which `dukovo new --from` copies.
 exclude = ["patched", "sdk/samples"]
-members = ["accounts", "acl", "actions", "actionsd", "aids", "audio", "authenticode", "bundle-feed", "catalog-repo", "consent", "consoled", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-host", "dukui/dukui-macros", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "font-index", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "launchers", "linuxd", "manifest", "mcp", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-colors", "screen-loan", "sdk/app-build", "sdk/app-watch", "sdk/dukovo", "sdk/preview", "sdk/sdk-index", "sdk/test-machine", "session-screens", "sessiond", "settings-file", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
+members = ["accounts", "acl", "actions", "actionsd", "aids", "audio", "authenticode", "bundle-feed", "catalog-repo", "consent", "consoled", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-host", "dukui/dukui-macros", "dukui/dukui-notes", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-speed", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "dukui/wire-times", "font-index", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "launchers", "linuxd", "manifest", "mcp", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-colors", "screen-loan", "sdk/app-build", "sdk/app-watch", "sdk/dukovo", "sdk/preview", "sdk/sdk-index", "sdk/test-machine", "sdk/trace-model", "session-screens", "sessiond", "settings-file", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
@@ -92,6 +92,11 @@ tiny-skia = { path = "patched/tiny-skia-0.12.0" }
 usvg = { path = "patched/usvg-0.50.0" }
 vello_common = { path = "patched/vello_common-0.5.0" }
 vello_cpu = { path = "patched/vello_cpu-0.5.0" }
+
+# `ob image` packs Rescue's files with zstd (ADR 0939): minutes in a debug
+# build, which the host's system-release is.
+[profile.dev.package.zstd-sys]
+opt-level = 3
 
 [profile.release]
 # Symbols stay, so that backtraces name functions; debug info goes.

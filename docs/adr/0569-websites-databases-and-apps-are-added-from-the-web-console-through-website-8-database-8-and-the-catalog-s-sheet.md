@@ -79,7 +79,7 @@ program once as a process of that service's own, the way it starts the
 service's health checks: in its resource domain and its view, as its
 account, with its environment and `/devices/null` as its input. It
 kills the program after 30 seconds and answers with its code and the
-first 16 KiB of what it wrote. A service with no account of its own,
+first 256 KiB of what it wrote. A service with no account of its own,
 or one that holds the names capability or the whole tree, is refused,
 and one program runs at a time.
 
@@ -93,7 +93,11 @@ with the account its manifest gives, then asks Spark. website(8) runs
 runs with what the bundle's service holds, not with the caller's access,
 which is what the prompt guards (ADRs 0224 and 0493). In nginx's own
 view, the check reads exactly what nginx will read, a certificate's
-copy and the site's folder included.
+copy and the site's folder included. containers(1) has Podman read the store
+of a container service with an account through the same request (ADR 1156).
+Spark first reads the service's file again, as a start does, so that a
+service that was added or changed since is known, and refuses one whose file
+is gone.
 
 ### database(8) speaks PostgreSQL's protocol, and gives a role only its verifier
 

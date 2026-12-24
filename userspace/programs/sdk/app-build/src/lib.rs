@@ -12,7 +12,8 @@
 //! ([`toolchain`]), the build itself ([`cargo`]), and what the bundle is
 //! made of: `bundle.toml` ([`bundle`]), the project and its manifest
 //! ([`project`]), what the program says of itself ([`facts`]) and the folder
-//! that is packed ([`stage`]).
+//! that is packed ([`stage`]). A test of what an app was seen to do is
+//! written into its project here too ([`recorded`]).
 //!
 //! All of it runs on Linux, macOS, Windows and Dukovo, and gives the same
 //! bytes on each.
@@ -27,10 +28,22 @@ pub mod kit;
 pub mod lock;
 pub mod patches;
 pub mod project;
+pub mod recorded;
 pub mod stage;
 pub mod toolchain;
 
 pub use error::{Context, Error, Result};
 
+use std::path::{Path, PathBuf};
+
 /// The name of Dukovo's target to Rust.
 pub const TARGET: &str = "x86_64-unknown-radix";
+
+/// The file beside `path` in which this process writes what goes there once
+/// it is whole.
+#[must_use]
+pub fn beside(path: &Path) -> PathBuf {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".{}.new", std::process::id()));
+    PathBuf::from(beside)
+}

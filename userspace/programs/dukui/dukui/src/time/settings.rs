@@ -270,6 +270,18 @@ pub(crate) fn reread_zone() {
     *SYSTEM_ZONE.write().unwrap_or_else(PoisonError::into_inner) = zone;
 }
 
+/// Has the person's zone be the one of the developer's computer, which has
+/// no link where Dukovo has its own: for an app that runs alive there. The
+/// pictures of a preview are in UTC, the same on every computer.
+#[cfg(feature = "preview")]
+pub(crate) fn follow_computer() {
+    #[cfg(not(target_os = "radix"))]
+    if let Some(zone) = iana_time_zone::get_timezone().ok().and_then(|name| TimeZone::named(&name))
+    {
+        *SYSTEM_ZONE.write().unwrap_or_else(PoisonError::into_inner) = zone;
+    }
+}
+
 /// The zone `LOCALTIME` links to, or UTC where the link names none this
 /// process can load.
 fn linked_zone() -> TimeZone {

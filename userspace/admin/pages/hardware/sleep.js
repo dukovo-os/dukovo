@@ -8,6 +8,7 @@
 // cards are drawn.
 
 import { fill, h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { askToUnlock, isUnlocked } from '../../unlock.js';
 import { button } from './cards.js';
 import {
@@ -20,6 +21,7 @@ const SETTINGS = '/api/1/power/sleep/settings';
 /** The body of `card`, made by cards.js, drawn from `ctx` (see page.js). Gives `{read}`, which reads what it shows and draws it. */
 export function makeSleep(ctx, card) {
   const { view } = ctx;
+  const set = stable(card.body);
   let status = null;
   let settings = null;
   let latest = 0;
@@ -47,14 +49,19 @@ export function makeSleep(ctx, card) {
 
   function draw() {
     const awake = awakeLines(status);
+    const last = status === null ? null : lastWords(status, view.time);
     card.head(awake.length > 0 ? { word: 'Kept awake', tone: 'off' } : null);
-    fill(card.body,
-      awake.map((words) => h('p', {}, words)),
-      status !== null && h('p', {}, lastWords(status, view.time)),
-      settingsPart(),
-      ctx.admin && h('div', { class: 'btns' },
-        button('Sleep now…', sleepNow),
-        settings?.graphical_sign_in !== false && button('Change…', change)));
+    set([awake, last, settings, isUnlocked(), hasBattery(ctx.data.power)], () => {
+      const now = button('Sleep now…', sleepNow);
+      const other = settings?.graphical_sign_in !== false && button('Change…', change);
+      now.setAttribute('data-focus', 'sleep-now');
+      if (other) other.setAttribute('data-focus', 'change');
+      return [
+        awake.map((words) => h('p', {}, words)),
+        last !== null && h('p', {}, last),
+        settingsPart(),
+        ctx.admin && h('div', { class: 'btns' }, now, other)];
+    });
   }
 
   /** Reads the status, and the settings if they may be read; only the last read to ask is drawn. */
