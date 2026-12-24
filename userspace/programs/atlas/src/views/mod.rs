@@ -131,6 +131,7 @@ macro_rules! rows {
             .accepts(move |atlas: &Atlas, offer: &DropOffer| {
                 atlas.takes(&atlas.drop_target(id, &offer.place::<Name, Group>())?, offer)
             })
+            .unordered_drops()
             .drop_words(move |atlas: &Atlas, offer: &DropOffer| {
                 let target = atlas.drop_target(id, &offer.place::<Name, Group>());
                 target

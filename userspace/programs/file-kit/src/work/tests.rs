@@ -78,6 +78,35 @@ fn work_is_asked_and_its_steps_are_told() {
 }
 
 #[test]
+fn who_asked_is_told_once_that_the_job_goes_on_and_no_administrator_is_asked() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let _jobs = docd.jobs();
+    played.accept();
+    let list = played.asked_for(&Ask::Jobs);
+    let is = |id, state| Answer::Row(Box::new(row(id, state)));
+    played.answer(list, Answer::Jobs(Group { rows: Vec::new(), more: false }));
+    let mut told = docd.act(Act::Copy, copies(1, ""));
+    let asked = played.asked().id;
+    played.answer(list, is(3, State::Asking));
+    played.answer(asked, Answer::Job(3));
+    played.answer(list, is(4, State::Running));
+    assert_eq!(next(&mut told), Step::Job(3));
+    played.answer(list, is(3, State::Running));
+    assert_eq!(next(&mut told), Step::GoesOn);
+    played.answer(list, is(3, State::Paused));
+    played.answer(asked, Answer::Ended(end(1)));
+    assert_eq!(next(&mut told), Step::Ended(end(1)));
+    // The list may say it first.
+    let mut told = docd.act(Act::Copy, copies(1, ""));
+    let asked = played.asked().id;
+    played.answer(list, is(5, State::Running));
+    played.answer(asked, Answer::Job(5));
+    assert_eq!(next(&mut told), Step::Job(5));
+    assert_eq!(next(&mut told), Step::GoesOn);
+}
+
+#[test]
 fn many_items_go_in_lines_that_docd_takes() {
     let mut played = Played::new();
     let docd = played.docd();
