@@ -34,6 +34,7 @@ pub(crate) mod tests;
 mod token;
 pub(crate) mod uri;
 pub(crate) mod watch;
+pub(crate) mod within;
 
 use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};

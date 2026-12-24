@@ -35,6 +35,7 @@ use super::windows::or_logged;
 use super::{AppHost, Beside, Common, News, WindowHost, look};
 use crate::controls::look::same_act;
 use crate::element::Act;
+use crate::file::within::write_for_developer;
 use crate::ids::{Address, InstanceId};
 use crate::inspector::check::Window as Checked;
 use crate::inspector::record::{Recorder, SystemValue};
@@ -405,7 +406,7 @@ impl<P: Platform> AppHost<P> {
             None => recording,
         };
         let text = recording.text().map_err(|error| failed(error.to_string()))?;
-        file.write_blocking(text.as_bytes()).map_err(|error| failed(error.to_string()))
+        write_for_developer(file, text.as_bytes()).map_err(failed)
     }
 
     /// How many announcements the app's windows have made, but for the

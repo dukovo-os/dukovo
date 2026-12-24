@@ -26,6 +26,8 @@ enum Asked {
 struct Told {
     asked: Rc<RefCell<Vec<Asked>>>,
     news: Rc<RefCell<Vec<News>>>,
+    /// Nothing here writes a test into the app's folder.
+    makes_none: bool,
 }
 
 impl Beside for Told {
@@ -42,7 +44,7 @@ impl Beside for Told {
     }
 
     fn can_make_tests(&self) -> bool {
-        true
+        !self.makes_none
     }
 
     fn make_test(&mut self, recording: &Recording, step: usize) -> Result<(), Text> {
@@ -55,8 +57,12 @@ impl Beside for Told {
 /// The app after three notes, with its inspector open at the commands, and
 /// what that asks.
 fn inspected() -> (TestApp, Told) {
-    let mut app = TestApp::new(ledger());
     let told = Told::default();
+    (inspected_with(&told), told)
+}
+
+fn inspected_with(told: &Told) -> TestApp {
+    let mut app = TestApp::new(ledger());
     app.show();
     app.engine_mut().host.shows_beside(told.clone());
     for what in ["Rent", "Food"] {
@@ -71,7 +77,7 @@ fn inspected() -> (TestApp, Told) {
     app.run(DeskCommand::Add);
     let _ = app.window(1);
     look(&mut app);
-    (app, told)
+    app
 }
 
 /// Has the inspector look at what there is to see.
@@ -183,6 +189,23 @@ fn a_test_is_made_of_what_came_up_to_the_step() {
     assert!(played.is_whole(), "{played}");
     let shows = &state(&mut test)[0];
     assert!(shows.contains("typed: \"Food\"") && shows.contains("Rent"), "{shows}");
+}
+
+#[test]
+fn a_test_is_saved_of_the_step_that_its_file_is_named_for() {
+    let mut app = inspected_with(&Told { makes_none: true, ..Told::default() });
+    app.click(Role::Button, "Make a Test of This");
+    // The app goes on while the person chooses where the file goes.
+    let _ = app.window(0);
+    app.run(DeskCommand::Draw);
+    let _ = app.window(1);
+    look(&mut app);
+    let file = app.data_folder().join("step-9.jsonl");
+    app.answer_file_chooser([&file]);
+    app.settle();
+    assert_eq!(Recording::read(&file).unwrap().steps(), 9);
+    let copied = app.clipboard().unwrap();
+    assert!(copied.as_text().unwrap().contains("fn after_step_9()"));
 }
 
 /// The app as it was after `step` of three notes, and the time its steps

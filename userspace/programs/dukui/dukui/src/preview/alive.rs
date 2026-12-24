@@ -40,6 +40,7 @@ use crate::app::{App, Begin, Folders};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
 use crate::permission::{PermissionKind, PermissionState};
+use crate::recording::play::GoesOn;
 use crate::recording::{Played, Recording};
 use crate::rng::Rng;
 use crate::time::settings;
@@ -134,7 +135,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
             if !alive.waits_for_its_turn(&mut host) {
                 return Ok(());
             }
-            host.take_over(rehearsed).map(drop)
+            host.take_over(rehearsed, GoesOn::AsNext).map(drop)
         }
         None => host.open_first(windows, Request::default()),
     };

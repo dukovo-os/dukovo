@@ -19,7 +19,7 @@ use crate::permission::PermissionKind;
 use crate::recording::batch::{Asked, Batch, Changes, Head, Input, Name, Told};
 use crate::recording::kept::{Own, Unfit};
 use crate::recording::past::{CHECKED, Past};
-use crate::recording::play::{Misfit, Player};
+use crate::recording::play::{GoesOn, Misfit, Player};
 use crate::rng::Rng;
 use crate::system::time_settings;
 use crate::task::tasks::Outcome;
@@ -50,9 +50,17 @@ impl Runtime {
         self.past.as_ref()?.player.as_ref()?.differs
     }
 
-    /// Ends the playing: the app goes on from here by itself, and what is
-    /// still open starts.
-    pub(crate) fn end_play(&mut self) {
+    /// The app reads of the system what the recording says it was as the app
+    /// began, whatever it was told of the machine since.
+    pub(crate) fn hold_recorded(&self) {
+        if let Some(past) = &self.past {
+            past.around().hold();
+        }
+    }
+
+    /// Ends the playing, of the `whole` recording or a part: the app goes on
+    /// from here as `goes_on` says, and what is still open starts.
+    pub(crate) fn end_play(&mut self, goes_on: GoesOn, whole: bool) {
         if self.past.as_mut().and_then(|past| past.player.take()).is_none() {
             return;
         }
@@ -62,7 +70,12 @@ impl Runtime {
         self.tasks.start_put_off(self.now);
         self.permissions.hold_questions(false);
         self.ask_first();
-        self.store.was_played();
+        match goes_on {
+            GoesOn::Apart => log::info(format_args!(
+                "the app began with a recording, so it leaves its stored files as they are"
+            )),
+            _ => self.store.was_played(whole),
+        }
     }
 
     /// The app stays as it is now that the recording was played, to be

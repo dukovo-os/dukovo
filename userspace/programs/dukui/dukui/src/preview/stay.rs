@@ -74,11 +74,7 @@ impl Stay {
         let within = std::env::temp_dir();
         let number = u64::from_le_bytes(sysapi::random::bytes()?);
         let root = within.join(format!("{NAMED}{number:016x}"));
-        // One that is there is not this process's to use.
-        let mut own = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut own, 0o700);
-        own.create(&root)?;
+        create_private(&root)?;
         // It has its name once it is locked, so that nobody takes it for one
         // that was left.
         let making = root.join("making");
@@ -122,6 +118,17 @@ impl Stay {
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
+}
+
+/// Makes the folder `root`, which its owner alone may look into, for every
+/// account shares the folder it is in. One that is there already is not this
+/// process's to use.
+#[cfg_attr(not(unix), expect(unused_mut, reason = "Windows gives each account a folder"))]
+fn create_private(root: &Path) -> io::Result<()> {
+    let mut make = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(root)
 }
 
 impl Drop for Stay {
@@ -191,6 +198,11 @@ mod tests {
         assert!(stay.data().is_dir());
         assert!(stay.home().join("Documents/Trips/Packing list.md").is_file());
         assert!(stay.home().join("Music").is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         fs::write(stay.data().join("notes.toml"), "").unwrap();
         drop(stay);
         assert!(!root.exists());

@@ -1,0 +1,8 @@
+format = 1
+prefix = "recorded-sign-in"
+
+[internal.password]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.try]

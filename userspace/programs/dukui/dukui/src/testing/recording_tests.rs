@@ -5,6 +5,8 @@
 //! the same state again by what was written down, and says so where it
 //! cannot be.
 
+mod hostile;
+mod next;
 mod past;
 
 use std::cell::Cell;
@@ -22,7 +24,7 @@ use crate::layout::{Length, Vector, scroll};
 use crate::{
     App, Commands, Component, Cx, DateTime, Element, FileRef, FileRequest, Model, ModelCx,
     PermissionRequest, PermissionState, Recording, Restore, Secret, Shared, Stored, Subscriptions,
-    Text, col, every, subscription, subscriptions, text, text_field,
+    Text, col, every, password_field, subscription, subscriptions, text, text_field,
 };
 
 thread_local! {
@@ -431,10 +433,70 @@ fn a_secret_is_written_nowhere() {
     app.run(DeskCommand::Tell(Secret::new("hunter2")));
     let recording = saved(&app.recording());
     drop(app);
-    let text = format!("{:?}", recording.batches().map(|(batch, _)| batch).collect::<Vec<_>>());
-    assert!(!text.contains("hunter2"), "{text}");
+    let text = recording.text().unwrap();
+    assert!(text.contains("recorded-desk.tell") && !text.contains("hunter2"), "{text}");
     let mut again = TestApp::new(ledger());
     assert_eq!(again.replay(&recording).steps(), 1);
+}
+
+/// A window that asks for a password.
+#[derive(Default)]
+struct SignIn {
+    password: Secret,
+    tried: usize,
+}
+
+#[derive(Commands)]
+#[commands(prefix = "recorded-sign-in")]
+enum SignInCommand {
+    #[command(internal)]
+    Password(Secret),
+    #[command(internal)]
+    Try,
+}
+
+impl Component for SignIn {
+    type Command = SignInCommand;
+
+    fn view(&self) -> Element<SignInCommand> {
+        col![
+            password_field(&self.password, SignInCommand::Password)
+                .on_submit(SignInCommand::Try)
+                .accessible_name(Text::verbatim("Password")),
+            text(Text::data(&format!("tried {}", self.tried))),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: SignInCommand, _: &mut Cx<SignIn>) {
+        match command {
+            SignInCommand::Password(password) => self.password = password,
+            SignInCommand::Try => self.tried = self.password.expose_secret().len(),
+        }
+    }
+}
+
+#[test]
+fn a_password_that_is_typed_is_written_nowhere() {
+    let app = || TestApp::new(App::new("org.example.sign-in").window(SignIn::default));
+    let mut first = app();
+    first.click(Role::PasswordField, "Password");
+    first.type_text("hunter2");
+    first.press("Left");
+    first.type_text("9");
+    first.press("Enter");
+    first.expect(Role::Label, "tried 8");
+    let recording = saved(&first.recording());
+    drop(first);
+    // Neither the whole nor what any one key made of it.
+    let text = recording.text().unwrap();
+    assert!(text.contains("recorded-sign-in.password"), "{text}");
+    for part in ["hunter", "hun", "r92", "\"h\""] {
+        assert!(!text.contains(part), "{part} is in {text}");
+    }
+    let mut again = app();
+    assert_eq!(again.replay(&recording).to_string(), "Kept all 9 steps");
+    again.expect(Role::Label, "tried 0");
 }
 
 #[test]

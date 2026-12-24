@@ -51,6 +51,7 @@ use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
 use crate::recording::Played;
+use crate::recording::play::GoesOn;
 use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
@@ -154,6 +155,8 @@ pub struct TestApp {
     /// Whether it stands still at the end of the recording it plays.
     #[cfg(test)]
     pub(super) stands: bool,
+    /// As what it goes on after it.
+    pub(super) goes_on: GoesOn,
     /// What the app is to start with, for a test that opens files with it.
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.
@@ -239,6 +242,7 @@ impl TestApp {
             waiting: Some(app),
             #[cfg(test)]
             stands: false,
+            goes_on: GoesOn::InTest,
             asked: None,
             streams: Vec::new(),
             engine: None,
@@ -930,7 +934,7 @@ impl TestApp {
             }
             Some(windows) if let Some(recording) = &recording => {
                 let rehearsed = host.play(windows, recording);
-                host.take_over(rehearsed).map(|how| played = Some(how))
+                host.take_over(rehearsed, self.goes_on).map(|how| played = Some(how))
             }
             Some(windows) if panels.is_empty() => {
                 host.open_first(windows, self.asked.take().unwrap_or_default())

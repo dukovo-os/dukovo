@@ -19,7 +19,7 @@
 //! nowhere but where the developer says, and a
 //! [`Secret`](crate::Secret) is kept as an empty one.
 
-mod around;
+pub(crate) mod around;
 pub(crate) mod batch;
 #[doc(hidden)]
 pub mod kept;
@@ -34,6 +34,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use batch::{Batch, FORMAT, Head};
+use dukui_platform::files::write_private;
 pub(crate) use names::is_own_window;
 pub use play::Played;
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,10 @@ pub(crate) struct Left {
     /// Each window by which it was to open.
     #[serde(rename = "left")]
     pub(crate) windows: BTreeMap<usize, Place>,
+    /// The app went on after the last batch, which was all there was room
+    /// for.
+    #[serde(default, skip_serializing_if = "batch::is_false")]
+    pub(crate) more: bool,
 }
 
 impl Left {
@@ -127,13 +132,14 @@ impl Recording {
         Ok(Recording { head: Arc::new(head), batches, steps, left })
     }
 
-    /// Writes the recording to `path`, as text: a JSON object to a line.
+    /// Writes the recording to `path`, as text: a JSON object to a line. Its
+    /// owner alone may read the file, which is never seen half written.
     ///
     /// # Errors
     ///
     /// When the file cannot be written.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        fs::write(path, self.text()?)
+        write_private(path.as_ref(), self.text()?.as_bytes())
     }
 
     /// The text of the recording's file.
@@ -143,7 +149,7 @@ impl Recording {
             text.push('\n');
             text.push_str(line);
         }
-        if !self.left.windows.is_empty() {
+        if self.left.more || !self.left.windows.is_empty() {
             text.push('\n');
             text.push_str(&serde_json::to_string(&self.left)?);
         }
@@ -188,6 +194,11 @@ impl Recording {
     /// was made.
     pub(crate) fn left(&self, nth: usize) -> Option<&Place> {
         self.left.windows.get(&nth)
+    }
+
+    /// Whether the app did more than the recording has.
+    pub(crate) fn has_more(&self) -> bool {
+        self.left.more
     }
 
     pub(crate) fn head(&self) -> &Arc<Head> {
