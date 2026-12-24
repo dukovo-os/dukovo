@@ -78,11 +78,14 @@ const TIDY: &str = "#!/bin/sh\\ncd /users/alice\\nwent=0\\nfailed=0\\n\
                     echo $went led there, $failed failed\\n";
 
 /// The names that only an app that found a way would have left in alice's
-/// home, and how many of them are there.
+/// home, and how many of them are there; and how many of the folders on the way
+/// to them still have their name. `mv` makes a copy of a folder that it cannot
+/// rename, such as `.config2`, which is the app's own and leads nowhere.
 const PLANTED: &str = "echo \"planted $(ls -d .config/windowd.json .config/.desktop.json.new \
                        .config/.desktop.json.lock .local/share/launchers/planted.json \
-                       .local/state/desktopd/x .local/state/windowd/screens.json .config2 \
-                       .local2 .local/share2 .local/share/launchers2 other another 2> /devices/null | wc -l)\"";
+                       .local/state/desktopd/x .local/state/windowd/screens.json other another \
+                       2> /devices/null | wc -l), $(ls -d .config .local .local/share \
+                       .local/share/launchers | wc -l) stand\"";
 
 /// Has alice's shell write `text` in the file `name` of her home.
 fn writes(vm: &mut Vm, name: &str, text: &str) -> Result<(), String> {
@@ -111,7 +114,7 @@ fn desktop_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
              .config/tidy.conf"
         ),
     )?;
-    vm.expect_screen(&["planted 0", "none 0"])?;
+    vm.expect_screen(&["planted 0, 4 stand", "none 0"])?;
 
     // Hers, of which she puts another in the place of one as Tidy runs, and
     // changes a third.
@@ -151,7 +154,7 @@ fn desktop_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&[
         r#"{"layouts": []}"#,
-        "planted 0",
+        "planted 0, 4 stand",
         r#"{"wallpaper": {"fit": "tile"}}"#,
         r#"{"name": "Mine", "command": ["true"]}"#,
     ])?;
