@@ -14,7 +14,7 @@ use file_kit::names;
 use super::rules::{self, Given, RenameWay, Wrong};
 use super::{Field, OnNames, RenameMany, SHOWN};
 use crate::commands::AtlasCommand;
-use crate::look::{Inset, Sign, sign, sized, toned};
+use crate::look::{Ground, Inset, Sign, ground, sign, sized, toned};
 use crate::names::wrong;
 use crate::window::{Atlas, Sheet};
 
@@ -22,9 +22,11 @@ use crate::window::{Atlas, Sheet};
 /// under each other.
 const LABEL: f64 = 80.0;
 /// How high one row of the list is, its icon, and the number's field.
-const ROW: f64 = 32.0;
-const ICON: f64 = 22.0;
+const ROW: f64 = 28.0;
+const ICON: f64 = 20.0;
 const START: f64 = 90.0;
+/// How wide the sheet is where the window has room.
+const WIDTH: f64 = 528.0;
 
 /// `words` in the color of what is wrong.
 fn red(words: Text, style: TextStyle) -> Element<AtlasCommand> {
@@ -78,11 +80,14 @@ impl RenameMany {
             text(t!("atlas-names-title", count = count)).heading(),
             way,
             self.fields(),
-            card(self.list()),
+            ground(Ground::Card { chosen: false }, self.list()),
             below,
         ]
         .spacing(Space::Related);
-        dialog(content).button(said(OnNames::Done(changed))).on_cancel(said(OnNames::Leave))
+        dialog(content)
+            .width(WIDTH)
+            .button(said(OnNames::Done(changed)))
+            .on_cancel(said(OnNames::Leave))
     }
 
     /// The fields of the way that is chosen.
@@ -114,7 +119,9 @@ impl RenameMany {
         let insert = |token| button(said(OnNames::Insert(token))).into_element();
         let tokens = wrap![insert(rules::NUMBER), insert(rules::DAY), insert(rules::OLD),]
             .spacing(Space::Related);
-        col![top, tokens]
+        // Under the field that they go into.
+        let tokens = row![row![].width(Length::Fixed(LABEL)), tokens.width(Length::Fill)];
+        col![top, tokens.spacing(Space::Related)]
     }
 
     /// The old and the new names, a row for each file.
@@ -124,6 +131,7 @@ impl RenameMany {
         list(Atlas::name_rows, |atlas: &Atlas, &at| atlas.name_row(at))
             .row_name(|atlas, &at| atlas.name_row_words(at))
             .version(self.shown)
+            .ruled()
             .into_element()
             .accessible_name(t!("atlas-names-list"))
             .height(Length::Fixed(height))
@@ -176,10 +184,10 @@ impl Atlas {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        let Some(why) = why else { return names.min_height(ROW) };
+        let Some(why) = why else { return Inset::of(0.0, 9.0).around(names.min_height(ROW)) };
         // The reason has the width of the whole row, close under its names.
         let under = row![row![].width(Length::Fixed(ICON)), red(why, TextStyle::caption())]
             .spacing(Space::Related);
-        Inset::of(6.0, 0.0).around(col![names, under].spacing(Space::Tight))
+        Inset::of(6.0, 9.0).around(col![names, under].spacing(Space::Tight))
     }
 }

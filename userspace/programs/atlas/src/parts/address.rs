@@ -92,10 +92,10 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let above = row![
         press(Face::Step, t!("atlas-steps-above"), AtlasCommand::Opens(dots))
             .opens(false)
-            .holds(text(Text::verbatim("…")))
+            .holds(Inset::of(1.0, 3.0).around(text(Text::verbatim("…"))))
             .id(dots)
             .context_menu(steps_above(pane, &all)),
-        sign(Sign::Beneath, ARROW, Token::Muted),
+        Inset::of(4.0, 6.0).around(sign(Sign::Beneath, ARROW, Token::Muted)),
     ];
     let row = |part: Element<_>| part.spacing(Space::Tight).align(Align::Center);
     let units = all.iter().enumerate().map(|(at, step)| {
