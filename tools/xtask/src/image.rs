@@ -47,6 +47,10 @@ use crate::{
 mod uefi;
 pub use uefi::{restage_startup, restage_startup_of_stub};
 
+/// The folder of `out` where [`build_release`] puts the files of the image's
+/// boot partition together, and which stays as it was for the last image.
+pub(crate) const STAGING: &str = "image-root";
+
 /// What goes into an image and where it is written.
 pub struct ImageSpec<'a> {
     /// What kind of image it is: one of [`Kind::name`]'s for `ob image`'s
@@ -55,6 +59,9 @@ pub struct ImageSpec<'a> {
     /// time ([`Ids`], ADR 0535), so that two builds of one kind agree and
     /// two kinds do not.
     pub kind: &'a str,
+    /// The version of the system the image starts, which its startup image
+    /// names: Spark refuses to start a slot of another.
+    pub version: &'a str,
     /// Kernel to boot.
     pub kernel: &'a Path,
     /// GRUB menu timeout in seconds.
@@ -327,10 +334,12 @@ pub fn build_release(
     // The features' flags go on whichever command line the image boots.
     let cmdline = overrides.cmdline.as_deref().unwrap_or(&ctx.config.boot.cmdline);
     let cmdline = ctx.config.features.cmdline(cmdline);
+    let version = if kind == Kind::Machine { machine::version() } else { VERSION.into() };
     let built = build(
         ctx,
         &ImageSpec {
             kind: kind.name(),
+            version: &version,
             kernel: &kernel,
             timeout: ctx.config.boot.timeout,
             cmdline: &cmdline,
@@ -344,7 +353,7 @@ pub fn build_release(
                 .then(|| rescue.join("esp"))
                 .as_deref(),
             menu,
-            staging: ctx.out.join("image-root"),
+            staging: ctx.out.join(STAGING),
             output: ctx.out.join(file_name(kind)),
             iso: kind == Kind::Iso,
         },

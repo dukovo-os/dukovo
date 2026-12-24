@@ -32,7 +32,7 @@ use zeroize::Zeroizing;
 use crate::Env;
 use crate::cli::{Command, Given, flag};
 use crate::outside;
-use crate::say::Tone;
+use crate::say::{Tone, shown_path};
 use crate::times;
 
 /// The key's files in the folder of keys.
@@ -135,12 +135,12 @@ pub fn get(env: &Env) -> Result<Key> {
         return Ok(key);
     }
     let key = make_in(&folder)?;
+    let path = shown_path(&key.path, std::env::home_dir().as_deref());
     env.say.news(
         Tone::Good,
         "made",
         &format!(
-            "your developer key, which signs your apps: {}\nKeep a copy: dukovo key copy FILE",
-            key.path.display()
+            "your developer key, which signs your apps: {path}\n  Keep a copy: dukovo key copy FILE"
         ),
         &fields(&key),
     );

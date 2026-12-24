@@ -216,6 +216,10 @@ pub fn make(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
     // A virtual machine's processor has the microcode of the host's.
     let overrides = Overrides { microcode: Some(String::new()), ..Overrides::default() };
     let raw = image::build_release(ctx, profile, Kind::Machine, &overrides)?;
+    // The package goes with the licenses of what is on the disk, which are
+    // on its boot partition.
+    let licenses = ctx.out.join(image::STAGING).join(licenses::DIR);
+    image::copy_tree(&licenses, &folder.join("licenses"))?;
     let disk = folder.join(DISK);
     step(&format!("Writing the test machine's disk {}", ctx.display(&disk)));
     // Not compressed: the packed file is, and QEMU reads a plain disk
@@ -265,7 +269,7 @@ pub fn stage(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
     leave_out(system)?;
     add_programs(ctx, system)?;
     let put = |path: &str, bytes: &[u8]| write(ctx, &system.join(path), bytes, 0o644);
-    let version = format!("{VERSION}{VERSION_END}");
+    let version = version();
     put(MARKER, format!("The test machine of Dukovo's SDK {}, {version}.\n", number()).as_bytes())?;
     let service = ctx.root.join(SERVICE);
     put(SERVICE_AT, &std::fs::read(&service).context(|| format!("reading {SERVICE}"))?)?;
@@ -275,9 +279,6 @@ pub fn stage(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
         write(ctx, &settings_dir.join(path), text.as_bytes(), 0o644)?;
     }
     let owned = add_developer(ctx, staging, system)?;
-    // The package goes with the licenses of what is on the disk.
-    let texts = licenses::DIR.strip_prefix("system/").unwrap_or(licenses::DIR);
-    image::copy_tree(&system.join(texts), &folder(ctx).join("licenses"))?;
     name(ctx, system, &version)?;
     Ok(owned)
 }
@@ -346,6 +347,13 @@ fn add_developer(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
     }
     write(ctx, &home.join(".ssh/authorized_keys"), b"", 0o600)?;
     Ok(Owned { path: Path::new("@users").join(DEVELOPER), owner, group })
+}
+
+/// The version of the machine's system. Its slot says it, and so does the
+/// startup image on its EFI system partition ([`image::ImageSpec`]).
+#[must_use]
+pub fn version() -> String {
+    format!("{VERSION}{VERSION_END}")
 }
 
 /// Gives the slot staged in `system` the version `version`, in every place

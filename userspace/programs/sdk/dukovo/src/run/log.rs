@@ -295,7 +295,7 @@ mod tests {
     }
 
     fn seen() -> advice::Seen {
-        advice::Seen::new(Path::new(""), Advice::default())
+        advice::Seen::new(Path::new(""), &[], Advice::default())
     }
 
     /// What a run of `app` shows and gives when it hears `news`, one line
