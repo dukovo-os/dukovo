@@ -253,6 +253,20 @@ fn the_kind_of_match_orders_before_use_and_use_before_the_name() {
 }
 
 #[test]
+fn what_is_called_just_what_was_typed_comes_before_what_begins_with_it() {
+    let mut runner = launcher(("a/runner", "Runner", ""));
+    runner.tasks = vec![launchers::Task { id: "work".into(), name: "Running work".into() }];
+    let index = index(&[runner]);
+    let mut usage = usage("whole");
+    let first = |usage: &Usage| first(&index.search("run", &[], usage, NOW, '.'));
+    // The action, though apps come before actions.
+    assert_eq!(first(&usage), "action:run");
+    // But what the person opens by that text is what they mean by it.
+    usage.opened("a/runner", "run", NOW);
+    assert_eq!(first(&usage), "a/runner");
+}
+
+#[test]
 fn equal_names_are_ordered_by_id_whatever_order_the_apps_came_in() {
     let apps = [launcher(("b/x", "Same", "")), launcher(("a/x", "Same", ""))];
     let results = index(&apps).search("same", &[], &usage("ties"), NOW, '.');
