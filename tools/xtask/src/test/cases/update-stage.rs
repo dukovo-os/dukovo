@@ -18,8 +18,10 @@
 //! Rescue again from it (ADR 0543), from the signed metadata the stage
 //! kept of the update folder and the files of slot B; `sysupdate status`
 //! then names it, and `sysupdate verify` reads the slot back against
-//! Rescue's copy of the signed list. The rollback leaves Rescue on the
-//! newer release.
+//! Rescue's copy of the signed list. The disk has a Rescue too large to
+//! keep beside the new one, as releases before ADR 0939 wrote, so the
+//! new one takes its place. The rollback leaves Rescue on the newer
+//! release.
 
 use super::super::*;
 use super::crash_dump::answer_within;
@@ -132,10 +134,23 @@ pub fn power_off(vm: &mut Vm) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
+/// Puts a Rescue of 300 MiB on the EFI system partition, which has none
+/// in a test's image: with it, the partition has no room for another.
+fn large_rescue(vm: &mut Vm) -> Result<(), String> {
+    run(
+        vm,
+        "mkdir /tmp/esp && mount -t fat sda2 /tmp/esp && mkdir -p /tmp/esp/boot/rescue && head -c \
+         $((300 << 20)) /dev/zero > /tmp/esp/boot/rescue/system && umount /tmp/esp && echo \
+         \"large: $((9 * 9))\"",
+        &["large: 81"],
+    )
+}
+
 /// Stage, try, prove, and roll back.
 fn update_stage(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let version = test_update_version("good");
     started(vm, 'a')?;
+    large_rescue(vm)?;
     stage(vm, "good")?;
     run(
         vm,
@@ -180,9 +195,10 @@ fn update_stage(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         vm,
         &format!(
             "while service sysupdate-stage status > /dev/null; do sleep 2; done; echo \"written \
-             $(log sysupdate-stage | grep -c 'holds Dukovo {version} now')\"; sysupdate status"
+             $(log sysupdate-stage | grep -c 'holds Dukovo {version} now') in place $(log \
+             sysupdate-stage | grep -c 'has no room for the new copy beside')\"; sysupdate status"
         ),
-        &["written 1", &format!("Rescue: Dukovo {version}")],
+        &["written 1 in place 1", &format!("Rescue: Dukovo {version}")],
     )?;
     run(
         vm,
