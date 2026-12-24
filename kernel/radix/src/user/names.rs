@@ -208,7 +208,7 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
                 user,
                 to,
                 ObjectKind::Directory,
-                cap.rights(),
+                super::files::usable_rights(&cap, &dir),
                 object,
                 false,
             )?;

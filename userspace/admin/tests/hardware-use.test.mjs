@@ -147,7 +147,8 @@ test('what cannot be read is said in the card', async (context) => {
   assert.equal(problems(), 1);
   assert.equal(buttonOf(card, 'Change…'), undefined);
   await world.press(card, 'Show what uses power');
-  assert.equal(problems(), 2);
+  assert.equal(problems(), 1, 'the count says why in its own place');
+  assert.equal(world.problems.filter(([, where]) => card.contains(where.slot) && !where.slot.matches('.hw-errors')).length, 1);
   assert.ok(!/Counting/.test(text(card)));
 });
 
@@ -173,4 +174,12 @@ test('a machine without a battery is asked for its profile alone, and a save tha
   await world.press(world.dialog(), 'Save');
   assert.deepEqual(world.ran('power.profile-set'), []);
   assert.equal(world.notes.at(-1)[0], 'This machine is set so already.');
+});
+
+test('why a count failed is still said after the profile is read again', async (context) => {
+  const world = await openHardware(context, { world: { reads: { [USAGE]: refusal('ADM-500', 'down', 500) } } });
+  world.view.problem = (error, where) => where.slot.append(error.title);
+  await world.press(world.card('use'), 'Show what uses power');
+  await world.tick(60_000);
+  assert.match(text(world.card('use')), /down/);
 });

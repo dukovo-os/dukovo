@@ -59,6 +59,7 @@ enabled = false
 
 [container]
 image = "docker.io/library/nginx:1.29.3"
+asker = "alice"
 command = ["nginx", "-g", "daemon off;"]
 publish = ["8082:80", "8082:53/udp", "8081:81"]
 volumes = ["/shared/www:/usr/share/nginx/html:ro", "/users/alice/data:/data", "/users/alice/data:/again:ro", "cache:/var/cache/nginx"]
@@ -80,11 +81,12 @@ files.read-write = ["/users/alice/data"]
 #[test]
 fn a_full_spec_becomes_a_file_that_service_check_takes() {
     let checked = full();
-    let text = file_text(&checked, true);
+    let text = file_text(&checked, "alice", true);
     assert_eq!(text, FULL_FILE);
     let file = service::from_toml(&text).unwrap();
     file.check_container_places("web").unwrap();
     let container = file.container.unwrap();
+    assert_eq!(container.asker.as_deref(), Some("alice"));
     assert_eq!(container.environment[1].1, "a \"b\"\n# made by service add\u{7}");
     assert_eq!(text.lines().filter(|line| *line == MARK).count(), 1);
     assert_eq!(
@@ -103,8 +105,10 @@ fn a_full_spec_becomes_a_file_that_service_check_takes() {
 fn a_spec_of_an_image_alone_asks_to_connect_out_or_nothing() {
     let spec = Spec { image: NGINX.into(), ..Spec::default() };
     let checked = Checked { spec, network: Network::Default, given: Vec::new() };
-    assert!(file_text(&checked, true).ends_with("[permissions]\nnetwork.outbound = true\n"));
-    let closed = file_text(&checked, false);
+    assert!(
+        file_text(&checked, "alice", true).ends_with("[permissions]\nnetwork.outbound = true\n")
+    );
+    let closed = file_text(&checked, "alice", false);
     assert!(!closed.contains("[permissions]") && !closed.contains("[limits]"), "{closed}");
     service::from_toml(&closed).unwrap();
     assert!(permission_words(&checked, false).is_empty());
@@ -144,6 +148,7 @@ fn add_writes_once_and_a_dry_run_writes_nothing() {
     let spec = spec_of(r#", "ports": [{"host": 8082, "container": 80}]"#);
     let looked = add_in(&places, &request("web", &spec, true), &caller()).unwrap();
     assert!(looked.text.contains("network.listen = [8082]"), "{}", looked.text);
+    assert!(looked.text.contains("\nasker = \"root\"\n"), "{}", looked.text);
     let shown = serde_json::to_value(review(&looked)).unwrap();
     assert_eq!(shown["changed"], false);
     assert_eq!((shown["file"].as_str(), looked.permissions.len()), (Some(&*looked.text), 2));

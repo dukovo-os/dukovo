@@ -8,7 +8,7 @@ use vello_common::fearless_simd::Level;
 
 use super::*;
 use crate::color::Color;
-use crate::geometry::{Rect, Size};
+use crate::geometry::{Rect, RoundedRect, Size};
 use crate::layer::{Constraint, Scrolling, Section, Spec, Track};
 use crate::motion::{Coast, Motion};
 use crate::painter::Painter;
@@ -186,13 +186,21 @@ fn a_still_frame_changes_nothing_and_a_moving_layer_changes_where_it_was_and_is(
 
 #[test]
 fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
+    let square = |color| {
+        let all = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+        let mut scene = Scene::new(1.0);
+        let mut painter = Painter::new(&mut scene, all);
+        painter.fill(&all, Color::rgb8(240, 240, 240));
+        painter.fill(&Rect::new(Point::new(5.0, 3.0), Size::new(64.0, 24.0)), color);
+        Arc::new(scene)
+    };
     let mut composer = composer();
-    set(&mut composer, CARD, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
+    set(&mut composer, CARD, spec((100, 50), square(Color::rgb8(9, 9, 9))));
     jump(&mut composer, CARD, Property::X, 30.0);
     jump(&mut composer, CARD, Property::Y, 20.0);
     let mut buffer = blank();
     frame(&mut composer, 0, Mode::Layers, &mut buffer);
-    let new = squares(Color::rgb8(250, 200, 0), (100, 50));
+    let new = square(Color::rgb8(250, 200, 0));
     let mut changed = Damage::new();
     changed.add(PixelRect { x: 0, y: 0, width: 70, height: 30 });
     composer.apply(
@@ -590,4 +598,34 @@ fn each_arrival_is_sampled_with_its_layer_and_property() {
         arrived.extend(frame(&mut composer, number * FRAME, Mode::Layers, &mut buffer).arrived);
     }
     assert_eq!(arrived, [(CARD, Property::Opacity)]);
+}
+
+#[test]
+fn a_window_covers_all_under_it_when_its_base_begins_with_an_opaque_fill_of_it_all() {
+    let all = Rect::new(Point::new(0.0, 0.0), Size::new(400.0, 500.0));
+    let covers = |draw: &dyn Fn(&mut Painter<'_>)| {
+        let mut scene = Scene::new(1.0);
+        draw(&mut Painter::new(&mut scene, all));
+        Composer::new(WINDOW.0, WINDOW.1, Arc::new(scene), REACH).covers()
+    };
+    let gray = Color::rgb8(240, 240, 240);
+    let clear = gray.with_alpha(0.5);
+    let less = Rect::new(Point::new(0.0, 0.0), Size::new(400.0, 499.5));
+    assert!(covers(&|painter| painter.fill(&all, gray)));
+    assert!(covers(&|painter| {
+        painter.fill(&all, gray);
+        painter.fill(&less, clear);
+    }));
+    assert!(covers(&|painter| painter.clip(&all, |painter| painter.fill(&all, gray))));
+    assert!(!covers(&|_| {}));
+    assert!(!covers(&|painter| painter.fill(&less, gray)));
+    assert!(!covers(&|painter| painter.fill(&all, clear)));
+    assert!(!covers(&|painter| painter.clip(&less, |painter| painter.fill(&all, gray))));
+    assert!(!covers(&|painter| painter.fill(&RoundedRect::new(all, 8.0), gray)));
+
+    // A window that grew before its base was drawn for its new size.
+    let mut composer = Composer::new(WINDOW.0, WINDOW.1, squares(gray, WINDOW), REACH);
+    assert!(composer.covers());
+    composer.resize(WINDOW.0 + 1, WINDOW.1);
+    assert!(!composer.covers());
 }

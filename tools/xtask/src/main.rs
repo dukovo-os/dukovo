@@ -28,6 +28,7 @@ mod desktop_bench;
 mod disc_drive;
 mod docs;
 mod doctor;
+mod dukui_speed;
 mod elf;
 mod fixture;
 mod frames;
@@ -47,6 +48,7 @@ mod libc_check;
 mod licenses;
 mod lint;
 mod linux_desktop;
+mod linux_twins;
 mod look;
 mod manuals;
 mod memtest;
@@ -87,6 +89,7 @@ mod speech;
 mod test;
 mod tla;
 mod tuf;
+mod twins;
 mod unsafe_code;
 mod updates;
 mod upstream;
@@ -133,6 +136,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("lab", "Run the Dukovo Lab's tests (lab/tests) on its machines with dukovo-lab"),
     ("bench", "Measure system calls and IPC round trips on Radix and on this machine's Linux"),
+    ("twins", "Time the same apps in GTK, Qt and Electron on Linux, as DukUI's are timed"),
     ("soak", "Run an installed system under load for hours or days, and check for creep"),
     ("fixture", "Make test data that only Linux makes, such as a Btrfs log of fsyncs"),
     (
@@ -661,6 +665,11 @@ The boot tests are:
             "Usage: ./ob bench [--no-linux] [--gate [--defer-close]] [--linux-kernel <file>]
                 [--runs <n>] [--instructions] [--shell] [--scaling] [--desktop] [--from <file>]
                 [--summary <file>] [--debug | --release]
+       ./ob bench --dukui [--gate [--main <file>] | --bless [--why <text>] | --runs <n> | --frames]
+                [--summary <file>] [--debug | --release] [<row>...]
+       ./ob bench --dukui --timed [--summary <file>] [--debug | --release] [<row>...]
+       ./ob bench --dukui --since <tag> [--summary <file>]
+       ./ob bench --dukui --keep <label> <log>...
        ./ob bench --affected <commit>
 
 Boots Radix in QEMU on 2 CPUs with selftest=bench, where user programs time
@@ -701,6 +710,25 @@ and take minutes.
   --instructions      Count the instructions each operation takes instead,
                       under QEMU's instruction counting; with --gate, fail
                       if an operation on one CPU goes over its budget
+  --dukui             Count what each step of DukUI's apps costs instead (a
+                      key typed, a list scrolled, an app started), the same
+                      on any machine (out/bench/dukui.md); with rows named,
+                      only those. --gate fails when one is over its budget
+                      in userspace/programs/dukui/dukui-speed/budgets.toml,
+                      and with --main <file>, the dukui-counts.toml of a run
+                      on main, passes what main already is over by itself.
+                      --bless writes the counts as the budgets, and needs
+                      --why <text> to raise one. --runs <n> boots n times
+                      and says how far each count spreads. --frames lists
+                      every frame of the steps, with when each part of it
+                      was done (out/bench/dukui-frames.txt). --timed
+                      measures by the clock instead, under KVM on 4 CPUs, at
+                      1920 by 1080 and at 3840 by 2160 at scale 2
+                      (out/bench/dukui-timed.md), with no gate. --since <tag>
+                      measures nothing and says how each budget moved since
+                      that release, and why, and how the lab's numbers did.
+                      --keep <label> takes those from the logs of the lab's
+                      runs on a machine, into docs/dukui/speed/<label>.json
   --from <file>       Measure nothing: report a real machine's numbers, from
                       the dukovo-bench.txt of the disk check's run.sh
   --affected <commit> Measure nothing: print bench=true if the changes since
@@ -724,6 +752,35 @@ seven days on the lab's PC; CI soaks for five hours each week.
   --hours <n>        How long the load runs (default 168, seven days)
   --summary <file>   Also append the Markdown report to <file> (CI passes
                      $GITHUB_STEP_SUMMARY)"
+        }
+        "twins" => {
+            "Usage: ./ob twins [--quick] [--framebuffer] [--rows <row>,...]
+                  [--toolkits gtk,qt,electron] [--linux-kernel <file>]
+       ./ob twins --kit <dir>
+       ./ob twins --pins
+
+The toolkit comparison: the counter, Notes and the editor written in GTK 4,
+Qt 6 Widgets and Electron (tools/twins), under labwc drawing on the CPU,
+with dukui-speed's timed rows played on them by tools/twins/drive. Puts
+the Linux tree together from pinned packages of Ubuntu 26.04 and
+Electron's release (into .cache/linux-twins), builds the twins against it
+and boots it in QEMU with 4 CPUs, 4 GB and a screen of 1920 by 1080, then
+prints a line for each number. Without KVM the numbers mean nothing.
+
+  --quick             A few steps of each row, to see that they run
+  --framebuffer       Boot with UEFI on a standard VGA card, whose only
+                      driver is the firmware's framebuffer, as on a lab
+                      machine
+  --rows <row>,...    Only these rows
+  --toolkits <name>,...
+                      Only these toolkits
+  --linux-kernel <file>
+                      Boot this Linux kernel instead of the pinned baseline
+  --kit <dir>         Only make the folder dukovo-lab boots (kernel,
+                      initramfs, kit.toml); `ob lab` passes it on with
+                      --kit twins=<dir> once .cache/linux-twins was made
+  --pins              Make tools/xtask/src/linux_twins.pins again from
+                      linux_twins.names and the archive's index"
         }
         "lab" => {
             "Usage: ./ob lab [--no-build | --image <file>] [--lab-key <file>] [--lab-password <file>]
@@ -1575,6 +1632,7 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
         "run" => qemu::run_command(&ctx, &mut args),
         "test" => test::command(&ctx, &mut args),
         "bench" => bench::command(&ctx, &mut args),
+        "twins" => twins::command(&ctx, &mut args),
         "soak" => test::soak::command(&ctx, &mut args),
         "lab" => lab::command(&ctx, &mut args),
         "fixture" => fixture::command(&ctx, &mut args),

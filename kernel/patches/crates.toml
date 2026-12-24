@@ -19,7 +19,9 @@
 # registered after they wake, so that only the threads waiting on a
 # socket that changed wake (ADR 0550). A connection can move from one
 # socket to another without a handshake, for checkpoint and restore
-# (`repair_save` and `repair_load`, ADR 0958).
+# (`repair_save` and `repair_load`, ADR 0958). A connection sends shorter
+# segments once a router says that its way takes no longer ones
+# (`shorten_segments`, ADR 0345).
 [[crate]]
 name = "smoltcp"
 version = "0.14.0"

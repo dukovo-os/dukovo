@@ -115,7 +115,7 @@ pub(super) fn start(entries: &[EntryRef]) -> Option<usize> {
     }
     let ports = PORTS.set(ports).ok()?;
     for (index, port) in ports.iter().enumerate() {
-        disk::set_driver(port.entry.address(), "radix-pcie");
+        disk::set_driver(port.entry.address(), super::DRIVER);
         port.watch(index);
     }
     Some(ports.len())

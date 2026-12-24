@@ -41,7 +41,7 @@ function chartOfBond(bond, ports, usage) {
 export function makeBonds(view, actions) {
   const pill = h('span', { class: 'pill warn', hidden: true });
   const content = h('div', { class: 'net-bonds' });
-  const errors = h('div', {});
+  const errors = h('div', { class: 'net-errors' });
   const element = h('section', { class: 'card', 'aria-labelledby': 'bonds-h', hidden: true },
     h('h2', { id: 'bonds-h' }, 'Bonds', pill), errors, content);
   let last = null;

@@ -989,7 +989,7 @@ impl Node for TmpNode {
         if name == acl::ACCESS {
             self.acl.forget();
         }
-        if name == owners::RECORD {
+        if name == owners::RECORD || name == owners::CAPABILITY {
             self.owner.forget();
         }
         self.changed.store(now(), Ordering::Relaxed);
@@ -1017,7 +1017,7 @@ impl Node for TmpNode {
         if name[..] == *acl::ACCESS {
             self.acl.forget();
         }
-        if name[..] == *owners::RECORD {
+        if name[..] == *owners::RECORD || name[..] == *owners::CAPABILITY {
             self.owner.forget();
         }
         self.changed.store(now(), Ordering::Relaxed);
@@ -1030,6 +1030,10 @@ impl Node for TmpNode {
 
     fn owner_record(&self) -> Option<OwnerRecord> {
         self.owner.get(self.id, || self.get_attribute(owners::RECORD))
+    }
+
+    fn owner_cell(&self) -> Option<&OwnerCell> {
+        Some(&self.owner)
     }
 
     fn as_any(&self) -> &dyn Any {

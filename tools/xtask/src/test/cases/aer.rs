@@ -32,6 +32,13 @@
 //! its address from the user network and its link up, and the gateway
 //! answers a ping through it.
 //!
+//! Last the card sends a malformed TLP (`MALF_TLP`), which is fatal, and
+//! once the kernel has logged it a completer abort (`COMP_ABORT`), which is
+//! not, and a bad TLP (`BAD_TLP`), which is corrected. The fatal error
+//! marks the card failed, and as its driver cannot set it up again after a
+//! reset the kernel says that it does not reset the link: once, for the
+//! error that was fatal, and not again for the ones after it.
+//!
 //! The card is found by its IDs (1af4:1041) in the PCI devices folder of
 //! /kernel/bus, and the root port as the function whose file
 //! aer_rootport_total_err_cor reads 1, so that no bus number is fixed.
@@ -57,7 +64,7 @@ const DEVICES: &[&str] = &[
 
 pub const CASE: Case = Case {
     name: "aer",
-    about: "PCIe error reporting (AER) on q35 under UEFI: the firmware's _OSC gives the kernel AER, which watches the root ports; QEMU's monitor makes a virtio network card (aer=on) behind an extra root port send a correctable (RCVR) and a non-fatal (COMP_TIME) error, which the kernel logs with the card's address and the root port, counts in the card's aer_dev_correctable and aer_dev_nonfatal and the root port's aer_rootport_total_err files, records in /kernel/ras/errors and shows in hardware devices --json; the card stays normal and keeps its address and its route (ADR 0663)",
+    about: "PCIe error reporting (AER) on q35 under UEFI: the firmware's _OSC gives the kernel AER, which watches the root ports; QEMU's monitor makes a virtio network card (aer=on) behind an extra root port send a correctable (RCVR) and a non-fatal (COMP_TIME) error, which the kernel logs with the card's address and the root port, counts in the card's aer_dev_correctable and aer_dev_nonfatal and the root port's aer_rootport_total_err files, records in /kernel/ras/errors and shows in hardware devices --json; the card stays normal and keeps its address and its route; then a fatal (MALF_TLP) error marks it failed, with one line that its link is not reset, which the non-fatal (COMP_ABORT) and corrected (BAD_TLP) errors after it do not repeat (ADRs 0663 and 0672)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
@@ -368,6 +375,30 @@ fn aer(vm: &mut Vm, case: &Case) -> Result<(), String> {
     if answered == 0 {
         let reason = format!("the gateway 10.0.2.2 did not answer a ping through {nic}");
         return Err(failed(vm, &addr, &via, &reason));
+    }
+
+    // A fatal error, then two that are not. The corrected one is read after
+    // the others were handled, so nothing about them comes after its line.
+    for (error, line) in [
+        ("MALF_TLP", "(1af4:1041) uncorrected fatal error: MalfTLP"),
+        ("COMP_ABORT", "(1af4:1041) uncorrected non-fatal error: CmpltAbrt"),
+        ("BAD_TLP", "(1af4:1041) corrected error: BadTLP; via "),
+    ] {
+        inject(vm, error)?;
+        error_line(vm, line)?;
+    }
+    let kept = format!("PCIe: the link of {via} is not reset: the driver of {addr} ");
+    let times = vm.log().matches(&kept).count();
+    if times != 1 {
+        let reason = format!("the kernel said \"{kept}\" {times} times, not once");
+        return Err(failed(vm, &addr, &via, &reason));
+    }
+    let state = guest(
+        vm,
+        &format!("echo \"state $(cat /kernel/bus/pci/devices/{addr}/error_state)\""),
+    )?;
+    if let Err(err) = has_lines(&state, &["state failed"]) {
+        return Err(failed(vm, &addr, &via, &err));
     }
 
     if vm.log().contains("Radix panic") {

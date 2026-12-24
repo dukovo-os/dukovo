@@ -321,7 +321,9 @@ fn the_keys_that_are_windowd_s_own_are_never_held() {
         client.caught_up().unwrap();
         client.take_heard()
     });
-    assert_eq!(said, [Heard::Close]);
+    // The keyboard leaves and comes back, so that the program doesn't take
+    // the lone Alt it was told of as asking for its menu bar.
+    assert_eq!(said, [Heard::Close, Heard::Keyboard(false), Heard::Keyboard(true)]);
 }
 
 #[test]

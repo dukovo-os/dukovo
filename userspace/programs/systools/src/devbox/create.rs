@@ -23,6 +23,9 @@ const INIT_INSIDE: &str = "/devbox/init";
 /// The line the init prints once the devbox may be entered.
 const READY: &str = "devbox: ready";
 
+/// How many lines of the init's log wait to be looked at.
+const LINES_WAITING: usize = 1_000;
+
 /// How long a first start may take, which installs sudo from the
 /// distribution's mirrors.
 const READY_WAIT: Duration = Duration::from_secs(600);
@@ -127,7 +130,7 @@ pub(super) fn create(name: &str, image: &str, json: bool) -> Result<i32, Fail> {
     // A pull takes minutes, during which Podman's progress is not shown.
     let _ = writeln!(io::stderr(), "devbox: making {name} from {image}");
     podman.output(&create_words(&person, name, image))?;
-    podman.output(&["start", name])?;
+    podman.output(&["start", name]).map_err(|failed| not_started(name, &failed))?;
     wait_until_ready(&podman, name)?;
     if json {
         print_json(&devbox_called(&podman, name)?)?;
@@ -135,6 +138,16 @@ pub(super) fn create(name: &str, image: &str, json: bool) -> Result<i32, Fail> {
         writeln!(io::stdout(), "{name} is ready: devbox enter {name}")?;
     }
     Ok(0)
+}
+
+/// The failure for the devbox `name` that was made and whose start failed
+/// with `failed`: the devbox stays, so that its log and `podman inspect` can
+/// be asked why.
+fn not_started(name: &str, failed: &Fail) -> Fail {
+    fail(format!(
+        "{name} is made but does not start, and `devbox remove {name}` removes it: {}",
+        failed.message
+    ))
 }
 
 /// How the wait for the init ended.
@@ -165,14 +178,14 @@ fn wait_for_ready(lines: &Receiver<String>, limit: Duration, mut say: impl FnMut
 /// Follows the devbox's log until its init is ready.
 fn wait_until_ready(podman: &Podman, name: &str) -> Result<(), Fail> {
     let mut follow = podman
-        .command(&["logs", "--follow", name])
+        .command(&["logs", "--follow", name])?
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         // The package manager's complaints, which `podman logs` keeps.
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
-    let (sender, lines) = mpsc::channel();
+    let (sender, lines) = mpsc::sync_channel(LINES_WAITING);
     if let Some(log) = follow.stdout.take() {
         thread::spawn(move || {
             for line in BufReader::new(log).split(b'\n').map_while(Result::ok) {
@@ -268,6 +281,13 @@ mod tests {
         assert_eq!(zone_name(String::new()), None);
         let words = create_words(&alice(None), "a", "localhost/a");
         assert!(!words.iter().any(|word| word.starts_with("TZ=")));
+    }
+
+    #[test]
+    fn a_devbox_that_does_not_start_says_how_it_goes() {
+        let failed = not_started("cdev", &fail("the port is taken (CTR-107)".into())).message;
+        assert!(failed.contains("`devbox remove cdev` removes it"), "{failed}");
+        assert!(failed.ends_with(": the port is taken (CTR-107)"), "{failed}");
     }
 
     fn log(lines: &[&str]) -> Receiver<String> {

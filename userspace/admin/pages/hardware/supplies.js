@@ -8,11 +8,13 @@
 // reads this file only on a machine with a UPS or a battery, which alone
 // shows the card.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { cardPill, suppliesOf } from './supplies-model.js';
 
 /** The body of `card`, made by cards.js, drawn from `ctx` (see page.js). Gives `{draw}`. */
 export function makeSupplies(ctx, card) {
+  const set = stable(card.body);
 
   /** The bar of a supply's charge, in its pill's tone where that is a warning. */
   const meterOf = (one) => {
@@ -36,7 +38,7 @@ export function makeSupplies(ctx, card) {
     card.element.hidden = supplies.length === 0;
     if (supplies.length === 0) return;
     card.head(cardPill(supplies));
-    fill(card.body, supplies.map(supplyOf));
+    set([supplies], () => supplies.map(supplyOf));
   }
 
   return { draw };

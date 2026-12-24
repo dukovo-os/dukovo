@@ -77,6 +77,7 @@ fn a_quick_switch_goes_to_the_window_used_before_and_desktopd_hears_nothing_of_i
     assert_eq!(active(&mut driven), before, "nothing is seen of it yet");
     driven.alt(false);
     assert_eq!(driven.works_in(), Some(1));
+    assert_eq!(driven.typed(2), [(KEY_LEFTALT, true)], "Alt let go opens a menu bar");
     // Backward it goes to the one used longest ago, and Shift is no key of it.
     press(&mut driven.world, &[KEY_LEFTALT, KEY_LEFTSHIFT], KEY_TAB);
     assert_eq!(driven.works_in(), Some(0));
@@ -218,10 +219,11 @@ fn alt_let_go_before_the_panel_is_there_goes_to_what_the_tabs_came_to() {
     driven.alt(false);
     assert_eq!(driven.works_in(), Some(0));
     assert_eq!(driven.sent(), [(SWITCH, Phase::Canceled, 0)]);
-    // The window that had the keyboard is left with no key down, and what
-    // was typed to choose is no text, neither there nor in the chosen one.
+    // The window that had the keyboard lost it before Alt came up, which it
+    // would open its menu bar for, and what was typed to choose is no text,
+    // neither there nor in the chosen one.
     driven.world.key(KEY_A, false);
-    assert_eq!(driven.typed(2), [(KEY_LEFTALT, true), (KEY_LEFTALT, false)]);
+    assert_eq!(driven.typed(2), [(KEY_LEFTALT, true)]);
     assert_eq!(driven.typed(0), []);
     // The panel that comes after all has no keyboard, and shows no window.
     driven.shows_panel(serial);
@@ -231,6 +233,24 @@ fn alt_let_go_before_the_panel_is_there_goes_to_what_the_tabs_came_to() {
     driven.answers();
     driven.world.tap(KEY_A);
     assert_eq!((driven.typed(0), driven.works_in()), (taps(&[KEY_A]), Some(0)));
+}
+
+#[test]
+fn a_switch_that_escape_ends_leaves_the_keyboard_where_it_was_and_no_alt_let_go() {
+    let mut driven = with_three();
+    begins(&mut driven);
+    driven.world.tap(KEY_ESC);
+    let hears = |driven: &mut Driven| {
+        let mut heard = heard_by(&mut driven.world, &driven.programs[2]);
+        heard.retain(|heard| matches!(heard, Heard::Key { .. } | Heard::Keyboard(_)));
+        heard
+    };
+    assert_eq!(hears(&mut driven), [Heard::Key { code: KEY_LEFTALT.into(), pressed: true }]);
+    driven.alt(false);
+    assert_eq!(driven.works_in(), Some(2));
+    assert_eq!(hears(&mut driven), [Heard::Keyboard(false), Heard::Keyboard(true)]);
+    driven.world.tap(KEY_A);
+    assert_eq!(driven.typed(2), taps(&[KEY_A]));
 }
 
 #[test]
