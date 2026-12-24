@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::PipeReader;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use dukui_platform::clipboard::Memory;
@@ -41,7 +41,11 @@ impl Stage {
     #[must_use]
     pub fn new(dress: Dress, look: Look) -> Stage {
         let shared = Shared::new(Server::new(dress, look));
-        let clipboard = Copies { memory: Memory::default(), shared: Arc::clone(&shared) };
+        let clipboard = Copies {
+            memory: Memory::default(),
+            copied: Mutex::default(),
+            shared: Arc::clone(&shared),
+        };
         Stage { shared, clipboard: Arc::new(clipboard), taken: false }
     }
 
@@ -59,19 +63,38 @@ impl Stage {
 #[derive(Debug)]
 pub(crate) struct Copies {
     memory: Memory,
+    /// How often the app copied something. It is held while the memory
+    /// changes, so that nobody puts there what an app's copy came after.
+    copied: Mutex<u64>,
     shared: Arc<Shared>,
 }
 
 impl Copies {
-    /// Another program copied `offer`.
-    pub(crate) fn put(&self, offer: Offer) {
-        self.memory.put(offer);
+    /// How often the app copied something.
+    pub(crate) fn copied(&self) -> MutexGuard<'_, u64> {
+        // A number is whole whatever panicked beside it.
+        self.copied.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Another program copied `offer`, when the app had copied `since`
+    /// times. Returns whether that is still so, and the offer there.
+    pub(crate) fn put(&self, offer: Offer, since: u64) -> bool {
+        let copied = self.copied();
+        let newest = *copied == since;
+        if newest {
+            self.memory.put(offer);
+        }
+        newest
     }
 }
 
 impl Clipboard for Copies {
     fn set(&self, offer: Offer) -> Result<(), PlatformError> {
-        self.memory.set(offer.clone())?;
+        {
+            let mut copied = self.copied();
+            self.memory.set(offer.clone())?;
+            *copied += 1;
+        }
         self.shared.with(|server| server.copied(offer));
         Ok(())
     }

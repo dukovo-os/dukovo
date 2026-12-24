@@ -238,8 +238,8 @@ impl fmt::Debug for Desk {
 
 impl Desk {
     /// Has `tell` called, on any thread, when there is news or the picture
-    /// is another: once, and again only after [`Desk::news`] or
-    /// [`Painter::paint`](crate::Painter::paint) was called.
+    /// is another: once for news, until [`Desk::news`] is called, and once
+    /// for the picture, until [`Painter::paint`](crate::Painter::paint) is.
     pub fn on_change(&self, tell: impl Fn() + Send + Sync + 'static) {
         let tell: Arc<Tell> = Arc::new(Box::new(tell));
         *self.shared.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&tell));
@@ -249,15 +249,63 @@ impl Desk {
 
     /// Says what the person did.
     pub fn input(&self, input: Input) {
-        if let Input::Clipboard(offer) = &input {
-            self.clipboard.put(offer.clone());
+        if let Input::Clipboard(offer) = input {
+            self.copied_elsewhere(offer, self.copies());
+        } else {
+            self.shared.with(|server| server.input(input));
         }
-        self.shared.with(|server| server.input(input));
+    }
+
+    /// How often the app has copied something, which whoever reads the
+    /// system's clipboard asks before it does.
+    #[must_use]
+    pub fn copies(&self) -> u64 {
+        *self.clipboard.copied()
+    }
+
+    /// Another program copied `offer`, as [`Input::Clipboard`] says too,
+    /// read when the app had copied `since` times. What the app copied
+    /// meanwhile is newer and stays. Returns whether the app has the offer.
+    pub fn copied_elsewhere(&self, offer: Offer, since: u64) -> bool {
+        let newest = self.clipboard.put(offer.clone(), since);
+        if newest {
+            self.shared.with(|server| server.input(Input::Clipboard(offer)));
+        }
+        newest
     }
 
     /// What changed since this was last asked, in its order.
     #[must_use]
     pub fn news(&self) -> Vec<News> {
         self.shared.with(Server::take_news)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dukui_platform::{Content, Event, Platform};
+
+    use super::*;
+    use crate::stage::Stage;
+
+    #[test]
+    fn what_was_read_before_the_app_copied_does_not_take_its_place() {
+        let mut stage = Stage::new(Dress::Bare, Look::default());
+        let desk = stage.desk();
+        let offer = |mime: &str| Offer {
+            contents: vec![Content { mime: mime.into(), bytes: vec![1] }],
+            sensitive: false,
+        };
+        let before = desk.copies();
+        stage.clipboard().set(offer("text/plain")).unwrap();
+        stage.events();
+        assert!(!desk.copied_elsewhere(offer("image/png"), before));
+        assert_eq!(stage.clipboard().kinds(), ["text/plain"]);
+        assert_eq!(stage.events(), [], "the app is not told of it");
+        assert!(desk.copied_elsewhere(offer("image/png"), desk.copies()));
+        assert_eq!(stage.clipboard().kinds(), ["image/png"]);
+        assert_eq!(stage.events(), [Event::Clipboard(vec!["image/png".into()])]);
+        desk.input(Input::Clipboard(offer("text/html")));
+        assert_eq!(stage.clipboard().kinds(), ["text/html"]);
     }
 }

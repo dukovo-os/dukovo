@@ -23,5 +23,30 @@ serde = { version = "1.0.229", default-features = false, features = ["derive", "
 serde_json = "1.0.140"
 sysapi = { path = "../../sysapi" }
 
+# The window of the developer's own system (`window`).
+accesskit_winit = { version = "0.34.3", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"], optional = true }
+arboard = { version = "3.7.0", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
+# The accents a Mac leaves to the app, as Dukovo numbers them.
+keymap = { path = "../../keymap", optional = true }
+softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"], optional = true }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-csd-adwaita", "wayland-dlopen", "x11"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Where zbus reads files. A thread of 1.7.0 wakes twice a second for as long
+# as the program runs, and this window is to wake for nothing.
+blocking = { version = "1.6.2, <1.7", optional = true }
+# Names the keyboard's library that is missing, for which winit panics.
+xkbcommon-dl = { version = "0.4.2", features = ["x11"], optional = true }
+# Asks the desktop whether it is light or dark.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"], optional = true }
+
+[features]
+# A window of the developer's own system that shows a stage.
+window = ["dep:accesskit_winit", "dep:arboard", "dep:blocking", "dep:keymap", "dep:softbuffer", "dep:winit", "dep:xkbcommon-dl", "dep:zbus"]
+
+[dev-dependencies]
+# Reads the joined trees as each system's side does.
+accesskit_consumer = "0.39.3"
+
 [lints]
 workspace = true
