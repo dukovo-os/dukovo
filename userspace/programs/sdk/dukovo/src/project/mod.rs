@@ -31,7 +31,7 @@ use crate::cli::{Flag, Given, flag};
 /// The options that say the same to `new` and `init`.
 const KIND: Flag = flag("kind", Some("KIND"), "app, command, service or files");
 const EDITOR: Flag = flag("editor", Some("EDITOR"), "add the tasks of an editor: code or zed");
-const GITHUB: Flag = flag("github", None, "add the workflow that tests it on GitHub");
+const GITHUB: Flag = flag("github", None, "add the workflow that tests and publishes it on GitHub");
 const ID: Flag = flag("id", Some("ID"), "its ID, such as org.example.notes");
 const SDK: Flag = flag("sdk", Some("NUMBER"), "the SDK it is built with, such as 1.0");
 

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `ob sdk --index` and `--local`: the signed index of the packages that
+//! `ob sdk --index`, `--action` and `--local`: the signed index of the packages that
 //! `ob sdk` packed, laid out in folders as the releases of `dukovo-os/sdk`
 //! are (the `sdk-index` crate says how).
 //!
@@ -11,6 +11,9 @@
 //! YubiKey. The repository is `out/sdk/repository`. A folder that holds the
 //! index published last keeps its packages listed, so fetch that index
 //! there before signing on a machine that has not.
+//!
+//! `--action FOLDER` lays out `dukovo-os/setup-dukovo`, the GitHub Action,
+//! which brings a job the builds of `dukovo` by their SHA-256.
 //!
 //! `--local FOLDER` signs with keys made for the folder, which `dukovo`
 //! trusts only when its variables name them.
@@ -23,8 +26,9 @@ use sdk_index::make::{self, Keys, Target};
 use sdk_index::{Channel, DUKOVO, Entry, INDEX_TAG, Number, Package, Program, Rust};
 use system_release::yubikey::{self, RELEASE_SLOT, YubiKey};
 
-use crate::process::step;
-use crate::{Context, Ctx, Error, Result, VERSION};
+use super::dev;
+use crate::process::{self, step};
+use crate::{Context, Ctx, Error, Result, VERSION, image};
 
 /// The packages an SDK may have.
 pub const PARTS: [&str; 3] = ["rust", "dev", "machine"];
@@ -172,6 +176,44 @@ pub fn sign(ctx: &Ctx, keys: &Path, serial: Option<&str>, channel: Option<Channe
     Ok(())
 }
 
+/// The Action's files in the tree.
+const ACTION: &str = "userspace/programs/sdk/setup-dukovo";
+/// Its list of the builds of `dukovo` it brings.
+const ACTION_LIST: &str = "programs";
+
+/// `ob sdk --action FOLDER`: lays the repository of the GitHub Action out in
+/// `folder`, with the builds of `dukovo` in `out/sdk/programs` in its list.
+///
+/// # Errors
+///
+/// If there is no build, or a file cannot be read or written.
+pub fn action(ctx: &Ctx, folder: &Path) -> Result<()> {
+    let source = ctx.root.join(ACTION);
+    let programs: Vec<Target> = targets(&ctx.out.join("sdk"), None)?;
+    let mut list = std::fs::read_to_string(source.join(ACTION_LIST))
+        .context(|| format!("reading {}", source.join(ACTION_LIST).display()))?;
+    let head = list.len();
+    for target in &programs {
+        let Entry::Program(program) = &target.entry else { continue };
+        if program.name != DUKOVO {
+            continue;
+        }
+        let sha256 = process::sha256(ctx, &target.file)?;
+        list.push_str(&format!("{} {} {sha256}\n", program.version, program.system));
+    }
+    if list.len() == head {
+        return Err(Error::new("out/sdk/programs has no build of dukovo, which the Action brings"));
+    }
+    image::copy_tree(&source, folder)?;
+    let path = folder.join(ACTION_LIST);
+    std::fs::write(&path, list).context(|| format!("writing {}", path.display()))?;
+    for license in dev::OURS {
+        process::copy(&ctx.root.join(license), &folder.join(license))?;
+    }
+    println!("The Action is in {}.", ctx.display(folder));
+    Ok(())
+}
+
 /// `ob sdk --local FOLDER`: makes a repository in `folder` for trying
 /// things, signed with keys of its own.
 ///
@@ -243,6 +285,20 @@ mod tests {
         assert_eq!(std::fs::read(&root).unwrap(), first, "the root stays");
         assert!(folder.join("index/timestamp.json").is_file());
         assert_eq!(std::fs::read_dir(folder.join("1.0")).unwrap().count(), 2);
+
+        // The Action brings `dukovo` alone, by its hash.
+        let ctx = Ctx { out: dir.clone(), ..Ctx::load(false).unwrap() };
+        let folder = dir.join("action");
+        action(&ctx, &folder).unwrap();
+        let list = std::fs::read_to_string(folder.join(ACTION_LIST)).unwrap();
+        let line = format!("{VERSION} windows-x86_64 ");
+        let lines: Vec<&str> = list.lines().filter(|line| !line.starts_with('#')).collect();
+        assert!(matches!(lines[..], [one] if one.strip_prefix(&line).is_some_and(|sha256| {
+            sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })));
+        for file in ["action.yml", "setup.sh", "report/action.yml", "README.md", "LICENSE-MIT"] {
+            assert!(folder.join(file).is_file(), "{file}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
