@@ -126,7 +126,7 @@ pub(crate) fn lines(from: &mut dyn BufRead, mut heard: impl FnMut(&[u8])) -> io:
 
 /// Has `cmd` run in a process group of its own, with the programs it starts:
 /// Ctrl+C is for this one, which then ends them.
-fn in_a_group(cmd: &mut Command) {
+pub(crate) fn in_a_group(cmd: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
     #[cfg(windows)]
@@ -138,7 +138,7 @@ fn in_a_group(cmd: &mut Command) {
 }
 
 /// Ends `child` and the programs it started.
-fn end(child: &mut Child) {
+pub(crate) fn end(child: &mut Child) {
     #[cfg(unix)]
     {
         let group = rustix::process::Pid::from_child(child);

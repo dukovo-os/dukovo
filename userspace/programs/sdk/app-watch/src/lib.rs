@@ -14,6 +14,7 @@
 //! what the running program was built from stop the build.
 #![forbid(unsafe_code)]
 
+pub mod alive;
 mod files;
 mod inputs;
 mod job;

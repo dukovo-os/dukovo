@@ -207,7 +207,7 @@ impl Alive {
             // The stage hears what the person does by itself, and the
             // painting thread that a picture was shown.
             Tell::Input(_) | Tell::Painted => {}
-            Tell::Pressed { .. } | Tell::Save(_) | Tell::Play(_) => {}
+            Tell::Pressed { .. } | Tell::Save(_) | Tell::Play(_) | Tell::TakeOver => {}
         }
     }
 

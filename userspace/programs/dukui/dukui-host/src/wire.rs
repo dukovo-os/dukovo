@@ -82,6 +82,9 @@ pub enum Tell {
     Save(PathBuf),
     /// The app is to play this recording, before anything of it shows.
     Play(PathBuf),
+    /// The app that ran before has ended, and what it kept is whole: the app
+    /// that played goes on from there and shows itself.
+    TakeOver,
     /// The app is to end, as if its last window closed.
     End,
 }
