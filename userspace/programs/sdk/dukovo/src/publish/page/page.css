@@ -28,14 +28,16 @@ header p,.small{color:var(--soft);margin:.3rem 0 0}
 .pictures img:not(:only-child){--most:92%}
 .about{padding-bottom:1.2rem}
 .about p:first-child{margin-top:0}
-main{display:grid;grid-template-columns:1.25fr 1fr;gap:1.1rem;align-items:start}
-main>div{display:grid;gap:1.1rem}
+main{display:grid;grid-template-columns:1.25fr 1fr;gap:1.1rem}
+main>div{display:grid;gap:1.1rem;align-content:start}
 section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:1.2rem 1.4rem}
 .may{list-style:none;padding:0;margin:.2rem 0 0}
 .may li{background:0 .15rem/1.35rem no-repeat;padding-inline-start:2.1rem;margin-top:.75rem}
 [dir=rtl] .may li{background-position-x:100%}
 details{margin-top:.8rem}
-summary{color:var(--act);cursor:pointer}
+summary{color:var(--act);cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:hover{text-decoration:underline}
 details li{margin-top:.6rem}
 footer{color:var(--soft);font-size:.86rem;padding-block:1.6rem 2.4rem}
 footer code{color:var(--text)}

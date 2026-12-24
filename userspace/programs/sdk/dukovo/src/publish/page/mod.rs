@@ -23,6 +23,7 @@ use dkv::zip::Archive;
 use manifest::bundle::permissions::{self, YOUR_ACCESS};
 use manifest::bundle::{Manifest, from_json};
 
+use super::INSTALLED_FROM;
 use crate::say::size_in_words;
 use crate::{key, outside, times};
 
@@ -279,7 +280,7 @@ impl Page<'_> {
 
     fn footer(&self, out: &mut String, manifest: Option<&Manifest>) {
         out.push_str("<footer>\n");
-        if self.newest.is_some() {
+        if self.newest.is_some() && self.address.starts_with(INSTALLED_FROM) {
             let line = format!("bundle install {}{}", self.address, self.file());
             let _ = writeln!(out, "<p>In a terminal: <code>{}</code></p>", escaped(&line));
         }

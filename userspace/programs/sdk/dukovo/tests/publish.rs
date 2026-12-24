@@ -204,7 +204,7 @@ fn a_bundle_is_published_to_a_folder_updated_and_withdrawn() {
 
     let first = desk.dukovo(&["publish"]);
     assert!(first.contains("clean copy in Git, 1.0.0 is its first version"), "{first}");
-    assert!(first.contains(&format!("bundle install {address}dunes.dkv")), "{first}");
+    assert!(first.contains("takes an address that begins with https:// alone"), "{first}");
     assert_eq!(names(&versions(&address)), ["1.0.0"]);
     let page = desk.read("site/dunes/index.html");
     assert!(page.contains("Pictures of <em>sand</em> for the background."), "{page}");

@@ -78,9 +78,15 @@ chance to read it.
   fetches nothing, and its policy forbids both. The developer's words are
   shown as text: HTML in them is not run, and a picture from elsewhere is
   not loaded. Its pictures are the app's previews marked
-  `#[dukui::preview(page)]`, in light and in dark.
+  `#[dukui::preview(page)]`, taken anew with each version. The page
+  itself is light or dark as the reader has it.
 - **An update says what is new** where the person sees it, from the signed
   feed: in `bundle update --check` and in the updater's JSON.
+- **`bundle install` takes the address of the app's file,** which the page
+  has, over https alone. The key is new to the computer then, so only TLS
+  says that the file is from the address that the person typed. Each
+  update after that is held to the key. The file is fetched by the
+  person's own program, and bundled gets it as it gets any file.
 
 This record amends ADR 0390 in two points: a feed's client may start from
 a later root than the first, as above, and the feed has the words on what

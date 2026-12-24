@@ -53,6 +53,8 @@ use site::Site;
 
 /// The folder of the test versions, below the app's address.
 const TEST: &str = "test/";
+/// How an address begins that `bundle install` takes a file from.
+const INSTALLED_FROM: &str = "https://";
 /// The options of which a line has one at most: each is a way of its own.
 const WAYS: [&str; 4] = ["withdraw", "renew", "test", "built"];
 
@@ -287,7 +289,15 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
             ("served", json!(served)),
         ],
     );
-    env.say.lines(&format!("\nPeople install it with\n  bundle install {installed}"));
+    if installed.starts_with(INSTALLED_FROM) {
+        env.say.lines(&format!("\nPeople install it with\n  bundle install {installed}"));
+    } else {
+        let text = format!(
+            "`bundle install` takes an address that begins with {INSTALLED_FROM} alone, as only \
+             that says who sends the file"
+        );
+        env.say.news(Tone::Notice, "note", &text, &[]);
+    }
     Ok(())
 }
 
@@ -498,12 +508,16 @@ fn sign_again(env: &Env, mut site: Site) -> Result<()> {
     let program = site.project.program().to_string();
     site.put(env, Changes::default(), None, &format!("Renew the feed of {program}"))?;
     let ends = site.feed.as_ref().map_or(0, bundle_feed::Feed::expires);
+    site.serve(env)?;
     let mut tests = site.of_tests(env)?;
     if tests.feed.is_some() {
         let why = format!("Renew the feed of the test versions of {program}");
         tests.put(env, Changes::default(), None, &why)?;
+        // A folder has that of the test versions in it, and is served whole.
+        if matches!(tests.place, Place::GitHub(_)) {
+            tests.serve(env)?;
+        }
     }
-    tests.serve(env)?;
     let day = times::day(ends.unsigned_abs());
     env.say.news(
         Tone::Good,

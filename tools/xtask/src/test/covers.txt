@@ -315,7 +315,7 @@ bundle-feed ports/bat/ ports/ripgrep/ tools/xtask/src/bundles.rs tools/xtask/src
 bundle-feed userspace/programs/catalog-repo/ userspace/programs/dkv/ userspace/programs/manifest/
 bundle-feed userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-feed userspace/programs/systools/src/bundles/ userspace/programs/systools/src/netd.rs
-bundle-feed userspace/programs/tuf/
+bundle-feed userspace/programs/tuf/ userspace/programs/bundle-feed/
 bundle-feed catalog/
 bundle-folder-move kernel/fs/btrfs/ userspace/programs/dkv/ userspace/programs/manifest/
 bundle-folder-move userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
@@ -1382,6 +1382,10 @@ sdk-machine userspace/programs/systools/src/netd.rs userspace/programs/systools/
 sdk-machine kernel/lib/random/ kernel/lib/uacpi/src/generation.rs kernel/radix/src/acpi/generation.rs kernel/arch/x86_64/src/generation.rs
 sdk-machine kernel/arch/x86_64/src/random.rs kernel/radix/src/fs/devfs.rs
 sdk-machine kernel/drivers/virtio/ kernel/radix/src/fs/disk/virtio.rs kernel/radix/src/fs/sysfs.rs
+sdk-publish userspace/programs/sdk/dukovo/src/publish/ userspace/programs/sdk/dukovo/src/key.rs
+sdk-publish userspace/programs/sdk/app-build/ userspace/programs/bundle-feed/ userspace/programs/tuf/
+sdk-publish userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
+sdk-publish userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 sdk-watch userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-driver/
 sdk-watch userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/sdk/dukovo/templates/ userspace/programs/windowd/
 sdk-watch userspace/programs/dkv/ userspace/programs/systools/src/authd/runs.rs userspace/programs/systools/src/bundled/

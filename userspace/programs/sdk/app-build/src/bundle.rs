@@ -753,9 +753,10 @@ impl Reader<'_> {
         }
         let text = |key: &str| match publish.get(key) {
             Some(toml::Value::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
-            Some(_) => {
-                Err(self.wrong(&format!("publish.{key}"), format!("`publish.{key}` is a text")))
-            }
+            Some(_) => Err(self.wrong(
+                &format!("publish.{key}"),
+                format!("`publish.{key}` is a text, and not an empty one"),
+            )),
             None => Err(self.wrong("publish", format!("`[publish]` has no `{key}`"))),
         };
         let to = text("to")?;
@@ -988,7 +989,7 @@ mod tests {
         for (more, line, said) in [
             (publish.replace("github", "gitlab"), 6, "the path of a folder"),
             (publish.replace("key = \"RWS4\"\n", ""), 5, "`[publish]` has no `key`"),
-            (publish.replace("\"RWS4\"", "7"), 8, "`publish.key` is a text"),
+            (publish.replace("\"RWS4\"", "7"), 8, "`publish.key` is a text, and not an empty one"),
             (format!("{publish}page = \"no\"\n"), 9, "`publish.page` is true or false"),
             (format!("{publish}adress = \"\"\n"), 9, "`adress` is not a key of [publish]"),
             (format!("{publish}[update]\nfeed = \"\"\n"), 9, "take `update` out"),

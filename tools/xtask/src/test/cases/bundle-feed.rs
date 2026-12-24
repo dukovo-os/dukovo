@@ -67,7 +67,7 @@ pub const CASE: Case = Case {
 };
 
 /// Copies the folder `from`, with everything in it, to `to`.
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|err| format!("making {}: {err}", to.display()))?;
     let entries =
         std::fs::read_dir(from).map_err(|err| format!("reading {}: {err}", from.display()))?;

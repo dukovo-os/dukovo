@@ -182,10 +182,7 @@ fn only_the_dukovo_that_the_action_names_is_run() {
     let why = all(&runner.set_up(&action, "", "false"));
     assert!(why.contains("has no dukovo for linux-x86_64"), "{why}");
 
-    let hash: String = dkv::sums::sha256(&fs::read(PROGRAM).unwrap())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash = dkv::sums::hex(&dkv::sums::sha256(&fs::read(PROGRAM).unwrap()));
     let other = "0".repeat(64);
     runner.write(
         "action/programs",

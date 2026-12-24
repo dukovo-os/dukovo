@@ -681,6 +681,10 @@ const DESKTOP_RESTART_FILES: u8 = 75;
 /// ([`cases::sdk_watch::make_disk`]).
 const SDK_WATCH_FILES: u8 = 80;
 
+/// [`Disk::fat`] for a bundle that the host's `dukovo publish` put out, for
+/// the `sdk-publish` test ([`cases::sdk_publish::make_disk`]).
+const SDK_PUBLISH_FILES: u8 = 81;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -2292,6 +2296,12 @@ fn needs_test_machine(case: &Case) -> bool {
     case.name == cases::sdk_machine::CASE.name
 }
 
+/// Whether `case` runs the host's `dukovo`, which the first such test of a
+/// run builds.
+fn needs_dukovo(case: &Case) -> bool {
+    case.name == cases::sdk_publish::CASE.name
+}
+
 /// What a run makes once, for the first of its tests that needs it.
 struct Preparation {
     /// Whether a test needs it.
@@ -2302,12 +2312,13 @@ struct Preparation {
 
 /// The preparations test/times.txt leaves out of the lines of the tests
 /// that need them, as only the first test of a run waits for one.
-const PREPARATIONS: [Preparation; 3] = [
+const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
     Preparation { needed: needs_dukui_programs, seconds: 240 },
     Preparation { needed: needs_test_machine, seconds: 240 },
+    Preparation { needed: needs_dukovo, seconds: 150 },
 ];
 
 /// How long `cases` take on CI by test/times.txt, with what they need made
@@ -6391,6 +6402,11 @@ fn make_disks(
         }
         if disk.fat == SDK_WATCH_FILES {
             cases::sdk_watch::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == SDK_PUBLISH_FILES {
+            cases::sdk_publish::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
