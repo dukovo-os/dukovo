@@ -104,6 +104,24 @@ row can call it. None of these does anything in an app as it ships. The
 times come from the clock, so they
 differ from machine to machine, and no timed row gates.
 
+## Atlas's rows
+
+`start_atlas`, `window_atlas`, the three `folder_` rows, `sort_date`,
+`scroll_details`, `scroll_icons` and `rest_atlas` play Atlas, the file
+manager, over files that each row makes. Nobody is signed in on the
+machine that counts, so docd(8) has no authd(8) to start it: `speed-docd`
+is docd with the little played that it asks of authd, and `speed-atlas` is
+Atlas with that docd. Both are built after the other programs and apart
+from them, with the feature `atlas` of `dukui-speed`, since Atlas has parts
+of DukUI that no app of a person's has.
+
+A folder of 100,000 files is timed and not counted, and `sort_date` counts
+10,000: without KVM the files take longer to make than the row to play.
+`first_screen` ends at the frame that laid out a full screen of files. One
+with the place alone lays out less than half as much, which is how the two
+are told apart (`SCREEN` in `dukui-speed/src/rows/atlas.rs`). A test there
+says when Atlas's window has changed so much that the number is wrong.
+
 ## Beside other toolkits
 
 `./ob twins` boots Linux with the same small apps written in GTK 4, Qt 6

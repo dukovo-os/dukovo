@@ -419,11 +419,18 @@ impl ListWidget {
         }
     }
 
+    /// Whether the list goes on showing its first rows, whatever they are:
+    /// it is anchored there, and the person has not scrolled away.
+    fn stays_at_start(&self) -> bool {
+        matches!(self.scrolling.anchor, Some(Edge::Top | Edge::Start)) && self.offset < 0.5
+    }
+
     /// Takes the items `snapshot` holds, keeping the row at the top and
     /// the keyboard's row with their items wherever they moved.
     pub(crate) fn read(&mut self, snapshot: Snapshot) {
         let top = self
             .top_entry()
+            .filter(|_| !self.stays_at_start())
             .and_then(|(entry, within)| Some((entry, self.entry_key(entry)?, within)));
         let keyboard = self.keyboard();
         let first = self.snapshot.is_none();

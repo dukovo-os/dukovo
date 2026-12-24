@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dukui::layout::Edge;
 use dukui::{Cx, Keys, Selection, Visible};
 use file_kit::list::{Folder, Heard, Item, News, Phase};
 use file_kit::names::Name;
@@ -69,7 +70,11 @@ impl Listed {
                 Some(Folder::as_administrator(path, common.docd().clone(), setup))
             }
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
-            Where::Computer => None,
+            Where::Computer => {
+                // The free room is what is looked at here.
+                common.drives().ask_room();
+                None
+            }
         };
     }
 
@@ -162,11 +167,16 @@ impl Listed {
         }
     }
 
-    /// Sorts the rows by `order`.
-    pub fn sort(&mut self, order: Order, cx: &mut Cx<Atlas>) {
-        if let Some(rows) = self.rows.as_mut().filter(|rows| rows.order() != order) {
-            rows.set_order(order, cx);
-        }
+    /// Sorts the rows by `order` and shows the first of them, which are at
+    /// `start`. The list stays there while the order is made and while what
+    /// it goes by is still read. Returns whether they had another order.
+    pub fn sort(&mut self, order: Order, start: Edge, cx: &mut Cx<Atlas>) -> bool {
+        let Some(rows) = self.rows.as_mut().filter(|rows| rows.order() != order) else {
+            return false;
+        };
+        rows.set_order(order, cx);
+        cx.scroll_to(self.id, start);
+        true
     }
 
     /// Shows hidden files, or does not.

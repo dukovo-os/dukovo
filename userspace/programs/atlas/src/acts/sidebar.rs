@@ -32,7 +32,10 @@ impl Atlas {
                 self.sidebar.hear(&path, news, cx);
                 self.note_home(cx);
             }
-            OnSidebar::TrashNews(news) => self.sidebar.hear_trash(news, cx),
+            OnSidebar::TrashNews(news) => {
+                self.sidebar.hear_trash(news, cx);
+                self.common.get().drives().ask_room();
+            }
             OnSidebar::Press(row) => self.press_row(&row, cx),
             OnSidebar::Middle(row) => {
                 let place = place_of(&row, &self.common.get());

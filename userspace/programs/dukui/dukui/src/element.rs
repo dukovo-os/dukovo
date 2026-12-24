@@ -750,8 +750,8 @@ pub trait IntoElement<C>: Sized {
 
     /// Shows a small panel anchored to the element while `open` is true,
     /// built by `content` only then, and sends `make(false)` when the
-    /// person dismisses it with Escape or a press outside. `.placement`
-    /// and `.arrow` come after it.
+    /// person dismisses it with Escape or a press outside. `.placement`,
+    /// `.arrow` and `.leaves_keyboard` come after it.
     ///
     /// A component passes its method as `|| self.content()`: an element's
     /// modifier holds no `&Self`.
@@ -786,6 +786,19 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| {
             if let Some(popover) = &mut m.popover {
                 popover.arrow = shown;
+            }
+        })
+    }
+
+    /// Has the popover before it leave the keyboard where it is, for what a
+    /// person reads while they go on typing, such as why a field's text
+    /// will not do. Keys and presses go where they would without it, so
+    /// Escape does not close it either: it shows until `open` is false.
+    #[track_caller]
+    fn leaves_keyboard(self) -> Element<C> {
+        self.into_element().modified(|m| {
+            if let Some(popover) = &mut m.popover {
+                popover.grab = false;
             }
         })
     }

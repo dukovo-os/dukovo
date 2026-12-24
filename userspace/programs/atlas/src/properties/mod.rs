@@ -618,6 +618,9 @@ impl Component for Properties {
     }
 
     fn start(&self, cx: &mut Cx<Properties>) {
+        if let Subject::Drive(_) = self.subject {
+            self.common.get().drives().ask_room();
+        }
         cx.run_next(PropertiesCommand::Shared);
     }
 }

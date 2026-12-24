@@ -1948,11 +1948,16 @@ dependencies = [
 name = "dukui-speed"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
+ "atlas",
  "display",
+ "docd",
  "dukui",
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "file-kit",
+ "file-work",
  "libc",
  "serde_json",
  "sysapi",

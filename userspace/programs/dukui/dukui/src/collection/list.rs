@@ -574,7 +574,9 @@ where
     }
 
     /// Keeps the list at its end as items come in, as long as the
-    /// person is there, as a chat or a log does.
+    /// person is there, as a chat or a log does. With `Edge::Top` it stays
+    /// at its first row instead, whichever that is by then, as a list that
+    /// is sorted while it shows does.
     #[must_use]
     pub fn anchor(mut self, edge: Edge) -> Self {
         self.scrolling.anchor = Some(edge);

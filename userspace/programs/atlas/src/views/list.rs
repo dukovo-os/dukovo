@@ -4,6 +4,7 @@
 //! List: small icons with their names, which fill a column down and go on in
 //! the next one.
 
+use dukui::layout::Edge;
 use dukui::prelude::*;
 use file_kit::names::Name;
 use file_kit::order::Group;
@@ -27,7 +28,7 @@ pub fn list(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let grid = grid_list(move |atlas: &Atlas| atlas.keys(id), cells)
         .columns(GridColumns::Fill(COLUMN))
         .flow(GridFlow::Down);
-    let grid = files!(grid, atlas, pane).inset(Space::Related);
+    let grid = files!(grid, atlas, pane).anchor(Edge::Start).inset(Space::Related);
     grouped!(grid, pane.own())
 }
 

@@ -220,6 +220,7 @@ pub(crate) fn popover_surface(popover: &Popover) -> Surface {
     // the surface is laid out again only when the method gave another.
     let version = Rc::as_ptr(&popover.content) as usize as u64
         ^ (u64::from(popover.arrow) << 63)
+        ^ (u64::from(popover.grab) << 62)
         ^ ((edge as u64) << 56);
     Surface {
         content: bubble(ground, Rc::clone(&popover.content)),
@@ -229,7 +230,7 @@ pub(crate) fn popover_surface(popover: &Popover) -> Surface {
             anchor_edge: edge,
             gravity: edge,
             offset: (0.0, 0.0),
-            grab: true,
+            grab: popover.grab,
             pointer: true,
         },
     }
