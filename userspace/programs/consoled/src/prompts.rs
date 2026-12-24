@@ -634,8 +634,8 @@ mod tests {
         assert_eq!((cells[1].fg, cells[1].bg), (WARNING_FG, WARNING_BG));
         let grant = text(&question(0, Question::Grant, "Give Notes: x").cells(80));
         assert!(grant.contains("Give Notes: x?      Y: yes    N: no"), "{grant}");
-        let opener = text(&question(0, Question::Opener, "Always open with Notes: x").cells(80));
-        assert!(opener.starts_with(" [opening files] Always open with Notes: x?      Y: yes"));
+        let opener = text(&question(0, Question::Opener, "Text: always open with Notes").cells(80));
+        assert!(opener.starts_with(" [opening files] Text: always open with Notes?      Y: yes"));
     }
 
     #[test]

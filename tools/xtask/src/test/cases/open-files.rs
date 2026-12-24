@@ -4,8 +4,8 @@
 //! What opens a file at a console, and who chooses it (ADRs 0760 and 1228).
 //! Alice signs in, as the owner, with a console and no desktop. bundle check
 //! refuses a bundle that takes PNG pictures' type for its own. She installs
-//! two: Jot, which changes Markdown, and Sketch, which brings a type of its
-//! own with a file that goes along.
+//! two: Jot, which changes Markdown, and then Sketch, which shows it and
+//! brings a type of its own with a file that goes along.
 //!
 //! open(1) opens a Markdown file in Jot, which was installed first of those
 //! that name the type. Jot finds that file alone, under /documents, and what
@@ -60,11 +60,12 @@ pub const JOT: App = App {
              $?\"\\n",
 };
 
-/// Shows a drawing of a type that it brings, with the file that goes along.
+/// Shows a drawing of a type that it brings, with the file that goes along,
+/// and Markdown.
 pub const SKETCH: App = App {
     word: "sketch",
     name: "Sketch",
-    opens: r#""opens": [{"types": ["application/x-sketch"], "role": "view", "related": ["NAME.ink"]}], "types": [{"type": "application/x-sketch", "words": "Drawing of Sketch", "endings": ["sketch"]}]"#,
+    opens: r#""opens": [{"types": ["application/x-sketch"], "role": "view", "related": ["NAME.ink"]}, {"types": ["text/markdown"], "role": "view"}], "types": [{"type": "application/x-sketch", "words": "Drawing of Sketch", "endings": ["sketch"]}]"#,
     script: "#!/bin/sh\\ncat \"$1\" \"${1%.sketch}.ink\"; echo x 2> /dev/null >> \"$1\"\\necho \
              \"sketch wrote $?\"\\n",
 };
@@ -128,6 +129,7 @@ fn open_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; open --explain .md")?;
     vm.expect_screen(&[
         "Opens in Jot (org.example.jot/main): of the apps that open it, it was installed first.",
+        "Open with: Sketch (org.example.sketch/main), in a terminal, to look at",
         "Open with: nano, in a terminal",
     ])?;
 
@@ -135,7 +137,7 @@ fn open_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; open notes.md; echo \"open $?\"; cat notes.md")?;
     vm.expect_screen(&[
         "jot has /documents/",
-        "/users/alice/notes.md: No such file or directory",
+        "'/users/alice/notes.md': No such file or directory",
         "jot saved 0",
         "open 0",
         "one line",
@@ -157,11 +159,11 @@ fn open_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     // She chooses, and only she: the question is on the bottom line.
     answer_prompt(vm, "$", "clear; open --default .md nano; echo \"chose $?\"")?;
-    vm.expect_screen(&["[opening files] Always open with nano: Markdown document?", "Y: yes"])?;
+    vm.expect_screen(&["[opening files] Markdown document: always open with nano?", "Y: yes"])?;
     vm.type_text("n")?;
     vm.expect_screen(&["not chosen: you said no", "chose 1"])?;
     answer_prompt(vm, "$", "clear; open --default .md nano; echo \"chose $?\"")?;
-    vm.expect_screen(&["[opening files] Always open with nano: Markdown document?"])?;
+    vm.expect_screen(&["[opening files] Markdown document: always open with nano?"])?;
     vm.type_text("y")?;
     vm.expect_screen(&["nano opens Markdown document", "chose 0"])?;
     vm.expect_anywhere("nano is chosen for alice to open text/markdown")?;
@@ -172,7 +174,7 @@ fn open_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "$",
         "clear; bundle remove --keep-data org.example.jot > /dev/null; open --explain .md",
     )?;
-    vm.expect_screen(&["Opens in nano: it is a program of Dukovo's."])?;
+    vm.expect_screen(&["Opens in Sketch (org.example.sketch/main): of the apps that open it"])?;
 
     // Nothing runs because it is opened, and what needs a window says so.
     answer_prompt(

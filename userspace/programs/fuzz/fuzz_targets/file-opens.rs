@@ -71,10 +71,10 @@ fn look(name: &str, url: &[u8], zone: &[u8], head: &[u8]) {
         }
         if acts.is_some() {
             let kind = look.kind.map_or("", Kind::name);
-            assert!(look.opened_as() == TEXT || look.opened_as() == kind);
+            assert!([TEXT, kind].contains(&look.opened_as()));
         }
         if let Some(link) = look.link {
-            assert!(!link.is_empty() && !link.contains(char::is_control), "{link:?}");
+            assert!(!link.is_empty() && link.bytes().all(|b| b.is_ascii_graphic()), "{link:?}");
         }
     }
 }

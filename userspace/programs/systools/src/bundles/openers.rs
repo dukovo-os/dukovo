@@ -197,6 +197,20 @@ struct Asked {
     types: Vec<String>,
 }
 
+/// A kind that an app is to open by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToOpen<'a> {
+    /// The kind's one name.
+    pub kind: String,
+    /// What a person calls it.
+    pub words: String,
+    /// The app.
+    pub app: &'a App,
+    /// What the app is called that the person chose for it before, if that
+    /// is another one.
+    pub in_place_of: Option<String>,
+}
+
 /// The apps of an account, and the kinds there are for it.
 pub struct Apps<'a> {
     kinds: &'a Kinds,
@@ -380,34 +394,43 @@ impl<'a> Apps<'a> {
         })
     }
 
-    /// The app `launcher`, to be chosen for `kind`: the kind's one name,
-    /// what a person calls it, and the app.
+    /// The app `launcher`, to be chosen for `kind`.
     ///
     /// # Errors
     ///
     /// When there is no such kind or app, or the app does not open it.
-    pub fn choice(&self, kind: &str, launcher: &str) -> Result<(String, String, &'a App), String> {
-        let Asked { name, words, types } = self.asked(kind, None)?;
-        let words = shown_words(&name, words);
+    pub fn choice(
+        &self,
+        (kind, launcher): (&str, &str),
+        mine: &Choices,
+        everyones: &Choices,
+    ) -> Result<ToOpen<'a>, String> {
+        let asked = self.asked(kind, None)?;
+        let words = shown_words(&asked.name, asked.words.clone());
         let app = self.apps.iter().find(|app| app.launcher == launcher);
         let app = app.ok_or_else(|| format!("{launcher} is no app here that opens files"))?;
-        if app.handles(&types).is_none() {
+        if app.handles(&asked.types).is_none() {
             return Err(format!("{} does not say that it opens {words}", app.name));
         }
-        Ok((name, words, app))
+        let kind = asked.name.clone();
+        let before = self.of(asked, At::Desktop, mine, everyones);
+        let in_place_of = chosen_first(&before).filter(|before| before.launcher != launcher);
+        Ok(ToOpen { kind, words, app, in_place_of: in_place_of.map(|app| app.name.clone()) })
     }
 
     /// What the apps of the bundle `id` signed by `key` open and do not open
-    /// by themselves yet: each kind's name, what a person calls it, and the
-    /// app. A group stands for each kind of the list in it.
+    /// by themselves yet. A group stands for each kind of the list in it.
+    ///
+    /// Links come first, since most of what a person opens is on the web,
+    /// and then what they chose another app for.
     pub fn wishes(
         &self,
         (id, key): (&str, &PublicKey),
         mine: &Choices,
         everyones: &Choices,
-    ) -> Vec<(String, String, &'a App)> {
+    ) -> Vec<ToOpen<'a>> {
         let bundle = |app: &&&'a App| app.is_of(id, key);
-        let mut wishes: Vec<(String, String, &App)> = Vec::new();
+        let mut wishes: Vec<ToOpen<'a>> = Vec::new();
         for app in self.apps.iter().filter(bundle) {
             for kind in app.opens.keys() {
                 let group = kind.strip_suffix('*');
@@ -420,20 +443,27 @@ impl<'a> Apps<'a> {
                 };
                 for kind in each {
                     let Ok(asked) = self.asked(kind, None) else { continue };
-                    let (name, words) = (asked.name.clone(), asked.words.clone());
-                    let words = shown_words(&name, words);
+                    let kind = asked.name.clone();
+                    let words = shown_words(&kind, asked.words.clone());
                     let opens = self.of(asked, At::Desktop, mine, everyones);
                     let has = opens.first().is_some_and(|first| {
                         first.launcher.split_once('/').is_some_and(|(bundle, _)| bundle == id)
                     });
-                    if !has && !wishes.iter().any(|(before, ..)| *before == name) {
-                        wishes.push((name, words, app));
+                    if !has && !wishes.iter().any(|before| before.kind == kind) {
+                        let in_place_of = chosen_first(&opens).map(|app| app.name.clone());
+                        wishes.push(ToOpen { kind, words, app, in_place_of });
                     }
                 }
             }
         }
+        wishes.sort_by_key(|wish| (wish.kind.contains('/'), wish.in_place_of.is_none()));
         wishes
     }
+}
+
+/// The app of `openers` that opens the kind because the person chose it.
+fn chosen_first(openers: &Openers) -> Option<&Opener> {
+    openers.first().filter(|opener| opener.step == Some(Step::Person))
 }
 
 impl App {
@@ -580,6 +610,11 @@ impl Choices {
         }
         self.asked.insert(id.into(), (key, since));
         Ok(())
+    }
+
+    /// Takes back that the app `id` asked, for it to ask another time.
+    pub fn take_back_asked(&mut self, id: &str) {
+        self.asked.remove(id);
     }
 
     /// Forgets all that is of the app `id`; whether there was anything.

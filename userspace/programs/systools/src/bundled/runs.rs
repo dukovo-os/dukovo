@@ -425,7 +425,7 @@ fn reaches_network(manifest: &Manifest, said: &[Grant]) -> bool {
         said.is_some_and(|grant| grant.said == Said::Never)
     };
     let asks = |name: &&str| manifest.permissions.get(name).is_some() && !refused(name);
-    ["network.outbound", "network.listen", "network.local"].iter().any(asks)
+    ["network.outbound", "network.listen", "network.local", "network.raw"].iter().any(asks)
 }
 
 /// Reads the line on `stream` in which a runner asks for its app's data,

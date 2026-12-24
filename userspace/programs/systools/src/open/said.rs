@@ -8,10 +8,12 @@ use std::fmt::Write;
 use file_types::marks::Origin;
 use file_types::{ANYTHING, Acts, Look, Opening};
 use launchers::openers::{At, Opener, Openers, Step};
+use manifest::unseen::{hides_characters, shown_as_is};
 
-/// `text` as a terminal may show it.
+/// `text` as a terminal may show it, with a `?` for each character that
+/// nobody would see, such as one that turns the text around.
 pub(super) fn shown(text: &str) -> String {
-    text.replace(char::is_control, "?")
+    if hides_characters(text) { text.replace(|c| !shown_as_is(c), "?") } else { text.to_owned() }
 }
 
 /// What a person calls the kind of `openers`, with its name.
@@ -47,27 +49,30 @@ pub(super) fn no_terminal_app(openers: &Openers) -> String {
     )
 }
 
-/// What the file at `path` is, which does something itself, and what can be
-/// done with it.
+/// What the file at `path` is, which does something itself, where it came
+/// from and what can be done with it.
 pub(super) fn acts(path: &str, look: &Look<'_>) -> String {
     let words = look.kind.map_or("it", file_types::Kind::words);
-    match look.kind.and_then(file_types::Kind::acts) {
-        Some(Acts::Program) => {
-            format!("{words}: open runs none. Its path as a command does: {}", quoted(path))
-        }
-        Some(Acts::Script) => format!(
-            "{words}: open runs none. Its path as a command does: {}. open --with an editor shows \
-             what is in it",
-            quoted(path)
-        ),
-        Some(Acts::Bundle) => {
-            format!("{words}: bundle install {} installs it", quoted(path))
-        }
-        Some(Acts::ForeignProgram) => format!("{words}: it does not run on Dukovo"),
-        Some(Acts::Library) => format!("{words}: programs load it, and nothing opens it"),
-        Some(Acts::Link) => format!("{words}: there is no address in it that could be opened"),
-        Some(Acts::Launcher) | None => format!("{words}: nothing opens it"),
+    let acts = look.kind.and_then(file_types::Kind::acts);
+    let is = match acts {
+        Some(Acts::Program | Acts::Script) => "open runs none".into(),
+        Some(Acts::Bundle) => format!("bundle install {} installs it", quoted(path)),
+        Some(Acts::ForeignProgram) => "it does not run on Dukovo".into(),
+        Some(Acts::Library) => "programs load it, and nothing opens it".into(),
+        Some(Acts::Link) => "there is no address in it that could be opened".into(),
+        Some(Acts::Launcher) | None => "nothing opens it".into(),
+    };
+    let mut said = format!("{words}: {is}.");
+    if let Some(from) = look.origin.as_ref().map(from) {
+        said = format!("{said} {from}");
     }
+    if acts == Some(Acts::Script) {
+        said += " open --with an editor shows what is in it.";
+    }
+    if look.may_run && matches!(acts, Some(Acts::Program | Acts::Script)) {
+        said = format!("{said} Its path as a command runs it: {}", quoted(path));
+    }
+    said
 }
 
 /// `path` as a shell takes it for one word.

@@ -19,7 +19,7 @@ mod tests;
 mod things;
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, IsTerminal};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::FileTypeExt;
@@ -187,6 +187,12 @@ impl Opened {
         self.code = self.code.max(1);
     }
 
+    /// Something was not opened, as `why` says.
+    fn failed(&mut self, why: &Fail) {
+        complain(&why.message);
+        self.code = self.code.max(why.code);
+    }
+
     /// `what` needs a desktop, and there is none here.
     fn no_desktop(&mut self, what: &str, why: &str) {
         self.not(what, why);
@@ -205,7 +211,9 @@ fn open(words: &[OsString], with: Option<&str>, wait: bool) -> Result<i32, Fail>
             Ok(Thing::Folder(folder)) if with.is_none() => folders.push(folder),
             Ok(Thing::Folder(path) | Thing::File(path)) => files.push(path),
             Ok(Thing::Link { scheme, link }) => {
-                follow(&scheme, link, with.as_ref(), screen, &mut opened)?;
+                if let Err(why) = follow(&scheme, link, with.as_ref(), screen, &mut opened) {
+                    opened.failed(&why);
+                }
             }
             Err(why) => opened.not(&word.to_string_lossy(), &why),
         }
@@ -214,12 +222,12 @@ fn open(words: &[OsString], with: Option<&str>, wait: bool) -> Result<i32, Fail>
         if !folders.is_empty() {
             opened.starts.push(Starts::atlas(folders));
         }
-        hand(files, with.as_ref().map(with_of), &mut opened)?;
+        hand(files, with.as_ref().map(with_of), &mut opened);
     } else {
         for folder in folders {
             opened.no_desktop(&folder, "a folder opens in Atlas, and there is no desktop here");
         }
-        in_terminal(files, with.as_ref(), screen, &mut opened)?;
+        in_terminal(files, with.as_ref(), screen, &mut opened);
     }
     for starts in opened.starts {
         if let Err(why) = starts.start(screen, wait) {
@@ -263,65 +271,62 @@ fn follow(
 }
 
 /// Has docd hand `files` to the apps that open them, or to `with` alone.
-fn hand(files: Vec<String>, with: Option<With>, opened: &mut Opened) -> Result<(), Fail> {
+fn hand(files: Vec<String>, with: Option<With>, opened: &mut Opened) {
     if files.is_empty() {
-        return Ok(());
+        return;
     }
-    let ask = Manage::Open(Open { files, with, read_only: false });
-    let opens = match Service::connect()?.manage(ask)? {
-        apps::Answer::Opens(opens) => opens,
-        apps::Answer::Refused(Refused::TooMany) => {
-            return Err(fail(format!("at most {} files at once", apps::FILES_MAX)));
-        }
-        apps::Answer::Refused(Refused::Failed(why)) => {
-            return Err(fail(service::why(&why).into()));
-        }
-        _ => return Err(fail("the file service did not understand".into())),
+    let opens = match handed(Open { files, with, read_only: false }) {
+        Ok(opens) => opens,
+        Err(why) => return opened.failed(&why),
     };
+    opened.starts.extend(opens.starts.into_iter().map(Starts::handed));
     for NotOpened { file, why } in opens.left {
-        match why {
-            NotOpenedWhy::Acts(_) => acts(&file, opened)?,
+        let said = match why {
+            NotOpenedWhy::Acts(_) => acts(&file, opened),
             NotOpenedWhy::NoApp(kind) => {
                 let name = split(&file).map(|(_, name)| name);
-                opened.not(&file, &said::no_app(&one(&kind, name, At::Desktop)?));
+                let openers = one(&kind, name, At::Desktop);
+                openers.map(|openers| opened.not(&file, &said::no_app(&openers)))
             }
-            NotOpenedWhy::Failed(why) => opened.not(&file, service::why(&why)),
+            NotOpenedWhy::Failed(why) => {
+                opened.not(&file, service::why(&why));
+                Ok(())
+            }
+        };
+        if let Err(why) = said {
+            opened.failed(&why);
         }
     }
-    opened.starts.extend(opens.starts.into_iter().map(Starts::handed));
-    Ok(())
+}
+
+/// What docd says to `open`.
+fn handed(open: Open) -> Result<apps::Opens, Fail> {
+    match Service::connect()?.manage(Manage::Open(open))? {
+        apps::Answer::Opens(opens) => Ok(opens),
+        apps::Answer::Refused(Refused::TooMany) => {
+            Err(fail(format!("at most {} files at once", apps::FILES_MAX)))
+        }
+        apps::Answer::Refused(Refused::Failed(why)) => Err(fail(service::why(&why).into())),
+        _ => Err(fail("the file service did not understand".into())),
+    }
 }
 
 /// Opens `files` in this terminal, with `with` if there is one. bundled says
 /// which of the programs of a terminal opens each, and docd hands it over.
-fn in_terminal(
-    files: Vec<String>,
-    with: Option<&Opener>,
-    screen: Screen,
-    opened: &mut Opened,
-) -> Result<(), Fail> {
+fn in_terminal(files: Vec<String>, with: Option<&Opener>, screen: Screen, opened: &mut Opened) {
     let mut goes: Vec<(Opener, Vec<String>)> = Vec::new();
     for file in files {
         let opener = match with {
-            Some(with) => with.clone(),
-            None => match look(&file) {
-                Err(why) => {
-                    opened.not(&file, &why);
-                    continue;
-                }
-                Ok((_, look)) if look.opening != Opening::App => {
-                    acts(&file, opened)?;
-                    continue;
-                }
-                Ok((name, look)) => {
-                    let openers = one(look.opened_as(), Some(&name), At::Console)?;
-                    let Some(opener) = openers.first() else {
-                        opened.no_desktop(&file, &said::no_terminal_app(&openers));
-                        continue;
-                    };
-                    opener.clone()
-                }
-            },
+            Some(with) => Ok(Some(with.clone())),
+            None => opener_in_terminal(&file, opened),
+        };
+        let opener = match opener {
+            Ok(Some(opener)) => opener,
+            Ok(None) => continue,
+            Err(why) => {
+                opened.failed(&why);
+                continue;
+            }
         };
         if !screen.shows(&opener) {
             let why = match screen {
@@ -336,7 +341,28 @@ fn in_terminal(
             None => goes.push((opener, vec![file])),
         }
     }
-    goes.into_iter().try_for_each(|(opener, files)| hand(files, Some(with_of(&opener)), opened))
+    for (opener, files) in goes {
+        hand(files, Some(with_of(&opener)), opened);
+    }
+}
+
+/// The program of a terminal that opens `file`, or none if that was said.
+fn opener_in_terminal(file: &str, opened: &mut Opened) -> Result<Option<Opener>, Fail> {
+    let (name, look) = match look(file) {
+        Ok(look) => look,
+        Err(why) => {
+            opened.not(file, &why);
+            return Ok(None);
+        }
+    };
+    if look.opening != Opening::App {
+        return acts(file, opened).map(|()| None);
+    }
+    let openers = one(look.opened_as(), Some(&name), At::Console)?;
+    if openers.first().is_none() {
+        opened.no_desktop(file, &said::no_terminal_app(&openers));
+    }
+    Ok(openers.first().cloned())
 }
 
 /// Says what the file `file` is, which does something itself, or follows the
@@ -363,6 +389,10 @@ fn acts(file: &str, opened: &mut Opened) -> Result<(), Fail> {
 /// The name of the file at `path`, and what it is.
 fn look(path: &str) -> Result<(String, Look<'static>), String> {
     let (_, name) = split(path).ok_or("it is a folder")?;
+    // A pipe would be waited for until somebody writes to it.
+    if !fs::metadata(path).map_err(|e| util::strip_os_error(&e))?.is_file() {
+        return Err("it is no file but a device, a pipe or a socket".into());
+    }
     let file = File::open(path).map_err(|e| util::strip_os_error(&e))?;
     let look = Look::at(file_types::system(), &file, name).map_err(|e| util::strip_os_error(&e))?;
     Ok((name.to_owned(), look))
@@ -443,7 +473,8 @@ fn explain(word: &OsString) -> Result<i32, Fail> {
             let openers = one(look.opened_as(), Some(&name), screen.at())?;
             print!("{}", said::file(&file, &look, &openers, screen.at()));
         }
-        Ok(Thing::Link { scheme, .. }) => return kind_explained(&scheme, screen),
+        // With its colon, as `sms` alone is the ending of a kind of files.
+        Ok(Thing::Link { scheme, .. }) => return kind_explained(&format!("{scheme}:"), screen),
         Err(why) => {
             // Not a file and not a link: a kind.
             let kind = word.to_str().map(|word| kind_explained(word, screen));
@@ -455,30 +486,38 @@ fn explain(word: &OsString) -> Result<i32, Fail> {
 
 /// What opens the kind `word`: `open --default KIND` and `open --explain KIND`.
 fn kind_explained(word: &str, screen: Screen) -> Result<i32, Fail> {
-    let (kind, name) = things::kind(word, file_types::system());
-    let openers = one(&kind, name.as_deref(), screen.at())?;
-    if name.is_some() && openers.kind == ANYTHING {
-        return Err(fail(format!("nobody here knows files that end in .{}", shown(word))));
-    }
-    print!("{}", said::kind(&openers, screen.at()));
+    print!("{}", said::kind(&of_kind(word, screen.at())?, screen.at()));
     Ok(0)
+}
+
+/// The apps that open the kind that `word` names.
+fn of_kind(word: &str, at: At) -> Result<Openers, Fail> {
+    let (kind, name) = things::kind(word, file_types::system());
+    let openers = one(&kind, name.as_deref(), at)?;
+    match name.as_deref().and_then(|name| name.split_once('.')) {
+        Some((_, ending)) if openers.kind == ANYTHING => {
+            Err(fail(format!("nobody here knows files that end in .{}", shown(ending))))
+        }
+        _ => Ok(openers),
+    }
 }
 
 /// `open --default KIND APP`, and `--clear` without one.
 fn choose(word: &str, app: Option<&str>, everyone: bool) -> Result<i32, Fail> {
-    let (kind, name) = things::kind(word, file_types::system());
-    let openers = one(&kind, name.as_deref(), At::Desktop)?;
-    let launcher = match app {
-        Some(app) => {
-            let kinds = [openers.clone()];
+    let (kind, launcher) = match (app, things::kind(word, file_types::system())) {
+        (Some(app), _) => {
+            let openers = of_kind(word, At::Desktop)?;
             // One that does not open the kind is named too, for bundled to
             // say so.
-            let found = named(app, &kinds).or_else(|_| named(app, &every()?))?;
-            Some(found.launcher)
+            let found = named(app, std::slice::from_ref(&openers));
+            let found = found.or_else(|_| named(app, &every()?))?;
+            (openers.kind, Some(found.launcher))
         }
-        None => None,
+        // The app that brought a type may be gone.
+        (None, (kind, None)) => (kind, None),
+        (None, _) => (of_kind(word, At::Desktop)?.kind, None),
     };
-    let request = Request::Choose { kind: openers.kind, launcher, everyone };
+    let request = Request::Choose { kind, launcher, everyone };
     let (_stream, mut input) = bundles::ask(&request, None).map_err(fail)?;
     match bundles::answer(&mut input)? {
         Answer::Ok(said) => {

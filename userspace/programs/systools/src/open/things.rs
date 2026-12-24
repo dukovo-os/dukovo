@@ -9,6 +9,7 @@ use std::path::Path;
 
 use file_types::{ANYTHING, Kinds};
 use manifest::bundle::opens::check_scheme;
+use manifest::unseen::hides_characters;
 
 use crate::util;
 
@@ -40,8 +41,8 @@ pub(super) fn thing(word: &OsStr) -> Result<Thing, String> {
     }
     check_scheme(&scheme)?;
     let link = word.to_string_lossy().into_owned();
-    if link.contains(char::is_control) {
-        return Err("a link has no such characters".into());
+    if hides_characters(&link) {
+        return Err("a link has no characters that nobody sees".into());
     }
     Ok(Thing::Link { scheme, link })
 }

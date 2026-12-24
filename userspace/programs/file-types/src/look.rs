@@ -20,6 +20,8 @@ pub struct Look<'a> {
     pub kind: Option<&'a Kind>,
     /// Where it came from, if it is marked.
     pub origin: Option<Origin>,
+    /// Whether anybody may run it.
+    pub may_run: bool,
     /// What a double press does with it.
     pub opening: Opening,
     /// The address in a file that is a link, if it has one.
@@ -40,7 +42,7 @@ impl<'a> Look<'a> {
         let kind = kinds.of(name, head);
         let opening = opening(kind, may_run, origin.as_ref().is_some_and(Origin::asks_first));
         let link = if opening == Opening::Link { first_bytes::address(head) } else { None };
-        Look { kinds, kind, origin, opening, link }
+        Look { kinds, kind, origin, may_run, opening, link }
     }
 
     /// The open file `file`, called `name`.
@@ -64,13 +66,13 @@ impl<'a> Look<'a> {
     }
 
     /// The type whose apps open it. What does something itself is of no app,
-    /// but what is written as text can be read as that: a script, or a
-    /// launcher of another system's.
+    /// but what is written as text can be read as that: a launcher of another
+    /// system's. A script has apps of its own kind, and is text to others.
     #[must_use]
     pub fn opened_as(&self) -> &str {
         let Some(kind) = self.kind else { return ANYTHING };
         let is_text = || self.kinds.opened_as(kind.name()).iter().any(|name| name == TEXT);
-        if kind.acts().is_some() && is_text() { TEXT } else { kind.name() }
+        if !kind.has_apps() && is_text() { TEXT } else { kind.name() }
     }
 }
 
@@ -85,7 +87,7 @@ mod tests {
     fn a_look_says_what_a_file_is_and_which_apps_open_it() {
         let look = |name: &str, head: &str| Look::of(system(), (name, head.as_bytes()), true, None);
         let script = look("backup.sh", "tar c /");
-        assert_eq!((script.opening, script.opened_as()), (Opening::Run, TEXT));
+        assert_eq!((script.opening, script.opened_as()), (Opening::Run, "text/x-shellscript"));
         let launcher = look("app.desktop", "[Desktop Entry]");
         assert_eq!((launcher.opening, launcher.opened_as()), (Opening::App, TEXT));
         let picture = look("sea.jpg", "");
@@ -110,6 +112,10 @@ mod tests {
             "[InternetShortcut]\r\n",
             "[InternetShortcut]\r\nURL=\r\n",
             "[InternetShortcut]\r\nURL=https://example.org/\u{1b}[2J\r\n",
+            // An address is written in plain letters, which hide nothing.
+            "[InternetShortcut]\r\nURL=https://example.org/\u{202e}gpj.a\r\n",
+            "[InternetShortcut]\r\nURL=https://ex\u{e4}mple.org/\r\n",
+            "[InternetShortcut]\r\nURL=https://example.org/ and more\r\n",
             "[Other]\r\nURL=https://example.org\r\n",
             // Cut off by the end of what is read, so nobody knows how it ends.
             "[InternetShortcut]\r\nURL=https://example.org/a",

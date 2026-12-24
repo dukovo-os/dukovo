@@ -86,7 +86,7 @@ fn an_operand_is_a_file_first_and_then_a_link() {
         ("nothing-here", "No such file"),
         ("c:nothing-here", "No such file"),
         ("javascript:alert(1)", "no app opens javascript: links"),
-        ("https://example.org/\u{1b}[2J", "no such characters"),
+        ("https://example.org/\u{1b}[2J", "no characters that nobody sees"),
         ("file://example.org/a", "another computer"),
         ("file:a.txt", "no link to a file"),
         ("file:///a%2", "no link to a file"),
@@ -211,13 +211,39 @@ fn a_file_is_explained_by_what_it_is_and_where_it_came_from() {
 
 #[test]
 fn what_acts_is_said_and_how_a_shell_would_take_its_path() {
-    let said = |name: &str, head: &str| {
-        let look = Look::of(file_types::system(), (name, head.as_bytes()), true, None);
+    let of = |name: &str, head: &str, may_run: bool, url: Option<&[u8]>| {
+        let origin = file_types::marks::Origin::of_values(url, None);
+        let look = Look::of(file_types::system(), (name, head.as_bytes()), may_run, origin);
         said::acts(&format!("/tmp/{name}"), &look)
     };
-    assert!(said("a.sh", "").contains("Its path as a command does: /tmp/a.sh. "));
+    let said = |name: &str, head: &str| of(name, head, true, None);
+    assert_eq!(
+        said("a.sh", ""),
+        "Shell script: open runs none. open --with an editor shows what is in it. Its path as a \
+         command runs it: /tmp/a.sh"
+    );
+    // One that nobody may run yet is said to be from elsewhere, and no
+    // command is named that would not work.
+    assert_eq!(
+        of("a.sh", "", false, Some(b"https://example.org/a.sh")),
+        "Shell script: open runs none. It came from example.org. open --with an editor shows what \
+         is in it."
+    );
     assert!(said("it's $(id).dkv", "").contains(r"bundle install '/tmp/it'\''s $(id).dkv'"));
     assert!(said("setup.exe", "MZ").contains("does not run on Dukovo"));
     assert!(said("libz.so.1", "").contains("programs load it"));
     assert!(said("tool", "\x7fELF\x02\x01\x01\0").contains("open runs none"));
+}
+
+#[test]
+fn what_nobody_sees_is_shown_and_is_in_no_link() {
+    assert_eq!(said::shown("photo\u{202e}gpj.sh\n"), "photo?gpj.sh?");
+    assert_eq!(said::shown("H\u{f6}lderlin.txt"), "H\u{f6}lderlin.txt");
+    assert!(things::thing("https://example.org/\u{202e}gpj".as_ref()).is_err());
+}
+
+#[test]
+fn what_is_no_file_is_not_waited_for() {
+    assert!(look("/dev/null").unwrap_err().contains("no file"));
+    assert!(look("/").is_err());
 }
