@@ -116,7 +116,7 @@ impl<T> Stream for Taken<T> {
 impl<T> Taken<T> {
     /// The next, which is waited for on this thread. None once the row is
     /// closed.
-    pub fn next(&mut self) -> Option<T> {
+    pub fn wait(&mut self) -> Option<T> {
         struct Unparks(std::thread::Thread);
         impl std::task::Wake for Unparks {
             fn wake(self: Arc<Self>) {
@@ -150,10 +150,10 @@ mod tests {
         });
         let mut all = Vec::new();
         while all.len() < 3 * MOST {
-            all.push(taken.next().unwrap());
+            all.push(taken.wait().unwrap());
         }
         assert!(all.iter().copied().eq(0..3 * MOST));
-        while taken.next().is_some() {}
+        while taken.wait().is_some() {}
         puts.join().unwrap();
     }
 

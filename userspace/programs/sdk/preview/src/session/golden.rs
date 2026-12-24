@@ -144,11 +144,7 @@ impl Golden {
         let settles = move || {
             let mut done = Vec::new();
             let result = these.into_iter().try_for_each(|one| {
-                if takes {
-                    one.take()?
-                } else {
-                    one.leave()?
-                }
+                if takes { one.take() } else { one.leave() }?;
                 done.push(one.name);
                 Ok(())
             });
@@ -237,7 +233,7 @@ mod tests {
     #[test]
     fn what_the_last_tests_left_is_taken_or_left_one_by_one() {
         let mut project = Project::new("settled");
-        project.hears(|golden, said| golden.read(said));
+        project.hears(Golden::read);
         assert_eq!(project.names(), ["a", "b"]);
         assert!(!project.golden.is_looking());
         project.hears(|golden, said| golden.settle(&["a".into()], true, said));
@@ -251,7 +247,7 @@ mod tests {
     #[test]
     fn a_picture_that_cannot_be_taken_stays_and_says_why() {
         let mut project = Project::new("refused");
-        project.hears(|golden, said| golden.read(said));
+        project.hears(Golden::read);
         fs::remove_file(project.folder.join("target/dukovo/pictures/notes/a.png")).unwrap();
         let names = ["a".to_owned(), "b".to_owned()];
         project.hears(|golden, said| golden.settle(&names, true, said));
@@ -262,7 +258,7 @@ mod tests {
     #[test]
     fn a_look_that_a_newer_one_overtook_changes_nothing() {
         let mut project = Project::new("overtaken");
-        project.hears(|golden, said| golden.read(said));
+        project.hears(Golden::read);
         let old = project.golden.number;
         project.golden.look(Vec::new(), |_, _| {});
         project.golden.hear(old, Said::Differ(Ok(Seen::default())));

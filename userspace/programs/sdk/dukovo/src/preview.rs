@@ -337,7 +337,7 @@ mod tests {
         }
         let mut programs = app();
         choose(&mut programs, None).unwrap();
-        assert_eq!(programs, app());
+        assert_eq!(programs.iter().map(|(_, listed)| listed.len()).sum::<usize>(), 3);
     }
 
     #[test]

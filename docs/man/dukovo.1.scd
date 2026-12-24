@@ -100,7 +100,7 @@ app's name, version and SDK.
 	asks, signs it with your key and runs it in the same way. A bundle of
 	files has nothing to run.
 
-*test* [_name_] [*--on* _machine_] [*--junit* _file_] [*--* _words_]
+*test* [_name_] [*--on* _machine_] [*--junit* _file_] [*--accept*] [*--explore* _time_] [*--* _words_]
 	Runs the app's tests on this computer, with no machine and no screen,
 	then those marked *#[dukui::test(machine)]* on the test machine, which
 	starts clean from its snapshot. _name_ runs the tests whose names
@@ -109,6 +109,11 @@ app's name, version and SDK.
 	those tests still run on the test machine. The end says what ran, how
 	long it took and which was slowest, and *--junit* writes the results as
 	JUnit XML.
+
+	With *--accept*, the golden pictures that differ become as the app
+	draws them now: those whose names begin with _name_, or all of them,
+	after asking. With *--explore*, the tests that use the app at random go
+	on for _time_, such as *60s*, *5m* or *1h*.
 
 *check* [*--fix*] [*--sarif* _file_]
 	Looks for what a compiler cannot see, such as a permission the code
