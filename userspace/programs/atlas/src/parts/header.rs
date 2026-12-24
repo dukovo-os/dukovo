@@ -94,7 +94,7 @@ fn menu_of_tab(atlas: &Atlas, tab: &Tab<Halves>) -> ContextMenu<AtlasCommand> {
     let common = atlas.common.get();
     let around = atlas.around(&common, tab.holds.used(), &[], &[]);
     let around = file_kit::menus::Around { pinned: tab.pinned, ..around };
-    context(&around.tab(), &About::Tab(tab.id))
+    context(&common, around.tab(), &About::Tab(tab.id))
 }
 
 /// Back, Forward and the address. With two folders side by side each has

@@ -10,11 +10,13 @@ use dukui::prelude::*;
 use file_kit::menus::{Line, Menu, Part, Ticked};
 
 use crate::commands::{About, AtlasCommand};
+use crate::common::Common;
 
-/// `menu`, whose lines are about `about`.
+/// `menu` as the person has it, whose lines are about `about`.
 #[must_use]
-pub fn context(menu: &Menu, about: &About) -> ContextMenu<AtlasCommand> {
-    menu::Menu::untitled(|entries| fill(menu, about, entries))
+pub fn context(common: &Common, menu: Menu, about: &About) -> ContextMenu<AtlasCommand> {
+    let menu = common.edited(menu);
+    menu::Menu::untitled(|entries| fill(&menu, about, entries))
 }
 
 /// Puts the lines of `menu` into `entries`.

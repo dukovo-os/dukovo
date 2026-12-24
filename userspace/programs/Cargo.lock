@@ -6490,6 +6490,8 @@ dependencies = [
  "accounts",
  "desktop-keys",
  "dukui",
+ "file-kit",
+ "file-work",
  "icu_normalizer",
  "input",
  "keymap",

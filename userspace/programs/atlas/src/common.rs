@@ -24,7 +24,8 @@ use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
 use file_kit::places::{Places, Where};
 use file_kit::settings::{self, Change, Settings};
-use file_kit::views::{View, Views};
+use file_kit::menus::Menu;
+use file_kit::views::{self, View, Views};
 use file_kit::work::{Docd, Jobs, JobsNews, Step};
 use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
@@ -94,9 +95,9 @@ pub enum CommonCommand {
     /// Every folder is to have this look.
     #[command(internal)]
     LookForAll(Look),
-    /// The view of each folder is to be the first one again.
+    /// The views of the folders were read: Settings may have forgotten them.
     #[command(internal)]
-    ForgetViews,
+    Views(views::News),
     /// A window opened this place.
     #[command(internal)]
     Opened(Where),
@@ -304,6 +305,12 @@ impl Common {
         if self.files().in_1024s { Units::Binary } else { Units::Thousand }
     }
 
+    /// `menu` without the lines that the person took out of it.
+    #[must_use]
+    pub fn edited(&self, menu: Menu) -> Menu {
+        self.settings.edited(menu)
+    }
+
     /// The view of the place `at`.
     #[must_use]
     pub fn view(&self, at: &Where) -> View {
@@ -492,9 +499,8 @@ impl Model for Common {
                     }
                 }
             }
-            CommonCommand::ForgetViews => {
-                let write = self.views.forget();
-                self.write(Write::Views(write), cx);
+            CommonCommand::Views(news) => {
+                self.views.hear(news);
             }
             CommonCommand::Opened(at) => {
                 if let Some(write) = self.lately.opened(&at) {
@@ -541,6 +547,7 @@ impl Model for Common {
         let back = subscription::stream("atlas.back", move || docd.back());
         let all = subscriptions![
             self.settings.news(CommonCommand::Settings),
+            self.views.news(CommonCommand::Views),
             self.drives.news(CommonCommand::Drives),
             system::events(CommonCommand::System),
             jobs.map(CommonCommand::Jobs),

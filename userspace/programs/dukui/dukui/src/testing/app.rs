@@ -554,7 +554,7 @@ impl TestApp {
     pub(super) fn set_room(&mut self, width: u32, height: u32) {
         self.start();
         let engine = self.engine_mut();
-        let room = Event::Room { window: engine.window, size: Size { width, height } };
+        let room = Event::Room { window: engine.window(), size: Size { width, height } };
         engine.host.platform_mut().push(room);
     }
 

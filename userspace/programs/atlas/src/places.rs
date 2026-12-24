@@ -66,7 +66,7 @@ impl Atlas {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
         let menu = if around.drive.is_some() { around.drive() } else { around.empty_part() };
-        context(&menu, &About::Chosen)
+        context(&common, menu, &About::Chosen)
     }
 }
 

@@ -217,14 +217,14 @@ impl Atlas {
             Row::Favorite(_) => around.favorite(),
             _ => around.sidebar_folder(),
         };
-        context(&menu, &About::Place(place))
+        context(&common, menu, &About::Place(place))
     }
 
     fn drive_menu(&self, device: &str) -> ContextMenu<AtlasCommand> {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
         let around = Around { drive: common.drive(device), ..around };
-        context(&around.drive(), &About::Drive(device.to_owned()))
+        context(&common, around.drive(), &About::Drive(device.to_owned()))
     }
 }
 

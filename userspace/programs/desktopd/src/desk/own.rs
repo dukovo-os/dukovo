@@ -39,6 +39,9 @@ pub enum OwnCommand {
     Programs(Arc<Programs>),
     /// Start a command.
     Run(Asked),
+    /// The path that the box asked for by the request with this number is
+    /// this folder's, or no folder's.
+    Found(u32, Box<Asked>, Option<PathBuf>),
     /// Take a line out of the history, or every one.
     Forget(Option<String>),
     /// The launchers of the person's own are these, with what is wrong in
@@ -160,10 +163,24 @@ impl Desk {
     /// [`Runs::came`].
     fn run_asked(&mut self, asked: Asked, cx: &mut ModelCx<Desk>) {
         self.launched = self.launched.wrapping_add(1);
-        let (token, terminal, how) = (self.launched, asked.terminal, asked.how);
-        let sealed = asked.command.seal();
-        self.runs.starts(token, asked);
-        match sealed {
+        let token = self.launched;
+        self.runs.starts(token, asked.clone());
+        let Some(path) = asked.path(&self.places.home) else {
+            return self.start_asked(token, &asked, cx);
+        };
+        // The disk says what it is, or the network, for which the thread
+        // that draws does not wait.
+        let look = move || path.is_dir().then_some(path);
+        let told = move |folder| {
+            DeskCommand::Own(OwnCommand::Found(token, Box::new(asked), folder))
+        };
+        cx.spawn_blocking(look, told);
+    }
+
+    /// Asks for the command `asked` to be started, by the request `token`.
+    fn start_asked(&mut self, token: u32, asked: &Asked, cx: &mut ModelCx<Desk>) {
+        let (terminal, how) = (asked.terminal, asked.how);
+        match asked.command.seal() {
             Ok(command) => {
                 let (command, launcher) = (Arc::new(command), String::new());
                 cx.ask_shell(ShellRequest::Run { token, command, launcher, terminal, how });
@@ -244,6 +261,16 @@ impl Desk {
             }
             OwnCommand::Programs(programs) => self.runs.programs = Some(programs),
             OwnCommand::Run(asked) => self.run_asked(asked, cx),
+            OwnCommand::Found(token, asked, None) => self.start_asked(token, &asked, cx),
+            OwnCommand::Found(token, _, Some(folder)) => {
+                let left = self.runs.is_left(token);
+                self.ran(token, None, cx);
+                // Whoever closed the box while a far folder was looked for
+                // does not wait for a window any more.
+                if !left {
+                    self.act(Opens::Folder(folder).into(), cx);
+                }
+            }
             OwnCommand::Forget(line) => {
                 self.runs.history.forget(line.as_deref());
                 self.keep_history(cx);

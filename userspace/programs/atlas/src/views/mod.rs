@@ -66,7 +66,7 @@ impl Atlas {
         let goals = common.drives().goals();
         let around = self.around(&common, pane, &chosen, &goals);
         let menu = if chosen.is_empty() { around.empty_part() } else { around.menu() };
-        context(&menu, &About::Chosen)
+        context(&common, menu, &About::Chosen)
     }
 
     /// The row `key` of the list `list`, while it is there.
