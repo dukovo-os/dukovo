@@ -123,9 +123,9 @@ fn three_terminals(vm: &mut Vm, alice: u64) -> Result<(), String> {
     window_shows(vm)?;
     name_the_new_shell(vm, &mut shells, "one")?;
     for name in ["two", "three"] {
-        // Terminal is the taskbar's first button, and with Shift its key
-        // starts one more.
-        vm.press(&["meta_l-shift-1"])?;
+        // Terminal is the taskbar's second button, after Atlas, and with
+        // Shift its key starts one more.
+        vm.press(&["meta_l-shift-2"])?;
         vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
         name_the_new_shell(vm, &mut shells, name)?;
         if name == "two" {
