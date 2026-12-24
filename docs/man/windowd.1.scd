@@ -1910,8 +1910,8 @@ The window server waits for no service (ADR 0849):
 
 consoled and inputd are asked a second after they went, and after
 each try that fails twice as long after as the time before, up to a
-minute; notifyd from five seconds on, likewise. A desktop on which
-nothing changes is woken for nothing else.
+minute; notifyd from a tenth of a second on, likewise. A desktop on
+which nothing changes is woken for nothing else.
 
 # SIGNALS
 

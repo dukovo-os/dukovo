@@ -21,8 +21,9 @@
 //!
 //! The connection is made at once or not at all and is read without
 //! waiting, so a notifyd that is away or slow never holds the desktop
-//! up. While it is away windowd tries again: after five seconds, then
-//! after twice as long each time, up to a minute.
+//! up. While it is away windowd tries again: after a tenth of a second,
+//! then after twice as long each time, up to a minute. A desktop that is up
+//! before notifyd at the start finds it soon.
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -40,7 +41,7 @@ const READS_MOST: usize = 16;
 
 /// How long after notifyd went away it is first tried again, and the
 /// longest between two tries, in nanoseconds.
-const RETRY_NS: u64 = 5_000_000_000;
+const RETRY_NS: u64 = 100_000_000;
 const RETRY_MOST_NS: u64 = 60_000_000_000;
 
 /// The most characters of who sent a notification: a program's name, and
@@ -370,18 +371,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let socket = folder.join("socket");
-        // No notifyd: tried at once, then after 5, 10, 20, 40 and 60
-        // seconds, and every minute from then on.
+        // No notifyd: tried at once, then after a tenth of a second, twice
+        // as long after each try, and every minute in the end.
         let mut notices = Notices::at(&socket, OWN, 100);
         assert_eq!((notices.due(), notices.waited_on().is_some()), (Some(100), false));
         notices.tick(99);
         assert_eq!(notices.due(), Some(100));
-        let second = 1_000_000_000;
+        let tenth = 100_000_000;
         let mut now = 100;
-        for after in [5, 10, 20, 40, 60, 60] {
+        for after in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600] {
             notices.tick(now);
-            assert_eq!(notices.due(), Some(now + after * second));
-            now += after * second;
+            assert_eq!(notices.due(), Some(now + after * tenth));
+            now += after * tenth;
         }
         // notifyd is there: asked to follow from now on, and what it
         // sends is read without waiting.
@@ -397,7 +398,7 @@ mod tests {
         let line = b"{\"name\":\"backup\",\"user\":1000,\"title\":\"Done\",\"banner\":true}\n";
         notifyd.write_all(line).unwrap();
         assert_eq!(notices.read(now).len(), 1);
-        // It goes away: tried again after five seconds, as at first. A
+        // It goes away: tried again as soon as at first. A
         // test beside this one that starts a program holds a copy of
         // notifyd's end between its fork and its exec, and the hang-up
         // shows only once that copy is closed too: it is waited for.
@@ -407,7 +408,7 @@ mod tests {
             assert_eq!(notices.read(now), []);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!((notices.due(), notices.waited_on().is_some()), (Some(now + 5 * second), false));
+        assert_eq!((notices.due(), notices.waited_on().is_some()), (Some(now + tenth), false));
         drop(listener);
         std::fs::remove_dir_all(&folder).unwrap();
     }

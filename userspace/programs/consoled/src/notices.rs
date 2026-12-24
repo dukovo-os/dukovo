@@ -10,7 +10,8 @@
 //! seconds, until a key is pressed, though for a day at most if it is not
 //! the system's. A newer notification takes the line at once;
 //! `notifications` lists them. While notifyd is not running, consoled
-//! tries again every 5 seconds.
+//! tries again: after a tenth of a second, then after twice as long each
+//! time, up to 5 seconds.
 //!
 //! consoled runs as root, so notifyd sends it every account's. A console
 //! shows whoever is signed in on it their own and the system's, and one
@@ -26,8 +27,10 @@ use notifications::{Item, Lines, List, Notification, ROOT, Request, SOCKET, Urge
 
 use crate::term::{self, BOLD, Cell, WIDE_TAIL};
 
-/// How long consoled waits to try notifyd again.
-const RETRY: Duration = Duration::from_secs(5);
+/// How long after notifyd went away it is first tried again, and the
+/// longest between two tries.
+const RETRY: Duration = Duration::from_millis(100);
+const RETRY_MOST: Duration = Duration::from_secs(5);
 
 /// How long one account's notification waits for a key, as that person
 /// may never come to a console. The system's waits for whoever comes.
@@ -145,6 +148,8 @@ pub struct Notices {
     lines: Lines,
     /// When to try notifyd again.
     retry_at: Option<Instant>,
+    /// How long after a try that fails the next one is.
+    retry_in: Duration,
     /// Whether consoled said notifyd went away, so it says so once.
     said_gone: bool,
     /// The newest notification for each set of readers, the newest last,
@@ -159,6 +164,7 @@ impl Notices {
             stream: None,
             lines: Lines::default(),
             retry_at: Some(now),
+            retry_in: RETRY,
             said_gone: false,
             shown: Vec::new(),
         }
@@ -211,21 +217,27 @@ impl Notices {
             Ok(stream) => {
                 eprintln!("consoled: showing notifications from notifyd");
                 self.stream = Some(stream);
-                self.retry_at = None;
+                (self.retry_at, self.retry_in) = (None, RETRY);
                 self.said_gone = false;
             }
-            Err(_) => self.retry_at = Some(now + RETRY),
+            Err(_) => self.try_again(now),
         }
+    }
+
+    /// Has the next try be due, and the one after it later.
+    fn try_again(&mut self, now: Instant) {
+        self.retry_at = Some(now + self.retry_in);
+        self.retry_in = (self.retry_in * 2).min(RETRY_MOST);
     }
 
     fn lost(&mut self, now: Instant, why: &str) {
         if !self.said_gone {
-            eprintln!("consoled: lost notifyd ({why}); trying again every 5 seconds");
+            eprintln!("consoled: lost notifyd ({why}); trying again until it is back");
             self.said_gone = true;
         }
         self.stream = None;
         self.lines = Lines::default();
-        self.retry_at = Some(now + RETRY);
+        self.try_again(now);
     }
 
     /// Reads what notifyd sent.
@@ -283,6 +295,16 @@ mod tests {
 
     fn text(cells: &[Cell]) -> String {
         cells.iter().filter(|cell| cell.flags & WIDE_TAIL == 0).map(|cell| cell.c).collect()
+    }
+
+    #[test]
+    fn notifyd_is_tried_again_soon_and_then_ever_more_slowly() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        for after in [100, 200, 400, 800, 1600, 3200, 5000, 5000] {
+            notices.try_again(now);
+            assert_eq!(notices.deadline(), Some(now + Duration::from_millis(after)));
+        }
     }
 
     #[test]
