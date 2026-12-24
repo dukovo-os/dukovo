@@ -613,4 +613,30 @@ mod by_the_keys {
         app.press("Enter");
         while !is_delete(docd.asked()) {}
     }
+
+    #[test]
+    fn the_keyboard_is_in_the_files_wherever_the_address_led() {
+        let home = home();
+        home.folder("documents/work/nothing");
+        let mut app = atlas_of(home.common(), Where::Folder(home.path("documents/letters")));
+        let mut goes = |to: &str| {
+            app.press("ctrl+l");
+            app.type_text(to);
+            app.press("Enter");
+            app.settle();
+            app.focused().unwrap().text()
+        };
+        // Where it is already, to a folder with nothing in it, and back.
+        assert_eq!(goes("~/documents/letters"), "letters");
+        assert_eq!(goes("~/documents/work/nothing"), "nothing");
+        assert_eq!(goes("~/documents/letters"), "letters");
+        app.type_text("ben");
+        app.settle();
+        assert!(app.find(Role::Row, "ben.txt").is_selected());
+        app.press("ctrl+l");
+        app.press("Enter");
+        app.settle();
+        assert!(app.find(Role::Row, "ben.txt").is_selected(), "what was chosen stays");
+        assert_eq!(app.focused().unwrap().text(), "ben.txt");
+    }
 }
