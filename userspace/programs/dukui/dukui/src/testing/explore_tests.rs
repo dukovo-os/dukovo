@@ -127,10 +127,11 @@ fn replayed_steps_that_make_the_fault_fail() {
 
 /// The recording that the failure of the test which runs left.
 fn left_recording(message: &str) -> Recording {
-    let name = left::test().replace("::", "-") + ".recording";
-    let file = left::folder(Kind::Recordings).join(name);
+    // Two tests at once, and two runs of one, each leave their own.
+    let name = left::test().replace("::", "-") + "-1.recording";
+    let file = left::folder(Kind::Recordings).join(&name);
     let (_, path) = message.split_once("\n`dukovo replay ").expect("the message names the file");
-    assert!(path.trim_end().ends_with(".recording` plays them."), "{message}");
+    assert!(path.trim_end().ends_with(&format!("{name}` plays them.")), "{message}");
     let recording = Recording::read(&file).unwrap();
     std::fs::remove_file(&file).unwrap();
     recording

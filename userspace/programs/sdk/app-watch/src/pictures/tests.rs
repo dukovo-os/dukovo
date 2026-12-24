@@ -30,6 +30,13 @@ mod stand_ins {
         }
     }
 
+    mod tally {
+        #[test]
+        fn dukui_preview() {
+            super::leaves("tally", 8);
+        }
+    }
+
     mod breaks {
         #[test]
         fn dukui_preview() {
@@ -147,13 +154,20 @@ fn a_program_is_asked_for_the_pictures_of_its_golden_previews_alone() {
     let stop = Stop::default();
     leave(&folder, Kind::Pictures, "notes", "gone", 1);
     leave(&folder, Kind::Golden, "notes", "tally", 1);
-    let looked = pictures.look(&program, &[here("editor"), plain], &stop).unwrap().unwrap();
-    assert_eq!(names_of(&looked.differing), [("editor", "a new picture".to_owned())]);
+    let look = |previews: &[&[Listed]]| {
+        let programs: Vec<(Program, Vec<Listed>)> =
+            previews.iter().map(|some| (program.clone(), some.to_vec())).collect();
+        pictures.look(&programs, &stop).unwrap()
+    };
+    let looked = look(&[&[here("editor"), plain.clone()], &[plain], &[here("tally")]]).unwrap();
+    let new = || "a new picture".to_owned();
+    assert_eq!(names_of(&looked.differing), [("editor", new()), ("tally", new())]);
     assert!(looked.whole);
-    assert_eq!(pictures.differing().unwrap().len(), 2, "what a test left is not the previews'");
+    assert_eq!(pictures.differing().unwrap().len(), 3, "what a test left is not the previews'");
 
-    let looked = pictures.look(&program, &[here("editor"), here("breaks")], &stop).unwrap();
-    assert!(!looked.unwrap().whole, "a preview that does not open was not compared");
+    let looked = look(&[&[here("breaks")], &[here("editor")]]).unwrap();
+    assert!(!looked.whole, "a preview that does not open was not compared");
+    assert_eq!(names_of(&looked.differing), [("breaks", new()), ("editor", new())]);
     stop.stop();
-    assert_eq!(pictures.look(&program, &[here("editor")], &stop).unwrap(), None);
+    assert_eq!(look(&[&[here("editor")]]), None);
 }
