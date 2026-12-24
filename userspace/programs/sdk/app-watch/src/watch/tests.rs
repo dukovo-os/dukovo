@@ -321,10 +321,13 @@ fn a_file_behind_a_link_is_followed_where_it_is() {
 mod with_a_script {
     use super::*;
 
-    /// Builds the program, which is a copy of `src/main.rs`, once there is no
-    /// `target/hold`. It is wrong with `wrong` in it.
+    /// Builds the program, which is a copy of `src/main.rs`, and of `key` if
+    /// there is one as the build begins, once there is no `target/hold`. It is
+    /// wrong with `wrong` in it.
     const BUILD: &str = r#"
         cd "$1" || exit 1
+        : > target/key
+        if [ -e key ]; then cp key target/key; fi
         echo >> target/builds
         while [ -e target/hold ]; do sleep 0.01; done
         if grep -q wrong src/main.rs; then
@@ -332,9 +335,10 @@ mod with_a_script {
             exit 101
         fi
         fresh=false
-        if cmp -s src/main.rs target/notes; then fresh=true; fi
-        cp src/main.rs target/notes
-        echo 'target/notes: src/main.rs i18n/en-US/notes.ftl' > target/notes.d
+        cat src/main.rs target/key > target/new
+        if cmp -s target/new target/notes; then fresh=true; fi
+        mv target/new target/notes
+        echo "target/notes: src/main.rs i18n/en-US/notes.ftl $(ls key 2> target/none)" > target/notes.d
         echo '{"reason":"compiler-artifact","manifest_path":"'"$1"'/Cargo.toml",
                "target":{"name":"notes"},"profile":{"test":false},"fresh":'$fresh',
                "filenames":["'"$1"'/target/notes"],"executable":"'"$1"'/target/notes"}' | tr -d '\n'
@@ -450,6 +454,63 @@ mod with_a_script {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+
+    /// A program that has the file `key`, which Git ignores.
+    fn with_a_key(name: &str) -> Scratch {
+        let folder = Scratch::new(name);
+        for (file, text) in [("Cargo.toml", "one"), ("target/builds", ""), ("src/main.rs", "one ")]
+        {
+            folder.write(file, text);
+        }
+        folder.write(".gitignore", "key\n");
+        folder.write("key", "first");
+        // Long before any build begins.
+        let key = fs::File::options().write(true).open(folder.at("key")).unwrap();
+        key.set_modified(SystemTime::now() - Duration::from_mins(1)).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_file_that_is_saved_as_a_program_is_told_that_first_has_it_is_built_again() {
+        let folder = with_a_key("watch-key-told");
+        let (sender, heard) = mpsc::channel();
+        let key = folder.at("key");
+        let mut saves = Some("second");
+        // Whoever is told may save it at once.
+        let news = move |news| {
+            if let (News::Built { .. }, Some(text)) = (&news, saves) {
+                fs::write(&key, text).unwrap();
+                saves = None;
+            }
+            drop(sender.send(news));
+        };
+        let commands = Arc::new(Script(package_of(&folder)));
+        let watch = Watch::with(commands, folder.path(), false, news).unwrap();
+        let project = Project { watch: Some(watch), heard, folder };
+        project.begins(&[]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        assert_eq!(project.ends(), "one first");
+        project.begins(&["key"]);
+        assert_eq!(project.ends(), "one second");
+        project.is_silent();
+    }
+
+    #[test]
+    fn a_file_that_is_saved_while_the_first_program_with_it_is_built_is_built_again() {
+        let folder = with_a_key("watch-key-meanwhile");
+        folder.write("target/hold", "");
+        let commands = Script(package_of(&folder));
+        let project = Project::start(folder, commands, false);
+        project.begins(&[]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        project.started(1);
+        project.folder.write("key", "second");
+        project.let_go();
+        assert_eq!(project.ends(), "one first");
+        project.begins(&["key"]);
+        assert_eq!(project.ends(), "one second");
+        project.is_silent();
     }
 
     #[test]
