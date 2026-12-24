@@ -11,6 +11,7 @@ use file_work::ask::Doing;
 use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
 use file_work::plan::{Act, Item as Planned};
 use launchers::openers::Opener;
+use settings_file::files::Look;
 
 use super::templates::Template;
 use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
@@ -69,6 +70,8 @@ pub struct Around<'a> {
     pub sidebar: bool,
     /// Whether the pane with details shows.
     pub details: bool,
+    /// Whether the pane with what is in a file shows.
+    pub preview: bool,
     /// Whether the tab the menu is of is pinned.
     pub pinned: bool,
     /// Whether that tab is the only one.
@@ -103,6 +106,7 @@ impl<'a> Around<'a> {
             two_sides: false,
             sidebar: true,
             details: true,
+            preview: false,
             pinned: false,
             alone: false,
             closed_tabs: false,
@@ -175,6 +179,7 @@ impl<'a> Around<'a> {
             Does::TwoSides => Ticked::Tick(self.two_sides),
             Does::Sidebar => Ticked::Tick(self.sidebar),
             Does::Details => Ticked::Tick(self.details),
+            Does::PreviewPane => Ticked::Tick(self.preview),
             Does::OpenWith(app) => Ticked::Dot(self.opener(app)?.step.is_some()),
             _ => return None,
         })
@@ -184,6 +189,9 @@ impl<'a> Around<'a> {
     #[must_use]
     pub fn refusal(&self, does: &Does) -> Option<Text> {
         match does {
+            Does::PreviewPane if self.view.look == Look::Columns => {
+                Some(t!("file-kit-cannot-preview-pane"))
+            }
             Does::Undo if self.undo.is_none() => Some(t!("file-kit-cannot-undo")),
             Does::Redo if self.redo.is_none() => Some(t!("file-kit-cannot-redo")),
             Does::Reopen if !self.closed_tabs => Some(t!("file-kit-cannot-reopen")),
@@ -225,6 +233,7 @@ impl<'a> Around<'a> {
             Does::PutBack | Does::PutBackTo => Act::PutBack,
             Does::CopyPath
             | Does::Open
+            | Does::Preview
             | Does::OpenWith(_)
             | Does::OpenWithOther
             | Does::OpenItsFolder => Act::Look,

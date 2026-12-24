@@ -37,6 +37,8 @@ enum Note {
     Replace(String),
     /// The app finds bytes of the log.
     Find(Range<usize>),
+    /// Space closes the window.
+    Close,
 }
 
 impl Commands for Note {
@@ -47,6 +49,7 @@ impl Commands for Note {
             Note::Insert(..) => "notes.insert",
             Note::Replace(_) => "notes.replace",
             Note::Find(_) => "notes.find",
+            Note::Close => "notes.close",
         }
     }
 
@@ -54,6 +57,7 @@ impl Commands for Note {
         match self {
             Note::Edit(_) | Note::Find(_) => Attributes::new().internal(),
             Note::Prepend(_) | Note::Insert(..) | Note::Replace(_) => Attributes::new(),
+            Note::Close => Attributes::new().shortcuts(&["Space"]),
         }
     }
 
@@ -63,6 +67,7 @@ impl Commands for Note {
             Note::Prepend(_) => Some(Text::verbatim("Prepend")),
             Note::Insert(..) => Some(Text::verbatim("Insert")),
             Note::Replace(_) => Some(Text::verbatim("Replace")),
+            Note::Close => Some(Text::verbatim("Close")),
         }
     }
 }
@@ -127,6 +132,7 @@ impl Component for Notes {
             }
             Note::Replace(text) => self.notes = TextDocument::from(text),
             Note::Find(range) => self.found = Some(range),
+            Note::Close => {}
         }
     }
 }
@@ -449,6 +455,38 @@ fn the_parts_of_a_text_that_is_read_have_their_colors() {
     app.resize(240, 80);
     app.settle();
     app.snapshot("editor-colored");
+}
+
+/// A text that is only read, in a window that closes with Space.
+struct Read(TextDocument);
+
+impl Component for Read {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        text_editor(&self.0, Note::Edit)
+            .accessible_name(Text::verbatim("Page"))
+            .read_only(true)
+            .offer(Note::Close)
+    }
+
+    fn run(&mut self, command: Note, cx: &mut Cx<Read>) {
+        if command == Note::Close {
+            cx.close_window();
+        }
+    }
+}
+
+#[test]
+fn a_letter_typed_in_a_text_that_is_only_read_is_the_windows() {
+    let mut app = TestApp::showing(Read(TextDocument::from("one".to_owned())));
+    app.click(Role::TextField, "Page");
+    app.press("x");
+    app.settle();
+    assert_eq!(app.windows(), 1);
+    app.press("Space");
+    app.settle();
+    assert_eq!(app.windows(), 0);
 }
 
 #[test]

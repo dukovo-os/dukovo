@@ -20,6 +20,7 @@ impl Does {
                 | Does::EditPath
                 | Does::Go(_)
                 | Does::Open
+                | Does::Preview
                 | Does::ShowTarget
                 | Does::Cut
                 | Does::Copy

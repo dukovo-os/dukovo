@@ -32,6 +32,9 @@ pub enum Ground {
     Head,
     /// The pane at the bottom of the window: a line over it.
     Foot,
+    /// The pane at the side of the files, which the handle between the two
+    /// sets off.
+    Side,
     /// The foot of a window with its buttons: a line over it.
     Area,
     /// The heads of the columns of a list: a line over it and one under it.
@@ -65,7 +68,12 @@ impl Laid {
     /// of.
     fn edge(&self) -> f64 {
         match self.0 {
-            Ground::Head | Ground::Foot | Ground::Area | Ground::Heads | Ground::Card { .. } => 0.0,
+            Ground::Head
+            | Ground::Foot
+            | Ground::Side
+            | Ground::Area
+            | Ground::Heads
+            | Ground::Card { .. } => 0.0,
             Ground::Field | Ground::Frame | Ground::Asks => 1.0,
             Ground::Half { .. } => HALF_EDGE,
         }
@@ -98,6 +106,7 @@ impl<C: Commands> Widget<C> for Laid {
         match self.0 {
             Ground::Head => head(cx, painter, bounds),
             Ground::Foot => foot(cx, painter, bounds),
+            Ground::Side => painter.fill(&bounds, cx.color(Token::Pane)),
             Ground::Area => {
                 painter.fill(&bounds, cx.color(Token::Area));
                 painter.fill(&line(&bounds, bounds.top()), cx.color(Token::AreaBorder));

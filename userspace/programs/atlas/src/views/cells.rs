@@ -45,7 +45,9 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
     let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
     let picture = match folder.and_then(|folder| pictured.get(&item.path(folder))) {
         Some(picture) => framed(picture, points),
-        None => sized(icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon)), points),
+        None => {
+            sized(icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon)), points)
+        }
     };
     marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
         // The reader hears the marks among the words of the row.
@@ -156,7 +158,7 @@ pub fn renaming(list: ListId) -> RowEdit<Atlas, Name, AtlasCommand> {
 impl Atlas {
     /// The installed app that the row `item` of the list `list` is, if it is
     /// one.
-    pub(super) fn app<'a>(
+    pub(crate) fn app<'a>(
         &self,
         common: &'a Common,
         list: ListId,

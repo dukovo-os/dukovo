@@ -107,7 +107,7 @@ fn selecting(atlas: &Atlas) -> Selecting {
     let common = atlas.common.get();
     let selecting = Selecting::new().by_frame().by_header().one_press(common.one_press());
     let selecting = selecting.marked_by_app(atlas.halves().are_two());
-    let selecting = selecting.leaves_escape(atlas.chooser.is_some());
+    let selecting = selecting.leaves_escape(atlas.chooser.is_some()).leaves_space(true);
     match common.files().check_boxes {
         When::Fitting => selecting.check_boxes_for_fingers(),
         When::Always => selecting.check_boxes(true),

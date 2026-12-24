@@ -7,10 +7,10 @@
 use std::sync::Arc;
 
 use dukui::prelude::*;
-use dukui::{BrowserColumn, TextAlign, TextStyle, Weight, browser_column, column_browser};
+use dukui::{BrowserColumn, TextAlign, browser_column, column_browser};
 use file_kit::list::{Folder, Item, Phase};
 use file_kit::names::Name;
-use file_kit::order::{self, Group};
+use file_kit::order::Group;
 use file_kit::places::Where;
 
 use super::{cells, grouped, named, rows, says};
@@ -19,13 +19,11 @@ use crate::listed::{ListId, Listed};
 use crate::look::{Inset, Sign, column, sign};
 use crate::pane::Pane;
 use crate::parts;
+use crate::preview;
 use crate::window::Atlas;
-use crate::words;
 
-/// How large the icon of a row is, in points, and that of a file which is
-/// chosen.
+/// How large the icon of a row is, in points.
 const ICON: f64 = 16.0;
-const LARGE: f64 = 96.0;
 /// How wide a column is until the person makes it wider or narrower.
 const WIDTH: f64 = 200.0;
 
@@ -94,28 +92,13 @@ fn nothing(folder: &Folder) -> Element<AtlasCommand> {
     Inset::of(12.0, 8.0).around(words)
 }
 
-/// What the chosen file `item` of the list `list` is.
+/// What the chosen file `item` of the list `list` is, with what is inside it.
 fn about(
     atlas: &Atlas,
     list: ListId,
     item: &Arc<Item>,
 ) -> BrowserColumn<AtlasCommand, Option<Where>> {
-    let common = atlas.common.get();
-    let name = cells::name_of(atlas, list, item);
-    let fact = |column| words::cell(item, column, &common, atlas.now);
-    let kind = cells::kind_of(atlas, list, item);
-    let kind = match fact(order::Column::Size) {
-        Some(size) => t!("atlas-kind-size", kind = kind, size = size),
-        None => kind,
-    };
-    let changed = fact(order::Column::Changed).map(|when| text(when).caption());
-    let title = TextStyle::body().weight(Weight::Semibold);
-    let about = col![
-        row![cells::icon_of(atlas, list, item, LARGE)].center().width(Length::Fill),
-        text(name.clone()).style(title).max_lines(3),
-        text(kind).caption(),
-        changed,
-    ];
-    let about = Inset::of(10.0, 10.0).around(about.spacing(Space::Tight));
-    browser_column(None, about).label(name).width(WIDTH)
+    let about = Inset::of(10.0, 10.0).around(preview::about(list, item));
+    let about = about.height(Length::Fill);
+    browser_column(None, about).label(cells::name_of(atlas, list, item)).width(WIDTH)
 }

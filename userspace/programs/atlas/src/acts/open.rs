@@ -16,9 +16,10 @@ use file_kit::kinds::Kind;
 use file_kit::list::Item;
 use file_kit::names::Name;
 use file_kit::places::Where;
+use file_kit::wallpaper;
 use file_work::split;
 
-use crate::commands::About;
+use crate::commands::{About, AtlasCommand};
 use crate::pane::{Left, Pane, PaneId};
 use crate::programs;
 use crate::questions::Question;
@@ -157,7 +158,7 @@ impl Atlas {
 
     /// Opens the row `item`, which is at `path`, or gives the path back of
     /// a file, which an app is to open.
-    fn open_one(
+    pub(crate) fn open_one(
         &mut self,
         item: &Arc<Item>,
         path: String,
@@ -166,7 +167,7 @@ impl Atlas {
     ) -> Option<String> {
         if *self.used().place() == Where::Trash {
             // What is in the Trash is looked at, and opened once it is back.
-            self.properties(&About::Chosen, cx);
+            self.preview(cx);
             return None;
         }
         let folder = split(&path).map_or("/", |(folder, _)| folder);
@@ -229,13 +230,26 @@ impl Atlas {
         }
     }
 
-    /// Opens a tab at the folder that the file is in, with it chosen.
+    /// Opens a tab at the folder of each file that is chosen, with it chosen.
     pub(super) fn open_its_folder(&mut self, cx: &mut Cx<Atlas>) {
         for path in self.chosen_paths() {
-            if let Some((folder, name)) = split(&path) {
-                let (folder, coming) = (Where::Folder(folder.to_owned()), Left::on(name.into()));
-                self.open_tab(folder, coming, Beside::Shown, cx);
-            }
+            self.show_in_folder(&path, cx);
+        }
+    }
+
+    /// Opens a tab at the folder of the file at `path`, with it chosen.
+    pub(crate) fn show_in_folder(&mut self, path: &str, cx: &mut Cx<Atlas>) {
+        if let Some((folder, name)) = split(path) {
+            let (folder, coming) = (Where::Folder(folder.to_owned()), Left::on(name.into()));
+            self.open_tab(folder, coming, Beside::Shown, cx);
+        }
+    }
+
+    /// Puts the picture that is chosen behind the windows.
+    pub(super) fn set_wallpaper(&self, cx: &mut Cx<Atlas>) {
+        if let [(_, path)] = &self.chosen_with_paths()[..] {
+            let (path, places) = (path.clone(), self.common.get().places().clone());
+            cx.spawn_blocking(move || wallpaper::set(&path, &places), AtlasCommand::Papered);
         }
     }
 

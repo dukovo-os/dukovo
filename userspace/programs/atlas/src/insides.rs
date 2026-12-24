@@ -121,7 +121,9 @@ fn photo(path: &str, side: u32) -> Option<(Picture, File)> {
     let of = |length: u32| ((f64::from(length) * share).round() as u32).max(1);
     let (across, down) = (of(width), of(height));
     // Another name has other colors.
-    let hue = path.bytes().fold(0_u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
+    // By its name alone, as the folder of a test has another name each time.
+    let name = path.rsplit('/').next().unwrap();
+    let hue = name.bytes().fold(0_u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
     let mut pixels = Vec::with_capacity(across as usize * down as usize * 4);
     for y in 0..down {
         for x in 0..across {

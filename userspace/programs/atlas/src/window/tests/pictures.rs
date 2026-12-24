@@ -16,21 +16,22 @@ use crate::common::CommonCommand;
 use crate::insides::Insides;
 
 /// A window on photos and other files.
-struct Walks {
-    app: TestApp,
-    home: Scratch,
-    insides: Insides,
+pub(super) struct Walks {
+    pub(super) app: TestApp,
+    pub(super) home: Scratch,
+    pub(super) insides: Insides,
     pictured: Rc<RefCell<Option<Shared<Pictured>>>>,
 }
 
 impl Walks {
-    fn new() -> Walks {
+    pub(super) fn new() -> Walks {
         let home = Scratch::new();
         for (name, size) in [("coast.jpg", "1200 800"), ("tower.jpg", "600 900")] {
             home.write(&format!("walks/{name}"), size);
         }
         home.write("walks/broken.jpg", "no size");
         home.write("walks/notes.txt", "Take the bus\nat ten");
+        home.write("walks/trip.zip", "zip");
         home.folder("walks/more");
         let (insides, docd) = Insides::in_home(&home);
         let common = home.common().served_by(docd);
@@ -70,7 +71,7 @@ impl Walks {
     }
 
     /// Runs the window until `is_there`.
-    fn until(&mut self, what: &str, is_there: impl Fn(&Walks) -> bool) {
+    pub(super) fn until(&mut self, what: &str, is_there: impl Fn(&Walks) -> bool) {
         let begun = Instant::now();
         while !is_there(self) {
             assert!(begun.elapsed() < PATIENCE, "{what}");

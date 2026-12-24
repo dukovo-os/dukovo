@@ -144,7 +144,7 @@ atlas-choose-by-name = Choose by name
 atlas-choose-example = A word that the names hold, or a pattern such as *.jpg
 
 # The lines under the command bar.
-atlas-greeting = New here? Press a letter to jump to a name, F2 to rename, and Ctrl+? for every key
+atlas-greeting = New here? Press a letter to jump to a name, Space to preview, F2 to rename, and Ctrl+? for every key
 atlas-administrator =
     { $minutes ->
         [one] You are looking as administrator. Nothing can be opened or changed from here. It ends in { $minutes } minute.
@@ -799,3 +799,59 @@ atlas-search-everywhere = Look everywhere
 atlas-keep-search = Keep this search
 atlas-keep-search-where = It stands under Favorites and looks anew each time. One with the same name makes way for it.
 atlas-name-search = Rename the search
+
+atlas-preview = Preview
+atlas-preview-choose = Choose a file to see what is in it
+atlas-preview-file = File
+atlas-preview-open-with = Open with
+atlas-preview-place = { $at } of { $of }
+atlas-preview-closes = { $place } · Space closes
+atlas-preview-close = Close the preview
+atlas-preview-next = Next
+atlas-preview-before = Previous
+atlas-preview-first = This is the first one
+atlas-preview-last = This is the last one
+atlas-preview-larger = Zoom in
+atlas-preview-smaller = Zoom out
+atlas-preview-full = Actual size
+atlas-preview-whole = Fit to the window
+atlas-preview-turn-right = Turn to the right
+atlas-preview-turn-left = Turn to the left
+atlas-preview-copy-picture = Copy the picture
+atlas-preview-copied = The picture is copied
+atlas-preview-find = Find
+atlas-preview-find-field = Find in this text
+atlas-preview-find-next = Next place
+atlas-preview-find-before = Previous place
+atlas-preview-find-none = Not found
+atlas-preview-text-more = The file goes on: open it to read the rest.
+atlas-preview-holds-more = { $count ->
+    [one] One more is not listed.
+   *[other] { $count } more are not listed.
+}
+atlas-preview-sum = { $size }, { $count ->
+    [one] 1 item
+   *[other] { $count } items
+}
+atlas-preview-sum-so-far = { $size }, { $count ->
+    [one] 1 item
+   *[other] { $count } items
+} so far
+atlas-preview-newest = Newest: { $name }, { $day }
+atlas-preview-newest-today = Newest: { $name }, today
+atlas-preview-newest-yesterday = Newest: { $name }, yesterday
+atlas-preview-packed = { $count ->
+    [one] 1 thing
+   *[other] { $count } things
+}, { $size }, { $all } unpacked
+atlas-preview-packed-more = More than { $count } things, { $size }
+atlas-preview-trash = Put it back first, then it can be opened
+atlas-preview-unknown = No preview for this kind
+atlas-preview-program = This is a program
+atlas-preview-damaged = This file is damaged
+atlas-preview-locked = This file is locked with a password
+atlas-preview-too-large = This file is too large for a preview
+atlas-preview-unread = This file cannot be read
+atlas-preview-not-here = Its preview is not made, as the file is not on this computer
+atlas-preview-busy = Too much is going on for a preview now
+atlas-papered = This is the wallpaper now

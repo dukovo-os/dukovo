@@ -40,6 +40,7 @@ mod parts;
 mod paths;
 mod pictured;
 mod places;
+mod preview;
 mod programs;
 mod properties;
 mod questions;

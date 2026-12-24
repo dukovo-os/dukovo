@@ -54,6 +54,8 @@ file-kit-line-open-in-window = Open in a new window
 file-kit-line-in-tab = In a new tab
 file-kit-line-in-window = In a new window
 file-kit-line-open-beside = Open on the other side
+file-kit-line-preview = Preview
+file-kit-line-wallpaper = Set as wallpaper
 file-kit-line-open-its-folder = Open its folder
 # The same on the desktop, whose files Atlas has too.
 file-kit-line-show = Show in Atlas
@@ -97,6 +99,7 @@ file-kit-line-fit-columns = Fit all
 file-kit-line-columns-back = Put the columns back
 file-kit-line-sidebar = Sidebar
 file-kit-line-details = Details
+file-kit-line-preview-pane = Preview pane
 file-kit-line-two-sides = Two folders side by side
 file-kit-line-other-side = The other side
 file-kit-line-full-screen = Full screen
@@ -166,6 +169,7 @@ file-kit-groups-size = By size
 file-kit-groups-found = By where it was found
 
 ## Why a line cannot be used now.
+file-kit-cannot-preview-pane = The last column shows the preview
 file-kit-cannot-undo = There is nothing to undo
 file-kit-cannot-redo = There is nothing to do again
 file-kit-cannot-reopen = No tab was closed
@@ -773,3 +777,5 @@ file-kit-class-videos = Videos
 file-kit-class-archives = Archives
 file-kit-class-programs = Apps
 file-kit-class-other = Other files
+file-kit-wallpaper-fixed = The wallpaper is set for everyone on this computer
+file-kit-wallpaper-unwritten = The wallpaper stays as it is: { $why }

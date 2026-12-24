@@ -530,6 +530,9 @@ impl Input {
         cut: &mut bool,
     ) -> Outcome {
         match event {
+            // Nothing can be typed here, so the key is for whoever else has
+            // something to do with it.
+            Event::Text(_) if rules.read_only => Outcome::Ignored,
             Event::Text(text) => self.insert(cx, source, rules, text, Intent::Type),
             Event::Pasted(text) => {
                 self.place_middle(cx, source, rules);

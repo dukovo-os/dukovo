@@ -197,6 +197,8 @@ does! {
 
     /// Opens what is chosen.
     Open, "open", Some("document-open"), ["Enter"];
+    /// Shows what is in the files that are chosen, one after the other.
+    Preview, "preview", None, ["Space"];
     /// Asks for the app that is to open what is chosen.
     OpenWithOther, "open-with-other", None, [];
     /// Shows what would be installed, and installs it.
@@ -211,6 +213,8 @@ does! {
     OpenItsFolder, "open-its-folder", Some("folder-open"), [];
     /// Opens a terminal in the folder.
     OpenInTerminal, "open-in-terminal", Some("utilities-terminal"), [];
+    /// Has the desktop show the picture behind the windows.
+    Wallpaper, "wallpaper", Some("image-x-generic"), [];
     /// Runs the program or script.
     Run, "run", Some("utilities-terminal"), [];
     /// Opens the folder of an app and does not start it.
@@ -300,6 +304,8 @@ does! {
     Sidebar, "sidebar", None, ["F9"];
     /// Shows or hides the pane with what is known of a file.
     Details, "details", None, ["Ctrl+Shift+D"];
+    /// Shows or hides the pane with what is in a file.
+    PreviewPane, "preview-pane", None, ["F7"];
     /// Shows two folders side by side, or one again.
     TwoSides, "two-sides", None, ["Ctrl+\\"];
     /// Goes to the other side.
@@ -456,6 +462,7 @@ fn plain_words(does: &Does) -> Text {
         Does::EditPath => t!("file-kit-line-edit-path"),
         Does::Search => t!("file-kit-line-search"),
         Does::Open => t!("file-kit-line-open"),
+        Does::Preview => t!("file-kit-line-preview"),
         Does::OpenWithOther => t!("file-kit-line-open-with-other"),
         Does::Install => t!("file-kit-line-install"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
@@ -463,6 +470,7 @@ fn plain_words(does: &Does) -> Text {
         Does::OpenBeside => t!("file-kit-line-open-beside"),
         Does::OpenItsFolder => t!("file-kit-line-open-its-folder"),
         Does::OpenInTerminal => t!("file-kit-line-open-in-terminal"),
+        Does::Wallpaper => t!("file-kit-line-wallpaper"),
         Does::Run => t!("file-kit-line-run"),
         Does::LookInside => t!("file-kit-line-look-inside"),
         Does::Uninstall => t!("file-kit-line-uninstall"),
@@ -501,6 +509,7 @@ fn plain_words(does: &Does) -> Text {
         Does::ColumnsBack => t!("file-kit-line-columns-back"),
         Does::Sidebar => t!("file-kit-line-sidebar"),
         Does::Details => t!("file-kit-line-details"),
+        Does::PreviewPane => t!("file-kit-line-preview-pane"),
         Does::TwoSides => t!("file-kit-line-two-sides"),
         Does::OtherSide => t!("file-kit-line-other-side"),
         Does::FullScreen => t!("file-kit-line-full-screen"),

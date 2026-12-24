@@ -61,6 +61,7 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
         .opens_links(|link| Atlas::asked(link).map(Atlas::window))
         .opens_links(asked::properties)
+        .opens_links(asked::preview)
         .opens_links(|link| {
             let common = Shared::<Common>::of_app();
             match own(link)? {

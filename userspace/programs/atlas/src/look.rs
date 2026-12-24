@@ -22,7 +22,7 @@ use dukui::prelude::{Commands, Element, ImageSource, IntoElement};
 use dukui::style::{Color, Gradient};
 
 pub use column::{Column, column};
-pub use framed::framed;
+pub use framed::{framed, print};
 pub use ground::{Ground, ground};
 pub use inset::Inset;
 pub use pairs::pairs;

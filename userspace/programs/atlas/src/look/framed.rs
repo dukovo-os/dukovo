@@ -7,7 +7,7 @@
 use dukui::image::Image;
 use dukui::layout::{Point, Rect, RoundedRect, Size};
 use dukui::prelude::*;
-use dukui::render::StrokeStyle;
+use dukui::render::{Painter, StrokeStyle};
 
 use super::{black, sized, white};
 
@@ -21,33 +21,47 @@ const CORNER: f64 = 1.0;
 /// and never larger than it is.
 #[must_use]
 pub fn framed<V: Commands>(picture: &Image, points: f64) -> Element<V> {
-    let size = fitted(picture, points);
+    let size = fitted(picture, Size::new(points, points));
     let picture = picture.clone();
     let drawn = canvas::<V>(move |painter, cx| {
         let room = cx.size();
         let middle = |room: f64, size: f64| ((room - size) / 2.0).floor();
         let corner = Point::new(middle(room.width, size.width), middle(room.height, size.height));
-        let mut rect = Rect::new(corner, size);
-        if room.height > LINED {
-            painter.fill(&RoundedRect::new(rect, CORNER + 1.0), black(0.45));
-            rect = rect.inset(1.0);
-        }
-        painter.image(&picture, rect);
-        painter.stroke(
-            &RoundedRect::new(rect.inset(0.5), CORNER),
-            white(0.8),
-            &StrokeStyle::new(1.0),
-        );
+        draw(painter, &picture, Rect::new(corner, size), room.height > LINED);
     });
     sized(drawn, points)
 }
 
-/// How large `picture` is drawn in a room of `points`: in whole points, so
-/// that its edge is sharp.
-fn fitted(picture: &Image, points: f64) -> Size {
+/// `picture` in the same way, as large as it can be in `room`, of which it
+/// takes no more than it needs.
+#[must_use]
+pub fn print<V: Commands>(picture: &Image, room: Size) -> Element<V> {
+    let size = fitted(picture, room);
+    let picture = picture.clone();
+    let drawn = canvas::<V>(move |painter, cx| {
+        draw(painter, &picture, Rect::new(Point::new(0.0, 0.0), cx.size()), true);
+    });
+    drawn.width(Length::Fixed(size.width)).height(Length::Fixed(size.height))
+}
+
+/// Draws `picture` with its edge in `rect`, with the dark line around that if
+/// it is to be `lined`.
+fn draw(painter: &mut Painter<'_>, picture: &Image, mut rect: Rect, lined: bool) {
+    if lined {
+        painter.fill(&RoundedRect::new(rect, CORNER + 1.0), black(0.45));
+        rect = rect.inset(1.0);
+    }
+    painter.image(picture, rect);
+    let edge = RoundedRect::new(rect.inset(0.5), CORNER);
+    painter.stroke(&edge, white(0.8), &StrokeStyle::new(1.0));
+}
+
+/// How large `picture` is drawn in `room`: in whole points, so that its edge
+/// is sharp.
+fn fitted(picture: &Image, room: Size) -> Size {
     let (width, height) = (f64::from(picture.width()), f64::from(picture.height()));
-    let share = (points / width.max(height)).min(1.0);
+    let share = (room.width / width).min(room.height / height).min(1.0);
     // A strip is still to be seen, and its edge takes two points.
-    let side = |side: f64| (side * share).round().clamp(4.0, points);
-    Size::new(side(width), side(height))
+    let side = |side: f64, room: f64| (side * share).round().min(room).max(4.0);
+    Size::new(side(width, room.width), side(height, room.height))
 }

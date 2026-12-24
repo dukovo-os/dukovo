@@ -135,6 +135,11 @@ impl Atlas {
         cx.send(&self.kept, KeptCommand::Details(show));
     }
 
+    pub(super) fn toggle_preview(&mut self, cx: &mut Cx<Atlas>) {
+        let show = !self.kept.get().preview;
+        cx.send(&self.kept, KeptCommand::Preview(show));
+    }
+
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {
         let pane = self.halves_mut().used_mut();
         let all = pane.keys();

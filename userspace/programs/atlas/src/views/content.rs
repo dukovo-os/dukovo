@@ -87,7 +87,9 @@ fn wide(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasComman
             let says = about.and_then(inside::line);
             col![
                 text(cells::name_of(atlas, id, item)).single_line(),
-                text(says.unwrap_or_else(|| cells::kind_of(atlas, id, item))).caption().single_line(),
+                text(says.unwrap_or_else(|| cells::kind_of(atlas, id, item)))
+                    .caption()
+                    .single_line(),
             ]
         }
     };

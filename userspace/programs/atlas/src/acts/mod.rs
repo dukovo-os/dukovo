@@ -69,6 +69,8 @@ impl Atlas {
             }
             Does::OpenWithOther => self.ask_for_app(cx),
             Does::Install => self.look_at_chosen(cx),
+            Does::Preview => self.preview(cx),
+            Does::Wallpaper => self.set_wallpaper(cx),
             Does::LookInside => self.look_inside(cx),
             Does::Uninstall => self.uninstall(cx),
             Does::ShowTarget => self.show_target(cx),
@@ -123,6 +125,7 @@ impl Atlas {
             Does::ViewForAll => self.view_for_all(cx),
             Does::Sidebar => self.toggle_sidebar(cx),
             Does::Details => self.toggle_details(cx),
+            Does::PreviewPane => self.toggle_preview(cx),
             Does::FullScreen => self.full_screen = !self.full_screen,
             Does::ShowMenu => cx.show_menu(self.used().list()),
             // The table has a menu of its own for its header, with these.

@@ -100,7 +100,7 @@ impl Group {
             | D::TwoSides
             | D::OtherSide
             | D::EveryKey => Group::Windows,
-            D::Open | D::OpenInTab | D::OpenInWindow | D::Properties | D::ShowMenu => {
+            D::Open | D::OpenInTab | D::OpenInWindow | D::Preview | D::Properties | D::ShowMenu => {
                 Group::Opening
             }
             D::Cut
@@ -122,6 +122,7 @@ impl Group {
             | D::ShowHidden
             | D::Sidebar
             | D::Details
+            | D::PreviewPane
             | D::FullScreen
             | D::ReadAgain => Group::Looking,
             _ => return None,

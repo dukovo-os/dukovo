@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
 
 use dukui::Text;
 use dukui::i18n::{Catalog, Translations};
@@ -42,6 +43,13 @@ impl Scratch {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// Has the file `name` be changed last on a day long ago, which reads the
+    /// same whenever a test runs.
+    pub(crate) fn long_ago(&self, name: &str) {
+        let day = SystemTime::UNIX_EPOCH + Duration::from_hours(437_676);
+        fs::File::options().write(true).open(self.path(name)).unwrap().set_modified(day).unwrap();
     }
 
     /// Makes the folder `name`, and those above it.

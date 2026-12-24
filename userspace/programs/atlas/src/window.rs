@@ -38,6 +38,7 @@ use crate::opening::with::OpenWith;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::pictured::Pictured;
+use crate::preview::{self, Peek};
 use crate::questions::Question;
 use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
@@ -92,6 +93,10 @@ pub struct Atlas {
     /// The instant that dates are said beside: this day's.
     pub(crate) now: DateTime,
     pub(crate) full_screen: bool,
+    /// The look into the file that is chosen, for the preview in this window.
+    pub(crate) peek: Peek,
+    /// The window of the preview that was opened last from here.
+    pub(crate) shown_preview: Option<WindowId>,
     /// What it is to choose, if a program waits for that.
     pub(crate) chooser: Option<Box<Chooser>>,
     /// What the window was opened to do, until that is begun.
@@ -136,6 +141,8 @@ impl Atlas {
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
+            peek: Peek::new(preview::SIDE),
+            shown_preview: None,
             chooser,
             first: None,
         };
@@ -250,6 +257,7 @@ impl Atlas {
             two_sides: self.halves().are_two(),
             sidebar: kept.sidebar,
             details: kept.details,
+            preview: kept.preview,
             closed_tabs: self.tabs.can_reopen(),
             favorites: &common.files().sidebar.favorites,
             goals,
@@ -379,6 +387,12 @@ impl Atlas {
             AtlasCommand::Names(said) => self.in_names(said, cx),
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
             AtlasCommand::Opening(said) => self.opened(said, cx),
+            AtlasCommand::Previewed(said) => self.previewed(said, cx),
+            AtlasCommand::Peek(said) => self.peek.hear(said),
+            AtlasCommand::Papered(Ok(())) => {
+                cx.show_note(t!("atlas-papered"));
+            }
+            AtlasCommand::Papered(Err(why)) => self.trouble = Some(why),
             AtlasCommand::Choosing(said) => self.chooses(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Day(now) => {
@@ -409,6 +423,7 @@ impl Component for Atlas {
             self.on_pane(id, Pane::lay_columns);
         }
         self.show_pictures(cx);
+        self.follow_chosen(cx);
     }
 
     fn start(&self, cx: &mut Cx<Atlas>) {
@@ -459,6 +474,7 @@ impl Component for Atlas {
                 _ => None,
             },
             self.chooser_waits(),
+            self.peek.waits::<Atlas>(),
         ];
         let looks = self.halves().iter().filter_map(|pane| Some(pane.looking()?.passes(pane.id())));
         news.chain(self.sidebar.news()).chain(looks).fold(all, Subscriptions::add)

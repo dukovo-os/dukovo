@@ -18,9 +18,11 @@ mod trouble;
 use dukui::prelude::*;
 use file_kit::menus::Does;
 use file_kit::places::{self, Places, Where};
+use settings_file::files::Look;
 
 use crate::commands::{AtlasCommand, MenuOf};
 use crate::pane::Pane;
+use crate::preview;
 use crate::window::Atlas;
 
 pub(crate) use address::address;
@@ -40,6 +42,13 @@ const NARROW: f64 = 720.0;
 /// How low one is that has all its room for the files, and none for the
 /// details.
 const LOW: f64 = 480.0;
+/// How wide one is at the least that has room for the preview at its side.
+const WIDE: f64 = 900.0;
+
+/// How wide the preview is until somebody makes it wider, and the least it can
+/// be, in points.
+const PREVIEW: f64 = 200.0;
+const PREVIEW_LEAST: f64 = 160.0;
 
 /// The window `atlas`.
 pub fn window(atlas: &Atlas) -> Element<AtlasCommand> {
@@ -55,11 +64,21 @@ pub fn window(atlas: &Atlas) -> Element<AtlasCommand> {
 fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
     let kept = atlas.kept.get();
     let (is_wide, is_high) = (room.width() >= NARROW, room.height() >= LOW);
+    let has_side = room.width() >= WIDE;
+    // The last of the columns is the preview already.
+    let shows_side = kept.preview && has_side && atlas.used().view().look != Look::Columns;
+    let details = is_high.then_some(Does::Details);
+    let button = if has_side { Some(Does::PreviewPane) } else { details };
+    let sides = Sides {
+        sidebar: kept.sidebar && is_wide,
+        details: kept.details && is_high,
+        preview: shows_side,
+    };
     col![
         header::header(atlas),
-        bar::bar(atlas, kept.sidebar && !is_wide, is_high),
+        bar::bar(atlas, kept.sidebar && !is_wide, button),
         notices::notices(atlas),
-        below(atlas, kept.sidebar && is_wide, kept.details && is_high).height(Length::Fill),
+        below(atlas, sides).height(Length::Fill),
         drop_menu(atlas),
     ]
     .spacing(0.0)
@@ -73,12 +92,26 @@ fn drop_menu(atlas: &Atlas) -> Option<Element<AtlasCommand>> {
     Some(nothing.id(MenuOf::Dropped))
 }
 
-/// The sidebar and the folders, with the details under them.
-fn below(atlas: &Atlas, sidebar: bool, details: bool) -> Element<AtlasCommand> {
-    let folders = pane(folders(atlas, details)).min_width(260.0);
+/// What shows beside the folders.
+#[derive(Clone, Copy)]
+struct Sides {
+    sidebar: bool,
+    details: bool,
+    preview: bool,
+}
+
+/// The sidebar and the folders, with the details under them and the preview
+/// at their side.
+fn below(atlas: &Atlas, sides: Sides) -> Element<AtlasCommand> {
+    let folders = pane(folders(atlas, sides.details)).min_width(260.0);
     // The two have keys, so that a sidebar that comes back is one.
-    let panes = sidebar.then(|| sidebar::sidebar(atlas).key("sidebar"));
-    split(panes.into_iter().chain([folders.key("folders")])).id("atlas.sides").into_element()
+    let sidebar = sides.sidebar.then(|| sidebar::sidebar(atlas).key("sidebar"));
+    let preview = sides.preview.then(|| {
+        let preview = preview::pane(atlas).width(Length::Fixed(PREVIEW));
+        pane(preview).min_width(PREVIEW_LEAST).key("preview")
+    });
+    let panes = sidebar.into_iter().chain([folders.key("folders")]).chain(preview);
+    split(panes).id("atlas.sides").into_element()
 }
 
 fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {

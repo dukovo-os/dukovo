@@ -27,6 +27,7 @@ mod free_room;
 mod links;
 mod order;
 mod pictures;
+mod previewing;
 mod searching;
 
 /// A home with a few folders and files.

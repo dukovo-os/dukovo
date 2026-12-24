@@ -62,6 +62,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod trash;
 pub mod views;
+pub mod wallpaper;
 pub mod work;
 
 pub use language::Language;

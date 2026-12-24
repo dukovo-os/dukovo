@@ -18,6 +18,8 @@ impl Does {
             Does::Open
                 | Does::OpenWith(_)
                 | Does::OpenWithOther
+                | Does::Preview
+                | Does::Wallpaper
                 | Does::Install
                 | Does::OpenInTerminal
                 | Does::Run

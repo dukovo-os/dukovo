@@ -497,16 +497,15 @@ its program ends, whatever is here.
 
 	*"file"* and *"folder"*: those four, *"open"*, *"open-with"* and
 	*"install"* (of a file), *"open-in-tab"*, *"open-in-window"*,
-	*"open-beside"*, *"open-in-terminal"*,
-	*"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
+	*"open-beside"*, *"open-in-terminal"*, *"preview"*, *"wallpaper"*
+	(*Set as wallpaper*, of a picture), *"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
 	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
 
 	*"program"*: those four, *"run"*, *"open-with"*, *"open-in-terminal"*,
-	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+	*"preview"*, *"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
 
 	*"several-files"*: those four, *"open"*, *"open-with"*,
-	*"new-folder-with-these"*,
-	*"copy-path"* and *"more"*.
+	*"preview"*, *"new-folder-with-these"*, *"copy-path"* and *"more"*.
 
 	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,
 	*"rename-drive"* and *"what-uses-space"*.

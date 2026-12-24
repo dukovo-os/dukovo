@@ -393,6 +393,7 @@ fn menus_to_edit() -> Vec<Menu> {
     vec![
         chosen(vec![file("a.txt")]),
         chosen(vec![file("a.dkv")]),
+        chosen(vec![file("a.jpg")]),
         chosen(vec![link(There::Is(What::File))]),
         chosen(vec![link(There::Nothing)]),
         chosen(vec![folder("work")]),
@@ -455,7 +456,7 @@ fn a_menu_has_no_line_that_was_taken_out_and_no_loose_rules() {
         let lines = lines.iter().map(|&line| line.to_owned()).collect();
         Hidden::from([("file".to_owned(), lines), ("folder".to_owned(), vec!["open".to_owned()])])
     };
-    let few = menu.clone().without(&hidden(&["cut", "more", "copy-path", "later-one"]));
+    let few = menu.clone().without(&hidden(&["cut", "more", "preview", "copy-path", "later-one"]));
     assert_eq!(
         ids(&few),
         ["copy", "rename", "trash", "open", "open-with", "add-favorite", "properties", "edit-menu"]

@@ -113,6 +113,12 @@ impl Listed {
         }
     }
 
+    /// The path of its row `item`, where that is a file or a folder.
+    #[must_use]
+    pub fn path_of(&self, item: &Item) -> Option<String> {
+        self.folder_of(item).map(|folder| item.path(folder))
+    }
+
     /// The rows, while they are read or followed.
     #[must_use]
     pub fn rows(&self) -> Option<&Folder> {

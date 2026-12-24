@@ -19,7 +19,7 @@
 use std::sync::LazyLock;
 
 use dukui::prelude::*;
-use dukui::{Attributes, ColumnLayout, Visible};
+use dukui::{Attributes, ColumnLayout, Edit, Visible};
 use file_kit::list::News;
 use file_kit::menus::{Around, Does, Line};
 use file_kit::names::Name;
@@ -41,6 +41,7 @@ use crate::opening::OnOpening;
 use crate::opening::install::{InstallFor, OnInstall};
 use crate::opening::with::OnWith;
 use crate::pane::PaneId;
+use crate::preview::{OnPeek, OnPreview};
 use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
 use crate::searching::OnSearch;
@@ -111,6 +112,12 @@ pub enum AtlasCommand {
     Uninstalling(OnUninstall),
     /// Something of files that are opened, or of a sheet for that.
     Opening(OnOpening),
+    /// Something in the preview of a file.
+    Previewed(OnPreview),
+    /// Something came back from the look into the file that is chosen.
+    Peek(OnPeek),
+    /// The picture that was chosen is the wallpaper now, or why not.
+    Papered(Result<(), Text>),
     /// Something in the chooser of a program.
     Choosing(OnChoosing),
     /// The program with this number, which uses a drive that is to be
@@ -348,6 +355,9 @@ impl Commands for AtlasCommand {
             AtlasCommand::Names(_) => "atlas.names",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Opening(_) => "atlas.opening",
+            AtlasCommand::Previewed(_) => "atlas.previewed",
+            AtlasCommand::Peek(_) => "atlas.peek",
+            AtlasCommand::Papered(_) => "atlas.papered",
             AtlasCommand::Choosing(_) => "atlas.choosing",
             AtlasCommand::Pane(..) => "atlas.pane",
             AtlasCommand::List(..) => "atlas.list",
@@ -443,7 +453,7 @@ impl Commands for AtlasCommand {
 
 /// The words of `does` where nothing is around, as the palette and the
 /// window of keys have them.
-fn words(does: &Does) -> Text {
+pub(crate) fn words(does: &Does) -> Text {
     static NOWHERE: LazyLock<(Places, Where, views::View)> = LazyLock::new(|| {
         let places = Places::new("/");
         let view = views::first(&Where::Computer, &Files::default(), &places);
@@ -470,6 +480,15 @@ impl SetsValue<String> for AtlasCommand {
                 AtlasCommand::Opening(OnOpening::With(OnWith::Find(value)))
             }
             AtlasCommand::Choosing(_) => AtlasCommand::Choosing(OnChoosing::Name(value)),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<Edit> for AtlasCommand {
+    fn with_value(self, value: Edit) -> AtlasCommand {
+        match self {
+            AtlasCommand::Peek(OnPeek::Read(_)) => AtlasCommand::Peek(OnPeek::Read(value)),
             other => other,
         }
     }

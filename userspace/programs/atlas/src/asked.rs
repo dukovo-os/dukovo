@@ -6,16 +6,19 @@
 //! have, and anything else in a window at their folder with them chosen, as
 //! if the person had chosen the line there.
 
+use std::sync::Arc;
+
 use dukui::prelude::*;
 use dukui::{Url, Window};
-use file_kit::asked;
 use file_kit::menus::Does;
 use file_kit::places::Where;
+use file_kit::{asked, list};
 use file_work::split;
 
 use crate::commands::About;
 use crate::common::Common;
 use crate::pane::Left;
+use crate::preview::Preview;
 use crate::properties::{Of, Properties};
 use crate::window::Atlas;
 
@@ -31,11 +34,25 @@ pub(crate) fn properties(link: &Url) -> Option<Window<Properties>> {
     Some(Properties::window(common, of, dukui::system::now()))
 }
 
+/// The preview that `link` asks for: of its files, one after another.
+pub(crate) fn preview(link: &Url) -> Option<Window<Preview>> {
+    let (_, paths) = asked::of_link(link.as_str()).filter(|(does, _)| *does == Does::Preview)?;
+    let files: Vec<_> = list::at(&paths).into_iter().map(Arc::new).collect();
+    let common = Shared::<Common>::of_app();
+    (!files.is_empty()).then(|| Preview::new(common, None, files, 0).window())
+}
+
 impl Atlas {
     /// The window that does anything else that `link` asks for.
     pub(crate) fn asked(link: &Url) -> Option<Atlas> {
-        let (does, paths) =
-            asked::of_link(link.as_str()).filter(|(does, _)| *does != Does::Properties)?;
+        let (does, paths) = asked::of_link(link.as_str())?;
+        let has_own = matches!(does, Does::Properties | Does::Preview);
+        if has_own { None } else { Atlas::to_do(does, &paths) }
+    }
+
+    /// A window that does `does` with the files at `paths`, in the folder of
+    /// the first of them.
+    pub(crate) fn to_do(does: Does, paths: &[String]) -> Option<Atlas> {
         let (folder, _) = split(paths.first()?)?;
         let common = Shared::<Common>::of_app();
         if let Some(drive) = common.get().top_of_drive(paths.first()?) {

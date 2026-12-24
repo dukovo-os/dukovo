@@ -13,6 +13,7 @@ use crate::drives::Drive;
 use crate::list::{There, What};
 use crate::order::{Column, Groups};
 use crate::places::Where;
+use crate::wallpaper;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
 const COLUMNS: [Column; 8] = [
@@ -103,6 +104,7 @@ impl Around<'_> {
             parts.extend([self.part(Does::Open), self.open_with()]);
             "file"
         };
+        parts.push(self.part(Does::Preview));
         if let Where::Search(_) = self.at {
             parts.push(self.part(Does::OpenItsFolder));
         }
@@ -110,6 +112,9 @@ impl Around<'_> {
             Some(There::Nothing) => parts.push(self.part(Does::PointElsewhere)),
             Some(_) => parts.push(self.part(Does::ShowTarget)),
             None => {}
+        }
+        if wallpaper::can_be(item.kind) {
+            parts.push(self.part(Does::Wallpaper));
         }
         parts.push(Part::Rule);
         if item.is_folder() {
@@ -132,6 +137,7 @@ impl Around<'_> {
         if self.chosen.iter().all(|item| item.what == What::File) {
             parts.push(self.open_with());
         }
+        parts.push(self.part(Does::Preview));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::NewFolderWithThese, Does::Rename, Does::CopyPath]));
         parts.push(self.more(false));
@@ -154,6 +160,36 @@ impl Around<'_> {
         }
         parts.push(self.part(Does::OpenWithOther));
         parts
+    }
+
+    /// The menu of the window that shows the one file chosen; with its folder
+    /// where the file `is_elsewhere` than in the folder it was asked from.
+    #[must_use]
+    pub fn previewed(&self, is_elsewhere: bool) -> Menu {
+        let is_picture = self.chosen.iter().any(|item| wallpaper::can_be(item.kind));
+        let mut parts = Vec::new();
+        if *self.at != Where::Trash {
+            parts.push(self.part(Does::Open));
+            if self.chosen.iter().all(|item| item.what == What::File) {
+                parts.push(self.open_with());
+            }
+            parts.push(Part::Rule);
+        }
+        parts.extend(self.parts([Does::Copy, Does::CopyPath]));
+        if is_picture {
+            parts.push(self.part(Does::Wallpaper));
+        }
+        if is_elsewhere {
+            parts.extend([Part::Rule, self.part(Does::OpenItsFolder)]);
+        }
+        Menu { name: "preview", row: Vec::new(), parts }
+    }
+
+    /// The apps that open the one file chosen, and a window that has them
+    /// all.
+    #[must_use]
+    pub fn openers_menu(&self) -> Menu {
+        Menu { name: "preview", row: Vec::new(), parts: self.apps() }
     }
 
     /// "More", with "Use as a template" for a file.
@@ -216,7 +252,7 @@ impl Around<'_> {
 
     /// The menu of what is chosen in the Trash.
     fn in_trash(&self) -> Menu {
-        let mut parts = self.parts([Does::PutBack, Does::PutBackTo]);
+        let mut parts = self.parts([Does::Preview, Does::PutBack, Does::PutBackTo]);
         parts.push(Part::Rule);
         parts.push(self.part(Does::DeleteForGood));
         parts.push(Part::Rule);
@@ -446,7 +482,7 @@ impl Around<'_> {
             id: "panes",
             words: t!("file-kit-line-panes"),
             icon: None,
-            parts: self.parts([Does::Sidebar, Does::Details]),
+            parts: self.parts([Does::Sidebar, Does::Details, Does::PreviewPane]),
         });
         parts.push(self.part(Does::ShowWork));
         parts.push(Part::Rule);
