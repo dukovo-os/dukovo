@@ -124,10 +124,6 @@ it runs. A release names the oldest version that updates to it directly;
 a system older than that takes the release it names first, a bridge, and
 the newer one at its next update.
 
-The test machine of Dukovo's SDK, whose version ends in _-dev_, is not
-updated: *sysupdate stage* refuses there, as a newer SDK has a newer one,
-and no system takes such a machine's system for a release (ADR 1243).
-
 *check* reads the channel and says what it offers, whether a bridge comes
 first, and how many files this system lacks, and how large they are:
 

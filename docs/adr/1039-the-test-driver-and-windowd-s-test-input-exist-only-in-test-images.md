@@ -90,13 +90,6 @@ one of those is closed.
   not that the release image has no way in. The release image's
   absence of the global is checked by a unit test of windowd, which
   lists every global each kind of program is offered.
-- The SDK's test machine is the one other image with the test input and
-  the driver (ADR 1243). It is no release: the file
-  `/system/resources/test-machine` marks it, and it has a person,
-  `developer`, who is signed in with no password. No release image may have
-  the mark, the person or the driver. A unit test of `ob` checks the lists
-  a release is made from for all three, and the boot test `sdk-machine`
-  looks for them, and for the test input, on a release's system.
 - The `test-input` build of windowd is one more build in a test run:
   windowd, the driver and the test window, with their crates, in a
   target directory of their own, so that the image's windowd is never

@@ -283,16 +283,13 @@ mod radix {
         };
         let mut linuxd = Daemon::default();
         let program = start(&ctx, &parts, &mut linuxd)?;
-        if let (Some(run), Some(sealed)) = (plan.run, plan.bundle) {
-            run.runs(&sealed.manifest);
-        }
         let followed = follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id));
         let code = wait_for(&ctx, &mut linuxd, program);
         if let Some(run) = plan.run {
             run.ended();
         }
         if let Some(followed) = followed {
-            followed.ended(plan.run);
+            followed.ended();
         }
         linuxd.stop();
         if code.as_ref().is_ok_and(|&code| code != 0)

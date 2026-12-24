@@ -67,23 +67,6 @@ fn a_folder_that_does_not_hold_what_was_installed_offers_nothing() {
 }
 
 #[test]
-fn an_app_that_runs_from_its_developers_folder_is_read_under_its_own_id() {
-    let mut folders = Folders::default();
-    let source = folders.install(&notes("org.example.notes"), &[]);
-    let read = |id: &str| {
-        let source = Source { id: id.into(), ..source.clone() };
-        let catalog = folders.read(std::slice::from_ref(&source), &[]);
-        catalog.app(&key(&source)).map(|app| app.key.id.clone())
-    };
-    let own = "org.example.notes.dev";
-    assert_eq!(read(own).as_deref(), Some(own));
-    // The ID of another app is not taken for it, nor one twice marked.
-    for id in ["org.example.mail.dev", "org.example.notes.dev.dev", "org.example.mail"] {
-        assert_eq!(read(id), None, "{id}");
-    }
-}
-
-#[test]
 fn a_manifest_that_says_less_than_it_does_is_refused_and_said() {
     let mut folders = Folders::default();
     let mut bad = notes("org.example.notes");
