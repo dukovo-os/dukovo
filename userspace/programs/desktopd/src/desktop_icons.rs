@@ -60,8 +60,10 @@ pub enum Deed {
     Remove(Vec<String>),
     /// Show what is known of this app.
     Details(String),
-    /// Show the menu of this icon, or of the desktop.
-    Menu(Option<String>),
+    /// Move these one place this way.
+    Move(Arrow, Vec<String>),
+    /// Bring back what was removed.
+    Undo,
 }
 
 /// The name that is being typed.

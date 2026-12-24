@@ -182,13 +182,15 @@ impl Shell {
             area.loc + Point::from((from(x), from(y))),
             (long(width), long(height)).into(),
         );
-        // Each window that is there once, so there are no more than windows.
-        let windows = &self.windows;
-        scene
-            .asked
-            .targets
-            .retain(|target| target.window != window && windows.framed(&target.window).is_some());
-        scene.asked.targets.push(Target { window, within, strength: share(strength) });
+        let targets = &mut scene.asked.targets;
+        targets.retain(|target| target.window != window);
+        // Each window once. The commit leaves out those that are gone: they
+        // are looked for here only where there would be more than windows,
+        // for a scene that is never committed.
+        if targets.len() >= self.windows.opened().len() {
+            targets.retain(|target| self.windows.framed(&target.window).is_some());
+        }
+        targets.push(Target { window, within, strength: share(strength) });
     }
 
     /// Has the windows go where the scene `object` has them, within `for_ms`
@@ -197,6 +199,7 @@ impl Shell {
     fn commit_scene(&mut self, object: &ObjectId, for_ms: u32) {
         let Some(scene) = self.desktopd.scenes.of(object) else { return };
         scene.left = false;
+        scene.asked.targets.retain(|target| self.windows.framed(&target.window).is_some());
         let front = scene.asked.front.take();
         let asked = Asked { front, ..scene.asked.clone() };
         let screen = scene.screen.name();

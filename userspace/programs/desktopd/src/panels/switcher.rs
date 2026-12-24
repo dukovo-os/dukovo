@@ -11,16 +11,15 @@ use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
-use super::views::{icon, spoken, title};
+use super::views::{hidden, icon, instead, spoken, title};
 use super::{over, points};
 use crate::desk::{Desk, DeskCommand, SwitcherInput, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::switcher::{Arrangement, INSET, Key, PICTURE, Switcher, TITLE, UNDER_TITLE};
 use crate::views::{Entry, View};
 
-/// How large the icon beside a title is, and in place of a picture.
+/// How large the icon beside a title is.
 const SMALL_ICON: f64 = 16.0;
-const LARGE_ICON: f64 = 40.0;
 
 /// The size of the button that closes a window.
 const CLOSE: Size = Size::new(20.0, 18.0);
@@ -44,6 +43,8 @@ pub(super) enum SwitcherCommand {
     /// Its menu is asked for, at a point of its card, in a region that is
     /// read from right to left or not.
     Menu(u64, (i32, i32), bool),
+    /// The menu of the chosen window is asked for by a key.
+    MenuKey,
     /// Escape, or the panel was done with.
     Cancel,
     /// The desktop's state changed.
@@ -59,6 +60,7 @@ impl Commands for SwitcherCommand {
             SwitcherCommand::Press(_) => "switcher.press",
             SwitcherCommand::Shut(_) => "switcher.shut",
             SwitcherCommand::Menu(..) => "switcher.menu",
+            SwitcherCommand::MenuKey => "switcher.menu-key",
             SwitcherCommand::Cancel => "switcher.cancel",
             SwitcherCommand::Look => "switcher.look",
         }
@@ -116,25 +118,23 @@ fn rect(left: f64, top: f64, width: f64, height: f64) -> Rect {
     Rect::new(Point::new(left, top), Size::new(width, height))
 }
 
-/// What stands in place of the picture of a window that shows none.
-fn instead(desk: &Desk, entry: &Entry) -> Option<Element<SwitcherCommand>> {
-    let why = if entry.minimized {
-        t!("minimized")
+/// What stands in place of the picture of a window that shows none, in a box
+/// `width` wide.
+fn stands(desk: &Desk, entry: &Entry, width: f64) -> Option<Element<SwitcherCommand>> {
+    if entry.minimized {
+        Some(instead(desk, entry, words(t!("minimized"))))
     } else if entry.private {
-        t!("contents-hidden")
+        Some(hidden(desk, entry, width, words(t!("contents-hidden"))))
     } else {
-        return None;
-    };
-    let why = words(why).style(TextStyle::caption()).centered().into_element();
-    let column = col![icon(desk, entry, LARGE_ICON), why].spacing(4.0).align(Align::Center);
-    Some(column.into_element())
+        None
+    }
 }
 
 /// The picture of a card in its box.
 fn picture(desk: &Desk, entry: &Entry, size: Size) -> Element<SwitcherCommand> {
     let inner = rect(1.0, 1.0, size.width - 2.0, size.height - 2.0);
-    let (lie, shown) = match instead(desk, entry) {
-        Some(instead) => (Lie::Middle, instead),
+    let (lie, shown) = match stands(desk, entry, inner.width()) {
+        Some(stands) => (Lie::Middle, stands),
         None => (Lie::Fill, window_picture(entry.id).into_element()),
     };
     backed(Backing::Picture, at(size, true, vec![(inner, lie, shown)]))
@@ -248,6 +248,21 @@ impl SwitcherPanel {
         Some((at(x, left + f64::from(point.0)), at(y, card.top() + f64::from(point.1))))
     }
 
+    /// Opens the menu of the chosen window in the middle of its card.
+    fn menu(&self, cx: &mut Cx<SwitcherPanel>) {
+        let Some(id) = self.shown.chosen().map(|entry| entry.id) else { return };
+        let arrangement = self.shown.arrangement();
+        let entries = self.shown.entries();
+        let card = arrangement.windows.iter().find(|(at, _)| entries[*at].id == id);
+        let Some((_, card)) = card else { return };
+        let middle = |length: f64| (length / 2.0).round() as i32;
+        let point = (middle(card.width()), middle(card.height()));
+        if let Some(at) = self.on_screen(id, point, false) {
+            let menu = ViewCommand::Menu(id, self.shown.screen(), at);
+            cx.send(&self.desk, DeskCommand::View(menu));
+        }
+    }
+
     fn send(&self, input: SwitcherInput, cx: &mut Cx<SwitcherPanel>) {
         cx.send(&self.desk, DeskCommand::View(ViewCommand::Switcher(input)));
     }
@@ -278,7 +293,11 @@ impl SwitcherPanel {
         ]
         .into_iter()
         .map(|(code, shift, key)| (code, shift, SwitcherCommand::Key(key)))
-        .chain([(KeyCode::Escape, false, SwitcherCommand::Cancel)])
+        .chain([
+            (KeyCode::Escape, false, SwitcherCommand::Cancel),
+            (KeyCode::ContextMenu, false, SwitcherCommand::MenuKey),
+            (KeyCode::F10, true, SwitcherCommand::MenuKey),
+        ])
         .collect()
     }
 
@@ -345,6 +364,7 @@ impl Component for SwitcherPanel {
                     cx.send(&self.desk, DeskCommand::View(menu));
                 }
             }
+            SwitcherCommand::MenuKey => self.menu(cx),
             SwitcherCommand::Cancel => self.send(SwitcherInput::Cancel, cx),
             SwitcherCommand::Look => self.look(cx),
         }

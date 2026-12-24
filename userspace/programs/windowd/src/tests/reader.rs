@@ -19,10 +19,10 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_K,
+    KEY_2, KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_K,
     KEY_KP0, KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
     KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_SPACE, KEY_T, KEY_TAB,
-    KEY_UP,
+    KEY_UP, KEY_Z,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -562,6 +562,61 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     );
     world.tap(KEY_K);
     assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 11"]);
+}
+
+/// Takes what the reader was told of the desktop's own things into `own`,
+/// and returns what it says of them.
+fn says(world: &mut World, reader: &Program, own: &mut Tree) -> Vec<String> {
+    let told = world.reader_told(reader);
+    says_of_own(own, told)
+}
+
+#[test]
+fn the_zones_of_the_layouts_are_read_each_with_its_layout_and_its_digit() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says(&mut world, &reader, &mut own);
+    world.chord(KEY_LEFTMETA, KEY_Z);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Keyboard(0)), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), ["two halves, left, 1 of 11, 1"]);
+    assert_eq!(own.node(2).map(|list| list.name.as_str()), Some("Put it in a layout"));
+    world.tap(KEY_RIGHT);
+    assert_eq!(says(&mut world, &reader, &mut own), ["two halves, right, 2 of 11, 1"]);
+    // The digit of a layout, and then that of one of its zones.
+    world.tap(KEY_2);
+    let left = "two thirds and one third, left, 3 of 11, 1";
+    assert_eq!(says(&mut world, &reader, &mut own), [left]);
+    world.tap(KEY_ESC);
+    assert_eq!(says(&mut world, &reader, &mut own), Vec::<String>::new());
+    assert_eq!(own.focus(), None);
+}
+
+#[test]
+fn the_layouts_beside_a_window_s_menu_are_read_while_the_keys_are_among_them() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says(&mut world, &reader, &mut own);
+    world.chord(KEY_LEFTALT, KEY_SPACE);
+    for _ in 0..4 {
+        world.tap(KEY_DOWN);
+    }
+    says(&mut world, &reader, &mut own);
+    world.tap(KEY_DOWN);
+    let line = "Put it in a layout, 6 of 11";
+    assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
+    world.tap(KEY_RIGHT);
+    assert_eq!(says(&mut world, &reader, &mut own), ["two halves, left, 1 of 11, 1"]);
+    world.tap(KEY_RIGHT);
+    assert_eq!(says(&mut world, &reader, &mut own), ["two halves, right, 2 of 11, 1"]);
+    world.tap(KEY_ESC);
+    assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
 }
 
 #[test]

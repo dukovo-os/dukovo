@@ -6,6 +6,9 @@
 //! names and presses, and the layer that hears the pointer for all of them,
 //! as which thing lies where is the model's to say.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dukui::access::{Action, Node, Role, State};
 use dukui::layout::{Point, Rect, RoundedRect, Size};
 use dukui::render::{Painter, StrokeStyle};
@@ -217,12 +220,19 @@ impl<C: Commands> Widget<C> for Itemized<C> {
 pub(super) type Pointing<C> = fn(Input) -> C;
 
 /// `child`, whose pointer events the model has.
-pub(super) fn pointed<C: Commands>(send: Pointing<C>, child: Element<C>) -> Element<C> {
-    <Pointed<C> as Widget<C>>::element_with(send, [child])
+pub(super) fn pointed<C: Commands>(
+    send: Pointing<C>,
+    mirrored: Arc<AtomicBool>,
+    child: Element<C>,
+) -> Element<C> {
+    <Pointed<C> as Widget<C>>::element_with((send, mirrored), [child])
 }
 
 struct Pointed<C> {
     send: Pointing<C>,
+    /// Where it says whether the row is read from the right, which a menu's
+    /// words go by.
+    mirrored: Arc<AtomicBool>,
     width: f64,
 }
 
@@ -248,14 +258,15 @@ impl<C: Commands> Pointed<C> {
 }
 
 impl<C: Commands> Widget<C> for Pointed<C> {
-    type Element = Pointing<C>;
+    type Element = (Pointing<C>, Arc<AtomicBool>);
 
-    fn build(element: &Pointing<C>, _cx: &mut BuildCx<'_>) -> Self {
-        Pointed { send: *element, width: 0.0 }
+    fn build((send, mirrored): &Self::Element, _cx: &mut BuildCx<'_>) -> Self {
+        Pointed { send: *send, mirrored: Arc::clone(mirrored), width: 0.0 }
     }
 
-    fn update(&mut self, element: &Pointing<C>, _cx: &mut UpdateCx<'_>) {
-        self.send = *element;
+    fn update(&mut self, (send, mirrored): &Self::Element, _cx: &mut UpdateCx<'_>) {
+        self.send = *send;
+        self.mirrored = Arc::clone(mirrored);
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -266,6 +277,8 @@ impl<C: Commands> Widget<C> for Pointed<C> {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let right_to_left = cx.direction() == Direction::RightToLeft;
+        self.mirrored.store(right_to_left, Ordering::Relaxed);
         cx.paint_child(0, painter);
     }
 

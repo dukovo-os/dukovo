@@ -14,18 +14,17 @@ use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
-use super::views::{app_name, icon, spoken, title};
+use super::views::{app_name, hidden, icon, spoken, title};
 use super::{over, own_picture, points};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::pictures::Own;
-use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, left_of};
+use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, left_of, scrolled_to};
 use crate::taskbar::{Key, Row};
 use crate::views::Entry;
 
-/// How large the icon beside a title is, and in place of a picture.
+/// How large the icon beside a title is.
 const SMALL_ICON: f64 = 16.0;
-const LARGE_ICON: f64 = 40.0;
 
 /// The room between an icon and its title in a card, and in the list.
 const CARD_GAP: f64 = 6.0;
@@ -40,9 +39,6 @@ const PICTURE_TOP: f64 = INSET + TITLE + 5.0;
 
 /// A card's picture box, with its line.
 const PICTURE_BOX: Size = Size::new(162.0, 104.0);
-
-/// The narrowest picture that says that its window's contents are hidden.
-const HIDDEN_LEAST: f64 = 100.0;
 
 /// The room between the pictures of a group's windows.
 const BETWEEN: f64 = 2.0;
@@ -88,6 +84,8 @@ pub(super) enum PreviewsCommand {
     PressGroup(u64),
     /// Its close button, or the middle button on it.
     ShutGroup(u64),
+    /// A step of the wheel over a list that is longer than the screen.
+    Wheel(i32),
     /// The desktop's state changed.
     Look,
 }
@@ -104,6 +102,7 @@ impl Commands for PreviewsCommand {
             PreviewsCommand::HoverGroup(..) => "previews.hover-group",
             PreviewsCommand::PressGroup(_) => "previews.press-group",
             PreviewsCommand::ShutGroup(_) => "previews.shut-group",
+            PreviewsCommand::Wheel(_) => "previews.wheel",
             PreviewsCommand::Look => "previews.look",
         }
     }
@@ -123,12 +122,17 @@ pub(super) struct PreviewsPanel {
     bar: BarShape,
     /// The card that the screen reader was last told of.
     said: Option<Card>,
+    /// The button whose list is scrolled.
+    listed: Option<Key>,
+    /// The first row of a list that shows.
+    first: usize,
 }
 
 /// The panel of the open previews of `desk` on `screen`, over the bar of
 /// shape `bar`.
 pub(super) fn on(screen: ScreenId, bar: BarShape, desk: &Shared<Desk>) -> Window<PreviewsPanel> {
-    let panel = PreviewsPanel { desk: desk.clone(), screen, bar, said: None };
+    let panel =
+        PreviewsPanel { desk: desk.clone(), screen, bar, said: None, listed: None, first: 0 };
     let (_, place) = panel.laid(&desk.get());
     Window::new(panel).panel(Panel { dismiss: true, ..over(screen, "previews", place) })
 }
@@ -146,21 +150,10 @@ fn fitted(shape: Size, room: Size) -> Size {
     Size::new((shape.width * scale).floor(), (shape.height * scale).floor())
 }
 
-/// What stands in place of the picture of a window whose contents are not
-/// shown: only its icon where `width` does not hold the words.
-fn hidden(desk: &Desk, entry: &Entry, width: f64) -> Element<PreviewsCommand> {
-    let icon = icon(desk, entry, LARGE_ICON);
-    if width < HIDDEN_LEAST {
-        return icon;
-    }
-    let why = words(t!("contents-hidden")).style(TextStyle::caption()).centered().into_element();
-    col![icon, why].spacing(4.0).align(Align::Center).into_element()
-}
-
 /// What shows of the window of `entry` in `room`.
 fn shown(desk: &Desk, entry: &Entry, room: Size) -> Element<PreviewsCommand> {
     if entry.private {
-        return hidden(desk, entry, room.width);
+        return hidden(desk, entry, room.width, words(t!("contents-hidden")));
     }
     let shape = fitted(entry.place.size, room);
     let shown = window_picture(entry.id)
@@ -282,7 +275,6 @@ impl PreviewsPanel {
     fn laid(&self, desk: &Desk) -> (Arrangement, PanelPlace) {
         let cards = self.cards(desk);
         let open = desk.previews();
-        let chosen = open.and_then(|open| cards.iter().position(|&c| Some(c) == open.chosen));
         let screen = desk.screen(self.screen);
         let whole = screen.map_or((0, 0), |screen| (screen.size.width, screen.size.height));
         let text = system::accessibility().text_size();
@@ -290,7 +282,7 @@ impl PreviewsPanel {
         let screen_width = f64::from(whole.0);
         let wide = (screen_width - 2.0 * BESIDE).max(0.0);
         let room = Size::new(wide / text, (f64::from(whole.1) - above) / text);
-        let arrangement = arrange(cards.len().max(1), chosen, room);
+        let arrangement = arrange(cards.len().max(1), self.first, room);
         let (width, height) = (points(arrangement.size.width), points(arrangement.size.height));
         let center = open.map_or(0.0, |open| self.center(desk, &open.key));
         let center =
@@ -418,6 +410,30 @@ impl PreviewsPanel {
         ]
     }
 
+    /// Scrolls a list `by` rows.
+    fn scroll(&mut self, by: i32) {
+        let (arrangement, _) = self.laid(&self.desk.get());
+        let first = arrangement.places.first().map_or(0, |&(at, _)| at);
+        self.first = first.saturating_add_signed(by as isize);
+        // Kept within the list, so that a step back is taken at once.
+        let (arrangement, _) = self.laid(&self.desk.get());
+        self.first = arrangement.places.first().map_or(0, |&(at, _)| at);
+    }
+
+    /// Scrolls a list as little as it takes for the card `chosen` to show.
+    fn follow_choice(&mut self, chosen: Option<Card>) {
+        let desk = self.desk.get();
+        let cards = self.cards(&desk);
+        let Some(at) = chosen.and_then(|card| cards.iter().position(|&of| of == card)) else {
+            return;
+        };
+        let (arrangement, _) = self.laid(&desk);
+        let shown = arrangement.places.len();
+        let first = arrangement.places.first().map_or(0, |&(first, _)| first);
+        drop(desk);
+        self.first = scrolled_to(first, at, shown);
+    }
+
     /// Follows the desk: closes once the previews are gone, and has the
     /// reader say what is chosen once it is another.
     fn look(&mut self, cx: &mut Cx<PreviewsPanel>) {
@@ -432,8 +448,13 @@ impl PreviewsPanel {
                 chosen.and_then(|card| Self::content(&desk, card, true, Size::new(0.0, 0.0)));
             (chosen, name.map(|(_, name, _)| name))
         };
+        let listed = self.desk.get().previews().map(|open| open.key.clone());
+        if self.listed != listed {
+            (self.listed, self.first) = (listed, 0);
+        }
         if self.said != chosen {
             self.said = chosen;
+            self.follow_choice(chosen);
             if let Some(name) = name {
                 cx.announce(name);
             }
@@ -488,7 +509,7 @@ impl Component for PreviewsPanel {
             any: None,
             mirrors: true,
             ground: None,
-            wheel: None,
+            wheel: Some(PreviewsCommand::Wheel),
             focus: true,
             over: Some((PreviewsCommand::Desk(PreviewCommand::PanelEnter), leave)),
         };
@@ -523,6 +544,7 @@ impl Component for PreviewsPanel {
             PreviewsCommand::PressGroup(group) => {
                 self.send(PreviewCommand::Show(Card::Group(group as u32)), cx);
             }
+            PreviewsCommand::Wheel(by) => self.scroll(by),
             PreviewsCommand::Look => self.look(cx),
         }
     }

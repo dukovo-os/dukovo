@@ -218,7 +218,14 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 *desktopd*(8) follows both files while it runs, and writes to the person's
 what the person does in the menus, by dragging and by typing: the pins, what
 the Super menu shows, the icons, and the names and the order of the desktops.
-Each change writes one key.
+Each change writes one key. In the lists of the icons and of a screen's
+desktops, an entry with a mistake and a key within an entry that it does
+not know stay as they are.
+
+Names of desktops that another writes into the file are taken by the
+desktops in the same places of the row. When the names cannot be written,
+*desktopd*(8) says so in the system log and tries again once they or the
+files change.
 
 A program that changes a key writes the whole file beside the old one, which
 the new one then replaces, under a lock on _.desktop.json.lock_ in the same

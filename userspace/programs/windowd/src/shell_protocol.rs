@@ -319,8 +319,8 @@ impl Shell {
         }
     }
 
-    /// Whether they did so in the last second, for a step that has led to nothing yet. It is spent
-    /// with the answer.
+    /// Whether they did so in the last second, for a step that has led to
+    /// nothing yet. It is spent with the answer.
     pub fn person_scrolled(&mut self) -> bool {
         let inputs = &mut self.clipboard.inputs;
         let program = self.desktopd.program.as_ref();

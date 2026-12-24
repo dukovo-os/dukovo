@@ -289,6 +289,7 @@ impl AnyWidget for MenuWidget {
                     }
                     _ => return Handled::No,
                 }
+                self.kind.link.keyed();
                 Handled::Yes
             }
             // Its edge, a line or a heading; an item says so itself.
@@ -682,6 +683,7 @@ impl AnyWidget for ItemWidget {
             let wanted = self.kind.link.type_ahead(typed, cx.now(), PAUSE).to_lowercase();
             return match self.kind.next_match(&wanted) {
                 Some(found) => {
+                    self.kind.link.keyed();
                     cx.focus_sibling(found);
                     Handled::Yes
                 }

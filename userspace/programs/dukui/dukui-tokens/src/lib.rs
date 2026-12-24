@@ -16,6 +16,9 @@
 //! the resolved table with [`Resolved::write`] and an app reads it with
 //! [`Resolved::read`], which trusts nothing it is given.
 //!
+//! [`script`] is no token, and here since windowd and the apps have to agree
+//! on it as well: which languages read from the right.
+//!
 //! The tests hold the theme file to the spec: every token has a value
 //! in each of the three schemes, and every text and ground pair
 //! meets WCAG 2.2 ([`contrast`]).
@@ -24,6 +27,7 @@
 
 pub mod compact;
 pub mod contrast;
+pub mod script;
 pub mod spec;
 pub mod theme;
 pub mod value;

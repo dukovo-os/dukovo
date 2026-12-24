@@ -57,23 +57,47 @@ pub(super) fn key_of(key: &KeyEvent, right_to_left: bool) -> Option<(Key, bool)>
     }
     let (back, ahead) =
         if right_to_left { (Arrow::Ahead, Arrow::Back) } else { (Arrow::Back, Arrow::Ahead) };
+    let arrow = match key.code() {
+        KeyCode::ArrowLeft => Some(back),
+        KeyCode::ArrowRight => Some(ahead),
+        KeyCode::ArrowUp => Some(Arrow::Up),
+        KeyCode::ArrowDown => Some(Arrow::Down),
+        _ => None,
+    };
+    if let Some(arrow) = arrow {
+        let found = match (held.control, held.alt) {
+            (false, false) => Key::Arrow(arrow),
+            (true, false) => Key::Walk(arrow),
+            (false, true) => Key::Move(arrow),
+            (true, true) => return None,
+        };
+        return Some((found, held.shift));
+    }
     let found = match key.code() {
         KeyCode::Enter | KeyCode::NumpadEnter if held.alt && !held.control => Key::Details,
         KeyCode::KeyA if held.control && !held.alt => Key::All,
+        KeyCode::KeyZ if held.control && !held.alt && !held.shift => Key::Undo,
+        KeyCode::Space if !held.alt => Key::Choose,
         _ if held.alt || held.control => return None,
-        KeyCode::ArrowLeft => Key::Arrow(back),
-        KeyCode::ArrowRight => Key::Arrow(ahead),
-        KeyCode::ArrowUp => Key::Arrow(Arrow::Up),
-        KeyCode::ArrowDown => Key::Arrow(Arrow::Down),
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
-        KeyCode::Space => Key::Choose,
         KeyCode::Enter | KeyCode::NumpadEnter => Key::Open,
         KeyCode::F2 => Key::Rename,
         KeyCode::Delete => Key::Delete,
         _ => return None,
     };
     Some((found, held.shift))
+}
+
+/// Whether `key` is sent in `phase`. Only arrows repeat while held: a
+/// held Delete would leave Undo with the last icon alone, and a held Enter
+/// would start an app again and again.
+pub(super) fn sends(key: &Key, phase: KeyPhase) -> bool {
+    match phase {
+        KeyPhase::Down => true,
+        KeyPhase::Repeat => matches!(key, Key::Arrow(_) | Key::Walk(_) | Key::Move(_)),
+        _ => false,
+    }
 }
 
 /// Sends the letters of `text`, for the icon whose name starts with them.
@@ -198,7 +222,7 @@ impl Widget<DesktopCommand> for Ground {
             Event::Key(key) => {
                 let right_to_left = cx.direction() == Direction::RightToLeft;
                 let Some((typed, shift)) = key_of(key, right_to_left) else { return Handled::No };
-                if matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat) {
+                if sends(&typed, key.phase()) {
                     cx.send(DesktopCommand::Key(typed, shift));
                 }
                 Handled::Yes

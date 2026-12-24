@@ -5,20 +5,21 @@
 //!
 //! From the front: the box around what the screen reader reads, the card
 //! that asks the person, which nothing covers (ADR 1048), the mark of the
-//! AI clients that act (ADR 1049), the banners, the box windowd shows over
+//! AI clients that act (ADR 1049), the banners, the boxes windowd shows over
 //! the windows, then each window in the windows' order, and of each window
 //! its popups, the strips of its frame and its own surface. Under a window
 //! that is dragged to an edge of the desktop lies the preview of what it
 //! will fill there (ADR 0727). The desktop's own panels lie among the
 //! windows as their layers say, and behind them all lies the picture
-//! desktopd gave ([`Scene::pieces_under`], ADR 1202). A frame is drawn for the pixels of its
-//! window's screen, and the surface lies where that frame has its
-//! place, to the pixel (ADR 0878). The surface is cut to the
-//! places the frame's layout gives it, so that a program draws nowhere
-//! else: the content, and the region of a title bar the program shares
-//! (ADR 0720). It lies behind the frame, which is see-through there,
-//! and behind it in that region lies the bar itself, for what the
-//! program leaves see-through (ADR 0862).
+//! desktopd gave ([`Scene::pieces_under`], ADR 1202).
+//!
+//! A frame is drawn for the pixels of its window's screen, and the surface
+//! lies where that frame has its place, to the pixel (ADR 0878). The surface
+//! is cut to the places the frame's layout gives it, so that a program draws
+//! nowhere else: the content, and the region of a title bar the program
+//! shares (ADR 0720). It lies behind the frame, which is see-through there,
+//! and behind it in that region lies the bar itself, for what the program
+//! leaves see-through (ADR 0862).
 //!
 //! A surface is one piece of the frame however many parts it shows in:
 //! the damage tracker knows a piece by its surface, and two pieces of
@@ -446,10 +447,13 @@ pub struct Scene<'a> {
     pub panels: &'a Surfaces,
     /// The pictures behind the windows.
     pub wallpapers: &'a Wallpapers,
-    /// The box over them.
-    pub over: Option<Over<'a>>,
-    /// The windows that box offers, and where each one's small picture lies
-    /// over it on the desktop.
+    /// The boxes over them, from the front to the back.
+    pub over: &'a [Over<'a>],
+    /// The name of the screen those boxes are cut to, if they reach past it
+    /// and are not to show on the next.
+    pub over_on: Option<&'a str>,
+    /// The windows the boxes offer, and where each one's small picture lies
+    /// over them on the desktop.
     pub offered: &'a [(Window, Rectangle<i32, Logical>)],
     /// The help line of a desktop with no window.
     pub help: Option<Over<'a>>,
@@ -560,8 +564,11 @@ impl Scene<'_> {
         }
         let output = self.windows.output_of(screen);
         pieces.extend(output.into_iter().flat_map(|output| self.offered_on(output, onto)));
-        if let Some(over) = self.over {
-            pieces.push(onto.own(renderer, over)?);
+        // A frame ends where its screen does: what is cut to one screen is
+        // left out of the others' frames.
+        let here = self.over_on.is_none_or(|on| output.is_some_and(|output| output.name() == on));
+        for over in self.over.iter().filter(|_| here) {
+            pieces.push(onto.own(renderer, *over)?);
         }
         if let Some(output) = output {
             self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
@@ -657,7 +664,7 @@ impl Scene<'_> {
     /// screen is that surface's pixels and nothing else, if they are as
     /// many as the screen's.
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
-        if self.over.is_some()
+        if !self.over.is_empty()
             || self.card.is_some()
             || self.acting.is_some()
             || self.level.is_some()

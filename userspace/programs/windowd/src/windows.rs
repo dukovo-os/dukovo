@@ -1174,6 +1174,14 @@ impl Windows {
         self.row(screen).shown()
     }
 
+    /// Whether the desktop of the number `number` shows on the screen named
+    /// `screen`, which is there.
+    pub fn shows_desk(&self, (screen, number): &(String, u32)) -> bool {
+        let there = self.space.outputs().any(|output| output.name() == *screen);
+        let row = self.row(screen);
+        there && row.place_of(*number) == Some(row.shown())
+    }
+
     /// The window in front.
     pub fn front(&self) -> Option<Window> {
         self.space.elements().next_back().cloned()

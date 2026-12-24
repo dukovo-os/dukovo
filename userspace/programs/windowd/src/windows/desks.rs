@@ -173,6 +173,12 @@ impl Row {
         &self.numbers[..self.count]
     }
 
+    /// The place of the desktop of the number `number`, if the row has it
+    /// still.
+    pub fn place_of(&self, number: u32) -> Option<usize> {
+        self.numbers().iter().position(|other| *other == number)
+    }
+
     /// A row of `count` desktops of which the one at `shown` shows, if
     /// a screen can have such a row.
     pub fn of(count: usize, shown: usize) -> Option<Row> {

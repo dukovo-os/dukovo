@@ -10,6 +10,9 @@ use dukui::layout::Vector;
 
 use window_protocols::shell::Progress;
 
+use crate::desk::PreviewCommand;
+use crate::taskbar::{Key, Who};
+
 use super::*;
 
 const WEB: &str = "Web, 3 windows";
@@ -328,4 +331,60 @@ fn a_group_has_a_card_with_all_its_windows() {
         stage.app.hover(Role::ListItem, "Web and Notes, group of 2 windows");
     };
     pictures("previews-group", || desktop_with(grouped()), open);
+}
+
+#[test]
+fn previews_follow_the_pointer_to_another_screen_s_taskbar() {
+    let mut stage = Stage::new(&["web"]);
+    stage.app.set_screens(vec![screen(1), screen(2)]);
+    let mut windows = three();
+    windows[2].screen = Some(ScreenId(2));
+    stage.windows(windows);
+    stage.app.settle();
+    let rest = |stage: &mut Stage, screen: u32| {
+        let key = Key { who: Who::Launcher("web".into()), elevated: false };
+        let rest = PreviewCommand::Rest(ScreenId(screen), key);
+        stage.app.run(DeskCommand::Preview(rest));
+        wait(stage, 400);
+    };
+    rest(&mut stage, 1);
+    let open = stage.open();
+    rest(&mut stage, 2);
+    assert_eq!(stage.open(), open, "one panel closed and the other opened");
+    stage.app.window(open - 1);
+    stage.app.expect(Role::ListItem, "Downloads, Web");
+}
+
+#[test]
+fn a_rest_on_a_pinned_app_whose_last_window_closes_opens_nothing() {
+    let mut stage = desktop_with(vec![titled(4, "notes", "Shopping")]);
+    stage.app.hover(Role::Button, "Notes, 1 window");
+    wait(&mut stage, 100);
+    stage.windows(Vec::new());
+    wait(&mut stage, 400);
+    assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn the_wheel_scrolls_a_list_that_is_longer_than_the_screen() {
+    let windows = (1..=40).map(|id| titled(id, "web", &format!("Page {id}"))).collect();
+    let mut stage = desktop_with(windows);
+    rest_on(&mut stage, "Web, 40 windows");
+    stage.app.expect(Role::ListItem, "Page 1, Web");
+    stage.app.expect_none(Role::ListItem, "Page 40, Web");
+    for _ in 0..20 {
+        stage.app.scroll(Role::List, "Windows", Vector::new(0.0, 60.0));
+        stage.app.settle();
+        stage.app.window(2);
+    }
+    stage.app.expect(Role::ListItem, "Page 40, Web");
+    stage.app.expect_none(Role::ListItem, "Page 1, Web");
+    stage.app.hover(Role::ListItem, "Page 39, Web");
+    stage.app.settle();
+    stage.app.window(2);
+    stage.app.expect(Role::ListItem, "Page 40, Web");
+    stage.app.scroll(Role::List, "Windows", Vector::new(0.0, -60.0));
+    stage.app.settle();
+    stage.app.window(2);
+    stage.app.expect_none(Role::ListItem, "Page 40, Web");
 }

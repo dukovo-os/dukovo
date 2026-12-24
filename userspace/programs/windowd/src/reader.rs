@@ -37,6 +37,7 @@ use crate::access::Described;
 use crate::clients::{self, Peer, Serves};
 use crate::shell::{Shell, app_of};
 use crate::shell_protocol::surfaces::Surfaces;
+use crate::windows::layouts::Layout;
 use crate::windows::zones::{Fills, Level, Place, Side, Zone};
 use crate::windows::{Framed, Windows};
 use display::loan::reader::{Rows, Screen, Shape, Speech, TEXT_MAX};
@@ -153,6 +154,32 @@ pub fn zone_name(zone: Zone) -> &'static str {
         Zone::Third(Place::Left) => "left third",
         Zone::Third(Place::Middle) => "middle third",
         Zone::Third(Place::Right) => "right third",
+    }
+}
+
+/// The name of `layout`, as it is said.
+fn layout_name(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Halves => "two halves",
+        Layout::TwoThirds => "two thirds and one third",
+        Layout::Columns => "three columns",
+        Layout::Quarters => "four quarters",
+        Layout::Stacked => "one large and two stacked",
+        Layout::Middle => "a wide middle and two sides",
+    }
+}
+
+/// Where `zone` lies in a layout, as it is said: how large it is, the
+/// layout's name says.
+fn place_name(zone: Zone) -> &'static str {
+    match zone {
+        Zone::Half(Side::Left) | Zone::Third(Place::Left) => "left",
+        Zone::Half(Side::Right) | Zone::Third(Place::Right) => "right",
+        Zone::Third(Place::Middle) => "middle",
+        Zone::Quarter(Side::Left, Level::Upper) => "top left",
+        Zone::Quarter(Side::Right, Level::Upper) => "top right",
+        Zone::Quarter(Side::Left, Level::Lower) => "bottom left",
+        Zone::Quarter(Side::Right, Level::Lower) => "bottom right",
     }
 }
 

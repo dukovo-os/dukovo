@@ -75,9 +75,13 @@ where
             let desktopd = &self.shell.desktopd;
             let behind = Behind { panels: &desktopd.surfaces, wallpapers: &desktopd.wallpapers };
             let desk = Desk { windows: &self.shell.windows, preview: None, behind };
-            let filter = self.renderer.upscale_filter(glaze::smoothing(zoom));
-            let picture =
-                filter.and_then(|()| desk.picture(&mut self.renderer, (&screen, area), zoom));
+            // As the screen's own frames have it, or its windows would look
+            // otherwise as the picture fades.
+            let filter = desk.smoothing(&screen.name(), glaze::smoothing(zoom));
+            let picture = self
+                .renderer
+                .upscale_filter(filter)
+                .and_then(|()| desk.picture(&mut self.renderer, (&screen, area), zoom));
             // A screen whose picture cannot be taken, as when a program cut
             // its pixels short, is as it will be at once.
             if let Ok(picture) = picture {
@@ -143,8 +147,7 @@ impl Shell {
     pub fn let_go_of_desks(&mut self, screen: &str, on: bool) {
         let row = self.windows.desks().row(screen);
         let coming = self.windows.views.slides.coming(screen).filter(|_| on);
-        let place = |coming| row.numbers().iter().position(|number| *number == coming);
-        match coming.and_then(place) {
+        match coming.and_then(|coming| row.place_of(coming)) {
             Some(coming) => self.change_desks(screen, Change::Show(coming), None),
             None => self.windows.views.slides.go_back(screen),
         }

@@ -27,7 +27,7 @@ use std::borrow::Cow;
 
 use smithay::input::keyboard::{KeyboardTarget, Keycode, ModifiersState};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::SERIAL_COUNTER;
+use smithay::utils::{IsAlive, SERIAL_COUNTER};
 use smithay::wayland::seat::WaylandFocus;
 use window_protocols::shell::{Layer, surface};
 
@@ -333,17 +333,17 @@ impl Shell {
         surfaces.keys.has.clone().or_else(window)
     }
 
-    /// The popups that had the keyboard, which are of `root`, are done
-    /// with it: a panel that does not have it is not left with it, nor is
-    /// one that the person only pressed to open them. What they type next is
-    /// the window's.
-    pub fn popups_ended(&mut self, root: WlSurface) {
+    /// The popups that had the keyboard, which are of `root`, are gone, and
+    /// it goes to that if they had it until then: a panel that does not have
+    /// it is not left with it, nor is one that the person only pressed to
+    /// open them. What they type next is the window's.
+    pub fn popups_ended(&mut self, root: WlSurface, had_keys: bool) {
         if self.panel_with_keys() == Some(&root) && self.desktopd.surfaces.keys.pressed {
             self.keys_from(&root);
             return;
         }
         let focus = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
-        if focus.as_ref() == Some(&root) {
+        if root.alive() && (had_keys || focus.as_ref() == Some(&root)) {
             let to = self.after_popups_of(root);
             if to != focus {
                 self.keyboard_with(to);

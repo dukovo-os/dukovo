@@ -361,9 +361,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 let window = surface.data::<WindowId>().copied();
                 // One that closed meanwhile has it no more.
                 if let Some(window) = window.filter(|window| told.windows.contains_key(window)) {
-                    told.keyboard.left();
-                    told.keyboard.focus = Some(window);
-                    told.events.push_back(Event::Focus { window, focused: true });
+                    told.keyboard_entered(window);
                 }
             }
             wl_keyboard::Event::Leave { .. } => told.lose_keyboard(),
@@ -391,19 +389,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
 
 impl Told {
     /// The window `window` closes, and with it goes the keyboard if it has
-    /// it: from a popup to its parent, unless the window server gave it to
-    /// another program's window, which the round trip `ask` begins tells.
-    pub(super) fn close_with_keyboard(
-        &mut self,
-        window: WindowId,
-        ask: impl FnOnce() -> wl_callback::WlCallback,
-    ) {
+    /// it: from a popup to its parent, which it returns, unless the window
+    /// server gives it to another program's window. A round trip that begins
+    /// after `window` is gone tells ([`Keyboard::after_popup`]).
+    pub(super) fn close_with_keyboard(&mut self, window: WindowId) -> Option<WindowId> {
         let waits = self.keyboard.after_popup.as_ref().is_some_and(|(parent, _)| *parent == window);
-        if self.keyboard.focus == Some(window) || waits {
-            self.keyboard.left();
-            let parent = self.popup_parent(window);
-            self.keyboard.after_popup = parent.map(|parent| (parent, ask()));
+        if self.keyboard.focus != Some(window) && !waits {
+            return None;
         }
+        self.keyboard.left();
+        self.popup_parent(window)
     }
 
     /// The window server answered `asked`. If a popup closed with the
@@ -417,13 +412,27 @@ impl Told {
         }
     }
 
-    /// The window that had the keyboard has it no more.
+    /// The window server gave the window `window` the keyboard. A popup's
+    /// parent that still waits to hear where the keyboard went, and is
+    /// another window, lost it.
+    fn keyboard_entered(&mut self, window: WindowId) {
+        let waiting = self.keyboard.after_popup.as_ref().map(|(parent, _)| *parent);
+        if let Some(parent) = waiting.filter(|parent| *parent != window) {
+            self.events.push_back(Event::Focus { window: parent, focused: false });
+        }
+        self.keyboard.left();
+        self.keyboard.focus = Some(window);
+        self.events.push_back(Event::Focus { window, focused: true });
+    }
+
+    /// The window that had the keyboard has it no more. If that was a popup
+    /// that closed meanwhile, its parent still waits to hear who has it.
     pub(super) fn lose_keyboard(&mut self) {
         self.primary.keyboard_left();
         if let Some(window) = self.keyboard.focus {
             self.events.push_back(Event::Focus { window, focused: false });
+            self.keyboard.left();
         }
-        self.keyboard.left();
     }
 }
 
@@ -496,6 +505,34 @@ mod tests {
         told.keyboard.left();
         told.keyboard_settled(&menu);
         assert!(told.events.is_empty(), "it has the keyboard again");
+    }
+
+    #[test]
+    fn a_keyboard_that_leaves_a_popup_that_closed_is_not_yet_its_window_s_nor_another_s() {
+        let [menu] = round_trips();
+        let mut told = Told::default();
+        told.keyboard.after_popup = Some((WINDOW, menu.clone()));
+        told.lose_keyboard();
+        assert!(told.events.is_empty(), "who has it is not said");
+        told.keyboard_settled(&menu);
+        assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: false }]);
+    }
+
+    #[test]
+    fn a_popup_s_parent_hears_it_lost_the_keyboard_that_another_of_the_app_s_windows_got() {
+        let [menu, _] = round_trips();
+        let other = WindowId(WINDOW.0 + 1);
+        let gained = |window| Event::Focus { window, focused: true };
+        let mut told = Told::default();
+        told.keyboard.after_popup = Some((WINDOW, menu.clone()));
+        told.keyboard_entered(other);
+        told.keyboard_settled(&menu);
+        assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: false }, gained(other)]);
+
+        told.events.clear();
+        told.keyboard.after_popup = Some((WINDOW, menu));
+        told.keyboard_entered(WINDOW);
+        assert_eq!(told.events, [gained(WINDOW)]);
     }
 
     #[test]

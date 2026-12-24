@@ -99,6 +99,22 @@ pub enum Pressed {
     Closes,
 }
 
+/// A zone of a picker, as the screen reader is told of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadZone {
+    /// The layout it is a zone of.
+    pub layout: Layout,
+    /// Which zone it is.
+    pub zone: Zone,
+    /// Where its picture lies on the desktop.
+    pub area: Rectangle<i32, Logical>,
+    /// The digit that chooses it, or its layout while that is to be chosen
+    /// first.
+    pub digit: Option<usize>,
+    /// Whether the pointer or the keys are on it.
+    pub chosen: bool,
+}
+
 /// A picker on the desktop.
 #[derive(Debug)]
 pub struct Picker {
@@ -224,6 +240,22 @@ impl Picker {
         let target = self.placed.targets.get(target)?;
         let layout = *self.layouts.get(target.layout)?;
         Some((layout, *layout.zones().get(target.zone)?))
+    }
+
+    /// Every zone it shows, layout after layout.
+    pub fn read(&self) -> impl Iterator<Item = ReadZone> {
+        self.placed.targets.iter().enumerate().filter_map(|(at, target)| {
+            let (layout, zone) = self.choice(at)?;
+            let rect = target.rect;
+            let from = self.at + Point::from((rect.x, rect.y));
+            let digit = match self.keys {
+                Keys::Layouts => Some(target.layout + 1),
+                Keys::Zones(layout) if layout == target.layout => Some(target.zone + 1),
+                Keys::Zones(_) | Keys::No => None,
+            };
+            let area = Rectangle::new(from, (rect.w, rect.h).into());
+            Some(ReadZone { layout, zone, area, digit, chosen: self.hot == Some(at) })
+        })
     }
 
     /// The layout and its zone the target at the place `at` of the

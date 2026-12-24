@@ -343,3 +343,33 @@ fn the_choice_and_the_typed_name_stay_with_their_desktop_as_the_row_changes() {
     let _ = overview.refresh(contents(0, 2, 0));
     assert_eq!(overview.naming(), None, "its desktop closed");
 }
+
+#[test]
+fn a_held_desktop_stays_the_same_one_when_the_row_changes_under_the_press() {
+    let mut overview = open(1, 4);
+    let held = tile(&overview, 2);
+    said(overview.input(Input::Down(held, Button::Primary), at(0)));
+    let mut without_first = contents(1, 4, 0);
+    without_first.desktops.remove(0);
+    let _ = overview.refresh(without_first.clone());
+    let to = tile(&overview, 0);
+    said(overview.input(Input::Move(to), at(10)));
+    assert_eq!(said(overview.input(Input::Up(to), at(20))), ["desktop 1 to 0"]);
+    // A press whose desktop left the pointer closes and shows no other.
+    let held = tile(&overview, 1);
+    said(overview.input(Input::Down(held, Button::Primary), at(30)));
+    without_first.desktops.remove(0);
+    let _ = overview.refresh(without_first);
+    assert_eq!(said(overview.input(Input::Up(held), at(40))), Vec::<String>::new());
+}
+
+#[test]
+fn a_screen_of_another_size_has_the_overview_laid_out_again() {
+    let mut overview = open(2, 3);
+    let top = overview.row().top();
+    let mut smaller = screen(1);
+    smaller.size.height = 600;
+    assert_eq!(overview.resize(&smaller).len(), 1);
+    assert!(overview.row().top() < top);
+    assert!(overview.resize(&smaller).is_empty());
+}

@@ -672,3 +672,41 @@ fn a_panel_s_pictures_are_told_with_their_places_in_the_screen_s_points() {
         ]
     );
 }
+
+/// A panel with a picture only while it is asked for.
+#[derive(Default)]
+struct Sometimes(bool);
+
+impl Component for Sometimes {
+    type Command = BarCommand;
+
+    fn view(&self) -> Element<BarCommand> {
+        let picture = self.0.then(|| window_picture(1).width(Length::Fixed(64.0)));
+        row![picture]
+    }
+
+    fn run(&mut self, _command: BarCommand, _cx: &mut Cx<Sometimes>) {
+        self.0 = !self.0;
+    }
+}
+
+#[test]
+fn a_tree_counts_its_pictures_so_that_one_with_none_is_not_walked() {
+    let app = App::new("org.dukovo.desktop")
+        .shell(|screen| Window::new(Sometimes::default()).panel(bar_on(screen.id)));
+    let mut app = TestApp::new(app);
+    let count = |app: &mut TestApp| {
+        app.settle();
+        app.engine().host.shown().tree().env().picture_widgets.get()
+    };
+    app.tell_shell(windows(&["Notes", "Mail"]));
+    assert_eq!(count(&mut app), 0);
+    app.send_as(BarCommand::Raise, crate::Origin::App);
+    assert_eq!(count(&mut app), 1);
+    // Another text size is another environment over the same widgets.
+    app.set_text_size(150);
+    assert_eq!(count(&mut app), 1);
+    app.send_as(BarCommand::Raise, crate::Origin::App);
+    assert_eq!(count(&mut app), 0);
+    assert_eq!(app.window_pictures(), [], "the one it had is gone");
+}

@@ -501,8 +501,6 @@ impl WindowHost {
         true
     }
 
-    /// Begins the drag the press noted: the source's method gives what it
-    /// carries, and the widgets the press went to lose it.
     /// Whether the element at `source` drags only to a side.
     fn drags_sideways_only(&self, source: &NodeRef) -> bool {
         let found = self.tree.find(source);
@@ -511,6 +509,8 @@ impl WindowHost {
             .is_some_and(|dragging| dragging.sideways)
     }
 
+    /// Begins the drag the press noted: the source's method gives what it
+    /// carries, and the widgets the press went to lose it.
     fn start_drag<P: Platform>(
         &mut self,
         app: &mut Common<P>,

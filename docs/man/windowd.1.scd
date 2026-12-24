@@ -1341,8 +1341,9 @@ A panel of the desktop's (*THE DESKTOP'S SHELL*) is a window to the
 reader, by the name *desktopd* gave it.
 
 windowd's own lists, the window's menu and the menus of desktops and
-screens beside it, and the notifications are read as a window's, and what it does to the window with the keyboard is
-said in a word. A card (*CARDS*) is said as it appears, who asks first,
+screens beside it, the zones of the layouts to pick from, each with the
+digit that chooses it, and the notifications are read as a window's, and
+what it does to the window with the keyboard is said in a word. A card (*CARDS*) is said as it appears, who asks first,
 and read part by part once Super+A sent the keyboard to it. The name of
 an AI client is said as it begins to act. Around the thing the reader is on windowd draws the
 mark, in the theme's *reading-mark-color* (*windowd-theme*(5)), unless

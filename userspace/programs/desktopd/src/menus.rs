@@ -525,14 +525,17 @@ pub fn taskbar(desk: Desk<'_>) -> Vec<Entry> {
 }
 
 /// The menu of a desktop in the overview, at `place` of `count` on `screen`.
+/// Its row is `mirrored` in a language read from the right, where the place
+/// before is the one to the right.
 #[must_use]
-pub fn desktop(screen: ScreenId, place: u32, count: u32) -> Vec<Entry> {
+pub fn desktop(screen: ScreenId, place: u32, count: u32, mirrored: bool) -> Vec<Entry> {
     let row = |act| Action::Row(screen, act);
-    let left =
-        (place > 0).then(|| line("left", t!("move-left"), row(RowAct::Move(place, place - 1))));
-    let after = place + 1;
-    let right =
-        (after < count).then(|| line("right", t!("move-right"), row(RowAct::Move(place, after))));
+    let before = place.checked_sub(1);
+    let after = Some(place + 1).filter(|&after| after < count);
+    let (to_left, to_right) = if mirrored { (after, before) } else { (before, after) };
+    let moved = |id, words, to: u32| line(id, words, row(RowAct::Move(place, to)));
+    let left = to_left.map(|to| moved("left", t!("move-left"), to));
+    let right = to_right.map(|to| moved("right", t!("move-right"), to));
     let close = (count > 1).then(|| line("close", t!("close-it"), row(RowAct::Close(place))));
     joined([
         vec![

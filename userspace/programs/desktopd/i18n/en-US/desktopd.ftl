@@ -192,6 +192,7 @@ window-name = { $title }, { $app }
 window-minimized = { $name }, minimized
 window-stuck = { $name }, not answering
 window-stuck-title = { $title } (not answering)
+window-private = { $name }, contents hidden
 # What stands in place of a window's picture.
 minimized = Minimized
 contents-hidden = Contents hidden
@@ -201,6 +202,9 @@ spread-found = { $count ->
     [one] 1 window
    *[other] { $count } windows
 }
+# What the screen reader says of what is typed in Spread: how many windows it
+# finds, and which one Enter would show.
+spread-chosen = { $found }, Enter shows { $window }
 no-windows = No windows are open
 # Over what an app offers, in the menu of its button on the taskbar.
 tasks = Tasks
@@ -274,6 +278,7 @@ app-or-program = App or program...
 open-in-terminal = Open in Terminal
 desktop-list = Desktop
 removed-from-desktop = Removed from the desktop
+removed-said = Removed from the desktop. Press Ctrl+Z to undo.
 undo = Undo
 choose-an-app = Choose an app
 type-to-find-an-app = Type to find an app

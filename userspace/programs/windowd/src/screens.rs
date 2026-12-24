@@ -660,7 +660,8 @@ where
             windows: &shell.windows,
             panels: &shell.desktopd.surfaces,
             wallpapers: &shell.desktopd.wallpapers,
-            over: None,
+            over: &[],
+            over_on: None,
             offered: &[],
             help: None,
             preview: None,
@@ -1305,7 +1306,7 @@ where
                 Onto::new(area, zoom.number())
             }
         };
-        let filter_of_all = scene.smoothing(seen.smoothing(zoom));
+        let filter_of_all = scene.smoothing(&self.named.name, seen.smoothing(zoom));
         if self.smoothed.replace(filter_of_all).is_some_and(|before| before != filter_of_all) {
             // What did not change shows otherwise all the same.
             self.pictures.forget();

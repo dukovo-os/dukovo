@@ -209,6 +209,7 @@ fn the_taskbar_s_menu_shows_every_window_and_lays_them_out_or_puts_them_back() {
 #[test]
 fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     let screen = ScreenId(1);
+    let desktop = |screen, place, count| super::desktop(screen, place, count, false);
     let middle = desktop(screen, 1, 3);
     assert_eq!(ids(&middle), ["go", "name", "-", "left", "right", "-", "close"]);
     let keys = |id| found(&middle, id).action.as_ref().map(Action::keys);
@@ -220,6 +221,16 @@ fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
     assert_eq!(ids(&desktop(screen, 0, 2)), ["go", "name", "-", "right", "-", "close"]);
     assert_eq!(ids(&desktop(screen, 0, 1)), ["go", "name"]);
+}
+
+#[test]
+fn in_a_row_read_from_the_right_a_desktop_moves_the_way_it_is_seen_to() {
+    let screen = ScreenId(1);
+    let middle = super::desktop(screen, 1, 3, true);
+    assert_eq!(found(&middle, "left").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
+    assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 0))));
+    let first = super::desktop(screen, 0, 2, true);
+    assert_eq!(ids(&first), ["go", "name", "-", "left", "-", "close"], "it is the rightmost");
 }
 
 #[test]

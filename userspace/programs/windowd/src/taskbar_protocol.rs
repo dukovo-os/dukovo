@@ -162,8 +162,12 @@ impl ObjectData<Shell> for Global {
 }
 
 /// Puts `count` on the button of the program `client`, if it has a window.
-/// Returns whether that changed something.
+/// Returns whether that changed something. A program may say the count it has
+/// as often as it likes: that is seen before its windows are looked for.
 fn badge(shell: &mut Shell, client: ClientId, count: u32) -> bool {
+    if shell.badges.0.get(&client).copied().unwrap_or(0) == count {
+        return false;
+    }
     let has_window = shell
         .toplevels()
         .iter()
@@ -171,9 +175,9 @@ fn badge(shell: &mut Shell, client: ClientId, count: u32) -> bool {
     if !has_window {
         return false;
     }
-    let before = match count {
+    match count {
         0 => shell.badges.0.remove(&client),
         count => shell.badges.0.insert(client, count),
     };
-    before.unwrap_or(0) != count
+    true
 }

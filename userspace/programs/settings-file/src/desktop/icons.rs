@@ -218,7 +218,7 @@ impl Reading<'_> {
 
     /// The icon `value`, a launcher's ID or an object; none for one whose
     /// launcher cannot be.
-    fn icon_item(&mut self, key: &str, value: &Value) -> Option<Item> {
+    pub(super) fn icon_item(&mut self, key: &str, value: &Value) -> Option<Item> {
         if value.is_string() {
             let Some(id) = launcher(value) else {
                 self.complain(key, "is not a launcher such as \"terminal\"");

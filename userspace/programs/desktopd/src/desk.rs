@@ -681,7 +681,7 @@ impl Desk {
                 if self.open().is_some_and(|open| self.screen(open.screen).is_none()) {
                     self.super_menu = Err(None);
                 }
-                self.view_screens();
+                self.view_screens(cx);
                 self.name_desktops(cx);
                 self.draw_icons(&[], cx);
                 self.hang(cx);
@@ -868,6 +868,8 @@ impl Desk {
         };
         log_all(self.preferences.wrote(change.as_ref()));
         self.changed(done, cx);
+        // The files were read again, with what another wrote meanwhile.
+        self.name_desktops(cx);
         // Another program may have changed the wallpaper meanwhile.
         self.hang(cx);
     }
@@ -1049,6 +1051,10 @@ impl Desk {
             self.draw_desktop(cx);
             self.hang(cx);
         }
+        if self.preferences.take_edited() {
+            self.names.retry();
+        }
+        self.name_desktops(cx);
         // The volume is among the files.
         cx.run_next(DeskCommand::Look);
         self.wait_on_settings();

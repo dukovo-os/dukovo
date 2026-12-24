@@ -361,6 +361,23 @@ fn a_submenu_that_a_key_closed_or_opened_goes_by_the_pointer_only_once_it_moves_
     assert_eq!(app.surfaces().len(), 2, "the folders show");
 }
 
+#[test]
+fn a_key_that_moves_the_focus_in_a_menu_forgets_the_item_the_pointer_rests_on() {
+    for key in ["Down", "Up", "Home", "End", "e", "Alt+E"] {
+        let mut app = app();
+        app.click(Role::MenuItem, "Note");
+        app.hover(Role::MenuItem, "Sort By");
+        app.advance(RESTS / 4);
+        if key == "e" {
+            app.type_text(key);
+        } else {
+            app.press(key);
+        }
+        app.advance(RESTS * 4);
+        app.expect_none(Role::RadioMenuItem, "Title");
+    }
+}
+
 /// Two items of a choice of their own, and a submenu with an icon.
 struct Sized(u32);
 

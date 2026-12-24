@@ -319,7 +319,7 @@ fn a_snapped_window_dragged_by_its_bar_is_as_it_was_and_snaps_anew_on_the_screen
 /// A box of tiles for `count` windows in the middle of `area`, its
 /// corner and its size: where its corner is, and where its tiles lie in
 /// it.
-fn boxed(area: ((i32, i32), (i32, i32)), count: usize) -> ((i32, i32), Grid) {
+pub(super) fn boxed(area: ((i32, i32), (i32, i32)), count: usize) -> ((i32, i32), Grid) {
     let (theme, letters) = (Theme::basic(), Fixed::new());
     let ((left, top), (across, down)) = area;
     let fit = tiles::fit(&theme, &letters, (across, down), count).unwrap();
@@ -368,8 +368,8 @@ pub(super) fn shows_offer(
 }
 
 /// The right half and the lower left quarter of a screen of 1024 by 768.
-const RIGHT_HALF: ((i32, i32), (i32, i32)) = ((512, 0), (512, 768));
-const LOWER_LEFT: ((i32, i32), (i32, i32)) = ((0, 384), (512, 384));
+pub(super) const RIGHT_HALF: ((i32, i32), (i32, i32)) = ((512, 0), (512, 768));
+pub(super) const LOWER_LEFT: ((i32, i32), (i32, i32)) = ((0, 384), (512, 384));
 
 #[test]
 fn after_a_snap_the_other_windows_are_offered_in_each_free_zone_of_the_layout() {

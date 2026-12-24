@@ -272,6 +272,14 @@ impl Link {
         self.pointed.set(None);
     }
 
+    /// A key moved the focus: the items the pointer rests on, here and in
+    /// the menus above, are forgotten until it moves, so that none of them
+    /// takes the focus by opening its submenu.
+    pub(crate) fn keyed(&self) {
+        self.enter();
+        self.forget();
+    }
+
     /// The item of this menu the pointer is on, and since when.
     pub(crate) fn pointed(&self) -> Option<(usize, Duration)> {
         self.pointed.get()

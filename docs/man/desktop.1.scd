@@ -352,11 +352,16 @@ an icon dragged onto the taskbar is pinned there.
 
 *Super+D* gives the desktop of the screen the keyboard. The arrows move
 by the grid, *Home* and *End* go to the first and last icon, and typed
-letters go to the name that starts with them. *Space* chooses, *Ctrl+A*
-chooses all, *Enter* opens, *F2* types a new name in place, which *Enter*
+letters go to the name that starts with them. *Ctrl* with an arrow moves
+the keyboard and leaves what is chosen. *Space*, or *Ctrl+Space*, chooses
+or lets go the one with the keyboard, and *Ctrl+A* chooses all. *Alt* with
+an arrow moves that icon, with the other chosen ones if it is chosen, one
+place at a time. *Enter* opens, *F2* types a new name in place, which *Enter*
 keeps and *Esc* leaves, an empty one giving the app's own back. *Delete*
 takes the chosen icons off the desktop, and the app stays installed;
-for 10 seconds a line offers *Undo*. *Alt+Enter* shows *App details*.
+for 10 seconds a line offers *Undo*, as *Ctrl+Z* does. *Alt+Enter* shows
+*App details*. A screen without icons hands *Super+D*'s keyboard to the one
+that has them.
 
 A program is added from its menu in the Super menu, by dragging it, or
 with *New*, *App or program...* in the menu of the empty desktop, which

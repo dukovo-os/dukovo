@@ -158,10 +158,10 @@ fn shadow(theme: &Theme) -> Option<Soft> {
 }
 
 /// The rectangle a menu of `size` is drawn in, from its own top left
-/// corner: its box, the line outside it and its shadow.
+/// corner: its box, whose edge is its line, and its shadow.
 pub(crate) fn bounds(theme: &Theme, size: (i32, i32)) -> Rect {
-    let outside = Rect::new(0, 0, size.0, size.1).grown(theme.hairline);
-    shadow(theme).map_or(outside, |soft| soft.around(outside))
+    let around = Rect::new(0, 0, size.0, size.1);
+    shadow(theme).map_or(around, |soft| soft.around(around))
 }
 
 /// Draws the box of a menu: its shadow, the line at its edge and its fill.
@@ -433,12 +433,33 @@ mod tests {
                 // Beside the box the shadow fades out, but in high contrast.
                 let covers = |out: i32| at(&pixels, all, WIDTH + out, size.1 / 2)[3];
                 if scheme == Scheme::HighContrast {
-                    assert_eq!(all.right(), WIDTH + theme.hairline);
+                    assert_eq!(all, Rect::new(0, 0, size.0, size.1));
                 } else {
                     assert!(covers(2) > covers(6) && covers(6) > 0, "{scheme:?} {glass}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_menu_s_line_lies_at_the_edge_of_its_box_and_only_its_shadow_beyond() {
+        let theme = Theme::basic();
+        let (all, pixels) = drawn(&theme, &entries(), None);
+        let size = place(&theme, WIDTH, &entries()).size;
+        assert_eq!(all, shadow(&theme).unwrap().around(Rect::new(0, 0, size.0, size.1)));
+        let line = theme.consent.area_border;
+        let covers = |x: i32| at(&pixels, all, x, size.1 / 2);
+        assert_eq!(covers(0), [line.red, line.green, line.blue, 255]);
+        assert!(covers(-1)[3] < 255 && covers(-1)[..3] == [0; 3]);
+        // The canvas is large enough for all of the shadow.
+        let wider = all.grown(4);
+        let mut whole = vec![0; Canvas::bytes_of(&wider)];
+        let canvas = &mut Canvas::over(wider, &mut whole);
+        panel::draw(&theme, &Fixed::new(), WIDTH, &entries(), None, canvas);
+        let beyond = (wider.y..wider.bottom())
+            .flat_map(|y| (wider.x..wider.right()).map(move |x| (x, y)))
+            .filter(|&(x, y)| !all.contains(x, y));
+        assert!(beyond.into_iter().all(|(x, y)| at(&whole, wider, x, y)[3] == 0));
     }
 
     #[test]

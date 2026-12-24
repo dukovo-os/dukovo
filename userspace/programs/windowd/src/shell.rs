@@ -663,11 +663,40 @@ impl Shell {
             pointer.unset_grab(self, next, now_ms());
         }
         if let Some(keyboard) = self.seat.get_keyboard()
-            && (keyboard.has_grab(serial) || before.is_some_and(|before| keyboard.has_grab(before)))
+            && self.holds_keyboard(&grab)
         {
             keyboard.unset_grab(self);
             let to = self.after_popups_of(root);
             keyboard.set_focus(self, to, next);
+        }
+    }
+
+    /// Whether the keyboard goes by `grab`, a grab of popups.
+    fn holds_keyboard(&self, grab: &PopupGrab<Shell>) -> bool {
+        self.seat.get_keyboard().is_some_and(|keyboard| {
+            keyboard.has_grab(grab.serial())
+                || grab.previous_serial().is_some_and(|before| keyboard.has_grab(before))
+        })
+    }
+
+    /// The keyboard goes from the popups that their program destroyed to the
+    /// one that is under them, or once there is none, to whom it is for after
+    /// them.
+    fn settle_popups(&mut self) {
+        self.popups.cleanup();
+        let Some((root, grab)) = self.grabbed.take() else { return };
+        let had_keys = self.holds_keyboard(&grab);
+        if grab.has_ended() {
+            self.popups_ended(root, had_keys);
+            return;
+        }
+        let top = grab.current_grab().filter(|_| had_keys);
+        self.grabbed = Some((root, grab));
+        if let Some(keyboard) = self.seat.get_keyboard()
+            && top.is_some()
+            && keyboard.current_focus() != top
+        {
+            keyboard.set_focus(self, top, SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -886,10 +915,7 @@ impl Shell {
     pub fn refresh(&mut self) {
         self.windows.refresh();
         self.refresh_panels();
-        self.popups.cleanup();
-        if let Some((root, _)) = self.grabbed.take_if(|(_, grab)| grab.has_ended()) {
-            self.popups_ended(root);
-        }
+        self.settle_popups();
         if self.active.as_ref().is_some_and(|active| self.windows.framed(active).is_none()) {
             self.active = None;
         }
@@ -1313,6 +1339,10 @@ impl XdgShellHandler for Shell {
         // What it was drawn over shows, whether or not its program takes
         // its buffer away first.
         self.changed.windows = true;
+        // At once, and not as the desktop settles: a program that asks for a
+        // round trip next takes what it hears before the answer for all that
+        // is said of its keyboard.
+        self.settle_popups();
     }
 
     fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
@@ -1326,6 +1356,13 @@ impl XdgShellHandler for Shell {
         // has them that is not a popup under this one. A popup that may
         // not have them is told it is done.
         let before = grab.previous_serial().unwrap_or(serial);
+        // One that the same press opened over another, as the menu beside a
+        // line that the pointer rests on, goes by that one's grab, which has
+        // both. Another in its place would take the keyboard from them, as a
+        // pointer's grab does when it ends.
+        let goes_on = self.grabbed.as_ref().is_some_and(|(of, under)| {
+            *of == root && under.serial() == serial && !under.has_ended()
+        });
         if let Some(keyboard) = seat.get_keyboard() {
             let under = keyboard.has_grab(serial) || keyboard.has_grab(before);
             if keyboard.is_grabbed() && !under {
@@ -1333,7 +1370,9 @@ impl XdgShellHandler for Shell {
                 return;
             }
             keyboard.set_focus(self, grab.current_grab(), serial);
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            if !(goes_on && keyboard.has_grab(serial)) {
+                keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            }
         }
         if let Some(pointer) = seat.get_pointer() {
             let under = pointer.has_grab(serial) || pointer.has_grab(before);
@@ -1341,7 +1380,9 @@ impl XdgShellHandler for Shell {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
-            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            if !(goes_on && pointer.has_grab(serial)) {
+                pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            }
         }
         self.grabbed = Some((root, grab));
     }
