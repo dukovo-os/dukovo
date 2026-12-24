@@ -19,6 +19,10 @@ use crate::{Error, Result};
 /// How the address of a picture begins in the Markdown of a page.
 pub const PICTURE: &str = "picture:";
 
+/// The longest line of code, in letters, that is seen whole beside its
+/// picture. Code with a longer one has its picture below it.
+const BESIDE: usize = 70;
+
 /// The words under a picture beside its code.
 const CAPTION: &str = "What the example shows.";
 
@@ -77,6 +81,8 @@ enum Piece<'a> {
 struct File {
     title: String,
     html: String,
+    /// How many letters its longest line has.
+    width: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,9 +108,14 @@ pub fn show(text: &str, dress: &Dress, link: &dyn Fn(&str) -> String) -> Result<
             Piece::Code(files) => {
                 boxes += 1;
                 let code = code_box(&files, boxes);
+                let is_narrow = files.first().is_some_and(|file| file.width <= BESIDE);
                 match pieces.next_if(|next| matches!(next, Piece::Picture { side: None, .. })) {
-                    Some(Piece::Picture { html, .. }) => {
+                    Some(Piece::Picture { html, .. }) if is_narrow => {
                         body.push_str(&format!("<div class=\"beside\">{code}{html}</div>\n"));
+                    }
+                    Some(Piece::Picture { html, .. }) => {
+                        body.push_str(&code);
+                        body.push_str(&html);
                     }
                     _ => body.push_str(&code),
                 }
@@ -226,6 +237,7 @@ fn file<'a>(kind: &CodeBlockKind, events: &mut impl Iterator<Item = Event<'a>>) 
     File {
         title: title.unwrap_or_default().to_string(),
         html: code::color(text.trim_end(), language),
+        width: text.lines().map(|line| line.chars().count()).max().unwrap_or(0),
     }
 }
 
@@ -479,6 +491,17 @@ mod tests {
         assert!(page.body.contains("<b>fn</b> a() {}"));
         assert!(page.body.contains("src=\"../pictures/a.dark.webp\""));
         assert!(page.body.contains(CAPTION));
+    }
+
+    #[test]
+    fn code_with_a_long_line_has_its_picture_below_it() {
+        let page = |length: usize| {
+            let line = "a".repeat(length);
+            shown(&format!("```rust\n{line}\n```\n\n![A window](picture:a.rs#a)\n")).unwrap().body
+        };
+        assert!(page(BESIDE).starts_with("<div class=\"beside\">"));
+        let below = page(BESIDE + 1);
+        assert!(!below.contains("beside") && below.contains("<figure>"), "{below}");
     }
 
     #[test]

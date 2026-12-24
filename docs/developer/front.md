@@ -40,5 +40,6 @@ A signed page of your own with updates. No account, no review, no fee.
 
 ## News
 
-- [SDK 1.0](news.md) preview, new project, check and pack in one command
+- [SDK 1.0](news.md) preview, run, check and publish with one command
+- [Changes to DukUI before 1.0](news.md#changes-to-dukui-before-10)
 - [Ask or suggest](https://github.com/dukovo-os/sdk/discussions)

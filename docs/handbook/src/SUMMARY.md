@@ -93,6 +93,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   - [Letting AI clients use your app](dukui-ai-clients.md)
   - [Previews of DukUI apps](dukui-previews.md)
   - [The inspector](dukui-inspector.md)
+  - [Finding what is slow](dukui-trace.md)
   - [Accessibility](dukui-accessibility.md)
 - [The release train and the security bots](release-train.md)
 - [Keys and incidents](keys-and-incidents.md)

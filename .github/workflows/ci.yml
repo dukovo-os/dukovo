@@ -282,6 +282,10 @@ jobs:
       - name: ./ob docs site --check
         run: ./ob docs site --check
 
+      - name: ./ob docs developer --check
+        if: needs.scope.outputs.developer-site == 'true'
+        run: ./ob docs developer --check
+
   # The host unit tests and the boot tests run beside the lint job, the
   # boot tests split between several machines, so that a pull request's CI
   # takes the time of its slowest job rather than of all of them in turn.
@@ -374,6 +378,11 @@ jobs:
         run: ./ob test unit
         env:
           NTFS_IMAGES: ${{ github.workspace }}/out/ntfs-volumes
+
+      # developer.dukovo.org is made of the examples and samples that were
+      # just tested, with a picture of each (ADR 1254).
+      - name: ./ob docs developer --check
+        run: ./ob docs developer --check
 
       - name: Upload the NTFS volumes for Windows' chkdsk
         uses: actions/upload-artifact@v4
@@ -1251,6 +1260,7 @@ jobs:
       linux: ${{ steps.scope.outputs.linux }}
       wheels: ${{ steps.scope.outputs.wheels }}
       sdk: ${{ steps.scope.outputs.sdk }}
+      developer-site: ${{ steps.scope.outputs.developer-site }}
       dukui-speed: ${{ steps.scope.outputs.dukui-speed }}
       boot-parts: ${{ steps.boot.outputs.parts }}
       boot-shards: ${{ steps.boot.outputs.shards }}
@@ -1342,10 +1352,15 @@ jobs:
             # The SDK is made and tried on the three hosts for a change to
             # dukovo and its packages, to what an app is built with (dkv, the
             # manifest, tuf, DukUI, the crates patched for it, Rust's library
-            # and crates, the target and the toolchain) or to `ob sdk`. What
+            # and crates, the target and the toolchain), to what `dukovo mcp`
+            # speaks, to the developer site it holds, or to `ob sdk`. What
             # else the packages hold, such as the C library, changes often
             # and seldom breaks them: the nightly run tries it.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|tuf|dukui|patches)/|userspace/targets/|ports/rust-|tools/xtask/src/sdk|rust-toolchain\.toml)')"
+            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
+            # A pull request of documentation alone builds the developer site
+            # when it changes a chapter of the handbook that is a page there.
+            # Every other one builds it in the unit job.
+            echo "developer-site=$(needs '^docs/handbook/src/(dukui-|sdk\.md|first-dukui-app\.md|publishing-an-app\.md)')"
             # DukUI's renderer is tested on the other hosts and processors
             # for a change to it, to the crates it patches or how they are
             # patched, to the host lock or to the toolchain.

@@ -172,7 +172,18 @@ fn is_a_number(inner: &str) -> bool {
 
 /// What a text says that belongs to the tree and not to the site.
 pub fn unfit(text: &str) -> Option<&'static str> {
-    const UNFIT: [&str; 6] = ["section ", "sections ", "ADR ", "Phase ", "the user", "/mnt/"];
+    const UNFIT: [&str; 10] = [
+        "section ",
+        "sections ",
+        "ADR ",
+        "Phase ",
+        "the user",
+        "/mnt/",
+        "the spec's",
+        "The spec",
+        "windowd",
+        "notifyd",
+    ];
     UNFIT.into_iter().find(|word| {
         text.split(word)
             .skip(1)

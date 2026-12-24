@@ -142,7 +142,7 @@ impl Elevation {
 pub enum ControlSize {
     /// Smaller, for an inspector or a dense toolbar.
     Small,
-    /// The spec's size.
+    /// The usual size.
     #[default]
     Regular,
     /// Larger.

@@ -118,8 +118,8 @@ impl Words {
         self
     }
 
-    /// The spec's main instruction (16/22), a heading of level 1 for the
-    /// screen reader.
+    /// The main words of a page or a dialog: 16 points high and blue, a
+    /// heading of level 1 for the screen reader.
     #[must_use]
     pub fn heading(self) -> Words {
         self.role(TextStyle::heading(), Tone::Instruction, Some(1))

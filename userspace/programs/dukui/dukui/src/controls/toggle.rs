@@ -100,7 +100,8 @@ where
 }
 
 impl<C, G: Commands> Toggle<C, G> {
-    /// Shows a switch, where the spec draws one.
+    /// Shows a switch: for a setting that holds at once, with no **OK**
+    /// after it.
     #[must_use]
     pub fn switch(mut self) -> Toggle<C, G> {
         self.look = Look::Switch;

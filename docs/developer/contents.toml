@@ -9,7 +9,7 @@
 # A page's file is docs/developer/<at>.md unless `from` names another, such
 # as a chapter of the handbook.
 
-icons = ["paint", "computer", "shield", "system-software-update"]
+icons = ["preview", "computer", "shield", "system-software-update"]
 
 [[alone]]
 title = "News"
@@ -160,14 +160,34 @@ at = "guides/testing"
 from = "docs/handbook/src/dukui-testing.md"
 
 [[tree.group.page]]
+title = "Previews"
+at = "guides/previews"
+from = "docs/handbook/src/dukui-previews.md"
+
+[[tree.group.page]]
 title = "The inspector"
 at = "guides/inspector"
 from = "docs/handbook/src/dukui-inspector.md"
 
 [[tree.group.page]]
+title = "Finding what is slow"
+at = "guides/slow"
+from = "docs/handbook/src/dukui-trace.md"
+
+[[tree.group.page]]
 title = "For AI clients"
 at = "guides/ai-clients"
 from = "docs/handbook/src/dukui-ai-clients.md"
+
+[[tree.group]]
+title = "Hand it out"
+kind = "Guide"
+tab = "Guides"
+
+[[tree.group.page]]
+title = "Publishing"
+at = "guides/publishing"
+from = "docs/handbook/src/publishing-an-app.md"
 
 [[tree.group]]
 title = "Coming from"

@@ -82,8 +82,8 @@ impl Variants {
     pub const SIZE_CLASSES: Variants = Variants(0x7000);
     /// The window in the default look through the window server's
     /// grayscale, red-green, red-green-weak-red and blue-yellow filters,
-    /// each at strength 100, with the matrices windowd applies
-    /// (`screen_colors`): four images.
+    /// each at strength 100, as people who turn them on see it: four
+    /// images.
     pub const COLOR_FILTERS: Variants = Variants(0x78000);
 
     /// The one variant of `scheme`, `text_size` percent text and

@@ -999,6 +999,8 @@ mod tests {
             assert_eq!(problem.at.line, line, "{}", problem.message);
         }
         assert!(with(&publish.replace("github", "../site/notes")).is_ok());
+        let of_the_guide = with(include_str!("bundle/published.toml")).unwrap().publish.unwrap();
+        assert_eq!(of_the_guide.address, "https://alex.github.io/notes/");
     }
 
     #[test]

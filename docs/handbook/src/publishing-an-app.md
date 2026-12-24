@@ -7,8 +7,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 `dukovo publish` puts a version of your app where people get it. It needs a
 folder that a web server serves, or a repository on GitHub, and no account
-with anybody else. People open the app's page, press **Get it for Dukovo** and have it.
-From then on their computers find each new version by themselves.
+with anybody else. People open the app's page, press **Get it for Dukovo** and
+have it. From then on their computers find each new version by themselves.
 
 ```
 $ dukovo publish
@@ -20,10 +20,7 @@ $ dukovo publish
 `bundle.toml`:
 
 ```toml
-[publish]
-to = "github"
-address = "https://alex.github.io/notes/"
-key = "RWS4kT9e2FqaQbVf0c6uYyq2mA3nqk1ZrQm0dS2Xb7YxQf9KpLhT8e3W"
+{{#include ../../../userspace/programs/sdk/app-build/src/bundle/published.toml:publish}}
 ```
 
 With `to = "../site/notes"` it writes to a folder, and how that reaches your
@@ -65,12 +62,11 @@ the app asks for. Two things on it are yours to write:
 - **Words.** `page.md` beside `bundle.toml`, in Markdown. Without it the page
   has the first paragraph of `README.md`.
 - **Pictures.** Mark up to four [previews](dukui-previews.md), and the page
-  has them, taken anew with each version:
+  has them, taken anew with each version.
 
-  ```rust
-  #[dukui::preview(page)]
-  fn a_week_of_notes() -> Notes {
-  ```
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/coming_from.rs:page}}
+```
 
 The page has no script and fetches nothing from elsewhere, so nobody learns
 who looked at it. `page = false` in `[publish]` makes none.

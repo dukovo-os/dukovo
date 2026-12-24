@@ -25,7 +25,7 @@
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
 use super::dukui_window::{LABEL, VOLUME, make_disk_of, new_app};
-use super::sdk_watch::{INCREMENT, with_increment};
+use super::sdk_watch::with_increment;
 
 /// The programs on the test's disk.
 const PACKAGES: [&str; 3] = ["windowd", "dukui-driver", "trace-told"];
@@ -139,6 +139,7 @@ fn sdk_trace(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::sdk_watch::INCREMENT;
     use super::*;
 
     #[test]

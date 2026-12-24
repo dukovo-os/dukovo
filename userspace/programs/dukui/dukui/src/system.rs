@@ -69,8 +69,8 @@ pub enum Feature {
     WebView,
     /// The app may open more than one window; false in a web browser.
     SeveralWindows,
-    /// notifyd runs and shows the app's notifications; false in a web
-    /// browser.
+    /// The app's notifications are shown; false in a web browser, and
+    /// while Dukovo's service for them does not run.
     Notifications,
     /// Scripts and clients can reach the app's commands through actionsd;
     /// false in a web browser and where no desktop runs.

@@ -80,6 +80,13 @@ fn three_tasks() -> Tasks {
     Tasks { tasks: tasks.map(|(title, done)| (title.to_owned(), done)).into(), ..Tasks::default() }
 }
 
+// ANCHOR: page
+#[dukui::preview(page)]
+fn some_tasks() -> Tasks {
+    three_tasks()
+}
+// ANCHOR_END: page
+
 #[dukui::preview]
 fn app_picture() -> App {
     shown(three_tasks, 320.0, 240.0)

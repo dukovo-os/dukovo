@@ -636,7 +636,7 @@ impl TestApp {
     /// Has the screen the window is on be `width` by `height` points, with
     /// the window's corner `left` and `top` points from the screen's: a
     /// popup that would cross the screen's edge is flipped or slid to
-    /// stay on it, as windowd would. Popups open already keep their place.
+    /// stay on it, as on a Dukovo. Popups open already keep their place.
     pub fn set_screen(&mut self, left: i32, top: i32, width: u32, height: u32) {
         self.start();
         let screen = dukui_platform::Area { x: -left, y: -top, width, height };

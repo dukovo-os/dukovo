@@ -460,6 +460,10 @@ impl Release {
         image::copy_tree(&assets, &folder.join("site"))?;
         for icon in &self.icons {
             let file = format!("{icon}.svg");
+            // One of the site's own came with the folder.
+            if assets.join("icons").join(&file).exists() {
+                continue;
+            }
             process::copy(
                 &ctx.root.join(userspace::ICONS).join(&file),
                 &folder.join("site/icons").join(&file),

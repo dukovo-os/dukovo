@@ -32,11 +32,11 @@ pub use dukui_render::motion::ease;
 pub enum Motion {
     /// An instant change.
     None,
-    /// The spec's short curve: 100 ms.
+    /// The short curve: 100 ms.
     Short,
-    /// The spec's medium curve: 160 ms, as menus open.
+    /// The medium curve: 160 ms, as menus open.
     Medium,
-    /// The spec's long curve: 240 ms, as windows open.
+    /// The long curve: 240 ms, as windows open.
     Long,
     /// A spring, which has no fixed duration and keeps its velocity when
     /// its target moves.

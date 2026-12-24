@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# ANCHOR: publish
+[publish]
+to = "github"
+address = "https://alex.github.io/notes/"
+key = "RWS4kT9e2FqaQbVf0c6uYyq2mA3nqk1ZrQm0dS2Xb7YxQf9KpLhT8e3W"
+# ANCHOR_END: publish
