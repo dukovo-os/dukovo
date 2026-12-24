@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use super::{
-    DateStyle, NameStyle, PersonName, Width, bytes, date, list, long_month_day, month_year, number,
-    percent, person_name, relative, time, weekday,
+    DateStyle, NameStyle, PersonName, Width, bytes, date, list, long_month_day, month, month_year,
+    number, percent, person_name, relative, time, weekday,
 };
 use crate::Text;
 use crate::i18n::{self, Catalog, Translations};
@@ -281,6 +281,14 @@ fn a_month_and_year_are_written_as_the_language_writes_them() {
             "दिस\u{902}बर 2026",
             "2026年12月"
         ]
+    );
+}
+
+#[test]
+fn a_month_is_written_alone() {
+    assert_eq!(
+        in_each(&month(day())),
+        ["December", "Dezember", "décembre", "ديسمبر", "दिस\u{902}बर", "12月"]
     );
 }
 
