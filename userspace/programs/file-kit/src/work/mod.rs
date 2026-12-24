@@ -137,12 +137,12 @@ impl Docd {
     /// The same, with each copy read back from the drive and compared if
     /// `check` says so.
     pub fn act_checked(&self, act: Act, items: Vec<Item>, check: bool) -> Told<Step> {
-        self.0.steps(Ask::Do(Work {
-            act,
-            items: Items { items, more: false },
-            check,
-            ledger: None,
-        }))
+        self.work(Work { act, items: Items { items, more: false }, check, ledger: None })
+    }
+
+    /// Does `work`, with all there is to say of it.
+    pub fn work(&self, work: Work) -> Told<Step> {
+        self.0.steps(Ask::Do(work))
     }
 
     /// Takes back what was done last: the act with the number `act`, as

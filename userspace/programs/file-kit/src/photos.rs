@@ -14,19 +14,19 @@
 //! ([`file_work::phones::Ask::Photos`]), and [`Photos::add`] puts them where
 //! they belong while the window already shows the first.
 
-use std::collections::{BTreeSet, HashMap};
-use std::ops::Range;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
-use dukui::DateTime;
 use dukui::time::Date;
+use dukui::{DateTime, Keys, Selection, SelectionChange};
 use file_work::ask::{Items, Work};
 use file_work::phones::Photo;
 use file_work::plan::{Act, Item, Moment};
 use file_work::{join, ledger, split};
 use serde::{Deserialize, Serialize};
 
-use crate::names;
+use crate::names::{self, Name};
 
 /// The name of the ledger.
 pub const LEDGER: &str = "photos";
@@ -53,7 +53,7 @@ pub struct Came {
 }
 
 /// What came in before.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Before {
     /// When the photos of a name and size were taken.
     photos: HashMap<String, Vec<(u64, Option<i64>)>>,
@@ -124,10 +124,10 @@ fn instant(seconds: i64) -> DateTime {
 pub struct Shot {
     /// What the phone says of it.
     pub photo: Photo,
+    /// Its path, by which a list knows it.
+    pub key: Name,
     /// Whether it did not come in before.
     pub is_new: bool,
-    /// Whether it is to be brought in.
-    pub is_chosen: bool,
 }
 
 impl Shot {
@@ -135,6 +135,12 @@ impl Shot {
     #[must_use]
     pub fn day(&self) -> Option<Date> {
         self.photo.taken.map(|seconds| instant(seconds).date())
+    }
+
+    /// Its name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        name(&self.photo.path)
     }
 }
 
@@ -197,79 +203,147 @@ pub struct BringIn {
     pub work: Work,
 }
 
-/// The photos on a phone.
-#[derive(Clone, Debug)]
+/// The photos on a phone, those of them that show, and those that are chosen.
+/// What does not show is not chosen.
+#[derive(Debug)]
 pub struct Photos {
     /// What the phone is known by.
     known_by: String,
     before: Before,
     /// The newest first, and those without a date at the end.
     shots: Vec<Shot>,
+    /// Where each is among them.
+    at: HashMap<Name, usize>,
+    /// Whether those that came in before do not show.
+    only_new: bool,
+    /// Whether new ones that are found from now on are chosen.
+    takes: bool,
+    chosen: Selection<Name>,
+    /// Those that show.
+    keys: Keys<Name>,
+    /// The days of those, each with how many of them it has.
+    days: Vec<(Option<Date>, usize)>,
 }
 
 impl Photos {
     /// The photos of the phone that is known by `known_by`, none of which
-    /// was found yet.
+    /// was found yet. New ones show, and are chosen.
     #[must_use]
     pub fn new(known_by: impl Into<String>, before: Before) -> Photos {
-        Photos { known_by: known_by.into(), before, shots: Vec::new() }
+        Photos {
+            known_by: known_by.into(),
+            before,
+            shots: Vec::new(),
+            at: HashMap::new(),
+            only_new: true,
+            takes: true,
+            chosen: Selection::default(),
+            keys: Keys::new(),
+            days: Vec::new(),
+        }
     }
 
-    /// Adds photos that were found. The new ones are chosen.
+    /// Adds photos that were found.
     pub fn add(&mut self, photos: Vec<Photo>) {
-        let before = &self.before;
-        self.shots.extend(photos.into_iter().map(|photo| {
-            let is_new = !before.has(&photo);
-            Shot { photo, is_new, is_chosen: is_new }
-        }));
+        let mut chosen = self.chosen.keys().to_vec();
+        for photo in photos {
+            let (key, is_new) = (Name::from(&*photo.path), !self.before.has(&photo));
+            if is_new && self.takes {
+                chosen.push(Arc::clone(&key));
+            }
+            self.shots.push(Shot { photo, key, is_new });
+        }
         // Nearly all are in order already.
         self.shots.sort_by(|one, other| {
-            let key = |shot: &Shot| shot.photo.taken;
-            key(other).cmp(&key(one)).then_with(|| one.photo.path.cmp(&other.photo.path))
+            let taken = |shot: &Shot| shot.photo.taken;
+            taken(other).cmp(&taken(one)).then_with(|| one.key.cmp(&other.key))
         });
+        let places = self.shots.iter().enumerate();
+        self.at = places.map(|(at, shot)| (Arc::clone(&shot.key), at)).collect();
+        self.chosen.select_keys(chosen);
+        self.lay_out();
     }
 
     /// Takes what the ledger says now. What came in since is no longer
     /// chosen.
     pub fn came(&mut self, before: Before) {
+        let mut came = HashSet::new();
         for shot in &mut self.shots {
             let is_new = !before.has(&shot.photo);
-            shot.is_chosen &= is_new || !shot.is_new;
+            if shot.is_new && !is_new {
+                came.insert(Arc::clone(&shot.key));
+            }
             shot.is_new = is_new;
         }
         self.before = before;
+        self.chosen.retain(|key| !came.contains(key));
+        self.lay_out();
     }
 
-    /// All of them, the newest first.
-    #[must_use]
-    pub fn shots(&self) -> &[Shot] {
-        &self.shots
+    /// Shows those that came in before too, or no longer.
+    pub fn show_all(&mut self, all: bool) {
+        self.only_new = !all;
+        self.lay_out();
     }
 
-    /// The days, the last first, each with where its photos are in
-    /// [`Photos::shots`], and at the end those that say no day. With
-    /// `only_new`, the days of new ones.
+    /// Whether those that came in before show too.
     #[must_use]
-    pub fn days(&self, only_new: bool) -> Vec<(Option<Date>, Range<usize>)> {
-        let mut days = Vec::new();
-        let mut from = 0;
-        for shots in self.shots.chunk_by(|one, other| one.day() == other.day()) {
-            let range = from..from + shots.len();
-            from = range.end;
-            if !only_new || shots.iter().any(|shot| shot.is_new) {
-                days.push((shots[0].day(), range));
+    pub fn shows_all(&self) -> bool {
+        !self.only_new
+    }
+
+    fn lay_out(&mut self) {
+        let shown = || self.shots.iter().filter(|shot| shot.is_new || !self.only_new);
+        let mut days: Vec<(Option<Date>, usize)> = Vec::new();
+        for day in shown().map(Shot::day) {
+            match days.last_mut() {
+                Some((last, count)) if *last == day => *count += 1,
+                _ => days.push((day, 1)),
             }
         }
-        days
+        let keys = shown().map(|shot| Arc::clone(&shot.key)).collect();
+        (self.keys, self.days) = (keys, days);
+        if self.only_new {
+            let (shots, at) = (&self.shots, &self.at);
+            self.chosen.retain(|key| at.get(key).is_some_and(|&at| shots[at].is_new));
+        }
     }
 
-    /// Chooses the photos at `range` or takes them out: one, a day or all.
-    /// With `only_new`, of those only the new ones, as no others are shown.
-    pub fn choose(&mut self, range: Range<usize>, is_chosen: bool, only_new: bool) {
-        let shots = self.shots.get_mut(range).unwrap_or_default();
-        for shot in shots.iter_mut().filter(|shot| shot.is_new || !only_new) {
-            shot.is_chosen = is_chosen;
-        }
+    /// The keys of those that show, the newest first.
+    #[must_use]
+    pub fn keys(&self) -> Keys<Name> {
+        self.keys.clone()
+    }
+
+    /// The days, the last first, each with how many photos show under it,
+    /// and at the end those that say no day.
+    #[must_use]
+    pub fn days(&self) -> &[(Option<Date>, usize)] {
+        &self.days
+    }
+
+    /// The photo with the key `key`.
+    #[must_use]
+    pub fn get(&self, key: &Name) -> Option<&Shot> {
+        self.shots.get(*self.at.get(key)?)
+    }
+
+    /// Those that are chosen.
+    #[must_use]
+    pub fn selection(&self) -> &Selection<Name> {
+        &self.chosen
+    }
+
+    /// The person chose others.
+    pub fn select(&mut self, change: SelectionChange<Name>) {
+        self.chosen.apply(change);
+    }
+
+    /// Chooses all that show, or none, and those that are still found the
+    /// same.
+    pub fn choose_all(&mut self, all: bool) {
+        self.takes = all;
+        self.chosen.select_keys(if all { self.keys.to_vec() } else { Vec::new() });
     }
 
     fn count(&self, of: impl Fn(&Shot) -> bool) -> Count {
@@ -282,7 +356,7 @@ impl Photos {
     /// How many are chosen.
     #[must_use]
     pub fn chosen(&self) -> Count {
-        self.count(|shot| shot.is_chosen)
+        self.count(|shot| self.chosen.contains(&shot.key))
     }
 
     /// How many are new.
@@ -297,6 +371,21 @@ impl Photos {
         self.count(|shot| !shot.is_new)
     }
 
+    /// How many videos show under the day `day`.
+    #[must_use]
+    pub fn videos_on(&self, day: Option<Date>) -> usize {
+        let mut before = 0;
+        for (other, count) in &self.days {
+            if *other == day {
+                let keys = self.keys.iter().skip(before).take(*count);
+                let shots = keys.filter_map(|key| self.get(key));
+                return shots.filter(|shot| shot.photo.video).count();
+            }
+            before += count;
+        }
+        0
+    }
+
     /// The day on which photos of this phone came in last.
     #[must_use]
     pub fn since(&self) -> Option<Date> {
@@ -309,13 +398,13 @@ impl Photos {
     #[must_use]
     pub fn bring_in(&self, goal: &Goal, now: i64) -> Option<BringIn> {
         let mut folders = BTreeSet::new();
-        let chosen = self.shots.iter().rev().filter(|shot| shot.is_chosen);
+        let chosen = self.shots.iter().rev().filter(|shot| self.chosen.contains(&shot.key));
         let items: Vec<Item> = chosen
             .map(|shot| {
                 let folder = shot.day().and_then(|day| goal.folders.name(day));
                 let folder = folder.map(|name| join(&goal.folder, &name));
                 let photo = &shot.photo;
-                let name = name(&photo.path);
+                let name = shot.name();
                 let to = join(folder.as_deref().unwrap_or(&goal.folder), name);
                 folders.extend(folder);
                 let came = Came {
@@ -369,6 +458,12 @@ mod tests {
         }
     }
 
+    impl Photos {
+        fn unchoose(&mut self, name: &str) {
+            self.chosen.retain(|key| !key.ends_with(name));
+        }
+    }
+
     fn entries(work: &Work) -> String {
         let entries = work.items.items.iter().map(|item| item.entry.as_deref().unwrap());
         entries.flat_map(|entry| [entry, "\n"]).collect()
@@ -383,8 +478,7 @@ mod tests {
             photo("b.jpg", 20, None),
             photo("c.jpg", 30, Some(noon(19))),
         ]);
-        // All but c.jpg, the second.
-        photos.choose(1..2, false, false);
+        photos.unchoose("c.jpg");
         let work = photos.bring_in(&goal(), noon(21)).unwrap().work;
         assert_eq!((&work.act, work.check), (&Act::Copy, false));
         // One twice, as a job that was cut off writes it, and one cut short.
@@ -397,12 +491,12 @@ mod tests {
         let mut other = Photos::new("two", before.clone());
         other.add(vec![
             photo("a.jpg", 10, Some(noon(20) + 7 * 3600)),
-            photo("a.jpg", 10, Some(noon(24))),
-            photo("a.jpg", 11, Some(noon(20))),
+            photo("1/a.jpg", 10, Some(noon(24))),
+            photo("2/a.jpg", 11, Some(noon(20))),
             photo("b.jpg", 20, None),
             photo("c.jpg", 30, Some(noon(19))),
         ]);
-        let new: Vec<_> = other.shots().iter().map(|shot| shot.is_new).collect();
+        let new: Vec<_> = other.shots.iter().map(|shot| shot.is_new).collect();
         assert_eq!(new, [true, false, true, true, false]);
         assert_eq!(other.since(), None);
         assert_eq!(other.new_ones(), Count { photos: 3, bytes: 51 });
@@ -411,12 +505,17 @@ mod tests {
 
         // What the job brought in meanwhile is no longer new, nor chosen, and
         // what the person then chooses once more stays so.
-        photos.choose(0..3, true, false);
+        photos.choose_all(true);
         photos.came(before);
         assert_eq!(photos.chosen(), Count { photos: 1, bytes: 30 });
-        photos.choose(0..1, true, false);
+        assert_eq!((photos.keys().len(), photos.shows_all()), (1, false));
+        photos.show_all(true);
+        assert_eq!((photos.keys().len(), photos.chosen().photos), (3, 1));
+        photos.choose_all(true);
         photos.came(photos.before.clone());
-        assert_eq!(photos.chosen().photos, 2);
+        assert_eq!(photos.chosen().photos, 3);
+        photos.show_all(false);
+        assert_eq!(photos.chosen().photos, 1, "what does not show is not chosen");
     }
 
     #[test]
@@ -437,15 +536,22 @@ mod tests {
             photo("c.jpg", 1, Some(noon(5))),
         ]);
         let day = |day| Date::new(2026, 12, day);
-        let all = [(day(20), 0..2), (day(5), 2..3), (day(3), 3..4), (None, 4..5)];
-        assert_eq!(photos.days(false), all);
-        assert_eq!(photos.days(true), [all[0].clone(), all[1].clone(), all[3].clone()]);
-        photos.choose(0..5, false, true);
+        assert_eq!(photos.days(), [(day(20), 2), (day(5), 1), (None, 1)]);
+        photos.show_all(true);
+        assert_eq!(photos.days(), [(day(20), 2), (day(5), 1), (day(3), 1), (None, 1)]);
+        let names =
+            photos.keys().into_iter().map(|key| photos.get(&key).unwrap().name().to_owned());
+        assert_eq!(names.collect::<Vec<_>>(), ["a.jpg", "b.jpg", "c.jpg", "old.jpg", "x.jpg"]);
+        assert_eq!(photos.chosen().photos, 4);
+
+        // Videos are counted by day.
+        photos.add(vec![Photo { video: true, ..photo("d.mp4", 1, Some(noon(5) + 1)) }]);
+        assert_eq!((photos.videos_on(day(5)), photos.videos_on(day(20))), (1, 0));
+        // Whoever chose none is not given those that are found later.
+        photos.choose_all(false);
+        photos.add(vec![photo("late.jpg", 1, Some(noon(6)))]);
         assert_eq!(photos.chosen(), Count::default());
-        photos.choose(0..5, true, true);
-        assert_eq!(photos.chosen().photos, 4);
-        photos.choose(3..9, false, false);
-        assert_eq!(photos.chosen().photos, 4);
+        assert_eq!(photos.bring_in(&goal(), 0), None);
     }
 
     #[test]
