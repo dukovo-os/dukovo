@@ -42,6 +42,9 @@ pub const CASE: Case = Case {
     second: Some(SecondBoot { cmdline: "lockdep", before: nothing_between, script: stick }),
 };
 
+/// How long volumed may take to see that a stick is out.
+const SEEN: Duration = Duration::from_secs(3);
+
 /// Waits until a notification of alice's has `title`.
 fn told(vm: &mut Vm, tag: &str, title: &str) -> Result<(), String> {
     vm.type_text(&format!(
@@ -89,7 +92,11 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answers(vm, "out", "eject HOLIDAY", "ok HOLIDAY can be pulled out.")?;
     told(vm, "safe", "HOLIDAY can be pulled out")?;
 
+    // Nobody is told that it is out: it was unmounted before. volumed sees
+    // it a second later, and a stick that is back by then is no new one.
     vm.monitor("device_del again")?;
+    vm.expect("is gone with its USB device")?;
+    std::thread::sleep(SEEN);
     plugged(vm, case, "third")?;
     vm.type_text(&format!(
         "{}; logger copied $?\n",
