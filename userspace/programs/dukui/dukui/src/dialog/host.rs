@@ -110,6 +110,10 @@ impl AnyWidget for Host {
         cx.paint_children(painter);
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let open = self.open.as_ref()?;
         Some(Surface {

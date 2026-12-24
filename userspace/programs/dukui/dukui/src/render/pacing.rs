@@ -157,6 +157,13 @@ impl Pacing {
         self.frame(now, self.builds.most() + self.renders.most(), after)
     }
 
+    /// The refresh a frame the UI thread builds from `now` shows at, one
+    /// after `after`. The thread is awake, so a frame begun a little after
+    /// the start [`Pacing::build_frame`] gave it is still for its refresh.
+    pub(crate) fn built_now(&self, now: u64, after: u64) -> u64 {
+        self.shows_after(now + self.builds.most() + self.renders.most() + MARGIN, after)
+    }
+
     /// The least time from one frame to the next of an animation that is
     /// to show `most` frames a second at most: a whole number of
     /// refreshes, so that its beat is even.
@@ -185,18 +192,24 @@ impl Pacing {
         self.shows_at(now + self.renders.most() + MARGIN)
     }
 
-    /// Start and refresh for work that takes `work`, for a refresh after
-    /// `after`, the one a frame was last drawn for (0 for none). Until the
-    /// window server says when a frame showed, refreshes are counted from
-    /// that one.
-    fn frame(&self, now: u64, work: u64, after: u64) -> (u64, u64) {
-        let need = work + MARGIN + IDLE_WAKE;
-        let ready = (now + need).max(after.saturating_add(1).saturating_sub(self.lead));
-        let shows = if self.anchor.is_none() && after > 0 {
+    /// The refresh after `after` that a frame committed at `ready` shows
+    /// at. `after` is the one a frame was last drawn for (0 for none):
+    /// until the window server says when a frame showed, refreshes are
+    /// counted from that one.
+    fn shows_after(&self, ready: u64, after: u64) -> u64 {
+        let ready = ready.max(after.saturating_add(1).saturating_sub(self.lead));
+        if self.anchor.is_none() && after > 0 {
             after.saturating_add(self.refresh).max(ready.saturating_add(self.lead))
         } else {
             self.shows_at(ready)
-        };
+        }
+    }
+
+    /// Start and refresh for work that takes `work`, for a refresh after
+    /// `after`, the one a frame was last drawn for (0 for none).
+    fn frame(&self, now: u64, work: u64, after: u64) -> (u64, u64) {
+        let need = work + MARGIN + IDLE_WAKE;
+        let shows = self.shows_after(now + need, after);
         let start = shows.saturating_sub(self.lead + need).max(now);
         (start, shows)
     }

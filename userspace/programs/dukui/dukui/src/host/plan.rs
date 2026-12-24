@@ -42,12 +42,18 @@ impl Planner {
     }
 
     /// Reads the window's recent frames, oldest first: how long each took
-    /// to draw, when the newest that showed did, and whether the waiting
-    /// frame has shown or never will.
+    /// from its hand-over to its commit, when the newest that showed did,
+    /// and whether the waiting frame has shown or never will.
     pub(crate) fn heard(&mut self, records: &[Record]) {
         let counted = self.counted;
         for record in records.iter().filter(|record| record.number > counted) {
-            self.pacing.rendered(record.commit.saturating_sub(record.render));
+            // From the hand-over, so that the frames of other windows that
+            // the render thread drew first count too. A longer wait is one
+            // for a buffer, which no earlier start ends sooner.
+            let handed = record.build.map_or(record.render, |(_, end)| end);
+            let waited = record.render.saturating_sub(handed);
+            let waited = if waited < self.pacing.refresh() / 2 { waited } else { 0 };
+            self.pacing.rendered(record.commit.saturating_sub(record.render) + waited);
             self.counted = record.number;
         }
         if let Some(shown) = records.iter().rev().find_map(|record| record.presented) {
@@ -74,7 +80,7 @@ impl Planner {
     /// motions are drawn at.
     pub(crate) fn shows(&self, start: u64) -> u64 {
         let after = self.waiting.map_or(0, |(_, shows)| shows);
-        self.pacing.build_frame(start, after).1
+        self.pacing.built_now(start, after)
     }
 
     /// When the next frame of an animation the app draws itself starts to
@@ -85,11 +91,10 @@ impl Planner {
         self.pacing.build_frame(now, self.pacing.beat_after(last.unwrap_or(0), most))
     }
 
-    /// A frame was built from `start` to `end` and handed over.
-    pub(crate) fn built(&mut self, (start, end): (u64, u64)) {
+    /// A frame was built from `start` to `end`, to show at `shows`, and
+    /// handed over.
+    pub(crate) fn built(&mut self, (start, end): (u64, u64), shows: u64) {
         self.pacing.built(end.saturating_sub(start));
-        let after = self.waiting.map_or(0, |(_, shows)| shows);
-        let (_, shows) = self.pacing.build_frame(start, after);
         self.waiting = Some(((start, end), shows));
     }
 }
@@ -128,6 +133,12 @@ mod tests {
         }
     }
 
+    /// Hands over a frame built in the span `build`, as the host does.
+    fn built(planner: &mut Planner, build: (u64, u64)) {
+        let shows = planner.shows(build.0);
+        planner.built(build, shows);
+    }
+
     #[test]
     fn input_with_no_frame_waiting_is_built_at_once() {
         let mut planner = sixty_with_a_two_ms_lead();
@@ -139,7 +150,7 @@ mod tests {
     fn input_while_a_frame_waits_is_built_for_the_next_refresh_a_lead_before_its_latch() {
         let mut planner = sixty_with_a_two_ms_lead();
         planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
-        planner.built((105 * MS, 105 * MS));
+        built(&mut planner, (105 * MS, 105 * MS));
         // The first frame aims at the refresh after the one at 100 ms;
         // the next at the one after that, and starts the lead, the
         // building and drawing it needs and the margin before it.
@@ -148,10 +159,39 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_begun_a_little_late_is_for_the_refresh_it_was_planned_for() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
+        built(&mut planner, (105 * MS, 105 * MS));
+        let start = planner.start(105 * MS);
+        for late in [0, 50_000, 260_000] {
+            assert_eq!(planner.shows(start + late), 100 * MS + 2 * REFRESH, "{late} ns late");
+        }
+        assert_eq!(planner.shows(start + MS), 100 * MS + 3 * REFRESH, "too late to make it");
+    }
+
+    #[test]
+    fn frames_built_one_after_another_show_at_every_refresh() {
+        let mut planner = sixty_with_a_two_ms_lead();
+        planner.heard(&[shown(1, (90 * MS, 91 * MS), 100 * MS)]);
+        let mut start = 105 * MS;
+        for number in 2..30 {
+            // A thread wakes a little after the time it asked for.
+            let build = (start + MS / 10, start + MS);
+            let shows = planner.shows(build.0);
+            assert_eq!(shows, 100 * MS + (number - 1) * REFRESH, "frame {number}");
+            planner.built(build, shows);
+            // The next one is planned before this one shows.
+            start = planner.start(build.1);
+            planner.heard(&[shown(number, build, shows)]);
+        }
+    }
+
+    #[test]
     fn once_the_waiting_frame_shows_the_next_input_is_built_at_once_again() {
         let mut planner = sixty_with_a_two_ms_lead();
         planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
-        planner.built((105 * MS, 106 * MS));
+        built(&mut planner, (105 * MS, 106 * MS));
         planner.heard(&[shown(2, (105 * MS, 106 * MS), 100 * MS + REFRESH)]);
         assert_eq!(planner.start(120 * MS), 120 * MS);
     }
@@ -161,7 +201,7 @@ mod tests {
         let mut planner = sixty_with_a_two_ms_lead();
         let first = shown(1, (90 * MS, 90 * MS), 100 * MS);
         planner.heard(&[first]);
-        planner.built((105 * MS, 106 * MS));
+        built(&mut planner, (105 * MS, 106 * MS));
         // It drew no pixel and committed nothing, so it shows never.
         let unchanged =
             Record { number: 2, build: Some((105 * MS, 106 * MS)), discarded: true, ..first };
@@ -176,8 +216,23 @@ mod tests {
         let mut slow = shown(1, (90 * MS, 90 * MS), 100 * MS);
         slow.commit = slow.render + 3 * MS;
         planner.heard(&[slow]);
-        planner.built((105 * MS, 105 * MS));
+        built(&mut planner, (105 * MS, 105 * MS));
         let next_refresh = 100 * MS + 2 * REFRESH;
         assert_eq!(planner.start(106 * MS), next_refresh - 2 * MS - 3 * MS - SPARE);
+    }
+
+    #[test]
+    fn a_wait_behind_other_windows_frames_moves_it_too_and_one_for_a_buffer_does_not() {
+        for (waited, counted) in [(4 * MS, 4 * MS), (12 * MS, 0)] {
+            let mut planner = sixty_with_a_two_ms_lead();
+            let mut frame = shown(1, (80 * MS, 80 * MS), 100 * MS);
+            frame.render = 80 * MS + waited;
+            frame.commit = frame.render + 3 * MS;
+            planner.heard(&[frame]);
+            built(&mut planner, (105 * MS, 105 * MS));
+            let next_refresh = 100 * MS + 2 * REFRESH;
+            let work = counted + 3 * MS;
+            assert_eq!(planner.start(106 * MS), next_refresh - 2 * MS - work - SPARE);
+        }
     }
 }

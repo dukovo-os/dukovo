@@ -1,0 +1,8 @@
+{
+  "name": "twin-electron",
+  "version": "1.0.0",
+  "description": "The counter, Notes, the editor and a busy page in Electron",
+  "license": "Apache-2.0 OR MIT",
+  "private": true,
+  "main": "main.js"
+}

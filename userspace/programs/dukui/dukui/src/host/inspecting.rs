@@ -24,7 +24,9 @@ use std::sync::Arc;
 
 use accesskit::NodeId;
 use dukui_platform::{Claim, Platform, PointerEvent, PointerKind};
-use dukui_render::geometry::{Point, Rect};
+use dukui_render::damage::Damage;
+use dukui_render::geometry::{Point, Rect, Size};
+use dukui_render::tiles::PixelRect;
 use reading::tree::Tree;
 
 use super::opening::MadeWindow;
@@ -40,7 +42,6 @@ use crate::network::Network;
 use crate::power::Power;
 use crate::render::Note;
 use crate::window::WindowId as PublicId;
-use crate::window_tree::Damaged;
 use crate::window_tree::inspected::Marks;
 use crate::{Origin, Text, gates, system};
 
@@ -643,17 +644,27 @@ impl WindowHost {
         true
     }
 
-    /// The window drew `damaged` in the frame it handed over at `now`:
-    /// those pixels flash from the next frame on, while the inspector has
-    /// them flash. A window that draws everything into one scene has no
-    /// layer to flash in, whose every frame would flash the last flash.
-    pub(super) fn flash(&mut self, damaged: &Damaged, now: u64) {
-        if !self.inspected.flashing || !self.layered {
-            return;
-        }
-        let drawn = damaged
-            .window()
-            .unwrap_or_else(|| vec![Rect::new(Point::default(), self.logical_size())]);
+    /// Whether the pixels each frame draws flash. A window that draws
+    /// everything into one scene has no layer to flash in, whose every frame
+    /// would flash the last flash.
+    pub(super) fn flashes(&self) -> bool {
+        self.inspected.flashing && self.layered
+    }
+
+    /// The window drew the device pixels `damage`, or all of them with none,
+    /// in the frame it handed over at `now`: they flash from the next frame
+    /// on.
+    pub(super) fn flash(&mut self, damage: Option<&Damage>, now: u64) {
+        let scale = self.tree.env().device_scale();
+        let place = |rect: &PixelRect| {
+            let corner = Point::new(f64::from(rect.x) / scale, f64::from(rect.y) / scale);
+            let size = Size::new(f64::from(rect.width) / scale, f64::from(rect.height) / scale);
+            Rect::new(corner, size)
+        };
+        let drawn = match damage {
+            Some(damage) => damage.rects().iter().map(place).collect(),
+            None => vec![Rect::new(Point::default(), self.logical_size())],
+        };
         if !drawn.is_empty() {
             self.tree.mark(Marks { drawn, ..self.tree.marks().clone() });
             self.inspected.flash_ends = Some(now.saturating_add(FLASH));

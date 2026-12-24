@@ -968,10 +968,14 @@ impl AnyWidget for ListWidget {
         if self.index.zoom.out {
             return self.paint_zoomed(cx, painter);
         }
-        match cx.layers() {
-            Some(layers) if self.entries.len() > 0 => self.paint_layered(cx, painter, layers),
-            _ => self.paint_flat(cx, painter),
+        if self.entries.len() == 0 {
+            return self.paint_flat(cx, painter);
         }
+        cx.scrolling(
+            painter,
+            |cx, painter, layers| self.paint_layered(cx, painter, layers),
+            |cx, painter| self.paint_flat(cx, painter),
+        );
     }
 
     fn focus(&self) -> Focus {

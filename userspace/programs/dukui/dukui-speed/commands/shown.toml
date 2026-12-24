@@ -1,0 +1,15 @@
+format = 1
+prefix = "shown"
+
+[commands.tab]
+description = "Shows a tab."
+args = [{ name = "value", type = "which" }]
+value = "value"
+
+[commands.full-screen]
+description = "Fills the screen, or stops filling it."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[types.which]
+variants = ["first", "second"]
