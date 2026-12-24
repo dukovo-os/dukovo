@@ -44,6 +44,8 @@ pub(crate) fn carried(atlas: &Atlas, list: ListId, keys: &Keys<Name>) -> DragDat
     let may_leave = listed.rows().is_none_or(|rows| rows.may().change);
     let dragged = Dragged::new(paths.clone(), may_leave, common.places());
     let files = DragData::files(paths.iter().map(FileRef::at));
+    // What takes no files, as a terminal, takes their paths.
+    let files = files.and(DragData::text(paths.join("\n")));
     let files = if dragged.is_on_main_disk(common.places()) { files.on_main_disk() } else { files };
     common.drags(dragged);
     files.and(DragData::own(paths))

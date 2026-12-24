@@ -17,12 +17,13 @@ use file_kit::menus::Does;
 use file_kit::opening;
 use file_kit::places::Places;
 use file_kit::work::{Docd, Failure, JobsNews, Starts, words};
-use file_work::apps::{Open, Opens, Start, With};
+use file_work::apps::{Open, Opens, Recent, Start, With};
 use file_work::ask::Saying;
 use notifications::Request;
 use window_protocols::shell::{How, Progress};
 
 use super::{Desk, DeskCommand, Follows};
+use crate::files::recent::RecentFiles;
 use crate::files::work::Watch;
 use crate::files::{ATLAS, room};
 use crate::notes::{Notes, NotesCommand};
@@ -51,6 +52,14 @@ pub enum WorkCommand {
     Open(Vec<String>, Option<With>),
     /// docd handed them to the apps, or did not.
     Opened(Result<Opens, Failure>),
+    /// The files that were used last, from docd.
+    Used(Vec<Recent>),
+    /// Those of them that are there.
+    Recent(RecentFiles),
+    /// Take this file off that list.
+    Forget(String),
+    /// docd did, or did not, and why.
+    Forgot(Result<(), Failure>),
     /// Atlas starts with these words of its command line.
     Atlas(Vec<String>),
     /// It did, or did not, and why.
@@ -154,6 +163,23 @@ impl Desk {
                 let page = format!("{CHOOSER}/{number}");
                 self.launch(ATLAS, Some(page), None, How::Person, cx);
             }
+            WorkCommand::Starts(Starts::Recents) => self.read_recent(cx),
+            WorkCommand::Used(used) => {
+                let home = self.places.home.clone();
+                cx.spawn_blocking(
+                    move || RecentFiles::read(used, &home),
+                    |recent| DeskCommand::Work(WorkCommand::Recent(recent)),
+                )
+                .latest("recent-files");
+            }
+            WorkCommand::Recent(recent) => self.lists.recent = recent,
+            WorkCommand::Forget(path) => {
+                let docd = self.work.docd.clone();
+                cx.spawn(async move { docd.forget(vec![path]).await }, |done| {
+                    DeskCommand::Work(WorkCommand::Forgot(done))
+                });
+            }
+            WorkCommand::Forgot(Ok(())) => {}
             WorkCommand::Starts(Starts::App(start)) => {
                 let app = launcher_of(&start.with);
                 self.history.starting(&app, &self.list.windows, self.now);
@@ -186,7 +212,7 @@ impl Desk {
                     self.work_command(atlas, cx);
                 }
             }
-            WorkCommand::Opened(Err(why)) => {
+            WorkCommand::Opened(Err(why)) | WorkCommand::Forgot(Err(why)) => {
                 if let Some(places) = self.file_places() {
                     self.refused(words::refused(&why, &places));
                 }
@@ -216,6 +242,19 @@ impl Desk {
             docd.say(job, saying).await.map_err(|failure| words::refused(&failure, &places))
         };
         cx.spawn(say, DeskCommand::Done);
+    }
+
+    /// Asks docd for the files that were used last.
+    pub(super) fn read_recent(&self, cx: &mut ModelCx<Desk>) {
+        if self.follows != Follows::TheSystem {
+            return;
+        }
+        let docd = self.work.docd.clone();
+        // With no docd there is no list either, and it says when it is there.
+        cx.spawn(async move { docd.recent().await.unwrap_or_default() }, |used| {
+            DeskCommand::Work(WorkCommand::Used(used))
+        })
+        .latest("recent");
     }
 
     /// What the desk follows for the work: docd's jobs and what docd has it

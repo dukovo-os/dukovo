@@ -411,7 +411,10 @@ nothing matches, the menu says *Nothing here is called that.*
 # THE DESKTOP
 
 Under the windows, icons stand on the main screen, or on every screen
-(*desktop.json*(5), _icons_). At first they are Settings and Terminal.
+(*desktop.json*(5), _icons_). At first they are the Trash, Settings and
+Terminal, and what is in the person's Desktop folder. Computer, Home and the
+drives that are plugged in stand there too where *settings*(1), page _Desktop_,
+says so.
 An icon is a picture over its name, in a cell of a grid that fills from
 the top corner where reading starts, down and then across. A name over a
 bright part of the wallpaper has a dark shade behind it.
@@ -423,7 +426,18 @@ touches, and a press on an empty place chooses nothing. What is chosen
 shows fainter while a window has the keyboard. A dragged icon takes the
 other chosen ones with it, and *Esc* puts them back. An app is dragged
 from the Super menu or the taskbar to where it is to stand, and an icon
-dragged onto the taskbar is pinned there.
+of an app dragged onto the taskbar is pinned there.
+
+The files of the Desktop folder are files as in Atlas (*atlas*(1)): what is done
+to them is *docd*(8)'s work, and *Ctrl+Z* undoes it. Each stands in the next
+free place when it comes, and keeps its place through a new name. They are
+dragged and pasted between the desktop, Atlas and the windows of apps. A file
+dropped on an app's icon, or on its button on the taskbar, opens with that app; on
+a folder or a drive it goes there, and on the Trash into it. When not all fit,
+the last place says how many more there are, and opens the folder. A drag that
+rests on a button of the taskbar for 600 ms brings the app's window to the
+front, or shows the previews of several, and one that rests on a preview brings
+that window.
 
 *Super+D* gives the desktop of the screen the keyboard. The arrows move
 by the grid, *Home* and *End* go to the first and last icon, and typed
@@ -433,7 +447,8 @@ or lets go the one with the keyboard, and *Ctrl+A* chooses all. *Alt* with
 an arrow moves that icon, with the other chosen ones if it is chosen, one
 place at a time. *Enter* opens, *F2* types a new name in place, which *Enter*
 keeps and *Esc* leaves, an empty one giving the app's own back. *Delete*
-takes the chosen icons off the desktop, and the app stays installed;
+moves chosen files to the Trash and
+takes the other chosen icons off the desktop, where the app stays installed;
 for 10 seconds a line offers *Undo*, as *Ctrl+Z* does. *Alt+Enter* shows
 *App details*. A screen without icons hands *Super+D*'s keyboard to the one
 that has them.
@@ -462,6 +477,9 @@ keyboard, shows a menu. A line that cannot be done is left out.
   Trash...*, under *Tasks*; and *New window* with the other lines of a
   button. The favorites are the sidebar's of its windows
   (*files.json*(5)).
+- The button of an app that opens files: the last files that it had, under
+  *Recent*, each with *Remove from this list* in a menu of its own, unless
+  _super_menu.show_recent_ of *desktop.json*(5) is *false*.
 - An empty part of the taskbar: *See every window*; *Show the desktop*;
   *Arrange the windows*, with the layouts that suit the screen
   (*SNAPPING*). One lays the windows that show there into its zones, the
@@ -503,11 +521,14 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - An icon on the desktop: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the taskbar and the Super menu; *Rename*;
   *Remove from the desktop*; *App details*. With several chosen: *Open*,
-  the pins, and *Remove from the desktop*.
+  the pins, and *Remove from the desktop*. A file has the menu that it has in
+  Atlas, and so has a drive. The Trash has *Open*, *Empty the Trash...* and
+  *Remove from the desktop*.
 - The empty desktop: *View*, with *Large icons*, *Medium icons*, *Small
   icons*, *Line up on a grid*, *Arrange by itself* and *Show icons on the
-  desktop*; *Sort by*, with *Name* and *Kind*; *New*, with *App or
-  program...*; *Open in Terminal*; *Change wallpaper...*, *Display
+  desktop*; *Sort by*, with *Name*, *Date changed*, *Kind* and *Size*; *New*,
+  with *Folder*, the templates and *App or program...*; *Paste*; *Undo*;
+  *Open in Terminal*; *Change wallpaper...*, *Display
   settings*, *Desktop settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an

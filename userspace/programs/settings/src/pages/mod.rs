@@ -12,13 +12,13 @@
 //! `settings --search-list` prints for `search.json`. The tests of this
 //! module hold it to all of that.
 
-use std::path::Path;
+use std::fmt;
+use std::sync::Arc;
 
-use ::notifications::Change;
 use dukui::{Text, t};
 use serde_json::Value;
 
-use crate::key::Key;
+use crate::key::{Files, Key};
 use crate::rows::Row;
 
 pub(crate) mod accessibility;
@@ -27,6 +27,7 @@ mod atlas;
 mod clipboard;
 mod colors;
 mod date_time;
+mod defaults;
 mod desktop;
 mod display;
 mod keyboard;
@@ -58,6 +59,7 @@ pub const PAGES: &[Page] = &[
     keyboard::PAGE,
     shortcuts::PAGE,
     atlas::PAGE,
+    defaults::PAGE,
     startup::PAGE,
     added::PAGE,
     date_time::PAGE,
@@ -160,13 +162,45 @@ pub struct Page {
 /// What of a page another program keeps.
 #[derive(Clone, Copy)]
 pub struct Elsewhere {
-    /// The words of the box that has what the person made put back too.
-    pub too: fn() -> Text,
-    /// Puts it back through the socket given, with what the person made if
+    /// Whether some of it is what the person made, which stays unless they
+    /// tick a box: whether that is put back too is asked first.
+    pub asks: bool,
+    /// Puts it back at the programs of `Files`, with what the person made if
     /// the box is ticked, and gives what undoes it.
-    pub put_back: fn(&Path, bool) -> Result<Vec<Change>, Text>,
-    /// Makes those changes.
-    pub undo: fn(&Path, Vec<Change>) -> Result<(), Text>,
+    pub put_back: fn(&Files, bool) -> Result<Undoes, Text>,
+}
+
+/// What undoes a change that was made at another program.
+#[derive(Clone)]
+pub struct Undoes(Arc<dyn Fn() -> Result<(), Text> + Send + Sync>);
+
+impl Undoes {
+    /// What `undo` does, which waits for the other program.
+    #[must_use]
+    pub fn by(undo: impl Fn() -> Result<(), Text> + Send + Sync + 'static) -> Undoes {
+        Undoes(Arc::new(undo))
+    }
+
+    /// Undoes it.
+    ///
+    /// # Errors
+    ///
+    /// Why the other program did not.
+    pub fn undo(&self) -> Result<(), Text> {
+        (self.0)()
+    }
+}
+
+impl PartialEq for Undoes {
+    fn eq(&self, other: &Undoes) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Debug for Undoes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Undoes")
+    }
 }
 
 impl Page {

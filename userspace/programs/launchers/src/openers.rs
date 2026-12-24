@@ -32,6 +32,10 @@ const KINDS_MAX: usize = 1 << 13;
 /// The most apps for one kind.
 const OPENERS_MAX: usize = 1 << 10;
 
+/// The most kinds of one [`choose_request`].
+pub const CHOSEN_MAX: usize = 24;
+const _: () = assert!((CHOSEN_MAX + 2) * (TYPE_MAX + 1) <= LINE_MAX);
+
 /// The most characters of a key.
 const KEY_MAX: usize = 100;
 
@@ -150,16 +154,25 @@ pub fn all_request(at: At) -> String {
     format!("openers\t{}\n", at.word())
 }
 
-/// The request that has the app `launcher` open `kind` by itself, or with
-/// none takes back what was chosen, for `everyone` or the person who asks,
-/// with its newline.
+/// The request that has the app `launcher` open `kinds` by itself, or with
+/// none takes back what was chosen for them, for `everyone` or the person
+/// who asks, with its newline. There are at most [`CHOSEN_MAX`].
 #[must_use]
-pub fn choose_request(kind: &str, launcher: Option<&str>, everyone: bool) -> String {
+pub fn choose_request(
+    kinds: &[impl AsRef<str>],
+    launcher: Option<&str>,
+    everyone: bool,
+) -> String {
     let whose = if everyone { "everyone" } else { "me" };
-    launcher.map_or_else(
-        || format!("unchoose\t{whose}\t{kind}\n"),
-        |launcher| format!("choose\t{whose}\t{kind}\t{launcher}\n"),
-    )
+    let mut request = launcher.map_or_else(
+        || format!("unchoose\t{whose}"),
+        |launcher| format!("choose\t{whose}\t{launcher}"),
+    );
+    for kind in kinds {
+        request.push('\t');
+        request += kind.as_ref();
+    }
+    request + "\n"
 }
 
 /// Checks a kind: a media type or the scheme of a link.
@@ -358,14 +371,14 @@ mod tests {
             request("text/plain", Some("sea\n.odd"), At::Desktop),
             request("mailto", None, At::Console),
             all_request(At::Desktop),
-            choose_request("text/plain", Some("nano"), false),
-            choose_request("https", None, true),
+            choose_request(&["text/plain", "text/csv"], Some("nano"), false),
+            choose_request(&["https"], None, true),
         ];
         let lines = [
             "openers\tdesktop\ttext/plain\tsea.odd\n",
             "openers\tconsole\tmailto\t\n",
             "openers\tdesktop\n",
-            "choose\tme\ttext/plain\tnano\n",
+            "choose\tme\tnano\ttext/plain\ttext/csv\n",
             "unchoose\teveryone\thttps\n",
         ];
         assert_eq!(asked, lines);

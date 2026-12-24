@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sysapi::deadline::Deadline;
 
-use super::{At, Openers, all_request, choose_request, read};
+use super::{At, CHOSEN_MAX, Openers, all_request, choose_request, read};
 
 /// Where bundled answers.
 pub const SOCKET: &str = "/system/live/bundled/socket";
@@ -34,23 +34,31 @@ pub fn all(socket: &Path) -> io::Result<Vec<Openers>> {
     read(&mut asked(&stream, &all_request(At::Desktop))?)
 }
 
-/// Has bundled at `socket` keep that the app `launcher` opens `kind` by
+/// Has bundled at `socket` keep that the app `launcher` opens `kinds` by
 /// itself for the person who asks, or with none forget what they chose.
+/// Each [`CHOSEN_MAX`] of them are kept together.
 ///
 /// # Errors
 ///
 /// As [`all`], and why bundled does not keep it.
-pub fn choose(socket: &Path, kind: &str, launcher: Option<&str>) -> io::Result<()> {
-    let stream = UnixStream::connect(socket)?;
-    let answer = asked(&stream, &choose_request(kind, launcher, false))?;
-    let mut line = String::new();
-    answer.take(LINE_MOST).read_line(&mut line)?;
-    let line = line.trim_end_matches('\n');
-    match line.split_once(' ').unwrap_or((line, "")) {
-        ("ok", _) => Ok(()),
-        ("error", why) => Err(io::Error::other(why.to_owned())),
-        _ => Err(io::ErrorKind::InvalidData.into()),
+pub fn choose(
+    socket: &Path,
+    kinds: &[impl AsRef<str>],
+    launcher: Option<&str>,
+) -> io::Result<()> {
+    for kinds in kinds.chunks(CHOSEN_MAX) {
+        let stream = UnixStream::connect(socket)?;
+        let answer = asked(&stream, &choose_request(kinds, launcher, false))?;
+        let mut line = String::new();
+        answer.take(LINE_MOST).read_line(&mut line)?;
+        let line = line.trim_end_matches('\n');
+        match line.split_once(' ').unwrap_or((line, "")) {
+            ("ok", _) => {}
+            ("error", why) => return Err(io::Error::other(why.to_owned())),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
     }
+    Ok(())
 }
 
 /// The answer to `request` of the bundled at the other end of `stream`.
@@ -111,12 +119,12 @@ mod tests {
     #[test]
     fn a_choice_is_kept_or_bundled_says_why_not() {
         let (socket, heard) = bundled("ok", b"ok Draw opens PNG pictures now\n".to_vec());
-        choose(&socket, "image/png", Some("org.example.draw/main")).unwrap();
+        choose(&socket, &["image/png"], Some("org.example.draw/main")).unwrap();
         assert!(heard.join().unwrap().contains("org.example.draw/main"));
         let (socket, _heard) = bundled("error", b"error there is no such app\n".to_vec());
-        let why = choose(&socket, "image/png", None).unwrap_err();
+        let why = choose(&socket, &["image/png"], None).unwrap_err();
         assert_eq!(why.to_string(), "there is no such app");
         let (socket, _heard) = bundled("odd", b"hello\n".to_vec());
-        assert!(choose(&socket, "image/png", None).is_err());
+        assert!(choose(&socket, &["image/png"], None).is_err());
     }
 }

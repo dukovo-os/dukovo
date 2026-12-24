@@ -28,7 +28,6 @@ Each is one JSON object, which has no comments:
 {
   "open_at": "home",
   "new_in": "tab",
-  "one_press": false,
   "tab_row": false,
   "view": {
     "default": "details",
@@ -70,9 +69,6 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	Where a folder opens that another program shows: *"tab"*, in a tab
 	of the window that is open, or *"window"*, in one of its own.
 	*"tab"* as built.
-
-*one_press*
-	Whether one press opens a file, and not two. *false* as built.
 
 *tab_row*
 	Whether the row of tabs shows with a single tab, too. *false* as

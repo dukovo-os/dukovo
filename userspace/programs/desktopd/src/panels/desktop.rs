@@ -36,6 +36,7 @@ use file_kit::list::{Folder, News};
 use file_kit::names::Name;
 use file_kit::paste::Came;
 use file_kit::work::{Step, Working};
+use settings_file::desktop::Sort;
 
 use self::drag::{Asked, Moved};
 use self::files::{Landing, Made};
@@ -185,6 +186,8 @@ pub(super) struct Desktop {
     in_window: bool,
     /// The Desktop folder, while its files show here.
     folder: Option<Folder>,
+    /// The order that the settings had last.
+    sort: Option<Sort>,
     /// The files whose facts were asked for: those that show.
     asked_for: Vec<Name>,
     /// The work on files that was asked for here.
@@ -209,6 +212,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         moving: None,
         in_window: false,
         folder: None,
+        sort: None,
         asked_for: Vec::new(),
         working: Working::default(),
         landing: None,

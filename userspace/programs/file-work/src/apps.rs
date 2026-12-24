@@ -132,7 +132,8 @@ pub enum Manage {
     },
     /// The desktop is there, and starts what is asked for: an
     /// [`Answer::Start`] or [`Answer::Chooser`] for each, until the request
-    /// is closed. The last program that asked this is the desktop.
+    /// is closed. [`Answer::Recents`] says at the start, and whenever the
+    /// list of recent files changed, that it is to be asked for. The last program that asked this is the desktop.
     Desktop,
     /// The chooser with this number, which the desktop started, is there:
     /// answered with [`Answer::Choosing`]. The person chose nothing if the
@@ -333,6 +334,8 @@ pub enum Answer {
     Start(Start),
     /// Start the chooser with this number.
     Chooser(u64),
+    /// The list of recent files is another than before.
+    Recents,
     /// What the person is to choose there. [`Answer::Ok`] follows when the
     /// program that asked no longer waits, and the chooser closes.
     Choosing(Box<Choosing>),

@@ -385,21 +385,22 @@ fn is_trusted(stream: &UnixStream, uid: u32) -> bool {
     lineage::of(stream).is_ok_and(|of| is_the_persons(&of, uid, &PERSONS.map(file), file(STARTER)))
 }
 
-/// `choose` and `unchoose`: has the app `launcher` open `kind` by itself, or
-/// with none takes back what was chosen, for `asker` or for `everyone`.
+/// `choose` and `unchoose`: has the app `launcher` open `kinds` by itself, or
+/// with none takes back what was chosen, for `asker` or for `everyone`. All
+/// of them are kept, or none.
 ///
-/// Taking back needs no question: what opens the kind then is what would
-/// have without the choice.
+/// Taking back needs no question: what opens a kind then is what would have
+/// without the choice.
 ///
 /// # Errors
 ///
-/// What the person is told: the app does not open the kind, they said no, or
-/// nobody can ask them.
+/// What the person is told: the app does not open one of the kinds, they
+/// said no, or nobody can ask them.
 pub(super) fn choose(
     shared: &Shared,
     stream: &UnixStream,
     asker: u32,
-    (kind, launcher): (&str, Option<&str>),
+    (kinds, launcher): (&[String], Option<&str>),
     everyone: bool,
 ) -> Result<String, String> {
     if everyone && asker != 0 {
@@ -411,33 +412,42 @@ pub(super) fn choose(
     let bundles = bundles(shared, (!everyone).then_some(asker));
     let apps = Apps::new(file_types::system(), system(), &bundles);
     let Some(launcher) = launcher else {
-        // The app that brought the kind may be gone.
-        let (kind, words) = apps.named(kind).unwrap_or_else(|_| (kind.to_owned(), kind.to_owned()));
-        let taken = |choices: &mut Choices| choices.take_back(&kind).is_some();
+        // The app that brought a kind may be gone.
+        let named =
+            |kind: &String| apps.named(kind).unwrap_or_else(|_| (kind.clone(), kind.clone()));
+        let (kinds, words): (Vec<String>, Vec<String>) = kinds.iter().map(named).unzip();
+        let taken = |choices: &mut Choices| {
+            kinds.iter().fold(false, |taken, kind| choices.take_back(kind).is_some() || taken)
+        };
         if everyone {
             shared.openers.change_everyones(|choices| Ok(taken(choices)))?;
         } else {
             shared.openers.change(|uid| uid == asker, false, taken)?;
         }
-        audit!("nothing is chosen for {whom} to open {kind}");
-        return Ok(format!("no app is chosen for {words}"));
+        audit!("nothing is chosen for {whom} to open {}", kinds.join(", "));
+        return Ok(format!("no app is chosen for {}", some_of(&words, "kind")));
     };
     let (mine, everyones) = (shared.openers.mine(asker), shared.openers.everyones());
-    let to_open = apps.choice((kind, launcher), &mine, &everyones)?;
+    let to_open = kinds.iter().map(|kind| apps.choice((kind, launcher), &mine, &everyones));
+    let to_open: Vec<ToOpen<'_>> = to_open.collect::<Result<_, _>>()?;
+    let app = to_open.first().ok_or("there is no kind to choose it for")?.app;
     if !everyone && asker != 0 && !is_trusted(stream, asker) {
         let at = asked_at(stream, asker);
-        let text = question(to_open.app, std::slice::from_ref(&to_open));
+        let text = question(app, &to_open);
         yes(at.as_ref(), asker, &text)?;
     }
-    let ToOpen { kind, words, app, .. } = to_open;
-    let choose = |choices: &mut Choices| choices.choose(&kind, app, now());
+    let choose = |choices: &mut Choices| {
+        to_open.iter().try_for_each(|to_open| choices.choose(&to_open.kind, app, now()))
+    };
     if everyone {
         shared.openers.change_everyones(|choices| choose(choices).map(|()| true))?;
     } else {
         shared.openers.change_mine(asker, choose)?;
     }
-    audit!("{launcher} is chosen for {whom} to open {kind}");
-    Ok(format!("{} opens {words}", app.name))
+    let names: Vec<&str> = to_open.iter().map(|to_open| to_open.kind.as_str()).collect();
+    audit!("{launcher} is chosen for {whom} to open {}", names.join(", "));
+    let words: Vec<&str> = to_open.iter().map(|to_open| to_open.words.as_str()).collect();
+    Ok(format!("{} opens {}", app.name, some_of(&words, "kind")))
 }
 
 /// What the person is asked: whether `app` is to open what `all` say. The
@@ -462,9 +472,9 @@ fn question(app: &App, all: &[ToOpen<'_>]) -> String {
 
 /// The first few of `names`, and how many more there are of what `one` is
 /// called: "A, B, C and 2 more kinds".
-fn some_of(names: &[&str], one: &str) -> String {
-    let shown: Vec<String> =
-        names.iter().take(NAMES_SHOWN).map(|name| sheet::shown(name, NAME_SHOWN)).collect();
+fn some_of(names: &[impl AsRef<str>], one: &str) -> String {
+    let shown = names.iter().take(NAMES_SHOWN);
+    let shown: Vec<String> = shown.map(|name| sheet::shown(name.as_ref(), NAME_SHOWN)).collect();
     let more = match names.len().saturating_sub(NAMES_SHOWN) {
         0 => String::new(),
         1 => format!(" and 1 more {one}"),

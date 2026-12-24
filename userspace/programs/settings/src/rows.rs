@@ -337,7 +337,8 @@ impl Row {
         Row { unsaid: true, ..self.dimmed(why) }
     }
 
-    /// A note or a link that stands in the column of the controls.
+    /// A note, a link or an element of the page's own that stands in the
+    /// column of the controls.
     #[must_use]
     pub fn beside(self) -> Row {
         Row { beside: true, ..self }
@@ -608,7 +609,7 @@ impl Row {
                     own
                 };
                 return match &self.label {
-                    None => own,
+                    None => self.placed(own),
                     Some(label) => labeled_at_the_top(label, own),
                 };
             }

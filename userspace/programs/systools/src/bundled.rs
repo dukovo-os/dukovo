@@ -5950,8 +5950,8 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             }
             Err(why) => Err(why),
         },
-        Ok(Request::Choose { kind, launcher, everyone }) => {
-            let what = (kind.as_str(), launcher.as_deref());
+        Ok(Request::Choose { kinds, launcher, everyone }) => {
+            let what = (kinds.as_slice(), launcher.as_deref());
             openers::choose(shared, &connection.stream, asker, what, everyone)
         }
         Ok(Request::Home { uid }) if asker == 0 => {

@@ -283,6 +283,8 @@ spread-chosen = { $found }, Enter shows { $window }
 no-windows = No windows are open
 # Over what an app offers, in the menu of its button on the taskbar.
 tasks = Tasks
+# A file in the menu of an app that had two of the same name lately.
+recent-file-in = { $file } in { $folder }
 # The list of the file manager's button on the taskbar.
 pinned-folders = Pinned
 recent-folders = Recent folders
@@ -369,7 +371,6 @@ look-through = Rest here to look through
 notification-settings = Notification settings
 desktop-list = Desktop
 removed-from-desktop = Removed from the desktop
-and-more = and { $count } more
 atlas-not-started = Atlas could not be started: { $why }
 removed-said = Removed from the desktop. Press Ctrl+Z to undo.
 choose-an-app = Choose an app
@@ -532,6 +533,8 @@ result-setting = { $name }, in Settings
 ## Edit this menu
 
 edit-menu = Edit this menu
+# One line that stands for the files that whichever app had last.
+recent-files = Recent files
 # One line that stands for the tasks of whichever app.
 own-tasks = The app's own tasks
 line-shown = shown

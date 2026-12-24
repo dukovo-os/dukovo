@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::collections::BTreeMap;
+use std::fs;
 
 use file_kit::menus::Around;
 use file_kit::places::{Places, Where};
 use file_kit::views;
+use file_work::apps::Recent;
+use file_work::plan::Moment;
 use launchers::{Launcher, System, Task};
 use notifications::ROOT;
 use settings_file::desktop::Whose;
@@ -14,6 +17,8 @@ use window_protocols::shell::ScreenId;
 
 use super::desktop::{ground, icon};
 use super::*;
+use crate::files::recent::RecentFiles;
+use crate::scratch;
 use crate::taskbar::{History, Inputs, buttons};
 use crate::text::Language;
 use crate::text::english;
@@ -361,7 +366,7 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
             administrator: true,
         };
         let list = buttons(&inputs, &[(ScreenId(1), 0)]);
-        button(&list[0], &apps, &Desktop::default(), &Folders::default(), rules())
+        button(&list[0], &apps, &Desktop::default(), &Lists::default(), rules())
     };
     let menu = menu_of(Some("a/x"), 3);
     assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "close", "-", "edit-menu"]);
@@ -832,13 +837,13 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
         administrator: true,
     };
     let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
-    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
+    let menu = button(&pinned[0], &apps, &desktop, &Lists::default(), rules());
     assert!(!ids(&menu).contains(&"run-as-administrator"));
     let asks = found(&menu, "task:administrator");
     assert_eq!(asks.icon, Some(Icon::Set("shield")));
     assert!(matches!(&asks.action, Some(Action::Start { how: How::Administrator, .. })));
     let standard = Rules { administrator: false, ..rules() };
-    let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), standard);
+    let menu = button(&pinned[0], &apps, &desktop, &Lists::default(), standard);
     assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
 }
 
@@ -877,7 +882,7 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
         administrator: true,
     };
     let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
-    let list = |desktop| button(&pinned[0], &apps, desktop, &Folders::default(), rules());
+    let list = |desktop| button(&pinned[0], &apps, desktop, &Lists::default(), rules());
     let menu = list(&desktop);
     assert_eq!(tasks_of(&menu), ["work", "empty-trash"]);
     assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "edit-menu"]);
@@ -887,6 +892,56 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
     let menu = list(&without);
     assert!(!menu.iter().any(|entry| matches!(entry, Entry::Heading(_))));
     assert_eq!(ids(&menu), ["open", "pin-taskbar", "details", "-", "edit-menu"]);
+}
+
+#[test]
+fn an_app_s_files_and_tasks_are_taken_out_of_its_menu_each_with_their_heading() {
+    let home = scratch::folder("menu-recent");
+    let path = home.join("plan.txt").to_str().unwrap().to_owned();
+    fs::write(&path, "").unwrap();
+    let app = Some("a/x".into());
+    let recent = vec![Recent { path: path.clone(), at: Moment::default(), times: 1, app }];
+    let lists = Lists { recent: RecentFiles::read(recent, &home), ..Lists::default() };
+    let apps = apps();
+    let pins = vec!["a/x".to_owned()];
+    let history = History::default();
+    let inputs = Inputs {
+        pins: &pins,
+        apps: &apps,
+        windows: &[],
+        history: &history,
+        work: None,
+        administrator: false,
+    };
+    let pinned = buttons(&inputs, &[(ScreenId(1), 0)]);
+    let headings = |hidden: &[&str]| {
+        let mut desktop = Desktop::default();
+        let hidden = hidden.iter().map(|&word| word.to_owned()).collect();
+        desktop.hidden_lines.insert("app".into(), hidden);
+        let menu = button(&pinned[0], &apps, &desktop, &lists, rules());
+        let headings = menu.iter().filter_map(|entry| match entry {
+            Entry::Heading(words) => Some(english(words)),
+            _ => None,
+        });
+        (headings.collect::<Vec<_>>(), menu)
+    };
+    let (both, menu) = headings(&[]);
+    assert_eq!(both, ["Recent", "Tasks"]);
+    let line = found(&menu, &format!("recent:{path}"));
+    let open = Action::File(FileAct::Open(path.clone(), "a/x".into()));
+    assert_eq!((english(&line.words), &line.action), ("plan.txt".into(), &Some(open)));
+    let forget = found(&line.submenu, "forget-file");
+    assert_eq!(forget.action, Some(Action::File(FileAct::Forget(path))));
+    let Some(Entry::Line(edit)) = menu.last() else { panic!("{menu:?}") };
+    let Some(Action::Edit(_, lines)) = &edit.action else { panic!("{edit:?}") };
+    assert!(
+        lines
+            .iter()
+            .any(|its| (&*its.word, english(&its.words)) == ("recent", "Recent files".into()))
+    );
+    assert_eq!(headings(&["recent"]).0, ["Tasks"]);
+    assert_eq!(headings(&["tasks"]).0, ["Recent"]);
+    assert!(headings(&["recent", "tasks"]).0.is_empty());
 }
 
 #[test]

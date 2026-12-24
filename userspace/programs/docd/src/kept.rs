@@ -92,8 +92,15 @@ impl Kept {
         serde_json::from_slice(&text).unwrap_or_default()
     }
 
-    /// Writes down what `changed` says, until it says that docd ends.
-    pub fn write_down(&self, hands: &Hands, recents: &Recents, changed: &Receiver<Changed>) {
+    /// Writes down what `changed` says, until it says that docd ends. `used`
+    /// is called each time that the files used lately are others.
+    pub fn write_down(
+        &self,
+        hands: &Hands,
+        recents: &Recents,
+        changed: &Receiver<Changed>,
+        used: impl Fn(),
+    ) {
         while let Ok(first) = changed.recv() {
             // What changed ten times since is written once.
             let all: BTreeSet<Changed> = std::iter::once(first).chain(changed.try_iter()).collect();
@@ -101,6 +108,7 @@ impl Kept {
                 let written = match what {
                     Changed::Hands(key) => self.write_hands(key, hands),
                     Changed::Recent => {
+                        used();
                         make(&self.0).and_then(|()| write(&self.recent_file(), &recents.to_write()))
                     }
                     Changed::End => return,
@@ -162,6 +170,7 @@ pub fn write(path: &Path, what: &impl Serialize) -> io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
@@ -218,7 +227,9 @@ pub(crate) mod tests {
         }
         recents.used(&["/home/a.txt".into()], None, used);
         changed.send(Changed::End).unwrap();
-        kept.write_down(&hands, &recents, &hears);
+        let told = Cell::new(0);
+        kept.write_down(&hands, &recents, &hears, || told.set(told.get() + 1));
+        assert_eq!(told.get(), 1);
 
         fs::write(kept.handed().join("bad.json"), "{").unwrap();
         let (changed, _hears) = channel();

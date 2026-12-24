@@ -5,7 +5,7 @@ docd(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-docd - a person's file service
+docd - a person's file service, for their programs and apps
 
 # SYNOPSIS
 
@@ -28,6 +28,38 @@ them. Jobs on different disks run side by side. Of those that share a disk the
 one asked for first goes first; another begins at once all the same and is
 paused after a second, so that a small job never waits for a large one. 32
 run at once at the most.
+
+# FILES IN THE HANDS OF APPS
+
+An app in a sandbox comes to docd by a socket of its own,
+_/system/live/authd/files/NUMBER/apps_, the only one in its view. docd learns
+from the kernel and *bundled*(8) which app it is, and answers it about nothing
+but what the person put into its hands (ADR 1221): what they chose for it in
+Atlas's chooser, opened with it, or dropped or pasted there.
+
+It finds such a file at _/documents/7/NAME_, where 7 is a number that is that
+app's alone, and reads and saves it there as any other file (ADR 1225). A new
+version of a file is put in place of the old one whole, with the old one's
+rights and where it came from. An app that may only read gets an error when it
+writes. A folder that was handed over is there with all in it, but for links
+that lead out of it and for what programs keep in the person's home, such as
+_~/.ssh_.
+
+What an app has in its hands it keeps, over restarts too, until the person takes
+it back in *settings*(1), on the page *Default apps*. That works at once,
+but for what the app has open to read. At most 1,000 files and folders are kept
+for each app, and the one that was used longest ago goes first.
+
+Files on their way from one program to another, by a drag or the clipboard, go
+by a ticket: a word that nobody can guess, good for one use within 30 seconds
+(ADR 1227).
+
+# FILES USED LAST
+
+docd notes which files were opened or saved, by whichever program, at most
+1,000. The menu of an app's button on the taskbar shows its last ones. The list
+stays on this computer. With *super_menu.show_recent* of *desktop.json*(5)
+*false* docd notes nothing and forgets what it noted.
 
 # UNDO
 
@@ -61,6 +93,12 @@ _~/.local/state/files/jobs/_
 _~/.local/state/files/trash.json_
 	Since when each file has been in the Trash.
 
+_~/.local/state/files/handed_
+	What each app has in its hands.
+
+_~/.local/state/files/recent.json_
+	The files used last.
+
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the
@@ -68,4 +106,5 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*file-job*(8), *files.json*(5), *authd*(8), *timed*(8)
+*atlas*(1), *open*(1), *file-job*(8), *files.json*(5), *authd*(8), *bundled*(8),
+*timed*(8)

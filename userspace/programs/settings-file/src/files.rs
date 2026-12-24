@@ -191,8 +191,6 @@ pub struct Files {
     pub open_at: OpenAt,
     /// `new_in`.
     pub new_in: NewIn,
-    /// `one_press`: whether one press opens, and not two.
-    pub one_press: bool,
     /// `tab_row`: whether the row of tabs shows with one tab, too.
     pub tab_row: bool,
     /// `view`.
@@ -227,7 +225,6 @@ impl Default for Files {
         Files {
             open_at: OpenAt::Home,
             new_in: NewIn::Tab,
-            one_press: false,
             tab_row: false,
             view: View::default(),
             folders_first: true,
@@ -256,7 +253,6 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     ("new_in", |set, file, key, value| {
         put(&mut set.new_in, file.word(key, value, &NewIn::WORDS));
     }),
-    ("one_press", |set, file, key, value| put(&mut set.one_press, file.flag(key, value))),
     ("tab_row", |set, file, key, value| put(&mut set.tab_row, file.flag(key, value))),
     ("view.default", |set, file, key, value| {
         put(&mut set.view.default, file.word(key, value, &Look::WORDS));
@@ -507,7 +503,6 @@ mod tests {
         let person = json!({
             "open_at": "/home/dana/work",
             "new_in": "window",
-            "one_press": true,
             "tab_row": true,
             "view": {"default": "tiles", "same": true},
             "folders_first": false,
@@ -533,7 +528,6 @@ mod tests {
         let read = Files {
             open_at: OpenAt::Folder("/home/dana/work".to_owned()),
             new_in: NewIn::Window,
-            one_press: true,
             tab_row: true,
             view: View { default: Look::Tiles, same: true },
             folders_first: false,

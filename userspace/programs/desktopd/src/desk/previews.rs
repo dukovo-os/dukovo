@@ -153,7 +153,12 @@ impl Desk {
     pub(super) fn preview_command(&mut self, command: PreviewCommand, cx: &mut ModelCx<Desk>) {
         let now = self.now;
         let requests = match command {
-            PreviewCommand::Rest(screen, which) => self.rest(screen, which, now),
+            PreviewCommand::Rest(screen, which) => {
+                // A file may be gone by the time that the button's menu
+                // opens, which docd does not say.
+                self.read_recent(cx);
+                self.rest(screen, which, now)
+            }
             PreviewCommand::Unrest => {
                 self.previews.leave_button(now);
                 Vec::new()

@@ -93,6 +93,13 @@ impl World {
         answers.into_iter().map(told).collect()
     }
 
+    /// A desktop comes, which is told at once that there is a list of recent
+    /// files to ask for.
+    fn has_desktop(&mut self) {
+        self.manages(DESKTOP, 1, Manage::Desktop);
+        assert_eq!(self.told_app(DESKTOP, 1), [apps::Answer::Recents]);
+    }
+
     /// The tasks there are since a test looked, by who asked.
     fn tasks(&mut self) -> Vec<(Conn, u32, Task)> {
         let does = std::mem::take(&mut self.does).into_iter();
@@ -136,7 +143,7 @@ const NOT_ITS: [&str; 12] = [
 fn an_app_names_only_what_is_in_its_hands() {
     let mut world = world();
     let mut id = 0;
-    world.manages(DESKTOP, 1, Manage::Desktop);
+    world.has_desktop();
     for path in NOT_ITS {
         let all = || files(&["/documents/2/a.txt", path]);
         let offer = Offer { files: vec![Offered::At(path.into())], change: true };
@@ -303,7 +310,7 @@ fn a_chooser_is_started_by_the_desktop_and_answers_who_asked() {
     let mut world = world();
     world.asks_app(DRAW, 1, apps::Ask::Choose(choose("w")));
     assert_eq!(world.told_app(DRAW, 1), refused(Not::NoDesktop));
-    world.manages(DESKTOP, 1, Manage::Desktop);
+    world.has_desktop();
     let kinds = vec![Kind { name: "Pic\ntures".into(), endings: files(&["png"]) }];
     let folder = Some("/documents/1/work/deep".into());
     let asked =
@@ -344,7 +351,7 @@ fn a_chooser_is_started_by_the_desktop_and_answers_who_asked() {
 fn either_side_ends_a_chooser() {
     let none = || apps::Answer::Handed(Group { rows: Vec::new(), more: false });
     let mut world = world();
-    world.manages(DESKTOP, 1, Manage::Desktop);
+    world.has_desktop();
     let begin = |world: &mut World, id, number| {
         world.asks_app(DRAW, id, apps::Ask::Choose(choose("w")));
         world.manages(ONE, id, Manage::Choosing { chooser: number });
@@ -374,7 +381,7 @@ fn either_side_ends_a_chooser() {
 #[test]
 fn a_chooser_that_makes_no_sense_is_none() {
     let mut world = world();
-    world.manages(DESKTOP, 1, Manage::Desktop);
+    world.has_desktop();
     let kind = |ending: &str| Kind { name: "x".into(), endings: files(&[ending]) };
     for (id, choose) in (1..).zip([
         Choose { how: How::Save("../a".into()), ..choose("w") },
@@ -405,7 +412,7 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
     let two = || files(&["/documents/2/a.txt", "/documents/1/work/x.sh"]);
     world.asks_app(DRAW, 1, apps::Ask::Open { files: two() });
     assert_eq!(world.told_app(DRAW, 1), refused(Not::NoDesktop));
-    world.manages(DESKTOP, 1, Manage::Desktop);
+    world.has_desktop();
     world.asks_app(DRAW, 2, apps::Ask::Open { files: two() });
     let named = |named: &str, name: &str, change| Named {
         named: named.into(),
@@ -493,4 +500,13 @@ fn no_request_names_too_much_or_nothing() {
     assert_eq!(world.answers(DRAW, 9), [Answer::Refused(Refusal::Words)]);
     world.manages(ONE, 1, Manage::Forget { files: files(&["a/../b"]) });
     assert_eq!(world.answers(ONE, 1), [Answer::Refused(Refusal::Words)]);
+}
+
+#[test]
+fn the_desktop_hears_each_time_that_the_files_used_last_are_others() {
+    let mut world = world();
+    world.hears(Heard::Used);
+    world.has_desktop();
+    world.hears(Heard::Used);
+    assert_eq!(world.told_app(DESKTOP, 1), [apps::Answer::Recents]);
 }

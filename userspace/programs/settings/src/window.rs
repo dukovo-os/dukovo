@@ -10,12 +10,11 @@
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
-use notifications::Change;
 
 use crate::key::Key;
 use crate::last::{Last, Remember};
 use crate::look::{Face, Ground, Step, press, title};
-use crate::pages::{Group, PAGES, Page};
+use crate::pages::{Group, PAGES, Page, Undoes};
 use crate::rows::{Owns, Row};
 use crate::search::{Found, found};
 use crate::store::{Store, StoreCommand};
@@ -83,7 +82,7 @@ pub enum WindowCommand {
     AppsToo(bool),
     /// What another program keeps was put back, with what undoes that, or
     /// why it was not.
-    Elsewhere(Result<Vec<Change>, Text>),
+    Elsewhere(Result<Undoes, Text>),
     /// A change of another program's was undone, or why it was not.
     Undone(Result<(), Text>),
     /// Puts the page back, after it asked.
@@ -217,7 +216,7 @@ pub struct Frame {
     /// While it asks how to put the page back, whether the pins go too.
     asks: Option<bool>,
     /// What undoes the last putting back of what another program keeps.
-    undoes: Vec<Change>,
+    undoes: Option<Undoes>,
     /// How many resets the reader was told of.
     said: u64,
     owns: Owns,
@@ -272,7 +271,7 @@ impl Frame {
             lit: None,
             tree: false,
             asks: None,
-            undoes: Vec::new(),
+            undoes: None,
             said: 0,
             owns,
         };
@@ -291,7 +290,7 @@ impl Frame {
         self.asks = None;
         let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
         self.page = page;
-        self.undoes.clear();
+        self.undoes = None;
         cx.send(&self.store, StoreCommand::Settle);
         cx.send(&self.last, Remember::WentTo(id));
     }
@@ -378,23 +377,19 @@ impl Frame {
         let keys = page.home_keys().into_iter().map(|key| (key, stays(key)));
         let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
         let keys = keys.chain(too).collect();
-        let socket = store.computer().notifyd.clone();
+        let at = store.at().clone();
         drop(store);
         cx.send(&self.store, StoreCommand::Reset(keys));
         if let Some(elsewhere) = page.elsewhere {
-            cx.spawn_blocking(
-                move || (elsewhere.put_back)(&socket, pins),
-                WindowCommand::Elsewhere,
-            );
+            cx.spawn_blocking(move || (elsewhere.put_back)(&at, pins), WindowCommand::Elsewhere);
         }
     }
 
     /// Undoes what [`Frame::put_back`] did at another program.
     fn undo_elsewhere(&mut self, cx: &mut Cx<Frame>) {
-        let Some(elsewhere) = self.page.elsewhere else { return };
-        let changes = std::mem::take(&mut self.undoes);
-        let socket = self.store.get().computer().notifyd.clone();
-        cx.spawn_blocking(move || (elsewhere.undo)(&socket, changes), WindowCommand::Undone);
+        if let Some(undoes) = self.undoes.take() {
+            cx.spawn_blocking(move || undoes.undo(), WindowCommand::Undone);
+        }
     }
 
     fn suggestions(frame: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
@@ -485,7 +480,8 @@ impl Frame {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
-        col![trouble, page, Self::foot(&store, !self.page.keys().is_empty())].spacing(0.0)
+        let put_back = !self.page.keys().is_empty() || self.page.elsewhere.is_some();
+        col![trouble, page, Self::foot(&store, put_back)].spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
@@ -621,14 +617,15 @@ impl Component for Frame {
             }
             WindowCommand::Tree(shows) => self.tree = shows,
             WindowCommand::PutBack
-                if self.page.pins.is_empty() && self.page.elsewhere.is_none() =>
+                if self.page.pins.is_empty()
+                    && !self.page.elsewhere.is_some_and(|its| its.asks) =>
             {
                 self.put_back(false, cx);
             }
             WindowCommand::PutBack => self.asks = Some(false),
             WindowCommand::PinsToo(too) | WindowCommand::AppsToo(too) => self.asks = Some(too),
             WindowCommand::Elsewhere(done) => match done {
-                Ok(undoes) => self.undoes = undoes,
+                Ok(undoes) => self.undoes = Some(undoes),
                 Err(why) => cx.announce(t!("not-changed", why = why)),
             },
             WindowCommand::Undone(done) => {

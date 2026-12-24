@@ -967,7 +967,7 @@ fn install(
     let file = File::open(path).map_err(|e| util::failed(&archive, e))?;
     let signed_here = if unsigned { sign_unsigned(archive, &file)? } else { None };
     let sent = signed_here.as_ref().map_or(&file, |(file, _)| file);
-    let request = Request::Install { everyone, yes, facts: false, sha256: checked(sha256)? };
+    let request = Request::Install { everyone, yes, facts: false, sha256: checked_sha256(sha256)? };
     let asked = ask(&request, Some(sent)).map_err(fail);
     let done = asked.and_then(|(stream, input)| installing(archive, &stream, input));
     if let Some((_, path)) = &signed_here {
@@ -1054,15 +1054,20 @@ pub(crate) fn get(
     if let Some(name) = &from {
         catalogs::check_name(name).map_err(usage)?;
     }
-    let request =
-        Request::Get { id: id.into(), catalog: from, everyone, yes, sha256: checked(sha256)? };
+    let request = Request::Get {
+        id: id.into(),
+        catalog: from,
+        everyone,
+        yes,
+        sha256: checked_sha256(sha256)?,
+    };
     let (stream, input) = ask(&request, None).map_err(fail)?;
     installing(id, &stream, input)
 }
 
 /// What `--sha256` names: a file's SHA-256 as `bundle sheet --json` says it,
 /// in either case.
-fn checked(sha256: Option<String>) -> Result<Option<String>, Fail> {
+fn checked_sha256(sha256: Option<String>) -> Result<Option<String>, Fail> {
     let check = |hex: String| {
         let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
         ok.then(|| hex.to_ascii_lowercase())

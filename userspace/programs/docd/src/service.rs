@@ -151,6 +151,8 @@ pub enum Heard {
     },
     /// What has been in the Trash for too long.
     Old(Vec<Item>),
+    /// The files that were used last are others.
+    Used,
     /// The person's last session ended.
     End,
     /// Time passed.
@@ -399,6 +401,7 @@ impl Service {
                     self.add(order, For::Age, None);
                 }
             }
+            Heard::Used => self.tell_recents(),
             Heard::End => self.end(),
             Heard::Ticked => {}
         }

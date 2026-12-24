@@ -179,8 +179,7 @@ impl Taskbar {
                 .width(Length::Fill),
             None => icon,
         };
-        let menu =
-            menus::button(button, desk.apps(), desk.settings(), desk.folders(), desk.rules());
+        let menu = menus::button(button, desk.apps(), desk.settings(), desk.lists(), desk.rules());
         let long = if measures.is_wide() {
             f64::from(measures.thick()) - 2.0 * BESIDE
         } else {

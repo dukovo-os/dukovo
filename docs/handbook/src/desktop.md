@@ -178,6 +178,13 @@ an icon, F2 renames it, Delete takes it off the desktop, which removes no
 app, and icons are dragged to where you want them. **View** and **Sort by**
 in the desktop's menu choose their size and their order.
 
+What is in your **Desktop** folder shows there too, and works as it does in
+[Atlas](your-files.md): drag files to and from its windows, delete them to the
+Trash, make a new folder with **New**. Drop a file on an app's icon or on its
+button on the taskbar to open it with that app. **Settings**, **Personalize**,
+**Desktop** says whether files, drives, the Trash, your home folder and this
+computer show.
+
 With the keyboard, after Super+D:
 
 | Keys | What they do |
@@ -187,7 +194,7 @@ With the keyboard, after Super+D:
 | Ctrl+A | Chooses every icon. |
 | Alt with an arrow | Moves the icon, with the other chosen ones if it is chosen. |
 | Enter, F2, Alt+Enter | Open, rename, and show App details. |
-| Delete, Ctrl+Z | Takes the chosen icons off the desktop, and within 10 seconds brings them back. |
+| Delete, Ctrl+Z | Moves chosen files to the Trash and takes other icons off the desktop, and brings them back. |
 
 ## Several desktops
 
@@ -981,9 +988,10 @@ clipboard:
 - The copy lives in the program that made it. When that program ends,
   the clipboard is empty.
 
-There is no second clipboard for selected text and the middle mouse
-button, and dragging something from one window into another does
-nothing yet.
+Text, pictures and files can also be dragged from one program's window into
+another's. The program under the pointer learns what you carry only when you let
+go there. There is no second clipboard for selected text and the middle mouse
+button.
 
 ## If something is restarted
 

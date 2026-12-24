@@ -247,6 +247,67 @@ impl Component for Rows {
     }
 }
 
+/// A menu whose one item has a menu of its own.
+struct Owned;
+
+impl Component for Owned {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        menu_bar![crate::menu![
+            Text::verbatim("Files"),
+            menu::item(NoteCommand::MoveTo(1))
+                .own_menu(|own| own.push(menu::item(NoteCommand::Archive))),
+            menu::item(NoteCommand::MoveTo(2)),
+        ]]
+        .into_element()
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Owned>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn an_item_with_a_menu_of_its_own_runs_its_command_and_opens_that_for_the_other_button() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Owned);
+    app.click(Role::MenuItem, "Files");
+    app.click(Role::MenuItem, "Folder One");
+    assert_eq!(ran(), [NoteCommand::MoveTo(1)]);
+    assert!(app.surfaces().is_empty());
+    app.click(Role::MenuItem, "Files");
+    // An item without one has nothing to open, and the menu stays.
+    app.right_click(Role::MenuItem, "Folder Two");
+    app.expect_none(Role::MenuItem, "Archive");
+    app.right_click(Role::MenuItem, "Folder One");
+    app.click(Role::MenuItem, "Archive");
+    assert_eq!(ran(), [NoteCommand::MoveTo(1), NoteCommand::Archive]);
+    assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn the_keys_and_the_screen_reader_open_the_menu_of_an_item_and_escape_leaves_it_alone() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Owned);
+    for by_reader in [false, true] {
+        app.click(Role::MenuItem, "Files");
+        app.press("Down");
+        app.expect_none(Role::MenuItem, "Archive");
+        if by_reader {
+            app.find(Role::MenuItem, "Folder One").perform(Action::ShowMenu);
+        } else {
+            app.press("Shift+F10");
+        }
+        app.expect(Role::MenuItem, "Archive");
+        app.press("Escape");
+        app.expect_none(Role::MenuItem, "Archive");
+        app.expect(Role::MenuItem, "Folder One");
+        app.press("Escape");
+        assert!(app.surfaces().is_empty());
+    }
+}
+
 #[test]
 fn a_heading_is_read_and_passed_over_and_keys_shown_do_nothing_by_themselves() {
     RAN.with_borrow_mut(Vec::clear);

@@ -22,6 +22,7 @@ use file_kit::work::{Asked, Step, Then, Told, UNDO_FOR, words};
 use file_work::ask::End;
 use file_work::plan::{Act, Item as Planned};
 use file_work::{join, split};
+use settings_file::desktop::Sort;
 
 use super::shown::{files_of, is_sorted, shows_files};
 use super::{Desktop, DesktopCommand};
@@ -63,6 +64,11 @@ impl Desktop {
     pub(super) fn follow_files(&mut self, cx: &mut Cx<Desktop>) {
         let (desk, files) = (self.desk.get(), self.files.get());
         let sort = desk.icon_settings().sort;
+        // An order that is chosen in Settings takes the files' places from
+        // them, as "Sort by" does here.
+        if self.sort.replace(sort).is_some_and(|before| before != sort) && sort != Sort::None {
+            cx.send(&self.files, DesktopFilesCommand::Changed(Change::Order(Vec::new())));
+        }
         if !shows_files(&desk, self.screen) {
             self.folder = None;
         } else if let Some(folder) = &mut self.folder {

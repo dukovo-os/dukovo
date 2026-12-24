@@ -29,8 +29,9 @@ use supplies::mode::Now;
 use super::display::half_hours;
 use super::power::{heading, labeled};
 use super::startup::icon;
-use super::{Elsewhere, Group, Page};
+use super::{Elsewhere, Group, Page, Undoes};
 use crate::change::Edit;
+use crate::key::Files;
 use crate::key::Key::{self, Desktop};
 use crate::rows::{Row, TARGET, own};
 use crate::store::{App, Store, StoreCommand};
@@ -56,7 +57,7 @@ pub(super) const PAGE: Page = Page {
     title: || t!("notifications"),
     words: || t!("notifications-words"),
     rows,
-    elsewhere: Some(Elsewhere { too: || t!("apps-too"), put_back, undo }),
+    elsewhere: Some(Elsewhere { asks: true, put_back }),
     ..Page::PLAIN
 };
 
@@ -130,14 +131,11 @@ fn as_built(settings: &Settings, apps: bool) -> Vec<(Change, Change)> {
 }
 
 /// Puts back what of the page is notifyd's, and gives what undoes that.
-fn put_back(socket: &Path, apps: bool) -> Result<Vec<Change>, Text> {
-    let (changes, undoes) = as_built(&hear(socket)?, apps).into_iter().unzip();
-    make(socket, changes)?;
-    Ok(undoes)
-}
-
-fn undo(socket: &Path, changes: Vec<Change>) -> Result<(), Text> {
-    make(socket, changes)
+fn put_back(files: &Files, apps: bool) -> Result<Undoes, Text> {
+    let socket = files.computer.notifyd.clone();
+    let (changes, undoes): (_, Vec<Change>) = as_built(&hear(&socket)?, apps).into_iter().unzip();
+    make(&socket, changes)?;
+    Ok(Undoes::by(move || make(&socket, undoes.clone())))
 }
 
 /// What the page asked and heard.

@@ -23,7 +23,7 @@ use file_kit::list::Item;
 use file_kit::menus::Around;
 use file_kit::names::Name;
 use file_kit::order::Group;
-use settings_file::files::{Files, Look, When};
+use settings_file::files::{Look, When};
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::listed::{ListId, Listed};
@@ -101,14 +101,14 @@ impl Atlas {
     }
 }
 
-/// How files are chosen: with a frame, and as `settings` has it. Of two
-/// folders side by side, `two`, the bright edge shows which has the
-/// keyboard.
-fn selecting(settings: &Files, atlas: &Atlas) -> Selecting {
-    let selecting = Selecting::new().by_frame().by_header().one_press(settings.one_press);
+/// How files are chosen: with a frame, and as the settings have it. Of two
+/// folders side by side the bright edge shows which has the keyboard.
+fn selecting(atlas: &Atlas) -> Selecting {
+    let common = atlas.common.get();
+    let selecting = Selecting::new().by_frame().by_header().one_press(common.one_press());
     let selecting = selecting.marked_by_app(atlas.halves().are_two());
     let selecting = selecting.leaves_escape(atlas.chooser.is_some());
-    match settings.check_boxes {
+    match common.files().check_boxes {
         When::Fitting => selecting.check_boxes_for_fingers(),
         When::Always => selecting.check_boxes(true),
         When::Never => selecting,
@@ -125,11 +125,10 @@ fn says(list: ListId, said: OnList) -> AtlasCommand {
 /// each of the three is a type of its own, with the same methods.
 macro_rules! rows {
     ($view:expr, $atlas:expr, $list:expr) => {{
-        let (id, settings) = ($list.id(), $atlas.common.get());
-        let settings = settings.files();
+        let id = $list.id();
         $view
             .selection(&$list.chosen, move |change| says(id, OnList::Select(change)))
-            .selecting(super::selecting(settings, $atlas))
+            .selecting(super::selecting($atlas))
             .on_activate(move |key| says(id, OnList::Open(key)))
             .on_middle_press(move |key| Some(says(id, OnList::OpenBehind(key))))
             .row_name(move |atlas: &Atlas, key: &Name| cells::spoken(atlas, id, key))

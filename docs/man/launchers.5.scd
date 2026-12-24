@@ -79,6 +79,11 @@ file of the system's. No text may hold a control character.
 	named as an *id* is, as two. The desktop's menus lead to them;
 	the launcher's own does not list them.
 
+*links* = _"scheme"_
+	Only in a system file: a scheme that the pages are given in, as one
+	argument in place of two: with *"atlas"*, the page _choose_ with the
+	word _7_ is _atlas://choose/7_.
+
 *listed* = _true_ | _false_
 	Only in a system file: *false* for one the menus do not list, which
 	only what names it starts.

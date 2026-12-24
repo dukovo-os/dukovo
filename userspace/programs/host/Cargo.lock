@@ -6564,6 +6564,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "file-kit",
+ "file-types",
  "file-work",
  "icu_normalizer",
  "input",

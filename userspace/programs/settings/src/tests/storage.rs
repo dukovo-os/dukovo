@@ -8,6 +8,7 @@ use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use file_work::apps::{self, Held, Manage};
 use file_work::ask::{
     Answer, Answered, Ask, Asked, Back, Doing, End, Hello, Row, Say, Saying, State, Trashed,
 };
@@ -20,8 +21,10 @@ use super::*;
 
 /// What a test's docd has and heard.
 #[derive(Default)]
-struct Has {
+pub(super) struct Has {
     trashed: Vec<Trashed>,
+    /// What the apps have in their hands.
+    pub(super) held: Vec<Held>,
     /// What was asked, with its number and whom to answer.
     asked: Vec<(u32, Ask, UnixStream)>,
 }
@@ -29,11 +32,12 @@ struct Has {
 /// A docd that says what is in the Trash by itself, and all else when the
 /// test does.
 #[derive(Clone, Default)]
-struct Docd(Arc<Mutex<Has>>);
+pub(super) struct Docd(Arc<Mutex<Has>>);
 
 impl Docd {
     /// Listens at `socket`, with `trashed` in the Trash.
-    fn listen(socket: &Path, trashed: Vec<Trashed>) -> Docd {
+    pub(super) fn listen(socket: &Path, trashed: Vec<Trashed>) -> Docd {
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(socket).unwrap();
         let docd = Docd::default();
         docd.has().trashed = trashed;
@@ -47,7 +51,7 @@ impl Docd {
         docd
     }
 
-    fn has(&self) -> MutexGuard<'_, Has> {
+    pub(super) fn has(&self) -> MutexGuard<'_, Has> {
         self.0.lock().unwrap()
     }
 
@@ -64,6 +68,14 @@ impl Docd {
                 Ask::Back => Some(Answer::Back(Box::default())),
                 Ask::Jobs => Some(Answer::Jobs(Group { rows: Vec::new(), more: false })),
                 Ask::Say(_) => Some(Answer::Ok),
+                Ask::Manage(Manage::Held { .. }) => {
+                    let held = Group { rows: has.held.clone(), more: false };
+                    Some(Answer::App(apps::Answer::Held(held)))
+                }
+                Ask::Manage(Manage::TakeBack { app, .. }) => {
+                    has.held.retain(|held| held.app != *app);
+                    Some(Answer::App(apps::Answer::Ok))
+                }
                 _ => None,
             };
             has.asked.push((id, ask, stream.try_clone().unwrap()));

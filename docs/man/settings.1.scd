@@ -186,9 +186,11 @@ with no row.
 	dimmed.
 
 *desktop*
-	The icons on the desktop: whether they show, which of Settings, Help
-	and Terminal are among them, their size, order and screens, lined up,
-	arranged or opened with one press; whether the screens switch desktops
+	The icons on the desktop: whether they show; whether what is in your
+	Desktop folder, the drives that are plugged in, Computer, Home, the
+	Trash, Settings, Help and Terminal are among them; their size, order
+	and screens; whether they are lined up or arranged, and whether one
+	press opens them, and files in Atlas; whether the screens switch desktops
 	together and keep them for the next sign-in; what the top left corner
 	does (the top right in a language written from the right); and the end
 	of the taskbar that shows the desktop. Choosing an order puts the icons
@@ -244,6 +246,18 @@ with no row.
 	of the menu that you choose above it, with a box at each that can be
 	taken out. Lines that you took out of the desktop's own menus stay out
 	when the page is put back.
+
+*default-apps*
+	Which app opens what by itself. The boxes at the top are for all that
+	you do with web pages, mail, pictures, music, videos, text or
+	archives; mail, music and videos show once an app is for them. Under
+	*By kind of file* a field finds one kind by its ending, by its words
+	or by the name of an app that opens it, with a box of its own. "Use
+	the system's" takes your choice back. *By app* lists what each app
+	opens by itself, where "Change..." finds those kinds, and the files
+	that the app was handed and can use, where "Take back..." takes them
+	from it after a question. What you choose is kept by *bundled*(8). An
+	administrator chooses for everyone with *open*(1).
 
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it

@@ -231,6 +231,12 @@ impl Common {
         self.settings.get()
     }
 
+    /// Whether one press opens a file or a drive, and not two.
+    #[must_use]
+    pub fn one_press(&self) -> bool {
+        self.settings.one_press()
+    }
+
     /// The person's language.
     #[must_use]
     pub fn language(&self) -> &Language {

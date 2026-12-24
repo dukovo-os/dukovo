@@ -85,6 +85,26 @@ impl Service {
         }
     }
 
+    /// What the apps have in their hands.
+    pub(crate) fn held(&mut self) -> Result<Vec<apps::Held>, Fail> {
+        let asked = self.ask(Ask::Manage(apps::Manage::Held { app: None }))?;
+        let mut held = Vec::new();
+        loop {
+            match self.answer()? {
+                Answered { id, answer: Answer::App(apps::Answer::Held(group)) } if id == asked => {
+                    held.extend(group.rows);
+                    if !group.more {
+                        return Ok(held);
+                    }
+                }
+                Answered { id, answer: Answer::Refused(why) } if id == asked => {
+                    return Err(refused(&why));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Asks `ask` for work and waits for its end.
     pub(super) fn work(&mut self, ask: Ask) -> Result<End, Fail> {
         let asked = self.ask(ask)?;

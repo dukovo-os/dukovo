@@ -23,6 +23,7 @@ use file_work::testing::{PATIENCE, Played};
 mod details;
 mod elsewhere;
 mod free_room;
+mod links;
 mod order;
 
 /// A home with a few folders and files.
@@ -682,6 +683,28 @@ mod by_the_keys {
     }
 
     #[test]
+    fn what_another_program_cut_is_moved_and_leaves_the_clipboard() {
+        let home = home();
+        home.write("music/song.flac", "la");
+        let docd = Played::new(&home, |ask| match ask {
+            Ask::Do(_) => vec![done(Some(4), Vec::new())],
+            _ => Vec::new(),
+        });
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("documents")));
+        let mut pasted = || {
+            app.press("Ctrl+V");
+            app.settle();
+            let mut asked = iter::from_fn(|| docd.asked_yet());
+            asked.find_map(|ask| if let Ask::Do(work) = ask { Some(work.act) } else { None })
+        };
+        assert_eq!(pasted(), None);
+        app.set_clipboard(&ClipboardData::files([FileRef::at(home.path("music/song.flac"))]).cut());
+        assert_eq!(pasted(), Some(Act::Move));
+        assert_eq!(pasted(), None, "a file is moved once");
+    }
+
+    #[test]
     fn text_and_pictures_that_are_pasted_make_files_which_wait_for_a_name() {
         let home = home();
         // The file it is made of is gone by the time that docd is done, so
@@ -711,7 +734,10 @@ mod by_the_keys {
             assert_eq!((act, item.to.as_deref(), item.free), (Act::MakeFile, Some(&*to), true));
             app.settle();
             assert!(!std::fs::exists(&item.path).unwrap(), "what it was made of is gone");
-            (std::fs::read(to).unwrap(), app.focused().map(|field| field.value()))
+            let field = app.focused().map(|field| field.value());
+            app.press("Enter");
+            app.settle();
+            (std::fs::read(to).unwrap(), field)
         };
         let (text, field) = pasted(&ClipboardData::text("Buy milk"), "Pasted text.txt");
         assert_eq!((&text[..], field), (&b"Buy milk"[..], Some("Pasted text.txt".into())));

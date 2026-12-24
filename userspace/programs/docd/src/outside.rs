@@ -270,7 +270,7 @@ impl Outside {
             let authd = authd.clone();
             move || say_running(&authd, &runs)
         })?;
-        let (common, keeper) = common(&person, &state, desktop)?;
+        let (common, keeper) = common(&person, &state, desktop, &to)?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
         Ok(Outside {
@@ -786,6 +786,7 @@ fn common(
     person: &Person,
     state: &Path,
     desktop: (PathBuf, PathBuf),
+    to: &SyncSender<Event>,
 ) -> io::Result<(Common, Keeper)> {
     let kept = Kept::at(state.to_owned());
     let (changed, changes) = mpsc::channel();
@@ -801,7 +802,10 @@ fn common(
     // What the runs before left, which nobody has any more.
     tidy(&state.join(RUNS));
     let _ = std::fs::remove_dir_all(state.join(COPIES));
-    let keeper = thread("kept", move || kept.write_down(&hands, &recents, &changes))?;
+    let to = to.clone();
+    let keeper = thread("kept", move || {
+        kept.write_down(&hands, &recents, &changes, || send(&to, Heard::Used));
+    })?;
     Ok((common, (changed, keeper)))
 }
 

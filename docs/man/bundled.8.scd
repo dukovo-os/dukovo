@@ -375,8 +375,9 @@ kind of, in each step. On the desktop, a program that runs in a terminal
 opens a file by itself only if it was chosen. A choice counts while the app
 is there, signed by the same key, and still says that it opens the kind.
 
-*choose* *me*|*everyone* _KIND_ _LAUNCHER_ keeps a choice, and *unchoose*
-*me*|*everyone* _KIND_ takes it back. An administrator chooses for everyone.
+*choose* *me*|*everyone* _LAUNCHER_ _KIND_... keeps a choice for up to 24
+kinds, all of them or none, and *unchoose* *me*|*everyone* _KIND_... takes it
+back. An administrator chooses for everyone.
 No program chooses for a person: bundled takes the word of *atlas*(1) and of
 Settings, where the person chose, if *authd*(8) started them, by the program
 that the kernel says is at the other end. For anyone else, *open*(1) among

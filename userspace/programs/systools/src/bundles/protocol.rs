@@ -188,9 +188,9 @@ pub enum Request {
     /// the file's name if it is known, or with none each kind that some app
     /// opens (ADR 0760): answered as the launchers crate writes it.
     Openers { of: Option<(String, Option<String>)>, at: At },
-    /// Has the app `launcher` open `kind` by itself, or with none takes back
-    /// what was chosen for it, for the asker or everyone.
-    Choose { kind: String, launcher: Option<String>, everyone: bool },
+    /// Has the app `launcher` open `kinds` by itself, or with none takes back
+    /// what was chosen for them, for the asker or everyone.
+    Choose { kinds: Vec<String>, launcher: Option<String>, everyone: bool },
     /// The app whose first process this is would open its kinds by itself:
     /// the person is asked once, after the answer that they will be.
     Wish { process: u64 },
@@ -562,8 +562,8 @@ impl Request {
                 openers::request(kind, name.as_deref(), *at)
             }
             Request::Openers { of: None, at } => openers::all_request(*at),
-            Request::Choose { kind, launcher, everyone } => {
-                openers::choose_request(kind, launcher.as_deref(), *everyone)
+            Request::Choose { kinds, launcher, everyone } => {
+                openers::choose_request(kinds, launcher.as_deref(), *everyone)
             }
             Request::Wish { process } => format!("wish\t{process}\n"),
             Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
@@ -588,6 +588,13 @@ impl Request {
             "on" => Ok(true),
             "off" => Ok(false),
             _ => Err(format!("{word:?} is neither on nor off")),
+        };
+        let kinds = |of: &[&str]| {
+            if !(1..=openers::CHOSEN_MAX).contains(&of.len()) {
+                return Err(format!("{} kinds are not 1 to {}", of.len(), openers::CHOSEN_MAX));
+            }
+            let checked = |kind: &&str| openers::check_kind(kind).map(|()| (*kind).to_owned());
+            of.iter().map(checked).collect::<Result<Vec<_>, _>>()
         };
         match words.as_slice() {
             ["install", place, answer, rest @ ..] => {
@@ -729,19 +736,14 @@ impl Request {
                 let name = (!name.is_empty()).then(|| (*name).to_owned());
                 Ok(Request::Openers { of: Some(((*kind).into(), name)), at: checked_at(at)? })
             }
-            ["choose", whose, kind, launcher] => {
-                openers::check_kind(kind)?;
+            ["choose", whose, launcher, of @ ..] => {
                 launchers::check_id(launcher)?;
-                Ok(Request::Choose {
-                    kind: (*kind).into(),
-                    launcher: Some((*launcher).into()),
-                    everyone: everyone(whose)?,
-                })
+                let launcher = Some((*launcher).into());
+                Ok(Request::Choose { kinds: kinds(of)?, launcher, everyone: everyone(whose)? })
             }
-            ["unchoose", whose, kind] => {
-                openers::check_kind(kind)?;
-                let (kind, everyone) = ((*kind).into(), everyone(whose)?);
-                Ok(Request::Choose { kind, launcher: None, everyone })
+            ["unchoose", whose, of @ ..] => {
+                let (kinds, everyone) = (kinds(of)?, everyone(whose)?);
+                Ok(Request::Choose { kinds, launcher: None, everyone })
             }
             ["wish", process] => Ok(Request::Wish { process: checked_number(process)? }),
             ["launchers", uid] => Ok(Request::Launchers { uid: checked_uid(uid)?, follow: false }),
@@ -1748,11 +1750,11 @@ mod tests {
             },
             Request::Openers { of: Some(("mailto".into(), None)), at: At::Console },
             Request::Choose {
-                kind: "image/png".into(),
+                kinds: vec!["image/png".into(), "image/gif".into()],
                 launcher: Some("org.example.a/main".into()),
                 everyone: false,
             },
-            Request::Choose { kind: "https".into(), launcher: None, everyone: true },
+            Request::Choose { kinds: vec!["https".into()], launcher: None, everyone: true },
             Request::Wish { process: 71 },
             Request::Launchers { uid: 1000, follow: false },
             Request::Launchers { uid: 1000, follow: true },
@@ -1837,9 +1839,11 @@ mod tests {
             "openers\tdesktop\ttext/plain",
             "openers\tdesktop\tfile\t",
             "openers\tdesktop\tno type\tnotes",
-            "choose\tme\ttext/plain",
-            "choose\tall\ttext/plain\tnano",
-            "choose\tme\ttext/plain\tno app",
+            "choose\tme\tnano",
+            "choose\tall\tnano\ttext/plain",
+            "choose\tme\tno app\ttext/plain",
+            "choose\tme\tnano\ttext/plain\timage/*",
+            "unchoose\tme",
             "unchoose\tme\timage/*",
             "wish",
             "wish\tnobody",

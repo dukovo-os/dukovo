@@ -11,7 +11,7 @@ use dukui::clipboard::ClipboardData;
 use dukui::drag::DropOperation;
 use dukui::layout::Vector;
 use file_kit::opening::Table;
-use file_work::apps::{self, Manage, Opens};
+use file_work::apps::{self, Manage, Opens, Recent};
 use file_work::ask::{Answer, Ask, Back, Doing, Work};
 use file_work::drives::Kind;
 use file_work::plan::Act;
@@ -22,6 +22,7 @@ use settings_file::files::PERSONAL;
 
 use super::quick::drives;
 use super::*;
+use crate::desk::WorkCommand;
 use crate::desktop_files::DesktopFilesCommand;
 
 /// Everything is on the desktop, with an app.
@@ -344,6 +345,22 @@ fn an_icon_dropped_on_the_ground_only_stands_elsewhere() {
 }
 
 #[test]
+fn an_order_that_settings_gives_takes_the_places_that_files_were_put_at() {
+    let mut files = shown(ALL, does_it);
+    let before = files.middle("Notes.txt");
+    files.stage.app.drag_by(before, Vector::new(400.0, 100.0));
+    files.stage.app.settle();
+    let sorted =
+        |by: &str| ALL.replacen(r#"{"icons": {"#, &format!(r#"{{"icons": {{"sort": "{by}", "#), 1);
+    files.stage.set(&sorted("none"));
+    files.stage.app.settle();
+    assert!((files.middle("Notes.txt").0 - before.0 - 400.0).abs() < 90.0);
+    files.stage.set(&sorted("name"));
+    files.stage.app.settle();
+    assert_eq!(files.middle("Notes.txt"), before);
+}
+
+#[test]
 fn ctrl_z_undoes_what_was_done_last_in_any_window() {
     let mut files = shown(FILES, |ask| match ask {
         Ask::Undo { .. } => vec![done(None, Vec::new())],
@@ -494,6 +511,32 @@ fn files_held_over_an_app_bring_its_window_or_its_previews() {
     files.stage.app.hold_from_another_app(&drag, (Role::ListItem, "notes 2, Notes"));
     files.stage.app.advance(Duration::from_secs(1));
     assert_eq!(fronted(&mut files), [2]);
+}
+
+#[test]
+fn the_button_of_an_app_has_its_last_files_and_each_can_be_taken_out() {
+    let mut files = with_openers();
+    let path = files.path("desktop/old.txt");
+    let app = Some("notes".to_owned());
+    let used = vec![Recent { path: path.clone(), at: <_>::default(), times: 1, app }];
+    files.stage.app.run(DeskCommand::Work(WorkCommand::Used(used)));
+    files.stage.app.settle();
+    files.stage.app.window(0);
+    files.stage.app.set_screen(0, 760, 1280, 760);
+    files.stage.app.right_click(Role::Button, "Notes");
+    files.stage.app.click(Role::MenuItem, "old.txt");
+    assert_eq!(opened(&mut files), (vec![path.clone()], "notes".to_owned()));
+    files.stage.app.right_click(Role::Button, "Notes");
+    files.stage.app.settle();
+    files.stage.app.snapshot("menu-recent-files");
+    files.stage.app.right_click(Role::MenuItem, "old.txt");
+    files.stage.app.click(Role::MenuItem, "Remove from this list");
+    let forgot = loop {
+        if let Ask::Manage(Manage::Forget { files }) = files.docd.asked() {
+            break files;
+        }
+    };
+    assert_eq!(forgot, [path]);
 }
 
 #[test]

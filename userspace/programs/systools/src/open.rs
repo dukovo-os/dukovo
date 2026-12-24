@@ -508,7 +508,7 @@ fn choose(word: &str, app: Option<&str>, everyone: bool) -> Result<i32, Fail> {
         (None, (kind, None)) => (kind, None),
         (None, _) => (of_kind(word, At::Desktop)?.kind, None),
     };
-    let request = Request::Choose { kind, launcher, everyone };
+    let request = Request::Choose { kinds: vec![kind], launcher, everyone };
     let (_stream, mut input) = bundles::ask(&request, None).map_err(fail)?;
     match bundles::answer(&mut input)? {
         Answer::Ok(said) => {

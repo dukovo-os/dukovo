@@ -36,7 +36,6 @@ impl Files {
         Some(match key {
             "open_at" => json!(self.open_at.word()),
             "new_in" => word(&NewIn::WORDS, &self.new_in),
-            "one_press" => json!(self.one_press),
             "tab_row" => json!(self.tab_row),
             "view.default" => word(&Look::WORDS, &self.view.default),
             "view.same" => json!(self.view.same),
@@ -65,7 +64,7 @@ mod tests {
 
     /// A file that has every key, each other than as built.
     const EVERY: &str = r#"{
-        "open_at": "/home/dana/work", "new_in": "window", "one_press": true, "tab_row": true,
+        "open_at": "/home/dana/work", "new_in": "window", "tab_row": true,
         "view": {"default": "tiles", "same": true},
         "folders_first": false, "hidden": true, "endings": false,
         "check_boxes": "always", "folder_sizes": "never", "units": 1024, "ask_trash": true,

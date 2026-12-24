@@ -17,8 +17,10 @@ use file_kit::lately::{self, Lately};
 use file_kit::places::Places;
 use settings_file::files::{self, Files};
 
+use self::recent::RecentFiles;
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod recent;
 pub mod room;
 pub mod work;
 
@@ -128,6 +130,15 @@ pub struct Folders {
 #[must_use]
 pub fn kept_in(home: &Path) -> [PathBuf; 2] {
     [home.join(files::PERSONAL), home.join(lately::FILE)]
+}
+
+/// What the menus of the taskbar's buttons have of files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lists {
+    /// Those of Atlas.
+    pub folders: Folders,
+    /// Those of the other apps.
+    pub recent: RecentFiles,
 }
 
 impl Folders {

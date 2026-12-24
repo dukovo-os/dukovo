@@ -15,13 +15,16 @@ use file_work::said::Group;
 
 use super::{Docd, Failure, Told};
 
-/// What the desktop is to start for docd, which has no screen.
+/// What docd tells the desktop: what to start for it, as it has no screen,
+/// and what the menus of the desktop show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Starts {
     /// An app, with files that are in its hands.
     App(Start),
     /// The chooser with this number.
     Chooser(u64),
+    /// Nothing: the list of [`Docd::recent`] is another than before.
+    Recents,
 }
 
 impl Docd {

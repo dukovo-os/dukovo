@@ -841,16 +841,18 @@ Each person who is signed in has one file service, *docd*, which copies,
 moves and deletes files for their programs (ADR 1220). authd makes the
 socket their programs reach it by, _/system/live/authd/files/_*uid*_/files_,
 at their first session: in a folder of root's, so that no program of theirs
-can sit in docd's place, and of mode 0600, so that nobody else connects. It
-waits on the socket itself, starts docd as the person at the first
-connection, in their own domain and in no session, and hands it the socket.
+can sit in docd's place, and of mode 0600, so that nobody else connects. One
+beside it, _apps_, is for the person's apps in their sandboxes: it is the only
+one in an app's view, and docd takes whoever comes by it for an app (ADR 1221).
+authd waits on both itself, starts docd as the person at the first
+connection, in their own domain and in no session, and hands it the sockets.
 When docd ends, the next connection starts it again; one that ends within 10
 seconds of its start rests first, for a second, and longer each time in a
 row, up to 30.
 
 docd connects to authd and says one line of JSON in each *files* request:
 
-- *"serve"*: it is there. *ok* comes with the socket to listen on, and the
+- *"serve"*: it is there. *ok* comes with the sockets to listen on, and the
   connection stays open for authd's word that it is to end.
 - *{"running": ...}*: what it does, how many files and how long yet, or
   *null*. authd passes it on to *sessiond*(8) for a person with no other

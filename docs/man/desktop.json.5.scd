@@ -247,7 +247,9 @@ The menu that the Super button and the Super key open.
 
 *super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
 	Whether it shows what is pinned, what was used last, and the list
-	of all apps: each *true* or *false*. *true* as built.
+	of all apps: each *true* or *false*. *true* as built. With
+	*show_recent* *false*, the menus of apps' buttons on the taskbar show no
+	files either, and *docd*(8) keeps no list of those used last.
 
 *super_menu.show_person*
 	Whether it shows the person's picture and name: *true* or *false*.
@@ -317,7 +319,8 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 	built, which has files by name.
 
 *icons.one_press*
-	Whether one press opens an icon, in place of two. *false* as built.
+	Whether one press opens an icon, and a file in *atlas*(1), in place of
+	two. *false* as built.
 
 *icons.screens*
 	The screens that show the icons: *"main"*, the main screen alone, or
@@ -472,7 +475,8 @@ its program ends, whatever is here.
 	(*Shut down or sign out*) and *"desktop"*.
 
 	*"app"*, the menu of an app in the Super menu and on its button of
-	the taskbar: *"open"*, *"run-as-administrator"*, *"tasks"* (all of
+	the taskbar: *"recent"* (the files it had last, on its button alone),
+	*"open"*, *"run-as-administrator"*, *"tasks"* (all of
 	the app's own), *"pin-menu"*, *"pin-taskbar"*,
 	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.

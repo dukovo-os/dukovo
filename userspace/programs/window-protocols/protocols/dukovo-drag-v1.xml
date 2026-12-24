@@ -19,10 +19,6 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     protocol tells it, for as long as the drag is over it, and where the
     picture lies that the program that drags gave (wl_data_device.start_drag).
 
-    It also lets the window server show the person which windows take what
-    they drag, as when they look at all their windows to find one to drop
-    on: it asks, and each program says what its windows take.
-
     Files are dragged and copied as a kind of data of their own,
     application/x-dukovo-files, whose data is a ticket of docd(8): the
     program that reads it brings the ticket to docd and is handed the

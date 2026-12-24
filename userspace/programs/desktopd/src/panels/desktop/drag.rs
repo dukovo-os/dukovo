@@ -86,6 +86,7 @@ impl Desktop {
             chosen.iter().filter_map(Id::file).map(|name| join(&folder, name)).collect();
         if !paths.is_empty() {
             let own = DragData::files(paths.iter().map(FileRef::at));
+            let own = own.and(DragData::text(paths.join("\n")));
             let may_leave = self.folder.as_ref().is_none_or(|folder| folder.may().change);
             let dragged = drag::Dragged::new(paths, may_leave, files.places());
             let is_near = dragged.is_on_main_disk(files.places());

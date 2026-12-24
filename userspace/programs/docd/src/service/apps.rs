@@ -297,6 +297,7 @@ impl Service {
             Manage::Desktop => {
                 self.open(asker.0, asker.1, Open::Desktop)?;
                 self.apps.desktops.push(asker);
+                self.tell_recents();
                 Ok(())
             }
             Manage::Choosing { chooser } => self.choosing(asker, chooser),
@@ -406,6 +407,13 @@ impl Service {
         });
         let given = given.collect();
         self.task(asker, Task::Again(given))
+    }
+
+    /// The files used lately are others: the desktop has them in its menus.
+    pub(super) fn tell_recents(&mut self) {
+        if let Some(&desktop) = self.apps.desktops.last() {
+            self.tell_app(desktop, apps::Answer::Recents);
+        }
     }
 
     /// Has the desktop start the apps, and says what was not opened.

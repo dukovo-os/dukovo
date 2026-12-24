@@ -143,16 +143,28 @@ impl Component for Editor {
 - `FolderRequest::new()` asks for a folder, and the answer is the right to
   everything in it.
 
-The chooser is DukUI's own dialog, and it shows what the app can see.
-Folders are listed before files, Ctrl+H shows hidden files, Alt+Up goes
-to the folder above, and Ctrl+L takes a typed path, of a folder or of a
-file to select. A link shows as what it leads to. A chooser never opens
-for a command that a client or a web page began: the answer is `None` at
-once. A window has one chooser at a time.
+On Dukovo's desktop the chooser is a small Atlas over the app's window, which shows
+all of the person's files also for an app in a sandbox. The app gets what the
+person chose there and learns nothing else. It may change the file, and finds it
+again after a restart by its token, until the person takes it back in Settings.
+Without a desktop, and for a program
+that runs as root, DukUI's own dialog opens, and shows what the app can see. A
+chooser never opens for a command that a client or a web page began: the answer is
+`None` at once. A window has one chooser at a time.
 
 A test answers the open chooser with `app.answer_file_chooser([path])`, or
 cancels it with `app.cancel_file_chooser()`. `app.set_home(folder)` gives
 the dialog a home folder of the test's own.
+
+## Files from other programs
+
+A target that takes `DataKind::Files` gets the files that the person drops on it
+from Atlas, the desktop or another app, and `cx.clipboard()` those that they
+copied. They come to be read, or to be changed too if the person holds Alt as
+they drop.
+
+An app gives files away the same way: `DragData::files` in a drag, and
+`ClipboardData::files` for the clipboard. It can only give what it has itself.
 
 ## Open files and links
 

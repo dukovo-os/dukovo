@@ -27,6 +27,8 @@ keymap = { path = "../keymap" }
 dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
 # The places, the drives, the Trash and the menus as Atlas has them.
 file-kit = { path = "../file-kit" }
+# The system's list of kinds of files (types(5)).
+file-types = { path = "../file-types" }
 # Paths taken apart and put together as Atlas does.
 file-work = { path = "../file-work" }
 # What is waited for on the watched files.

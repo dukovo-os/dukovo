@@ -77,13 +77,15 @@ impl Key {
         }
     }
 
-    /// The value that `word`, one of a choice, stands for. In files.json(5)
-    /// some choices are between numbers or flags, as `1000` and `1024`; in
-    /// the other files each is a word.
+    /// The value that `word`, one of a choice, stands for: a flag for `true`
+    /// and `false`, and a number in files.json(5), as `1000` and `1024`. In
+    /// the other files a word of digits is a word.
     #[must_use]
     pub fn value_of(self, word: &str) -> Value {
         match (self, serde_json::from_str(word)) {
-            (Key::Files(_), Ok(value @ (Value::Number(_) | Value::Bool(_)))) => value,
+            (Key::Files(_), Ok(value @ Value::Number(_))) | (_, Ok(value @ Value::Bool(_))) => {
+                value
+            }
             _ => word.into(),
         }
     }

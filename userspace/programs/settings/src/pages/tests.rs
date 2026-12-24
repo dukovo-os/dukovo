@@ -44,8 +44,11 @@ fn no_key_is_on_two_pages() {
         for key in page.keys().iter().chain(page.pins) {
             // People look for the look's keys on Accessibility too, and for
             // the taskbar's clock on Date and time, which have them besides
-            // the page that is their home.
-            let also = ["accessibility", "date-and-time"].contains(&page.id) && seen.contains(key);
+            // the page that is their home. How things open is one switch for
+            // the desktop and Atlas.
+            let both = page.id == "atlas" && *key == Key::Desktop("icons.one_press");
+            let also = both || ["accessibility", "date-and-time"].contains(&page.id);
+            let also = also && seen.contains(key);
             assert!(seen.insert(*key) || also, "{}: {key:?} is on another page or twice", page.id);
         }
     }

@@ -93,11 +93,17 @@ fn joins(letters: &[char], at: usize) -> bool {
 /// have an ending: `invoice.pdf.sh` is a script, and no PDF.
 #[must_use]
 pub fn in_row(item: &Item, endings: bool) -> Cow<'_, str> {
-    if endings || item.what != What::File {
-        return shown(&item.name);
+    if item.what == What::File { of_file(&item.name, endings) } else { shown(&item.name) }
+}
+
+/// The name `name` of a file in the same way.
+#[must_use]
+pub fn of_file(name: &str, endings: bool) -> Cow<'_, str> {
+    if endings {
+        return shown(name);
     }
-    let (stem, _) = file_work::names::stem_and_ending(&item.name);
-    shown(if kinds::is_told_by(stem) { &item.name } else { stem })
+    let (stem, _) = file_work::names::stem_and_ending(name);
+    shown(if kinds::is_told_by(stem) { name } else { stem })
 }
 
 /// What a new folder is called at first.

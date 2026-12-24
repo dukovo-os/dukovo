@@ -49,6 +49,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use accounts::{Group, Table, User};
+use file_work::apps::Held;
 use manifest::bundle::{Manifest, Need, Request as Asked, RunsWith};
 
 use crate::args::{Arg, Args};
@@ -60,6 +61,7 @@ use crate::bundles::registry::Place;
 use crate::bundles::run::{self, Given};
 use crate::bundles::{self, names, sheet};
 use crate::signin;
+use crate::trash::service::Service;
 use crate::util::{self, Fail};
 
 /// The permission bits as the kernel's `want` gives them.
@@ -579,8 +581,32 @@ fn every_app_reach(way: &Way, who: &Who) -> Option<(Can, String)> {
     })
 }
 
+/// What the app `id` reaches of the file because the person handed it that
+/// file or a folder with it (docd(8)), who is `who`; none if they did not.
+fn handed_reach(way: &Way, held: &[Held], id: &str, who: &Who) -> Option<(Can, String)> {
+    let its = held.iter().filter(|held| held.app == id && holds(&held.place, &way.path));
+    let reaches = its.filter_map(|held| {
+        let can = Can { read: true, write: held.change }.and(way.can(who, 0));
+        let why = if held.folder { "in a folder you handed it" } else { "you handed it this file" };
+        can.any().then(|| (can, why.to_owned()))
+    });
+    reaches.max_by_key(|(can, _)| can.count())
+}
+
+/// What the apps of who runs this have in their hands, or why docd could
+/// not say.
+fn held() -> Result<Vec<Held>, String> {
+    // Root has no docd, and so hands no app anything.
+    if util::own_user() == 0 {
+        return Ok(Vec::new());
+    }
+    let said = |fail: Fail| fail.message;
+    let mut service = Service::connect().map_err(said)?;
+    service.held().map_err(said)
+}
+
 /// The person's apps that reach the file, each as a line; or why
-/// bundled could not say.
+/// bundled or docd could not say.
 fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, String> {
     let (_stream, mut input) = bundles::ask(&Request::List, None)?;
     let mut ids: Vec<(Place, String)> = Vec::new();
@@ -603,13 +629,19 @@ fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, Strin
     let path = person.home.trim_end_matches('/');
     let guarded = Guarded::of(path);
     let home = Home { uid: person.uid, path, names: &named, guarded: &guarded };
+    let held = held()?;
     let mut lines = Vec::new();
     for (_, id) in ids {
         let Some((found, said)) = find(&id)? else { continue };
         // One that is not sealed does not run.
         let Ok(sealed) = run::open_sealed(&found) else { continue };
         let manifest = &sealed.manifest;
-        if let Some((can, why, since)) = app_reach(way, manifest, &sealed.path, &said, &home, who) {
+        let handed = handed_reach(way, &held, &id, who).map(|(can, why)| (can, why, None));
+        let allowed = app_reach(way, manifest, &sealed.path, &said, &home, who);
+        // What the person allowed goes before what they handed over, where
+        // both reach as far.
+        let most = handed.into_iter().chain(allowed).max_by_key(|(can, ..)| can.count());
+        if let Some((can, why, since)) = most {
             let how = match since {
                 Some(when) => {
                     let day = util::time_text(i64::try_from(when).unwrap_or(0), "%Y-%m-%d", true);

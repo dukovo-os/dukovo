@@ -20,6 +20,7 @@ use dukui::shell::{
 };
 use dukui::{Attributes, ModelCommands, Sender};
 use file_kit::work::Docd;
+use file_work::apps::With;
 use launchers::{Launcher, System};
 use settings_file::Change;
 use settings_file::desktop::{BarScreens, BarWindows, Desktop, Edge};
@@ -38,7 +39,8 @@ use crate::desktop_icons::Id;
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
-use crate::files::{self, ATLAS, Folders};
+use crate::files::recent::FileAct;
+use crate::files::{self, ATLAS, Folders, Lists};
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -417,7 +419,7 @@ pub struct Desk {
     settings_looked: Option<mpsc::Sender<Waited>>,
     preferences: Preferences,
     /// Those of Atlas's list on the taskbar.
-    folders: Folders,
+    lists: Lists,
     work: Work,
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
@@ -571,7 +573,7 @@ impl Desk {
             follow: None,
             settings_looked: None,
             preferences,
-            folders: Folders::default(),
+            lists: Lists::default(),
             work,
             bundles: None,
             system,
@@ -816,10 +818,10 @@ impl Desk {
         named.or_else(largest).map(|screen| screen.id)
     }
 
-    /// The folders of Atlas's list on the taskbar.
+    /// What the menus of the taskbar's buttons have of files.
     #[must_use]
-    pub fn folders(&self) -> &Folders {
-        &self.folders
+    pub fn lists(&self) -> &Lists {
+        &self.lists
     }
 
     /// What the menus go by.
@@ -1191,6 +1193,14 @@ impl Desk {
             Action::Files(opens) => {
                 let (task, folder) = opens.start();
                 self.start_app(ATLAS, task, folder, How::Person, "", cx);
+                Ok(())
+            }
+            Action::File(FileAct::Open(path, app)) => {
+                self.work_command(WorkCommand::Open(vec![path], Some(With::of(&app))), cx);
+                Ok(())
+            }
+            Action::File(FileAct::Forget(path)) => {
+                self.work_command(WorkCommand::Forget(path), cx);
                 Ok(())
             }
             Action::Terminal(folder) => {
@@ -1660,7 +1670,7 @@ impl Model for Desk {
                 let later = monotonic_ns().saturating_add(60_000_000_000);
                 self.look_at_settings(later, cx);
             }
-            DeskCommand::Folders(folders) => self.folders = folders,
+            DeskCommand::Folders(folders) => self.lists.folders = folders,
             DeskCommand::Work(command) => self.work_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),

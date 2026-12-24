@@ -239,6 +239,14 @@ have a modal dialog of its own, which holds both. windowd's own keys,
 the secure key and every other window, the same program's too, work as
 ever. A modal dialog that loses its parent is a window with a frame.
 
+The dialog may be another program's (*xdg_foreign*, version 2): a program has its
+window exported, passes the name it is given to the other, and that one makes
+its own window a dialog of it by the name. So Atlas's chooser is a dialog of the
+app that asks for a file (ADR 1226). Every program but an elevated one can
+export a window; only the person's own programs can put one of theirs on it,
+never an app in a sandbox. A dialog on a window that the person is not working
+in takes no keys: it waits there until they come to it.
+
 A program that breaks a protocol's rule is disconnected, as the
 protocol says. One that makes the memory of a picture it gave shorter
 than the picture is disconnected when windowd reads past its end, and
@@ -351,28 +359,40 @@ empty and the devices are told. Of a source's types the first 128 are
 kept, and none longer than 255 bytes. A control device is told that no
 primary selection is held, and cancels the primary selection it sets.
 
-A drag (*wl_data_device.start_drag*) goes between the windows of the
-program that starts it, and no other program hears of it. It starts
-only from a pointer button press of that program's that is still
-held, with that press's serial and from one of its windows; otherwise,
-or while another drag runs, its source is canceled at once and the log
-says why. The drag then holds the pointer: every window hears the
-pointer leave, a window of the program's that the pointer comes over
-is entered with an offer of the source's types and actions, and any
-other program's window is told nothing. Let go over a window of the
-program's whose offer accepted a type and an action, the drag is
-dropped there (*drop*, then *dnd_drop_performed* and, once the offer
-is finished, *dnd_finished*); let go anywhere else, at Escape, which
-reaches no window, or when the window it started from, its source or
-its program goes, the source is canceled. The keyboard stays where it
-is. A drag's offer is never the clipboard's, and the program reads it
-from its own source. While a drag runs no window has the pointer to set
-its shape, so windowd does, by what a drop would do: the shape of a
-move over a window that takes one, that of a copy over one that copies
-or asks, and that of no drop anywhere else (the shapes a program asks
-for by the names *move*, *copy* and *not-allowed*; a copy has no drawing
-of its own and shows as the arrow). A drag's icon is not drawn, and a drag with no
-source is the program's own, which it follows by the pointer's events.
+A drag (*wl_data_device.start_drag*) starts only from a pointer button press
+of the program's that is still held, with that press's serial and from one of
+its windows; otherwise, or while another drag runs, its source is canceled at
+once and the log says why. The drag then holds the pointer: every window hears
+the pointer leave, and a window that the pointer comes over is entered with an
+offer of the source's types and actions. Let go over a window whose offer
+accepted a type and an action, the drag is dropped there (*drop*, then
+*dnd_drop_performed* and, once the offer is finished, *dnd_finished*); let go
+anywhere else, at Escape, which reaches no window, at a lock, or when the
+window it started from, its source or its program goes, the source is
+canceled. The keyboard stays where it is. A drag's offer is never the
+clipboard's, and the program reads it from its own source. While a drag runs
+no window has the pointer to set its shape, so windowd does, by what a drop
+would do: the shape of a move over a window that takes one, that of a copy over
+one that copies or asks, and that of no drop anywhere else (the shapes a
+program asks for by the names *move*, *copy* and *not-allowed*; a copy has no
+drawing of its own and shows as the arrow). A drag with no source is the
+program's own, which it follows by the pointer's events.
+
+Over the windows of another program (ADR 1227) that program is told the types
+alone. It can read the data only after the person let go there: before, a read
+gets nothing. The type *application/x-dukovo-drag* is for the source's own
+windows and is not told, and a drag with no other type goes over no
+other program's window. The type *application/x-dukovo-files* is for files:
+what is read is a ticket of *docd*(8). While the person holds Alt as they let
+go, the source is asked for *application/x-dukovo-files;change* in its place.
+Elevated programs take part in no drag with others. The picture that the source
+gave for the drag is drawn at the pointer over every window but its own, no
+farther from the pointer than 480 points. A program that binds *dukovo_drag_v1*
+is told which modifiers are held while a drag is over its window, and where
+the picture lies.
+
+A drag that is held at the left or right edge of a screen for 600 ms, while a
+ring beside the pointer fills, brings the desktop beside the one that shows.
 
 # PRIMARY SELECTION
 

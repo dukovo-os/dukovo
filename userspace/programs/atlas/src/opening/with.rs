@@ -329,7 +329,7 @@ impl Atlas {
             let launcher = launcher.clone();
             let socket = Arc::clone(self.common.get().bundled());
             let keep = move || {
-                let kept = ask::choose(&socket, kind, Some(&launcher));
+                let kept = ask::choose(&socket, &[kind], Some(&launcher));
                 kept.map_err(|why| why.to_string())
             };
             cx.spawn_blocking(keep, |kept| says(OnWith::Kept(kept)));

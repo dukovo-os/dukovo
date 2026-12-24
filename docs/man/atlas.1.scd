@@ -53,9 +53,35 @@ These have a new window of their own each time:
 	open.
 
 With *atlas://by-size* beside them, folders open with the largest first.
+*atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following* and
+*atlas://do/*... are for the desktop, which opens the chooser of files and what
+*docd*(8) has to ask the person by them.
 
 Atlas has no options. An argument that begins with _-_ is passed over, up
 to a _--_, after which every argument is a _place_.
+
+# OPENING FILES
+
+A file opens with the app that is chosen for its kind (*open*(1)): by the person
+in _Open with_, or in *settings*(1) on the page _Default apps_, else by an
+administrator for everyone, else the first app that was installed for it. The
+app is handed that file and nothing else of yours. Where no app opens the kind,
+Atlas says so and offers what there is to do. Programs never start by a double
+press: a window says what the program is and where it came from, and has it
+started. A file that ends in _.dkv_ is an app, and opens the window that
+installs it.
+
+Files can be dragged, or copied and pasted, between Atlas, the desktop and the
+windows of apps. A drag within a drive moves, one to another drive or another
+program copies; _Ctrl_ copies, _Shift_ moves, _Ctrl+Shift_ makes links, and with
+the other button a menu asks. Dropped on *terminal*(1), files are typed as their
+paths.
+
+# CHOOSING FILES FOR AN APP
+
+An app that opens or saves a file shows a window of Atlas over its own. The app
+hears only of what you choose there, and keeps it in its hands until you take it
+back in *settings*(1), on the page _Default apps_.
 
 # KEYS
 
@@ -91,6 +117,6 @@ _~/.local/state/files/_
 
 # SEE ALSO
 
-*desktop*(1), *files.json*(5), *docd*(8), *launchers*(5)
+*desktop*(1), *open*(1), *settings*(1), *files.json*(5), *docd*(8), *launchers*(5)
 
 The handbook's chapter "Your files" tells how to use it.

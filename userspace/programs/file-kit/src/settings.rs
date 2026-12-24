@@ -11,9 +11,10 @@
 //! that the system's file fixes is not changed: [`Settings::is_fixed`] says
 //! so before one offers it.
 //!
-//! The lines that the person took out of the menus are desktop.json(5)'s,
-//! which has those of every menu. They are read and watched here too, and
-//! [`Settings::edited`] leaves them out of a menu.
+//! Two things are desktop.json(5)'s, as they are the same on the desktop and
+//! in a window of files: whether one press opens ([`Settings::one_press`]),
+//! and the lines that the person took out of the menus, which
+//! [`Settings::edited`] leaves out. They are read and watched here too.
 //!
 //! What the files hold and which values a key takes is
 //! `settings_file::files`. How each folder was looked at last is
@@ -44,8 +45,6 @@ pub enum Change {
     OpenAt(OpenAt),
     /// `new_in`.
     NewIn(NewIn),
-    /// `one_press`.
-    OnePress(bool),
     /// `tab_row`.
     TabRow(bool),
     /// `view.default`.
@@ -103,7 +102,6 @@ impl Change {
         match self {
             Change::OpenAt(_) => "open_at",
             Change::NewIn(_) => "new_in",
-            Change::OnePress(_) => "one_press",
             Change::TabRow(_) => "tab_row",
             Change::DefaultLook(_) => "view.default",
             Change::SameView(_) => "view.same",
@@ -130,7 +128,6 @@ impl Change {
         match self {
             Change::OpenAt(at) => files.open_at = at.clone(),
             Change::NewIn(new_in) => files.new_in = *new_in,
-            Change::OnePress(is) => files.one_press = *is,
             Change::TabRow(is) => files.tab_row = *is,
             Change::DefaultLook(look) => files.view.default = *look,
             Change::SameView(is) => files.view.same = *is,
@@ -234,18 +231,27 @@ fn parts(key: &'static str) -> (Vec<&'static str>, &'static str) {
     }
 }
 
+/// What the desktop's files say of files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shared {
+    /// The lines that the person took out of the menus.
+    hidden: Hidden,
+    /// Whether one press opens.
+    one_press: bool,
+}
+
 /// What a file holds by now.
 #[derive(Clone, Debug)]
 pub struct News {
     files: Arc<Files>,
-    hidden: Arc<Hidden>,
+    shared: Arc<Shared>,
     /// What is wrong in the files, a line for each thing, for the log.
     pub wrong: Arc<[String]>,
 }
 
 impl PartialEq for News {
     fn eq(&self, other: &News) -> bool {
-        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.hidden, &other.hidden)
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.shared, &other.shared)
     }
 }
 
@@ -257,8 +263,7 @@ pub struct Settings {
     system: PathBuf,
     person: PathBuf,
     files: Arc<Files>,
-    /// The lines that the person took out of the menus.
-    hidden: Arc<Hidden>,
+    shared: Arc<Shared>,
 }
 
 /// How many were made, by which the subscription of each is known.
@@ -272,15 +277,15 @@ impl Settings {
         Settings::of(SYSTEM.into(), Path::new(places.home()).join(PERSONAL))
     }
 
-    /// The settings that the files `system` and `person` hold, with the
-    /// lines of the menus as the desktop.json beside each has them.
+    /// The settings that the files `system` and `person` hold, with what the
+    /// desktop.json beside each has.
     #[must_use]
     pub fn of(system: PathBuf, person: PathBuf) -> Settings {
         // What is wrong in them comes with the first news.
         let (files, _) = Files::read(&system, Some(&person));
-        let hidden = Arc::new(hidden_in(&beside([&system, &person])));
+        let shared = Arc::new(shared_in(&beside([&system, &person])));
         let number = MADE.fetch_add(1, Ordering::Relaxed);
-        Settings { number, system, person, files: Arc::new(files), hidden }
+        Settings { number, system, person, files: Arc::new(files), shared }
     }
 
     /// Tells what the files hold, at first and whenever one changed, for
@@ -297,9 +302,9 @@ impl Settings {
     /// Takes what the files hold by now, and says whether it is something
     /// else than was held.
     pub fn hear(&mut self, news: News) -> bool {
-        let is_new = self.files != news.files || self.hidden != news.hidden;
+        let is_new = self.files != news.files || self.shared != news.shared;
         self.files = news.files;
-        self.hidden = news.hidden;
+        self.shared = news.shared;
         is_new
     }
 
@@ -309,11 +314,17 @@ impl Settings {
         &self.files
     }
 
+    /// Whether one press opens a file, and not two.
+    #[must_use]
+    pub fn one_press(&self) -> bool {
+        self.shared.one_press
+    }
+
     /// `menu` as it is to be shown: without the lines that the person took
     /// out of it.
     #[must_use]
     pub fn edited(&self, menu: Menu) -> Menu {
-        menu.without(&self.hidden)
+        menu.without(&self.shared.hidden)
     }
 
     /// Whether an administrator fixed the key that `change` is of, so that
@@ -359,10 +370,11 @@ fn beside(files: [&Path; 2]) -> [PathBuf; 2] {
     files.map(|file| file.with_file_name(name))
 }
 
-/// The lines that the person took out of the menus, as the desktop's files
-/// have them. What is wrong in those is the desktop's to say.
-fn hidden_in([system, person]: &[PathBuf; 2]) -> Hidden {
-    Desktop::read(system, Some(person)).0.hidden_lines
+/// What the desktop's files have by now. What is wrong in those is the
+/// desktop's to say.
+fn shared_in([system, person]: &[PathBuf; 2]) -> Shared {
+    let (desktop, _) = Desktop::read(system, Some(person));
+    Shared { hidden: desktop.hidden_lines, one_press: desktop.icons.one_press }
 }
 
 /// Reads the files at first and whenever one changed, until nobody listens.
@@ -371,8 +383,8 @@ fn follow(system: &Path, person: &Path, bell: &Bell, to: &UnboundedSender<News>)
     let mut watching = Watching::new([system, person, &desktop[0], &desktop[1]]);
     loop {
         let (files, wrong) = Files::read(system, Some(person));
-        let hidden = Arc::new(hidden_in(&desktop));
-        if to.send(News { files: Arc::new(files), hidden, wrong: wrong.into() }).is_err() {
+        let shared = Arc::new(shared_in(&desktop));
+        if to.send(News { files: Arc::new(files), shared, wrong: wrong.into() }).is_err() {
             return;
         }
         if watching.wait(bell, to, None) == Woken::Alone {
@@ -408,7 +420,6 @@ mod tests {
         let changes = [
             Change::OpenAt(OpenAt::Folder(path())),
             Change::NewIn(NewIn::Window),
-            Change::OnePress(true),
             Change::TabRow(true),
             Change::DefaultLook(Look::Tiles),
             Change::SameView(true),
@@ -477,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_that_were_taken_out_of_a_menu_are_the_desktops_file_to_say() {
+    fn the_lines_of_a_menu_and_the_press_that_opens_are_the_desktops_file_to_say() {
         let scratch = Scratch::new();
         let file = |whose: &str| PathBuf::from(scratch.path(whose)).join("files.json");
         let mut settings = Settings::of(file("system"), file("person"));
@@ -495,6 +506,7 @@ mod tests {
             settings.edited(menu).lines().map(|line| line.does.clone()).collect::<Vec<_>>()
         };
         assert_eq!(lines(&settings), [Does::Open, Does::Eject]);
+        assert!(!settings.one_press());
         let mut followed = start(settings.system.clone(), settings.person.clone());
         assert!(!settings.hear(next(&mut followed)));
         scratch.folder("person");
@@ -502,6 +514,9 @@ mod tests {
         assert!(settings.hear(next(&mut followed)));
         assert_eq!(lines(&settings), [Does::Eject]);
         assert_eq!(lines(&Settings::of(file("system"), file("person"))), [Does::Eject]);
+        scratch.write("person/desktop.json", r#"{"icons": {"one_press": true}}"#);
+        assert!(settings.hear(next(&mut followed)));
+        assert!(settings.one_press());
     }
 
     #[test]

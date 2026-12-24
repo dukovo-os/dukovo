@@ -75,6 +75,11 @@ and it shows every old and new name before anything happens.
 
 ## Copying and moving
 
+Files can be dragged between Atlas, the desktop and apps. Rest on a folder, a tab
+or a button of the taskbar for a moment, and it opens to drop there. Drag with the
+right button to be asked whether to copy, move or link. Dropped on the Terminal,
+files are typed as their paths.
+
 Choose what you want, press **Ctrl+C**, go to the folder where it should
 be, and press **Ctrl+V**. With **Ctrl+X** in place of Ctrl+C it is moved
 and not copied. You can also drag files onto a folder; words at the
@@ -121,7 +126,23 @@ password or recovery key.
 When a drive is nearly full, choose it in **This computer** and press **See
 what uses space**: its folders show with the largest first.
 
-## Apps
+## Opening files with apps
+
+A double click opens a file with the app that is chosen for its kind. **Open
+with** in its menu lists the other apps that open it, and **Choose another
+app...** all of them; tick **Always open .txt files with it** there to have it open
+every such file from then on. **Settings**, **Apps**, **Default apps** shows what opens
+what, by kind and by app.
+
+An app from the catalog cannot look around in your files. It gets the ones
+that you open with it, drop on it, or choose in the window it shows for opening and
+saving, which is a small Atlas. It keeps them until you press **Take back...**
+beside its name in **Default apps**.
+
+A program or a script never starts by a double click. A window says what it is
+and which website it came from, and lets you look at it or run it in the
+Terminal. A file that ends in `.dkv` is an app: opening it shows who made it and
+what it may do, and installs it.
 
 **Applications** in your home folder has the apps that you installed. To
 remove one, choose **Uninstall** in its menu. You are asked first, and can

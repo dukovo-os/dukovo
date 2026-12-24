@@ -431,17 +431,22 @@ desktop-page-words = icons shortcuts virtual desktops workspaces corner show des
 desktop-icons = Icons
 icons-show = Show icons on the desktop
 icons-hidden = Icons do not show
-desktop-apps-words = settings help terminal icon
+icons-files = What is in the Desktop folder
+icons-files-words = files shortcuts usb stick drive
+icons-drives = Drives plugged in
+desktop-apps-words = this pc my computer home recycle bin trash settings help terminal icon
 desktop-terminal = Terminal
 icon-order = Order
 order-mine = Where I put them
 order-name = Name
+order-changed = Date changed
 order-kind = Kind
+order-size = Size
 icons-grid = Line up on a grid
 icons-arrange = Arrange by itself
-icons-one-press = Open with one press
+icons-one-press = Open with one press, here and in Atlas
 icons-on = On
-icons-drag = Drag an app from the Super menu to put it on the desktop.
+icons-drag = Drag an app from the Super menu or a file from Atlas to put it on the desktop.
 desktops-heading = Desktops
 desktops-together = Switch all screens together
 desktops-keep = Keep my desktops when I sign out
@@ -578,6 +583,60 @@ favorite-none = Select a favorite first
 folder-show = Show in the sidebar
 menu-of = Menu of
 line-show = Show in the menu
+
+## Default apps
+
+default-apps = Default apps
+default-apps-words = open with file associations file types always browser viewer editor
+defaults-for = For
+defaults-web = Web pages
+defaults-mail = Mail
+defaults-pictures = Pictures
+defaults-music = Music
+defaults-videos = Videos
+defaults-text = Text
+defaults-archives = Archives
+defaults-folders = Folders
+defaults-kinds = By kind of file
+defaults-find = Find a kind or an ending, such as .md
+defaults-none-found = No kind of file is called that
+defaults-more-kinds =
+    { $more ->
+        [one] { $more } more is called that. Type more of its name.
+       *[other] { $more } more are called that. Type more of the name.
+    }
+defaults-by-app = By app
+defaults-nothing = Nothing yet
+defaults-several = Several apps
+defaults-systems = Use the system's
+defaults-install = Install
+defaults-no-app = No app here opens it
+# The app runs in a window of Terminal.
+defaults-in-terminal = { $app } in Terminal
+defaults-part-of-dukovo = { $app }, part of Dukovo
+defaults-web-links = Links to the web
+defaults-mail-links = Links that write a mail
+defaults-links = Links that begin with { $scheme }:
+defaults-opens = Opens { $kind }.
+defaults-opens-more = Opens { $kind } and { $more } more.
+defaults-change = Change...
+defaults-has = Can use { $file }.
+defaults-has-more =
+    { $more ->
+        [one] Can use { $file } and { $more } more file.
+       *[other] Can use { $file } and { $more } more files.
+    }
+defaults-files-more = { $files } and { $more } more
+defaults-take-back = Take back...
+defaults-take-back-ask =
+    { $count ->
+        [one] Take the file back from { $app }?
+       *[other] Take { $count } files back from { $app }?
+    }
+defaults-take-back-note = { $files }. What { $app } has open now it can read until it is closed.
+defaults-take-back-so = Take back
+defaults-leave = Leave them
+defaults-silent = What opens files is not known: { $why }
 
 ## Startup apps
 

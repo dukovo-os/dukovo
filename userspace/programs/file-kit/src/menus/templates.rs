@@ -80,7 +80,8 @@ impl Template {
 }
 
 /// The path of the folder with the person's own templates.
-fn folder(places: &Places) -> String {
+#[must_use]
+pub fn folder(places: &Places) -> String {
     file_work::join(places.home(), OWN)
 }
 

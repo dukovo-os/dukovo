@@ -72,8 +72,8 @@ real one, and who has it end.
 
 ## Consequences
 
-- Confined apps cannot reach docd: the socket is in no app's view. What an app
-  may ask, by a socket of its own, comes with ADR 1221.
+- Confined apps cannot reach docd by this socket: it is in no app's view. They
+  have one of their own, by which they can ask for less (ADR 1221).
 - `rm`, `cp` and `mv` do not go through docd, as on every other system, and
   have no undo.
 - What was done before a sign-out cannot be undone after it, but what is in

@@ -30,7 +30,7 @@ const GAP: f64 = 8.0;
 pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (id, list) = (pane.id(), pane.list());
     let says = move |said| AtlasCommand::List(list, said);
-    let one_press = atlas.common.get().files().one_press;
+    let one_press = atlas.common.get().one_press();
     let cards = grid_list(Atlas::drives, move |atlas: &Atlas, key: &Name| card(atlas, id, key))
         .columns(GridColumns::Fill(CARD))
         .gap(GAP)
