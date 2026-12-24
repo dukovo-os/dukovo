@@ -37,7 +37,7 @@ use crate::machine::{self, Machine, Wanted};
 use crate::pack::{self, For, Staged};
 use crate::packages::{self, Part};
 use crate::permissions::{self, Asked};
-use crate::say::{self, Tone};
+use crate::say::{Held, Tone};
 use crate::times;
 use crate::work;
 
@@ -311,7 +311,7 @@ fn app_of<'a>(staged: &'a Staged, bundle: &Bundle, asked: Vec<Asked>) -> Result<
 }
 
 /// Builds the app and opens the machine. A test machine starts while Cargo
-/// builds, and what it says waits until the build has said its own.
+/// builds, and what it says waits until the build has ended.
 fn build_and_open(env: &Env, place: &Where, sdk: &str) -> Result<(Box<dyn Machine>, Staged)> {
     let build = || pack::stage_app(env, Profile::Run, For::Run);
     if *place == Where::Here {
@@ -325,14 +325,15 @@ fn build_and_open(env: &Env, place: &Where, sdk: &str) -> Result<(Box<dyn Machin
         let staged = build()?;
         return Ok((place.open(env, sdk)?, staged));
     }
+    let held = Held::new();
     std::thread::scope(|scope| {
-        let starting = scope.spawn(|| say::hold(|| place.open(env, sdk)));
+        let starting = scope.spawn(|| held.during(|| place.open(env, sdk)));
         let staged = build();
-        if staged.is_ok() && !starting.is_finished() {
+        // What it says from here on tells what is waited for.
+        if !held.release() && staged.is_ok() && !starting.is_finished() {
             env.say.news(Tone::Faint, "waiting", "for the test machine", &[]);
         }
-        let (machine, said) = starting.join().unwrap_or_else(|why| std::panic::resume_unwind(why));
-        say::release(&said);
+        let machine = starting.join().unwrap_or_else(|why| std::panic::resume_unwind(why));
         let staged = staged?;
         Ok((machine?, staged))
     })
@@ -371,7 +372,8 @@ fn develop(
         None
     });
     let command = app.kind == Kind::Command;
-    let shown = Shown { machine: machine.name(), command, program: app.program };
+    let asked = app.asked.as_deref().unwrap_or_default();
+    let shown = Shown { machine: machine.name(), command, program: app.program, asked };
     let mut log = Log::new(env.say, shown, before.unwrap_or_default());
     let code = machine.run(&words, &mut |stream, bytes| log.hear(stream, bytes))?;
     let outcome = log.finish();

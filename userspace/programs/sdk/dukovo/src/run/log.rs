@@ -19,6 +19,7 @@ use serde_json::json;
 use crate::advice::{Advice, Refusal};
 use crate::machine::Stream;
 use crate::outside::Lines;
+use crate::permissions::Asked;
 use crate::run::advice;
 use crate::say::{Say, Tone, printable};
 use crate::times;
@@ -65,6 +66,8 @@ pub struct Shown<'a> {
     /// The program, whose lines a refusal is in; none if it was not built
     /// here.
     pub program: Option<&'a Path>,
+    /// What it asks for; empty if that is not known.
+    pub asked: &'a [Asked],
 }
 
 /// Shows a run's news as it comes.
@@ -95,7 +98,7 @@ impl<'a> Log<'a> {
             errors: Lines::new(TEXT_MOST),
             out: Lines::new(TEXT_MOST),
             err: Lines::new(TEXT_MOST),
-            seen: advice::Seen::new(app.program.unwrap_or(Path::new("")), before),
+            seen: advice::Seen::new(app.program.unwrap_or(Path::new("")), app.asked, before),
             started: false,
             end: None,
             kept: VecDeque::new(),
@@ -278,7 +281,7 @@ mod tests {
     use crate::say::{Form, hold};
 
     const APP: Shown<'static> =
-        Shown { machine: "the test machine", command: false, program: None };
+        Shown { machine: "the test machine", command: false, program: None, asked: &[] };
 
     /// What a run of `app` shows and gives when it hears `news`, one line
     /// each.

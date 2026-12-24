@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use dkv::develop::{News, Refused};
 
 use crate::advice::{Advice, RUNS_KEPT, Refusal, Run, WORDS_MOST};
+use crate::permissions::Asked;
 use crate::run::frames;
 use crate::say::printable;
 
@@ -31,6 +32,8 @@ pub struct Seen {
     program: PathBuf,
     /// What the runs before showed.
     before: Advice,
+    /// The permissions the app asks for.
+    asked: Vec<String>,
     /// What this run was refused, in the order it was said.
     refusals: Vec<Refusal>,
     /// For each refusal in the news its place in `refusals`, as their
@@ -42,12 +45,14 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Nothing yet of a run of `program`, after the runs `before` showed.
+    /// Nothing yet of a run of `program`, which asks for the permissions
+    /// `asked`, after the runs `before` showed.
     #[must_use]
-    pub fn new(program: &Path, before: Advice) -> Seen {
+    pub fn new(program: &Path, asked: &[Asked], before: Advice) -> Seen {
         Seen {
             program: program.to_path_buf(),
             before,
+            asked: asked.iter().map(|one| one.name.clone()).collect(),
             refusals: Vec::new(),
             said: Vec::new(),
             used: None,
@@ -100,7 +105,8 @@ impl Seen {
     #[must_use]
     pub fn end(self) -> Advice {
         let mut runs = self.before.runs;
-        runs.extend(self.used.map(|used| Run { used }));
+        let asked = self.asked;
+        runs.extend(self.used.map(|used| Run { asked, used }));
         runs.drain(..runs.len().saturating_sub(RUNS_KEPT));
         Advice { refusals: self.refusals, runs }
     }
@@ -126,7 +132,8 @@ mod tests {
     }
 
     fn seen(before: Advice) -> Seen {
-        Seen::new(Path::new(""), before)
+        let display = Asked { name: "display".into(), why: None, takes: Vec::new() };
+        Seen::new(Path::new(""), &[display], before)
     }
 
     #[test]
@@ -144,7 +151,8 @@ mod tests {
         let said: Vec<(&str, u32)> =
             advice.refusals.iter().map(|r| (r.permission.as_str(), r.count)).collect();
         assert_eq!(said, [("network.outbound", 3), ("notifications", 2)]);
-        assert_eq!(advice.runs, [Run { used: vec!["display".into()] }]);
+        let display = || vec!["display".to_string()];
+        assert_eq!(advice.runs, [Run { asked: display(), used: display() }]);
     }
 
     #[test]
