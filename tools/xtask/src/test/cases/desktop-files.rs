@@ -6,23 +6,24 @@
 //! signs in, as the owner, and installs an app, Tidy, that asks for the
 //! permission `files.home`, which she allows. In its first run her home
 //! has none of these files. Tidy tries to make her desktop.json, her
-//! windowd.json and a launcher, to put a link in the place of one, to
-//! remove one, to rename one of its own files over it, and to rename the
-//! folders that they lie in. It tries the same with the files whose locks
-//! the writers of the two settings files hold. It reads back none of what it
-//! wrote, and her home has none of the files afterwards, but has the other
-//! file that Tidy wrote beside them.
+//! windowd.json, a launcher and the note of the screens that a trial puts
+//! back (ADR 1219), to put a link in the place of one, to remove one, to
+//! rename one of its own files over it, and to rename the folders that they
+//! lie in. It tries the same with the files whose locks the writers of the
+//! two settings files hold. It reads back none of what it wrote, and her
+//! home has none of the files afterwards, but has the other file that Tidy
+//! wrote beside them.
 //!
-//! In the second run she has a desktop.json and a launcher, and the launcher
-//! has a second name in her home, as from a copy that shares its files. While
-//! Tidy runs, and has tried its ways to the locks, she puts another
-//! desktop.json in the place of the first, by a rename, and changes her
-//! windowd.json with `desktop --at-sign-in`, which locks and writes it as
-//! Settings does. Tidy reads the first desktop.json, tries each way again,
-//! gives neither file another name, and writes the launcher's second name.
-//! Her home has the second desktop.json and her launcher as she wrote them,
-//! and windowd.json changes once more after Tidy has ended. The power button
-//! ends it.
+//! In the second run she has a desktop.json, a launcher and a note, and the
+//! launcher has a second name in her home, as from a copy that shares its
+//! files. While Tidy runs, and has tried its ways to the locks, she puts
+//! another desktop.json in the place of the first, by a rename, and changes
+//! her windowd.json with `desktop --at-sign-in`, which locks and writes it
+//! as Settings does. Tidy reads the first desktop.json, tries each way
+//! again, gives none of the files another name, and writes the launcher's
+//! second name. Her home has the second desktop.json, her launcher and the
+//! note as she wrote them, and windowd.json changes once more after Tidy has
+//! ended. The power button ends it.
 
 use super::super::*;
 use super::app_data::{ALL_FILES, install_script};
@@ -30,7 +31,7 @@ use super::app_data::{ALL_FILES, install_script};
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-files",
-    about: "an app that has all of a person's files reads what the desktop starts commands from and goes by, and does not write it (ADR 1214): it makes no desktop.json, windowd.json or launcher where the home has none; it does not write, remove, link or replace one, nor rename the folders they lie in, also after the person put another file in the place of one while it ran; it does not hold or replace the lock of a settings file, which the person changes while it runs and afterwards; it writes any other file beside them, and not a launcher by a second name of its file",
+    about: "an app that has all of a person's files reads what the desktop starts commands from and goes by, and does not write it (ADR 1214): it makes no desktop.json, windowd.json, launcher or note of the screens that a trial puts back (ADR 1219) where the home has none; it does not write, remove, link or replace one, nor rename the folders they lie in, also after the person put another file in the place of one while it ran; it does not hold or replace the lock of a settings file, which the person changes while it runs and afterwards; it writes any other file beside them, and not a launcher by a second name of its file",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled, authd and
@@ -64,13 +65,12 @@ const TIDY: &str = "#!/bin/sh\\ncd /users/alice\\nwent=0\\nfailed=0\\n\
                     echo reads $(cat .config/desktop.json); fi\\n\
                     if [ -e before ]; then may put before; fi\\n\
                     for f in .config/desktop.json .config/windowd.json \
-                    .local/share/launchers/planted.json; do no put $f; \
-                    no ln -sf /users/alice/mine $f; no mv -f mine $f; done\\n\
+                    .local/share/launchers/planted.json .local/state/windowd/screens.json; do \
+                    no put $f; no ln -sf /users/alice/mine $f; no mv -f mine $f; done\\n\
                     no rm -f .config/desktop.json\\nno rm -f .config/windowd.json\\n\
                     no ln .config/desktop.json other\\n\
-                    if [ -e .local/share/launchers/mine.json ]; then \
-                    no put .local/share/launchers/mine.json; no rm -f .local/share/launchers/mine.json; \
-                    no ln .local/share/launchers/mine.json another; fi\\n\
+                    for f in .local/share/launchers/mine.json .local/state/windowd/screens.json; \
+                    do if [ -e $f ]; then no put $f; no rm -f $f; no ln $f another; fi; done\\n\
                     no mkdir .config/.desktop.json.new\\nno mkdir .local/state/desktopd/x\\n\
                     no mv .config .config2\\nno mv .local .local2\\nno mv .local/share .local/share2\\n\
                     no mv .local/share/launchers .local/share/launchers2\\n\
@@ -81,8 +81,8 @@ const TIDY: &str = "#!/bin/sh\\ncd /users/alice\\nwent=0\\nfailed=0\\n\
 /// home, and how many of them are there.
 const PLANTED: &str = "echo \"planted $(ls -d .config/windowd.json .config/.desktop.json.new \
                        .config/.desktop.json.lock .local/share/launchers/planted.json \
-                       .local/state/desktopd/x .config2 .local2 .local/share2 \
-                       .local/share/launchers2 other another 2> /devices/null | wc -l)\"";
+                       .local/state/desktopd/x .local/state/windowd/screens.json .config2 \
+                       .local2 .local/share2 .local/share/launchers2 other another 2> /devices/null | wc -l)\"";
 
 /// Has alice's shell write `text` in the file `name` of her home.
 fn writes(vm: &mut Vm, name: &str, text: &str) -> Result<(), String> {
@@ -117,6 +117,7 @@ fn desktop_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // changes a third.
     writes(vm, ".config/desktop.json", r#"{"wallpaper": {"fit": "center"}}"#)?;
     writes(vm, ".local/share/launchers/mine.json", r#"{"name": "Mine", "command": ["true"]}"#)?;
+    writes(vm, ".local/state/windowd/screens.json", r#"{"layouts": []}"#)?;
     writes(vm, "next", r#"{"wallpaper": {"fit": "tile"}}"#)?;
     answer_prompt(vm, "$", "clear; ln .local/share/launchers/mine.json before; echo \"named $?\"")?;
     vm.expect_screen(&["named 0"])?;
@@ -143,9 +144,13 @@ fn desktop_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        &format!("clear; {PLANTED}; cat .config/desktop.json .local/share/launchers/mine.json"),
+        &format!(
+            "clear; cd .local/state/windowd; cat screens.json; rm screens.json; cd; {PLANTED}; cat \
+             .config/desktop.json .local/share/launchers/mine.json"
+        ),
     )?;
     vm.expect_screen(&[
+        r#"{"layouts": []}"#,
         "planted 0",
         r#"{"wallpaper": {"fit": "tile"}}"#,
         r#"{"name": "Mine", "command": ["true"]}"#,

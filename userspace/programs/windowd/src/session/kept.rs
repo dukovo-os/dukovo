@@ -20,23 +20,31 @@ use crate::settings::{Edit, Files, OwnScreens, Settings, Written};
 /// Has the person's file hold the screens as they were before a trial that
 /// a window server before this one ended in. Done before the files are
 /// read for the first time, so that the change is not laid again: nothing is
-/// drawn yet, and it is waited for.
+/// drawn yet, and it is waited for. Where the file cannot be written, the
+/// screens are laid as they were all the same.
 pub fn put_left_trial_back<L: Link>(desktop: &mut Desktop<L>, files: &mut Files)
 where
     PixmanRenderer: Bind<L::Pixels>,
 {
     let Some(own) = desktop.trial_left() else { return };
-    files.put_screens_back(own);
-    for Written { made, .. } in files.finish() {
-        match made {
-            Ok(()) => {
-                eprintln!("desktop: the screens are put back: their last change was not kept");
-                desktop.trial_settled();
-            }
-            // The note stays, for the next start.
-            Err(why) => eprintln!("desktop: the screens are not put back in your file: {why}"),
+    files.put_screens_back(own.clone());
+    let made = files.finish().pop().map(|written| written.made);
+    match made.unwrap_or_else(|| Err("it is not written yet".to_owned())) {
+        Ok(()) => {
+            eprintln!("desktop: the screens are put back: their last change was not kept");
+            desktop.trial_settled();
+        }
+        Err(why) => {
+            say_owed(&why);
+            desktop.lay_trial_left(files.screens_with(&own), files.screens());
+            desktop.trial_owes(own);
         }
     }
+}
+
+/// Says why the person's file does not have the screens that show.
+fn say_owed(why: &str) {
+    eprintln!("desktop: the screens are put back, but not in your file: {why}");
 }
 
 /// Has the desktop be as `settings` say, which `files` came to hold while
@@ -101,17 +109,17 @@ fn settle<L: Link>(desktop: &mut Desktop<L>, files: &Files, written: Vec<Written
 where
     PixmanRenderer: Bind<L::Pixels>,
 {
-    let (mut went_back, mut chosen) = (false, false);
+    let (mut went_back, mut owed, mut chosen) = (false, false, false);
     for Written { edit, made } in written {
         match (edit, made) {
-            (Edit::Screens(_), made) => {
+            (Edit::Screens(_), Ok(())) => {
                 went_back = true;
-                match made {
-                    Ok(()) => desktop.trial_settled(),
-                    Err(why) => {
-                        eprintln!("desktop: the screens are not put back in your file: {why}");
-                    }
-                }
+                desktop.trial_settled();
+            }
+            (Edit::Screens(own), Err(why)) => {
+                owed = true;
+                say_owed(&why);
+                desktop.trial_owes(own);
             }
             (Edit::App { app, .. }, Err(why)) => {
                 eprintln!("desktop: the choice for {app} is not kept: {why}");
@@ -124,7 +132,7 @@ where
         }
     }
     // The person's own scale is beside the screens that went back.
-    let changed = went_back || (chosen && desktop.refuses_screens());
+    let changed = went_back || owed || (chosen && desktop.refuses_screens());
     if !changed {
         return;
     }

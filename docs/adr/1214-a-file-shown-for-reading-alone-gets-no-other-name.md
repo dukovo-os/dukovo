@@ -7,7 +7,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 - Status: Accepted; extended with the places of the home that an app with
   `files.home` only reads, the locks of the settings files, links that lead
-  out of what an app is given, and files that have a second name already
+  out of what an app is given, and files that have a second name already; the
+  window server's state is one of the places since
+  [1219](1219-a-change-of-the-screens-is-on-trial-until-the-person-keeps-it.md)
 - Date: 2026-12-23
 
 ## Context
@@ -32,9 +34,11 @@ error Linux gives for a bind mount, whatever filesystem the new name is on.
 
 **An app with the whole home reads there what the desktop goes by, and does
 not write it:** `.config/desktop.json` and `.config/windowd.json`, the folder
-`.local/share/launchers` and the desktop's state, `.local/state/desktopd`.
-The rest of the home is as it is. Each of these places is held by the app's
-view (ADR 0640), in every folder through which the app reaches it:
+`.local/share/launchers`, and the state of the desktop and of the window server,
+`.local/state/desktopd` and `.local/state/windowd`. The last holds the screens
+that the window server's next start goes back to (ADR 1219). The rest of the
+home is as it is. Each of these places is held by the app's view (ADR 0640), in
+every folder through which the app reaches it:
 
 - The names are the view's, so the app removes, renames and replaces none of
   them. The folders on the way, `.config` and `.local` among them, are the

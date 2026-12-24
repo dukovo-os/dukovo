@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
+use settings_file::desktop::Whose;
 use settings_file::hours::WallClock;
 use settings_file::region::{self, Formats};
 use settings_file::windows::fixes;
@@ -328,6 +329,14 @@ impl Files {
     /// The screens as the files have them, both together.
     pub fn screens(&self) -> ScreensSet {
         Settings::read(&self.system, self.own()).0.screens
+    }
+
+    /// The screens as the files would have them if the person's held `own`.
+    pub fn screens_with(&self, own: &OwnScreens) -> ScreensSet {
+        let mut settings = Settings::read(&self.system, None).0;
+        // What is wrong in it was said when the person's file had it.
+        let _ = settings.lay("", &own.text(), Whose::Person);
+        settings.screens
     }
 
     /// The system's file.

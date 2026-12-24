@@ -173,7 +173,11 @@ to put back.
 
 A desktop that ends while the card shows, as when the computer loses its
 power, starts with the screens put back: until the card is answered, what
-goes back is kept in _~/.config/windowd-screens.json_.
+goes back is kept in _~/.local/state/windowd/screens.json_, which an app in a
+sandbox does not write (ADR 1219). Where the person's file cannot be written,
+as on a full disk, the screens go back all the same, at the end of a trial as
+at such a start. What the file has of them is then not laid until it has
+something else, and the next start tries to write it again.
 
 The desktop does not write the system's file. A change that came from
 there goes back on the screens alone, which the desktop says on its

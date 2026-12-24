@@ -16,9 +16,10 @@
 //! says what that is, so that the next window server puts it back where
 //! this one ends before the trial does.
 //!
-//! The system's file is not windowd's to write. Where a change came from
-//! it, it still has the screens that went back: they are refused for as
-//! long as the files say them, and asked about once.
+//! The system's file is not windowd's to write, and the person's cannot
+//! always be written, as on a full disk. Such a file still has the screens
+//! that went back: they are refused for as long as the files say them, and
+//! asked about once.
 
 mod note;
 
@@ -75,6 +76,10 @@ pub(super) struct Trial {
     before: Option<Before>,
     /// What the person's file is to hold again, until it is taken.
     put_back: Option<OwnScreens>,
+    /// What it was to hold again and does not, as it could not be written. A
+    /// further change that goes back goes back to this, and not to the one
+    /// before, which nobody kept.
+    owed: Option<OwnScreens>,
     /// Where `before` is kept while a trial runs, if the person's home
     /// folder is known.
     note: Option<Note>,
@@ -86,6 +91,11 @@ impl Trial {
     /// Whether a trial runs, which Escape ends.
     pub(super) fn runs(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Whether `set`, which the files have, went back and is not to be laid.
+    pub(super) fn refuses(&self, set: &ScreensSet) -> bool {
+        self.refused.as_ref() == Some(set)
     }
 }
 
@@ -130,13 +140,14 @@ where
         own: OwnScreens,
         now_ns: u64,
     ) -> Result<(), Failed> {
-        if self.trial.refused.as_ref() == Some(&settings.screens) {
-            let screens = self.screens_set.clone();
-            return self.set(&Settings { screens, ..settings.clone() });
-        }
-        self.trial.refused = None;
-        if settings.screens != self.screens_set {
-            self.screens_change(&settings.screens, own, now_ns);
+        if !self.trial.refuses(&settings.screens) {
+            self.trial.refused = None;
+            if settings.screens != self.screens_set {
+                self.screens_change(&settings.screens, own, now_ns);
+            } else if self.trial.owed.is_some() {
+                // The person put the file right by hand.
+                self.trial_settled();
+            }
         }
         self.set(settings)
     }
@@ -152,8 +163,9 @@ where
     /// The screens are to be `after`.
     fn screens_change(&mut self, after: &ScreensSet, own: OwnScreens, now_ns: u64) {
         let until = now_ns.saturating_add(TRIAL_NS);
-        let now = Before { set: self.screens_set.clone(), own };
         let Some(running) = self.trial.running else {
+            let own = self.trial.owed.take().unwrap_or(own);
+            let now = Before { set: self.screens_set.clone(), own };
             // One that is left over is of screens the person's file could
             // not be given back.
             self.trial_settled();
@@ -204,9 +216,24 @@ where
         })
     }
 
+    /// The person's file cannot be written, and does not hold `own` again.
+    /// Until it does, the note stays for the next start.
+    pub fn trial_owes(&mut self, own: OwnScreens) {
+        self.trial.owed = Some(own);
+    }
+
+    /// Lays the screens `set`, which were before a trial that a window server
+    /// before this one ended in, while the files have those that were tried:
+    /// these are not laid until the files have others.
+    pub fn lay_trial_left(&mut self, set: ScreensSet, tried: ScreensSet) {
+        self.lay_back(set);
+        self.files_have_screens(tried);
+    }
+
     /// The person's file has the screens as they are to stay: the note is
     /// taken away.
     pub fn trial_settled(&mut self) {
+        self.trial.owed = None;
         if let Some(Err(why)) = self.trial.note.as_ref().map(Note::remove) {
             self.said.push(format!("the note of the screens to go back to stays: {why}"));
         }
@@ -245,8 +272,13 @@ where
             self.end_trial(running);
         }
         let Some(before) = self.trial.before.take() else { return };
-        self.screens_set = before.set;
         self.trial.put_back = Some(before.own);
+        self.lay_back(before.set);
+    }
+
+    /// Has the screens be as `set` was.
+    fn lay_back(&mut self, set: ScreensSet) {
+        self.screens_set = set;
         // They are arranged where the next frames are drawn.
         self.rescaled = true;
         self.screens.stale();

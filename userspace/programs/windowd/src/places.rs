@@ -58,9 +58,12 @@ use crate::windows::zones::{Fills, Level, Side, Splits, Zone};
 /// The file the table is kept in, from the person's home folder.
 pub const FILE: &str = ".config/windowd-session.json";
 
-/// The file beside it that says what a trial of the screens puts back,
-/// while one runs ([`Desktop::keep_trial`](crate::desktop::Desktop::keep_trial)).
-pub const TRIAL: &str = ".config/windowd-screens.json";
+/// The file that says what a trial of the screens puts back, while one runs
+/// ([`Desktop::keep_trial`](crate::desktop::Desktop::keep_trial)), from the
+/// person's home folder. What it says is laid at the next start with no
+/// question, so it is in the folder of windowd's that an app with all of the
+/// person's files only reads (systools' `bundles::guarded`, ADR 1214).
+pub const TRIAL: &str = ".local/state/windowd/screens.json";
 
 /// How many windows' places are kept at the most. When there are more,
 /// those that changed longest ago are let go of.

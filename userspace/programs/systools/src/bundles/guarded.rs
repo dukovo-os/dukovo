@@ -7,13 +7,14 @@
 //! A command that one of [`PLACES`] names starts outside every sandbox, as
 //! the person: a launcher of their own at a press, what `desktop.json`
 //! starts at sign-in, a key of `windowd.json`, a line the Run box offers.
-//! So an app that has all of the person's files (`files.home`), or a folder
-//! that one of these places leads into, has them to read alone, and the
-//! rest of the folder as it is. [`Guarded::of`] finds the places for one
-//! run, [`Guarded::within`] gives what goes into the app's view on top of a
-//! folder that it may change, and [`laid`] both for all that a run is given:
-//! `bundle run`'s sandbox and a Linux bundle's view attach it, and reach(1)
-//! tells it.
+//! The window server lays the screens that its note of a trial names with no
+//! question (ADR 1219). So an app that has all of the person's files
+//! (`files.home`), or a folder that one of these places leads into, has them
+//! to read alone, and the rest of the folder as it is. [`Guarded::of`] finds
+//! the places for one run, [`Guarded::within`] gives what goes into the app's
+//! view on top of a folder that it may change, and [`laid`] both for all that
+//! a run is given: `bundle run`'s sandbox and a Linux bundle's view attach
+//! it, and reach(1) tells it.
 //!
 //! The view holds each place as a name of its own, attached and locked.
 //! What holds against each way round:
@@ -94,6 +95,12 @@ use super::run::{Given, SHARED, VOLUMES};
 /// Run box offers, and what ran when the person signed out.
 const DESKTOP_STATE: &str = ".local/state/desktopd";
 
+/// Where windowd keeps what its next start goes by, below a home: the note of
+/// the screens that a trial puts back, and the note of a desktop that did not
+/// come up. The first is written beside itself and renamed, so the folder is
+/// the place and not the file.
+const WINDOWS_STATE: &str = ".local/state/windowd";
+
 /// What a place is, which says how it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -106,11 +113,12 @@ enum Kind {
 }
 
 /// What the desktop runs or goes by, below a home.
-const PLACES: [(&str, Kind); 4] = [
+const PLACES: [(&str, Kind); 5] = [
     (settings_file::desktop::PERSONAL, Kind::Settings),
     (settings_file::windows::PERSONAL, Kind::Settings),
     (own::PERSONAL, Kind::Folder),
     (DESKTOP_STATE, Kind::Folder),
+    (WINDOWS_STATE, Kind::Folder),
 ];
 
 /// What an app finds at a name where the home has nothing it may see: a

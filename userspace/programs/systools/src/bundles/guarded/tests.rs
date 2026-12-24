@@ -71,7 +71,7 @@ impl Drop for Users {
 }
 
 /// What a home has on top that has each place, and no links.
-const PLAIN: [&str; 12] = [
+const PLAIN: [&str; 13] = [
     ".config = way .config",
     ".local = way .local",
     ".config/.desktop.json.lock = /devices/null",
@@ -84,6 +84,7 @@ const PLAIN: [&str; 12] = [
     ".local/state = way .local/state",
     ".local/share/launchers = .local/share/launchers",
     ".local/state/desktopd = .local/state/desktopd",
+    ".local/state/windowd = .local/state/windowd",
 ];
 
 /// A home with every place in it.
@@ -111,7 +112,9 @@ fn a_file_that_is_not_there_yet_cannot_be_made_and_its_folder_is_the_persons_alo
     shown[6] = ".config/desktop.json = /devices/null".into();
     shown[7] = ".config/windowd.json = /devices/null".into();
     assert_eq!(users.within(&users.home()), shown);
-    for folder in [".config", ".local/share/launchers", ".local/state/desktopd"] {
+    for folder in
+        [".config", ".local/share/launchers", ".local/state/desktopd", ".local/state/windowd"]
+    {
         let found = fs::metadata(users.path(&format!("ana/{folder}"))).unwrap();
         assert_eq!(found.permissions().mode() & 0o777, 0o700, "{folder}");
     }
@@ -236,6 +239,7 @@ fn a_file_with_a_second_name_gets_its_own_before_an_app_could_write_it_by_the_ot
     let users = plain("second-name");
     users.file(".local/share/launchers/backup.json");
     users.file(".local/state/desktopd/run.json");
+    users.file(".local/state/windowd/screens.json");
     users.file("dotfiles/mail.json");
     users.link("../../../dotfiles/mail.json", ".local/share/launchers/mail.json");
     users.folder("before");
@@ -243,6 +247,7 @@ fn a_file_with_a_second_name_gets_its_own_before_an_app_could_write_it_by_the_ot
         ".config/desktop.json",
         ".local/share/launchers/backup.json",
         ".local/state/desktopd/run.json",
+        ".local/state/windowd/screens.json",
         "dotfiles/mail.json",
     ];
     let path = |name: &str| users.path(&format!("ana/{name}"));

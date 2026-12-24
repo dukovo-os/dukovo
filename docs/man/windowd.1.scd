@@ -1733,11 +1733,13 @@ _~/.config/windowd-session.json_
 	to write and the person's alone to read; taking it away has every
 	window placed as new.
 
-_~/.config/windowd-screens.json_
+_~/.local/state/windowd/screens.json_
 	What the person's file had of the screens before a change of them that
-	is tried (*windowd.json*(5), *SCREENS*), while that is so. A window
-	server that starts and finds it puts the screens back first. The file
-	is windowd's to write and the person's alone to read.
+	is tried (*windowd.json*(5), *SCREENS*), while that is so, and until
+	that file has it again. A window server that starts and finds the note
+	puts the screens back first. The folder is windowd's to write and the
+	person's alone to read, and an app in a sandbox does not change it
+	(*bundle*(1), *files.home*).
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.

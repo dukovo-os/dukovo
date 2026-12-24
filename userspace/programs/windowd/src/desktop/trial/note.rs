@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the person's file is to hold of the screens again if the window
-//! server ends while a trial runs: a file beside its others, which is
-//! there for as long as the trial's outcome is open.
+//! server ends while a trial runs: a file in a folder of windowd's own
+//! ([`places::TRIAL`]), which is there for as long as the trial's outcome is
+//! open.
 //!
 //! The person's file has the change that is tried from before the trial
 //! begins, and the next window server lays what it finds in it. Without the
@@ -19,13 +20,14 @@
 //! - The note goes once the person's file has the screens it says, and on
 //!   the disk: after [`Files::put_screens_back`], at a start as at the end
 //!   of a trial. One that ends in between is followed by one that writes
-//!   the same again.
+//!   the same again. Where the file cannot be written the note stays.
 //! - It goes at once when the person keeps the change, or goes back to
 //!   what was before it by hand.
 //! - A note that cannot be read says nothing of the screens. It is said,
 //!   and goes.
 //!
 //! [`Files::put_screens_back`]: crate::settings::Files::put_screens_back
+//! [`places::TRIAL`]: crate::places::TRIAL
 
 use std::fs::File;
 use std::io;
@@ -49,8 +51,11 @@ impl Note {
 
     /// Has the note say `own`, on the disk when this returns.
     pub fn write(&self, own: &OwnScreens) -> io::Result<()> {
+        // A person's first trial makes the folder, whose name is on the disk
+        // only once the folder above it is.
+        let missing = self.folders().take_while(|folder| !folder.exists()).count();
         replace(&self.file, own.text().as_bytes())?;
-        self.sync()
+        self.folders().take(missing + 1).try_for_each(sync)
     }
 
     /// What the note says, if there is one; or why it cannot be read, for
@@ -65,13 +70,18 @@ impl Note {
     pub fn remove(&self) -> io::Result<()> {
         match std::fs::remove_file(&self.file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed.and_then(|()| self.sync()),
+            removed => removed.and_then(|()| self.file.parent().map_or(Ok(()), sync)),
         }
     }
 
-    /// Has the folder's names on the disk, since a file that is made or
-    /// removed is one of them.
-    fn sync(&self) -> io::Result<()> {
-        File::open(self.file.parent().unwrap_or(Path::new("/")))?.sync_all()
+    /// The folder the note is in, and each one above it.
+    fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.file.ancestors().skip(1)
     }
+}
+
+/// Has the names in `folder` on the disk, since a file or a folder that is
+/// made or removed is one of them.
+fn sync(folder: &Path) -> io::Result<()> {
+    File::open(folder)?.sync_all()
 }

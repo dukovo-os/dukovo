@@ -5,6 +5,7 @@
 //! tried, how it is kept and how it goes back.
 
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use input::abi::{
@@ -293,6 +294,22 @@ impl Computer {
         self.0.join(places::TRIAL)
     }
 
+    /// Has a window server before the first have left `text` as the note.
+    fn leaves(&self, text: &str) {
+        fs::create_dir_all(self.note().parent().unwrap()).unwrap();
+        fs::write(self.note(), text).unwrap();
+    }
+
+    /// Keeps the person's file from being written, or no longer: a writer
+    /// follows no link in the place of the lock's file.
+    fn takes_no_change(&self, takes_none: bool) {
+        let lock = self.own().with_file_name(settings_file::locked_by("windowd.json"));
+        let _ = fs::remove_file(&lock);
+        if takes_none {
+            symlink("nowhere", lock).unwrap();
+        }
+    }
+
     /// What the person's file has, as JSON.
     fn has(&self) -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(self.own()).unwrap()).unwrap()
@@ -378,6 +395,21 @@ fn a_window_server_that_ends_while_a_trial_runs_leaves_the_screens_to_be_put_bac
 }
 
 #[test]
+fn the_note_is_in_a_folder_of_windowds_own_that_is_the_persons_alone() {
+    let computer = Computer::new("folder");
+    fs::write(computer.own(), PLAIN).unwrap();
+    let mut running = computer.starts();
+    let folder = computer.0.join(".local/state/windowd");
+    assert!(!folder.exists(), "a home has none before the first trial");
+    running.writes(computer.own(), PLAIN_TURNED);
+    assert_eq!(fs::read_to_string(folder.join("screens.json")).unwrap(), "{}");
+    let mode = |folder: &str| fs::metadata(computer.0.join(folder)).unwrap().permissions().mode();
+    for made in [".local", ".local/state", ".local/state/windowd"] {
+        assert_eq!(mode(made) & 0o777, 0o700, "{made}");
+    }
+}
+
+#[test]
 fn a_window_server_that_ends_between_the_two_writes_of_the_end_leaves_the_same_to_the_next() {
     let computer = Computer::new("between");
     fs::write(computer.own(), PLAIN).unwrap();
@@ -388,12 +420,12 @@ fn a_window_server_that_ends_between_the_two_writes_of_the_end_leaves_the_same_t
     assert_eq!(first.turned(), 0);
     assert!(first.is_noted());
     drop(first);
-    let note = fs::read(computer.note()).unwrap();
+    let note = fs::read_to_string(computer.note()).unwrap();
     let mut second = computer.starts();
     assert_eq!((second.turned(), second.is_noted()), (0, false));
     drop(second);
     // It is written, and the note is there yet.
-    fs::write(computer.note(), note).unwrap();
+    computer.leaves(&note);
     let mut third = computer.starts();
     assert_eq!((third.turned(), third.is_noted()), (0, false));
     assert_eq!(computer.has(), serde_json::from_str::<serde_json::Value>(PLAIN).unwrap());
@@ -430,24 +462,88 @@ fn a_trial_that_ended_leaves_no_note_however_it_did() {
 fn a_note_that_cannot_be_read_is_said_and_leaves_the_screens_as_they_are() {
     let computer = Computer::new("garbled");
     fs::write(computer.own(), PLAIN_TURNED).unwrap();
-    fs::write(computer.note(), "[").unwrap();
+    computer.leaves("[");
     let mut running = computer.starts();
     assert_eq!((running.turned(), running.is_noted()), (QUARTER, false));
     let said = running.world.desktop.said();
-    assert!(said.iter().any(|said| said.contains("windowd-screens.json: not JSON")), "{said:?}");
+    assert!(said.iter().any(|said| said.contains("windowd/screens.json: not JSON")), "{said:?}");
 }
 
 #[test]
 fn a_note_stays_until_the_persons_file_can_be_written() {
     let computer = Computer::new("unwritten");
     fs::write(computer.own(), PLAIN_TURNED).unwrap();
-    fs::write(computer.note(), "{}").unwrap();
+    computer.leaves("{}");
     // A file that is no settings file is not written over.
     fs::write(computer.own(), "[]").unwrap();
     assert!(computer.starts().is_noted());
     fs::write(computer.own(), PLAIN_TURNED).unwrap();
     let mut next = computer.starts();
     assert_eq!((next.turned(), next.is_noted()), (0, false));
+}
+
+#[test]
+fn a_trial_that_is_left_over_is_not_laid_though_the_persons_file_cannot_be_written() {
+    let computer = Computer::new("refuses");
+    fs::write(computer.own(), PLAIN_TURNED).unwrap();
+    computer.leaves(r#"{"screens": {"virtio0/0": {"turn": 180}}}"#);
+    computer.takes_no_change(true);
+    let mut running = computer.starts();
+    let state = |running: &mut Running| (running.turned(), running.tries(), running.is_noted());
+    assert_eq!(state(&mut running), (2, false, true));
+    assert_eq!(computer.has()["screens"]["virtio0/0"]["turn"], 90);
+    // Neither the files laid anew nor another key of one brings it back.
+    let settings = running.files.read(None, &|_| None).0;
+    running.world.desktop.set(&settings).unwrap();
+    running.world.settle();
+    assert_eq!(state(&mut running), (2, false, true));
+    running.writes(computer.system(), PLAIN);
+    assert_eq!(state(&mut running), (2, false, true));
+    drop(running);
+    // The next start has the file hold what the note says.
+    computer.takes_no_change(false);
+    let mut next = computer.starts();
+    assert_eq!(state(&mut next), (2, false, false));
+    assert_eq!(computer.has()["screens"]["virtio0/0"]["turn"], 180);
+}
+
+#[test]
+fn a_person_who_puts_the_file_right_by_hand_leaves_nothing_to_the_next_start() {
+    let computer = Computer::new("right");
+    fs::write(computer.own(), PLAIN_TURNED).unwrap();
+    computer.leaves("{}");
+    computer.takes_no_change(true);
+    let mut running = computer.starts();
+    running.writes(computer.own(), PLAIN);
+    assert_eq!((running.turned(), running.tries(), running.is_noted()), (0, false, false));
+}
+
+#[test]
+fn a_change_after_one_that_the_persons_file_still_has_goes_back_to_what_was_before_both() {
+    let turned_over = r#"{"pointer": {"speed": 0.5}, "screens": {"virtio0/0": {"turn": 180}}}"#;
+    for left_over in [true, false] {
+        let computer = Computer::new(&format!("both-{left_over}"));
+        fs::write(computer.own(), PLAIN).unwrap();
+        let mut running = computer.starts();
+        running.writes(computer.own(), PLAIN_TURNED);
+        computer.takes_no_change(true);
+        if left_over {
+            drop(running);
+            running = computer.starts();
+        } else {
+            taps(&mut running.world, &[], KEY_ESC);
+            running.keeps();
+        }
+        assert_eq!((running.turned(), running.tries(), running.is_noted()), (0, false, true));
+        computer.takes_no_change(false);
+        running.writes(computer.own(), turned_over);
+        assert_eq!((running.turned(), running.tries()), (2, true));
+        pass(&mut running.world, 16 * SECOND);
+        running.keeps();
+        assert_eq!((running.turned(), running.is_noted()), (0, false));
+        let plain: serde_json::Value = serde_json::from_str(PLAIN).unwrap();
+        assert_eq!(computer.has(), plain, "left over: {left_over}");
+    }
 }
 
 #[test]

@@ -757,13 +757,14 @@ real path:
 - *files.home*: all of your home, which holds the data of no other app
   (APPS' DATA). What the desktop starts commands from and goes by is there
   to read alone: _~/.config/desktop.json_, _~/.config/windowd.json_,
-  _~/.local/share/launchers_ and _~/.local/state/desktopd_, by any path the
-  program has to them (ADR 1214). The two files are those of the program's
-  start, whatever *settings*(1) writes since. A name there that has nothing
-  yet is an empty device, as are the names beside the two files that their
-  writers use: the lock's, such as _.windowd.json.lock_, and the new
-  version's. A link on the way that leads to a folder the program is not
-  given, as from _~/.config_ to one in _/shared_, is an empty device too.
+  _~/.local/share/launchers_, _~/.local/state/desktopd_ and
+  _~/.local/state/windowd_, by any path the program has to them (ADR 1214).
+  The two files are those of the program's start, whatever *settings*(1)
+  writes since. A name there that has nothing yet is an empty device, as
+  are the names beside the two files that their writers use: the lock's,
+  such as _.windowd.json.lock_, and the new version's. A link on the way
+  that leads to a folder the program is not given, as from _~/.config_ to
+  one in _/shared_, is an empty device too.
   One of these files that has a second name elsewhere in your home (*ln*(1))
   gets a file of its own before the program starts, with the same text, so
   that the program does not write it by the other name; if it cannot, as on

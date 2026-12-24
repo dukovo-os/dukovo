@@ -461,7 +461,8 @@ where
 
     /// Has the desktop be as `settings`, the person's, say
     /// (windowd.json(5)): from here on, and for the windows and the
-    /// programs that are there.
+    /// programs that are there. The screens stay as they are where
+    /// `settings` has those of a change that went back ([`trial`]).
     ///
     /// # Errors
     ///
@@ -499,7 +500,7 @@ where
             (self.keys_set, self.repeat_delay_ms) = (settings.keys, settings.repeat_delay_ms);
             self.aid_keys(monotonic_ns());
         }
-        if self.screens_set != settings.screens {
+        if self.screens_set != settings.screens && !self.trial.refuses(&settings.screens) {
             self.screens_set = settings.screens.clone();
             self.arrange()?;
         }
