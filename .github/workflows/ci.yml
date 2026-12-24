@@ -1887,6 +1887,13 @@ jobs:
           cd counter
           dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
 
+      # Neither opens a window, which these computers may have no screen for.
+      - name: The counter's previews, checked and drawn
+        run: |
+          cd "$RUNNER_TEMP/apps/counter"
+          dukovo check
+          dukovo preview --png "$RUNNER_TEMP/previews"
+
       - name: A new app and the samples
         if: matrix.name != 'macOS'
         run: |
@@ -1901,6 +1908,7 @@ jobs:
             (
               cd "$app"
               dukovo build
+              dukovo check
               dukovo pack
               # The mirror has no test machine, so the tests that want one
               # are left out: the macro of #[dukui::test(machine)] names each
