@@ -15,5 +15,18 @@ mod clipboard;
 mod commands;
 mod menus;
 mod system;
+#![allow(
+    clippy::needless_pass_by_value,
+    clippy::ptr_arg,
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unused_self,
+    reason = "DukUI's builders take methods and functions of these shapes"
+)]
+
+mod input;
+mod layout;
+mod lists;
+mod motion;
+mod style;
 mod widgets;
 mod windows;

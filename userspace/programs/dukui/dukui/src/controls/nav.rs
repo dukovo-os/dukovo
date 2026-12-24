@@ -70,7 +70,7 @@ const SECTION_GAP: f64 = 7.0;
 const MOST_DEPTH: usize = 8;
 const MOST_ROWS: usize = 1024;
 
-/// A row of a navigation pane, as `nav_item` and `nav_section` make it.
+/// Holds one row of a navigation pane, as `nav_item` and `nav_section` make it.
 pub struct NavItem<V> {
     icon: Option<&'static str>,
     label: Text,
@@ -78,14 +78,13 @@ pub struct NavItem<V> {
     children: Vec<NavItem<V>>,
 }
 
-/// A row that shows `label` after the icon `icon` of the system's set and
+/// Makes a row of a navigation pane that shows the icon `icon` of the system's set and `label`, and
 /// is chosen when the pane's value is `value`.
 pub fn nav_item<V>(icon: &'static str, label: impl Into<Text>, value: V) -> NavItem<V> {
     NavItem { icon: Some(icon), label: label.into(), value: Some(value), children: Vec::new() }
 }
 
-/// A header named `title` over the rows `items`, which are indented under
-/// it.
+/// Makes a header named `title` over the rows `items`, which are indented under it.
 pub fn nav_section<V>(
     title: impl Into<Text>,
     items: impl IntoIterator<Item = NavItem<V>>,
@@ -103,8 +102,8 @@ impl<V> NavItem<V> {
     }
 }
 
-/// A pane whose row of `value` is marked, and whose rows are `items`:
-/// choosing a row sends the command `make` gives for its value.
+/// Shows a navigation pane with the rows `items`, the row of `value` marked. Choosing a row sends
+/// the command `make` gives for its value.
 ///
 /// # Panics
 ///

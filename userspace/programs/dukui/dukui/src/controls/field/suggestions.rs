@@ -43,8 +43,7 @@ use crate::widget::{Edge, KeyEvent, KeyPhase, PopupEvent, Surface, SurfaceKind};
 /// The most suggestions a list shows, whatever the method gave.
 pub(crate) const MOST: usize = 50;
 
-/// One suggestion: the words it offers, an icon before them, and the
-/// command that picking it runs.
+/// Offers words in a field's list, with an optional icon and a command that picking it runs.
 ///
 /// A suggestion with no command fills the field with its words and
 /// submits them, as typing them and pressing Enter would.

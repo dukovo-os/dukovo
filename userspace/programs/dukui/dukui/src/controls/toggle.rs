@@ -70,8 +70,7 @@ pub struct Toggle<C, G> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// A check box showing `value`, whose change sends the command `make`
-/// gives for it.
+/// Shows a check box, on while `value` is true. A change sends the command `make` gives for it.
 ///
 /// # Panics
 ///

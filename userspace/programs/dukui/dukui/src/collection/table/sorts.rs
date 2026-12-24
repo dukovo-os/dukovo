@@ -12,10 +12,10 @@ use std::cmp::Ordering;
 
 use crate::recording::kept::{Unkept, read, written};
 
-/// How many keys a table sorts by at most.
+/// A table sorts by at most this many keys.
 pub const MOST_SORTS: usize = 4;
 
-/// One key of a table's sort, and which way it runs.
+/// Holds one key of a table's sort, and which way it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Sort<K> {
     /// What to sort by: the key a column's `.sort_key` names.
@@ -24,8 +24,7 @@ pub struct Sort<K> {
     pub descending: bool,
 }
 
-/// The keys a table is sorted by, the most significant first: at most
-/// [`MOST_SORTS`].
+/// Holds the keys a table is sorted by, the most significant first: at most [`MOST_SORTS`].
 ///
 /// `Sorts::by(FileOrder::Modified).descending().then(FileOrder::Name)` is
 /// newest first, then by name.

@@ -1,0 +1,23 @@
+format = 1
+prefix = "filter"
+
+[commands.meal]
+description = "Shows the recipes of a meal."
+args = [{ name = "value", type = "meal" }]
+value = "value"
+
+[commands.diets]
+description = "Shows the recipes that fit the diets."
+args = [{ name = "value", type = "list", of = "diet" }]
+value = "value"
+
+[commands.servings]
+description = "Sets for how many people to cook."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[types.diet]
+variants = ["vegetarian", "vegan"]
+
+[types.meal]
+variants = ["breakfast", "lunch", "dinner"]

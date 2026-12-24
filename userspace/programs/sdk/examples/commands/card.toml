@@ -1,0 +1,8 @@
+format = 1
+prefix = "card"
+
+[commands.save]
+description = "Saves the recipe."
+
+[commands.discard]
+description = "Leaves without saving."

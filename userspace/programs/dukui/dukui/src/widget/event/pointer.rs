@@ -15,8 +15,8 @@ use dukui_platform::Modifiers;
 
 use crate::layout::{Point, Size, Vector};
 
-/// Which pointer an event is about: each finger on a touch screen is its
-/// own, from the touch to the lift.
+/// Tells which pointer an event is about: each finger on a touch screen is its own, from the touch
+/// to the lift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PointerId(u64);
 
@@ -30,7 +30,7 @@ impl PointerId {
     }
 }
 
-/// The kind of device a pointer is.
+/// Names the kind of device a pointer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointerKind {
@@ -44,7 +44,7 @@ pub enum PointerKind {
     Pen,
 }
 
-/// What a pointer did.
+/// Says what a pointer did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointerPhase {
@@ -66,7 +66,7 @@ pub enum PointerPhase {
     PenGesture,
 }
 
-/// A button of a mouse, a touchpad or a pen.
+/// Names a button of a mouse, a touchpad or a pen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PointerButton {
@@ -100,7 +100,7 @@ impl From<dukui_platform::Button> for PointerButton {
     }
 }
 
-/// The buttons held.
+/// Holds the buttons that are down.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PointerButtons(Vec<PointerButton>);
 
@@ -128,7 +128,7 @@ impl PointerButtons {
     }
 }
 
-/// A pen's lean from upright, as angles along x and y in degrees.
+/// Holds a pen's lean from upright, as angles along x and y in degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tilt {
     /// The angle along x.
@@ -137,7 +137,7 @@ pub struct Tilt {
     pub y: f32,
 }
 
-/// The tool in use, as the tablet protocol names them.
+/// Names the tool in use, as the tablet protocol does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Tool {
@@ -157,7 +157,7 @@ pub enum Tool {
     Lens,
 }
 
-/// A pen's own gesture.
+/// Names a gesture that a pen reports itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PenGesture {
@@ -167,8 +167,8 @@ pub enum PenGesture {
     Squeeze,
 }
 
-/// One report of a pointer, as `coalesced` and `predicted` hold them: a
-/// pen reports many points between frames, and a gaming mouse more.
+/// Holds one report of a pointer, as `coalesced` and `predicted` hold them: a pen reports many
+/// points between frames, and a gaming mouse more.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerSample {
     position: Point,
@@ -240,7 +240,7 @@ impl PointerSample {
     }
 }
 
-/// A pointer's event, in logical pixels.
+/// Holds a pointer's event, in logical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PointerEvent {
     pointer: PointerId,
@@ -615,7 +615,7 @@ impl ScrollDelta {
     }
 }
 
-/// What a drawing tablet's pad did.
+/// Says what a drawing tablet's pad did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PadControl {
@@ -643,7 +643,7 @@ pub enum PadControl {
     },
 }
 
-/// A drawing tablet's pad event: a button, a ring or a strip.
+/// Holds an event of a drawing tablet's pad: a button, a ring or a strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PadEvent {
     control: PadControl,

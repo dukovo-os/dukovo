@@ -30,6 +30,15 @@ unwritten = [
     "IntoMenuSource", "KeepVisible", "Kept", "MenuCommand",
     # clipboard
     "OwnKind",
+    # widgets
+    "Bar", "Field", "NumberField",
+    # lists
+    "Activate", "ChildrenMethod", "IntoItems", "IntoSections", "IntoTreeChildren",
+    "Items", "ItemsMethod", "Rebuilding", "SectionsMethod", "TreeAnswer",
+    # motion
+    "Feedback", "SpringMotion",
+    # input: the events of a custom widget, whose API is unstable, and an iterator
+    "Event", "Handled", "KeysIter", "ScrollDelta", "ScrollPhase",
 ]
 
 words = """

@@ -131,9 +131,8 @@ pub struct Choice<'a, C, G, V, S = Variants> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// One choice out of the variants of the enum `V` (or the values
-/// `.of(..)` gives), showing `value`, whose change sends the command
-/// `make` gives for it.
+/// Shows one choice out of the variants of the enum `V`, or out of the values `.of(..)` gives. It
+/// shows `value`, and a change sends the command `make` gives for it.
 ///
 /// # Panics
 ///
@@ -301,9 +300,9 @@ pub struct Several<'a, C, G, V> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// Check boxes for the variants of the enum `V`, those of `set` checked,
-/// whose change sends the command `make` gives for the new set. The set is
-/// a list in the order the enum declares its variants.
+/// Shows a check box for each variant of the enum `V`, with those of `set` checked. A change sends
+/// the command `make` gives for the new set. The set is a list in the order the enum declares its
+/// variants.
 ///
 /// # Panics
 ///

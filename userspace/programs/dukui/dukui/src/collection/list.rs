@@ -41,9 +41,9 @@ pub struct List<T: Component, I, K = I, S = ()> {
     pub(super) made: MadeAt,
 }
 
-/// A list of the items `items` gives, each described by `row`: both are
-/// methods of the component whose view shows the list, which DukUI calls
-/// for just the rows that come into view, without calling `view` again.
+/// Shows the items `items` gives as a list, each as `row` describes it. Both are methods of the
+/// component whose view shows the list, which DukUI calls for just the rows that come into view,
+/// without calling `view` again.
 ///
 /// `items` returns a slice borrowed from the component or a [`Keys`];
 /// when it is the same `Keys` as last time, nothing changed.

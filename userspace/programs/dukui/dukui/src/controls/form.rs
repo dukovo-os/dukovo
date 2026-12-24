@@ -344,9 +344,8 @@ macro_rules! form {
     };
 }
 
-/// A heading and the rows under it, in a form or on their own:
-/// `section![title, toggle(..), ..]`. A section in a form shares the form's
-/// column of labels.
+/// Puts a heading over its rows, in a form or on its own: `section![title, toggle(..), ..]`. A
+/// section in a form shares the form's column of labels.
 #[macro_export]
 macro_rules! section {
     ($title:expr $(, $child:expr)* $(,)?) => {

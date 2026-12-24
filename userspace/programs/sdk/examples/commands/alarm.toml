@@ -1,0 +1,7 @@
+format = 1
+prefix = "alarm"
+
+[commands.postpone]
+description = "Puts a task off by an hour."
+args = [{ name = "value", type = "u32" }]
+value = "value"
