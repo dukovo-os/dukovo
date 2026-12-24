@@ -544,10 +544,15 @@ async function phone(t) {
 function watchForSecret(page) {
   const found = [];
   const reading = [];
-  page.context().on("response", (answer) => {
-    // A stream of events, as the console holds one open on every page, has no end to wait for.
-    if (!new URL(answer.url()).pathname.startsWith("/api/1/") || answer.headers()["content-type"]?.startsWith("text/event-stream")) return;
-    reading.push(answer.text().then((text) => text.includes(SECRET) && found.push(answer.url()), () => {}));
+  // Only what has arrived whole is read: an answer that a page left behind
+  // has no end to wait for, and neither has a stream of events.
+  const read = async (request) => {
+    const answer = await request.response();
+    if (answer === null || answer.headers()["content-type"]?.startsWith("text/event-stream")) return;
+    if ((await answer.text()).includes(SECRET)) found.push(request.url());
+  };
+  page.context().on("requestfinished", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/1/")) reading.push(read(request).catch(() => {}));
   });
   return async () => {
     await Promise.all(reading);
