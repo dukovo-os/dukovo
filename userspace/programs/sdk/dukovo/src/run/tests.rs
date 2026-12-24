@@ -318,11 +318,15 @@ fn an_app_begins_with_the_recording_in_its_folder_or_says_why_not() {
 #[test]
 fn what_an_app_writes_is_its_own_where_nothing_was_asked_of_its_past() {
     let bench = Bench::new("run-not-asked");
-    let text = "dukovo-played: {\"steps\":1,\"of\":1}\ndukovo-hears: SIGUSR1\n".to_owned();
+    let lines = [
+        "dukovo-played: {\"steps\":1,\"of\":1}",
+        "dukovo-hears: SIGUSR1",
+        "dukovo-test: {\"step\":1,\"recording\":\"\"}",
+    ];
+    let text = format!("{}\n", lines.join("\n"));
     let news = [started(), News::Err { text }, ended(0, None)];
     let (_, said) = bench.run(Kind::App, &Options::default(), &plain_command(), script(&news, 0));
-    let said = &without_times(&said)[1..3];
-    assert_eq!(said, ["dukovo-played: {\"steps\":1,\"of\":1}", "dukovo-hears: SIGUSR1"]);
+    assert_eq!(without_times(&said)[1..4], lines);
 }
 
 #[test]

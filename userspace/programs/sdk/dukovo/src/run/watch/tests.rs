@@ -33,6 +33,9 @@ enum Goes {
     Hears,
     /// The same, after it said this of the recording it begins with.
     Plays(&'static str),
+    /// It hears too, and asks for a test of a recording of this many bytes
+    /// and more.
+    AsksForATest(usize),
     /// It hears too, and says as it ends why its recording could not be left.
     Loses(&'static str),
     /// It shows its window, and panics when it is told to end.
@@ -117,7 +120,11 @@ impl Machine for Desk {
                 say(ended(143, None));
                 Ok(143)
             }
-            Goes::Starts | Goes::Hears | Goes::Plays(_) | Goes::Loses(_) => {
+            Goes::Starts
+            | Goes::Hears
+            | Goes::Plays(_)
+            | Goes::AsksForATest(_)
+            | Goes::Loses(_) => {
                 let Said::Started { id, name, version, .. } = started() else { unreachable!() };
                 say(Said::Started { id, name, version, process: Some(77) });
                 if let Goes::Plays(played) = goes {
@@ -125,6 +132,15 @@ impl Machine for Desk {
                 }
                 if !matches!(goes, Goes::Starts) {
                     say(Said::Err { text: "dukovo-hears: SIGUSR1\n".into() });
+                }
+                if let Goes::AsksForATest(size) = goes {
+                    let recording = recording_of(size);
+                    let asks = json!({ "step": 118, "recording": recording });
+                    let line = format!("dukovo-test: {asks}\nand goes on\n");
+                    // As it is read there.
+                    for piece in line.as_bytes().chunks(16 << 10) {
+                        say(Said::Err { text: String::from_utf8(piece.to_vec()).unwrap() });
+                    }
                 }
                 self.there.send(()).unwrap();
                 stop.blocking_recv();
@@ -277,6 +293,11 @@ impl Hands {
     fn stop(&self) {
         self.events.send(Event::Stop).unwrap();
     }
+}
+
+/// The text of a recording of `size` bytes and more.
+fn recording_of(size: usize) -> String {
+    "{\"runs\":\"notes.new\"}\n".repeat(size / 20)
 }
 
 /// Waits for `what`, which is there once `is_there` says so.
@@ -519,6 +540,37 @@ fn a_version_goes_on_where_one_stood_that_was_ended_for_it_and_only_there() {
         hands.stop();
     });
     assert_eq!(code.unwrap(), None);
+}
+
+#[test]
+fn an_app_that_asks_for_a_test_gets_it_in_the_project() {
+    let bench = Bench::new("watch-test");
+    let project = |file: &str| bench.folder.path().join(file);
+    std::fs::create_dir(project("src")).unwrap();
+    for (file, text) in [
+        ("Cargo.toml", "[package]\nname = \"counter\"\n"),
+        ("src/main.rs", "fn counter() -> App {}\n#[cfg(test)]\nmod tests;\n"),
+        ("src/tests.rs", "use super::*;\n"),
+    ] {
+        std::fs::write(project(file), text).unwrap();
+    }
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::AsksForATest(900_000)], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        until("the test", || {
+            let tests = std::fs::read_to_string(project("src/tests.rs"));
+            tests.is_ok_and(|tests| tests.contains("fn after_step_118() {"))
+        });
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    let file = Path::new("src").join("tests.rs");
+    let made = "made     the test after_step_118, whose last line you write: ";
+    assert!(said.contains(&format!("{made}{}:14", file.display())), "{said:?}");
+    assert!(!said.iter().any(|line| line.contains("dukovo-test")), "it is no word of the app's");
+    assert!(said.iter().any(|line| line.ends_with("  and goes on")), "{said:?}");
+    let recording = std::fs::read_to_string(project("tests/recordings/step-118.jsonl"));
+    assert!(recording.unwrap() == recording_of(900_000), "the recording is another");
 }
 
 #[test]

@@ -19,7 +19,7 @@ use crate::advice::Refusal;
 use crate::machine::Stream;
 use crate::outside::Lines;
 use crate::played::{self, Played};
-use crate::run::advice;
+use crate::run::{advice, recorded};
 use crate::say::{Say, Tone, printable};
 use crate::times;
 
@@ -75,7 +75,7 @@ pub struct Shown {
     /// goes on where another stood.
     pub told: bool,
     /// Whether it was asked for its recording, or to begin with one: only
-    /// then does what it says of that count.
+    /// then does what it says of that count, and what it asks for.
     pub asked: bool,
 }
 
@@ -96,6 +96,8 @@ pub struct Log {
     end: Option<End>,
     played: Option<Played>,
     unkept: Option<String>,
+    /// The test that it asks for.
+    test: Option<recorded::Asked>,
     /// The process that hands signals on to the app.
     process: Option<u32>,
     /// Whether the app says that it hears SIGUSR1.
@@ -107,19 +109,22 @@ impl Log {
     /// Nothing heard yet of a run of `app`, whose permissions `seen` follows.
     #[must_use]
     pub fn new(say: Say, app: Shown, seen: advice::Seen) -> Log {
+        let err = Lines::new(TEXT_MOST);
+        let err = if app.asked { err.longer(recorded::ASKS, recorded::LONGEST) } else { err };
         Log {
             say,
             app,
             news: Lines::new(LINE_MOST),
             errors: Lines::new(TEXT_MOST),
             out: Lines::new(TEXT_MOST),
-            err: Lines::new(TEXT_MOST),
+            err,
             seen,
             started: false,
             shown: false,
             end: None,
             played: None,
             unkept: None,
+            test: None,
             process: None,
             hears: false,
             kept: VecDeque::new(),
@@ -150,6 +155,11 @@ impl Log {
     #[must_use]
     pub fn hears(&self) -> Option<u32> {
         self.process.filter(|_| self.hears)
+    }
+
+    /// The test that the app asked for since this was last called.
+    pub fn take_test(&mut self) -> Option<recorded::Asked> {
+        self.test.take()
     }
 
     /// Takes in what `bundle develop` wrote on `stream`.
@@ -282,8 +292,12 @@ impl Log {
 
     /// Shows a line the app wrote.
     fn show(&mut self, stream: Stream, line: &str) {
-        let line = plain_but_tabs(line);
         let of_the_past = self.app.asked && stream == Stream::Err;
+        if of_the_past && let Some(test) = recorded::Asked::read(line) {
+            self.test = Some(test);
+            return;
+        }
+        let line = plain_but_tabs(line);
         if of_the_past && line == HEARS {
             self.hears = true;
             return;

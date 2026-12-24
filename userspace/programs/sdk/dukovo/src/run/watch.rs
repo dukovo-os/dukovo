@@ -366,6 +366,9 @@ impl<'a> Follower<'a> {
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
             if let Some(run) = &mut self.run {
                 run.log.hear(stream, line);
+                if let Some(test) = run.log.take_test() {
+                    test.write(self.env.say, self.folder);
+                }
             }
             self.say_running();
         }

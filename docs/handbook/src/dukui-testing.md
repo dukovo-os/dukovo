@@ -172,6 +172,35 @@ the time evenly, and one that fails is not run again. A run that does not
 end long after the others did is a failure too. The line `explored` says
 how many runs there were and with which seeds.
 
+## Recordings
+
+A debug build of an app writes down what enters it: each command, the
+answers and results of its tasks, and the time. Played in another process,
+the app runs the same commands and stands where it stood, with no task
+started and no file written. `dukovo run --watch` and `dukovo preview` have
+each new version go on so.
+
+A test plays one with `replay`:
+
+```rust
+let recording = Recording::read("tests/recordings/step-118.jsonl").unwrap();
+let mut app = TestApp::new(notes());
+let played = app.replay(&recording);
+assert!(played.is_whole(), "{played}");
+app.expect(Role::Button, "Undo");
+```
+
+**Make a Test of This** in the [inspector](dukui-inspector.md) writes such a
+test and its recording into the project of an app that `dukovo` runs. It
+goes into the module `tests` beside the function that makes the app, one
+like `fn notes() -> App`, and fails until you write its last line.
+`app.recording().save(..)` writes a recording from a test.
+
+What an internal command carries is in the recording when its type derives
+serde's `Serialize` and `Deserialize`, also inside a `Carried`. Playing ends
+at a command that carries anything else, and `played` names the type. A
+`Secret` is written down as an empty one.
+
 ## Troubleshooting
 
 - A result is not there yet: call `settle()` before the check.
