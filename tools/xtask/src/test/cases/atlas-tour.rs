@@ -6,7 +6,7 @@
 //! `./ob test boot --case atlas-tour` writes `out/tour-26/NAME.ppm`.
 
 use super::super::*;
-use super::atlas_files::{at_full_speed, goes_to};
+use super::atlas_files::{at_full_speed, goes_to, opens_atlas};
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::session_sign_in::powers_off;
 
@@ -70,7 +70,7 @@ fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     types(vm, "echo hello >'Taxes 2026/one.txt'; echo hi >Projects/plan.md")?;
     types(vm, "touch -d '2026-12-02 10:00' 'Taxes 2026'; touch -d '2026-11-30 10:00' 'Walks with Duke'")?;
     types(vm, "cd ~/Pictures; for i in $(seq 4101 4124); do head -c 3400 /devices/urandom >IMG_$i.jpg; done")?;
-    types(vm, "cd ~; mkdir Downloads/empty; dd if=/devices/urandom of=Downloads/film.mkv bs=1M count=60")?;
+    types(vm, "cd ~; mkdir Downloads/empty; head -c 62914560 /devices/urandom >Downloads/film.mkv")?;
     types(vm, "for i in 1 2 3; do echo $i >Downloads/$i.txt; done; echo other >Downloads/notes.txt")?;
     powers_off(vm)
 }
@@ -142,8 +142,8 @@ fn look(vm: &mut Vm, look: &str) -> Result<(), String> {
 fn tour(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     super::session_prompts::terminal(vm, alice)?;
-    key(vm, &["meta_l-e"])?;
-    wait(6000);
+    opens_atlas(vm, alice)?;
+    wait(2000);
     shot(vm, "05-home")?;
 
     goes_to(vm, "~/Documents")?;

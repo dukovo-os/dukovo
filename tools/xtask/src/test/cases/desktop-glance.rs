@@ -194,7 +194,7 @@ fn finds_by_title(vm: &mut Vm) -> Result<(), String> {
 
 /// The share of the pixels in the middle of the screen that differ between
 /// `before` and `after`, in percent.
-fn changed(before: &Image, after: &Image) -> usize {
+pub(super) fn changed(before: &Image, after: &Image) -> usize {
     let across = before.width / 4..before.width * 3 / 4;
     let down = before.height / 4..before.height * 3 / 4;
     let all = across.len() * down.len();
