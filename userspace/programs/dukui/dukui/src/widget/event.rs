@@ -206,10 +206,13 @@ impl Event {
         matches!(self, Event::Pointer(pointer) if pointer.phase() == PointerPhase::Leave)
     }
 
-    /// Whether the pointer came over what the event is for, or moved there.
-    pub(crate) fn is_over(&self) -> bool {
-        let over = |phase| matches!(phase, PointerPhase::Enter | PointerPhase::Move);
-        matches!(self, Event::Pointer(pointer) if over(pointer.phase()))
+    /// Whether the pointer came over what the event is for, moved there or
+    /// was pressed there: what a widget that overhears is told of also when
+    /// another one took it.
+    pub(crate) fn is_overheard(&self) -> bool {
+        let heard =
+            |phase| matches!(phase, PointerPhase::Enter | PointerPhase::Move | PointerPhase::Down);
+        matches!(self, Event::Pointer(pointer) if heard(pointer.phase()))
     }
 
     /// The same event with its position made `position`.

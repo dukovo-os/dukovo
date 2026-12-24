@@ -1358,7 +1358,7 @@ impl WindowTree {
         let mut dispatched = Dispatched::default();
         let target = chain.first().cloned().unwrap_or_default();
         for path in chain {
-            if dispatched.handled && !(event.is_over() && self.overhears(path)) {
+            if dispatched.handled && !(event.is_overheard() && self.overhears(path)) {
                 continue;
             }
             let event = match event.position().and_then(|point| self.local(path, point)) {
