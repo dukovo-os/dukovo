@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use dukui::{Text, t};
+use file_kit::drives::{Room, Source};
 use settings_file::desktop::AreaIcon;
 use settings_file::region::formats_of_session;
 
@@ -77,12 +78,19 @@ pub struct Computer {
     pub terminal: PathBuf,
     /// The window server's socket.
     pub window_server: PathBuf,
+    /// What is known of the drives.
+    pub drives: Source,
+    /// The socket of authd(8), which ejects them.
+    pub authd: PathBuf,
+    /// The socket of the person's docd(8), which has the Trash.
+    pub docd: PathBuf,
 }
 
 impl Computer {
     /// Those of the system.
     #[must_use]
     pub fn of_the_system() -> Computer {
+        let person = sysapi::process::uid();
         Computer {
             elevate: "/system/commands/elevate".into(),
             session: "/system/commands/session".into(),
@@ -103,6 +111,9 @@ impl Computer {
             notifyd: notifications::SOCKET.into(),
             terminal: "/system/commands/terminal".into(),
             window_server: window_server_socket(),
+            drives: Source::of_the_system(person),
+            authd: accounts::SOCKET.into(),
+            docd: file_work::allow::socket(person).into(),
         }
     }
 
@@ -130,6 +141,21 @@ impl Computer {
             notifyd: at("notifyd.sock"),
             terminal: at("terminal"),
             window_server: at("wayland.sock"),
+            // The room is always the same, for pictures of the window.
+            drives: Source {
+                list: at("drives.json"),
+                room: |path| {
+                    let (free, total) = if path == Path::new("/") {
+                        (198_000_000_000, 476_000_000_000)
+                    } else {
+                        (1_100_000_000, 59_600_000_000)
+                    };
+                    Some(Room { free, total })
+                },
+                ..Source::of_the_system(sysapi::process::uid())
+            },
+            authd: at("authd"),
+            docd: at("docd"),
         }
     }
 }

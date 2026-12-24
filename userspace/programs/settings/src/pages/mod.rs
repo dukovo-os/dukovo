@@ -36,6 +36,7 @@ mod notifications;
 mod power;
 mod shortcuts;
 mod startup;
+mod storage;
 mod super_menu;
 mod taskbar;
 mod wallpaper;
@@ -46,6 +47,7 @@ pub const PAGES: &[Page] = &[
     notifications::PAGE,
     clipboard::PAGE,
     power::PAGE,
+    storage::PAGE,
     wallpaper::PAGE,
     colors::PAGE,
     desktop::PAGE,

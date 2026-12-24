@@ -11,7 +11,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The line sessiond(8) answers with, which is authd's.
+# Where sessiond(8) and authd(8) answer, which ejects a drive.
 accounts = { path = "../accounts" }
 # What notifyd(8) keeps of the notifications, and its socket.
 notifications = { path = "../notifications" }

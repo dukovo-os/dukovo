@@ -93,6 +93,8 @@ enum Kind {
         key: Key,
         of: Vec<(&'static str, Text)>,
         look: Choose,
+        /// What a value is called that is none of these.
+        by_hand: Option<fn(&str) -> Text>,
     },
     /// Pictures to choose one of.
     Faces {
@@ -210,7 +212,8 @@ pub fn ticks(flags: impl IntoIterator<Item = (Key, Text)>) -> Row {
 /// [`Key::value_of`] says how the words stand for them.
 #[must_use]
 pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
-    row(Kind::Choice { key, of: of.into_iter().collect(), look: Choose::Box }).label(label)
+    let of = of.into_iter().collect();
+    row(Kind::Choice { key, of, look: Choose::Box, by_hand: None }).label(label)
 }
 
 /// A slider with a field for its number. It takes what windowd.json(5) says
@@ -369,6 +372,16 @@ impl Row {
                     *sample = Sample::Named(color);
                 }
             }
+        }
+        self
+    }
+
+    /// A value that is none of the choice's, which somebody wrote into the
+    /// file, is one of them while it is set, and `words` says it.
+    #[must_use]
+    pub fn by_hand(mut self, words: fn(&str) -> Text) -> Row {
+        if let Kind::Choice { by_hand, .. } = &mut self.kind {
+            *by_hand = Some(words);
         }
         self
     }
@@ -602,8 +615,15 @@ impl Row {
             Kind::Flags { flags, switch } => {
                 shown_flags(flags, *switch, store, why.as_ref(), self.spoken.as_ref())
             }
-            Kind::Choice { key, of, look } => {
-                self.shown_choice(*key, of, *look, store, why.as_ref())
+            Kind::Choice { key, of, look, by_hand } => {
+                let now = word_of(&store.value(*key));
+                let mut of: Vec<(&str, Text)> = of.clone();
+                if let Some(words) = by_hand
+                    && !of.iter().any(|(word, _)| *word == now)
+                {
+                    of.push((&now, words(&now)));
+                }
+                self.shown_choice(*key, &of, *look, store, why.as_ref())
             }
             Kind::Faces { key, of, built } => {
                 self.shown_faces(*key, of, *built, store, why.as_ref())
@@ -639,7 +659,7 @@ impl Row {
     fn shown_choice(
         &self,
         key: Key,
-        of: &[(&'static str, Text)],
+        of: &[(&str, Text)],
         look: Choose,
         store: &Store,
         why: Option<&Text>,

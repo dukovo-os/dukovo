@@ -268,6 +268,54 @@ not-changed = This was not changed. { $why }
 asking = A change is being made
 never = Never
 
+## Storage
+
+storage = Storage
+storage-words = disk drive space room free full capacity usb stick eject recycle bin clean up
+uses-space = See what uses space
+drive-full = How full { $drive } is
+drive-line = { $line }. { $note }
+drive-leaves = Being ejected. Leave it in
+eject-drive = Eject { $drive }
+storage-keeps = What Atlas keeps
+trash-empty = Empty...
+trash-again = Try again
+trash-nothing = Nothing is in it
+trash-reading = Looking into it
+trash-holds = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+trash-holds-on = { $items }, { $size } of it on { $drive }
+trash-holds-on-some = { $items }, { $size } of it on { $count } other drives
+trash-counting = { $items }. What the folders hold is still being counted
+trash-at-least = At least { $size }
+trash-emptying = Being emptied
+trash-emptying-how = Being emptied. { $how }
+trash-stop = Stop
+trash-lost = The connection to the file service broke while the Trash was being emptied. What is still in it shows here once the service is back.
+trash-ask = Empty the Trash?
+trash-ask-count = { $count ->
+    [one] { $count } item is deleted for good. This cannot be undone.
+   *[other] { $count } items are deleted for good. This cannot be undone.
+}
+trash-empty-now = Empty the Trash
+trash-keep = { $count ->
+    [one] Keep it
+   *[other] Keep them
+}
+trash-on-drive = The Trash of { $drive } holds { $size }
+trash-on-drive-ask = Those files take space on the drive until its Trash is emptied.
+eject-so = Eject
+empty-and-eject = Empty it and eject
+eject-not = Leave it in
+trash-days = Delete for good after
+trash-days-words = recycle bin empty by itself automatically days
+trash-days-some = { $days ->
+    [one] { $days } day
+   *[other] { $days } days
+}
+
 ## Power and lock
 
 power = Power and lock
