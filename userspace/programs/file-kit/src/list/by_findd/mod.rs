@@ -12,6 +12,7 @@
 //! findd says which files fit. What else a row shows of a file is asked
 //! from the disk in [`rows`].
 
+mod first;
 mod rows;
 #[cfg(test)]
 mod tests;

@@ -34,6 +34,9 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 file-kit = { path = "../file-kit" }
 # What docd(8) says of the work on files.
 file-work = { path = "../file-work" }
+# What the search of the Super menu finds among the files, and where in their
+# names.
+finding = { path = "../finding" }
 # The count of what the Trash holds, as it comes.
 futures-core = "0.3.34"
 # Opening a file a person names without waiting for one that is a pipe.
@@ -59,6 +62,7 @@ window-protocols = { path = "../window-protocols" }
 # Apps driven without a window server, with golden pictures of the panels.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
 file-work = { path = "../file-work", features = ["testing"] }
+finding = { path = "../finding", features = ["testing"] }
 
 [lints]
 workspace = true

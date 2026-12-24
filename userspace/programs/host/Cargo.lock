@@ -1693,6 +1693,7 @@ dependencies = [
  "dukui-render",
  "file-kit",
  "file-work",
+ "finding",
  "futures-core",
  "icu_casemap",
  "icu_collator",

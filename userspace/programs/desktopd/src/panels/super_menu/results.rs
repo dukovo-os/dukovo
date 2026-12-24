@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::look::{link, small_heading};
-use crate::search::{Hit, Target};
+use crate::search::Hit;
 use crate::super_menu::{Heading, Row};
 
 /// How wide the list is beside the result that shows large.
@@ -31,13 +31,21 @@ const ACTION: f64 = 27.0;
 pub(super) fn app_of(hit: &Hit) -> Option<&str> {
     match &hit.target {
         Target::App(app) | Target::Task { app, .. } => Some(app),
-        Target::Window(_) | Target::Action(_) | Target::Sum(_) | Target::Setting(_) => None,
+        Target::Window(_)
+        | Target::Action(_)
+        | Target::Sum(_)
+        | Target::Setting(_)
+        | Target::File(_)
+        | Target::AllFiles(_) => None,
     }
 }
 
-/// Whether `hit` has a menu: what the session does has none, nor has a sum.
+/// Whether `hit` has a menu: only what is somewhere has one.
 pub(super) fn has_menu(hit: &Hit) -> bool {
-    !matches!(hit.target, Target::Action(_) | Target::Sum(_) | Target::Setting(_))
+    match hit.target {
+        Target::App(_) | Target::Task { .. } | Target::Window(_) | Target::File(_) => true,
+        Target::Action(_) | Target::Sum(_) | Target::Setting(_) | Target::AllFiles(_) => false,
+    }
 }
 
 /// The icon of what the session does, or the desktop.
@@ -79,9 +87,17 @@ fn centered(parts: impl IntoIterator<Item = Element<SuperCommand>>) -> Element<S
         .width(Length::Fill)
 }
 
+/// What `hit` is called.
+fn words_of(hit: &Hit) -> Text {
+    match &hit.target {
+        Target::AllFiles(typed) => t!("all-files-with", words = Text::data(typed.trim())),
+        _ => Text::data(&hit.name),
+    }
+}
+
 impl SuperMenu {
-    /// What stands under the name of `hit`.
-    fn kind(&self, hit: &Hit) -> Option<Text> {
+    /// What stands under the name of `hit`, the best match if `is_best`.
+    fn kind(&self, hit: &Hit, is_best: bool) -> Option<Text> {
         let desk = self.desk.get();
         let name = |id: &str| desk.apps().get(id).map(|app| Text::data(&app.launcher.name));
         match &hit.target {
@@ -96,18 +112,20 @@ impl SuperMenu {
             }
             Target::Action(_) => None,
             Target::Setting(id) => desk.page(id).map(|page| Text::data(&page.group)),
+            Target::File(path) => self.file(path).map(|(item, _)| self.file_line(&item, is_best)),
+            Target::AllFiles(_) => Some(t!("in-atlas")),
             Target::Sum(_) => Some(t!("sum-hint")),
         }
     }
 
     /// What the reader calls `row`.
     pub(super) fn result_name(&self, row: &Row) -> Text {
-        let name = Text::data(&row.hit.name);
+        let name = words_of(&row.hit);
         // Its group alone does not say that it is a page.
         if let Target::Setting(_) = row.hit.target {
             return t!("result-setting", name = name);
         }
-        match self.kind(&row.hit) {
+        match self.kind(&row.hit, row.best) {
             Some(kind) => t!("result", name = name, kind = kind),
             None => name,
         }
@@ -119,6 +137,14 @@ impl SuperMenu {
         match &hit.target {
             Target::Action(action) => picture(icon_of_action(*action), size),
             Target::Sum(_) => picture("accessories-calculator", size),
+            Target::AllFiles(_) => picture("edit-find", size),
+            Target::File(path) => {
+                let file = self.file(path);
+                picture(
+                    file.map_or("application-octet-stream", |(item, _)| self.file_icon(&item)),
+                    size,
+                )
+            }
             Target::Setting(_) => super::super::app_icon(&desk, Some(menus::SETTINGS), side, size),
             Target::Window(id) => {
                 let window = desk.windows().iter().find(|window| window.id == *id);
@@ -142,7 +168,7 @@ impl SuperMenu {
             }
             parts.push(self.result(at, row, of).key((at, false)));
         }
-        if parts.is_empty() {
+        if parts.is_empty() && !self.found.are_coming() {
             let words =
                 text(t!("nothing-found")).style(TextStyle::body().weight(dukui::Weight::Semibold));
             parts.push(row![beside(6.0), words].spacing(0.0).key((0, false)));
@@ -207,12 +233,17 @@ impl SuperMenu {
         } else {
             TextStyle::body()
         };
-        let name = text(Text::data(&hit.name))
-            .style(style)
-            .marked(hit.matched.iter().cloned(), dukui::Mark::Strong)
-            .marked(hit.matched.iter().cloned(), dukui::Mark::Underline)
-            .single_line();
-        let kind = self.kind(hit).map(|kind| text(kind).caption().single_line());
+        let name = if let Target::AllFiles(_) = hit.target {
+            link(words_of(hit)).into_element()
+        } else {
+            text(Text::data(&hit.name))
+                .style(style)
+                .marked(hit.matched.iter().cloned(), dukui::Mark::Strong)
+                .marked(hit.matched.iter().cloned(), dukui::Mark::Underline)
+                .single_line()
+                .into_element()
+        };
+        let kind = self.kind(hit, row.best).map(|kind| text(kind).caption().single_line());
         let words = col![name, kind].spacing(0.0).width(Length::Fill);
         let size = if row.best { Side::Tile.points() } else { ICON };
         let side = if row.best { Side::Tile } else { Side::Bar };
@@ -220,11 +251,14 @@ impl SuperMenu {
             row![beside(8.0), self.icon_for(hit, side, size), beside(10.0), words, beside(6.0)];
         let desk = self.desk.get();
         let menu = match &hit.target {
-            Target::Window(id) => menus::window(*id),
+            Target::Window(id) => self.menu_of(menus::window(*id)),
             Target::App(app) | Target::Task { app, .. } => {
-                menus::app(app, desk.apps(), desk.settings(), desk.rules())
+                self.menu_of(menus::app(app, desk.apps(), desk.settings(), desk.rules()))
             }
-            Target::Action(_) | Target::Sum(_) | Target::Setting(_) => Vec::new(),
+            Target::File(path) => self.file_menu(path),
+            Target::Action(_) | Target::Sum(_) | Target::Setting(_) | Target::AllFiles(_) => {
+                self.menu_of(Vec::new())
+            }
         };
         let element = plate
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
@@ -233,7 +267,7 @@ impl SuperMenu {
             Target::App(app) => home::carried(element, app),
             _ => element,
         };
-        element.context_menu(self.menu_of(menu)).id(item).width(Length::Fill)
+        element.context_menu(menu).id(item).width(Length::Fill)
     }
 
     /// `hit`, large: an app with what can be done with it, or its picture
@@ -242,10 +276,15 @@ impl SuperMenu {
         if let Some(app) = app_of(hit) {
             return self.large_app(app);
         }
+        if let Target::File(path) = &hit.target
+            && let Some((item, _)) = self.file(path)
+        {
+            return self.large_file(&item);
+        }
         let size = Side::Large.points();
-        let name = text(Text::data(&hit.name)).style(large_style());
+        let name = text(words_of(hit)).style(large_style());
         let name = name.text_align(dukui::TextAlign::Center);
-        let kind = self.kind(hit).map(|kind| text(kind).caption().into_element());
+        let kind = self.kind(hit, false).map(|kind| text(kind).caption().into_element());
         let parts = [
             Some(spacer().height(Length::Fixed(18.0))),
             Some(self.icon_for(hit, Side::Large, size)),
@@ -266,25 +305,43 @@ impl SuperMenu {
             t!("an-app-of-version", version = Text::data(&of.version))
         };
         let summary = text(Text::data(&of.summary)).caption().max_lines(2);
-        let actions = self.actions.iter().enumerate().map(|(at, line)| self.action(at, line));
-        let actions = dukui::col(actions).spacing(1.0).width(Length::Fill);
-        centered([
-            spacer().height(Length::Fixed(4.0)),
-            super::super::app_icon(&desk, Some(id), Side::Large, Side::Large.points()),
-            text(Text::data(&of.name))
-                .style(large_style())
-                .text_align(dukui::TextAlign::Center)
-                .max_lines(2)
-                .into_element(),
-            text(kind).caption().into_element(),
-            summary.text_align(dukui::TextAlign::Center).into_element(),
-            ground(Ground::Rule, spacer()).width(Length::Fill).height(Length::Fixed(13.0)),
-            actions,
-        ])
-        .padding(14.0)
+        let icon = super::super::app_icon(&desk, Some(id), Side::Large, Side::Large.points());
+        let summary = summary.text_align(dukui::TextAlign::Center).into_element();
+        self.large_with_acts(
+            icon,
+            Text::data(&of.name),
+            [text(kind).caption().into_element(), summary],
+        )
     }
 
-    /// `line`, which is number `at` of what can be done with the app.
+    /// The file `item`, large, with what can be done with it.
+    fn large_file(&self, item: &File) -> Element<SuperCommand> {
+        let icon = picture(self.file_icon(item), Side::Large.points());
+        let facts = self
+            .file_facts(item)
+            .into_iter()
+            .map(|fact| text(fact).caption().text_align(dukui::TextAlign::Center).into_element());
+        self.large_with_acts(icon, self.file_name(item), facts)
+    }
+
+    /// `icon` over `name` and `facts`, with what can be done with what they
+    /// are of below.
+    fn large_with_acts(
+        &self,
+        icon: Element<SuperCommand>,
+        name: Text,
+        facts: impl IntoIterator<Item = Element<SuperCommand>>,
+    ) -> Element<SuperCommand> {
+        let actions = self.actions.iter().enumerate().map(|(at, line)| self.action(at, line));
+        let actions = dukui::col(actions).spacing(1.0).width(Length::Fill);
+        let name = text(name).style(large_style()).text_align(dukui::TextAlign::Center);
+        let top = [spacer().height(Length::Fixed(4.0)), icon, name.max_lines(2).into_element()];
+        let rule = ground(Ground::Rule, spacer()).width(Length::Fill).height(Length::Fixed(13.0));
+        centered(top.into_iter().chain(facts).chain([rule, actions])).padding(14.0)
+    }
+
+    /// `line`, which is number `at` of what can be done with what shows
+    /// large.
     fn action(&self, at: usize, line: &Line) -> Element<SuperCommand> {
         let item = Item::Act(at);
         let name = link(line.words.clone());

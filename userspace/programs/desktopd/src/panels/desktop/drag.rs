@@ -27,7 +27,7 @@ use super::{Desktop, DesktopCommand, Part};
 use crate::desk::DeskCommand;
 use crate::desktop_files::DesktopFiles;
 use crate::desktop_icons::{Id, grid};
-use crate::menus;
+use crate::menus::{self, desktop::of_chosen};
 use crate::panels::views::parts::{Lie, at};
 use crate::panels::{Dragged, dropped_on_app, lines};
 
@@ -350,7 +350,7 @@ impl Desktop {
         let (desk, files) = (self.desk.get(), self.files.get());
         let Some(asked) = &self.asking else { return Menu::untitled(|_| {}) };
         let menu = self.around(&desk, &files, &[], |around| asked.files.menu(around));
-        let (_, below) = menus::desktop::of_files(&files.settings().edited(menu));
+        let (_, below) = menus::desktop::of_files(&files.settings().edited(menu), &of_chosen);
         Menu::untitled(|menu| lines::fill(menu, &desk, below, DesktopCommand::Act))
     }
 

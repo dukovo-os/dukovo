@@ -77,7 +77,9 @@ impl Atlas {
         let names = names.filter(|(its, _)| *its == folder).map(|(_, name)| name.into());
         let coming = Left { chosen: names.collect(), sight: None };
         let window = Atlas::at(Where::Folder(folder.to_owned()), coming);
-        Some(Atlas { first: Some((does, About::Chosen)), ..window })
+        // The window itself is what shows the files in their folder.
+        let first = (does != Does::OpenItsFolder).then_some((does, About::Chosen));
+        Some(Atlas { first, ..window })
     }
 
     /// Does what the window was opened for, once the files are there that it

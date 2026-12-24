@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dukui::Text;
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
 use file_work::plan::{Act, Moment};
@@ -356,6 +357,25 @@ fn what_was_found_is_worked_with_where_it_lies() {
     assert!(around.refusal(&Does::NewFolder).is_some());
     assert!(has(&around.menu(), &Does::Sort(Column::Best)));
     assert!(has(&around.menu(), &Does::Group(Groups::Found)));
+}
+
+#[test]
+fn a_file_that_the_super_menu_found_shows_its_folder_first_and_makes_nothing_there() {
+    let at = Where::Search(Arc::new(Search::from("/users/dana")));
+    let goals = [Goal { path: "/users/dana/music".into(), words: Text::data("Music") }];
+    for one in [file("/users/dana/a.zip"), folder("/users/dana/work")] {
+        let window = Window::at(at.clone(), [one]);
+        let menu = Around { goals: &goals, ..window.around() }.in_super_menu();
+        assert!(matches!(&menu.parts[0], Part::Line(line) if line.does == Does::OpenItsFolder));
+        assert_eq!(menu.lines().filter(|line| line.does == Does::OpenItsFolder).count(), 1);
+        for does in [Does::Open, Does::CopyPath, Does::CopyTo, Does::Trash, Does::Properties] {
+            assert_eq!(line(&menu, &does).refusal, None, "{does:?}");
+        }
+        let into = Does::CopyInto(goals[0].path.clone());
+        for does in [Does::ExtractHere, Does::Duplicate, Does::MakeLink, Does::PasteInto, into] {
+            assert!(!has(&menu, &does), "{does:?}");
+        }
+    }
 }
 
 #[test]

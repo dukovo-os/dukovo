@@ -48,6 +48,10 @@ These have a new window of their own each time:
 	The Trash.
 *atlas://empty-trash*
 	The Trash, with the question whether to empty it.
+*atlas://recent*
+	The files used last.
+*atlas://search?*_WORDS_
+	A search for _WORDS_ in every place. A space in them is _%20_.
 *atlas://work*
 	The window with the work under way, which comes forward if it is
 	open.

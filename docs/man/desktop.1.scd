@@ -369,7 +369,8 @@ More of them than there is room for scroll.
 At the right are the search field and:
 
 - *Pinned*: the apps the person pinned here, as tiles.
-- *Recent*: the four apps started last.
+- *Recent*: the four apps and files used last, whatever app a file was
+  opened with. *More* opens the page Recent of *atlas*(1).
 - *All apps*: a button to the list of every app, by name, with the letters
   to jump by. An app that came in the last 3 days and was not opened is
   marked *New*. *Back* returns.
@@ -387,7 +388,7 @@ and on a low one the menu takes the whole height and its panel scrolls.
 
 Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
-windows, at the pages of *settings*(1) by their titles and the words on
+windows, at files by their names and by what is in them (*findd*(8)), at the pages of *settings*(1) by their titles and the words on
 them, and at what the session does, which is *Lock*, *Switch user*,
 *Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme* and *Run*. A text such
 as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
@@ -401,12 +402,20 @@ Case and accents do not matter. Results come by how they match, then by
 what the person opened after typing the same text, then by what they
 open often and lately.
 
+Files come a moment after the rest, once the typing rests. Three show, or
+five when nothing else matches, those whose name matches first. A file found
+by its text alone says what it has inside, and the others say the folder
+they are in. *All files with* what was typed opens the search in Atlas, which
+goes on through every place. Words such as _kind:picture_ narrow the files
+here as they do there (*atlas*(1)).
+
 The best match comes first and larger, and the others stand under *Apps*,
-*Open windows*, *Settings* and *Actions*. A page of Settings is never the
-best match while an app matches as well. Buttons over the results show one group
-alone when there is more than one. Where there is room, the chosen app is
-shown large beside the list, with what its right press offers. When
-nothing matches, the menu says *Nothing here is called that.*
+*Open windows*, *Files*, *Settings* and *Actions*. A page of Settings or a
+file is never the best match while an app matches as well. Buttons over the
+results show one group alone when there is more than one. Where there is
+room, the chosen app or file is shown large beside the list, with what its
+right press offers, and a folder with how much it holds. When nothing
+matches, the menu says *Nothing here is called that.*
 
 # THE DESKTOP
 
@@ -511,7 +520,10 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *App details*, *Uninstall...*, or for a launcher of the person's own
   *Change...*, *Remove*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
-  list*, *Clear the list*.
+  list*, *Clear the list*, which clears the files too.
+- A file in *Recent* or found by a search: *Open its folder*, and what its
+  right press offers in Atlas but for what makes a file beside it. *Move to
+  the Trash* leaves the menu open, with *Undo*.
 - A place: *Open*, for a folder *Open in Terminal*, *Remove from Super
   menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and

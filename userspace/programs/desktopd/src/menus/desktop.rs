@@ -200,15 +200,23 @@ pub fn drive(drive: &Drive) -> Vec<Entry> {
     ])
 }
 
-/// The menu `menu` of files: the pictures at its top, and what is below.
+/// The menu `menu` of files: the pictures at its top, and what is below. A
+/// line asks what `asks` makes of it.
 #[must_use]
-pub fn of_files(menu: &Menu) -> (Vec<Line>, Vec<Entry>) {
-    (menu.row.iter().map(of_file).collect(), entries(&menu.parts))
+pub fn of_files(menu: &Menu, asks: &dyn Fn(Does) -> Action) -> (Vec<Line>, Vec<Entry>) {
+    let row = menu.row.iter().map(|line| of_file(line, asks)).collect();
+    (row, entries(&menu.parts, asks))
 }
 
-/// The line `line` of a menu of files.
-fn of_file(line: &files::Line) -> Line {
-    let does = line.does.clone();
+/// What a line of the menu of the files on the desktop asks.
+#[must_use]
+pub fn of_chosen(does: Does) -> Action {
+    Action::Icons(IconsAct::Files(does))
+}
+
+/// The line `line` of a menu of files, which asks what `asks` makes of it.
+#[must_use]
+pub fn of_file(line: &files::Line, asks: &dyn Fn(Does) -> Action) -> Line {
     Line {
         dimmed: line.refusal.is_some(),
         ticked: match line.ticked {
@@ -216,20 +224,20 @@ fn of_file(line: &files::Line) -> Line {
             Some(Ticked::Dot(_)) | None => None,
         },
         icon: line.icon.map(Icon::Set),
-        ..of(does.id(), line.words.clone(), IconsAct::Files(does.clone()))
+        ..super::line(line.does.id(), line.words.clone(), asks(line.does.clone()))
     }
 }
 
-fn entries(parts: &[Part]) -> Vec<Entry> {
+fn entries(parts: &[Part], asks: &dyn Fn(Does) -> Action) -> Vec<Entry> {
     let entry = |part: &Part| match part {
         Part::Rule => Entry::Separator,
         Part::Line(line) => match line.ticked {
-            Some(Ticked::Dot(on)) => Entry::Choice(on, of_file(line)),
-            _ => Entry::Line(of_file(line)),
+            Some(Ticked::Dot(on)) => Entry::Choice(on, of_file(line, asks)),
+            _ => Entry::Line(of_file(line, asks)),
         },
         Part::More { id, words, icon, parts } => {
             let icon = icon.map(Icon::Set);
-            Entry::Line(Line { icon, ..under(id, words.clone(), entries(parts)) })
+            Entry::Line(Line { icon, ..under(id, words.clone(), entries(parts, asks)) })
         }
     };
     parts.iter().map(entry).collect()
@@ -308,13 +316,13 @@ pub fn ground(
     let app = (!fixed(desktop, "items"))
         .then(|| of("new-app", t!("app-or-program"), IconsAct::AddDialog).into());
     let made = folder.map_or_else(Vec::new, |folder| match folder.news() {
-        Part::More { parts, .. } => entries(&parts),
-        part => entries(&[part]),
+        Part::More { parts, .. } => entries(&parts, &of_chosen),
+        part => entries(&[part], &of_chosen),
     });
     let asks = |does: [Does; 2]| {
         let lines =
             folder.into_iter().flat_map(|folder| does.clone().map(|does| folder.line(does)));
-        lines.map(|line| of_file(&line)).collect::<Vec<_>>()
+        lines.map(|line| of_file(&line, &of_chosen)).collect::<Vec<_>>()
     };
     let path = folder.and_then(Around::folder).map(PathBuf::from);
     let terminal = apps.get("terminal").map(|app| {

@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::look::{Way, heading, link};
-use crate::super_menu::Section;
+use crate::super_menu::{Section, Used, UsedFile};
 
 /// How high a tile is.
 pub(super) const TILE: f64 = 87.0;
@@ -66,17 +66,20 @@ pub(super) fn carried(element: Element<SuperCommand>, app: &str) -> Element<Supe
 }
 
 impl SuperMenu {
+    /// The button `item` at the end of a head, which says `words` and goes
+    /// elsewhere.
+    fn goes_on(&self, item: &Item, words: Text) -> Element<SuperCommand> {
+        let inside = row![beside(4.0), link(words), beside(5.0), arrow(Way::On, Token::Link)];
+        self.plate(Face::Item, item, self.name_of(item))
+            .holds([inside.spacing(0.0).align(Align::Center)])
+            .height(Length::Fixed(24.0))
+            .id(item.clone())
+    }
+
     /// "Pinned" and "Recent".
     pub(super) fn home(&self) -> Element<SuperCommand> {
         let model = self.menu.model();
-        let mut all = model.all_button.then(|| {
-            let inside =
-                row![beside(4.0), link(t!("all-apps")), beside(5.0), arrow(Way::On, Token::Link)];
-            self.plate(Face::Item, &Item::AllApps, t!("all-apps"))
-                .holds([inside.spacing(0.0).align(Align::Center)])
-                .height(Length::Fixed(24.0))
-                .id(Item::AllApps)
-        });
+        let mut all = model.all_button.then(|| self.goes_on(&Item::AllApps, t!("all-apps")));
         let nothing = |words: Text| {
             let words = text(words).caption().text_align(dukui::TextAlign::Center);
             row![words.into_element().width(Length::Fill)].padding(8.0).width(Length::Fill)
@@ -95,13 +98,20 @@ impl SuperMenu {
             parts.push(part.width(Length::Fill));
         }
         if let Some(recent) = &model.recent {
-            parts.push(head(t!("recent"), all.take()));
+            let more =
+                model.has_recent_files().then(|| self.goes_on(&Item::MoreRecent, t!("more")));
+            parts.push(head(t!("recent"), all.take().or(more)));
             if recent.is_empty() {
                 parts.push(nothing(t!("recent-empty")));
             }
-            let lines = recent.iter().enumerate();
-            let lines = lines.map(|(at, tile)| self.recent(tile, (at + 1, recent.len()))).collect();
-            parts.push(rows(lines, self.menu.size().list_columns));
+            let lines = recent.iter().enumerate().map(|(at, used)| {
+                let place = (at + 1, recent.len());
+                match used {
+                    Used::App(tile) => self.recent(tile, place),
+                    Used::File(file) => self.recent_file(file, place),
+                }
+            });
+            parts.push(rows(lines.collect(), self.menu.size().list_columns));
         }
         let parts = parts.into_iter().enumerate().map(|(at, part)| part.key(at));
         scroll(dukui::col(parts).spacing(4.0).padding(AROUND).width(Length::Fill)).into_element()
@@ -147,6 +157,40 @@ impl SuperMenu {
         let menu = menus::recent(&tile.app, desk.apps(), desk.settings());
         let words = col![name, when].spacing(0.0).width(Length::Fill);
         self.line(&Item::Recent(tile.app.clone()), tile, words, RECENT, menu, place)
+    }
+
+    /// What the reader calls the file at `path` in "Recent": with when it was
+    /// used.
+    pub(super) fn recent_file_name(&self, path: &str) -> Text {
+        let used = self.menu.model().recent.iter().flatten().find_map(|used| match used {
+            Used::File(file) if file.path == path => Some(file.at),
+            _ => None,
+        });
+        match (self.file(path), used) {
+            (Some((item, _)), Some(at)) => {
+                let when = format::relative(from_seconds(at), self.now);
+                t!("file-recent", file = self.file_name(&item), when = when)
+            }
+            _ => Text::data(path),
+        }
+    }
+
+    /// A file that was used not long ago, with when that was.
+    fn recent_file(&self, file: &UsedFile, place: (usize, usize)) -> Element<SuperCommand> {
+        let Some((found, _)) = self.file(&file.path) else { return Element::empty() };
+        let item = Item::RecentFile(file.path.clone());
+        let when = format::relative(from_seconds(file.at), self.now);
+        let name = text(self.file_name(&found)).single_line();
+        let words = col![name, text(when).caption()].spacing(0.0).width(Length::Fill);
+        let icon = icon::decorative(self.file_icon(&found));
+        let icon = icon.width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
+        let inside = row![beside(7.0), icon, beside(9.0), words, beside(7.0)];
+        self.plate(Face::Item, &item, self.name_of(&item))
+            .item(self.has_chosen(&item), place)
+            .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
+            .height(Length::Fixed(RECENT))
+            .context_menu(self.file_menu(&file.path))
+            .id(item)
     }
 
     /// The line of `tile` in a list of apps: its icon beside `words`.

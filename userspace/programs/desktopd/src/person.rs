@@ -85,6 +85,8 @@ pub struct Places {
     pub notifyd: Option<PathBuf>,
     /// The socket of a docd that is not the person's own.
     pub docd: Option<PathBuf>,
+    /// The socket of a findd that is not the person's own.
+    pub findd: Option<PathBuf>,
     /// volumed's list of the drives.
     pub drives: PathBuf,
     /// The folders of the programs that a name alone starts, in the order
@@ -113,6 +115,7 @@ impl Places {
             sessiond: crate::session::SOCKET.into(),
             notifyd: None,
             docd: None,
+            findd: None,
             drives: file_work::drives::PATH.into(),
             // The session's own, as the programs that it starts have it.
             programs: std::env::var_os("PATH")

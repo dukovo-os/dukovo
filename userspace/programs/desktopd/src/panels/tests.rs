@@ -31,6 +31,7 @@ mod dialogs;
 mod edges;
 mod files;
 mod follows;
+mod found;
 mod keys;
 mod lists;
 mod notes;
@@ -132,6 +133,7 @@ impl Stage {
             sessiond: home.join("sessiond"),
             notifyd: Some(home.join("notifyd")).filter(|socket| socket.exists()),
             docd: Some(home.join("docd")),
+            findd: Some(home.join("findd")).filter(|socket| socket.exists()),
             drives: home.join("drives.json"),
             programs: vec![home.join("commands"), home.join("bin")],
             commands: home.join("commands"),

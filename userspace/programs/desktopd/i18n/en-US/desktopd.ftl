@@ -74,19 +74,23 @@ only-says = This line says how it is.
 ## The Super menu
 
 search = Search
-search-hint = Type to search apps, settings and windows
+search-hint = Type to search apps, files, settings and windows
 search-stays = Searching only this computer. Nothing leaves it.
 all-apps = All apps
 back = Back
 pinned = Pinned
 pinned-empty = Drag an app here to keep it.
 recent = Recent
-recent-empty = Apps you open show here.
+recent-empty = What you open shows here.
+# Beside "Recent", which goes to the files that were used lately in Atlas.
+more = More
+more-recent = More recent files
 new = New
 # What the screen reader calls an app that came since the menu last was open,
 # and one in "Recent" with how long ago that was.
 app-new = { $app }, new
 app-recent = { $app }, { $when }
+file-recent = { $file }, { $when }
 # What the screen reader calls a letter that goes to its apps.
 jump-to = Apps under { $letter }
 account = { $name }, account
@@ -104,10 +108,12 @@ power-menu = More ways to leave
 all-groups = All
 apps = Apps
 windows = Windows
+files = Files
 actions = Actions
 best-match = Best match
 open-windows = Open windows
 apps-heading = APPS
+files-heading = FILES
 actions-heading = ACTIONS
 best-match-heading = BEST MATCH
 open-windows-heading = OPEN WINDOWS
@@ -116,6 +122,21 @@ result = { $name }, { $kind }
 an-app = App
 an-app-of-version = App · { $version }
 a-window = Window
+# Under the name of a file that a search found: a folder in a folder, why it was
+# found if not by its name, and for the best match what it is and where.
+way = { $above } › { $below }
+has-inside = has “{ $words }” inside
+kind-in = { $kind } in { $folder }
+# The last line of the files that were found, which opens Atlas's search.
+all-files-with = All files with “{ $words }”
+in-atlas = in Atlas
+# What is said of a file or folder that shows large.
+folder-holds = { $count ->
+    [1] { $kind } · 1 item, { $size }
+   *[other] { $kind } · { $count } items, { $size }
+}
+file-of-size = { $kind } · { $size }
+changed-when = Changed { $when }
 dark-on = On. Enter turns it off
 dark-off = Off. Enter turns it on
 sum-hint = Enter copies it

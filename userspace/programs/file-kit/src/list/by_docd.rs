@@ -26,14 +26,13 @@ use file_work::ask::{Refusal, Trashed};
 use file_work::plan::Moment;
 use file_work::said::{Entry, Why};
 use futures_core::Stream;
-use sysapi::dir::Dir;
 use sysapi::watch::Watch;
 
 use super::Phase;
 use super::counting::Counter;
 use super::item::{Facts, InTrash, Item, What};
 use super::line::{Errand, Line, Over};
-use super::looking::{At, Eye, what};
+use super::looking::{Eye, Folders, what};
 use super::news::{Change, Told};
 use crate::names::{Name, moment};
 use crate::places::drive_of;
@@ -263,23 +262,6 @@ fn watch<'a>(paths: impl Iterator<Item = &'a Name>, also: Option<&str>) -> Optio
         let _ = watch.folder(Path::new(folder));
     }
     Some(watch)
-}
-
-/// The folders that files of many are in, each opened once for all of its
-/// files that follow one another.
-#[derive(Default)]
-struct Folders(Option<(String, Option<At>)>);
-
-impl Folders {
-    /// The folder at `path`, if it can be opened.
-    fn at(&mut self, path: &str) -> Option<&At> {
-        if self.0.as_ref().is_none_or(|(at, _)| at != path) {
-            let dir = Dir::open(path).ok();
-            let at = dir.map(|dir| At { dir, path: path.to_owned() });
-            self.0 = Some((path.to_owned(), at));
-        }
-        self.0.as_ref()?.1.as_ref()
-    }
 }
 
 /// The rows of the files that docd says were used lately. One that is not

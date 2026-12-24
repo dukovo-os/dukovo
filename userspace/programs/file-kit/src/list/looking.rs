@@ -46,6 +46,23 @@ pub(super) struct Eye {
     far: HashSet<String>,
 }
 
+/// The folders that files of many are in, each opened once for all of its
+/// files that follow one another.
+#[derive(Default)]
+pub(super) struct Folders(Option<(String, Option<At>)>);
+
+impl Folders {
+    /// The folder at `path`, if it can be opened.
+    pub(super) fn at(&mut self, path: &str) -> Option<&At> {
+        if self.0.as_ref().is_none_or(|(at, _)| at != path) {
+            let dir = Dir::open(path).ok();
+            let at = dir.map(|dir| At { dir, path: path.to_owned() });
+            self.0 = Some((path.to_owned(), at));
+        }
+        self.0.as_ref()?.1.as_ref()
+    }
+}
+
 /// What the type in `mode` is.
 pub(super) fn what(mode: mode_t) -> What {
     match mode & libc::S_IFMT {

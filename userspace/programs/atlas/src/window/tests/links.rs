@@ -44,6 +44,25 @@ fn a_link_opens_the_window_that_it_is_for() {
 }
 
 #[test]
+fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in() {
+    let home = home();
+    let link = |path: &str| format!("atlas://do/open-its-folder?{}", home.path(path));
+    let mut app = opened(&home, &[&link("documents/letters"), &link("documents/plan.txt")]);
+    assert_eq!(titles(&mut app), ["Documents", "Documents"]);
+    for (at, name) in [(1, "letters"), (2, "plan.txt")] {
+        app.window(at);
+        assert!(app.find(Role::Row, name).is_selected());
+    }
+}
+
+#[test]
+fn a_search_that_was_typed_elsewhere_goes_on_here() {
+    let home = home();
+    let mut app = opened(&home, &[&file_kit::asked::search("größe & \"plan\"")]);
+    assert_eq!(titles(&mut app), ["größe & \"plan\", everywhere"]);
+}
+
+#[test]
 fn a_link_that_names_nothing_of_atlas_opens_a_window_at_home_at_most() {
     let home = home();
     let links = ["atlas://names/x-2", "atlas://names/7", "atlas://do/reboot?/a", "atlas://attic"];

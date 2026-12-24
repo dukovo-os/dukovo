@@ -18,7 +18,7 @@ use super::{Desktop, DesktopCommand};
 use crate::desk::Desk;
 use crate::desktop_files::DesktopFiles;
 use crate::desktop_icons::Id;
-use crate::menus;
+use crate::menus::{self, desktop::of_chosen};
 use crate::panels::lines;
 
 impl Desktop {
@@ -65,7 +65,7 @@ impl Desktop {
                 reason = "the method alone is not for an Around of any lifetime"
             )]
             let menu = self.around(&desk, &files, &items, |around| around.on_desktop());
-            let (row, below) = menus::desktop::of_files(&files.settings().edited(menu));
+            let (row, below) = menus::desktop::of_files(&files.settings().edited(menu), &of_chosen);
             return Menu::untitled(|menu| {
                 if !row.is_empty() {
                     menu.push(menu::icon_row(row.into_iter().map(DesktopCommand::Act)));

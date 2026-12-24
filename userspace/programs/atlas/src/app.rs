@@ -11,18 +11,21 @@
 //! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
 //! named beside it open with the largest first.
 //!
-//! Four links are for the desktop, which has work done on files too: the
-//! work in a window that closes with it (`atlas://following`), the questions
-//! about names that are taken (`atlas://names/JOB-COUNT`) and for the
-//! password of an archive (`atlas://password/JOB`), and a line of a menu
+//! `atlas://search?WORDS` opens the search for what was typed in the Super
+//! menu. Four more links are for the desktop, which has work done on files
+//! too: the work in a window that closes with it (`atlas://following`), the
+//! questions about names that are taken (`atlas://names/JOB-COUNT`) and for
+//! the password of an archive (`atlas://password/JOB`), and a line of a menu
 //! ([`asked`]).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use dukui::Url;
 use dukui::prelude::*;
 use file_kit::paste::path_of;
 use file_kit::places::{Places, Where};
+use file_kit::search::Search;
 use file_work::split;
 
 use crate::address::path;
@@ -155,7 +158,14 @@ impl Atlas {
             return Some(Atlas { question, ..at(Where::Trash) });
         }
         let common = Shared::<Common>::of_app();
-        path::own(name, common.get().places().home()).map(at)
+        let common = common.get();
+        if let Some(typed) = file_kit::asked::of_search(link.as_str()) {
+            // Everywhere, as it was looked for where it was typed.
+            let mut search = Search::begun_at(&Where::Computer, common.places());
+            search.typed = typed;
+            return Some(at(Where::Search(Arc::new(search))));
+        }
+        path::own(name, common.places().home()).map(at)
     }
 
     /// Opens what was asked for from outside.

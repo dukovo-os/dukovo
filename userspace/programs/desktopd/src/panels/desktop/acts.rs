@@ -365,7 +365,7 @@ impl Desktop {
                 self.open_icons(files.collect(), cx);
             }
             Does::OpenWith(launcher) => self.open_files(paths, Some(With::of(&launcher)), cx),
-            Does::OpenItsFolder => self.work(WorkCommand::Atlas(paths), cx),
+            Does::Wallpaper => self.work(WorkCommand::Wallpaper(paths[0].clone()), cx),
             Does::OpenInTerminal => {
                 let of = chosen.first().filter(|item| item.is_folder());
                 let of = of.map_or(folder.clone(), |item| item.path(&folder));

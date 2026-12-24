@@ -7,7 +7,8 @@
 //!
 //! The link names the line of a menu and the files, `atlas://do/run?PATH`. A
 //! link can come from anywhere, so none does more than open a window: each
-//! line that changes something asks the person there first.
+//! line that changes something asks the person there first. Another link has
+//! Atlas look for what was typed somewhere else, `atlas://search?WORDS`.
 
 use std::fmt::Write;
 
@@ -15,9 +16,11 @@ use crate::menus::Does;
 
 /// What such a link begins with.
 const BEFORE: &str = "atlas://do/";
+/// What a link begins with that opens a search.
+const SEARCH: &str = "atlas://search?";
 
 /// The lines that Atlas does for others.
-const LINES: [Does; 19] = [
+const LINES: [Does; 20] = [
     Does::Open,
     Does::OpenWithOther,
     Does::Preview,
@@ -28,6 +31,7 @@ const LINES: [Does; 19] = [
     Does::ExtractTo,
     Does::Compress,
     Does::EarlierVersions,
+    Does::OpenItsFolder,
     Does::ShowTarget,
     Does::PointElsewhere,
     Does::CopyTo,
@@ -46,16 +50,35 @@ pub fn link(does: &Does, paths: &[String]) -> Option<String> {
     let mut link = format!("{BEFORE}{}", LINES.iter().find(|line| *line == does)?.id());
     for (at, path) in paths.iter().enumerate() {
         link.push(if at == 0 { '?' } else { '&' });
-        for byte in path.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' => {
-                    link.push(char::from(byte));
-                }
-                _ => write!(link, "%{byte:02X}").expect("a string takes all"),
-            }
-        }
+        encode(path, &mut link);
     }
     Some(link)
+}
+
+/// The link that has Atlas look everywhere for what `typed` says.
+#[must_use]
+pub fn search(typed: &str) -> String {
+    let mut link = SEARCH.to_owned();
+    encode(typed, &mut link);
+    link
+}
+
+/// What `link` has Atlas look for; none if it is no such link.
+#[must_use]
+pub fn of_search(link: &str) -> Option<String> {
+    decoded(link.strip_prefix(SEARCH)?)
+}
+
+/// Adds `text` to `link`, with each byte that has a meaning there as `%XX`.
+fn encode(text: &str, link: &mut String) {
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' => {
+                link.push(char::from(byte));
+            }
+            _ => write!(link, "%{byte:02X}").expect("a string takes all"),
+        }
+    }
 }
 
 /// What `link` has Atlas do, and with which files; none if it is no such
@@ -84,7 +107,7 @@ fn decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{link, of_link};
+    use super::{link, of_link, of_search, search};
     use crate::menus::Does;
 
     #[test]
@@ -95,6 +118,17 @@ mod tests {
         assert!(link.starts_with("atlas://do/open-with-other?/users/dana/desktop/50%20%25%20%26"));
         assert!(link.bytes().all(|byte| byte.is_ascii_graphic()));
         assert_eq!(of_link(&link), Some((Does::OpenWithOther, paths)));
+    }
+
+    #[test]
+    fn a_search_comes_as_it_was_typed() {
+        let typed = "größe \"50 % & more?\" kind:pdf #1";
+        let link = search(typed);
+        assert!(link.starts_with("atlas://search?gr%C3%B6%C3%9Fe%20%2250"));
+        assert!(link.bytes().all(|byte| byte.is_ascii_graphic()));
+        assert_eq!(of_search(&link).as_deref(), Some(typed));
+        assert_eq!(of_search("atlas://search?%C3"), None);
+        assert_eq!(of_search("atlas://do/open?/a"), None);
     }
 
     #[test]

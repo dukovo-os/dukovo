@@ -223,6 +223,12 @@ impl Rank {
     pub fn new(here: bool, why: Why, opened: u32, changed: i64) -> Rank {
         Rank { below: !here, why, opened: Reverse(opened), changed: Reverse(changed) }
     }
+
+    /// Why the file was found.
+    #[must_use]
+    pub fn why(&self) -> Why {
+        self.why
+    }
 }
 
 #[cfg(test)]

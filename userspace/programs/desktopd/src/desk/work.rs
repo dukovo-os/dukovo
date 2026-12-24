@@ -16,6 +16,7 @@ use dukui::subscription::{Subscription, stream};
 use file_kit::menus::Does;
 use file_kit::opening;
 use file_kit::places::Places;
+use file_kit::wallpaper;
 use file_kit::work::{Docd, Failure, JobsNews, Starts, words};
 use file_work::apps::{Open, Opens, Recent, Start, With};
 use file_work::ask::Saying;
@@ -56,10 +57,12 @@ pub enum WorkCommand {
     Used(Vec<Recent>),
     /// Those of them that are there.
     Recent(RecentFiles),
-    /// Take this file off that list.
-    Forget(String),
+    /// Take this file off that list, or all there are.
+    Forget(Option<String>),
     /// docd did, or did not, and why.
     Forgot(Result<(), Failure>),
+    /// The desktop shows the picture at this path from now on.
+    Wallpaper(String),
     /// Atlas starts with these words of its command line.
     Atlas(Vec<String>),
     /// It did, or did not, and why.
@@ -175,7 +178,8 @@ impl Desk {
             WorkCommand::Recent(recent) => self.lists.recent = recent,
             WorkCommand::Forget(path) => {
                 let docd = self.work.docd.clone();
-                cx.spawn(async move { docd.forget(vec![path]).await }, |done| {
+                let paths = path.into_iter().collect();
+                cx.spawn(async move { docd.forget(paths).await }, |done| {
                     DeskCommand::Work(WorkCommand::Forgot(done))
                 });
             }
@@ -215,6 +219,13 @@ impl Desk {
             WorkCommand::Opened(Err(why)) | WorkCommand::Forgot(Err(why)) => {
                 if let Some(places) = self.file_places() {
                     self.refused(words::refused(&why, &places));
+                }
+            }
+            // A link to Atlas could come from anywhere, so it takes none for
+            // this.
+            WorkCommand::Wallpaper(path) => {
+                if let Some(places) = self.file_places() {
+                    cx.spawn_blocking(move || wallpaper::set(&path, &places), DeskCommand::Done);
                 }
             }
             // A task of its launcher takes no files, which may be many.

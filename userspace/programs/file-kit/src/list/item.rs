@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use file_work::plan::{Item as Planned, Moment, Seen};
 use finding::lines::Line;
+use finding::order::Why;
 
 use crate::kinds::{self, Kind};
 use crate::names::Name;
@@ -159,6 +160,14 @@ pub struct Found {
     pub(crate) rank: finding::order::Rank,
     /// The line of the file with the words, once the row was on the screen.
     pub line: Option<Line>,
+}
+
+impl Found {
+    /// Whether its name, or a word in it, begins with what was looked for.
+    #[must_use]
+    pub fn begins(&self) -> bool {
+        self.rank.why() <= Why::Word
+    }
 }
 
 /// One row of a folder. It is shared, never changed: a change to the file

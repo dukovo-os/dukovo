@@ -9,14 +9,20 @@
 //! the menu. The keys that move go to the [`Menu`] instead, which says
 //! what is chosen, and the screen reader is told what that is.
 
+mod files;
 mod home;
 mod results;
+
+use std::sync::Arc;
 
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::shell::{Panel, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, icon};
+use file_kit::list::{Inside, Item as File};
+use file_kit::work::Step;
+use file_work::ask::Doing;
 use uninstall::Facts;
 
 use super::lay::Over;
@@ -24,14 +30,15 @@ use super::{
     Dragged, EDGE, Landed, acts, beside, drags, dropped_on_app, lay, lines, over, own_picture,
     points, portrait, takes, takes_files,
 };
-use crate::desk::{Desk, DeskCommand, Open, from_seconds};
+use crate::desk::{Desk, DeskCommand, Open, WorkCommand, from_seconds};
 use crate::desktop_files::DesktopFiles;
+use crate::files::found::FoundFiles;
 use crate::icons::Side;
 use crate::look::{Face, Ground, Plate, Stroke, Way, arrow, ground, plate, strokes, words};
 use crate::menus::{self, Action, Entry, Icon, Line};
 use crate::pictures::Own;
 use crate::preferences::Pins;
-use crate::search::Results;
+use crate::search::{Results, Target};
 use crate::super_menu::{
     Area, Group, Item, Key, MARGIN, Menu, Outcome, PLACES, Place, Size as Sizes, Tile, View, size,
 };
@@ -87,6 +94,16 @@ pub(super) enum SuperCommand {
     Look,
     /// bundled told what it knows of an app, by the app's ID.
     Facts(String, Result<Facts, Text>),
+    /// These files were found for what was typed, or nobody could say which.
+    Found(String, Option<Vec<Arc<File>>>),
+    /// The folder at this path holds this, as far as it was counted.
+    Counted(String, Inside),
+    /// docd told something of the way of the file at this path to the Trash.
+    Trashed(String, Doing, Step),
+    /// The person wants the act of this number undone.
+    TakeBack(u64),
+    /// docd told something of that.
+    TookBack(Step),
     /// It is to close.
     Close,
 }
@@ -105,6 +122,11 @@ impl Commands for SuperCommand {
             SuperCommand::Act(_) => "super-menu.act",
             SuperCommand::Look => "super-menu.look",
             SuperCommand::Facts(..) => "super-menu.facts",
+            SuperCommand::Found(..) => "super-menu.found",
+            SuperCommand::Counted(..) => "super-menu.counted",
+            SuperCommand::Trashed(..) => "super-menu.trashed",
+            SuperCommand::TakeBack(_) => "super-menu.take-back",
+            SuperCommand::TookBack(_) => "super-menu.took-back",
             SuperCommand::Close => "super-menu.close",
         }
     }
@@ -121,6 +143,7 @@ impl Commands for SuperCommand {
         match self {
             SuperCommand::Typed(_) => Some(t!("search")),
             SuperCommand::Act(line) => lines::message(line),
+            SuperCommand::TakeBack(_) => Some(t!("undo")),
             _ => None,
         }
     }
@@ -157,8 +180,12 @@ pub(super) struct SuperMenu {
     menu: Menu,
     /// What of it is chosen, which every plate asks for.
     chosen: Option<Item>,
-    /// What can be done with the app that shows large.
+    /// What can be done with the app or the file that shows large.
     actions: Vec<Line>,
+    /// The files that were found for what is typed.
+    found: FoundFiles,
+    /// What the folder at this path holds, which shows large or did last.
+    inside: Option<(String, Inside)>,
     /// What bundled knows of the app that "App details" shows, by its ID.
     facts: Option<(String, Facts)>,
     now: DateTime,
@@ -188,6 +215,8 @@ fn on(
         menu,
         chosen: None,
         actions: Vec::new(),
+        found: FoundFiles::default(),
+        inside: None,
         facts: None,
         now,
     };
@@ -243,34 +272,52 @@ fn flat(entries: Vec<Entry>) -> Vec<Line> {
     lines.filter(|line| line.action.is_some()).collect()
 }
 
+/// What shows large, with what can be done with it.
+enum Large {
+    /// The app with this launcher's ID.
+    App(String),
+    /// A file that was found.
+    File(Arc<File>),
+}
+
 impl SuperMenu {
-    /// The app that shows large, by its launcher's ID.
-    fn large(&self) -> Option<String> {
+    /// What shows large and has something that can be done with it.
+    fn large(&self) -> Option<Large> {
         match self.menu.view() {
-            View::Details(id) => Some(id.clone()),
+            View::Details(id) => Some(Large::App(id.clone())),
             View::Search if self.menu.size().large => {
                 let row = &self.menu.results()[self.menu.result()?];
-                results::app_of(&row.hit).map(str::to_owned)
+                if let Target::File(path) = &row.hit.target {
+                    return self.file(path).map(|(item, _)| Large::File(item));
+                }
+                results::app_of(&row.hit).map(|app| Large::App(app.to_owned()))
             }
             _ => None,
         }
     }
 
+    /// The lines of what can be done with the app `id`.
+    fn app_acts(&self, id: &str) -> Vec<Line> {
+        let desk = self.desk.get();
+        let mut lines = flat(menus::app_lines(id, desk.apps(), desk.settings(), desk.rules()));
+        // The pane has no ticks, so a line that is ticked stays in the
+        // app's menu alone.
+        lines.retain(|line| line.ticked.is_none());
+        if matches!(self.menu.view(), View::Details(_)) {
+            lines.retain(|line| !matches!(line.action, Some(Action::Details(_))));
+        }
+        lines
+    }
+
     /// Finds what is chosen, how many rows show, and what can be done with
-    /// the app that shows large. Returns the app.
-    fn settle(&mut self) -> Option<String> {
+    /// what shows large, which it returns.
+    fn settle(&mut self) -> Option<Large> {
         let large = self.large();
-        self.actions = large.as_ref().map_or_else(Vec::new, |id| {
-            let desk = self.desk.get();
-            let mut lines = flat(menus::app_lines(id, desk.apps(), desk.settings(), desk.rules()));
-            // The pane has no ticks, so a line that is ticked stays in the
-            // app's menu alone.
-            lines.retain(|line| line.ticked.is_none());
-            if matches!(self.menu.view(), View::Details(_)) {
-                lines.retain(|line| !matches!(line.action, Some(Action::Details(_))));
-            }
-            lines
-        });
+        self.actions = match &large {
+            Some(Large::App(id)) => self.app_acts(id),
+            Some(Large::File(item)) => self.large_acts(item),
+            None => Vec::new(),
+        };
         self.menu.set_actions(self.actions.len());
         self.menu.set_page(self.page());
         self.chosen = self.menu.chosen();
@@ -322,6 +369,8 @@ impl SuperMenu {
             Item::Back => t!("back"),
             Item::App(id) => self.app_name(id, false),
             Item::Recent(id) => self.app_name(id, true),
+            Item::RecentFile(path) => self.recent_file_name(path),
+            Item::MoreRecent => t!("more-recent"),
             Item::Result(at) => {
                 self.menu.results().get(*at).map_or(Text::data(""), |row| self.result_name(row))
             }
@@ -544,6 +593,10 @@ impl SuperMenu {
                 cx.send(&desk, DeskCommand::Open { app, task, folder: None, how, typed });
             }
             Outcome::Files(opens) => acts::act(opens.into(), self.screen, &desk, cx),
+            Outcome::File(path) => self.open_file(&path, cx),
+            Outcome::AllFiles(typed) => {
+                self.work(WorkCommand::Atlas(vec![file_kit::asked::search(&typed)]), cx);
+            }
             Outcome::Show(window) => {
                 cx.send(&desk, DeskCommand::Show(window));
             }
@@ -586,6 +639,7 @@ impl SuperMenu {
                 self.menu.show_all();
                 self.moved(cx);
             }
+            Action::Found(does, path) => self.do_with_file(does, path, cx),
             // With what was typed, which the next search learns from.
             Action::Start { app, task, how } => {
                 let typed = self.menu.query().to_owned();
@@ -614,10 +668,10 @@ impl SuperMenu {
     }
 
     /// After something was chosen: it scrolls into sight, the reader says
-    /// it, and the app that shows large has its icon.
+    /// it, and what shows large has what is known of it.
     fn moved(&mut self, cx: &mut Cx<SuperMenu>) {
-        if let Some(app) = self.settle() {
-            self.look_up(app, cx);
+        if let Some(large) = self.settle() {
+            self.look_up(large, cx);
         }
         self.announce(cx);
         if let Some(item) = self.chosen.clone() {
@@ -632,6 +686,7 @@ impl SuperMenu {
             (Some(item), _) => self.name_of(item),
             (None, View::Home) => return,
             (None, View::All) => t!("all-apps"),
+            (None, View::Search) if self.found.are_coming() => return,
             (None, View::Search) => t!("nothing-found"),
             (None, View::Details(app)) => {
                 t!("details-of", app = self.app_name(app, false))
@@ -640,9 +695,14 @@ impl SuperMenu {
         cx.announce(said);
     }
 
-    /// Asks for the large icon of `app` and, for "App details", for what
-    /// bundled knows of it.
-    fn look_up(&self, app: String, cx: &mut Cx<SuperMenu>) {
+    /// Asks for what is not known yet of what shows large: what a folder
+    /// holds, the large icon of an app and, for "App details", what bundled
+    /// knows of it.
+    fn look_up(&self, large: Large, cx: &mut Cx<SuperMenu>) {
+        let app = match large {
+            Large::App(app) => app,
+            Large::File(item) => return self.count(&item, cx),
+        };
         let desk = self.desk.get();
         if let View::Details(_) = self.menu.view()
             && let Some(bundle) = uninstall::bundle_of(&app).map(str::to_owned)
@@ -662,11 +722,17 @@ impl SuperMenu {
     /// Whether `item` has a menu of its own.
     fn has_menu(&self, item: &Item) -> bool {
         match item {
-            Item::App(_) | Item::Recent(_) | Item::Name | Item::Place(_) | Item::PowerMenu => true,
+            Item::App(_)
+            | Item::Recent(_)
+            | Item::RecentFile(_)
+            | Item::Name
+            | Item::Place(_)
+            | Item::PowerMenu => true,
             Item::Result(at) => {
                 self.menu.results().get(*at).is_some_and(|row| results::has_menu(&row.hit))
             }
             Item::AllApps
+            | Item::MoreRecent
             | Item::Back
             | Item::Act(_)
             | Item::Group(_)
@@ -675,12 +741,25 @@ impl SuperMenu {
         }
     }
 
-    fn search(&self) -> Results {
-        let query = self.menu.query();
-        if query.is_empty() {
+    /// What `typed` finds, with the files that are there by now.
+    fn search(&self, typed: &str) -> Results {
+        if typed.is_empty() {
             return Results::default();
         }
-        self.desk.get().search(query, self.now, format::decimal_point())
+        let found = self.desk.get().search(typed, self.now, format::decimal_point());
+        self.found.among(found, typed, self.files.get().settings().get().endings)
+    }
+
+    /// Goes by how the desktop and the files are now.
+    fn look(&mut self, cx: &mut Cx<SuperMenu>) {
+        self.now = cx.now();
+        let (model, size) = {
+            let desk = self.desk.get();
+            (desk.super_menu(self.now), size_on(&desk, self.screen))
+        };
+        let results = self.search(self.menu.query());
+        self.menu.refresh(model, size, &results);
+        self.settle();
     }
 
     fn close(&self, cx: &mut Cx<SuperMenu>) {
@@ -764,8 +843,9 @@ impl Component for SuperMenu {
         match command {
             SuperCommand::Typed(query) => {
                 self.now = cx.now();
-                let found = self.desk.get().search(&query, self.now, format::decimal_point());
-                self.menu.typed(&query, &found);
+                self.look_for_files(&query, cx);
+                let results = self.search(&query);
+                self.menu.typed(&query, &results);
                 self.moved(cx);
             }
             SuperCommand::Key(key) => {
@@ -799,16 +879,12 @@ impl Component for SuperMenu {
                 self.close(cx);
             }
             SuperCommand::Act(line) => self.act(line, cx),
-            SuperCommand::Look => {
-                self.now = cx.now();
-                let (model, size) = {
-                    let desk = self.desk.get();
-                    (desk.super_menu(self.now), size_on(&desk, self.screen))
-                };
-                let found = self.search();
-                self.menu.refresh(model, size, &found);
-                self.settle();
-            }
+            SuperCommand::Look => self.look(cx),
+            SuperCommand::Found(typed, files) => self.files_came(&typed, files, cx),
+            SuperCommand::Counted(path, inside) => self.inside = Some((path, inside)),
+            SuperCommand::Trashed(path, doing, step) => self.trashed(&path, &doing, step, cx),
+            SuperCommand::TakeBack(act) => self.take_back(act, cx),
+            SuperCommand::TookBack(step) => self.took_back(step, cx),
             // What is not known is not shown.
             SuperCommand::Facts(id, facts) => self.facts = facts.ok().map(|facts| (id, facts)),
             SuperCommand::Close => self.close(cx),
@@ -816,8 +892,8 @@ impl Component for SuperMenu {
     }
 
     fn start(&self, cx: &mut Cx<SuperMenu>) {
-        if let Some(app) = self.large() {
-            self.look_up(app, cx);
+        if let Some(large) = self.large() {
+            self.look_up(large, cx);
         }
         self.announce(cx);
     }

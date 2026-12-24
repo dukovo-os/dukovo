@@ -3,7 +3,9 @@
 
 //! What a person can do with the files on the desktop. An icon has the menu
 //! that its file has in Atlas, without what needs tabs, a sidebar or a
-//! folder at the other side, and with a line that shows it there.
+//! folder at the other side, and with a line that shows it there. A file that
+//! the Super menu found has less: its folder is not in sight, so nothing is
+//! made in there.
 
 use dukui::t;
 
@@ -50,6 +52,24 @@ impl Does {
                 | Does::EditMenu
         )
     }
+
+    /// Whether it can be done with a file that the Super menu found.
+    #[must_use]
+    pub fn is_for_super_menu(&self) -> bool {
+        let makes_beside = matches!(
+            self,
+            Does::ExtractHere
+                | Does::PasteInto
+                | Does::CopyInto(_)
+                | Does::MoveInto(_)
+                | Does::Duplicate
+                | Does::MakeLink
+                | Does::NewFolderWithThese
+                | Does::UseAsTemplate
+        );
+        let is_a_places = matches!(self, Does::OpenItsFolder | Does::AddFavorite);
+        is_a_places || self.is_for_desktop() && !makes_beside
+    }
 }
 
 impl Around<'_> {
@@ -64,6 +84,20 @@ impl Around<'_> {
         let after = after.map_or(menu.parts.len(), |rule| rule + 1);
         menu.parts.insert(after, Part::Line(shows));
         tidy(&mut menu.parts);
+        menu
+    }
+
+    /// The menu of a file that the Super menu found, which begins with where
+    /// the file is.
+    #[must_use]
+    pub fn in_super_menu(&self) -> Menu {
+        let mut menu = self.menu();
+        menu.row.retain(|line| line.does.is_for_super_menu());
+        let shows =
+            |part: &Part| matches!(part, Part::Line(line) if line.does == Does::OpenItsFolder);
+        menu.parts.retain(|part| !shows(part));
+        keep(&mut menu.parts, Does::is_for_super_menu);
+        menu.parts.insert(0, Part::Line(self.line(Does::OpenItsFolder)));
         menu
     }
 }

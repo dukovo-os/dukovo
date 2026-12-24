@@ -19,6 +19,7 @@ use dukui::shell::{
     ShellList, ShellLook, ShellRequest, ShellSession,
 };
 use dukui::{Attributes, ModelCommands, Sender};
+use file_kit::list::Item;
 use file_kit::work::Docd;
 use file_work::apps::With;
 use launchers::{Launcher, System};
@@ -55,6 +56,7 @@ use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
 use crate::settings_pages::{self, Page};
 use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
+use crate::super_menu::UsedFile;
 use crate::taskbar::ink::Ink;
 use crate::taskbar::measure::{Free, Measures};
 use crate::taskbar::{self, Button, Deed, History, Press};
@@ -945,9 +947,12 @@ impl Desk {
     /// What the Super menu shows at `now`.
     #[must_use]
     pub fn super_menu(&self, now: DateTime) -> crate::super_menu::Model {
-        crate::super_menu::model(&crate::super_menu::Inputs {
+        let used = self.lists.recent.last().iter();
+        let used = used.map(|(item, at)| UsedFile { path: item.key.to_string(), at: *at });
+        crate::super_menu::model(crate::super_menu::Inputs {
             apps: &self.apps,
             usage: &self.usage,
+            files: used.collect(),
             settings: &self.settings().super_menu,
             person: &self.person.shown,
             folders: &self.home_folders(),
@@ -955,6 +960,13 @@ impl Desk {
             administrator: self.person.administrator,
             now: seconds(now),
         })
+    }
+
+    /// The file at `path` that was used last.
+    #[must_use]
+    pub fn recent_file(&self, path: &str) -> Option<&Arc<Item>> {
+        let mut last = self.lists.recent.last().iter().map(|(item, _)| item);
+        last.find(|item| *item.key == *path)
     }
 
     /// What `query` finds at `now`, in numbers with the point or comma
@@ -1184,6 +1196,7 @@ impl Desk {
             }
             Action::ClearRecent => {
                 self.usage.clear_recent();
+                self.work_command(WorkCommand::Forget(None), cx);
                 Ok(())
             }
             Action::Show(part, shown) => self.preferences.show(part, shown),
@@ -1204,7 +1217,7 @@ impl Desk {
                 Ok(())
             }
             Action::File(FileAct::Forget(path)) => {
-                self.work_command(WorkCommand::Forget(path), cx);
+                self.work_command(WorkCommand::Forget(Some(path)), cx);
                 Ok(())
             }
             Action::Terminal(folder) => {
@@ -1236,6 +1249,7 @@ impl Desk {
             }
             // The panels open what shows these, and copy.
             Action::Details(_)
+            | Action::Found(..)
             | Action::Uninstall(_)
             | Action::AllApps
             | Action::Search
@@ -1892,6 +1906,7 @@ mod tests {
             sessiond: nowhere.clone(),
             notifyd: None,
             docd: Some(nowhere.clone()),
+            findd: None,
             drives: nowhere.clone(),
             programs: Vec::new(),
             commands: nowhere,

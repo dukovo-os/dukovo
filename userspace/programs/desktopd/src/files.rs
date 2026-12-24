@@ -20,6 +20,7 @@ use settings_file::files::{self, Files};
 use self::recent::RecentFiles;
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod found;
 pub mod recent;
 pub mod room;
 pub mod work;
@@ -54,6 +55,8 @@ pub enum Opens {
     Computer,
     /// What is in the Trash.
     Trash,
+    /// The files that were used last.
+    Recent,
     /// The window of the work that runs.
     Work,
     /// The same, which closes by itself once the work is done.
@@ -77,6 +80,7 @@ impl Opens {
             Opens::BySize(folder) => (Some(BY_SIZE), Some(folder)),
             Opens::Computer => (Some(COMPUTER), None),
             Opens::Trash => (Some("trash"), None),
+            Opens::Recent => (Some("recent"), None),
             Opens::Work => (Some("work"), None),
             Opens::Following => (Some("following"), None),
             Opens::Names(job, count) => return (Some(format!("names/{job}-{count}")), None),
@@ -93,6 +97,7 @@ impl Opens {
             Opens::Folder(_) | Opens::BySize(_) => "folder",
             Opens::Computer => "computer",
             Opens::Trash => "user-trash",
+            Opens::Recent => "clock",
             Opens::Work | Opens::Following | Opens::Names(..) => "folder-copy",
             Opens::Password(_) => "package-x-generic",
             Opens::EmptyTrash => "user-trash-full",

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The files that were opened or saved last with each app, which the menu of
-//! its button on the taskbar has over its tasks ([`list`]).
+//! The files that were opened or saved last: with each app, which the menu of
+//! its button on the taskbar has over its tasks ([`list`]), and with any, of
+//! which the Super menu has a few ([`RecentFiles::last`]).
 //!
 //! docd(8) keeps them, and keeps none for a person who turned
 //! `super_menu.show_recent` off. It says when they are others, and the desk
@@ -10,9 +11,10 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use dukui::{Text, t};
-use file_kit::list::What;
+use file_kit::list::{self, Item, What};
 use file_kit::{kinds, names};
 use file_work::apps::Recent;
 use file_work::split;
@@ -23,6 +25,9 @@ use crate::menus::{Entry, Icon, Line, line};
 
 /// How many files the menu of an app has.
 const MOST: usize = 8;
+
+/// How many of all are kept for the Super menu.
+const LAST_MOST: usize = 4;
 
 /// What a line of such a file asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,12 +50,15 @@ struct RecentFile {
 }
 
 /// The files of each app, the last used first.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RecentFiles {
     /// By the launcher of the app, or by its bundle where an app chose or
     /// saved the file by itself: docd does not know its launcher then.
     /// Each has its place among all files, by when it was used.
     of: HashMap<String, Vec<(usize, RecentFile)>>,
+    /// The last of all, whatever app they were used with, with the second
+    /// from 1970 when that was.
+    last: Vec<(Arc<Item>, u64)>,
 }
 
 impl RecentFiles {
@@ -60,6 +68,7 @@ impl RecentFiles {
     pub fn read(recent: Vec<Recent>, home: &Path) -> RecentFiles {
         let own = home.join(files::PERSONAL);
         let (settings, _) = Files::read(Path::new(files::SYSTEM), Some(&own));
+        let last = last(&recent);
         let mut of: HashMap<String, Vec<(usize, RecentFile)>> = HashMap::new();
         for (place, Recent { path, app, .. }) in recent.into_iter().enumerate() {
             let (Some(app), Some((folder, name))) = (app, split(&path)) else { continue };
@@ -74,7 +83,14 @@ impl RecentFiles {
                 files.push((place, file));
             }
         }
-        RecentFiles { of }
+        RecentFiles { of, last }
+    }
+
+    /// The last files of all, the last used first, each with the second from
+    /// 1970 when that was.
+    #[must_use]
+    pub fn last(&self) -> &[(Arc<Item>, u64)] {
+        &self.last
     }
 
     /// Those of the app `launcher`.
@@ -85,6 +101,17 @@ impl RecentFiles {
         files.sort_unstable_by_key(|(place, _)| *place);
         files.into_iter().take(MOST).map(|(_, file)| file).collect()
     }
+}
+
+/// The first of `recent` that are there. An app can have a whole folder too,
+/// which is no file.
+fn last(recent: &[Recent]) -> Vec<(Arc<Item>, u64)> {
+    let files = recent.iter().filter_map(|used| {
+        let item = list::at(std::slice::from_ref(&used.path)).pop()?;
+        let at = u64::try_from(used.at.0).unwrap_or(0);
+        (item.what != What::Folder).then(|| (Arc::new(item), at))
+    });
+    files.take(LAST_MOST).collect()
 }
 
 /// The files of the app `launcher` under their heading, each with a menu of
@@ -118,9 +145,32 @@ pub fn list(launcher: &str, recent: &RecentFiles) -> Vec<Entry> {
 mod tests {
     use std::fs;
 
+    use file_work::plan::Moment;
+
     use super::*;
     use crate::scratch;
     use crate::text::english;
+
+    #[test]
+    fn the_last_files_are_those_of_every_app_that_are_there() {
+        let home = scratch::folder("recent-files-of-all");
+        let of = |name: &str| home.join(name).to_str().unwrap().to_owned();
+        fs::create_dir_all(home.join("work")).unwrap();
+        for number in 0..6 {
+            fs::write(home.join(format!("{number}.txt")), "").unwrap();
+        }
+        let used = |(at, name): (i64, &str)| Recent {
+            path: of(name),
+            at: Moment(at, 0),
+            times: 1,
+            app: (name != "1.txt").then(|| "org.notes".to_owned()),
+        };
+        let names = ["gone.txt", "0.txt", "work", "1.txt", "2.txt", "3.txt", "4.txt"];
+        let recent = (0..7).rev().zip(names).map(used).collect();
+        let recent = RecentFiles::read(recent, &home);
+        let last: Vec<_> = recent.last().iter().map(|(item, at)| (&*item.name, *at)).collect();
+        assert_eq!(last, [("0.txt", 5), ("1.txt", 3), ("2.txt", 2), ("3.txt", 1)]);
+    }
 
     #[test]
     fn an_app_has_its_last_files_that_are_there_with_the_folder_where_two_have_one_name() {

@@ -19,10 +19,11 @@ use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives, Source};
 use file_kit::list::{Item, Only, Setup};
 use file_kit::menus::{Goal, Template, own_templates};
-use file_kit::names::{self, Name};
+use file_kit::names::{self, Name, Units};
 use file_kit::opening::Table;
 use file_kit::order::{Column, Order};
 use file_kit::places::Places;
+use file_kit::search::Finder;
 use file_kit::settings::{self, Settings};
 use file_kit::trash::Trashes;
 use file_kit::work::Docd;
@@ -47,6 +48,8 @@ const DESKTOP: &str = "desktop";
 pub struct DesktopFiles {
     places: Places,
     docd: Docd,
+    /// Where files are looked for, if somebody is there to ask.
+    finder: Option<Finder>,
     /// Whether it follows the system, which a test does not have.
     follows: bool,
     language: Language,
@@ -133,9 +136,15 @@ impl DesktopFiles {
         }
         let uid = desk.person().uid;
         let drives = Source { list: from.drives.clone(), ..Source::of_the_system(uid) };
+        let follows = *desk.follows() == Follows::TheSystem;
+        let finder = match &from.findd {
+            Some(socket) => Some(Finder::at(socket, places.home())),
+            None => follows.then(|| Finder::of(uid, places.home())),
+        };
         DesktopFiles {
             docd: desk.docd().clone(),
-            follows: *desk.follows() == Follows::TheSystem,
+            finder,
+            follows,
             language: Language::of_person(),
             settings: Settings::read(&places),
             drives: Drives::from_source(drives),
@@ -167,6 +176,18 @@ impl DesktopFiles {
     #[must_use]
     pub fn docd(&self) -> &Docd {
         &self.docd
+    }
+
+    /// Where files are looked for, if somebody is there to ask.
+    #[must_use]
+    pub fn finder(&self) -> Option<Finder> {
+        self.finder.clone()
+    }
+
+    /// How sizes are counted.
+    #[must_use]
+    pub fn units(&self) -> Units {
+        if self.files().in_1024s { Units::Binary } else { Units::Thousand }
     }
 
     /// The person's settings of files.

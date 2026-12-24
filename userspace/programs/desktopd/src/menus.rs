@@ -265,6 +265,9 @@ pub enum Action {
     Files(Opens),
     /// Something of a file that was used last.
     File(FileAct),
+    /// Something to do with the file at this path, which the Super menu
+    /// shows.
+    Found(file_kit::menus::Does, String),
     /// Open the terminal in this folder.
     Terminal(PathBuf),
     /// Ask notifyd.
@@ -355,6 +358,7 @@ impl Action {
             | Action::Session(_)
             // A file's line has the icon of its kind.
             | Action::File(FileAct::Open(..))
+            | Action::Found(..)
             | Action::Notes(_) => return None,
         }))
     }
