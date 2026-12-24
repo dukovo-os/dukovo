@@ -130,6 +130,7 @@ enum Shows {
     Danger,
     Task,
     Picture,
+    Wide,
 }
 
 struct Editor {
@@ -146,6 +147,9 @@ impl Editor {
     fn dialog(&self) -> Option<Dialog<Doc>> {
         match self.shows {
             Shows::Nothing => None,
+            Shows::Wide => {
+                Some(dialog(text(Text::verbatim("Names"))).width(500.0).on_cancel(Doc::Save))
+            }
             Shows::Save => Some(
                 dialog(col![text(Text::verbatim("File name")), text_field(&self.name, Doc::Name)])
                     .button(Doc::Save)
@@ -295,6 +299,19 @@ fn the_dialog_is_attached_modal_and_takes_the_focus_on_its_first_field() {
     let window = app.engine().window();
     assert_eq!(shell, Some(dukui_platform::Role::Dialog { parent: window, modal: true }));
     assert_eq!(focused(&mut app).as_deref(), Some("Name"));
+}
+
+#[test]
+fn one_escape_closes_a_dialog_over_what_the_pointer_rests_on() {
+    let mut app = editor(Shows::Nothing);
+    app.hover(Role::Button, "Danger");
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.surfaces().len(), 1, "the button behind has its tip");
+    app.run(Doc::Close);
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.surfaces().len(), 1, "the dialog alone is open");
+    app.press("Escape");
+    assert_eq!(ran().last(), Some(&"doc.keep-open"), "the dialog heard the first Escape");
 }
 
 #[test]
@@ -459,6 +476,16 @@ fn a_dialog_is_its_own_width_in_a_wide_window_and_the_window_s_in_a_narrow_one()
     // The window less its margin, 11 pixels, on each side.
     assert_eq!(narrow, 178);
     assert!(taller > tall, "its text wraps in less room: {tall} became {taller}");
+}
+
+#[test]
+fn a_dialog_with_a_list_is_as_wide_as_it_says_in_a_wide_window() {
+    let mut app = editor(Shows::Wide);
+    app.resize(800, 600);
+    let dialog = app.surfaces()[0].0;
+    assert_eq!(app.surface_size(dialog).expect("the dialog is configured").0, 528);
+    app.resize(400, 600);
+    assert_eq!(app.surface_size(dialog).expect("the dialog is configured").0, 378);
 }
 
 #[test]
