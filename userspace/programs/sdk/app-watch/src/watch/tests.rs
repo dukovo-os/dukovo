@@ -152,6 +152,14 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     assert!(problem.rendered.contains("not found in this scope"), "{}", problem.rendered);
     assert_eq!(problems.len(), 1, "how many there are is no problem of its own: {problems:?}");
 
+    let manifest = fs::read_to_string(project.folder.at("Cargo.toml")).unwrap();
+    project.folder.write("Cargo.toml", &format!("{manifest}[dependecies]\n"));
+    project.begins(&["Cargo.toml"]);
+    let News::Failed { problems, .. } = project.next() else { panic!("it does not build") };
+    let warning = &problems[1];
+    assert_eq!((warning.level, warning.file.as_ref()), (Level::Warning, None));
+    assert!(warning.message.ends_with("unused manifest key: dependecies"), "{warning:?}");
+
     project.folder.write("Cargo.toml", "[package]\nname = 5\n");
     project.begins(&["Cargo.toml"]);
     let News::Failed { problems, .. } = project.next() else { panic!("it does not build") };
@@ -224,6 +232,65 @@ fn a_file_beside_the_package_that_the_program_is_built_from_is_followed() {
     project.fails();
     project.folder.write("other/src/lib.rs", "wrong");
     project.is_silent();
+}
+
+#[test]
+fn a_file_that_git_ignores_is_followed_once_the_program_is_built_from_it() {
+    let project = workspace("watch-ignored");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    project.folder.write("app/.gitignore", "key\n");
+    project.folder.write("app/key", "secret");
+    project.is_silent();
+    let lib = "pub const WORDS: &str = include_str!(\"../key\");\n";
+    project.folder.write("app/src/lib.rs", lib);
+    project.begins(&["app/src/lib.rs"]);
+    assert_eq!(project.says(), "secret shared");
+    for words in ["other", "third"] {
+        project.folder.write("app/key", words);
+        project.begins(&["app/key"]);
+        assert_eq!(project.says(), format!("{words} shared"));
+    }
+    project.folder.write("words", "no more in it");
+    project.is_silent();
+}
+
+#[test]
+fn a_new_crate_that_cargo_cannot_read_is_followed_until_it_can() {
+    let project = workspace("watch-new-crate");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    project.folder.write("extra/Cargo.toml", "[package]\nname = 5\n");
+    project.folder.write("extra/src/lib.rs", "");
+    let manifest = fs::read_to_string(project.folder.at("app/Cargo.toml")).unwrap();
+    let manifest = format!("{manifest}extra = {{ path = \"../extra\" }}\n");
+    project.folder.write("app/Cargo.toml", &manifest);
+    project.begins(&["app/Cargo.toml"]);
+    let problem = project.fails().remove(0);
+    assert_eq!(problem.file.as_deref(), Some(&*project.folder.at("extra/Cargo.toml")));
+    let right = "[package]\nname = \"extra\"\nversion = \"1.0.0\"\nedition = \"2024\"\n[lib]\n";
+    project.folder.write("extra/Cargo.toml", right);
+    project.begins(&["extra/Cargo.toml"]);
+    // It takes a crate more and is the same program.
+    assert!(matches!(project.next(), News::Unchanged | News::Built { .. }));
+    project.folder.write("extra/src/lib.rs", "wrong");
+    project.begins(&["extra/src/lib.rs"]);
+    project.fails();
+}
+
+#[test]
+fn what_cargo_does_is_told_from_what_it_warns_of() {
+    for (line, does) in [
+        ("   Compiling serde v1.0.229", true),
+        ("    Finished `dev` profile [unoptimized] target(s) in 0.10s", true),
+        ("      Adding errno v0.3.14", true),
+        ("warning: unused manifest key: dependecies", false),
+        ("  --> Cargo.toml:9:8", false),
+        ("9 | [broken in two words", false),
+        ("", false),
+    ] {
+        assert_eq!(is_progress(line), does, "{line}");
+    }
 }
 
 #[test]

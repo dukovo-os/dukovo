@@ -79,6 +79,8 @@ pub(crate) struct Followed {
 #[derive(Debug, Default)]
 struct Walked {
     files: BTreeSet<PathBuf>,
+    /// Those of them that are in none of the folders, or that Git ignores.
+    named: BTreeSet<PathBuf>,
     folders: BTreeSet<PathBuf>,
     /// Whether one of the followed folders is not there.
     lacks_one: bool,
@@ -89,6 +91,8 @@ struct Walked {
 pub(crate) struct Files {
     followed: Followed,
     held: BTreeMap<PathBuf, Held>,
+    /// Those that are held only since [`Followed::files`] names them.
+    named: BTreeSet<PathBuf>,
     folders: BTreeSet<PathBuf>,
     lacks_a_folder: bool,
     looked: SystemTime,
@@ -97,8 +101,14 @@ pub(crate) struct Files {
 impl Files {
     /// The files of `followed` as they are.
     pub(crate) fn new(followed: Followed) -> Result<Files> {
-        let (held, folders, looked) = (BTreeMap::new(), BTreeSet::new(), SystemTime::now());
-        let mut files = Files { followed, held, folders, lacks_a_folder: false, looked };
+        let mut files = Files {
+            followed,
+            held: BTreeMap::new(),
+            named: BTreeSet::new(),
+            folders: BTreeSet::new(),
+            lacks_a_folder: false,
+            looked: SystemTime::now(),
+        };
         files.look()?;
         Ok(files)
     }
@@ -124,6 +134,12 @@ impl Files {
     /// What is followed.
     pub(crate) fn followed(&self) -> &Followed {
         &self.followed
+    }
+
+    /// Whether the last look met `path` in one of the folders. It does not
+    /// where a link to a folder is on the way, or where Git ignores it.
+    pub(crate) fn met(&self, path: &Path) -> bool {
+        self.held.contains_key(path) && !self.named.contains(path)
     }
 
     /// The folders the last look went through, whose notices say that the
@@ -191,6 +207,7 @@ impl Files {
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         self.held = held;
+        self.named = walked.named;
         self.folders = walked.folders;
         self.lacks_a_folder = walked.lacks_one;
         self.looked = now;
@@ -221,23 +238,8 @@ impl Followed {
     /// Whether `path` is one of the files, or below one of the folders and
     /// not passed over.
     pub(crate) fn holds(&self, path: &Path) -> bool {
-        self.files.iter().any(|file| file == path) || self.folder_of(path).is_some()
-    }
-
-    /// Whether a walk of the folders comes to `path`, if it is there and Git
-    /// does not ignore it. No link to a folder is gone through.
-    pub(crate) fn reaches(&self, path: &Path) -> bool {
-        self.folder_of(path).is_some_and(|folder| {
-            let mut between = path.ancestors().skip(1).take_while(|above| *above != folder);
-            !between.any(Path::is_symlink)
-        })
-    }
-
-    /// The one of the folders that `path` is below, if it is not passed over.
-    fn folder_of(&self, path: &Path) -> Option<&Path> {
-        let holds = |folder: &&PathBuf| path.starts_with(folder);
-        let folder = self.folders.iter().find(holds)?;
-        (!self.not.iter().any(|not| holds(&not))).then_some(folder)
+        let is_in = |folders: &[PathBuf]| folders.iter().any(|folder| path.starts_with(folder));
+        self.files.iter().any(|file| file == path) || (is_in(&self.folders) && !is_in(&self.not))
     }
 
     /// The files and folders there are.
@@ -252,7 +254,8 @@ impl Followed {
         }
         for file in &self.files {
             walked.folders.extend(file.parent().filter(|folder| folder.is_dir()).map(Into::into));
-            if file.is_file() {
+            if file.is_file() && !walked.files.contains(file) {
+                walked.named.insert(file.clone());
                 walked.meet(file.clone());
             }
         }
@@ -492,19 +495,20 @@ mod tests {
         std::os::unix::fs::symlink(folder.at("a/file.rs"), folder.at("app/file.rs")).unwrap();
         std::os::unix::fs::symlink(folder.at("b"), folder.at("app/b")).unwrap();
         let app = Followed { folders: vec![folder.at("app")], ..Followed::default() };
-        for (name, reached) in [
+        let mut files = Files::new(app.clone()).unwrap();
+        for (name, met) in [
             ("app/main.rs", true),
             ("app/file.rs", true),
             ("app/b/more.rs", false),
             ("a/file.rs", false),
         ] {
-            assert_eq!(app.reaches(&folder.at(name)), reached, "{name}");
+            assert_eq!(files.met(&folder.at(name)), met, "{name}");
         }
-        let mut files = Files::new(app.clone()).unwrap();
         assert_eq!(*files.folders(), [folder.at("a"), folder.at("app")].into());
         let named = Followed { files: vec![folder.at("app/b/more.rs")], ..app };
         assert_eq!(files.follow(named).unwrap(), [], "it is no new file");
         assert!(files.folders().contains(&folder.at("b")));
+        assert!(!files.met(&folder.at("app/b/more.rs")), "it is followed by its name");
         folder.write("b/more.rs", "two");
         assert_eq!(names(&folder, &files.look().unwrap()), ["app/b/more.rs"]);
     }

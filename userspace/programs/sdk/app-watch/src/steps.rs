@@ -193,6 +193,8 @@ pub(crate) fn compile(
     };
     let (errors, warnings): (Vec<_>, Vec<_>) =
         heard.problems.into_iter().partition(|problem| problem.level == Level::Error);
+    // Cargo's come first: a word it does not know may be why the rest is wrong.
+    let warnings = [Problem::warnings_of_cargo(&said), warnings].concat();
     if !good {
         // Without an error of the compiler's it is Cargo that says why.
         let errors =

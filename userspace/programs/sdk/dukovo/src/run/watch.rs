@@ -287,12 +287,19 @@ impl<'a> Follower<'a> {
     /// Does what each event asks for, until the watch is over. Gives the
     /// exit code if that is not 0.
     fn follow(&mut self) -> Result<Option<u8>> {
+        let heard = self.hear_all();
+        // What the runs showed is told too when the machine is lost.
+        let finished = self.finish();
+        heard.and(finished)
+    }
+
+    fn hear_all(&mut self) -> Result<()> {
         while !(self.over && self.run.is_none()) {
             let next = self.held.pop_front().or_else(|| self.heard.recv().ok());
             let Some(event) = next else { break };
             self.hear(event)?;
         }
-        self.finish()
+        Ok(())
     }
 
     /// Ends the run that goes on, if one does, and waits for its end.
@@ -397,8 +404,11 @@ impl<'a> Follower<'a> {
                 self.wrong = true;
                 self.say_failed(&change, "does not build");
                 say.lines("");
-                let is_error = |problem: &&Problem| problem.level == Level::Error;
-                self.say_problems(&problems.iter().filter(is_error).collect::<Vec<_>>());
+                // The compiler's warnings wait until the code builds. Cargo's
+                // own, which are of no file, may say why it does not.
+                let counts =
+                    |problem: &&Problem| problem.level == Level::Error || problem.file.is_none();
+                self.say_problems(&problems.iter().filter(counts).collect::<Vec<_>>());
             }
             News::Unchanged => {
                 self.building = None;

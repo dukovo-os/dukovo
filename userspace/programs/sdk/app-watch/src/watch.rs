@@ -186,9 +186,7 @@ fn build(commands: &dyn Commands, kept: Kept, orders: &Receiver<Order>, events: 
         // With nobody to hear it, the watch is over.
         let tell = |event| drop(events.send(event));
         let said = |line: &str| {
-            // Cargo sets what it does off from the left, and says errors and
-            // warnings from the first column on.
-            if line.starts_with(' ') {
+            if is_progress(line) {
                 tell(Event::Said(number, line.to_string()));
             }
         };
@@ -204,6 +202,14 @@ fn build(commands: &dyn Commands, kept: Kept, orders: &Receiver<Order>, events: 
             }
         }
     }
+}
+
+/// Whether Cargo says in `line` what it does: with a word that ends in the
+/// twelfth column. Its errors and warnings are told as problems.
+fn is_progress(line: &str) -> bool {
+    line.split_at_checked(12).is_some_and(|(word, rest)| {
+        word.trim_start().chars().all(char::is_alphabetic) && rest.starts_with(' ')
+    })
 }
 
 /// The build that runs.
@@ -233,8 +239,8 @@ struct Follow {
     /// Whether the first step of a build has nothing to do: it was taken, and
     /// nothing that it reads changed since it began.
     is_settled: bool,
-    /// The files that the last program was built from and that no walk of the
-    /// followed folders comes to.
+    /// The files that the last program was built from, or that are named as
+    /// why there is none, and that no look meets in the followed folders.
     outside: Vec<PathBuf>,
     /// Whether there is a program.
     was_built: bool,
@@ -473,17 +479,16 @@ impl Follow {
         }
     }
 
-    /// Those of `inputs`, which a program was built from, that no walk comes
-    /// to: a file beside the package that the code includes, and what is
-    /// behind a link. What builds write and the SDK's own are none of them.
+    /// Those of `inputs`, which a program was built from, that no look meets
+    /// in the followed folders: a file beside the package that the code
+    /// includes, one that Git ignores, and what is behind a link. What builds
+    /// write and the SDK's own are none of them.
     fn outside_of(&self, inputs: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
-        let app = self.commands.package();
-        let own = self.kinds.packages.followed(app);
-        let passed_over = [self.commands.kit(), &app.target];
+        let passed_over = [self.commands.kit(), &self.commands.package().target];
         inputs
             .iter()
             .filter(|path| !passed_over.iter().any(|folder| path.starts_with(folder)))
-            .filter(|path| !own.reaches(path))
+            .filter(|path| !self.files.met(path))
             .take(OUTSIDE_MOST)
             .cloned()
             .collect()
@@ -507,6 +512,11 @@ impl Follow {
         });
         let next = self.turn.ended(true);
         self.act(next);
+        self.follow_outside();
+    }
+
+    /// Follows what [`Self::outside`] holds by now.
+    fn follow_outside(&mut self) {
         let followed = self.followed();
         if followed != *self.files.followed() {
             let changes = self.files.follow(followed);
@@ -518,12 +528,19 @@ impl Follow {
         let Some(running) = self.running.take() else { return };
         self.is_settled &= !running.settles;
         self.kinds.not_built();
+        // What is in the folders is followed there, if it is gone too.
+        let own = self.followed();
+        let named = problems.iter().flat_map(Problem::files).filter(|file| !own.holds(file));
+        let named = self.outside_of(&named.collect());
+        self.outside.extend(named);
+        // Before the news of it, after which one of them may be saved.
+        self.follow_outside();
         if self.look.is_some() && self.notices.is_some() {
             // Files are being saved, which may be what mends it.
             self.look();
-            if !self.turn.is_building() {
-                return;
-            }
+        }
+        if !self.turn.is_building() {
+            return;
         }
         // What is wrong with files that are others by now helps nobody.
         if !self.turn.is_behind() {

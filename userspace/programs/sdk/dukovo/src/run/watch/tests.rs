@@ -378,7 +378,14 @@ fn code_that_does_not_build_leaves_the_app_and_says_what_is_wrong_where() {
         hands.runs();
         hands.begins(&["src/editor.rs"]);
         let file = hands.folder.join("src/editor.rs");
-        hands.fails(vec![problem(Some(file)), problem(None)]);
+        let of_cargo = Problem {
+            level: Level::Warning,
+            message: "unused manifest key: dependecies".into(),
+            rendered: "warning: unused manifest key: dependecies".into(),
+            ..problem(None)
+        };
+        let of_the_code = Problem { level: Level::Warning, ..problem(Some(file.clone())) };
+        hands.fails(vec![problem(Some(file)), problem(None), of_cargo, of_the_code]);
         hands.news(News::Unchanged);
         hands.news(News::Unchanged);
         hands.stop();
@@ -386,7 +393,7 @@ fn code_that_does_not_build_leaves_the_app_and_says_what_is_wrong_where() {
     assert_eq!(code.unwrap(), None);
     let said = without_times(&said);
     assert_eq!(
-        said[2..11],
+        said[2..12],
         [
             "src/editor.rs      does not build, the app stays as it is",
             "",
@@ -396,10 +403,11 @@ fn code_that_does_not_build_leaves_the_app_and_says_what_is_wrong_where() {
             "error: `text` needs a `Text`",
             "  Caused by:",
             "    a reason",
+            "warning: unused manifest key: dependecies",
             "as it was built before",
         ]
     );
-    assert!(said[11].contains("was refused"), "it is said once: {said:?}");
+    assert!(said[12].contains("was refused"), "it is said once: {said:?}");
 }
 
 #[test]
@@ -594,8 +602,14 @@ fn ctrl_c_before_the_app_ran_and_a_machine_that_is_lost_end_the_watch() {
         hands.stop();
     });
     assert_eq!(code.unwrap(), Some(130));
-    let (code, _) = follow(&bench, Kind::App, false, &[Goes::Lost], |hands| hands.builds(&[]));
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::Well, Goes::Lost], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        hands.builds(&["src/main.rs"]);
+    });
     assert_eq!(code.unwrap_err().message, "the connection was lost");
+    let refused = said.iter().any(|line| line.contains("was refused"));
+    assert!(refused, "what the first run showed is told: {said:?}");
 }
 
 /// Both go over one connection, which stands still while nobody takes what

@@ -102,6 +102,30 @@ impl Problem {
         problem
     }
 
+    /// What Cargo itself warns of, as of a word in `Cargo.toml` that it does
+    /// not know, in its standard error. That it counts the compiler's, or
+    /// ends for an error, is no warning.
+    pub(crate) fn warnings_of_cargo(said: &str) -> Vec<Problem> {
+        let counts = |text: &str| text.starts_with('`') && text.contains(" generated ");
+        said.lines()
+            .filter_map(|line| line.strip_prefix("warning: "))
+            .filter(|text| !counts(text) && !text.starts_with("build failed"))
+            .map(|text| Problem {
+                level: Level::Warning,
+                ..Problem::whole(text.to_string(), format!("warning: {text}"))
+            })
+            .collect()
+    }
+
+    /// The files that the problem names: the one it is in, and each
+    /// `Cargo.toml` that Cargo says it could not read, which may be of a
+    /// crate that the app takes only now.
+    pub(crate) fn files(&self) -> impl Iterator<Item = PathBuf> {
+        let named = self.rendered.split('`').skip(1).step_by(2).map(Path::new);
+        let named = named.filter(|path| path.is_absolute() && path.ends_with("Cargo.toml"));
+        self.file.clone().into_iter().chain(named.map(Into::into))
+    }
+
     /// Finds the place that Cargo names of a mistake in a `Cargo.toml`, as
     /// ` --> notes/Cargo.toml:2:8` with the line itself, `2 | name = 5`,
     /// below it.
@@ -272,6 +296,30 @@ mod tests {
         assert_eq!(problem.file, Some(folder.join("store").join("Cargo.toml")));
         assert_eq!((problem.line, problem.column, problem.marked), (2, 8, (7, 8)));
         assert_eq!(problem.text, "name = 5");
+    }
+
+    #[test]
+    fn what_cargo_warns_of_itself_is_told_and_what_it_counts_is_not() {
+        let said = "warning: unused manifest key: dependecies\n   Compiling notes v0.1.0 (/n)\n\
+                    warning: `notes` (bin \"notes\") generated 1 warning\n\
+                    warning: build failed, waiting for other jobs to finish...\n";
+        let warnings = Problem::warnings_of_cargo(said);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].message, "unused manifest key: dependecies");
+        assert_eq!((warnings[0].level, warnings[0].file.as_ref()), (Level::Warning, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_problem_names_the_files_that_may_mend_it() {
+        let said = "error: failed to load source for dependency `store`\n\nCaused by:\n  \
+                    unable to update /n/store\n\nCaused by:\n  failed to read \
+                    `/n/store/Cargo.toml`";
+        let files: Vec<_> = Problem::of_cargo(said, Path::new("/n")).files().collect();
+        assert_eq!(files, [Path::new("/n/store/Cargo.toml")]);
+        let placed =
+            Problem { file: Some("/n/src/a.rs".into()), ..Problem::of_cargo("", "/".as_ref()) };
+        assert_eq!(placed.files().collect::<Vec<_>>(), [Path::new("/n/src/a.rs")]);
     }
 
     #[test]
