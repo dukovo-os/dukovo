@@ -70,9 +70,9 @@ const OUTSIDE: &[&str] = &[
     "snap list 2>&1",
 ];
 
-/// Forty days of the service's rounds, with only /users to snapshot and
-/// no hours kept: 2030-01-01 to 2030-02-09, a Saturday, at noon. Then a write into the
-/// snapshot through the top of the disk, which is read-only too.
+/// Forty days of the service's rounds, with only /users to snapshot and no
+/// hours kept: 2030-01-01 to 2030-02-09, a Saturday, at noon. Then a write
+/// into the snapshot through the top of the disk, which is read-only too.
 const DAYS: &[&str] = &[
     "service timed stop > /dev/null",
     "service snap stop > /dev/null",

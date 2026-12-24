@@ -13,9 +13,10 @@
 use std::io::{self, Write};
 use std::path::Path;
 
+use file_versions::Rule;
 use supplies::{Charge, State};
 
-use super::keep::{Rule, hour_of};
+use super::keep::hour_of;
 use super::{
     Place, Settings, Snapshot, create, local_day, place, prune, remove, retention, snapshots,
 };

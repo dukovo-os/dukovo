@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use spark_api::show::Holds;
 
 use crate::args::{Arg, Args};
@@ -43,18 +43,10 @@ use crate::subvolume::{self, Info, is_top};
 use crate::util::{self, Fail};
 use crate::{backup, backup_errors, json, proc};
 
-use keep::{Kept, Rule, When};
+pub(crate) use file_versions::SETTINGS;
+use file_versions::{Rule, SHOWN, SNAPSHOTS, Settings, TOP_ID, folder_name};
+use keep::{Kept, When};
 use round::Told;
-
-/// The settings: which places get snapshots, and how many are kept
-/// (snap.toml(5)).
-pub(crate) const SETTINGS: &str = "/system/settings/snap.toml";
-
-/// Where Spark mounts the root's `@snapshots`.
-const SHOWN: &str = "/snapshots";
-
-/// The subvolume of snapshots at the top of each filesystem.
-const SNAPSHOTS: &str = "@snapshots";
 
 /// The folder of `@snapshots` the update keeps (ADR 0454).
 const UPDATE: &str = "update";
@@ -62,61 +54,9 @@ const UPDATE: &str = "update";
 /// How long `auto --watch` waits between rounds.
 const ROUND: Duration = Duration::from_hours(1);
 
-/// The ID of the top of a Btrfs filesystem.
-const TOP_ID: u64 = 5;
-
-/// snap.toml as written.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    places: Option<Vec<String>>,
-    hourly: Option<usize>,
-    daily: Option<usize>,
-    weekly: Option<usize>,
-}
-
-/// What snap.toml says, with the defaults for what it leaves out.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Settings {
-    pub(crate) places: Vec<String>,
-    #[serde(flatten)]
-    rule: Rule,
-}
-
-impl Default for Settings {
-    fn default() -> Settings {
-        Settings {
-            places: ["/users", "/shared", "/system/settings"].map(String::from).to_vec(),
-            rule: Rule { hourly: 24, daily: 7, weekly: 4 },
-        }
-    }
-}
-
-impl Settings {
-    /// The settings in `text`.
-    pub(crate) fn parse(text: &str) -> Result<Settings, String> {
-        let file: File = toml::from_str(text).map_err(|err| err.to_string())?;
-        let default = Settings::default();
-        Ok(Settings {
-            places: file.places.unwrap_or(default.places),
-            rule: Rule {
-                hourly: file.hourly.unwrap_or(default.rule.hourly),
-                daily: file.daily.unwrap_or(default.rule.daily),
-                weekly: file.weekly.unwrap_or(default.rule.weekly),
-            },
-        })
-    }
-
-    /// The settings in [`SETTINGS`], or the defaults if there is none.
-    pub(crate) fn read() -> Result<Settings, Fail> {
-        match fs::read_to_string(SETTINGS) {
-            Ok(text) => {
-                Settings::parse(&text).map_err(|err| util::fail(format!("{SETTINGS}: {err}")))
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-            Err(err) => Err(util::failed(&SETTINGS, err)),
-        }
-    }
+/// What snap.toml(5) says.
+pub(crate) fn settings() -> Result<Settings, Fail> {
+    Settings::read().map_err(|err| util::failed(&SETTINGS, err))
 }
 
 /// A subvolume snap keeps snapshots of.
@@ -140,15 +80,6 @@ impl Snapshot {
     fn timed(&self) -> bool {
         keep::is_timed(&self.name)
     }
-}
-
-/// The name of a subvolume's folder in `@snapshots`: its own, without a
-/// leading `@`; `top` for the top of a filesystem.
-fn folder_name(info: &Info) -> String {
-    if info.id == TOP_ID || info.name.is_empty() {
-        return "top".into();
-    }
-    info.name.strip_prefix('@').unwrap_or(&info.name).to_string()
 }
 
 /// Whether `path` is under a mount whose own folder is not there for this
@@ -218,9 +149,9 @@ pub(crate) fn place(path: &Path) -> Result<Place, Fail> {
                 path.display()
             ))
         })?;
-    let folder = fs_top.join(SNAPSHOTS).join(&name);
+    let folder = fs_top.join(SNAPSHOTS).join(name);
     let shown = match mounts.iter().find(|m| m.path == SHOWN && m.source == source) {
-        Some(_) => Path::new(SHOWN).join(&name),
+        Some(_) => Path::new(SHOWN).join(name),
         None => folder.clone(),
     };
     Ok(Place { top, folder, shown })
@@ -801,7 +732,6 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
     }
     // Read only by what needs it, so that restoring never waits on it.
-    let settings = || Settings::read();
     match (action.as_str(), operands.as_slice()) {
         ("create", [path]) => {
             if let Some(name) = &name
@@ -893,18 +823,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_take_the_defaults_for_what_they_leave_out() {
-        assert_eq!(Settings::parse("").unwrap(), Settings::default());
-        let set = Settings::parse("places = [\"/users\", \"/volumes/sdb1\"]\ndaily = 3\n").unwrap();
-        assert_eq!(set.places, ["/users", "/volumes/sdb1"]);
-        assert_eq!(set.rule, Rule { hourly: 24, daily: 3, weekly: 4 });
-        assert!(Settings::parse("monthly = 2\n").is_err());
-        // The file the system ships says what the defaults are.
-        let shipped = include_str!("../../../defaults/snap.toml");
-        assert_eq!(Settings::parse(shipped).unwrap(), Settings::default());
-    }
-
-    #[test]
     fn the_documents_hold_each_place_and_each_snapshot_with_its_retention() {
         let made = |seconds: u64| Info { made: seconds * 1_000_000_000, ..Info::default() };
         let snap = |name: &str, seconds: u64| Snapshot { name: name.into(), info: made(seconds) };
@@ -955,15 +873,6 @@ mod tests {
         };
         let line = json::line(&document).unwrap();
         json::assert_golden(&line, include_str!("../tests/json/snap-list-place.json"));
-    }
-
-    #[test]
-    fn a_subvolume_names_its_folder() {
-        let info = |id: u64, name: &str| Info { id, name: name.into(), ..Info::default() };
-        assert_eq!(folder_name(&info(257, "@users")), "users");
-        assert_eq!(folder_name(&info(260, "@settings")), "settings");
-        assert_eq!(folder_name(&info(300, "data")), "data");
-        assert_eq!(folder_name(&info(TOP_ID, "")), "top");
     }
 
     #[test]

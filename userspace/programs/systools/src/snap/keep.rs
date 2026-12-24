@@ -10,20 +10,11 @@
 //! `--keep-hourly`, `--keep-daily` and `--keep-weekly` count them; the
 //! rest go.
 
-use serde::Serialize;
+use file_versions::Rule;
 
 /// The most hours, days and weeks `snap set` takes: a week, a year and
 /// five years.
 pub(crate) const MOST: Rule = Rule { hourly: 168, daily: 366, weekly: 260 };
-
-/// How many of the latest hours, days and weeks that have a snapshot keep
-/// their newest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Rule {
-    pub hourly: usize,
-    pub daily: usize,
-    pub weekly: usize,
-}
 
 /// When a snapshot was made, as retention counts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

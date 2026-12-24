@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "file-versions"
+description = "The earlier versions of a file or folder, from the snapshots of the place it is in, and the work that puts one back"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+file-work = { path = "../file-work" }
+serde = { version = "1.0.229", features = ["derive"] }
+sysapi = { path = "../sysapi" }
+# Reads snap.toml(5).
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+
+[dev-dependencies]
+file-job = { path = "../file-job" }
+
+[lints]
+workspace = true

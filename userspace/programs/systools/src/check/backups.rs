@@ -5,13 +5,11 @@
 //! people's files and the shared ones, which a snapshot that the same
 //! mistake would not reach brings back (snap(1)).
 
+use file_versions::{SETTINGS, Settings};
+
 use super::context::Context;
 use super::line::{Outcome, Problem};
 use super::services::is_on;
-use crate::snap::Settings;
-
-/// Where the places of snapshots are named.
-const SETTINGS: &str = "/system/settings/snap.toml";
 
 /// The places a snapshot schedule must cover: the folders that hold the
 /// people's files, `@users` and `@shared`.

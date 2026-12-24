@@ -788,6 +788,7 @@ pub const HOST_TESTED: &[&str] = &[
     "docd",
     "file-job",
     "file-kit",
+    "file-versions",
     "file-work",
     "findd",
     "finding",

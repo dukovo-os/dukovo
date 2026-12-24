@@ -2298,6 +2298,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-versions"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-job",
+ "file-work",
+ "serde",
+ "sysapi",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "file-work"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -7170,6 +7181,7 @@ dependencies = [
  "display",
  "dkv",
  "file-job",
+ "file-versions",
  "file-work",
  "finding",
  "getrandom 0.4.3",

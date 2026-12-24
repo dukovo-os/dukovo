@@ -9,10 +9,10 @@
 use std::fs;
 use std::path::Path;
 
+use file_versions::{Rule, SETTINGS, Settings};
 use toml_edit::DocumentMut;
 
-use super::keep::{MOST, Rule};
-use super::{SETTINGS, Settings};
+use super::keep::MOST;
 use crate::args::{Arg, Args};
 use crate::settings_edit::{self, Changed};
 use crate::util::{self, Fail, fail, usage};
@@ -73,7 +73,7 @@ fn edit(document: &mut DocumentMut, changes: &[(&'static str, usize)]) -> Result
 
 /// `snap set`: changes the counts given.
 pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
-    let now = Settings::read()?.rule;
+    let now = super::settings()?.rule;
     let changes = changes(now, wanted(args, now)?);
     if changes.is_empty() {
         println!("snap: nothing to change");
