@@ -97,8 +97,9 @@ enum StorageCommand {
     Empty,
     /// The person said so.
     EmptySo,
-    /// docd told something of the emptying.
-    Emptied(Step),
+    /// docd told something of an emptying, after which the drive with this
+    /// name is ejected, if it was asked for with one.
+    Emptied(Option<String>, Step),
     /// The emptying is this job, and is to end.
     Stop(u64),
     /// docd took that, or why not.
@@ -124,7 +125,7 @@ impl Commands for StorageCommand {
             StorageCommand::Again => "storage.again",
             StorageCommand::Empty => "storage.empty",
             StorageCommand::EmptySo => "storage.empty-so",
-            StorageCommand::Emptied(_) => "storage.emptied",
+            StorageCommand::Emptied(..) => "storage.emptied",
             StorageCommand::Stop(_) => "storage.stop",
             StorageCommand::Stopped(_) => "storage.stopped",
             StorageCommand::Leave => "storage.leave",
@@ -139,7 +140,7 @@ impl Commands for StorageCommand {
             | StorageCommand::Jobs(_)
             | StorageCommand::Opened(_)
             | StorageCommand::Ejected(..)
-            | StorageCommand::Emptied(_)
+            | StorageCommand::Emptied(..)
             | StorageCommand::Stopped(_) => Attributes::new().internal(),
             StorageCommand::EmptySo | StorageCommand::EmptyAndEject(_) => {
                 Attributes::new().destructive()
@@ -176,13 +177,6 @@ enum Question {
     TrashOn(String),
 }
 
-/// An emptying that was asked for here and has not ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Emptying {
-    /// The drive that is ejected after it.
-    ejects: Option<String>,
-}
-
 /// The drives and the Trash.
 struct Storage {
     store: Shared<Store>,
@@ -191,7 +185,9 @@ struct Storage {
     trash: Folder,
     kept: Kept,
     jobs: Jobs,
-    emptying: Option<Emptying>,
+    /// How many emptyings were asked for here and have not ended: each drive
+    /// has one of its own.
+    emptying: usize,
     /// The names of the drives that are being ejected.
     leaving: HashSet<String>,
     question: Option<Question>,
@@ -234,7 +230,7 @@ impl Storage {
             docd,
             kept: Kept::default(),
             jobs: Jobs::default(),
-            emptying: None,
+            emptying: 0,
             leaving: HashSet::new(),
             question: None,
             trouble: None,
@@ -265,19 +261,22 @@ impl Storage {
         cx.spawn(drives::ask_at(authd, ask), move |done| StorageCommand::Ejected(name, done));
     }
 
-    /// Empties the Trash of the drive at `place`, or of each, and ejects the
-    /// drive `ejects` once it is empty.
-    fn empty(&mut self, place: Option<String>, ejects: Option<String>, cx: &mut Cx<Storage>) {
-        self.emptying = Some(Emptying { ejects });
-        cx.stream(self.docd.empty_trash(place), StorageCommand::Emptied);
+    /// Empties the Trash, all of it, or that of one drive, given with its
+    /// name and its folder, and then ejects that.
+    fn empty(&mut self, drive: Option<(String, String)>, cx: &mut Cx<Storage>) {
+        self.emptying += 1;
+        let (ejects, place) = drive.unzip();
+        let told = move |step| StorageCommand::Emptied(ejects.clone(), step);
+        cx.stream(self.docd.empty_trash(place), told);
     }
 
-    /// Takes in what docd says of the emptying.
-    fn emptied(&mut self, step: Step, cx: &mut Cx<Storage>) {
+    /// Takes in what docd says of an emptying after which the drive `ejects`
+    /// is ejected.
+    fn emptied(&mut self, ejects: Option<String>, step: Step, cx: &mut Cx<Storage>) {
         if matches!(step, Step::Job(_)) {
             return;
         }
-        let ejects = self.emptying.take().and_then(|emptying| emptying.ejects);
+        self.emptying = self.emptying.saturating_sub(1);
         match step {
             Step::Ended(end) if is_whole(&end.ended) => {
                 if let Some(drive) = ejects {
@@ -295,6 +294,16 @@ impl Storage {
                 self.trouble = Some(words::refused(&failure, &self.places()));
             }
             Step::Lost | Step::Job(_) => self.trouble = Some(t!("trash-lost")),
+        }
+    }
+
+    /// Forgets the question about a drive that is gone, or whose Trash is
+    /// empty by now. It would show again when the drive comes back.
+    fn check_question(&mut self) {
+        if let Some(Question::TrashOn(name)) = &self.question
+            && self.trash_on(name).is_none()
+        {
+            self.question = None;
         }
     }
 
@@ -324,7 +333,7 @@ impl Component for Storage {
 
     fn command_state(&self, command: &StorageCommand) -> CommandState {
         match command {
-            StorageCommand::Empty if self.emptying.is_some() => {
+            StorageCommand::Empty if self.emptying > 0 => {
                 CommandState::unavailable(t!("trash-emptying"))
             }
             StorageCommand::Empty if self.kept.count == 0 => {
@@ -338,10 +347,12 @@ impl Component for Storage {
         match command {
             StorageCommand::Drives(news) => {
                 self.drives.hear(news);
+                self.check_question();
             }
             StorageCommand::Trash(news) => {
                 self.trash.hear(news, cx);
                 self.kept = Kept::of(&self.trash);
+                self.check_question();
             }
             StorageCommand::Jobs(news) => self.jobs.hear(news),
             StorageCommand::UsesSpace(path) => self.uses_space(path, cx),
@@ -358,8 +369,11 @@ impl Component for Storage {
             }
             StorageCommand::EmptyAndEject(name) => {
                 self.question = None;
+                // Without its folder it would be the whole Trash.
                 let place = self.drives.get(&name).and_then(Drive::path).map(str::to_owned);
-                self.empty(place, Some(name), cx);
+                if let Some(place) = place {
+                    self.empty(Some((name, place)), cx);
+                }
             }
             StorageCommand::Ejected(name, done) => {
                 self.leaving.remove(&name);
@@ -375,9 +389,9 @@ impl Component for Storage {
             StorageCommand::Empty => self.question = Some(Question::Empty),
             StorageCommand::EmptySo => {
                 self.question = None;
-                self.empty(None, None, cx);
+                self.empty(None, cx);
             }
-            StorageCommand::Emptied(step) => self.emptied(step, cx),
+            StorageCommand::Emptied(ejects, step) => self.emptied(ejects, step, cx),
             StorageCommand::Stop(job) => {
                 let docd = self.docd.clone();
                 let stop = async move { docd.say(job, Saying::Stop).await };
