@@ -38,7 +38,8 @@ const NEAR_MOST: usize = 100;
 const APART: [&str; 4] = ["/devices", "/kernel", "/processes", "/snapshots"];
 
 /// Where other computers and phones are. One that is there and does not
-/// answer keeps everybody waiting who asks for a file of it.
+/// answer keeps everybody waiting who asks for a file of it, so a walk goes
+/// there only if it begins there.
 const FAR: [&str; 2] = ["/network", "/phones"];
 
 /// Reads the words inside files.
@@ -57,24 +58,39 @@ pub struct Step {
     pub seen: u64,
 }
 
-/// Looks for the files that fit `question` in `folder` and all that is in
-/// it, and gives them to `each`, which may end the walk; inside them too,
-/// where `inside` can read them. `now` is the time in seconds from 1970.
+/// Where to look, and for what.
+#[derive(Clone, Copy, Debug)]
+pub struct Look<'a> {
+    /// The folder.
+    pub folder: &'a str,
+    /// Folders in it that are passed over, with all in them: somebody else
+    /// looks there.
+    pub without: &'a [String],
+    /// Whether to look at what is hidden, too.
+    pub hidden: bool,
+    /// Which files are looked for.
+    pub question: &'a Question,
+    /// The time, in seconds from 1970.
+    pub now: i64,
+}
+
+/// Looks for files as `look` says and gives them to `each`, which may end
+/// the walk; inside them too, where `inside` can read them.
 ///
 /// Returns the files whose names nearly fit, when none was found that does.
 ///
 /// # Errors
 ///
-/// When `folder` cannot be read. One in it that cannot is passed over.
+/// When the folder cannot be read. One in it that cannot is passed over.
 pub fn walk<'a>(
-    folder: &str,
-    question: &'a Question,
-    now: i64,
+    look: &Look<'a>,
     inside: Option<&'a mut dyn Inside>,
     each: &'a mut dyn FnMut(Step) -> ControlFlow<()>,
 ) -> io::Result<Vec<Row>> {
-    let hidden = folder.split('/').any(|part| part.starts_with('.'));
+    let Look { folder, without, question, now, .. } = *look;
+    let hidden = look.hidden || folder.split('/').any(|part| part.starts_with('.'));
     let mut walk = Walk {
+        without,
         typed: Typed::new(question),
         fits: question.fits(now),
         wanted: Wanted::new(question),
@@ -108,47 +124,62 @@ pub fn walk<'a>(
 /// How often it is said how far a walk is.
 const SAYS_EVERY: Duration = Duration::from_millis(100);
 
-/// Answers `find` for one `folder` that is in no index, by a [`walk`]
-/// through it, and counts in `done` what it found. `say` breaks once nobody
-/// waits for the answers any more.
-pub fn answer(
-    folder: &str,
-    find: &Find,
-    now: i64,
-    inside: &mut dyn Inside,
-    done: &mut Done,
-    say: &mut dyn FnMut(Answer) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    done.walked.push(folder.to_owned());
-    let reads = find.inside == ReadsInside::All;
-    let inside: Option<&mut dyn Inside> = if reads { Some(inside) } else { None };
-    let (mut left, mut found) = (find.most as usize, 0);
-    let mut said = Instant::now();
-    let mut ends = ControlFlow::Continue(());
-    let near = walk(folder, &find.question, now, inside, &mut |step| {
-        found += step.rows.len() as u64;
-        let mut rows = step.rows;
-        rows.truncate(left);
-        left -= rows.len();
-        if !rows.is_empty() || said.elapsed() >= SAYS_EVERY {
-            said = Instant::now();
-            ends = say_rows(rows, say);
-            if ends.is_continue() {
-                ends = say(Answer::Looking { folder: folder.to_owned(), seen: step.seen });
+/// What was found for one question, over all the folders that are looked
+/// through for it.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// What there is to say at the end.
+    pub done: Done,
+    /// The files whose names nearly fit. They are of use only where nothing
+    /// does, which is known at the end: [`Found::say_near`].
+    pub near: Vec<Row>,
+}
+
+impl Found {
+    /// Answers `find` for the folder of `look`, by a [`walk`] through it.
+    /// `say` breaks once nobody waits for the answers any more.
+    pub fn walk(
+        &mut self,
+        look: &Look<'_>,
+        find: &Find,
+        inside: &mut dyn Inside,
+        say: &mut dyn FnMut(Answer) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let reads = find.inside == ReadsInside::All;
+        let inside: Option<&mut dyn Inside> = if reads { Some(inside) } else { None };
+        let (mut left, mut found) = (find.most as usize, 0);
+        let mut said = Instant::now();
+        let mut ends = ControlFlow::Continue(());
+        let near = walk(look, inside, &mut |step| {
+            found += step.rows.len() as u64;
+            let mut rows = step.rows;
+            rows.truncate(left);
+            left -= rows.len();
+            if !rows.is_empty() || said.elapsed() >= SAYS_EVERY {
+                said = Instant::now();
+                ends = say_rows(rows, say);
+                if ends.is_continue() {
+                    let folder = look.folder.to_owned();
+                    ends = say(Answer::Looking { folder, seen: step.seen });
+                }
             }
-        }
-        ends
-    });
-    done.found += found;
-    ends?;
-    // What nearly fits is of use only where nothing does.
-    match near {
-        Ok(near) if done.found == 0 => {
-            done.found += near.len() as u64;
-            say_rows(near, say)
-        }
+            ends
+        });
+        self.done.found += found;
         // A folder that cannot be read has nothing to find in it.
-        _ => ControlFlow::Continue(()),
+        self.near.extend(near.unwrap_or_default());
+        ends
+    }
+
+    /// Says what nearly fits, if nothing does.
+    pub fn say_near(&mut self, say: &mut dyn FnMut(Answer) -> ControlFlow<()>) -> ControlFlow<()> {
+        if self.done.found > 0 {
+            return ControlFlow::Continue(());
+        }
+        let mut near = std::mem::take(&mut self.near);
+        near.truncate(NEAR_MOST);
+        self.done.found = near.len() as u64;
+        say_rows(near, say)
     }
 }
 
@@ -158,6 +189,8 @@ pub fn say_rows(rows: Vec<Row>, say: &mut dyn FnMut(Answer) -> ControlFlow<()>) 
 }
 
 struct Walk<'a> {
+    /// The folders that are passed over.
+    without: &'a [String],
     typed: Typed,
     fits: Fits<'a>,
     wanted: Wanted,
@@ -208,6 +241,8 @@ impl Walk<'_> {
                     && !entry.is_link()
                     && (self.enters_hidden || !entry.is_hidden())
                     && !APART.contains(&below.as_str())
+                    && !FAR.contains(&below.as_str())
+                    && !self.without.contains(&below)
                 {
                     folders.push_back(below);
                 }

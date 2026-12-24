@@ -52,6 +52,10 @@ pub struct Sought<'a> {
     pub question: &'a Question,
     /// The folders to look in, with all that is in them; none for all.
     pub folders: Option<&'a [Id]>,
+    /// Those folders in which something is more than something below them.
+    pub here: &'a [Id],
+    /// Whether what is hidden is looked at, too.
+    pub hidden: bool,
     /// The time, in seconds from 1970.
     pub now: i64,
 }
@@ -196,6 +200,19 @@ impl Shelf {
         self.first(near.collect(), most)
     }
 
+    /// The hidden folders in those that are looked in.
+    #[must_use]
+    pub fn hidden_folders(&self, sought: &Sought<'_>) -> Vec<Id> {
+        let mut scope = sought.folders.map(|folders| Scope::new(self, folders));
+        let hidden = self.entries.iter().filter(|entry| {
+            !entry.gone
+                && entry.hidden
+                && entry.class == Class::Folder
+                && scope.as_mut().is_none_or(|scope| scope.has(self, entry))
+        });
+        hidden.map(|entry| entry.id).collect()
+    }
+
     /// The entries, with their numbers, that fit the question in all but
     /// the words that have to be there.
     fn fitting(
@@ -207,7 +224,7 @@ impl Shelf {
         let mut scope = sought.folders.map(|folders| Scope::new(self, folders));
         let left_out = typed.left_out(&self.names);
         let fits = sought.question.fits(sought.now);
-        let finds_hidden = sought.question.finds_hidden();
+        let finds_hidden = sought.hidden || sought.question.finds_hidden();
         self.entries.iter().enumerate().filter(move |(number, entry)| {
             !entry.gone
                 && (finds_hidden || !entry.hidden)
@@ -219,7 +236,7 @@ impl Shelf {
     }
 
     fn ranked(&self, sought: &Sought<'_>, entry: &Entry, number: usize, why: Why) -> Ranked {
-        let here = sought.folders.is_some_and(|folders| folders.contains(&entry.folder));
+        let here = sought.here.contains(&entry.folder);
         let opened = self.opened.get(&entry.id).map_or(0, |opened| opened.worth(sought.now));
         Ranked {
             rank: Rank::new(here, why, opened, entry.changed),

@@ -56,6 +56,7 @@ fn found(
         question: Question::read(&asked.typed),
         folders: folders.clone(),
         inside: if asked.inside { Inside::All } else { Inside::No },
+        hidden: false,
         most: MOST,
     };
     let shelf = |asks: &mut dyn FnMut(&findd::shelf::Shelf)| shared.with_shelf((1, store), asks);

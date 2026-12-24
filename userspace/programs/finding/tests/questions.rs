@@ -10,7 +10,7 @@ use std::ops::ControlFlow;
 
 use finding::question::Question;
 use finding::text::PlainText;
-use finding::walk::{Inside, walk};
+use finding::walk::{Inside, Look, walk};
 use home::{Asked, Home, questions};
 
 /// What a walk finds, in its order.
@@ -20,7 +20,14 @@ fn walked(home: &Home, asked: &Asked) -> Vec<String> {
     let mut plain = PlainText;
     let inside: Option<&mut dyn Inside> = if asked.inside { Some(&mut plain) } else { None };
     let question = Question::read(&asked.typed);
-    let near = walk(&folder, &question, home::now(), inside, &mut |step| {
+    let look = Look {
+        folder: &folder,
+        without: &[],
+        hidden: false,
+        question: &question,
+        now: home::now(),
+    };
+    let near = walk(&look, inside, &mut |step| {
         rows.extend(step.rows);
         ControlFlow::Continue(())
     });

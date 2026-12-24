@@ -77,12 +77,17 @@ pub struct Find {
     /// Which files.
     pub question: Question,
     /// The folders to look in, with all that is in them. One that is not in
-    /// the index is walked through. With none, all of the index.
+    /// the index is walked through, but for what in it is. With none, all
+    /// of the index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
     /// Whether to look inside files.
     #[serde(default)]
     pub inside: Inside,
+    /// Whether to look at what is hidden, too: at hidden files, and through
+    /// hidden folders, which are in no index.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// How many files to answer with at the most: the first of them all.
     pub most: u32,
 }
@@ -270,6 +275,7 @@ mod tests {
             question: Question::read("tax -old kind:document size:>1kb changed:week"),
             folders: vec!["/users/dana".into()],
             inside: Inside::All,
+            hidden: false,
             most: 100,
         };
         let asked = Asked { id: 3, ask: Ask::Find(find) };

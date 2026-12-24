@@ -124,7 +124,7 @@ fn two_hundred_thousand_names_are_found_at_each_letter() {
                 Index { store: &store, shelf: &shelf, known: &mut known, unread: 0, half: false };
             let mut asker = Asker { rules: &rules, reads: &Plain, index: Some(index) };
             let question = Question::read(typed);
-            let find = Find { question, folders: Vec::new(), inside, most: 200 };
+            let find = Find { question, inside, most: 200, ..Find::default() };
             let since = Instant::now();
             let mut first = None;
             let last = asker.find(&find, 1_800_000_000, &mut |_| {

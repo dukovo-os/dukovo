@@ -116,6 +116,10 @@ impl Drop for Trial {
     }
 }
 
+fn find(typed: &str, folders: Vec<String>, inside: Inside) -> Find {
+    Find { question: Question::read(typed), folders, inside, hidden: false, most: 100 }
+}
+
 /// A program that asks.
 struct Client {
     asks: Asks,
@@ -135,7 +139,10 @@ impl Client {
     }
 
     fn find(&mut self, typed: &str, folders: Vec<String>, inside: Inside) -> (Vec<Row>, Done) {
-        let find = Find { question: Question::read(typed), folders, inside, most: 100 };
+        self.find_all(find(typed, folders, inside))
+    }
+
+    fn find_all(&mut self, find: Find) -> (Vec<Row>, Done) {
         let asked = self.asks.ask(Ask::Find(find)).unwrap();
         let mut rows = Vec::new();
         loop {
@@ -206,11 +213,8 @@ fn a_newer_question_ends_the_older() {
     }
     trial.start();
     let mut client = trial.connect();
-    let find = |typed: &str| {
-        let folders = vec![trial.home(".hidden")];
-        Ask::Find(Find { question: Question::read(typed), folders, inside: Inside::No, most: 100 })
-    };
-    let ids: Vec<u32> = (0..20).map(|_| client.asks.ask(find("tax")).unwrap()).collect();
+    let asks = || Ask::Find(find("tax", vec![trial.home(".hidden")], Inside::No));
+    let ids: Vec<u32> = (0..20).map(|_| client.asks.ask(asks()).unwrap()).collect();
     let mut done = Vec::new();
     while !done.contains(&ids[19]) {
         let (id, answer) = client.answer();
@@ -219,6 +223,37 @@ fn a_newer_question_ends_the_older() {
         }
     }
     assert!(done.is_sorted() && done.len() < 20, "{done:?}");
+}
+
+#[test]
+fn a_folder_around_the_home_is_looked_through_but_for_what_is_in_the_index() {
+    let mut trial = Trial::new("around");
+    trial.write("documents/tax.txt", "due in april");
+    trial.write(".config/tax.conf", "april");
+    fs::write(trial.top.join("tax beside.txt"), "april").unwrap();
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps);
+    let top = trial.top.to_str().unwrap().to_owned();
+    let mut names = |typed: &str, folder: &str, hidden: bool| {
+        let find = Find { hidden, ..find(typed, vec![folder.to_owned()], Inside::Index) };
+        let (rows, done) = client.find_all(find);
+        assert_eq!(done.found, rows.len() as u64);
+        let name = |row: &Row| row.path.rsplit('/').next().unwrap().to_owned();
+        let mut names: Vec<String> = rows.iter().map(name).collect();
+        names.sort();
+        (names.join(", "), done.walked)
+    };
+    let around = || vec![top.clone()];
+    assert_eq!(names("tax", &top, false), ("tax beside.txt, tax.txt".into(), around()));
+    // What is inside is known of the home alone.
+    assert_eq!(names("april", &top, false), ("tax.txt".into(), around()));
+    let all = "tax beside.txt, tax.conf, tax.txt";
+    assert_eq!(names("tax", &top, true), (all.into(), around()));
+    let home = trial.home("");
+    assert_eq!(names("tax", &home, true), ("tax.conf, tax.txt".into(), Vec::new()));
+    // A name that nearly fits is offered once nothing was found anywhere.
+    assert_eq!(names("besdie", &top, false), ("tax beside.txt".into(), around()));
 }
 
 #[test]
@@ -278,7 +313,13 @@ fn what_makes_no_sense_ends_the_connection_and_nothing_else() {
     let mut client = trial.connect();
     let find = |folder: &str| {
         let folders = vec![folder.to_owned()];
-        Ask::Find(Find { question: Question::read("a"), folders, inside: Inside::No, most: 100 })
+        Ask::Find(Find {
+            question: Question::read("a"),
+            folders,
+            inside: Inside::No,
+            hidden: false,
+            most: 100,
+        })
     };
     let asked = client.asks.ask(find("../a")).unwrap();
     let (id, answer) = client.answer();

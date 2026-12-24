@@ -9,13 +9,13 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use file_work::{is_plain, join};
-use finding::ask::{Answer, Done, Find, Inside, MOST, Row};
+use file_work::{is_in, is_plain, join};
+use finding::ask::{Answer, Find, Inside, MOST, Row};
 use finding::class::Class;
 use finding::lines::{Line, Sought as SoughtInside, Wanted};
 use finding::order::Why;
 use finding::question::Question;
-use finding::walk::{self, Inside as ReadsInside, say_rows};
+use finding::walk::{self, Inside as ReadsInside, Look, say_rows};
 
 use crate::inside::{ForWalk, Reads};
 use crate::rules::{Enters, Rules};
@@ -37,6 +37,18 @@ pub struct Asker<'a> {
     pub reads: &'a dyn Reads,
     /// The index, if there is one.
     pub index: Option<Index<'a>>,
+}
+
+/// Where to look for one question.
+#[derive(Default)]
+struct Places {
+    /// The folders whose names the index has, with all that is in them.
+    known: Vec<Id>,
+    /// Those of them that were asked for themselves.
+    here: Vec<Id>,
+    /// The folders to look through, each with those in it that the index
+    /// has.
+    unknown: Vec<(String, Vec<String>)>,
 }
 
 /// Has what it is given ask the names of the index.
@@ -117,35 +129,95 @@ impl Asker<'_> {
         if !find.folders.iter().all(|folder| is_plain(folder)) || find.most > MOST {
             return Ok(Answer::Refused);
         }
-        let mut done = Done::default();
+        let mut found = walk::Found::default();
         if find.question.is_empty() {
-            return Ok(Answer::Done(done));
+            return Ok(Answer::Done(found.done));
         }
-        let (mut known, mut unknown) = (Vec::new(), Vec::new());
-        for folder in &find.folders {
-            match self.in_index(folder)? {
-                Some(id) => known.push(id),
-                None => unknown.push(folder.clone()),
-            }
-        }
+        let places = self.places(&find.folders)?;
         let everywhere = find.folders.is_empty();
-        if everywhere && self.index.is_none() {
-            unknown.push(self.rules.home.clone());
-        }
-        if everywhere || !known.is_empty() {
-            let folders = if everywhere { None } else { Some(known.as_slice()) };
-            let sought = Sought { question: &find.question, folders, now };
-            if self.ask_index(find, &sought, &mut done, say)?.is_break() {
-                return Ok(Answer::Done(done));
+        let sought = Sought {
+            question: &find.question,
+            folders: if everywhere { None } else { Some(places.known.as_slice()) },
+            here: &places.here,
+            hidden: find.hidden,
+            now,
+        };
+        let mut through = Vec::new();
+        if everywhere || !places.known.is_empty() {
+            if self.ask_index(find, &sought, &mut found, say)?.is_break() {
+                return Ok(Answer::Done(found.done));
+            }
+            if find.hidden {
+                through.extend(self.hidden_in(&sought)?.into_iter().map(|path| (path, Vec::new())));
             }
         }
-        for folder in unknown {
-            let inside = &mut ForWalk(self.reads);
-            if walk::answer(&folder, find, now, inside, &mut done, say).is_break() {
-                break;
+        found.done.walked = places.unknown.iter().map(|(folder, _)| folder.clone()).collect();
+        through.extend(places.unknown);
+        for (folder, without) in &through {
+            let (question, hidden) = (&find.question, find.hidden);
+            let look = Look { folder, without, hidden, question, now };
+            if found.walk(&look, find, &mut ForWalk(self.reads), say).is_break() {
+                return Ok(Answer::Done(found.done));
             }
         }
-        Ok(Answer::Done(done))
+        if found.done.found == 0 {
+            found.near.extend(self.near(find, &sought)?);
+            // Whether anybody still waits is asked before the last answer.
+            let _ = found.say_near(say);
+        }
+        Ok(Answer::Done(found.done))
+    }
+
+    /// Where the index has `folders`, and what of them it does not have.
+    fn places(&self, folders: &[String]) -> Result<Places> {
+        let mut places = Places::default();
+        for folder in folders {
+            if let Some(id) = self.in_index(folder)? {
+                places.known.push(id);
+                places.here.push(id);
+                continue;
+            }
+            // A folder around the home is looked through, but not the home.
+            let mut without = Vec::new();
+            for top in self.rules.tops().into_iter().filter(|top| is_in(top, folder)) {
+                if let Some(id) = self.in_index(&top)? {
+                    places.known.push(id);
+                    without.push(top);
+                }
+            }
+            places.unknown.push((folder.clone(), without));
+        }
+        if folders.is_empty() && self.index.is_none() {
+            places.unknown.push((self.rules.home.clone(), Vec::new()));
+        }
+        Ok(places)
+    }
+
+    /// The hidden folders in those that are looked in, which the index has
+    /// by their names alone.
+    fn hidden_in(&self, sought: &Sought<'_>) -> Result<Vec<String>> {
+        let Some(index) = &self.index else { return Ok(Vec::new()) };
+        let mut ids = Vec::new();
+        (index.shelf)(&mut |shelf| ids = shelf.hidden_folders(sought))?;
+        let mut rows = Rows::new(index.store);
+        let mut paths = Vec::new();
+        for id in ids {
+            paths.extend(rows.row(id, Why::Holds, 0)?.map(|row| row.path));
+        }
+        // What is behind a link is found where it is.
+        let is_folder =
+            |path: &String| std::fs::symlink_metadata(path).is_ok_and(|about| about.is_dir());
+        paths.retain(|path| !self.rules.without.contains(path) && is_folder(path));
+        Ok(paths)
+    }
+
+    /// The files of the index whose names nearly fit.
+    fn near(&self, find: &Find, sought: &Sought<'_>) -> Result<Vec<Row>> {
+        let looks = sought.folders.is_none_or(|folders| !folders.is_empty());
+        let Some(index) = self.index.as_ref().filter(|_| looks) else { return Ok(Vec::new()) };
+        let mut near = Found::default();
+        (index.shelf)(&mut |shelf| near = shelf.near(sought, find.most as usize))?;
+        Rows::new(index.store).of(&near)
     }
 
     /// The number of the folder at `path`, if all in it is in the index.
@@ -162,10 +234,11 @@ impl Asker<'_> {
         &mut self,
         find: &Find,
         sought: &Sought<'_>,
-        done: &mut Done,
+        answered: &mut walk::Found,
         say: &mut Say<'_>,
     ) -> Result<ControlFlow<()>> {
         let Some(index) = &mut self.index else { return Ok(ControlFlow::Continue(())) };
+        let done = &mut answered.done;
         (done.unread, done.half) = (index.unread, index.half);
         let most = find.most as usize;
         let wanted = Wanted::new(sought.question);
@@ -211,14 +284,6 @@ impl Asker<'_> {
             }
         }
         done.found += proved as u64;
-        if done.found == 0 {
-            let mut near = Found::default();
-            if let Some(index) = &self.index {
-                (index.shelf)(&mut |shelf| near = shelf.near(sought, most))?;
-            }
-            done.found += near.count;
-            return Ok(say_rows(rows.of(&near)?, say));
-        }
         Ok(ControlFlow::Continue(()))
     }
 

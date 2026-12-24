@@ -6,10 +6,14 @@ use std::ops::ControlFlow;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{FAR, Inside, Step, leads_to_folder, target, walk};
+use super::{FAR, Inside, Look, Step, leads_to_folder, target, walk};
 use crate::order::Why;
 use crate::question::Question;
 use crate::text;
+
+fn look<'a>(folder: &'a str, question: &'a Question) -> Look<'a> {
+    Look { folder, without: &[], hidden: false, question, now: 0 }
+}
 
 /// A folder that is gone with the test.
 struct Scratch(PathBuf);
@@ -34,10 +38,9 @@ impl Scratch {
         let top = top.to_str().unwrap().trim_end_matches('/');
         let mut rows = Vec::new();
         let mut plain = Plain;
+        let question = Question::read(typed);
         let near = walk(
-            top,
-            &Question::read(typed),
-            0,
+            &look(top, &question),
             if inside { Some(&mut plain) } else { None },
             &mut |step: Step| {
                 rows.extend(step.rows);
@@ -117,6 +120,18 @@ fn what_is_hidden_is_found_only_when_it_is_meant() {
     assert_eq!(scratch.names("", ".notes"), [".notes"]);
     assert_eq!(scratch.names("", ".config"), [".config"]);
     assert_eq!(scratch.names(".config", "notes"), ["notes"]);
+    let (top, question) = (scratch.0.to_str().unwrap(), Question::read("notes"));
+    let count = |hidden: bool, without: &[String]| {
+        let mut count = 0;
+        let near = walk(&Look { hidden, without, ..look(top, &question) }, None, &mut |step| {
+            count += step.rows.len();
+            ControlFlow::Continue(())
+        });
+        near.unwrap();
+        count
+    };
+    assert_eq!([count(false, &[]), count(true, &[])], [1, 3]);
+    assert_eq!(count(true, &[format!("{top}/.config")]), 2);
 }
 
 #[test]
@@ -158,11 +173,11 @@ fn a_walk_ends_when_it_is_told_to() {
     let scratch = Scratch::new("ends", &[("a/tax", "x"), ("b/tax", "x"), ("c/tax", "x")]);
     let mut steps = 0;
     let top = scratch.0.to_str().unwrap();
-    let near = walk(top, &Question::read("tax"), 0, None, &mut |step| {
+    let near = walk(&look(top, &Question::read("tax")), None, &mut |step| {
         steps += 1;
         if step.rows.is_empty() { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
     });
     assert_eq!((near.unwrap().len(), steps), (0, 2));
     let nothing = |_: Step| ControlFlow::Continue(());
-    assert!(walk("/no/such", &Question::read("a"), 0, None, &mut { nothing }).is_err());
+    assert!(walk(&look("/no/such", &Question::read("a")), None, &mut { nothing }).is_err());
 }

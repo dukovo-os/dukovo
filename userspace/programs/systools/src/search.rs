@@ -16,7 +16,7 @@ use finding::client::{Answers, Asks, connect, socket};
 use finding::order::Why;
 use finding::question::Question;
 use finding::text::PlainText;
-use finding::walk;
+use finding::walk::{self, Look};
 use serde::Serialize;
 use sysapi::signal;
 
@@ -157,22 +157,28 @@ fn ask(
 
 /// Answers `find` without findd, by walking through its folders, or `home`.
 fn look(find: &Find, home: &str, progress: &mut Progress) -> Found {
-    let mut found = Found { rows: Vec::new(), done: Done::default() };
     let folders =
         if find.folders.is_empty() { vec![home.to_owned()] } else { find.folders.clone() };
     let now = util::now_ns() as i64 / 1_000_000_000;
-    for folder in folders {
-        // It never breaks: whoever waits is this command itself.
-        let _ = walk::answer(&folder, find, now, &mut PlainText, &mut found.done, &mut |answer| {
-            match answer {
-                Answer::Found(rows) => found.rows.extend(rows),
-                Answer::Looking { folder, seen } => progress.say(&folder, seen),
-                _ => {}
-            }
-            ControlFlow::Continue(())
-        });
+    let mut rows = Vec::new();
+    // It never breaks: whoever waits is this command itself.
+    let mut say = |answer| {
+        match answer {
+            Answer::Found(more) => rows.extend(more),
+            Answer::Looking { folder, seen } => progress.say(&folder, seen),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    };
+    let mut found = walk::Found::default();
+    for folder in &folders {
+        let look =
+            Look { folder, without: &[], hidden: find.hidden, question: &find.question, now };
+        let _ = found.walk(&look, find, &mut PlainText, &mut say);
     }
-    found
+    let _ = found.say_near(&mut say);
+    found.done.walked = folders;
+    Found { rows, done: found.done }
 }
 
 /// A file that was found, as `--json` has it.
@@ -379,7 +385,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     let folders =
         wants.folders.iter().map(|folder| whole(folder)).collect::<Result<Vec<_>, _>>()?;
-    let find = Find { question, folders, inside: wants.inside, most: MOST };
+    let find = Find { question, folders, inside: wants.inside, hidden: false, most: MOST };
     let mut progress = Progress { shows: util::is_terminal(io::stderr()), said: false };
     let found = with_findd(|| match connect(&socket(own_user())) {
         Ok((asks, answers)) => ask(asks, answers, &find, &mut progress),
@@ -428,7 +434,7 @@ mod tests {
     }
 
     fn find(typed: &str, inside: Inside) -> Find {
-        Find { question: Question::read(typed), folders: Vec::new(), inside, most: MOST }
+        Find { question: Question::read(typed), inside, most: MOST, ..Find::default() }
     }
 
     #[test]
