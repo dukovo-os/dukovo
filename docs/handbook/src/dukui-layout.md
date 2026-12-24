@@ -35,6 +35,11 @@ pane made with `pane(content)` may have a `.min_width(..)`, a `.title(..)`
 and be `.collapsible()`. In a compact window a split shows one pane at a
 time. Name it with `.id(..)` so that its sizes are kept.
 
+`split![a, b].down()` puts the panes one under the other, where each goes by
+its `.min_height(..)` and `.height(..)`. A pane that `.fits()` is as large as
+what it holds until the person moves its handle, and never smaller: a row of
+details under a list, which can be pulled up to show more.
+
 `scroll(content)` scrolls what does not fit. A list, table or tree scrolls
 by itself and needs no `scroll` around it.
 

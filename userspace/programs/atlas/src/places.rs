@@ -37,7 +37,8 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .gap(GAP)
         .single()
         .selection(pane.chosen(), move |change| says(OnList::Select(change)))
-        .selecting(Selecting::new().one_press(one_press))
+        // A press beside the cards chooses none, as in a folder.
+        .selecting(Selecting::new().by_frame().one_press(one_press))
         .on_activate(move |key| says(OnList::Open(key)))
         .on_middle_press(move |key| Some(says(OnList::OpenBehind(key))))
         .row_name(|atlas: &Atlas, key: &Name| {
@@ -105,7 +106,8 @@ fn card(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
     let below = below.spacing(Space::Tight).width(Length::Fill);
     let card =
         row![sized(icon::decorative(drive.icon()), ICON), below].spacing(11.0).align(Align::Center);
-    ground(Ground::Card { chosen }, Inset::of(9.0, 11.0).around(card))
+    // As high as the highest beside it.
+    ground(Ground::Card { chosen }, Inset::of(9.0, 11.0).around(card)).height(Length::Fill)
 }
 
 /// What is pressed to send `command`, named by its words.

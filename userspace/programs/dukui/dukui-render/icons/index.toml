@@ -608,6 +608,12 @@ keywords = ["pointer", "click"]
 size = 48
 
 [[icon]]
+name = "insert-link"
+shows = "A page with a curved arrow"
+keywords = ["shortcut", "link"]
+size = 16
+
+[[icon]]
 name = "internet-mail"
 shows = "The Mail app"
 keywords = ["email", "messages", "inbox"]

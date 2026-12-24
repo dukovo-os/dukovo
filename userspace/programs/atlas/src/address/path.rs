@@ -7,7 +7,7 @@
 //!
 //! It takes a path from the top, one from the home folder (`~`), one from
 //! the folder in the window, each also in quotes, as a program printed it, and
-//! the addresses `file://`, `smb://`, `nfs://`, `sftp://` and
+//! the addresses `file://`, `smb://`, `nfs://`, `sftp://`, `atlas://` and
 //! `\\server\share`. The word for one of Atlas's own places, such as Trash,
 //! is that place; `./Trash` is the file.
 
@@ -27,6 +27,21 @@ pub enum Reading {
     Elsewhere(Elsewhere),
     /// An address of a kind that names no folder, such as `https`.
     NoFolder(String),
+}
+
+/// The scheme of Atlas's own links.
+pub const OWN: &str = "atlas";
+
+/// The place that Atlas's own link to `name` leads to, as other programs
+/// and the desktop write it. The person's home is `home`.
+#[must_use]
+pub fn own(name: &str, home: &str) -> Option<Where> {
+    Some(match name {
+        "home" => Where::Folder(home.to_owned()),
+        "computer" => Where::Computer,
+        "trash" => Where::Trash,
+        _ => return None,
+    })
 }
 
 /// How a folder of another computer is reached.
@@ -188,6 +203,10 @@ fn address(typed: &str, here: Here<'_>) -> Option<Reading> {
         "smb" | "cifs" => Way::Smb,
         "nfs" => Way::Nfs,
         "sftp" => Way::Sftp,
+        OWN => {
+            let place = own(computer, here.home);
+            return Some(place.map_or(Reading::NoFolder(scheme), Reading::Place));
+        }
         _ => return Some(Reading::NoFolder(scheme)),
     };
     let (person, computer) = match computer.rsplit_once('@') {
@@ -345,6 +364,10 @@ mod tests {
             ("trash", Reading::Place(Where::Trash)),
             ("papierkorb", Reading::Place(Where::Trash)),
             ("this computer", Reading::Place(Where::Computer)),
+            ("atlas://computer", Reading::Place(Where::Computer)),
+            ("atlas://trash/", Reading::Place(Where::Trash)),
+            ("atlas://home", Reading::Place(Where::Folder("/users/alex".into()))),
+            ("atlas://settings", Reading::NoFolder("atlas".into())),
             ("https://example.org/a", Reading::NoFolder("https".into())),
             ("file://other/users", Reading::NoFolder("file".into())),
             ("smb://", Reading::NoFolder("smb".into())),

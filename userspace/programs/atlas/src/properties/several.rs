@@ -24,7 +24,7 @@ impl Properties {
     pub(super) fn several_page(&self) -> Element<PropertiesCommand> {
         let Some(read) = &self.read else { return Element::empty() };
         let things = &read.things;
-        let icon = sized(icon::decorative("folder"), ICON);
+        let icon = sized(icon::decorative("edit-copy"), ICON);
         let sorts = text(sorts(things)).width(Length::Fill);
         let head = row![icon, sorts].spacing(13.0).align(Align::Center);
         let mut rows = vec![Row::Line];

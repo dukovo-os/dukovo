@@ -60,6 +60,10 @@ atlas-free-label = Free
 atlas-free = { $free } of { $all }
 
 atlas-fact = { $fact }:
+atlas-folders = Folders
+atlas-files = Files
+atlas-hidden = Hidden
+atlas-number = { $count }
 # Beside the folder that something in the Trash was in.
 atlas-was-in = Was in
 # A folder, by the folders it is in.
@@ -296,6 +300,8 @@ atlas-keys-larger-smaller = Larger, smaller
 atlas-keys-views = The nine views
 atlas-keys-to = to
 atlas-keys-address = The address
+atlas-keys-to-name = Go to a name
+atlas-keys-letter = a letter
 atlas-keys-close-tab = Close
 atlas-keys-reopen = Open the last closed
 atlas-keys-in-tab = In a new tab
@@ -345,8 +351,14 @@ atlas-work-check = Check it after
 atlas-work-speed = Speed now: { $speed }
 atlas-work-a-second = { $size } a second
 atlas-work-now = Now: { $name }
-atlas-work-counts = { $done } of { $of } items
-atlas-work-counts-bytes = { $done } of { $of } items, { $bytes } of { $all }
+atlas-work-counts = { $of ->
+    [one] { $done } of { $of } item
+   *[other] { $done } of { $of } items
+}
+atlas-work-counts-bytes = { $of ->
+    [one] { $bytes } of { $all }
+   *[other] { $done } of { $of } items, { $bytes } of { $all }
+}
 atlas-work-graph = Speed over time
 atlas-work-stop-question = Stop this work?
 atlas-work-stop-question-below = What is whole stays. The file it is at is not kept.

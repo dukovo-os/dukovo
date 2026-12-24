@@ -394,6 +394,7 @@ fn clashing_at(played: Played, job: Row, now: Option<DateTime>) -> Stage {
         stage.app.set_now(now);
     }
     stage.jobs(vec![job]);
+    stage.click("Answer…");
     stage.until(|stage| stage.app.windows() == 2);
     stage.until(|stage| {
         let asked = stage.played.asked.lock().unwrap();

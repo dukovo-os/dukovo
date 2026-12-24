@@ -106,15 +106,6 @@ impl<C> Dialog<C> {
         }
     }
 
-    /// How wide the content is, in logical pixels, where the window has
-    /// room for it: 380 until this says another. Wider than that reads
-    /// worse, and is for a dialog with a list or with fields side by side.
-    #[must_use]
-    pub fn width(mut self, width: f64) -> Dialog<C> {
-        self.width = width;
-        self
-    }
-
     /// A button that sends `command`. The first button is the default
     /// button, which Enter presses, unless another is marked `.primary()`;
     /// an app lists its buttons in the order of importance, and DukUI
@@ -164,6 +155,15 @@ impl<C> Dialog<C> {
     #[must_use]
     pub fn cancel_words(mut self, words: impl Into<Text>) -> Dialog<C> {
         self.cancel_words = Some(words.into());
+        self
+    }
+
+    /// How wide the content is, in logical pixels, where the window has room:
+    /// for a dialog with a list or a table in it, whose rows need more than
+    /// text does.
+    #[must_use]
+    pub fn width(mut self, width: f64) -> Dialog<C> {
+        self.width = width;
         self
     }
 

@@ -85,21 +85,24 @@ impl Properties {
         let Some(at) = self.work.pending.iter().position(|pending| pending.number == number) else {
             return;
         };
-        if let Step::Job(job) = step {
-            if let Some(pending) = self.work.pending.get_mut(at) {
-                pending.job = Some(job);
+        match step {
+            Step::Job(job) => {
+                if let Some(pending) = self.work.pending.get_mut(at) {
+                    pending.job = Some(job);
+                }
+                return;
             }
-            return;
-        }
-        if step == Step::GoesOn {
-            return;
+            // Nothing here takes a name that is there: the field says so
+            // before it is asked for.
+            Step::GoesOn | Step::Names { .. } => return,
+            Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let pending = self.work.pending.remove(at);
         match step {
             Step::Ended(end) => self.ended(pending, &end, cx),
             Step::Refused(failure) => self.refused(&failure),
             Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
-            Step::Job(_) | Step::GoesOn => {}
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
         }
         self.read_again(cx);
     }

@@ -8,10 +8,11 @@
 //! The bar is in the window, not a surface of its own. The host keeps what
 //! it shows and when it goes (`host/dock.rs`) and draws it with these
 //! elements: [`DockKind`] holds the bar and the question a `confirm` command
-//! asks, [`BarKind`] is the bar, and [`CloseKind`] the undo bar's close mark.
+//! asks, [`BarKind`] is the bar, and [`CloseKind`] the close mark of one with a button.
 //! The bar is as wide as what it says and floats over the window's content,
-//! centered, [`FOOT`] above the window's bottom edge. Its time is [`BASE`]
-//! lengthened by `system::accessibility().timeout(..)`.
+//! centered, [`FOOT`] above the window's bottom edge, or above that of the
+//! element that `.holds_notes()`. Its time is [`BASE`], unless a note says
+//! another, lengthened by `system::accessibility().timeout(..)`.
 //!
 //! When the bar sits in the wrong place, look at where the window's root
 //! puts the dock (`host/palette/layer.rs`).
@@ -21,16 +22,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_platform::{Key, Named};
-use dukui_render::geometry::{Path, Point, RoundedRect, Size, Vector};
+use dukui_render::geometry::{Point, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_render::stroke::{Cap, StrokeStyle};
+use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Options, TextStyle};
 use dukui_tokens::Token;
 
 use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::AnyCommand;
-use crate::controls::look::{Touch, control_height, from_start, text_options, two_stops};
+use crate::controls::look::{
+    Touch, control_height, from_start, paint_cross, text_options, two_stops,
+};
 use crate::dialog::{Press, own_button};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::ids::{Address, StepId};
@@ -58,6 +61,8 @@ pub(crate) struct BarAsk {
     pub(crate) step: Option<StepId>,
     /// A note's one button: where its command goes, and the command.
     pub(crate) command: Option<(Address, Box<dyn AnyCommand>)>,
+    /// How long it stays, before the person's setting lengthens it.
+    pub(crate) time: Duration,
 }
 
 impl std::fmt::Debug for BarAsk {
@@ -67,6 +72,7 @@ impl std::fmt::Debug for BarAsk {
             .field("undo", &self.undo)
             .field("step", &self.step)
             .field("command", &self.command.as_ref().map(|(_, command)| command.id()))
+            .field("time", &self.time)
             .finish()
     }
 }
@@ -82,7 +88,7 @@ const END: f64 = 8.0;
 const DOWN: f64 = 6.0;
 
 /// The bar: its message and, as its children, its button if it has one and
-/// the undo bar's close mark.
+/// its close mark.
 #[derive(Clone)]
 pub(crate) struct BarKind {
     pub(crate) text: Text,
@@ -91,12 +97,14 @@ pub(crate) struct BarKind {
     pub(crate) has_button: bool,
 }
 
-/// The element of a bar with `text`, `button` as its label and press, and
-/// a close mark if it `closes`.
-pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>, closes: bool) -> Element<C> {
+/// The element of a bar with `text`, and `button` as its label and press.
+/// One with a button can be closed, as it covers what is under it for as
+/// long as the person may want the button.
+pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>) -> Element<C> {
     let has_button = button.is_some();
     let button = button.map(|(label, press)| own_button::<C>(label, press, false));
-    let close = closes.then(|| Element::new(Kind::Widget(Rc::new(CloseKind)), Vec::new(), false));
+    let close =
+        has_button.then(|| Element::new(Kind::Widget(Rc::new(CloseKind)), Vec::new(), false));
     let children = button.into_iter().chain(close).collect();
     Element::new(Kind::Widget(Rc::new(BarKind { text, has_button })), children, false)
         .clip(Outline::Rounded(Corner::Menu))
@@ -205,7 +213,7 @@ impl AnyWidget for BarWidget {
 const CROSS: f64 = 8.0;
 const CROSS_ROOM: f64 = 6.0;
 
-/// The close mark at the undo bar's end, which takes the bar down.
+/// The close mark at the end of a bar with a button, which takes it down.
 #[derive(Clone, Copy)]
 struct CloseKind;
 
@@ -232,14 +240,8 @@ impl AnyWidget for CloseWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let (center, half) = (cx.bounds().center(), CROSS / 2.0);
-        let mut cross = Path::new();
-        for down in [half, -half] {
-            cross.move_to(center - Vector::new(half, down));
-            cross.line_to(center + Vector::new(half, down));
-        }
         let color = if self.touch.hovered { Token::Text } else { Token::Muted };
-        painter.stroke(&cross, cx.color(color), &StrokeStyle::new(1.5).cap(Cap::Round));
+        paint_cross(painter, cx.bounds().center(), (CROSS / 2.0, 1.5), cx.color(color));
     }
 
     fn focus(&self) -> Focus {

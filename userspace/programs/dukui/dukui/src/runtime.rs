@@ -54,7 +54,7 @@ use dukui_platform::shell::ShellRequest;
 #[cfg(feature = "testing")]
 use crate::ActsOn;
 use crate::app::Folders;
-use crate::bar::BarAsk;
+use crate::bar::{BASE, BarAsk};
 use crate::chain::{
     self, Chain, ChainAge, DialogKind, Mark, Refusal, SavedMark, Terms, WorkOf, age_now,
 };
@@ -1489,7 +1489,7 @@ impl Runtime {
     /// Shows `text` at the foot of the window whose root is `root`, as
     /// `cx.show_note` does.
     pub(crate) fn show_note(&mut self, root: InstanceId, text: Text) {
-        self.bars.push((root, BarAsk { text, undo: false, step: None, command: None }));
+        self.bars.push((root, BarAsk { text, undo: false, step: None, command: None, time: BASE }));
     }
 
     /// Opens `url` outside the app, as `to` asked in `chain`, unless the

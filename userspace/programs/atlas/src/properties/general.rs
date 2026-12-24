@@ -221,19 +221,24 @@ impl Properties {
                 let stop = link(t!("atlas-stop"), PropertiesCommand::StopCounting);
                 row![bar, stop].spacing(Space::Related).align(Align::Center)
             }
-            Sum::Done { sum, copied } => {
+            Sum::Done(sum) => {
                 let copy = link(t!("atlas-properties-copy"), PropertiesCommand::CopySum);
-                let same = copied.then(|| text(t!("atlas-properties-same")).caption());
+                let same = (self.copied.as_ref() == Some(sum))
+                    .then(|| text(t!("atlas-properties-same")).caption());
                 col![text(Text::data(sum)).mono(), copy, same].spacing(Space::Tight)
             }
             Sum::Failed(why) => text(why.clone()).into_element(),
         }
     }
 
-    /// Counts the checksum on another thread.
+    /// Counts the checksum on another thread, and reads what was copied to
+    /// compare it with, which only the press allows and not the end of a
+    /// long count.
     pub(super) fn count(&mut self, cx: &mut Cx<Properties>) {
         let Some(path) = self.one().map(|thing| thing.path.clone()) else { return };
         self.sum = Sum::Counting(0.0);
+        self.copied = None;
+        cx.paste(&[DataKind::Text], PropertiesCommand::Pasted);
         let work = move |progress: dukui::task::Progress| {
             let go_on = |share| {
                 progress.report(share, Text::data(""));
@@ -249,25 +254,19 @@ impl Properties {
             });
     }
 
-    /// Takes the sum, and asks what was copied, to compare.
-    pub(super) fn summed(&mut self, done: Result<Option<String>, String>, cx: &mut Cx<Properties>) {
+    /// Takes the sum.
+    pub(super) fn summed(&mut self, done: Result<Option<String>, String>) {
         match done {
-            Ok(Some(sum)) => {
-                self.sum = Sum::Done { sum, copied: false };
-                cx.paste(&[DataKind::Text], PropertiesCommand::Pasted);
-            }
+            Ok(Some(sum)) => self.sum = Sum::Done(sum),
             // It was stopped.
             Ok(None) => {}
             Err(why) => self.sum = Sum::Failed(t!("atlas-properties-unread", why = why)),
         }
     }
 
-    /// Notes whether the sum is the one that was copied.
-    pub(super) fn compare(&mut self, pasted: Result<ClipboardData, PasteError>) {
-        if let Sum::Done { sum, copied } = &mut self.sum {
-            let text = pasted.ok().and_then(|data| data.as_text().map(str::to_owned));
-            *copied = text.is_some_and(|text| checksum::fits(&text, sum));
-        }
+    /// Keeps the sum that was copied, if it was one.
+    pub(super) fn was_copied(&mut self, pasted: Result<ClipboardData, PasteError>) {
+        self.copied = pasted.ok().and_then(|data| checksum::copied(data.as_text()?));
     }
 
     /// Where a download came from.

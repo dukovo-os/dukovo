@@ -18,15 +18,15 @@ use crate::look::{Ground, Inset, Sign, ground, sign, sized, toned};
 use crate::names::wrong;
 use crate::window::{Atlas, Sheet};
 
+/// How wide the sheet is: two names stand beside each other in it.
+const WIDTH: f64 = 526.0;
 /// How wide the words before a field are at least, so that the fields begin
 /// under each other.
-const LABEL: f64 = 80.0;
+const LABEL: f64 = 90.0;
 /// How high one row of the list is, its icon, and the number's field.
-const ROW: f64 = 28.0;
+const ROW: f64 = 27.0;
 const ICON: f64 = 20.0;
 const START: f64 = 90.0;
-/// How wide the sheet is where the window has room.
-const WIDTH: f64 = 528.0;
 
 /// `words` in the color of what is wrong.
 fn red(words: Text, style: TextStyle) -> Element<AtlasCommand> {
@@ -80,7 +80,7 @@ impl RenameMany {
             text(t!("atlas-names-title", count = count)).heading(),
             way,
             self.fields(),
-            ground(Ground::Card { chosen: false }, self.list()),
+            ground(Ground::Card { chosen: false }, Inset::of(1.0, 1.0).around(self.list())),
             below,
         ]
         .spacing(Space::Related);
@@ -119,9 +119,8 @@ impl RenameMany {
         let insert = |token| button(said(OnNames::Insert(token))).into_element();
         let tokens = wrap![insert(rules::NUMBER), insert(rules::DAY), insert(rules::OLD),]
             .spacing(Space::Related);
-        // Under the field that they go into.
-        let tokens = row![row![].width(Length::Fixed(LABEL)), tokens.width(Length::Fill)];
-        col![top, tokens.spacing(Space::Related)]
+        let under = row![row![].min_width(LABEL), tokens].spacing(Space::Related);
+        col![top, under]
     }
 
     /// The old and the new names, a row for each file.
@@ -184,10 +183,10 @@ impl Atlas {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        let Some(why) = why else { return Inset::of(0.0, 9.0).around(names.min_height(ROW)) };
+        let Some(why) = why else { return Inset::of(0.0, 8.0).around(names.min_height(ROW)) };
         // The reason has the width of the whole row, close under its names.
         let under = row![row![].width(Length::Fixed(ICON)), red(why, TextStyle::caption())]
             .spacing(Space::Related);
-        Inset::of(6.0, 9.0).around(col![names, under].spacing(Space::Tight))
+        Inset::of(6.0, 8.0).around(col![names, under].spacing(Space::Tight))
     }
 }

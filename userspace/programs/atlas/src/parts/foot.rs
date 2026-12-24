@@ -2,25 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The details at the bottom: of what is chosen, or else of the folder.
+//! They are two lines high, and the person can pull them up, which shows
+//! more facts.
 
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
-use file_kit::list::Item;
+use file_kit::list::{Count, Item};
 use file_kit::names;
 use file_kit::order::Column;
 
 use super::name_of;
 use crate::commands::AtlasCommand;
 use crate::listed::ListId;
-use crate::look::{Ground, Inset, ground, sized};
+use crate::look::{Ground, Inset, ground, pairs, sized};
 use crate::pane::Pane;
 use crate::places;
 use crate::views::cells;
 use crate::window::Atlas;
 use crate::words;
 
-/// How high the pane is, in points, and its icon.
+/// How high the pane is at the least, in points, and its icon.
 const HEIGHT: f64 = 64.0;
 const ICON: f64 = 44.0;
 
@@ -40,13 +42,21 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
         .accessible_name(t!("atlas-details"))
 }
 
+/// Facts, each a label and what it says: the `first` always show, and the
+/// rest once the pane is higher.
+#[derive(Default)]
+struct Facts {
+    first: Vec<(Text, Text)>,
+    more: Vec<(Text, Text)>,
+}
+
 /// The name of what the details are of.
 fn strong() -> TextStyle {
     TextStyle::body().weight(Weight::Semibold)
 }
 
 /// An icon, a name with a line under it, and facts in pairs.
-fn put(icon: &str, name: Text, below: Text, facts: &[(Text, Text)]) -> Element<AtlasCommand> {
+fn put(icon: &str, name: Text, below: Text, facts: Facts) -> Element<AtlasCommand> {
     beside(sized(icon::decorative(icon), ICON), name, below, facts)
 }
 
@@ -55,46 +65,55 @@ fn beside(
     icon: Element<AtlasCommand>,
     name: Text,
     below: Text,
-    facts: &[(Text, Text)],
+    facts: Facts,
 ) -> Element<AtlasCommand> {
     let title = col![text(name).style(strong()).single_line(), text(below).caption().single_line()];
-    let pairs = facts.chunks(2).enumerate().map(|(at, pair)| {
-        let labels = pair.iter().map(|(label, _)| t!("atlas-fact", fact = label.clone()));
-        let labels = labels.map(|label| text(label).caption().single_line());
-        let values = pair.iter().map(|(_, value)| text(value.clone()).style(TextStyle::caption()));
-        row![keyed(labels), keyed(values)].spacing(Space::Related).key(at)
-    });
     let title = title.spacing(Space::Tight).shrink_priority(1);
-    row![icon, title, row(pairs).spacing(12.0)].spacing(12.0).align(Align::Center)
-}
-
-/// `lines` under each other.
-fn keyed(lines: impl Iterator<Item = dukui::Words>) -> Element<AtlasCommand> {
-    col(lines.enumerate().map(|(at, line)| line.key(at))).spacing(Space::Tight)
+    let first = facts.first.len();
+    let facts = facts.first.into_iter().chain(facts.more).map(|(label, value)| {
+        let label = text(t!("atlas-fact", fact = label)).caption().single_line();
+        (label.into_element(), text(value).style(TextStyle::caption()).single_line().into_element())
+    });
+    row![icon, title, pairs(facts, first)].spacing(12.0).align(Align::Center)
 }
 
 fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let of_file: &[_] = &[Column::Changed, Column::Made, Column::Size];
     let thrown: &[_] = &[Column::From, Column::Deleted, Column::Size, Column::Goes];
-    let facts = if item.trashed.is_some() { thrown } else { of_file };
-    let facts = facts.iter().filter_map(|&column| {
+    let (first, more): (_, &[_]) = if item.trashed.is_some() {
+        (thrown, &[Column::Changed, Column::Made, Column::Owner])
+    } else {
+        (of_file, &[Column::Owner, Column::Rights])
+    };
+    let fact = |&column: &Column| {
         let value = words::cell(item, column, &common, atlas.now)?;
         let label = match column {
             Column::From => t!("atlas-was-in"),
             _ => words::label(column),
         };
         Some((label, value))
-    });
+    };
     let may = words::may(item).map(|may| (t!("atlas-you"), may));
+    let on_drive = item.facts.as_ref().filter(|_| item.trashed.is_none()).and_then(|facts| {
+        let size = names::size(facts.on_drive, common.units());
+        (facts.on_drive > 0).then(|| (t!("atlas-properties-on-drive"), size))
+    });
+    let facts = Facts {
+        first: first.iter().filter_map(fact).chain(may).collect(),
+        more: more.iter().filter_map(fact).chain(on_drive).collect(),
+    };
     let picture = cells::icon_of(atlas, list, item, ICON);
     let kind = cells::kind_of(atlas, list, item);
-    beside(
-        picture,
-        cells::spoken(atlas, list, &item.key),
-        kind,
-        &facts.chain(may).collect::<Vec<_>>(),
-    )
+    beside(picture, cells::spoken(atlas, list, &item.key), kind, facts)
+}
+
+/// How many folders and files `count` has, as facts.
+fn counted(count: Count) -> Vec<(Text, Text)> {
+    vec![
+        (t!("atlas-folders"), t!("atlas-number", count = count.folders)),
+        (t!("atlas-files"), t!("atlas-number", count = count.files)),
+    ]
 }
 
 fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand> {
@@ -105,7 +124,8 @@ fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand>
     } else {
         t!("atlas-at-least", size = names::size(of.bytes, common.units()))
     };
-    put("edit-copy", t!("atlas-chosen", count = count), size, &[])
+    let facts = Facts { more: counted(of), ..Facts::default() };
+    put("edit-copy", t!("atlas-chosen", count = count), size, facts)
 }
 
 fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
@@ -113,14 +133,15 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (name, icon) = name_of(pane, common.places());
     if let Some(drive) = common.drive_chosen(pane) {
         let below = drive.note().unwrap_or_else(|| drive.kind());
-        return put(drive.icon(), drive.words(), below, &places::facts(drive, &common));
+        let facts = Facts { first: places::facts(drive, &common), ..Facts::default() };
+        return put(drive.icon(), drive.words(), below, facts);
     }
     let Some(rows) = pane.rows() else {
         let count = common.drives().all().len();
-        return put(icon, name, t!("atlas-drives-line", count = count), &[]);
+        return put(icon, name, t!("atlas-drives-line", count = count), Facts::default());
     };
     if !rows.phase().has_rows() {
-        return put(icon, name, words::none(), &[]);
+        return put(icon, name, words::none(), Facts::default());
     }
     let count = rows.count();
     let below = t!("atlas-line", count = count.folders + count.files);
@@ -135,5 +156,9 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .path()
         .and_then(|path| common.places().place(path))
         .and_then(file_kit::places::Place::line);
-    put(icon, name, plain.unwrap_or(below), free.as_slice())
+    let mut facts = Facts { first: free.into_iter().collect(), more: counted(count) };
+    if rows.hidden_count() > 0 {
+        facts.more.push((t!("atlas-hidden"), t!("atlas-number", count = rows.hidden_count())));
+    }
+    put(icon, name, plain.unwrap_or(below), facts)
 }

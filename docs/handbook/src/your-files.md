@@ -27,7 +27,8 @@ A window of Atlas has these parts:
   computer and its drives, and the Trash. Drag a folder onto Favorites to
   keep it close.
 - In the middle, the folder you are in.
-- At the bottom, **details** of what is chosen.
+- At the bottom, **details** of what is chosen. Pull their upper edge up
+  to see more of them.
 
 Press a folder twice to open it. **Alt+Up** goes to the folder it is in.
 Press **Ctrl+L** to type where to go, such as `~/documents`, where `~`
@@ -37,8 +38,8 @@ The **Views** button changes how a folder looks: large pictures, a list,
 one line for each file with its size and date, or **Columns**, where each
 folder you open stands beside the last. Press the name of a column to sort
 by it. A small mark beside a name says something about it, such as that a
-link leads nowhere: hold the pointer over it to read what. Files whose names begin with a full stop are hidden;
-**Ctrl+H** shows them.
+link leads nowhere: hold the pointer over it to read what. Files whose
+names begin with a full stop are hidden; **Ctrl+H** shows them.
 
 **Ctrl+T** opens a **tab**, so that two folders are one press apart, and
 **Ctrl+N** another window. **Ctrl+\\** shows two folders side by side,
@@ -90,8 +91,8 @@ back**. The Trash is emptied of things that have been in it for 30 days.
 asking. That cannot be taken back.
 
 **Ctrl+Z** undoes the last thing done: a copy, a move, a new name, a move
-to the Trash. **Ctrl+Y** does it again. After most things a line at the
-bottom of the window offers **Undo** for a few seconds too.
+to the Trash. **Ctrl+Y** does it again. After most things a small box
+over the files offers **Undo** for a few seconds too.
 
 In a terminal, `trash notes.txt` moves a file to the same Trash,
 `trash --list` shows what is there, and `trash --put-back notes.txt`
@@ -105,9 +106,8 @@ as to any folder.
 
 Before you pull it out, press the **Eject** button beside its name. A
 notification says when it can be taken out. Atlas says what still uses it
-if it cannot. If one
-is pulled out in the middle of a copy, the copy waits: plug the drive in
-again, and it goes on.
+if it cannot. If one is pulled out in the middle of a copy, the copy
+waits: plug the drive in again, and it goes on.
 
 A drive that is locked has **Unlock** in its menu, which asks for its
 password or recovery key.

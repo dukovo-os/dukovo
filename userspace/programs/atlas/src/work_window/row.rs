@@ -69,7 +69,8 @@ fn limits(row: &Row, common: &Common) -> Option<Element<WorkCommand>> {
     let State::Before(limits) = &row.state else { return None };
     let to = row.doing.to.as_deref().unwrap_or("/");
     let lines = words::limits(limits, to, common.places(), common.units());
-    Some(col(lines.into_iter().map(|line| text(line).into_element())).spacing(Space::Tight))
+    let lines = lines.into_iter().enumerate().map(|(at, line)| text(line).key(at));
+    Some(col(lines).spacing(Space::Tight))
 }
 
 /// What folds out under the row.

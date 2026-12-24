@@ -20,12 +20,13 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use dukui_platform::shell::ShellRequest;
 use futures_core::Stream;
 use serde::Serialize;
 
-use crate::bar::BarAsk;
+use crate::bar::{BASE, BarAsk};
 use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
@@ -833,6 +834,17 @@ pub struct Noting<'a, C> {
 }
 
 impl<C: Commands> Noting<'_, C> {
+    /// Has the note stay for `time`, before the person's accessibility
+    /// setting lengthens it, in place of the five seconds that a glance
+    /// takes: for a note whose button is all that takes back what was done.
+    #[must_use]
+    pub fn stays(self, time: Duration) -> Self {
+        if let Some(UiCall::Bar(ask)) = self.core.ui.get_mut(self.index) {
+            ask.time = time;
+        }
+        self
+    }
+
     /// Gives the note one button that sends `command`, named by its
     /// label, such as Show in Files.
     pub fn command(self, command: C) {
@@ -954,6 +966,7 @@ impl<T: Component> Cx<T> {
             undo: true,
             step: None,
             command: None,
+            time: BASE,
         }));
     }
 
@@ -971,6 +984,7 @@ impl<T: Component> Cx<T> {
             undo: false,
             step: None,
             command: None,
+            time: BASE,
         }));
         Noting { core: &mut self.core, index, me, _commands: PhantomData }
     }
