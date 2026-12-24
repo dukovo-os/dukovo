@@ -22,7 +22,7 @@ mod git;
 mod github;
 pub mod moved;
 mod news;
-mod note;
+pub mod note;
 pub mod page;
 mod parcel;
 mod place;

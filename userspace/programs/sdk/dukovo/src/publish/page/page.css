@@ -23,9 +23,9 @@ header p,.small{color:var(--soft);margin:.3rem 0 0}
 .get a{display:block;background:var(--act);color:var(--on);border-radius:8px;padding:.8rem 1.6rem;font-weight:600;text-decoration:none}
 .get a:hover{background:var(--over)}
 .test{background:var(--card);border:1px solid var(--line);border-inline-start:5px solid #C98A1B;border-radius:8px;margin-top:1.5rem;padding:.8rem 1.2rem}
-.pictures{display:flex;gap:1rem;overflow-x:auto;scroll-snap-type:x mandatory;padding-block:.2rem 1rem}
-.pictures img{flex:none;width:100%;height:auto;scroll-snap-align:start;border:1px solid var(--line);border-radius:12px}
-.pictures img:not(:only-child){width:92%}
+.pictures{display:flex;gap:1rem;justify-content:safe center;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding-inline:1.5rem;padding-block:.2rem 1rem}
+.pictures img{--most:100%;flex:none;width:min(var(--most),var(--width),38rem*var(--shape));height:auto;scroll-snap-align:start;border:1px solid var(--line);border-radius:12px}
+.pictures img:not(:only-child){--most:92%}
 .about{padding-bottom:1.2rem}
 .about p:first-child{margin-top:0}
 main{display:grid;grid-template-columns:1.25fr 1fr;gap:1.1rem;align-items:start}
@@ -47,7 +47,7 @@ header img{width:4.6rem;height:4.6rem}
 h1{font-size:1.75rem}
 .get{width:100%}
 main{grid-template-columns:1fr}
-.pictures img{width:auto;height:14rem;max-width:none}
-.pictures img:not(:only-child){width:auto}
+.pictures{scroll-padding-inline:1.15rem}
+.pictures img{width:auto;height:14rem}
 }
 @media print{.get,details,footer{display:none}}

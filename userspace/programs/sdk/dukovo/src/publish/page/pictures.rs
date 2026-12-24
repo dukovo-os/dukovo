@@ -24,6 +24,8 @@ const LIST_MOST: u64 = 64 << 10;
 /// itself, which people wait for.
 const SHOWN_MOST: usize = 4;
 const PICTURE_MOST: u64 = 2 << 20;
+/// Pixels to a point: a page is read on screens that have two.
+pub const SCALE: f64 = 2.0;
 /// The widest and the highest one.
 const SIDE_MOST: u32 = 8192;
 
@@ -70,10 +72,14 @@ pub fn html(folder: &Path, app: &str) -> Result<String> {
         let (width, height) = size_of(&bytes)
             .ok_or_else(|| Error::new(format!("{} is no PNG picture", path.display())))?;
         let shows = format!("{app}: {}", picture.name);
+        // A page shows it as big as the app is, and no higher than a screen.
+        let points = f64::from(width) / SCALE;
+        let shape = f64::from(width) / f64::from(height);
         // Writing to a string does not fail.
         let _ = writeln!(
             out,
-            "<img src=\"{}\" width=\"{width}\" height=\"{height}\" alt=\"{}\">",
+            "<img src=\"{}\" width=\"{width}\" height=\"{height}\" \
+             style=\"--width:{points:.0}px;--shape:{shape:.3}\" alt=\"{}\">",
             held("image/png", &bytes),
             escaped(&shows)
         );

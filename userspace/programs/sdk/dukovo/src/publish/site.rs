@@ -14,7 +14,6 @@ use app_build::{Context, Error, Result};
 use bundle_feed::{Address, Changes, Feed, Keys, Term, Version};
 use dkv::minisign::{PublicKey, SecretKey};
 use dkv::rollover;
-use manifest::bundle::compare_versions;
 
 use super::github::Release;
 use super::note::Note;
@@ -471,6 +470,8 @@ fn next_test(version: &str, listed: &[Version]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use manifest::bundle::compare_versions;
+
     use super::*;
 
     #[test]

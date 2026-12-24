@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use app_build::{Context, Error, Result};
-use bundle_feed::Feed;
+use bundle_feed::{Address, Feed};
 use serde::{Deserialize, Serialize};
 
 use crate::home::Home;
@@ -25,6 +25,8 @@ const FOLDER: &str = "published";
 const NOTE_MOST: u64 = 16 << 10;
 /// The most notes that are looked at.
 const NOTES_MOST: usize = 1000;
+/// How long before a feed ends the developer is told of it, in seconds.
+const TOLD_BEFORE: i64 = 7 * 24 * 60 * 60;
 
 /// What is remembered of one feed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,9 +80,30 @@ impl Note {
         outside::replace(&path, format!("{text}\n").as_bytes())
     }
 
-    /// Every note of this computer that reads.
+    /// The notes of the feeds that end within a week of `now`, or did. One
+    /// that somebody else signed again since, as a job of CI does, is not
+    /// among them.
     #[must_use]
-    pub fn all(home: &Home) -> Vec<Note> {
+    pub fn ending(home: &Home, now: i64) -> Vec<Note> {
+        let ends = |ends: i64| ends < now.saturating_add(TOLD_BEFORE);
+        let mut notes = Note::all(home);
+        notes.retain_mut(|note| {
+            if !ends(note.expires) {
+                return false;
+            }
+            let served = Address::new(&note.address).and_then(|address| Feed::read(&address));
+            if let Ok(Some(feed)) = served
+                && feed.version() > note.version
+            {
+                note.expires = feed.expires();
+            }
+            ends(note.expires)
+        });
+        notes
+    }
+
+    /// Every note of this computer that reads.
+    fn all(home: &Home) -> Vec<Note> {
         let Ok(entries) = std::fs::read_dir(home.config().join(FOLDER)) else { return Vec::new() };
         let mut notes: Vec<Note> = entries
             .flatten()
@@ -143,11 +166,44 @@ mod tests {
         note(one, 2).keep(&home).unwrap();
         assert_eq!(Note::read(&home, "org.example.notes", one).unwrap(), Some(note(one, 2)));
         assert_eq!(Note::all(&home), [note(one, 2), note(test, 7)]);
+        assert_eq!(Note::ending(&home, 1_800_000_000 - TOLD_BEFORE), []);
 
         let said = note(one, 2).check(&home, None, "../site").unwrap_err();
         assert!(said.message.contains("is gone"), "{said}");
         std::fs::write(Note::path(&home, "org.example.notes", one), "{").unwrap();
         assert!(Note::read(&home, "org.example.notes", one).is_err());
         assert_eq!(Note::all(&home).len(), 1);
+    }
+
+    #[test]
+    fn a_feed_that_was_signed_again_elsewhere_does_not_end() {
+        let scratch = Scratch::new("note-ends");
+        let home = Home::in_folder(&scratch.0.join("home"));
+        let key = dkv::minisign::SecretKey::generate(&[7; 40]).unwrap();
+        let site = scratch.0.join("site");
+        let sign = |old: Option<&Feed>, now| {
+            let term = bundle_feed::Term { now, days: 30, kept: 1 };
+            let keys = bundle_feed::Keys::new(&key, None).unwrap();
+            let made = bundle_feed::make(old, bundle_feed::Changes::default(), &keys, term);
+            let made = made.unwrap();
+            std::fs::create_dir_all(&site).unwrap();
+            bundle_feed::Folder(&site).take(&made).unwrap();
+            made.feed
+        };
+        let now = 1_800_000_000;
+        let first = sign(None, now - 29 * 24 * 60 * 60);
+        let note = Note {
+            id: "org.example.notes".into(),
+            name: "Notes".into(),
+            project: scratch.0.clone(),
+            address: format!("file://{}", site.display()),
+            key: key.public().encoded(),
+            version: first.version(),
+            expires: first.expires(),
+        };
+        note.keep(&home).unwrap();
+        assert_eq!(Note::ending(&home, now), [note]);
+        sign(Some(&first), now);
+        assert_eq!(Note::ending(&home, now), []);
     }
 }

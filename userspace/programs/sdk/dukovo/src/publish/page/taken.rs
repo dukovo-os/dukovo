@@ -12,14 +12,12 @@ use app_watch::previews::{self, Question, Stop};
 use dukui_host::report::Variant;
 use dukui_host::shown::{Clock, Shown};
 
-use super::pictures::{self, PICTURES, Picture};
+use super::pictures::{self, PICTURES, Picture, SCALE};
 use crate::packages::{self, Part};
 use crate::preview::{programs, running, until_stopped};
 use crate::say::{Tone, printable};
 use crate::{Env, check, work};
 
-/// Pixels to a point: a page is read on screens that have two.
-const SCALE: f64 = 2.0;
 /// The longest name of a preview that is told.
 const NAME_MOST: usize = 100;
 

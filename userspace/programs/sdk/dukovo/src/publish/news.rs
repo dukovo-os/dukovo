@@ -65,20 +65,23 @@ pub fn of_version(
 /// heading, `## 1.3.0` or `## [1.3.0] - 2026-12-24`, up to the next of the
 /// same rank.
 fn section(text: &str, version: &str) -> Option<String> {
-    let rank = |line: &str| line.bytes().take_while(|b| *b == b'#').count();
     let is_of = |line: &str| {
         let word = line.trim_start_matches('#').split_whitespace().next().unwrap_or_default();
         let word = word.trim_matches(|c| "[](),:".contains(c));
         word.strip_prefix(['v', 'V']).unwrap_or(word) == version
     };
-    let mut lines = text.lines().skip_while(|line| rank(line) == 0 || !is_of(line));
-    let heading = rank(lines.next()?);
     let mut in_code = false;
+    // Each line with its rank as a heading, 0 for one that is none.
+    let mut lines = text.lines().map(|line| {
+        let marks = line.bytes().take_while(|b| *b == b'#').count();
+        in_code ^= line.trim_start().starts_with("```");
+        let is_heading = !in_code && line[marks..].starts_with([' ', '\t']);
+        (if is_heading { marks } else { 0 }, line)
+    });
+    let (heading, _) = lines.find(|(rank, line)| *rank > 0 && is_of(line))?;
     let below: Vec<&str> = lines
-        .take_while(|line| {
-            in_code ^= line.trim_start().starts_with("```");
-            in_code || rank(line) == 0 || rank(line) > heading
-        })
+        .take_while(|(rank, _)| *rank == 0 || *rank > heading)
+        .map(|(_, line)| line)
         // The targets of links that the headings have.
         .filter(|line| !(line.starts_with('[') && line.contains("]: ")))
         .collect();
