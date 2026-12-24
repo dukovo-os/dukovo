@@ -691,6 +691,8 @@ pub(crate) enum Ground {
     Lit(bool),
     /// The dark of a box on the window's glass, for the path.
     Sunken,
+    /// A card that lies flat on the page, as DukUI's own stands over it.
+    Card,
     /// A line around a list.
     Edge,
     /// A line under a row of a list.
@@ -755,6 +757,13 @@ impl<C: Commands> Widget<C> for Ground {
                 }
                 let look = Look { lit: false, down: false, chosen: *chosen };
                 edge(cx, painter, bounds, look);
+            }
+            Ground::Card => {
+                let ground = if contrast { Token::Background } else { Token::Pane };
+                painter.fill(&RoundedRect::new(bounds, 4.0), cx.color(ground));
+                let edge = RoundedRect::new(bounds.inset(0.5), 4.0);
+                let line = StrokeStyle::new(if contrast { 2.0 } else { 1.0 });
+                painter.stroke(&edge, cx.color(Token::Border), &line);
             }
             Ground::Sunken => {
                 painter.fill(&RoundedRect::new(bounds, 2.0), cx.color(Token::Sunken));
