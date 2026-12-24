@@ -122,9 +122,10 @@ sources. In brief:
   desktop thread with a scalar mask stage; the SIMD stage and the tiles
   on the CPU pool bring a resize's redraw within its budget.
 - The speed gate's sweep (ADR 1050) tried other sizes on an office desktop
-  with four CPUs, and the chosen ones stay. One thread draws up to 4 tiles
-  alone: with 8, a window drawn whole gave up its second thread and took
-  1.22 ms, not 0.71. 8 MiB of letters are kept at scale 1: with 1 to 16 MiB,
+  with four CPUs and on a server with 44 cores, and the chosen ones stay.
+  One thread draws up to 4 tiles alone: with 8, a window drawn whole was no
+  longer shared out and took 1.22 ms, not 0.71, and 3.73, not 1.05, on the
+  server. 8 MiB of letters are kept at scale 1: with 1 to 16 MiB,
   typing and a change of the theme differed no more than two runs with the
   same size.
 - A vello_cpu release that gains a half-float linear target may take the

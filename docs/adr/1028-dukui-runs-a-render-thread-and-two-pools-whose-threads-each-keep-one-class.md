@@ -67,6 +67,8 @@ tells a program that its CPU set or quota changed.
   window drawn whole on four CPUs took 1.21 ms with one thread, 0.70 with
   two and 0.51 with four. The two CPUs left are for the window server and
   the app's own work.
+  On a server with 44 cores it took 3.72 ms with one thread, 1.32 with four,
+  0.87 with eight and 1.00 with as many as this rule gives.
 - **The pool reads the CPUs the app may use** from the thread's CPU mask
   (`sched_getaffinity`, 2.1 µs), never from `available_parallelism`, when
   it starts and every 100 ms while jobs run, since no notice comes. The
