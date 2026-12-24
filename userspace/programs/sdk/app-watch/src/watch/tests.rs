@@ -5,6 +5,7 @@
 //! builds at once or when it is let go, and one with Cargo itself.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -12,7 +13,7 @@ use app_build::cargo::Package;
 
 use super::*;
 use crate::testing::Scratch;
-use crate::{Level, News};
+use crate::{Level, News, Problem};
 
 /// Any news comes within this time on the slowest computer that tests.
 const COMES: Duration = Duration::from_secs(60);
@@ -63,7 +64,7 @@ impl Project {
     }
 }
 
-fn package(folder: &Scratch) -> Package {
+fn package_of(folder: &Scratch) -> Package {
     Package {
         manifest: folder.at("Cargo.toml"),
         name: "notes".into(),
@@ -120,7 +121,7 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     folder.write("src/main.rs", "fn main() { println!(\"{}\", notes::WORDS); }\n");
     folder.write("words", "one");
     folder.write("README.md", "one");
-    let commands = Plain(package(&folder));
+    let commands = Plain(package_of(&folder));
     let project = Project::start(folder, commands, false);
     project.begins(&[]);
     let said = |project: &Project| match project.next() {
@@ -151,6 +152,14 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     assert!(problem.rendered.contains("not found in this scope"), "{}", problem.rendered);
     assert_eq!(problems.len(), 1, "how many there are is no problem of its own: {problems:?}");
 
+    let manifest = fs::read_to_string(project.folder.at("Cargo.toml")).unwrap();
+    project.folder.write("Cargo.toml", &format!("{manifest}[dependecies]\n"));
+    project.begins(&["Cargo.toml"]);
+    let News::Failed { problems, .. } = project.next() else { panic!("it does not build") };
+    let warning = &problems[1];
+    assert_eq!((warning.level, warning.file.as_ref()), (Level::Warning, None));
+    assert!(warning.message.ends_with("unused manifest key: dependecies"), "{warning:?}");
+
     project.folder.write("Cargo.toml", "[package]\nname = 5\n");
     project.begins(&["Cargo.toml"]);
     let News::Failed { problems, .. } = project.next() else { panic!("it does not build") };
@@ -160,10 +169,203 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     assert!(project.heard.recv().is_err(), "a watch that ended has no more news");
 }
 
+/// A workspace with the app `notes` in `app`, which takes the crate
+/// `shared` and a file that lie beside it, and with `other`, which it does
+/// not take.
+fn workspace(name: &str) -> Project {
+    let folder = Scratch::new(name);
+    let package = |name: &str, more: &str| {
+        let head = "version = \"1.0.0\"\nedition = \"2024\"\n[lib]\n[dependencies]\n";
+        format!("[package]\nname = \"{name}\"\n{head}{more}")
+    };
+    folder.write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"shared\", \"other\"]\n",
+    );
+    folder.write("app/Cargo.toml", &package("notes", "shared = { path = \"../shared\" }\n"));
+    folder.write("app/src/lib.rs", "pub const WORDS: &str = include_str!(\"../../words\");\n");
+    folder.write(
+        "app/src/main.rs",
+        "fn main() { println!(\"{} {}\", notes::WORDS.trim(), shared::WORDS); }\n",
+    );
+    folder.write("words", "one");
+    folder.write("shared/Cargo.toml", &package("shared", ""));
+    folder.write("shared/src/lib.rs", "pub const WORDS: &str = \"shared\";\n");
+    folder.write("other/Cargo.toml", &package("other", ""));
+    folder.write("other/src/lib.rs", "");
+    let package = Package { manifest: folder.at("app/Cargo.toml"), ..package_of(&folder) };
+    Project::start(folder, Plain(package), false)
+}
+
+impl Project {
+    /// What the program says that the build which runs gives.
+    fn says(&self) -> String {
+        match self.next() {
+            News::Built { programs, .. } => {
+                let said = Command::new(&programs[0]).output().unwrap().stdout;
+                String::from_utf8(said).unwrap().trim().to_string()
+            }
+            other => panic!("{other:?} and not a program"),
+        }
+    }
+
+    fn fails(&self) -> Vec<Problem> {
+        match self.next() {
+            News::Failed { problems, .. } => problems,
+            other => panic!("{other:?}, and it does not build"),
+        }
+    }
+}
+
+#[test]
+fn a_file_beside_the_package_that_the_program_is_built_from_is_followed() {
+    let project = workspace("watch-beside");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    project.is_silent();
+    project.folder.write("words", "two");
+    project.begins(&["words"]);
+    assert_eq!(project.says(), "two shared");
+    // Cargo reads the `Cargo.toml` of each member, whoever takes it.
+    project.folder.write("other/Cargo.toml", "[package]\nname = 5\n");
+    project.begins(&["other/Cargo.toml"]);
+    project.fails();
+    project.folder.write("other/src/lib.rs", "wrong");
+    project.is_silent();
+}
+
+#[test]
+fn a_file_that_git_ignores_is_followed_once_the_program_is_built_from_it() {
+    let project = workspace("watch-ignored");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    project.folder.write("app/.gitignore", "key\n");
+    project.folder.write("app/key", "secret");
+    project.is_silent();
+    let lib = "pub const WORDS: &str = include_str!(\"../key\");\n";
+    project.folder.write("app/src/lib.rs", lib);
+    project.begins(&["app/src/lib.rs"]);
+    assert_eq!(project.says(), "secret shared");
+    for words in ["other", "third"] {
+        project.folder.write("app/key", words);
+        project.begins(&["app/key"]);
+        assert_eq!(project.says(), format!("{words} shared"));
+    }
+    project.folder.write("words", "no more in it");
+    project.is_silent();
+}
+
+#[test]
+fn a_new_crate_that_cargo_cannot_read_is_followed_until_it_can() {
+    let project = workspace("watch-new-crate");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    project.folder.write("extra/Cargo.toml", "[package]\nname = 5\n");
+    project.folder.write("extra/src/lib.rs", "");
+    let manifest = fs::read_to_string(project.folder.at("app/Cargo.toml")).unwrap();
+    let manifest = format!("{manifest}extra = {{ path = \"../extra\" }}\n");
+    project.folder.write("app/Cargo.toml", &manifest);
+    project.begins(&["app/Cargo.toml"]);
+    let problem = project.fails().remove(0);
+    assert_eq!(problem.file.as_deref(), Some(&*project.folder.at("extra/Cargo.toml")));
+    let right = "[package]\nname = \"extra\"\nversion = \"1.0.0\"\nedition = \"2024\"\n[lib]\n";
+    project.folder.write("extra/Cargo.toml", right);
+    project.begins(&["extra/Cargo.toml"]);
+    // It takes a crate more and is the same program.
+    assert!(matches!(project.next(), News::Unchanged | News::Built { .. }));
+    project.folder.write("extra/src/lib.rs", "wrong");
+    project.begins(&["extra/src/lib.rs"]);
+    project.fails();
+}
+
+#[test]
+fn what_cargo_does_is_told_from_what_it_warns_of() {
+    for (line, does) in [
+        ("   Compiling serde v1.0.229", true),
+        ("    Finished `dev` profile [unoptimized] target(s) in 0.10s", true),
+        ("      Adding errno v0.3.14", true),
+        ("warning: unused manifest key: dependecies", false),
+        ("  --> Cargo.toml:9:8", false),
+        ("9 | [broken in two words", false),
+        ("", false),
+    ] {
+        assert_eq!(is_progress(line), does, "{line}");
+    }
+}
+
+#[test]
+fn a_crate_that_the_app_takes_no_more_can_go_away() {
+    let project = workspace("watch-crate-gone");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    fs::remove_dir_all(project.folder.at("shared")).unwrap();
+    project.begins(&["shared/Cargo.toml", "shared/src/lib.rs"]);
+    project.fails();
+    let manifest = fs::read_to_string(project.folder.at("app/Cargo.toml")).unwrap();
+    let manifest = manifest.replace("shared = { path = \"../shared\" }\n", "");
+    let members = "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"other\"]\n";
+    project.folder.write("Cargo.toml", members);
+    project.folder.write("app/Cargo.toml", &manifest);
+    project.folder.write("app/src/main.rs", "fn main() { println!(\"alone\"); }\n");
+    project.begins(&["Cargo.toml", "app/Cargo.toml", "app/src/main.rs"]);
+    assert_eq!(project.says(), "alone");
+    project.is_silent();
+}
+
+#[test]
+fn a_crate_that_goes_away_and_comes_back_is_followed_on() {
+    let project = workspace("watch-crate-back");
+    project.begins(&[]);
+    assert_eq!(project.says(), "one shared");
+    let (shared, aside) = (project.folder.at("shared"), project.folder.at("aside"));
+    fs::rename(&shared, &aside).unwrap();
+    project.begins(&["shared/Cargo.toml", "shared/src/lib.rs"]);
+    project.fails();
+    fs::rename(&aside, &shared).unwrap();
+    assert_eq!(project.next(), News::Unchanged);
+    project.folder.write("shared/src/lib.rs", "pub const WORDS: &str = \"back\";\n");
+    project.begins(&["shared/src/lib.rs"]);
+    assert_eq!(project.says(), "one back");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_link_is_followed_where_it_is() {
+    let folder = Scratch::new("watch-links");
+    let project = folder.at("project");
+    folder.write(
+        "project/Cargo.toml",
+        "[package]\nname = \"notes\"\nversion = \"1.0.0\"\nedition = \"2024\"\n[lib]\n[workspace]\n",
+    );
+    folder.write("project/src/lib.rs", "pub mod file;\npub mod common;\n");
+    folder.write(
+        "project/src/main.rs",
+        "fn main() { println!(\"{} {}\", notes::file::WORDS, notes::common::WORDS); }\n",
+    );
+    folder.write("a/file.rs", "pub const WORDS: &str = \"one\";\n");
+    folder.write("b/mod.rs", "pub const WORDS: &str = \"one\";\n");
+    std::os::unix::fs::symlink(folder.at("a/file.rs"), project.join("src/file.rs")).unwrap();
+    std::os::unix::fs::symlink(folder.at("b"), project.join("src/common")).unwrap();
+    let package = Package {
+        manifest: project.join("Cargo.toml"),
+        workspace: project.clone(),
+        target: project.join("target"),
+        ..package_of(&folder)
+    };
+    let project = Project::start(folder, Plain(package), false);
+    project.begins(&[]);
+    assert_eq!(project.says(), "one one");
+    project.is_silent();
+    project.folder.write("a/file.rs", "pub const WORDS: &str = \"two\";\n");
+    project.begins(&["project/src/file.rs"]);
+    assert_eq!(project.says(), "two one");
+    project.folder.write("b/mod.rs", "pub const WORDS: &str = \"three\";\n");
+    project.begins(&["project/src/common/mod.rs"]);
+    assert_eq!(project.says(), "two three");
+}
+
 #[cfg(unix)]
 mod with_a_script {
-    use std::fs;
-
     use super::*;
 
     /// Builds the program, which is a copy of `src/main.rs`, once there is no
@@ -190,6 +392,7 @@ mod with_a_script {
     const SETTLE: &str = r#"
         cd "$1" || exit 1
         echo >> target/settled
+        while [ -e target/hold-crates ]; do sleep 0.01; done
         cp Cargo.toml Cargo.lock
         echo '{"packages":[{"id":"notes","source":null,"manifest_path":"'"$1"'/Cargo.toml",
                "targets":[]}],"resolve":{"nodes":[{"id":"notes","dependencies":[]}]}}'
@@ -236,7 +439,7 @@ mod with_a_script {
         folder.write("i18n/en-US/notes.ftl", "one");
         folder.write("i18n/de/notes.ftl", "one");
         folder.write("target/x", "");
-        let commands = Script(package(&folder));
+        let commands = Script(package_of(&folder));
         let project = Project::start(folder, commands, polled);
         if polled {
             assert_eq!(project.next(), News::Polled);
@@ -283,8 +486,13 @@ mod with_a_script {
 
         /// Waits until the script `build` has started `count` times.
         fn started(&self, count: usize) {
+            self.ran("builds", count);
+        }
+
+        /// Waits until the script `name` has started `count` times.
+        fn ran(&self, name: &str, count: usize) {
             let began = Instant::now();
-            while self.count("builds") < count {
+            while self.count(name) < count {
                 assert!(began.elapsed() < COMES, "it starts");
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -404,6 +612,49 @@ mod with_a_script {
         assert!(matches!(project.next(), News::Moved(_)));
         assert_eq!(project.next(), News::Unchanged);
         assert_eq!(project.count("settled"), 3);
+    }
+
+    #[test]
+    fn crates_that_change_while_they_are_settled_are_settled_again() {
+        let project = project("watch-crates-twice", false);
+        project.folder.write("target/hold-crates", "");
+        project.folder.write("Cargo.toml", "two");
+        project.begins(&["Cargo.toml"]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        project.ran("settled", 2);
+        project.folder.write("Cargo.toml", "three");
+        project.is_silent();
+        fs::remove_file(project.folder.at("target/hold-crates")).unwrap();
+        assert_eq!(project.next(), News::Unchanged);
+        project.begins(&["Cargo.toml"]);
+        assert!(matches!(project.next(), News::Moved(_)), "the crates of the last save");
+        assert_eq!(project.next(), News::Unchanged);
+        assert_eq!(project.count("settled"), 3);
+        project.is_silent();
+    }
+
+    #[test]
+    fn a_program_that_another_dukovo_built_is_new_to_this_watch() {
+        let project = project("watch-two", false);
+        // Cargo then has nothing to do, and says so.
+        project.folder.write("target/notes", "two");
+        project.main("two");
+        project.begins(&["src/main.rs"]);
+        assert_eq!(project.ends(), "two");
+    }
+
+    #[test]
+    fn a_program_stays_while_the_builds_after_it_change_nothing() {
+        let project = project("watch-stays", false);
+        project.main("two");
+        project.begins(&["src/main.rs"]);
+        let News::Built { programs, .. } = project.next() else { panic!() };
+        for text in ["", "1", "2"] {
+            project.folder.write("src/more.rs", text);
+            project.begins(&["src/more.rs"]);
+            assert_eq!(project.next(), News::Unchanged);
+        }
+        assert_eq!(fs::read_to_string(&programs[0]).unwrap(), "two", "the app runs it still");
     }
 
     #[test]

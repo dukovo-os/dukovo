@@ -9,6 +9,7 @@
 //! The second builds.
 
 use std::collections::BTreeSet;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -117,8 +118,8 @@ pub(crate) struct Compiled {
     /// The files they were built from.
     pub(crate) inputs: BTreeSet<PathBuf>,
     pub(crate) warnings: Vec<Problem>,
-    /// Whether every program is the one that Cargo built before.
-    pub(crate) fresh: bool,
+    /// Whether every program is what the last build gave.
+    pub(crate) same: bool,
 }
 
 /// How a step ended: well, or with what is wrong.
@@ -127,6 +128,10 @@ pub(crate) type Outcome<T> = std::result::Result<T, Vec<Problem>>;
 fn wrong(why: &Error) -> Vec<Problem> {
     vec![Problem::of_error(why)]
 }
+
+/// The most that is read of what `cargo metadata` writes: ten times what it
+/// has to say of a workspace that takes a thousand crates.
+const METADATA_MOST: u64 = 128 << 20;
 
 /// The first step, which says each line of Cargo's in `said`. None if it was
 /// stopped.
@@ -140,7 +145,9 @@ pub(crate) fn settle(
         Ok(cmd) => quietly(cmd, commands.package()),
         Err(why) => return Some(Err(wrong(&why))),
     };
-    let ran = job::run(cmd, stop, said, |output| serde_json::from_reader::<_, Value>(output));
+    let ran = job::run(cmd, stop, said, |output| {
+        serde_json::from_reader::<_, Value>(output.take(METADATA_MOST))
+    });
     let ran = match ran {
         Ok(ran) => ran?,
         Err(why) => return Some(Err(wrong(&Error::new(format!("cannot run Cargo: {why}"))))),
@@ -171,7 +178,7 @@ pub(crate) fn compile(
         Err(why) => return Some(Err(wrong(&why))),
     };
     let ran = job::run(cmd, stop, said, |output| {
-        let mut heard = Heard { fresh: true, ..Heard::default() };
+        let mut heard = Heard::default();
         // What cannot be read is as what was not written.
         let _ = job::lines(output, |line| {
             if let Ok(message) = serde_json::from_slice::<Value>(line) {
@@ -186,6 +193,8 @@ pub(crate) fn compile(
     };
     let (errors, warnings): (Vec<_>, Vec<_>) =
         heard.problems.into_iter().partition(|problem| problem.level == Level::Error);
+    // Cargo's come first: a word it does not know may be why the rest is wrong.
+    let warnings = [Problem::warnings_of_cargo(&said), warnings].concat();
     if !good {
         // Without an error of the compiler's it is Cargo that says why.
         let errors =
@@ -201,7 +210,7 @@ pub(crate) fn compile(
     let inputs = inputs.collect();
     let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
     let programs = kept.keep(&heard.programs);
-    let compiled = |programs| Compiled { programs, inputs, warnings, fresh: heard.fresh };
+    let compiled = |(programs, same)| Compiled { programs, inputs, warnings, same };
     Some(programs.map(compiled).map_err(|why| wrong(&why)))
 }
 
@@ -225,7 +234,6 @@ struct Heard {
     /// Every file built of the developer's own packages.
     built: Vec<PathBuf>,
     problems: Vec<Problem>,
-    fresh: bool,
 }
 
 impl Heard {
@@ -248,7 +256,6 @@ impl Heard {
                     && (tests || message["target"]["name"] == *app.program);
                 if let Some(program) = message["executable"].as_str().filter(|_| is_program) {
                     self.programs.push(program.into());
-                    self.fresh &= message["fresh"] == true;
                 }
             }
             Some("compiler-message") => {
@@ -287,9 +294,9 @@ mod tests {
         (app, packages)
     }
 
-    fn artifact(app: &Package, target: &str, test: bool, executable: &Value, fresh: bool) -> Value {
+    fn artifact(app: &Package, target: &str, test: bool, executable: &Value) -> Value {
         json!({
-            "reason": "compiler-artifact", "manifest_path": app.manifest, "fresh": fresh,
+            "reason": "compiler-artifact", "manifest_path": app.manifest,
             "target": { "name": target }, "profile": { "test": test }, "executable": executable,
             "filenames": [format!("/t/{target}")],
         })
@@ -297,7 +304,7 @@ mod tests {
 
     fn heard(messages: &[Value], tests: bool) -> Heard {
         let (app, packages) = app();
-        let mut heard = Heard { fresh: true, ..Heard::default() };
+        let mut heard = Heard::default();
         for message in messages {
             heard.hear(message, &app, &packages, &packages.followed(&app), tests);
         }
@@ -309,20 +316,18 @@ mod tests {
         let (app, _) = app();
         let foreign = Package { manifest: "/registry/x/Cargo.toml".into(), ..app.clone() };
         let messages = [
-            artifact(&app, "store", false, &json!(null), false),
-            artifact(&app, "notes", false, &json!("/t/notes"), true),
-            artifact(&app, "tool", false, &json!("/t/tool"), false),
-            artifact(&app, "store", true, &json!("/t/store-1f"), true),
-            artifact(&app, "notes", true, &json!("/t/notes-1f"), false),
-            artifact(&foreign, "notes", false, &json!("/t/other"), false),
+            artifact(&app, "store", false, &json!(null)),
+            artifact(&app, "notes", false, &json!("/t/notes")),
+            artifact(&app, "tool", false, &json!("/t/tool")),
+            artifact(&app, "store", true, &json!("/t/store-1f")),
+            artifact(&app, "notes", true, &json!("/t/notes-1f")),
+            artifact(&foreign, "notes", false, &json!("/t/other")),
         ];
         let program = heard(&messages, false);
         assert_eq!(program.programs, [PathBuf::from("/t/notes")]);
-        assert!(program.fresh, "what is built beside it does not count");
         assert_eq!(program.built.len(), 5);
         let tests = heard(&messages, true);
         assert_eq!(tests.programs, ["/t/store-1f", "/t/notes-1f"].map(PathBuf::from));
-        assert!(!tests.fresh);
     }
 
     #[test]

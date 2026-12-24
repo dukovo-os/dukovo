@@ -57,12 +57,20 @@ impl Notices {
             // One that is gone from the disk is followed no more already.
             let _ = self.watcher.unwatch(gone);
         }
+        let mut followed: BTreeSet<PathBuf> = top.intersection(&self.followed).cloned().collect();
         let mut more = false;
         for folder in top.difference(&self.followed) {
-            self.watcher.watch(folder, RecursiveMode::Recursive).map_err(io::Error::other)?;
-            more = true;
+            match self.watcher.watch(folder, RecursiveMode::Recursive) {
+                Ok(()) => {
+                    followed.insert(folder.clone());
+                    more = true;
+                }
+                // Gone since the look, and the next finds nothing there.
+                Err(_) if !folder.exists() => {}
+                Err(why) => return Err(io::Error::other(why)),
+            }
         }
-        self.followed = top;
+        self.followed = followed;
         Ok(more)
     }
 }

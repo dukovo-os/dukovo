@@ -109,10 +109,18 @@ impl Packages {
         let top =
             |folder: &&&Path| !folder.ancestors().skip(1).any(|above| folders.contains(above));
         let holds = |other: &PathBuf| !folders.iter().any(|folder| folder.starts_with(other));
+        let mut tops: Vec<PathBuf> =
+            folders.iter().filter(top).map(|folder| folder.to_path_buf()).collect();
+        // The one with the app comes first.
+        tops.sort_by_key(|folder| !app.manifest.starts_with(folder));
         let of_the_workspace = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml"];
+        let of_the_workspace =
+            of_the_workspace.map(|name| real_path(&app.workspace, Path::new(name)));
+        // Cargo reads each member's, and builds nothing if one is wrong.
+        let of_the_others = self.others.iter().map(|other| other.join("Cargo.toml"));
         Followed {
-            folders: folders.iter().filter(top).map(|folder| folder.to_path_buf()).collect(),
-            files: of_the_workspace.map(|name| real_path(&app.workspace, Path::new(name))).into(),
+            folders: tops,
+            files: of_the_workspace.into_iter().chain(of_the_others).collect(),
             not: [app.target.clone()]
                 .into_iter()
                 .chain(self.others.iter().filter(|other| holds(other)).cloned())
@@ -251,8 +259,11 @@ mod tests {
         assert!(packages.library);
         let followed = packages.followed(&app);
         assert_eq!(followed.folders, [below("app"), below("shared")], "each folder once");
+        let library = Package { manifest: below("shared/Cargo.toml"), ..app.clone() };
+        assert_eq!(packages.followed(&library).folders[0], below("shared"), "its own is first");
         assert_eq!(followed.not, [below("target"), below("app/other")]);
         assert_eq!(followed.files[1], below("Cargo.lock"));
+        assert!(followed.files.contains(&below("app/other/Cargo.toml")), "Cargo reads it");
     }
 
     #[test]

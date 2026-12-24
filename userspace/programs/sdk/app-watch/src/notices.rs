@@ -23,7 +23,7 @@ pub(crate) use system::Notices;
 /// The kinds of file systems that lie on another computer, or outside of
 /// the virtual machine this one is, as the systems' tables of mounts call
 /// them. WSL has Windows' drives as `9p`.
-const ELSEWHERE: [&str; 17] = [
+const ELSEWHERE: [&str; 20] = [
     "9p",
     "afpfs",
     "afs",
@@ -33,13 +33,16 @@ const ELSEWHERE: [&str; 17] = [
     "drvfs",
     "fuse.rclone",
     "fuse.sshfs",
+    "fuse.vmhgfs-fuse",
     "macfuse",
     "nfs",
     "nfs4",
+    "prl_fs",
     "smb",
     "smb3",
     "smbfs",
     "vboxsf",
+    "virtiofs",
     "webdav",
 ];
 

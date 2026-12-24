@@ -293,10 +293,11 @@ fn run_there(
         let _ = writeln!(std::io::stderr().lock(), "{}", printable(line, LINE_MOST));
     };
     let words = ["sh".to_string(), "-c".to_string(), script(id, programs, names, words)];
-    let code = machine.run(&words, &mut |stream, bytes| match stream {
+    let mut on_text = |stream, bytes: &[u8]| match stream {
         Stream::Out => lines.push(bytes, |line| hear(env, &mut there, line, "machine")),
         Stream::Err => errors.push(bytes, &mut error),
-    })?;
+    };
+    let code = machine.run(&words, &mut on_text, &mut machine::ctrl_c())?;
     errors.finish(&mut error);
     lines.finish(|line| hear(env, &mut there, line, "machine"));
     if machine.interrupted() {

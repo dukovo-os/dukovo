@@ -19,7 +19,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use app_build::bundle::Kind;
-use app_build::cargo::Profile;
+use app_build::cargo::{Cargo, Profile};
 use app_build::project::Project;
 use app_build::stage::{self, Stage};
 use app_build::{Context, Error, Result};
@@ -131,9 +131,6 @@ pub struct Built {
 ///
 /// If the SDK cannot be had, or the app does not build.
 pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
-    let icons_of = |kit: &Path| {
-        ICONS.iter().fold(kit.to_path_buf(), |path, part| path.join(part)).join("icons")
-    };
     if project.bundle.kind == Kind::Files {
         let of_the_set = project.icon_path().is_some() && project.bundle.icon_file().is_none();
         let icons = if of_the_set {
@@ -151,6 +148,11 @@ pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
     let took = began.elapsed().as_secs_f32();
     let (icons, builds) = (icons_of(&ready.kit.folder), ready.cargo().folder());
     Ok(Built { program: Some(program), icons, builds, took, ready: Some(ready) })
+}
+
+/// The folder of the system's icons in `kit`, the SDK's package for Rust.
+fn icons_of(kit: &Path) -> PathBuf {
+    ICONS.iter().fold(kit.to_path_buf(), |path, part| path.join(part)).join("icons")
 }
 
 impl Built {
@@ -197,15 +199,93 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
                 &format!("{} {version} in {:.1} s", ready.package.name, built.took),
                 &[("name", json!(ready.package.name)), ("version", json!(version))],
             );
-            let mut cargo = ready.cargo().host("metadata");
-            Some(stage::licenses(&metadata(&mut cargo)?, &ready.package.name, &ready.kit.folder)?)
+            Some(licenses(&ready.cargo())?)
         }
         None => None,
     };
-    let (found, before) = built.look(env, &read)?;
+    make_folder(env, &read, built, licenses.as_deref(), purpose, &mut Vec::new())
+}
+
+/// The licenses of the crates the app of `cargo` is built from.
+fn licenses(cargo: &Cargo<'_>) -> Result<String> {
+    let metadata = metadata(&mut cargo.host("metadata"))?;
+    stage::licenses(&metadata, &cargo.package.name, &cargo.kit.folder)
+}
+
+/// The bundle's folder of an app that is built again as its files change
+/// (`dukovo run --watch`).
+#[derive(Debug)]
+pub struct Again {
+    app: app_watch::Project,
+    /// The SDK it is built with.
+    sdk: String,
+    /// The licenses of its crates, and the `Cargo.lock` they are of.
+    licenses: Option<(Vec<u8>, String)>,
+    /// What the check found the last time, which is not said again.
+    said: Vec<check::Finding>,
+}
+
+impl Again {
+    /// The folder of `app`, which is built with the SDK `sdk`.
+    #[must_use]
+    pub fn new(app: app_watch::Project, sdk: &str) -> Again {
+        Again { app, sdk: sdk.to_string(), licenses: None, said: Vec::new() }
+    }
+
+    /// Makes the bundle's folder of the app as its files are now, with
+    /// `program`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`stage_app`], and if the app wants another SDK by now.
+    pub fn stage(&mut self, env: &Env, program: &Path) -> Result<Staged> {
+        let read = check::of_project(&self.app.folder)?;
+        stop_on_errors(env, &read.findings, For::Run)?;
+        if let Some(project) = &read.project
+            && (project.bundle.sdk != self.sdk || project.bundle.kind == Kind::Files)
+        {
+            return Err(Error::new("bundle.toml has another SDK or kind of app by now")
+                .hint("Stop this with Ctrl+C and start it again."));
+        }
+        let cargo = self.app.cargo();
+        // The lock says each crate with its version, and is small.
+        let lock = std::fs::read(self.app.package.workspace.join("Cargo.lock"))
+            .context(|| "reading Cargo.lock".to_string())?;
+        if self.licenses.as_ref().is_none_or(|(of, _)| *of != lock) {
+            self.licenses = Some((lock, licenses(&cargo)?));
+        }
+        let built = Built {
+            program: Some(program.to_path_buf()),
+            icons: icons_of(&self.app.kit.folder),
+            builds: cargo.folder(),
+            took: 0.0,
+            ready: None,
+        };
+        let licenses = self.licenses.as_ref().map(|(_, text)| text.as_str());
+        make_folder(env, &read, built, licenses, For::Run, &mut self.said)
+    }
+}
+
+/// Makes the bundle's folder of the app `read`, as `purpose` names it, once
+/// it is `built`. What the check finds is said but for what is in `said`,
+/// which holds all of it then.
+fn make_folder(
+    env: &Env,
+    read: &check::Read,
+    built: Built,
+    licenses: Option<&str>,
+    purpose: For,
+    said: &mut Vec<check::Finding>,
+) -> Result<Staged> {
+    let Some(project) = &read.project else {
+        return Err(Error::new("the project cannot be read"));
+    };
+    let (found, before) = built.look(env, read)?;
     let findings = [read.findings.clone(), found].concat();
     stop_on_errors(env, &findings, purpose)?;
-    check::print(env, &findings);
+    let new: Vec<_> = findings.iter().filter(|finding| !said.contains(finding)).cloned().collect();
+    check::print(env, &new);
+    *said = findings;
     let out = built.builds.join(purpose.folder());
     let defaults = check::defaults();
     let what = Stage {
@@ -213,7 +293,7 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
         program: built.program.as_deref(),
         icons: &built.icons,
         defaults: &defaults,
-        licenses: licenses.as_deref(),
+        licenses,
     };
     // What the app offers was said by the check.
     let manifest = stage::stage(&what, &out, &|_| {})?;

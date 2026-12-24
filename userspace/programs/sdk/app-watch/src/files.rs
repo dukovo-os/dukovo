@@ -64,7 +64,9 @@ pub(crate) struct Change {
 /// What is followed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Followed {
-    /// Folders with all that is in them, but for what Git ignores.
+    /// Folders with all that is in them, but for what Git ignores. The
+    /// first has the project, which there is none without; the others may go
+    /// away, as a crate does that is moved.
     pub(crate) folders: Vec<PathBuf>,
     /// Files outside of those folders.
     pub(crate) files: Vec<PathBuf>,
@@ -77,7 +79,11 @@ pub(crate) struct Followed {
 #[derive(Debug, Default)]
 struct Walked {
     files: BTreeSet<PathBuf>,
+    /// Those of them that are in none of the folders, or that Git ignores.
+    named: BTreeSet<PathBuf>,
     folders: BTreeSet<PathBuf>,
+    /// Whether one of the followed folders is not there.
+    lacks_one: bool,
 }
 
 /// The followed files as they were at the last look.
@@ -85,28 +91,43 @@ struct Walked {
 pub(crate) struct Files {
     followed: Followed,
     held: BTreeMap<PathBuf, Held>,
+    /// Those that are held only since [`Followed::files`] names them.
+    named: BTreeSet<PathBuf>,
     folders: BTreeSet<PathBuf>,
+    lacks_a_folder: bool,
     looked: SystemTime,
 }
 
 impl Files {
     /// The files of `followed` as they are.
     pub(crate) fn new(followed: Followed) -> Result<Files> {
-        let (held, folders, looked) = (BTreeMap::new(), BTreeSet::new(), SystemTime::now());
-        let mut files = Files { followed, held, folders, looked };
+        let mut files = Files {
+            followed,
+            held: BTreeMap::new(),
+            named: BTreeSet::new(),
+            folders: BTreeSet::new(),
+            lacks_a_folder: false,
+            looked: SystemTime::now(),
+        };
         files.look()?;
         Ok(files)
     }
 
     /// Looks as [`Self::look`] does, and follows `followed` from here on. A
-    /// file that was not followed before is no change.
+    /// file that was not followed before is no change, and neither is one
+    /// that is not from now on.
     pub(crate) fn follow(&mut self, followed: Followed) -> Result<Vec<Change>> {
         // What changed of the files followed until now is told, and what
         // the others hold is learned.
         let known: BTreeSet<PathBuf> = self.held.keys().cloned().collect();
         let before = std::mem::replace(&mut self.followed, followed);
         let mut changes = self.look()?;
-        changes.retain(|change| known.contains(&change.path) || before.holds(&change.path));
+        let now = &self.followed;
+        changes.retain(|Change { path, .. }| {
+            // One that is named by itself from now on was met by no walk.
+            let was_met = before.holds(path) && !now.files.contains(path);
+            now.holds(path) && (known.contains(path) || was_met)
+        });
         Ok(changes)
     }
 
@@ -115,10 +136,22 @@ impl Files {
         &self.followed
     }
 
+    /// Whether the last look met `path` in one of the folders. It does not
+    /// where a link to a folder is on the way, or where Git ignores it.
+    pub(crate) fn met(&self, path: &Path) -> bool {
+        self.held.contains_key(path) && !self.named.contains(path)
+    }
+
     /// The folders the last look went through, whose notices say that the
     /// next one is worth it.
     pub(crate) fn folders(&self) -> &BTreeSet<PathBuf> {
         &self.folders
+    }
+
+    /// Whether a followed folder was not there at the last look. Nothing gives
+    /// notice when it comes back.
+    pub(crate) fn lacks_a_folder(&self) -> bool {
+        self.lacks_a_folder
     }
 
     /// Whether the sizes and times are not those of the last look, which
@@ -149,7 +182,10 @@ impl Files {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             let (size, written) = (meta.len(), meta.modified().ok());
             let same = before.filter(|before| {
-                let settled = written.is_some_and(|written| written + CLOCK_TICK < self.looked);
+                // Nothing can be added to the last time there is, which a
+                // file may have too.
+                let tick = written.and_then(|written| written.checked_add(CLOCK_TICK));
+                let settled = tick.is_some_and(|tick| tick < self.looked);
                 before.size == size && before.written == written && settled
             });
             let content = same.map_or_else(|| read(&path, size, written), |same| same.content);
@@ -171,7 +207,9 @@ impl Files {
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         self.held = held;
+        self.named = walked.named;
         self.folders = walked.folders;
+        self.lacks_a_folder = walked.lacks_one;
         self.looked = now;
         Ok(changes)
     }
@@ -184,23 +222,41 @@ impl Files {
     }
 }
 
+impl Walked {
+    /// Takes in the file `path`, which a link may be on the way to: what
+    /// changes behind one gives notice in the real folder of the file.
+    fn meet(&mut self, path: PathBuf) {
+        if path.ancestors().any(Path::is_symlink) {
+            let real = path.canonicalize().ok();
+            self.folders.extend(real.and_then(|real| real.parent().map(Into::into)));
+        }
+        self.files.insert(path);
+    }
+}
+
 impl Followed {
-    /// Whether `path` is one of the files, or below one of the folders.
+    /// Whether `path` is one of the files, or below one of the folders and
+    /// not passed over.
     pub(crate) fn holds(&self, path: &Path) -> bool {
-        self.files.iter().any(|file| file == path)
-            || self.folders.iter().any(|folder| path.starts_with(folder))
+        let is_in = |folders: &[PathBuf]| folders.iter().any(|folder| path.starts_with(folder));
+        self.files.iter().any(|file| file == path) || (is_in(&self.folders) && !is_in(&self.not))
     }
 
     /// The files and folders there are.
     fn walk(&self) -> Result<Walked> {
         let mut walked = Walked::default();
-        for folder in &self.folders {
+        for (number, folder) in self.folders.iter().enumerate() {
+            if number > 0 && !folder.is_dir() {
+                walked.lacks_one = true;
+                continue;
+            }
             self.walk_in(folder, &mut walked)?;
         }
         for file in &self.files {
             walked.folders.extend(file.parent().filter(|folder| folder.is_dir()).map(Into::into));
-            if file.is_file() {
-                walked.files.insert(file.clone());
+            if file.is_file() && !walked.files.contains(file) {
+                walked.named.insert(file.clone());
+                walked.meet(file.clone());
             }
         }
         Ok(walked)
@@ -231,8 +287,10 @@ impl Followed {
             let Some(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
                 walked.folders.insert(entry.into_path());
-            } else if kind.is_file() || entry.path().is_file() {
+            } else if kind.is_file() {
                 walked.files.insert(entry.into_path());
+            } else if entry.path().is_file() {
+                walked.meet(entry.into_path());
             }
             if walked.files.len() + walked.folders.len() > ENTRIES_MOST {
                 return Err(Error::new(format!(
@@ -392,6 +450,78 @@ mod tests {
         folder.write("Cargo.toml", "two");
         assert_eq!(names(&folder, &files.look().unwrap()), ["Cargo.toml", "part/lib.rs"]);
         assert!(files.folders().contains(folder.path()), "for the file in it");
+    }
+
+    #[test]
+    fn what_is_followed_no_more_is_no_change() {
+        let folder = Scratch::new("files-less");
+        folder.write("app/main.rs", "one");
+        folder.write("app/other/main.rs", "one");
+        folder.write("part/lib.rs", "one");
+        let folders = vec![folder.at("app"), folder.at("part")];
+        let mut files = Files::new(Followed { folders, ..Followed::default() }).unwrap();
+        folder.write("app/main.rs", "two");
+        fs::remove_file(folder.at("part/lib.rs")).unwrap();
+        let less = Followed {
+            folders: vec![folder.at("app")],
+            files: Vec::new(),
+            not: vec![folder.at("app/other")],
+        };
+        assert_eq!(names(&folder, &files.follow(less).unwrap()), ["app/main.rs"]);
+    }
+
+    #[test]
+    fn a_crates_folder_may_go_away_and_the_projects_own_may_not() {
+        let folder = Scratch::new("files-lack");
+        folder.write("app/main.rs", "one");
+        folder.write("part/lib.rs", "one");
+        let folders = vec![folder.at("app"), folder.at("part")];
+        let mut files = Files::new(Followed { folders, ..Followed::default() }).unwrap();
+        assert!(!files.lacks_a_folder());
+        fs::remove_dir_all(folder.at("part")).unwrap();
+        assert_eq!(names(&folder, &files.look().unwrap()), ["part/lib.rs"]);
+        assert!(files.lacks_a_folder());
+        fs::remove_dir_all(folder.at("app")).unwrap();
+        assert!(files.look().unwrap_err().message.starts_with("reading "));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_goes_through_no_link_and_a_linked_file_has_its_own_folder_followed() {
+        let folder = Scratch::new("files-links");
+        folder.write("app/main.rs", "");
+        folder.write("a/file.rs", "");
+        folder.write("b/more.rs", "");
+        std::os::unix::fs::symlink(folder.at("a/file.rs"), folder.at("app/file.rs")).unwrap();
+        std::os::unix::fs::symlink(folder.at("b"), folder.at("app/b")).unwrap();
+        let app = Followed { folders: vec![folder.at("app")], ..Followed::default() };
+        let mut files = Files::new(app.clone()).unwrap();
+        for (name, met) in [
+            ("app/main.rs", true),
+            ("app/file.rs", true),
+            ("app/b/more.rs", false),
+            ("a/file.rs", false),
+        ] {
+            assert_eq!(files.met(&folder.at(name)), met, "{name}");
+        }
+        assert_eq!(*files.folders(), [folder.at("a"), folder.at("app")].into());
+        let named = Followed { files: vec![folder.at("app/b/more.rs")], ..app };
+        assert_eq!(files.follow(named).unwrap(), [], "it is no new file");
+        assert!(files.folders().contains(&folder.at("b")));
+        assert!(!files.met(&folder.at("app/b/more.rs")), "it is followed by its name");
+        folder.write("b/more.rs", "two");
+        assert_eq!(names(&folder, &files.look().unwrap()), ["app/b/more.rs"]);
+    }
+
+    #[test]
+    fn a_file_may_have_the_last_time_there_is() {
+        let folder = Scratch::new("files-time");
+        folder.write("main.rs", "one");
+        let last = SystemTime::UNIX_EPOCH + Duration::from_secs(i64::MAX.unsigned_abs());
+        // Most file systems have a nearer one.
+        let _ = File::options().write(true).open(folder.at("main.rs")).unwrap().set_modified(last);
+        let mut files = Files::new(followed(&folder)).unwrap();
+        assert_eq!(files.look().unwrap(), []);
     }
 
     #[test]

@@ -124,12 +124,17 @@ pub(crate) fn lines(from: &mut dyn BufRead, mut heard: impl FnMut(&[u8])) -> io:
     }
 }
 
-/// Has `cmd` run in a process group of its own, with the programs it starts.
+/// Has `cmd` run in a process group of its own, with the programs it starts:
+/// Ctrl+C is for this one, which then ends them.
 fn in_a_group(cmd: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
-    #[cfg(not(unix))]
-    let _ = cmd;
+    #[cfg(windows)]
+    {
+        /// `CREATE_NEW_PROCESS_GROUP`.
+        const NEW_GROUP: u32 = 0x200;
+        std::os::windows::process::CommandExt::creation_flags(cmd, NEW_GROUP);
+    }
 }
 
 /// Ends `child` and the programs it started.
