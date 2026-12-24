@@ -135,6 +135,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        let _turn = self.turn.take();
         // A connection that is gone ends every object with it, so a
         // request that finds it gone says nothing more.
         if let Some(clock) = self.clock.take() {
