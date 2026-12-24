@@ -202,6 +202,14 @@ const KIND_NAMES: [(FileKind, &str); 13] = [
     (FileKind::Folder, "folder"),
 ];
 
+/// What a chooser calls `kind`.
+pub(crate) fn kind_name(kind: FileKind) -> Text {
+    match KIND_NAMES.iter().find(|(known, _)| *known == kind) {
+        Some((_, name)) => message(&format!("kind-{name}")),
+        None => Text::data(kind.id()),
+    }
+}
+
 /// The field under the list, but for a save's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
@@ -555,11 +563,7 @@ impl Chooser {
             return message("all-files");
         }
         let kind = at.checked_sub(1).and_then(|at| self.setup.kinds.get(at as usize));
-        let Some(kind) = kind else { return message("all-kinds") };
-        match KIND_NAMES.iter().find(|(known, _)| known == kind) {
-            Some((_, name)) => message(&format!("kind-{name}")),
-            None => Text::data(kind.id()),
-        }
+        kind.map_or_else(|| message("all-kinds"), |kind| kind_name(*kind))
     }
 
     /// The entry of `row`. A list may still ask about a row of the folder

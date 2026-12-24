@@ -8,6 +8,7 @@ use dukui_platform::{Button, PointerKind};
 
 use super::{Modifiers, TestApp};
 use crate::access::Role;
+use crate::clipboard::ClipboardData;
 use crate::drag::DropOperation;
 
 /// A press of the primary button, or its release.
@@ -70,6 +71,56 @@ impl TestApp {
         self.drop_at((-1.0, -1.0), Modifiers::NONE);
     }
 
+    /// Drags the element of role `from.0` named `from.1` onto another app,
+    /// which does `does` with it as far as the source allows it. Returns
+    /// what the other app could read, or none if the drag had nothing for
+    /// other apps.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`], for the element.
+    pub fn drag_to_another_app(
+        &mut self,
+        from: (Role, &str),
+        does: DropOperation,
+    ) -> Option<ClipboardData> {
+        self.start_drag(from, (0.0, 0.0), Modifiers::NONE);
+        let platform = self.engine_mut().host.platform_mut();
+        let effect = does.effect();
+        if !platform.dragged().is_some_and(|out| out.effects.contains(&effect)) {
+            platform.cancel_drag();
+        }
+        let offer = platform.let_go_elsewhere(effect);
+        self.button_down = false;
+        self.settle();
+        offer.map(|offer| ClipboardData::from_offer(&offer))
+    }
+
+    /// Drags `data` from another app onto the element of role `to.0` named
+    /// `to.1` with `modifiers` held, and lets go of it there. The other app
+    /// allows every operation. Returns the one that it is told of, or none
+    /// if nothing was dropped.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::click`], for the element.
+    pub fn drag_from_another_app(
+        &mut self,
+        data: &ClipboardData,
+        to: (Role, &str),
+        modifiers: Modifiers,
+    ) -> Option<DropOperation> {
+        let at = self.middle_of(to.0, to.1);
+        let effects = DropOperation::ALL.map(DropOperation::effect);
+        let platform = self.engine_mut().host.platform_mut();
+        let brought = platform.drag_in(data.offer(), &effects, false);
+        self.carry_drag(PointerKind::Move, at, modifiers);
+        self.settle();
+        self.carry_drag(primary(false), at, modifiers);
+        self.settle_work();
+        brought.finished().flatten().map(DropOperation::of)
+    }
+
     /// Presses the element of role `from.0` named `from.1` and drags it a
     /// little toward `end`, in the window's points, with `modifiers` held.
     pub(super) fn start_drag(&mut self, from: (Role, &str), end: (f64, f64), modifiers: Modifiers) {
@@ -106,23 +157,30 @@ impl TestApp {
     }
 
     /// The pointer does `kind` at `(x, y)`, in the driven window's points,
-    /// while the window server carries a drag of the app's, which it
-    /// moves over the window there or lets go of. The app then says what a
-    /// drop there does, which the next report follows.
-    pub(super) fn carry_drag(&mut self, kind: PointerKind, (x, y): (f64, f64)) {
+    /// with `modifiers` held, while the window server carries a drag of the
+    /// app's, which it moves over the window there or lets go of. The app
+    /// then says what a drop there does, which the next report follows.
+    pub(super) fn carry_drag(
+        &mut self,
+        kind: PointerKind,
+        (x, y): (f64, f64),
+        modifiers: Modifiers,
+    ) {
         let host = &mut self.engine_mut().host;
         let shown = host.shown();
         let over = shown
             .surface_at((x, y))
             .or_else(|| shown.holds((x, y)).then(|| (shown.window(), (0.0, 0.0))));
         let platform = host.platform_mut();
+        platform.drag_held(modifiers.platform());
         match (kind, over) {
             (PointerKind::Move, Some((window, (left, top)))) => {
                 platform.drag_to(window, (x - left, y - top));
             }
-            (PointerKind::Move, None) => platform.drag_off(),
+            (PointerKind::Move, None) | (PointerKind::Leave, _) => platform.drag_off(),
             (PointerKind::Button { button: Button::Primary, pressed: false }, _) => {
                 platform.let_go_drag();
+                self.button_down = false;
             }
             _ => {}
         }
@@ -186,10 +244,21 @@ impl TestApp {
         Some(in_points(self.engine().host.shown().tree().drop_highlight()?, text_size))
     }
 
-    /// The pointer's shape the window last asked for.
+    /// The pointer's shape: the one of what a drop does while the window
+    /// server carries a drag, and else what the window last asked for.
     #[cfg(test)]
     pub(crate) fn pointer_shape(&mut self) -> Option<dukui_platform::CursorShape> {
+        use dukui_platform::{CursorShape, DropEffect};
         let engine = self.engine();
+        let platform = engine.host.platform();
+        if platform.dragging().is_some() {
+            return Some(match platform.drop_effect() {
+                Some(DropEffect::Copy) => CursorShape::Copy,
+                Some(DropEffect::Move) => CursorShape::Move,
+                Some(DropEffect::Link) => CursorShape::Link,
+                None => CursorShape::NotAllowed,
+            });
+        }
         engine.host.platform().cursor(engine.window())
     }
 

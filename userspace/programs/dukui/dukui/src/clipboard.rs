@@ -26,10 +26,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dukui_platform::clipboard::Bytes;
 use dukui_platform::{Content, Offer};
+use window_protocols::drag::{FILES_KIND, FILES_TO_CHANGE};
 
-pub(crate) use exchange::{Calls, Exchange, Reading, ask, read, read_from};
+pub(crate) use exchange::{Calls, Exchange, Piped, Reading, ask, brought, read, read_from};
 
+use crate::file::service::{Service, or_said};
 use crate::file::uri::{escaped, path_of};
 use crate::{CommandState, FileRef, Text};
 
@@ -71,7 +74,8 @@ impl DataKind {
     }
 
     /// Every kind the clipboard holds.
-    const ALL: [DataKind; 4] = [DataKind::Text, DataKind::Rich, DataKind::Image, DataKind::Files];
+    pub(crate) const ALL: [DataKind; 4] =
+        [DataKind::Text, DataKind::Rich, DataKind::Image, DataKind::Files];
 
     /// The MIME types the kind is copied as and read from, the one that
     /// is read first leading.
@@ -81,9 +85,18 @@ impl DataKind {
             DataKind::Text => &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
             DataKind::Rich => &["text/html"],
             DataKind::Image => &["image/png"],
-            DataKind::Files => &["text/uri-list"],
+            DataKind::Files => &[URIS],
             DataKind::Own(_) => &[],
         }
+    }
+
+    /// The MIME types the kind is read from when another program holds it:
+    /// those it is copied as, and for files before them the ticket by which
+    /// docd(8) hands them over, which an app in a sandbox can use where a
+    /// path of another program's is of no use to it.
+    fn read_from(self) -> impl Iterator<Item = &'static str> {
+        let ticket = (self == DataKind::Files).then_some(FILES_KIND);
+        ticket.into_iter().chain(self.mimes().iter().copied())
     }
 
     /// Whether the data of this kind is text that must be valid UTF-8.
@@ -91,6 +104,9 @@ impl DataKind {
         matches!(self, DataKind::Text | DataKind::Rich | DataKind::Files)
     }
 }
+
+/// The MIME type of a list of files by their paths (RFC 2483).
+const URIS: &str = "text/uri-list";
 
 /// Whether two MIME types name the same kind: their case and the spaces
 /// between their parameters do not matter.
@@ -111,12 +127,24 @@ fn same_mime(one: &str, other: &str) -> bool {
 pub const SECRET_EXPIRY: Duration = Duration::from_secs(90);
 
 /// One kind of what is copied, in one MIME type.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct Part {
     kind: DataKind,
     mime: String,
     bytes: Arc<[u8]>,
+    /// The files that `bytes` lists, where they are known by more than their
+    /// paths.
+    files: Option<Arc<[FileRef]>>,
 }
+
+/// What it holds is in its bytes, the paths of files too.
+impl PartialEq for Part {
+    fn eq(&self, other: &Part) -> bool {
+        (self.kind, &self.mime, &self.bytes) == (other.kind, &other.mime, &other.bytes)
+    }
+}
+
+impl Eq for Part {}
 
 /// What `cx.copy` puts on the clipboard, and what `cx.paste` gets back:
 /// one or several kinds of the same thing, each readable by any app that
@@ -135,7 +163,10 @@ impl ClipboardData {
         let parts = kind
             .mimes()
             .iter()
-            .map(|mime| Part { kind, mime: (*mime).to_owned(), bytes: Arc::clone(&bytes) })
+            .map(|mime| {
+                let bytes = Arc::clone(&bytes);
+                Part { kind, mime: (*mime).to_owned(), bytes, files: None }
+            })
             .collect();
         ClipboardData { parts, sensitive: false, expires: None }
     }
@@ -162,16 +193,21 @@ impl ClipboardData {
     /// Files: ones the app was given, or its own by [`FileRef::at`].
     #[must_use]
     pub fn files(files: impl IntoIterator<Item = impl Into<FileRef>>) -> ClipboardData {
+        let files: Arc<[FileRef]> = files.into_iter().map(Into::into).collect();
         let mut list = Vec::new();
-        for file in files {
-            let path = file.into().path();
+        for file in &*files {
+            let path = file.path();
             list.extend_from_slice(b"file://");
             list.extend_from_slice(escaped(path.as_os_str().as_bytes()).as_bytes());
             // RFC 2483: each URI ends its line with a carriage return and
             // a line feed.
             list.extend_from_slice(b"\r\n");
         }
-        ClipboardData::of(DataKind::Files, list)
+        let mut data = ClipboardData::of(DataKind::Files, list);
+        for part in &mut data.parts {
+            part.files = Some(Arc::clone(&files));
+        }
+        data
     }
 
     /// A secret, such as a password a password manager's Copy Password
@@ -282,6 +318,10 @@ impl ClipboardData {
     /// call.
     #[must_use]
     pub fn as_files(&self) -> Option<Vec<FileRef>> {
+        let known = self.parts.iter().find(|part| part.kind == DataKind::Files);
+        if let Some(files) = known.and_then(|part| part.files.as_ref()) {
+            return Some(files.to_vec());
+        }
         let list = self.words_of(DataKind::Files)?;
         let uris = list.lines().filter(|line| !line.starts_with('#'));
         let paths = uris.filter_map(path_of);
@@ -290,11 +330,27 @@ impl ClipboardData {
 
     /// What the platform offers: each part as its MIME type.
     pub(crate) fn offer(&self) -> Offer {
-        let contents = self
-            .parts
-            .iter()
-            .map(|part| Content { mime: part.mime.clone(), bytes: part.bytes.to_vec() })
-            .collect();
+        self.offer_through(None, false)
+    }
+
+    /// [`ClipboardData::offer`], with files through `service` too if there
+    /// is one, by a ticket that is made for each program that reads them.
+    /// What is `dragged` can be asked for to be changed as well, which
+    /// windowd does as the person has it.
+    pub(crate) fn offer_through(&self, service: Option<&Arc<Service>>, dragged: bool) -> Offer {
+        let mut contents = Vec::new();
+        for part in &self.parts {
+            if let (Some(service), Some(files)) = (service, &part.files) {
+                let ticket = |mime: &str, change| Content {
+                    mime: mime.to_owned(),
+                    bytes: ticket_of(service, files, change),
+                };
+                contents.push(ticket(FILES_KIND, false));
+                contents.extend(dragged.then(|| ticket(FILES_TO_CHANGE, true)));
+            }
+            let bytes = Bytes::Held(Arc::clone(&part.bytes));
+            contents.push(Content { mime: part.mime.clone(), bytes });
+        }
         Offer { contents, sensitive: self.sensitive }
     }
 
@@ -308,8 +364,8 @@ impl ClipboardData {
                 .into_iter()
                 .find(|kind| kind.mimes().iter().any(|mime| same_mime(mime, &content.mime)));
             if let Some(kind) = kind {
-                let bytes = Arc::from(content.bytes.as_slice());
-                parts.push(Part { kind, mime: content.mime.clone(), bytes });
+                let bytes = content.bytes.get();
+                parts.push(Part { kind, mime: content.mime.clone(), bytes, files: None });
             }
         }
         ClipboardData { parts, sensitive: offer.sensitive, expires: None }
@@ -344,9 +400,18 @@ impl ClipboardData {
         if kind.is_text() && std::str::from_utf8(&bytes).is_err() {
             return Err(PasteError::Unreadable);
         }
-        let part = Part { kind, mime, bytes: bytes.into() };
+        let part = Part { kind, mime, bytes: bytes.into(), files: None };
         Ok(ClipboardData { parts: vec![part], sensitive: false, expires: None })
     }
+}
+
+/// A ticket for `files`, made by `service` for each program that reads it.
+fn ticket_of(service: &Arc<Service>, files: &Arc<[FileRef]>, change: bool) -> Bytes {
+    let (service, files) = (Arc::clone(service), Arc::clone(files));
+    Bytes::Made(Arc::new(move || {
+        let ticket = or_said("files are not handed over", service.ticket(&files, change));
+        ticket.map_or_default(String::into_bytes)
+    }))
 }
 
 /// What it prints leaves out the bytes, which may be a password.
@@ -403,7 +468,7 @@ pub(crate) fn hold(mimes: Vec<String>) {
 /// from, in the order of `asked`, with that type as `held` spells it.
 pub(crate) fn pick(held: &[String], asked: &[DataKind]) -> Option<(DataKind, String)> {
     asked.iter().find_map(|kind| {
-        let mime = kind.mimes().iter().find_map(|mime| held.iter().find(|h| same_mime(h, mime)))?;
+        let mime = kind.read_from().find_map(|mime| held.iter().find(|h| same_mime(h, mime)))?;
         Some((*kind, mime.clone()))
     })
 }

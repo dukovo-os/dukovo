@@ -229,7 +229,8 @@ fn with_window() -> (World, App, WindowId) {
 
 /// What the app selects: `text`, in the kinds a test program reads.
 fn selected(text: &str) -> Offer {
-    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec() };
+    let kind =
+        |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec().into() };
     Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
 }
 

@@ -1820,6 +1820,7 @@ dependencies = [
  "dukui-text",
  "dukui-tokens",
  "encoding_rs",
+ "file-work",
  "fixed_decimal",
  "fluent-bundle 0.16.0",
  "fluent-langneg",

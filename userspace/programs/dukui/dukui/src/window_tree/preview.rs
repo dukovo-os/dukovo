@@ -17,12 +17,21 @@
 //! scene after its content. Either way it is under the surfaces the
 //! window's popups are drawn on, so a menu opened during the drag stays
 //! above it.
+//!
+//! Over another program's windows the window server draws the picture, from
+//! the pixels made here ([`WindowTree::drag_picture`]). It draws the picture
+//! of a drag that another program started over this one's too: only the
+//! caption and the ring are the window's then, beside the place where the
+//! picture lies ([`WindowTree::set_drag_beside`]).
 
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
+use dukui_platform::DragPicture;
 use dukui_render::geometry::{Circle, Path, Point, Rect, Size, Transform, Vector};
+use dukui_render::scene::Scene;
 use dukui_render::stroke::{Cap, StrokeStyle};
+use dukui_render::tiles::{Order, Pixels, Renderer};
 use dukui_tokens::Token;
 
 use super::env::{Direction, Inherited};
@@ -30,7 +39,7 @@ use super::pass::{self, Pass};
 use super::{WindowTree, paint};
 use crate::drag::caption;
 use crate::element::Node;
-use crate::render::Painter;
+use crate::render::{FrameWorkers, Painter};
 use crate::widget::Constraints;
 
 /// How opaque the preview is where it shows the rows themselves.
@@ -62,9 +71,15 @@ const RING_PAST: f64 = 34.0;
 /// as wide as the window keeps its ring where the person looks.
 const RING_NEAR: f64 = 62.0;
 
+/// How far from the pointer the picture reaches at most that other programs'
+/// windows show, so a row as wide as the screen has a small one.
+const PICTURE_REACH: f64 = 480.0;
+
 /// A preview under way.
 pub(super) struct Preview {
-    tree: WindowTree,
+    /// The picture, unless the window server draws it.
+    tree: Option<WindowTree>,
+    size: Size,
     /// Where its corner is, in the window.
     at: Point,
     /// Where the pointer is from its corner.
@@ -100,11 +115,32 @@ pub(crate) struct Caption {
 impl Preview {
     /// Where the picture is, in the window.
     fn picture(&self) -> Rect {
-        Rect::new(self.at, self.tree.size)
+        Rect::new(self.at, self.size)
     }
 
     fn pointer(&self) -> Point {
         Point::new(self.at.x + self.grab.x, self.at.y + self.grab.y)
+    }
+
+    /// Where `count` goes, at the end of the picture's top.
+    fn count_place(&self, count: &Beside, reads: Direction) -> Rect {
+        let picture = self.picture();
+        let x = match reads {
+            Direction::LeftToRight => picture.right() + PAST_CORNER.x - count.size.width,
+            Direction::RightToLeft => picture.left() - PAST_CORNER.x,
+        };
+        Rect::new(Point::new(x, picture.top() - PAST_CORNER.y), count.size)
+    }
+
+    /// Draws the picture into `painter`, with how many are in hand.
+    fn paint(&self, reads: Direction, painter: &mut Painter<'_>) {
+        if let Some(tree) = &self.tree {
+            let opacity = if self.made { 1.0 } else { OPACITY };
+            painter.opacity(opacity, |painter| tree.paint_at(self.at, painter));
+        }
+        if let Some(count) = &self.count {
+            count.tree.paint_at(self.count_place(count, reads).origin, painter);
+        }
     }
 }
 
@@ -177,7 +213,8 @@ impl WindowTree {
         let size = size.unwrap_or_else(|| tree.natural_size(Constraints::loose(self.size)));
         tree.layout(size);
         self.preview = Some(Box::new(Preview {
-            tree,
+            tree: Some(tree),
+            size,
             at,
             grab: Point::default(),
             count: None,
@@ -187,6 +224,61 @@ impl WindowTree {
         }));
         self.repaint_over();
         size
+    }
+
+    /// Has the caption and the ring stand beside a picture of the size `size`
+    /// with its corner at `at` in the window, `grab` from the pointer, which
+    /// the window server draws.
+    pub(crate) fn set_drag_beside(&mut self, size: Size, at: Point, grab: Point) {
+        match &mut self.preview {
+            Some(preview) if preview.tree.is_none() => {
+                (preview.size, preview.at, preview.grab) = (size, at, grab);
+            }
+            shown => {
+                *shown = Some(Box::new(Preview {
+                    tree: None,
+                    size,
+                    at,
+                    grab,
+                    count: None,
+                    made: false,
+                    caption: None,
+                    ring: None,
+                }));
+            }
+        }
+        self.repaint_over();
+    }
+
+    /// The preview as the window server shows it over other programs'
+    /// windows.
+    pub(crate) fn drag_picture(&self) -> Option<DragPicture> {
+        let preview = self.preview.as_ref()?;
+        let reads = Inherited::root(&self.env).direction;
+        let around = Vector::new(PICTURE_REACH, PICTURE_REACH);
+        let near = Rect::from_points(preview.pointer() - around, preview.pointer() + around);
+        let picture = preview.picture();
+        let whole = match &preview.count {
+            // A point more, for the line around the count.
+            Some(count) => picture.union(&preview.count_place(count, reads).outset(1.0)),
+            None => picture,
+        };
+        let place = whole.intersect(&near)?;
+        let scale = self.env.device_scale();
+        let pixels = |points: f64| (points * scale).ceil().clamp(1.0, f64::from(u16::MAX)) as u16;
+        let (width, height) = (pixels(place.width()), pixels(place.height()));
+        let stride = usize::from(width) * 4;
+        let mut data = vec![0; stride * usize::from(height)];
+        let mut scene = Scene::new(scale);
+        let mut painter = Painter::new(&mut scene, Rect::new(Point::default(), place.size));
+        let to_corner = Vector::new(-place.left(), -place.top());
+        painter.transform(Transform::translate(to_corner), |painter| preview.paint(reads, painter));
+        let mut target = Pixels::new(&mut data, width, height, stride)?.with_order(Order::Bgra);
+        Renderer::new().draw(&scene, &mut target, None, &FrameWorkers);
+        let text_size = self.env.text_size;
+        let corner = place.origin - preview.pointer();
+        let corner = (corner.x * text_size, corner.y * text_size);
+        Some(DragPicture { width, height, scale: self.env.scale, pixels: data, corner })
     }
 
     /// Says where the pointer is from the preview's corner, and that
@@ -288,7 +380,14 @@ impl WindowTree {
     #[cfg(test)]
     pub(crate) fn drag_preview(&self) -> Option<dukui_render::geometry::Rect> {
         let preview = self.preview.as_ref()?;
-        Some(dukui_render::geometry::Rect::new(preview.at, preview.tree.size))
+        preview.tree.is_some().then(|| preview.picture())
+    }
+
+    /// Where the picture is that the window server draws, for a test.
+    #[cfg(test)]
+    pub(crate) fn drag_beside(&self) -> Option<Rect> {
+        let preview = self.preview.as_ref()?;
+        preview.tree.is_none().then(|| preview.picture())
     }
 
     /// The drop highlight, in the window, if one shows, for a test.
@@ -338,17 +437,9 @@ impl WindowTree {
     /// it.
     pub(super) fn paint_preview(&self, painter: &mut Painter<'_>) {
         let Some(preview) = &self.preview else { return };
-        let opacity = if preview.made { 1.0 } else { OPACITY };
-        painter.opacity(opacity, |painter| preview.tree.paint_at(preview.at, painter));
         let reads = Inherited::root(&self.env).direction;
+        preview.paint(reads, painter);
         let picture = preview.picture();
-        if let Some(count) = &preview.count {
-            let x = match reads {
-                Direction::LeftToRight => picture.right() + PAST_CORNER.x - count.size.width,
-                Direction::RightToLeft => picture.left() - PAST_CORNER.x,
-            };
-            count.tree.paint_at(Point::new(x, picture.top() - PAST_CORNER.y), painter);
-        }
         if let Some((_, words)) = &preview.caption {
             let around = (picture, preview.pointer());
             words.tree.paint_at(caption_place(self.size, around, words.size, reads), painter);

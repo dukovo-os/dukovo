@@ -108,7 +108,12 @@ impl Component for Shelf {
             text(Text::verbatim("Photo")).drag(|_: &Shelf| {
                 DragData::text("sunset").operations(&[DropOperation::Copy]).on_done(Desk::Done)
             }),
-            text(Text::verbatim("Frame")).drop(&[DataKind::Text], Desk::Frame),
+            // Of no use to another program, so it stays with the app.
+            text(Text::verbatim("Card")).drag(|_: &Shelf| {
+                DragData::own(7_u32).operations(&[DropOperation::Copy]).on_done(Desk::Done)
+            }),
+            text(Text::verbatim("Frame"))
+                .drop(&[DataKind::Text, DataKind::own::<u32>()], Desk::Frame),
         ]
         .into_element()
     }
@@ -677,14 +682,15 @@ fn a_window_behind_its_modal_dialog_takes_no_drop() {
 
 #[test]
 fn a_window_that_opens_during_a_drag_can_take_it() {
+    const CARD: (Role, &str) = (Role::Label, "Card");
     let mut app = shelf();
-    app.start_drag(PHOTO, (0.0, 0.0), Modifiers::NONE);
+    app.start_drag(CARD, (0.0, 0.0), Modifiers::NONE);
     app.settle();
     assert_eq!(app.engine().host.platform().dragging(), None, "the app has one window open");
     app.press("Ctrl+Shift+N");
     assert_eq!(app.windows(), 2);
     let _ = app.window(0);
-    point_at(&mut app, PHOTO);
+    point_at(&mut app, CARD);
     assert!(app.engine().host.platform().dragging().is_some());
     let _ = app.window(1);
     ran();

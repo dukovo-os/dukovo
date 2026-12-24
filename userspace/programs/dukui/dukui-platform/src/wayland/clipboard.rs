@@ -14,16 +14,9 @@
 //! dispatching, through one lock that is never held while a message is
 //! waited for.
 //!
-//! A drag of the app's ([`Data::start_drag`]) offers one private kind,
-//! [`DRAG_KIND`], whose data is never read: windowd lets the drag over
-//! the app's own windows alone, and the app resolves the drop itself.
-//! The drag starts from the last press of a pointer's button, which the
-//! window server holds the pointer for; the device's enter, motion,
-//! leave and drop over the app's windows become [`Event::Drag`], and the
-//! source's end [`Event::DragEnded`]. Any other offer of a drag is let
-//! go as it enters. When a copy does not reach other programs, look at
-//! `WAYLAND_DEBUG=1` for the `set_selection` and the serial it carried;
-//! when a drag ends as it starts, at the `start_drag` and its serial.
+//! The device also tells of drags, which are in [`super::drag`]. When a copy
+//! does not reach other programs, look at `WAYLAND_DEBUG=1` for the
+//! `set_selection` and the serial it carried.
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -31,22 +24,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::{wl_data_device, wl_data_device_manager, wl_data_offer};
-use wayland_client::protocol::{wl_data_source, wl_seat, wl_surface};
+use wayland_client::protocol::{wl_data_source, wl_seat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 
 use super::primary::Input;
-use super::window::refused;
 use super::{Told, gone};
 use crate::clipboard::{self, Clipboard, Offer};
-use crate::{DragEvent, DropEffect, Event, PlatformError, WindowId};
+use crate::{Event, PlatformError};
 
 /// The version of `wl_data_device_manager` the app binds: the lowest that
 /// has everything used here is 1; 3 is what windowd's smithay offers.
 pub(super) const MANAGER_VERSION: u32 = 3;
-
-/// The one kind of data a drag of the app's offers. The drop is resolved
-/// inside the app, so nothing reads it.
-pub(super) const DRAG_KIND: &str = "application/x-dukovo-drag";
 
 /// What the clipboard's objects heard, and what the handle needs to
 /// speak for them.
@@ -63,42 +51,29 @@ pub(super) struct Held {
     source: Option<(wl_data_source::WlDataSource, Arc<Offer>)>,
     /// The serial of the last key or button press in the app's windows.
     serial: Option<u32>,
-    /// The serial of the last press of a pointer's button, which a drag
-    /// starts from.
-    button_serial: Option<u32>,
-    /// The source of the app's drag, while one runs.
-    drag: Option<wl_data_source::WlDataSource>,
-    /// The window of the app's the drag is over, while it is over one.
-    over: Option<Over>,
-    /// The drag was dropped: the leave that follows the drop is none of
-    /// the app's.
-    dropped: bool,
 }
 
-/// The window a drag of the app's is over, and its offer.
-#[derive(Debug)]
-struct Over {
-    window: WindowId,
-    offer: wl_data_offer::WlDataOffer,
-    /// The serial of the enter, which each acceptance names.
-    serial: u32,
-    /// What the app last said a drop there does.
-    effect: Option<DropEffect>,
-    /// Where on the window the drag was last told to be.
-    at: (f64, f64),
-}
-
-/// The kinds an offer has told so far, kept in the object.
+/// What an offer has told so far, kept in the object: its kinds, and for a
+/// drag what its program lets a drop do.
 #[derive(Debug, Default)]
-pub(super) struct Kinds(Mutex<Vec<String>>);
+pub(super) struct Kinds {
+    kinds: Mutex<Vec<String>>,
+    actions: Mutex<Option<DndAction>>,
+}
 
 impl Kinds {
     pub(super) fn push(&self, kind: String) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(kind);
+        self.kinds.lock().unwrap_or_else(PoisonError::into_inner).push(kind);
     }
 
     pub(super) fn all(&self) -> Vec<String> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.kinds.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// What a drop may do, which a program of before version 3 of the
+    /// protocol does not say.
+    pub(super) fn actions(&self) -> Option<DndAction> {
+        *self.actions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -136,58 +111,17 @@ impl Data {
         held.queue = Some(queue.clone());
     }
 
-    /// Starts a drag from `surface`, a window's, with the last press of a
-    /// pointer's button.
-    pub(super) fn start_drag(&self, surface: &wl_surface::WlSurface) -> Result<(), PlatformError> {
-        let mut held = locked(&self.shared);
-        let held = &mut *held;
-        let (Some(manager), Some(device), Some(queue)) = (&held.manager, &held.device, &held.queue)
-        else {
-            return Err(PlatformError::Lacks("wl_data_device_manager"));
-        };
-        if held.drag.is_some() {
-            return Err(refused("a drag of the app's runs already"));
-        }
-        let source = manager.create_data_source(queue, ());
-        source.offer(DRAG_KIND.to_owned());
-        source.set_actions(DndAction::Copy | DndAction::Move);
-        // With no press at all, the serial is one no event had, and the
-        // window server ends the drag as it starts.
-        device.start_drag(Some(&source), surface, None, held.button_serial.unwrap_or(0));
-        held.drag = Some(source);
-        held.dropped = false;
-        Ok(())
-    }
-
-    /// Says what a drop of the app's drag does where it is. Returns
-    /// whether the window server was told: not of what it knows, nor of a
-    /// drag over none of the app's windows.
-    pub(super) fn set_drop(&self, effect: Option<DropEffect>) -> bool {
-        let mut held = locked(&self.shared);
-        let Some(over) = held.over.as_mut().filter(|over| over.effect != effect) else {
-            return false;
-        };
-        over.effect = effect;
-        let action = match effect {
-            Some(DropEffect::Move) => DndAction::Move,
-            Some(DropEffect::Copy | DropEffect::Link) => DndAction::Copy,
-            None => DndAction::empty(),
-        };
-        over.offer.accept(over.serial, effect.map(|_| DRAG_KIND.to_owned()));
-        over.offer.set_actions(action, action);
-        true
-    }
-
-    /// Ends the app's drag with nothing dropped.
-    pub(super) fn end_drag(&self) {
-        let mut held = locked(&self.shared);
-        // The window server cancels a drag whose source goes.
-        if let Some(source) = held.drag.take() {
-            source.destroy();
-        }
-        if let Some(over) = held.over.take() {
-            over.offer.destroy();
-        }
+    /// What a drag is started with: a new source's manager, and the device
+    /// and the queue that its events come by.
+    pub(super) fn starts(
+        &self,
+    ) -> Option<(
+        wl_data_device_manager::WlDataDeviceManager,
+        wl_data_device::WlDataDevice,
+        QueueHandle<Told>,
+    )> {
+        let held = locked(&self.shared);
+        Some((held.manager.clone()?, held.device.clone()?, held.queue.clone()?))
     }
 }
 
@@ -197,12 +131,10 @@ impl Told {
     /// selection to the last press or release ([`super::primary`]).
     pub(super) fn note_input(&mut self, serial: u32, input: Input, pressed: bool) {
         if pressed {
-            let mut held = locked(&self.data.shared);
-            held.serial = Some(serial);
+            locked(&self.data.shared).serial = Some(serial);
             if matches!(input, Input::Button(_)) {
-                held.button_serial = Some(serial);
+                self.drags.pressed(serial);
             }
-            drop(held);
             self.pressed = Some(serial);
         }
         self.primary.note_input(serial, input, pressed);
@@ -260,6 +192,11 @@ impl Clipboard for WaylandClipboard {
         let _ = flush(&self.connection);
     }
 
+    fn is_own(&self) -> bool {
+        // The window server cancels it once something else is there.
+        locked(&self.held).source.is_some()
+    }
+
     fn kinds(&self) -> Vec<String> {
         locked(&self.held).kinds.clone()
     }
@@ -302,7 +239,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
         _device: &wl_data_device::WlDataDevice,
         event: wl_data_device::Event,
         (): &(),
-        _connection: &Connection,
+        connection: &Connection,
         _handle: &QueueHandle<Told>,
     ) {
         match event {
@@ -316,54 +253,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Told {
                 drop(held);
                 told.events.push_back(Event::Clipboard(kinds));
             }
-            wl_data_device::Event::Enter { serial, surface, x, y, id: Some(offer) } => {
-                let window = surface.data::<WindowId>().copied();
-                let mut held = locked(&told.data.shared);
-                let (Some(window), true) = (window, held.drag.is_some()) else {
-                    // A drag the app did not start is none of its own.
-                    return offer.destroy();
-                };
-                // Nothing is taken until the app says what a drop does.
-                let over = Over { window, offer, serial, at: (x, y), effect: None };
-                if let Some(before) = held.over.replace(over) {
-                    before.offer.destroy();
-                }
-                told.events.push_back(Event::Drag { window, event: DragEvent::Enter { x, y } });
-            }
-            wl_data_device::Event::Motion { x, y, .. } => {
-                let mut held = locked(&told.data.shared);
-                let Some(over) = held.over.as_mut() else { return };
-                over.at = (x, y);
-                let event = DragEvent::Motion { x, y };
-                told.events.push_back(Event::Drag { window: over.window, event });
-            }
-            wl_data_device::Event::Leave => {
-                let mut held = locked(&told.data.shared);
-                if let Some(over) = held.over.take() {
-                    over.offer.destroy();
-                    let event = DragEvent::Leave;
-                    told.events.push_back(Event::Drag { window: over.window, event });
-                }
-            }
-            wl_data_device::Event::Drop => {
-                let mut held = locked(&told.data.shared);
-                let Some(over) = held.over.take() else { return };
-                held.dropped = true;
-                // The data is never read, so the app finishes at once. A
-                // drop let go as the app said that it does nothing after
-                // all took nothing, which the offer's end says: to finish
-                // it is an error that ends the connection.
-                if over.effect.is_some() {
-                    over.offer.finish();
-                }
-                over.offer.destroy();
-                let (x, y) = over.at;
-                told.events.push_back(Event::Drag {
-                    window: over.window,
-                    event: DragEvent::Drop { x, y },
-                });
-            }
-            _ => {}
+            other => told.drag_told(other, connection),
         }
     }
 
@@ -381,8 +271,13 @@ impl Dispatch<wl_data_offer::WlDataOffer, Kinds> for Told {
         _connection: &Connection,
         _handle: &QueueHandle<Told>,
     ) {
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            kinds.push(mime_type);
+        match event {
+            wl_data_offer::Event::Offer { mime_type } => kinds.push(mime_type),
+            wl_data_offer::Event::SourceActions { source_actions } => {
+                let actions = source_actions.into_result().ok();
+                *kinds.actions.lock().unwrap_or_else(PoisonError::into_inner) = actions;
+            }
+            _ => {}
         }
     }
 }
@@ -397,22 +292,13 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
         _handle: &QueueHandle<Told>,
     ) {
         let mut held = locked(&told.data.shared);
-        if held.drag.as_ref().is_some_and(|drag| drag.id() == source.id()) {
-            if let Some(dropped) = drag_ended(&event, held.dropped) {
-                held.drag = None;
-                source.destroy();
-                told.events.push_back(Event::DragEnded { dropped });
-            }
-            // A drag's kind is never read: `send`'s pipe closes with it.
-            return;
-        }
         let ours = held.source.as_ref().filter(|(current, _)| current.id() == source.id());
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 // A kind that is not held, or a source that is no longer
                 // the app's, is answered by closing the pipe, which is an
                 // empty read.
-                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type).map(Arc::from));
+                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
                     let _ = clipboard::serve(fd, bytes);
@@ -429,19 +315,8 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
     }
 }
 
-/// Whether `event` of the drag's source ends the drag, and if so whether
-/// it was dropped: the window server ends a drag the app's window took
-/// with `dnd_finished`, and any other with `cancelled`.
-fn drag_ended(event: &wl_data_source::Event, dropped: bool) -> Option<bool> {
-    match event {
-        wl_data_source::Event::DndFinished => Some(dropped),
-        wl_data_source::Event::Cancelled => Some(false),
-        _ => None,
-    }
-}
-
 /// The kinds a `wl_data_offer` told.
-fn kinds_of(offer: &wl_data_offer::WlDataOffer) -> Vec<String> {
+pub(super) fn kinds_of(offer: &wl_data_offer::WlDataOffer) -> Vec<String> {
     offer.data::<Kinds>().map_or_default(Kinds::all)
 }
 
@@ -467,26 +342,6 @@ mod tests {
         assert!(clipboard.kinds().is_empty());
         assert!(clipboard.receive("text/plain").is_err());
         clipboard.clear();
-    }
-
-    #[test]
-    fn a_drag_starts_from_the_last_press_of_a_button_and_not_of_a_key() {
-        let mut told = Told::default();
-        told.note_input(41, Input::Button(0x110), true);
-        told.note_input(42, Input::Key(30), true);
-        told.note_input(43, Input::Button(0x110), false);
-        assert_eq!(locked(&told.data.shared).button_serial, Some(41));
-        assert_eq!(told.pressed, Some(42));
-    }
-
-    #[test]
-    fn a_drag_ends_dropped_only_when_finished_after_a_drop() {
-        let finished = wl_data_source::Event::DndFinished;
-        let cancelled = wl_data_source::Event::Cancelled;
-        assert_eq!(drag_ended(&finished, true), Some(true));
-        assert_eq!(drag_ended(&cancelled, true), Some(false));
-        assert_eq!(drag_ended(&cancelled, false), Some(false));
-        assert_eq!(drag_ended(&wl_data_source::Event::DndDropPerformed, true), None);
     }
 
     #[test]

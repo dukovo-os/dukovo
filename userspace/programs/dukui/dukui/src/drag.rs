@@ -30,11 +30,14 @@ use std::sync::Arc;
 
 pub use stack::drag_stack;
 
+use dukui_platform::{DropEffect, Offer};
+
 use crate::clipboard::ClipboardData;
 pub use crate::clipboard::{DataKind, OwnKind};
 use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
+use crate::file::service::Service;
 use crate::key::ElementKey;
 use crate::layout::{Point, Rect};
 use crate::{CommandArg, Commands, Component, FileRef, Text, Uses};
@@ -54,13 +57,41 @@ impl DropOperation {
     /// Every operation, in the order a drop without modifiers prefers.
     pub(crate) const ALL: [DropOperation; 3] =
         [DropOperation::Move, DropOperation::Copy, DropOperation::Link];
+
+    /// The operation as the window server has it.
+    pub(crate) fn effect(self) -> DropEffect {
+        match self {
+            DropOperation::Copy => DropEffect::Copy,
+            DropOperation::Move => DropEffect::Move,
+            DropOperation::Link => DropEffect::Link,
+        }
+    }
+
+    /// What the window server says that a drop does.
+    pub(crate) fn of(effect: DropEffect) -> DropOperation {
+        match effect {
+            DropEffect::Copy => DropOperation::Copy,
+            DropEffect::Move => DropOperation::Move,
+            DropEffect::Link => DropOperation::Link,
+        }
+    }
 }
 
 /// A value of the app's own that a drag carries.
 type OwnValue = Arc<dyn Any + Send + Sync>;
 
 /// Bytes a drag offers that a task makes only once a drop takes them.
-type LaterTask = Box<dyn FnOnce() -> io::Result<ClipboardData> + Send>;
+type LaterTask = Box<dyn FnOnce(&Wanted) -> io::Result<ClipboardData> + Send>;
+
+/// What a drop takes of the data that is made for it.
+pub(crate) struct Wanted {
+    pub(crate) kinds: Vec<DataKind>,
+    /// Whether the person let files be changed too, by holding Alt.
+    pub(crate) change: bool,
+}
+
+/// Tells the program that the drag came from how it ended.
+type Teller = Box<dyn FnOnce(Option<DropOperation>)>;
 
 /// The command `on_done` makes for the source.
 type DoneMaker = Box<dyn FnOnce(Option<DropOperation>) -> Box<dyn AnyCommand>>;
@@ -76,6 +107,8 @@ pub struct DragData {
     operations: Vec<DropOperation>,
     count: Option<usize>,
     on_done: Option<DoneMaker>,
+    /// What another program that the drag came from is told.
+    tell: Option<Teller>,
 }
 
 impl DragData {
@@ -87,7 +120,23 @@ impl DragData {
             operations: DropOperation::ALL.to_vec(),
             count: None,
             on_done: None,
+            tell: None,
         }
+    }
+
+    /// What another program drags: `kinds`, which `read` reads once they
+    /// were dropped, with the `operations` that it allows. It hears how the
+    /// drag ended through `tell`.
+    pub(crate) fn brought(
+        (kinds, operations): (Vec<DataKind>, Vec<DropOperation>),
+        read: impl FnOnce(&Wanted) -> io::Result<ClipboardData> + Send + 'static,
+        tell: impl FnOnce(Option<DropOperation>) + 'static,
+    ) -> DragData {
+        let mut data = DragData::of(None);
+        data.later = Some((kinds, Box::new(read)));
+        data.operations = operations;
+        data.tell = Some(Box::new(tell));
+        data
     }
 
     /// Nothing that a target takes: rows on their way to another place in
@@ -146,14 +195,15 @@ impl DragData {
     /// Offers `kinds` whose bytes `task` makes on the blocking pool only
     /// once a target takes one of them, as a file that must be downloaded
     /// or exported first: a drag that is canceled makes nothing. An error
-    /// fails the drop, which the reader and the log say.
+    /// fails the drop, which the reader and the log say. Another app is not
+    /// offered them.
     #[must_use]
     pub fn later(
         kinds: &[DataKind],
         task: impl FnOnce() -> io::Result<ClipboardData> + Send + 'static,
     ) -> DragData {
         let mut data = DragData::of(None);
-        data.later = Some((kinds.to_vec(), Box::new(task)));
+        data.later = Some((kinds.to_vec(), Box::new(move |_: &Wanted| task())));
         data
     }
 
@@ -178,6 +228,7 @@ impl DragData {
         self.operations.retain(|operation| other.operations.contains(operation));
         self.count = self.count.or(other.count);
         self.on_done = self.on_done.or(other.on_done);
+        self.tell = self.tell.or(other.tell);
         self
     }
 
@@ -199,7 +250,9 @@ impl DragData {
     /// Sends the source the command `make` builds when the drag ends: with
     /// the operation the target performed, or `None` when nothing was
     /// dropped, so a move removes its originals once, and only once, they
-    /// have arrived. `C` is the source component's command.
+    /// have arrived. Files dropped on another app always end as a copy:
+    /// what moves them there took them away itself. `C` is the source
+    /// component's command.
     #[must_use]
     pub fn on_done<C: Commands>(
         mut self,
@@ -207,6 +260,12 @@ impl DragData {
     ) -> DragData {
         self.on_done = Some(Box::new(move |operation| Box::new(make(operation))));
         self
+    }
+
+    /// What other programs can read of it, files through `service` too if
+    /// there is one: neither the app's own values nor what is made later.
+    pub(crate) fn offer(&self, service: Option<&Arc<Service>>) -> Offer {
+        self.shared.as_ref().map_or_default(|shared| shared.offer_through(service, true))
     }
 
     /// The kinds offered, in the order given.
@@ -238,15 +297,19 @@ impl DragData {
     /// A drag that holds only this one's `on_done`, taken from it: what is
     /// left to tell the source once its data was served.
     pub(crate) fn take_done_alone(&mut self) -> DragData {
-        DragData { on_done: self.on_done.take(), ..DragData::of(None) }
+        let (on_done, tell) = (self.on_done.take(), self.tell.take());
+        DragData { on_done, tell, ..DragData::of(None) }
     }
 
     /// The command the source is sent when the drag ends with `operation`;
-    /// taken, so it is sent once.
+    /// taken, so it is sent once. Another program is told of it here.
     pub(crate) fn take_done(
         &mut self,
         operation: Option<DropOperation>,
     ) -> Option<Box<dyn AnyCommand>> {
+        if let Some(tell) = self.tell.take() {
+            tell(operation);
+        }
         self.on_done.take().map(|make| make(operation))
     }
 

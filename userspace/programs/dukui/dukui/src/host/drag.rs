@@ -21,13 +21,14 @@
 //! the reader how the drag ended once the person answers.
 //!
 //! The pointer the press holds reaches the window it was made in alone.
-//! So while the app has another window open, windowd is asked to carry
-//! the drag ([`Carrier::Desktop`]) as soon as it starts, or as soon as
-//! that other window opens: it says which of the app's windows the
-//! pointer is over, the one the drag began in included, and offers it to
-//! no other program's (ADR 0844). The session goes from window to window
-//! with it (`AppHost::drag_over`), waiting in [`AppDrag`] between them,
-//! and shows its preview in the one that has it. When a drop
+//! So where the drag has something for another program, or the app has
+//! another window open, windowd is asked to carry it
+//! ([`Carrier::Desktop`]) as soon as it starts, or as soon as that other
+//! window opens: it says which of the app's windows the pointer is over,
+//! the one the drag began in included (ADR 0844). The session goes from
+//! window to window with it (`AppHost::drag_over`), waiting in [`AppDrag`]
+//! between them, and shows its preview in the one that has it. What other
+//! programs are offered, and what they drag here, is in `across`. When a drop
 //! goes astray, compare the offers a target's `.accepts` was asked with
 //! its answers; the log names a drop whose data could not be made, and a
 //! test reads `drag_outcome`.
@@ -46,6 +47,7 @@
 //! release: the press is held here, and given to the widgets when the
 //! button comes up where it went down.
 
+mod across;
 mod pace;
 mod place;
 
@@ -55,15 +57,15 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use dukui_platform::{
-    Button, CursorShape, DragEvent, DropEffect, Modifiers, Platform, PointerEvent, PointerKind,
-    WindowId,
+    Button, CursorShape, DragEvent, DragOut, Incoming, Modifiers, Platform, PointerEvent,
+    PointerKind, WindowId,
 };
 
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::Route;
 use crate::controls::badge;
-use crate::drag::{DataKind, DragData, Dragging, DropOperation, DropSpec, Landed};
+use crate::drag::{DataKind, DragData, Dragging, DropOperation, DropSpec, Landed, Wanted};
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
@@ -159,9 +161,12 @@ pub(super) struct Session {
     home: Option<NodeRef>,
     /// The keys of the rows dragged, where a collection's are.
     keys: Option<Rc<dyn Any>>,
-    /// The button that is held, whose release drops.
+    /// The button that is held, whose release drops: the secondary one asks
+    /// the person what the drop does.
     button: Button,
     carrier: Carrier,
+    /// Whether another program started it.
+    brought: bool,
 }
 
 impl Session {
@@ -187,6 +192,7 @@ impl Session {
             keys: None,
             button: Button::Primary,
             carrier: Carrier::Pointer,
+            brought: false,
         }
     }
 
@@ -216,16 +222,22 @@ struct Preview {
     size: Option<Size>,
 }
 
-/// A drag that windowd carries over the app's windows, while its data
-/// stays here.
+/// A drag that windowd carries over the app's windows.
 pub(crate) struct AppDrag {
-    /// The window the drag began in, which windowd's drag is of.
-    pub(super) from: WindowId,
+    pub(super) from: Whose,
     /// The drag, while it is over none of the app's windows.
     pub(super) session: Option<Box<Session>>,
     /// The modifiers held, which the operation proposed follows: the
     /// window with the keyboard hears of them, whichever has the drag.
     pub(super) modifiers: Modifiers,
+}
+
+/// Where a drag that windowd carries began.
+pub(super) enum Whose {
+    /// In this window of the app's, whose data stays here.
+    Own(WindowId),
+    /// In another program.
+    Theirs(Incoming),
 }
 
 /// A drop served to its target, whose source and reader are told how the
@@ -307,15 +319,6 @@ fn shape(operation: Option<DropOperation>) -> CursorShape {
         Some(DropOperation::Move) => CursorShape::Move,
         Some(DropOperation::Link) => CursorShape::Link,
         None => CursorShape::NotAllowed,
-    }
-}
-
-/// What windowd shows with the pointer for a drop of `operation`.
-fn effect(operation: DropOperation) -> DropEffect {
-    match operation {
-        DropOperation::Copy => DropEffect::Copy,
-        DropOperation::Move => DropEffect::Move,
-        DropOperation::Link => DropEffect::Link,
     }
 }
 
@@ -857,9 +860,10 @@ impl WindowHost {
         };
         let (answer, made) = mpsc::channel();
         let waker = app.event_loop.waker();
+        let asked = Wanted { kinds: wanted.clone(), change: session.modifiers.alt };
         let job = move || {
             // A window that closed meanwhile has no drop to serve.
-            let _ = answer.send(task());
+            let _ = answer.send(task(&asked));
             waker.wake();
         };
         pool::pools().blocking.push(
@@ -1032,16 +1036,25 @@ impl WindowHost {
         }
     }
 
-    /// Hands the drag under way to windowd, if the app has another window
-    /// open for it to go to, and returns whether it did: windowd says at
-    /// once which of the app's windows the pointer is over. A drag that
-    /// windowd cannot carry stays with the pointer.
+    /// Hands the drag under way to windowd, if it has something for other
+    /// programs or the app has another window open for it to go to, and
+    /// returns whether it did: windowd says at once which of the app's
+    /// windows the pointer is over. A drag that windowd cannot carry stays
+    /// with the pointer.
     fn hand_to_desktop<P: Platform>(&mut self, app: &mut Common<P>, modifiers: Modifiers) -> bool {
         let State::Dragging(session) = &mut self.drag.state else { return false };
-        if session.carrier != Carrier::Pointer || app.open_windows < 2 || app.drag.is_some() {
+        if session.carrier != Carrier::Pointer || app.drag.is_some() {
             return false;
         }
-        if let Err(error) = app.platform.start_drag(self.id) {
+        let offer = session.data.offer(app.runtime.service());
+        if app.open_windows < 2 && offer.contents.is_empty() {
+            return false;
+        }
+        let effects = session.data.allowed().iter().copied().map(DropOperation::effect).collect();
+        let picture = Some(()).filter(|()| !offer.contents.is_empty());
+        let picture = picture.and_then(|()| self.tree.drag_picture());
+        let out = DragOut { offer, effects, asks: session.asks(), picture };
+        if let Err(error) = app.platform.start_drag(self.id, out) {
             log::info(format_args!("the drag stays in its window: {error}"));
             session.carrier = Carrier::PointerAlone;
             return false;
@@ -1049,7 +1062,8 @@ impl WindowHost {
         session.carrier = Carrier::Desktop;
         self.pointer.released_elsewhere();
         self.set_cursor(app, CursorShape::Default);
-        app.drag = Some(AppDrag { from: self.id, session: self.give_drag(app), modifiers });
+        let session = self.give_drag(app);
+        app.drag = Some(AppDrag { from: Whose::Own(self.id), session, modifiers });
         true
     }
 
@@ -1080,11 +1094,12 @@ impl WindowHost {
     /// the app's `drag` as it comes: the place under the pointer is
     /// asked as it is of a drag the pointer carries, and a drop goes
     /// there.
-    pub(super) fn drag_carried<P: Platform>(&mut self, app: &mut Common<P>, event: DragEvent) {
+    pub(super) fn drag_carried<P: Platform>(&mut self, app: &mut Common<P>, event: &DragEvent) {
         let Some(drag) = app.drag.as_mut() else { return };
         let modifiers = drag.modifiers;
-        let (DragEvent::Enter { x, y } | DragEvent::Motion { x, y } | DragEvent::Drop { x, y }) =
-            event
+        let (&DragEvent::Enter { x, y, .. }
+        | &DragEvent::Motion { x, y }
+        | &DragEvent::Drop { x, y }) = event
         else {
             let given = self.give_drag(app);
             if let Some(drag) = app.drag.as_mut()
@@ -1096,27 +1111,20 @@ impl WindowHost {
         };
         let text_size = self.tree.env().text_size;
         let at = Point::new(x / text_size, y / text_size);
-        if let Some(session) = drag.session.take() {
+        if !self.drag.dragging()
+            && let Some(session) = drag.session.take().or_else(|| self.brought_here(app, at))
+        {
             if let Some(preview) = &session.preview {
                 let count = session.data.how_many();
                 self.show_in_hand(preview, count, (at, session.grab));
             }
             self.drag.state = State::Dragging(session);
+            self.show_beside(app, at);
         }
         self.drag_moved(app, at, modifiers);
         if matches!(event, DragEvent::Drop { .. }) {
             self.drop_here(app);
         }
-    }
-
-    /// The drag `session`, which began in this window, ended with
-    /// nothing dropped after windowd carried it.
-    pub(super) fn carried_nowhere<P: Platform>(
-        &mut self,
-        app: &mut Common<P>,
-        session: Box<Session>,
-    ) {
-        self.end_drag(app, *session);
     }
 }
 

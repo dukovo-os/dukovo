@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A stand-in for docd(8), for tests: it speaks docd's words on a socket in
+//! a folder of the test's, hands files over by links in a folder of its own,
+//! and notes what it was asked.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::symlink;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+
+use file_work::ask::{self, Answered, Asked, Hello, VERSION};
+use file_work::said::Group;
+use file_work::wire::{Reader, send};
+
+use super::{Answer, Handed, Offered, Refused, Service, apps, line};
+use crate::file::tests::Folder;
+
+/// A stand-in, which ends with this.
+pub(crate) struct StandIn {
+    folder: Folder,
+    shared: Arc<Shared>,
+    /// It, as an app finds it.
+    pub(crate) service: Arc<Service>,
+}
+
+struct Shared {
+    documents: PathBuf,
+    known: Mutex<Known>,
+    /// An answer of the person's came.
+    chosen: Condvar,
+}
+
+/// What it knows.
+#[derive(Default)]
+struct Known {
+    asked: Vec<apps::Ask>,
+    /// The files of each ticket, and whether they may be changed.
+    tickets: HashMap<String, (Vec<PathBuf>, bool)>,
+    /// How many tickets and files it gave.
+    given: usize,
+    /// What the person does with the next chooser.
+    chosen: Option<Choice>,
+    /// How many choosers closed before the person was done.
+    closed: usize,
+    ended: bool,
+}
+
+impl StandIn {
+    /// A stand-in for the docd of an app in a sandbox, if `confined`, or of
+    /// another program of the person's.
+    pub(crate) fn new(confined: bool) -> StandIn {
+        let folder = Folder::new();
+        let (socket, documents) = (folder.0.join("socket"), folder.0.join("documents"));
+        fs::create_dir(&documents).expect("a folder for the documents");
+        let listener = UnixListener::bind(&socket).expect("a socket");
+        let shared = Arc::new(Shared {
+            documents: documents.clone(),
+            known: Mutex::default(),
+            chosen: Condvar::new(),
+        });
+        let serves = Arc::clone(&shared);
+        thread::spawn(move || {
+            for link in listener.incoming() {
+                if serves.known().ended {
+                    return;
+                }
+                let (link, serves) = (link.expect("a program"), Arc::clone(&serves));
+                // A program that goes away has nothing to be told.
+                thread::spawn(move || drop(serves.serve(&link)));
+            }
+        });
+        let service = Service::at(socket, documents, confined);
+        StandIn { folder, shared, service }
+    }
+
+    /// The file `name` of the person's, holding `bytes`.
+    pub(crate) fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.folder.0.join(name);
+        fs::write(&path, bytes).expect("a file");
+        path
+    }
+
+    /// What it was asked.
+    pub(crate) fn asked(&self) -> Vec<apps::Ask> {
+        self.shared.known().asked.clone()
+    }
+
+    /// The person chooses `files` in the chooser that is open or the next
+    /// one, or docd refuses it.
+    pub(crate) fn choose(&self, files: Choice) {
+        self.shared.known().chosen = Some(files);
+        self.shared.chosen.notify_all();
+    }
+
+    /// How many choosers closed before the person was done with them.
+    pub(crate) fn closed(&self) -> usize {
+        self.shared.known().closed
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.shared.known().ended = true;
+        let _ = UnixStream::connect(self.folder.0.join("socket"));
+    }
+}
+
+/// An answer, with the files whose descriptors come with it.
+type Said = (Answer, Vec<File>);
+
+impl Shared {
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().expect("no test panics as it holds this")
+    }
+
+    fn serve(self: Arc<Shared>, link: &UnixStream) -> io::Result<()> {
+        let mut reader = Reader::default();
+        let hello: Hello = next(&mut reader, link)?;
+        assert_eq!(hello.version, VERSION);
+        let asked: Asked = next(&mut reader, link)?;
+        let ask::Ask::App(asks) = asked.ask else { panic!("asked {:?}", asked.ask) };
+        let beside = match &asks {
+            apps::Ask::Offer(offer) => {
+                let made = |file: &&Offered| matches!(file, Offered::Made(_));
+                reader.beside(offer.files.iter().filter(made).count())?
+            }
+            _ => Vec::new(),
+        };
+        self.known().asked.push(asks.clone());
+        let (answer, files) = match asks {
+            apps::Ask::Offer(offer) => (self.offered(offer.files, beside, offer.change)?, vec![]),
+            apps::Ask::Take { ticket, change } => {
+                let taken = self.known().tickets.remove(&ticket);
+                match taken {
+                    Some((files, may)) => self.handed(&files, change && may)?,
+                    None => (Answer::Refused(Refused::NoTicket), vec![]),
+                }
+            }
+            apps::Ask::Again { files } => {
+                let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+                self.handed(&files, false)?
+            }
+            apps::Ask::Choose(_) => match self.chosen(link)? {
+                Ok(files) => self.handed(&files, true)?,
+                Err(why) => (Answer::Refused(why), vec![]),
+            },
+            other => panic!("asked {other:?}"),
+        };
+        let mut lines = line(&Hello { version: VERSION })?;
+        lines.extend(line(&Answered { id: asked.id, answer: ask::Answer::App(answer) })?);
+        let beside: Vec<BorrowedFd<'_>> = files.iter().map(AsFd::as_fd).collect();
+        send(link, &lines, &beside)
+    }
+
+    /// A ticket for `files`, those that a program made read from `beside`.
+    fn offered(
+        &self,
+        files: Vec<Offered>,
+        beside: Vec<OwnedFd>,
+        change: bool,
+    ) -> io::Result<Answer> {
+        let mut beside = beside.into_iter().map(File::from);
+        let mut paths = Vec::new();
+        for file in files {
+            paths.push(match file {
+                Offered::At(path) => fs::canonicalize(path)?,
+                Offered::Made(name) => {
+                    let mut bytes = Vec::new();
+                    beside.next().expect("a descriptor for it").read_to_end(&mut bytes)?;
+                    let copy = self.documents.with_file_name(name);
+                    fs::write(&copy, bytes)?;
+                    copy
+                }
+            });
+        }
+        let mut known = self.known();
+        known.given += 1;
+        let ticket = format!("ticket-{}", known.given);
+        known.tickets.insert(ticket.clone(), (paths, change));
+        Ok(Answer::Ticket(ticket))
+    }
+
+    /// The files at `paths`, in the program's hands.
+    fn handed(&self, paths: &[PathBuf], change: bool) -> io::Result<Said> {
+        let (mut rows, mut files) = (Vec::new(), Vec::new());
+        for path in paths {
+            let text = |path: &Path| path.to_str().expect("a name in UTF-8").to_owned();
+            let number = {
+                let mut known = self.known();
+                known.given += 1;
+                known.given
+            };
+            let served = self.documents.join(number.to_string());
+            fs::create_dir(&served)?;
+            let served = served.join(path.file_name().expect("a file"));
+            symlink(path, &served)?;
+            let file = File::open(path).ok();
+            rows.push(Handed {
+                path: text(&served),
+                place: Some(text(path)),
+                folder: path.is_dir(),
+                change,
+                copy: false,
+                descriptor: file.is_some(),
+            });
+            files.extend(file);
+        }
+        Ok((Answer::Handed(Group { rows, more: false }), files))
+    }
+
+    /// What the person does with the chooser of the program at `link`: they
+    /// choose nothing if it closes the chooser.
+    fn chosen(self: &Arc<Shared>, link: &UnixStream) -> io::Result<Choice> {
+        let (shared, mut gone) = (Arc::clone(self), link.try_clone()?);
+        let done = Arc::new(AtomicBool::new(false));
+        let answered = Arc::clone(&done);
+        thread::spawn(move || {
+            // It says no more: what ends the read is that it closed.
+            let _ = gone.read(&mut [0]);
+            let mut known = shared.known();
+            if !answered.load(Ordering::Relaxed) {
+                known.closed += 1;
+                known.chosen = Some(Ok(Vec::new()));
+                shared.chosen.notify_all();
+            }
+        });
+        let mut known = self
+            .chosen
+            .wait_while(self.known(), |known| known.chosen.is_none())
+            .expect("no test panics as it holds this");
+        done.store(true, Ordering::Relaxed);
+        Ok(known.chosen.take().expect("it was waited for"))
+    }
+}
+
+/// What the person does with a chooser: they choose files, or docd refuses.
+type Choice = Result<Vec<PathBuf>, Refused>;
+
+/// The next thing the program at `link` says.
+fn next<T: serde::de::DeserializeOwned>(reader: &mut Reader, link: &UnixStream) -> io::Result<T> {
+    loop {
+        if let Some(line) = reader.line()? {
+            return Ok(serde_json::from_slice(line)?);
+        }
+        if !reader.receive(link)? {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+}

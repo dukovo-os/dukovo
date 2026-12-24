@@ -21,12 +21,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Claim, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Named, Platform,
-    PlatformError, Presenter, WindowId, WindowOptions,
+    Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Modifiers,
+    Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
 };
 
 use super::clock::ClockWatch;
-use super::drag::AppDrag;
+use super::drag::{AppDrag, Whose};
 use super::inspecting::Machine;
 use super::memory::Unseen;
 use super::network::{self, NetworkWatch};
@@ -529,9 +529,9 @@ impl<P: Platform> AppHost<P> {
             }
             Event::Clipboard(mimes) => self.app.runtime.clipboard_changed(mimes),
             Event::Drag { window, event } => self.drag_over(window, event),
-            // The drop came first, to the window it was on.
-            Event::DragEnded { .. } => self.drag_ended(),
-            Event::Key(key) if self.app.drag.is_some() => self.key_in_drag(key),
+            // A drop on a window of the app's came first, to that window.
+            Event::DragEnded(end) => self.drag_ended(end),
+            Event::Key(key) if self.app.drags() => self.key_in_drag(key),
             Event::Key(key) => {
                 if let Some(index) = self.index_hearing(&key) {
                     self.handle_at(index, Event::Key(key));
@@ -666,9 +666,31 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// windowd's drag of the app's does `event` over the app's `surface`:
+    /// The drag that windowd carries does `event` over the app's `surface`:
     /// the window there has the drag until it goes elsewhere.
-    fn drag_over(&mut self, surface: WindowId, event: DragEvent) {
+    fn drag_over(&mut self, surface: WindowId, mut event: DragEvent) {
+        if let DragEvent::Enter { from, .. } = &mut event
+            && let Some(incoming) = from.take()
+        {
+            // Nothing of an earlier one is left.
+            self.drag_ended(DragEnd::Nowhere);
+            self.app.drag = Some(AppDrag::brought(incoming));
+        }
+        let ends = matches!(event, DragEvent::Leave | DragEvent::Drop { .. });
+        match event {
+            DragEvent::Held(held) => self.held_in_drag(held),
+            DragEvent::Picture(place) => self.picture_in_drag(place),
+            event => self.drag_at(surface, &event),
+        }
+        // Another program's drag that comes back is told of anew.
+        if ends && !self.app.drags() {
+            self.drag_ended(DragEnd::Nowhere);
+        }
+    }
+
+    /// The drag windowd carries comes to a place on the app's `surface`,
+    /// leaves it or is dropped there, as `event` says.
+    fn drag_at(&mut self, surface: WindowId, event: &DragEvent) {
         let Some(index) = self.index_showing(surface) else { return };
         let takes = self.windows[index].takes_drag(surface);
         self.recall_drag(|window| takes && window.shows_window(surface));
@@ -676,7 +698,7 @@ impl<P: Platform> AppHost<P> {
             self.windows[index].enter();
             self.windows[index].drag_carried(&mut self.app, event);
         } else if matches!(event, DragEvent::Drop { .. }) {
-            self.drag_ended();
+            self.drag_ended(DragEnd::Nowhere);
         } else {
             self.app.platform.set_drop(None);
         }
@@ -700,31 +722,28 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// windowd's drag of the app's ended. One that was dropped told its
-    /// source already; any other tells it, in the window it began in,
-    /// that nothing was dropped.
-    pub(super) fn drag_ended(&mut self) {
+    /// The drag windowd carries ended as `end` says. One of the app's that
+    /// was dropped on one of its windows told its source already; any other
+    /// tells it, in the window it began in, what another program did with
+    /// it, or that nothing was dropped. Another program hears it as what it
+    /// brought is let go of.
+    pub(super) fn drag_ended(&mut self, end: DragEnd) {
         self.recall_drag(|_| false);
-        let Some(AppDrag { from, session: Some(session), .. }) = self.app.drag.take() else {
+        let Some(AppDrag { from: Whose::Own(from), session: Some(session), .. }) =
+            self.app.drag.take()
+        else {
             return;
         };
         // With that window closed there is no one to tell.
         if let Some(index) = self.index_showing(from) {
             self.windows[index].enter();
-            self.windows[index].carried_nowhere(&mut self.app, session);
+            self.windows[index].carried_away(&mut self.app, session, end);
         }
     }
 
-    /// The window with the keyboard hears `key` while windowd carries a
-    /// drag: the window that has the drag asks its target again with the
-    /// modifiers now held, and Escape ends the drag, for a window server
-    /// that does not itself.
-    fn key_in_drag(&mut self, key: dukui_platform::KeyEvent) {
-        if key.pressed && key.key == Key::Named(Named::Escape) {
-            self.app.platform.end_drag();
-            return self.drag_ended();
-        }
-        let held = key.modifiers;
+    /// The person holds the modifiers `held` while windowd carries a drag:
+    /// the window that has the drag asks its target again.
+    fn held_in_drag(&mut self, held: Modifiers) {
         if let Some(drag) = &mut self.app.drag
             && mem::replace(&mut drag.modifiers, held) != held
         {
@@ -733,6 +752,30 @@ impl<P: Platform> AppHost<P> {
                 window.drag_modifiers(&mut self.app, held);
             }
         }
+    }
+
+    /// The picture of another program's drag lies at `place` from the
+    /// pointer now.
+    fn picture_in_drag(&mut self, place: PicturePlace) {
+        let Some(AppDrag { from: Whose::Theirs(incoming), .. }) = &mut self.app.drag else {
+            return;
+        };
+        incoming.picture = place;
+        for window in &mut self.windows {
+            window.beside_changed(&self.app);
+        }
+    }
+
+    /// The window with the keyboard hears `key` while windowd carries a
+    /// drag of the app's: the window that has the drag asks its target again with the
+    /// modifiers now held, and Escape ends the drag, for a window server
+    /// that does not itself.
+    fn key_in_drag(&mut self, key: dukui_platform::KeyEvent) {
+        if key.pressed && key.key == Key::Named(Named::Escape) {
+            self.app.platform.end_drag();
+            return self.drag_ended(DragEnd::Nowhere);
+        }
+        self.held_in_drag(key.modifiers);
         if let Some(index) = self.index_hearing(&key) {
             self.handle_at(index, Event::Key(key));
         }
@@ -775,10 +818,12 @@ impl<P: Platform> AppHost<P> {
         for mut window in closed {
             self.keep_place(&mut window);
             context::window_gone(window.public);
-            if self.app.drag.as_ref().is_some_and(|drag| window.shows_window(drag.from)) {
+            if let Some(AppDrag { from: Whose::Own(from), .. }) = &self.app.drag
+                && window.shows_window(*from)
+            {
                 // The drag's source is gone, and what it dragged with it.
                 self.app.platform.end_drag();
-                self.drag_ended();
+                self.drag_ended(DragEnd::Nowhere);
             }
             #[cfg(feature = "testing")]
             self.closed.push(window);
@@ -1100,6 +1145,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Discarded { window, .. }
         | Event::TreeWanted { window, .. }
         | Event::Act { window, .. }
+        | Event::Exported { window, .. }
         | Event::Drag { window, .. } => Some(*window),
         Event::Close(window)
         | Event::Free(window)
@@ -1111,7 +1157,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Look(_)
         | Event::Clipboard(_)
         | Event::Shortcut(_)
-        | Event::DragEnded { .. }
+        | Event::DragEnded(_)
         | Event::SigningOut { .. }
         | Event::SignOutCanceled { .. }
         | Event::Updated { .. }

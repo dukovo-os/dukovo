@@ -33,6 +33,7 @@ use window_protocols::title_bar::{self, bar};
 
 use super::Told;
 use super::access::{Access, not_sent};
+use super::foreign::Exported;
 use super::present::{Acks, Configures, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
@@ -94,6 +95,8 @@ pub(super) struct Window {
     above: bool,
     /// Its accessible object, where windowd asks what windows hold.
     pub(super) access: Option<Access>,
+    /// Its name for other programs, once it was asked for.
+    pub(super) exported: Option<Exported>,
     /// Which configures are acknowledged, which the presenter shares.
     acks: Arc<Mutex<Acks>>,
     /// Whose turn it is to commit the surface, the presenter's or this
@@ -143,6 +146,7 @@ impl Drop for Window {
         if let Some(object) = self.title_bar.take() {
             let _ = object.give_back();
         }
+        drop(self.exported.take());
         if let Some(fraction) = self.fraction.take() {
             fraction.destroy();
         }
@@ -304,6 +308,7 @@ impl Told {
             above_said: None,
             above: false,
             access,
+            exported: None,
             acks,
             turn,
             wish: (None, WindowState::default()),

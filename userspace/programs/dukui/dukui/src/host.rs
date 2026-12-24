@@ -34,7 +34,6 @@
 //! window tree's places with its view; when frames come late, read the
 //! render thread's frame timeline beside `plan`.
 
-#[cfg(feature = "testing")]
 mod chooser;
 mod clock;
 mod connection;
@@ -177,8 +176,8 @@ pub(crate) struct Common<P: Platform> {
     client_ran: u64,
     /// Which was the last that ran a client's `view` command.
     client_viewed: u64,
-    /// A drag that left the window it began in, while windowd carries it
-    /// to the app's other windows.
+    /// The drag that windowd carries: one of the app's that left the window
+    /// it began in, or another program's over a window of the app's.
     drag: Option<drag::AppDrag>,
     /// What DukUI tells the person of the app.
     notices: notices::Notices,
@@ -794,6 +793,7 @@ impl WindowHost {
                 app.runtime.person_input();
                 self.text_input(app, event);
             }
+            Event::Exported { handle, .. } => self.exported(app, handle),
             Event::AboutToShow(_) => app.render.note(Note::AboutToShow(self.id)),
             Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
             Event::Focus { focused: false, .. } => self.keyboard_left(app),
@@ -802,7 +802,7 @@ impl WindowHost {
             | Event::Look(_)
             | Event::Clipboard(_)
             | Event::Drag { .. }
-            | Event::DragEnded { .. }
+            | Event::DragEnded(_)
             | Event::Shortcut(_)
             | Event::SigningOut { .. }
             | Event::SignOutCanceled { .. }
@@ -997,6 +997,7 @@ impl WindowHost {
         if bar_changed && by_client {
             self.guard.bar_changed((app.clock)());
         }
+        self.ask_for_chooser(app);
         let dock_changed = bar_changed | self.take_chooser(app);
         let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {

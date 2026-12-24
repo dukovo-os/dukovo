@@ -13,6 +13,11 @@
 //! folder. That lookup is in `follow.rs`, and when a call reaches the wrong
 //! file or none, start there. `known.rs` says which `FileRef`s are equal.
 //!
+//! What the person hands to an app comes from docd(8) where that is there
+//! (`service.rs`). An app in a sandbox finds such a file below
+//! `/documents`, where docd serves it; a large one is read by a descriptor
+//! of the file itself, which docd gives for it.
+//!
 //! Calls that wait have two forms: an async one, which runs on the
 //! blocking pool as the app's own job at the calling task's priority
 //! (`job.rs`), and a blocking twin for code already on that pool. Neither
@@ -27,6 +32,7 @@ mod kind;
 mod known;
 mod listing;
 mod path;
+pub(crate) mod service;
 #[cfg(test)]
 pub(crate) mod tests;
 mod token;
@@ -43,6 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use dukui_platform::files::write_whole;
+use file_work::apps::Handed;
 
 use crate::DateTime;
 pub use dukui_platform::files::FileErrorKind;
@@ -55,12 +62,17 @@ use known::Known;
 pub use listing::Files;
 pub use path::RelativePath;
 pub(crate) use path::is_name;
+use service::Service;
 pub use token::FileToken;
 pub use watch::FileChange;
 
 /// The most `read` takes into memory. A larger file is read in parts,
 /// through [`FileRef::open`].
 pub const READ_MOST: u64 = 1 << 30;
+
+/// From how many bytes on a file that docd serves is read by a descriptor of
+/// the file itself, which takes a question to docd, rather than through docd.
+const DIRECT_FROM: u64 = 1 << 20;
 
 /// What tells one file from every other: its filesystem's device, its
 /// number there, and when it was made, since a filesystem gives the number
@@ -141,6 +153,8 @@ struct State {
     /// Kept open for a file the person handed over, so that it can be read
     /// whatever becomes of its path.
     held: Option<Held>,
+    /// What docd gave to read the file itself by, for one that it serves.
+    direct: Option<Held>,
 }
 
 impl State {
@@ -159,7 +173,20 @@ struct Inner {
     /// Whether the person handed the file over, by choosing, dropping,
     /// pasting or opening it.
     handed: bool,
+    /// How docd handed it over, if it did.
+    given: Option<Given>,
     state: Mutex<State>,
+}
+
+/// How docd handed a file over.
+struct Given {
+    service: Arc<Service>,
+    /// Where the file really is, where the app finds it elsewhere.
+    place: Option<PathBuf>,
+    /// Whether the app may change it.
+    change: bool,
+    /// Whether it is a copy made for the app.
+    copy: bool,
 }
 
 /// The right to read or write one file, or a folder and everything in it
@@ -229,9 +256,24 @@ impl FileRef {
     }
 
     fn unseen(path: PathBuf, handed: bool) -> FileRef {
-        let key = Key::Path(path.clone());
-        let state = State { at: At::Path(path), seen: None, changes: 0, held: None };
-        FileRef(Arc::new(Inner { key, made: None, handed, state: Mutex::new(state) }))
+        FileRef::with(At::Path(path), None, (handed, None), None)
+    }
+
+    /// The file at `at`, of which this much was `seen`, that the person
+    /// `handed` over or did not, by docd if it says how it was `given`, and
+    /// that is kept open as `held`.
+    fn with(
+        at: At,
+        seen: Option<Seen>,
+        (handed, given): (bool, Option<Given>),
+        held: Option<Held>,
+    ) -> FileRef {
+        let key = match (seen, &at) {
+            (Some(seen), _) => Key::File(Known::of(seen.identity)),
+            (None, At::Path(path) | At::Under(_, path)) => Key::Path(path.clone()),
+        };
+        let state = State { at, seen, changes: 0, held, direct: None };
+        FileRef(Arc::new(Inner { key, made: seen, handed, given, state: Mutex::new(state) }))
     }
 
     /// A file that has been seen on the disk.
@@ -244,9 +286,27 @@ impl FileRef {
     }
 
     fn known(at: At, seen: Seen, handed: bool, held: Option<Held>) -> FileRef {
-        let (key, made) = (Key::File(Known::of(seen.identity)), Some(seen));
-        let state = State { at, seen: made, changes: 0, held };
-        FileRef(Arc::new(Inner { key, made, handed, state: Mutex::new(state) }))
+        FileRef::with(at, Some(seen), (handed, None), held)
+    }
+
+    /// A file that `service` handed over, with a descriptor to read the file
+    /// itself by if `file` is one. It reads the disk if it is to be `known`
+    /// from the start, as a file that was chosen is: one of the many that a
+    /// drop can bring is not.
+    pub(crate) fn given(
+        service: &Arc<Service>,
+        handed: Handed,
+        file: Option<File>,
+        known: bool,
+    ) -> FileRef {
+        let Handed { path, place, change, copy, .. } = handed;
+        let (path, place) = (PathBuf::from(path), place.map(PathBuf::from));
+        let given = Given { service: Arc::clone(service), place, change, copy };
+        let seen = if known { fs::metadata(&path).ok().as_ref().map(Seen::of) } else { None };
+        let held = seen.and_then(|_| follow::keep_open(&path));
+        let made = FileRef::with(At::Path(path), seen, (true, Some(given)), held);
+        made.state().direct = file.map(Held::new);
+        made
     }
 
     /// A file or folder the person chose in DukUI's chooser, which holds
@@ -289,6 +349,83 @@ impl FileRef {
             At::Path(path) => path,
             At::Under(folder, relative) => folder.path().join(relative),
         }
+    }
+
+    /// Where the file is for the person, to be shown to them, as in the
+    /// title of a window: an app in a sandbox has another path for a file
+    /// that they handed over. Reads nothing.
+    #[must_use]
+    pub fn place(&self) -> PathBuf {
+        let at = self.state().at.clone();
+        match at {
+            At::Under(folder, relative) => folder.place().join(relative),
+            At::Path(path) => {
+                let place = self.0.given.as_ref().and_then(|given| given.place.as_ref());
+                // A file whose name was changed since is beside its old one.
+                let place = place.map(|place| match path.file_name() {
+                    Some(name) => place.with_file_name(name),
+                    None => place.clone(),
+                });
+                place.unwrap_or(path)
+            }
+        }
+    }
+
+    /// Whether the person let the app change the file, as far as is known
+    /// without a look: a file that they dropped or pasted is handed over to
+    /// be read alone, and to change it asks for a place to save to. The
+    /// system can still refuse a change to any file.
+    #[must_use]
+    pub fn may_change(&self) -> bool {
+        match (&self.0.given, &self.state().at) {
+            (Some(given), _) => given.change,
+            (None, At::Under(folder, _)) => folder.may_change(),
+            (None, At::Path(_)) => true,
+        }
+    }
+
+    /// Whether it is a copy made for this app alone, of something that
+    /// another app dropped or copied and that is in no folder of the
+    /// person's: it is gone some time after the app ends, so an app that
+    /// keeps files moves it to where it is to stay.
+    #[must_use]
+    pub fn is_copy(&self) -> bool {
+        self.0.given.as_ref().is_some_and(|given| given.copy)
+    }
+
+    /// The docd that serves the file or its folder, if one handed it over.
+    fn service(&self) -> Option<Arc<Service>> {
+        if let Some(given) = &self.0.given {
+            return Some(Arc::clone(&given.service));
+        }
+        let at = self.state().at.clone();
+        match at {
+            At::Under(folder, _) => folder.service(),
+            At::Path(_) => Service::of_the_person(),
+        }
+    }
+
+    /// The file itself, for a large one that docd serves at `path`, which
+    /// `metadata` is of: reading it asks docd for nothing more. None for
+    /// what is not the same file's content, as after a save.
+    fn direct(&self, path: &Path, metadata: &Metadata) -> Option<Arc<File>> {
+        if metadata.len() < DIRECT_FROM {
+            return None;
+        }
+        let same = |file: &Arc<File>| {
+            let content = |of: &Metadata| (of.len(), of.mtime(), of.mtime_nsec());
+            file.metadata().is_ok_and(|held| content(&held) == content(metadata))
+        };
+        let held = self.state().direct.as_ref().and_then(Held::file);
+        if let Some(held) = held.filter(same) {
+            return Some(held);
+        }
+        let service = self.service().filter(|service| service.serves(path))?;
+        let what = "a file is read through the file service";
+        let held = Held::new(service::or_said(what, service.again(path))?);
+        let file = held.file().filter(same)?;
+        self.state().direct = Some(held);
+        Some(file)
     }
 
     /// Names what the file holds as far as any call has seen: it is another
@@ -456,7 +593,10 @@ impl FileRef {
     fn open_for_reading(&self) -> Result<Arc<File>, FileError> {
         let file = match self.locate()? {
             follow::Located::Path(path, metadata) if metadata.is_file() => {
-                Arc::new(File::open(path)?)
+                match self.direct(&path, &metadata) {
+                    Some(file) => file,
+                    None => Arc::new(File::open(path)?),
+                }
             }
             follow::Located::Held(handle) if handle.metadata()?.is_file() => handle,
             _ => return Err(FileError::of(FileErrorKind::Other)),

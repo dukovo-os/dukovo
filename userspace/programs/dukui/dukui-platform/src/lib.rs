@@ -46,6 +46,7 @@ macro_rules! measure {
 
 mod access;
 pub mod clipboard;
+pub mod drag;
 pub mod event_loop;
 pub mod files;
 pub mod global_shortcuts;
@@ -68,6 +69,9 @@ use std::time::{Duration, Instant};
 
 pub use access::{PIECE_MOST, WHOLE_MOST, as_read};
 pub use clipboard::{Clipboard, Content, Offer};
+pub use drag::{
+    DragEnd, DragEvent, DragOut, DragPicture, DropEffect, Dropped, Incoming, PicturePlace,
+};
 pub use event_loop::{EventLoop, Source, Timer, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
@@ -690,6 +694,14 @@ pub enum Event {
         /// The popup or the panel.
         window: WindowId,
     },
+    /// The name of a window for other programs, which
+    /// [`Platform::export`] asked for.
+    Exported {
+        /// The window.
+        window: WindowId,
+        /// Its name.
+        handle: String,
+    },
     /// What the desktop alone is told.
     Shell(ShellEvent),
     /// A key, for the window with the keyboard.
@@ -774,21 +786,16 @@ pub enum Event {
         request: accesskit::ActionRequest,
     },
 
-    /// A drag the app started ([`Platform::start_drag`]) is over one of
-    /// its windows.
+    /// A drag is over one of the app's windows: one that the app started
+    /// ([`Platform::start_drag`]), or another program.
     Drag {
         /// The window.
         window: WindowId,
         /// What the drag did there.
         event: DragEvent,
     },
-    /// The window server ended the app's drag: dropped on one of its
-    /// windows, after the [`DragEvent::Drop`] there, or with nothing
-    /// dropped (let go elsewhere, Escape, or its window gone).
-    DragEnded {
-        /// Whether it was dropped on a window of the app's.
-        dropped: bool,
-    },
+    /// The window server ended the drag that the app started.
+    DragEnded(DragEnd),
     /// The person's session is signing out (`dukovo_session_v1`): the app
     /// saves and closes what it can, says [`Platform::unsaved`] for each
     /// window that holds the sign-out, then [`Platform::signed_out`].
@@ -822,48 +829,6 @@ pub enum Event {
     Sleep,
     /// The machine woke, or did not sleep after all.
     Wake,
-}
-
-/// What a drop of the app's drag does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DropEffect {
-    /// It copies what is dragged.
-    Copy,
-    /// It moves what is dragged.
-    Move,
-    /// It makes a link to what is dragged. Wayland has no word for a
-    /// link, so there the pointer shows a copy.
-    Link,
-}
-
-/// What a drag the app started does over one of its windows, at places
-/// in the window's points. Only the app's own windows hear of its drags.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DragEvent {
-    /// The drag came onto the window at (`x`, `y`).
-    Enter {
-        /// Across.
-        x: f64,
-        /// Down.
-        y: f64,
-    },
-    /// The drag moved to (`x`, `y`).
-    Motion {
-        /// Across.
-        x: f64,
-        /// Down.
-        y: f64,
-    },
-    /// The drag left the window.
-    Leave,
-    /// The drag was let go over the window at (`x`, `y`): the app
-    /// resolves the drop itself, and [`Event::DragEnded`] follows.
-    Drop {
-        /// Across.
-        x: f64,
-        /// Down.
-        y: f64,
-    },
 }
 
 /// Why the platform could not do what was asked.
@@ -1317,6 +1282,18 @@ pub trait Platform {
         Err(PlatformError::Lacks("a full-screen window"))
     }
 
+    /// Asks for the name of `window` for other programs, by which one can
+    /// put a dialog of its own over it: [`Event::Exported`] brings it. It
+    /// stays the same for as long as the window is open.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open or is no window of its own, or the
+    /// window server gives windows no names.
+    fn export(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a window's name for other programs"))
+    }
+
     /// Brings `window` forward on behalf of whom `claim` says, which
     /// decides whether it is given the keyboard.
     ///
@@ -1381,26 +1358,27 @@ pub trait Platform {
 
     /// Starts a drag from `window` with the press of a pointer's button
     /// that holds the pointer, so that the drag goes over the app's
-    /// other windows too: it is told as [`Event::Drag`] over each of the
-    /// app's windows, `window` included, and ends with
-    /// [`Event::DragEnded`]. Meanwhile the pointer is over none of them.
-    /// What is dragged stays in the app, which says what a drop would do
+    /// other windows too, and over those of other programs, which can read
+    /// what is in `out` once it is dropped there. It is told as
+    /// [`Event::Drag`] over each of the app's windows, `window` included,
+    /// and ends with [`Event::DragEnded`]. Meanwhile the pointer is over
+    /// none of them. Over its own windows the app says what a drop would do
     /// ([`Platform::set_drop`]) and resolves the drop itself.
     ///
     /// # Errors
     ///
     /// When the window is not open, a drag of the app's runs already, or
     /// the window server has no drags.
-    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
-        let _ = window;
+    fn start_drag(&mut self, window: WindowId, out: DragOut) -> Result<(), PlatformError> {
+        let _ = (window, out);
         Err(PlatformError::Lacks("drags"))
     }
 
-    /// Says what a drop of the app's drag would do where it is now: the
-    /// window server shows it with the pointer, and drops the drag there
-    /// only if it does something. Until the app says, a drop on a window
-    /// the drag comes to does nothing. A platform with no drags does
-    /// nothing.
+    /// Says what a drop of the drag over one of the app's windows would do
+    /// where it is now: the window server shows it with the pointer, and
+    /// drops the drag there only if it does something. Until the app says,
+    /// a drop on a window the drag comes to does nothing. A platform with
+    /// no drags does nothing.
     fn set_drop(&mut self, effect: Option<DropEffect>) {
         let _ = effect;
     }

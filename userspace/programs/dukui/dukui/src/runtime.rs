@@ -40,7 +40,7 @@ mod flows;
 pub(crate) mod frames;
 mod marks;
 
-pub(crate) use chooser::{Ask, Mode};
+pub(crate) use chooser::{Ask, Chosen, Mode};
 use marks::{Changes, Ended, ModelMarks};
 
 use std::any::TypeId;
@@ -68,6 +68,7 @@ use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
 use crate::feedback::Feedback;
+use crate::file::service::Service;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Shortcuts;
 use crate::holders::Holders;
@@ -729,6 +730,17 @@ impl Runtime {
         self.clipboard.attach(port);
     }
 
+    /// Has files that the person hands over, here or to another program, go
+    /// through `service`.
+    pub(crate) fn hand_over_by(&mut self, service: Option<Arc<Service>>) {
+        self.clipboard.hand_over_by(service);
+    }
+
+    /// What hands files over, if it is there.
+    pub(crate) fn service(&self) -> Option<&Arc<Service>> {
+        self.clipboard.service()
+    }
+
     /// The person gave real input: a key or button pressed, or the screen
     /// reader's action. Work of the app's own may copy for a second after.
     pub(crate) fn person_input(&mut self) {
@@ -967,7 +979,7 @@ impl Runtime {
             let said = self.announcements.iter_mut().filter(|(window, _)| *window == root);
             said.for_each(|(window, _)| *window = there);
         }
-        drop(self.end_chooser(root));
+        self.end_choosers(root);
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
         self.end_instance(root);
@@ -1895,6 +1907,9 @@ impl Runtime {
                 self.store.wrote(file, written);
             }
             self.show_stored_statuses();
+        }
+        for chosen in outcome.chosen {
+            self.chosen_there(chosen);
         }
         for owner in outcome.refreshed {
             if let Address::Instance(instance) = owner {

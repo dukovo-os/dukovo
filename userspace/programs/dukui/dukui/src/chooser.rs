@@ -19,7 +19,7 @@ mod listing;
 
 use std::marker::PhantomData;
 
-pub(crate) use component::{Chooser, Cmd, Mode, Setup};
+pub(crate) use component::{Chooser, Cmd, Mode, Setup, kind_name};
 
 use crate::file::{FileKind, FileRef};
 use crate::text::Text;
