@@ -16,7 +16,7 @@ dukovo preview
 ```
 
 [Your first app, 10 minutes](../handbook/src/first-dukui-app.md)
-[Without Rust yet?](../handbook/src/first-dukui-app.md)
+[Without Rust yet?](start/without-rust.md)
 
 ![The Counter app: a count, and two buttons that change it](picture:userspace/programs/sdk/dukovo/templates/app/src/main.rs#counting)
 

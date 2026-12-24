@@ -158,7 +158,7 @@ one that opened it, and `.unique(key)`, with which a second ask for the
 same key brings the open window forward rather than opening another:
 
 ```rust
-cx.open_window(Window::new(Inspector::default()).min_size(320.0, 240.0).unique("inspector"));
+{{#include ../../../userspace/programs/sdk/examples/src/guides/first_app.rs:open_window}}
 ```
 
 The view says what the window shows beside its content:

@@ -1,0 +1,31 @@
+format = 1
+prefix = "lookup"
+
+[commands.set-query]
+flags = ["view"]
+description = "Searches for a recipe as the person types."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.save]
+description = "Saves the cooking notes."
+
+[internal.found]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.saved]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.arrived]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.connection]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.refresh]
+args = [{ name = "value", type = "date-time" }]
+value = "value"
