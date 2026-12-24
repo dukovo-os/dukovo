@@ -18,6 +18,7 @@ pub mod load;
 pub mod motion;
 pub mod photos;
 pub mod pictures;
+#[cfg(feature = "desktop")]
 pub mod places;
 pub mod redraw;
 pub mod window;

@@ -11,18 +11,25 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# `speed-desktop`, which is built apart from the apps: the system's desktop
+# has DukUI's parts for a desktop, which no app is to carry for it.
+desktop = ["dep:desktopd"]
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
-measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
+measure = ["desktop", "dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
 
 [[bin]]
 name = "dukui-speed"
 path = "src/main.rs"
 required-features = ["measure"]
 
+[[bin]]
+name = "speed-desktop"
+required-features = ["desktop"]
+
 [dependencies]
 # The system's desktop, which `speed-desktop` runs with the rows' apps.
-desktopd = { path = "../../desktopd" }
+desktopd = { path = "../../desktopd", optional = true }
 # Where the console lends its screen to a window server.
 display = { path = "../../display", optional = true }
 dukui = { path = "../dukui" }
