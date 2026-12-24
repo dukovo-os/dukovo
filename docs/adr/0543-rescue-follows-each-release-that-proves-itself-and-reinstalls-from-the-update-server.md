@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0543. Rescue follows each release that proves itself, and reinstalls from the update server
 
-- Status: Accepted
+- Status: Accepted; Rescue's files are packed since [0939](0939-rescues-files-are-packed-in-pieces-and-the-kernel-unpacks-what-is-read.md)
 - Date: 2026-11-14
 
 ## Context

@@ -809,7 +809,7 @@ for Enter before the choices come back.
 the cause, such as a loose cable, is fixed.
 
 The installer puts Rescue on each disk that starts the system; it takes
-about 230 MiB of the 512 MiB EFI system partition the guided layout
+about 180 MiB of the 512 MiB EFI system partition the guided layout
 makes. See dukovo-rescue(8) for the details.
 
 ### SSH in Rescue

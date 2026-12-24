@@ -35,7 +35,8 @@ pub(super) struct Pieces {
 /// The pieces kept, and the count of finds that tells which was wanted
 /// last.
 struct Kept {
-    places: [Option<Place>; KEPT],
+    /// At most [`KEPT`], with room for them all from the start.
+    places: KVec<Place>,
     finds: u64,
 }
 
@@ -65,7 +66,7 @@ impl Kept {
     /// The piece `of`, if it is kept, wanted now.
     fn find(&mut self, of: (u64, usize)) -> Option<KArc<Unpacked>> {
         self.finds += 1;
-        let place = self.places.iter_mut().flatten().find(|place| place.of == of)?;
+        let place = self.places.iter_mut().find(|place| place.of == of)?;
         place.wanted = self.finds;
         Some(place.piece.clone())
     }
@@ -74,16 +75,21 @@ impl Kept {
     /// wanted for longest, which it returns.
     fn keep(&mut self, of: (u64, usize), piece: KArc<Unpacked>) -> Option<Place> {
         let new = Place { of, wanted: self.finds, piece };
-        let place = self.places.iter_mut().min_by_key(|p| p.as_ref().map_or(0, |p| p.wanted))?;
-        place.replace(new)
+        if self.places.len() < KEPT {
+            // Room was made for them all.
+            let _ = self.places.push_within_capacity(new);
+            return None;
+        }
+        let place = self.places.iter_mut().min_by_key(|place| place.wanted)?;
+        Some(core::mem::replace(place, new))
     }
 }
 
 impl Pieces {
     /// No pieces yet, and what unpacks them.
-    pub(super) fn new(unpack: Unpack) -> Pieces {
-        let kept = Kept { places: [const { None }; KEPT], finds: 0 };
-        Pieces { unpack, kept: Mutex::new(kept) }
+    pub(super) fn new(unpack: Unpack) -> Result<Pieces> {
+        let kept = Kept { places: mem::vec_with_capacity(KEPT)?, finds: 0 };
+        Ok(Pieces { unpack, kept: Mutex::new(kept) })
     }
 
     /// Piece `index` of the file `file`, `len` bytes, which `frame` unpacks

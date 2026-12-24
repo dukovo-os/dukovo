@@ -116,7 +116,7 @@ impl BootFs {
             nodes: radix_sync::Once::new(),
             entries: grouped,
             size: bytes.len() as u64,
-            pieces: Pieces::new(unpack),
+            pieces: Pieces::new(unpack)?,
         })?;
         let mut nodes = mem::vec_with_capacity(count)?;
         for (i, entry) in entries.iter().enumerate() {
