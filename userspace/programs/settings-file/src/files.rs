@@ -23,6 +23,8 @@ use serde_json::{Map, Value};
 use crate::Reading;
 use crate::laid::{self, Laid, Lay, Whose, put};
 
+mod value;
+
 /// The system's file, for everyone.
 pub const SYSTEM: &str = "/system/settings/files.json";
 

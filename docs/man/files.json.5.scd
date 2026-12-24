@@ -119,7 +119,8 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 
 *sidebar.join*
 	Whether a new folder in the home folder joins the sidebar by itself.
-	*true* as built.
+	*true* as built. With *false* the sidebar has the folders that every
+	home is made with, and those that *sidebar.order* names.
 
 *sidebar.favorites*
 	The folders and files kept at hand, in their order: each a whole
@@ -128,7 +129,8 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 
 *sidebar.order*
 	The paths of the home folder's folders in the person's order. Those
-	that are not named come after them, by name.
+	that are not named come after them: first the ones that every home is
+	made with, then the others by name.
 
 *sidebar.hidden*
 	The paths of what the sidebar leaves out.

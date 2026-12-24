@@ -28,13 +28,13 @@ use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::shell::ScreenId;
 use dukui::{Attributes, ModelCommands, Sender};
+use file_work::drives::{self, Drive};
 use serde_json::{Value, json};
 use settings_file::desktop::{Desktop, SIGNS, TILES, Whose};
 use settings_file::{Watched, change, with};
 use supplies::mode::{Mode, Now};
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
-use volumes::Volume;
 
 use crate::desk::{Desk, DeskCommand, Follows};
 use crate::machine::{Card, cards, costs, uses};
@@ -298,7 +298,7 @@ pub enum Asker {
 pub struct Files {
     /// The sound, while audiod runs.
     sound: Option<audio::state::State>,
-    volumes: Vec<Volume>,
+    volumes: Vec<Drive>,
     /// 0 to 100, where there is a backlight.
     brightness: Option<u8>,
     settings: Settings,
@@ -395,7 +395,7 @@ impl Sources {
         };
         Sources {
             sound: at(audio::state::PATH, "state.json"),
-            volumes: at(volumes::PATH, "volumes.json"),
+            volumes: at(drives::PATH, "drives.json"),
             mounts: at("/volumes", "volumes"),
             backlights: at("/kernel/class/backlight", "backlight"),
             system: at("/system/settings/windowd.json", "windowd-system.json"),
@@ -413,7 +413,11 @@ impl Sources {
         let sound = text(&self.sound)
             .and_then(|text| audio::state::State::read(&text).map_err(|why| log::say(&why)).ok());
         let volumes = text(&self.volumes)
-            .and_then(|text| volumes::read(&text).map_err(|why| log::say(&why)).ok())
+            .and_then(|text| {
+                let list = drives::List::read(&text);
+                list.map_err(|why| log::say(&format!("{}: {why}", drives::PATH))).ok()
+            })
+            .map(|list| list.carried().cloned().collect())
             .unwrap_or_default();
         let settings: Vec<Value> = [&self.personal, &self.system]
             .into_iter()
@@ -826,7 +830,7 @@ impl Quick {
 
     /// The sticks, cards and discs.
     #[must_use]
-    pub fn volumes(&self) -> &[Volume] {
+    pub fn volumes(&self) -> &[Drive] {
         &self.files.volumes
     }
 
@@ -941,7 +945,7 @@ impl Quick {
 
     fn read_rooms(&self, cx: &mut ModelCx<Quick>) {
         let mounts = self.sources.mounts.clone();
-        let names: Vec<String> = self.files.volumes.iter().map(|v| v.name.clone()).collect();
+        let names: Vec<String> = self.files.volumes.iter().map(|v| v.called().to_owned()).collect();
         cx.spawn_blocking(move || rooms(&mounts, names), QuickCommand::Rooms);
     }
 

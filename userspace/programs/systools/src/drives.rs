@@ -236,21 +236,47 @@ fn drives_of(mut parts: Vec<Part>) -> Vec<Drive> {
 
 /// The list as volumed last wrote it.
 #[derive(Default)]
-pub(crate) struct Listed(Option<String>);
+pub(crate) struct Listed(Option<List>);
+
+/// What a person plugged in and what they pulled out, of the drives that
+/// were open.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Changed {
+    pub(crate) came: Vec<Drive>,
+    pub(crate) went: Vec<Drive>,
+}
 
 impl Listed {
-    /// Writes the drives as they are, unless the file has them already.
-    pub(crate) fn write(&mut self) -> io::Result<()> {
-        let text = List { drives: found()? }.write();
-        if self.0.as_ref() == Some(&text) {
-            return Ok(());
+    /// Writes the drives as they are, unless the file has them already, and
+    /// says what changed since they were written last. Those there at the
+    /// first time did not come.
+    pub(crate) fn write(&mut self) -> io::Result<Changed> {
+        let now = List { drives: found()? };
+        if self.0.as_ref() == Some(&now) {
+            return Ok(Changed::default());
         }
         let part = format!("{PATH}.new");
-        std::fs::write(&part, &text)?;
+        std::fs::write(&part, now.write())?;
         std::fs::rename(&part, PATH)?;
-        self.0 = Some(text);
-        Ok(())
+        let changed = self.0.as_ref().map(|before| changed(before, &now)).unwrap_or_default();
+        self.0 = Some(now);
+        Ok(changed)
     }
+}
+
+/// What changed in the drives a person carries, from `before` to `now`.
+fn changed(before: &List, now: &List) -> Changed {
+    let not_in =
+        |list: &List, drive: &Drive| !list.carried().any(|other| other.called() == drive.called());
+    Changed {
+        came: now.carried().filter(|drive| not_in(before, drive)).cloned().collect(),
+        went: before.carried().filter(|drive| not_in(now, drive)).cloned().collect(),
+    }
+}
+
+/// Whether the device `name` is of something a person carries.
+pub(crate) fn is_carried(name: &str) -> bool {
+    matches!(Part::read(name, &[]).kind(), Kind::Usb | Kind::Card | Kind::Disc)
 }
 
 /// Whether an administrator made the drive with the number `number`
@@ -264,17 +290,21 @@ pub(crate) fn is_everyones(number: &str) -> bool {
 /// something done with. authd reads no disk itself: what a stranger's holds
 /// was read by volumed, which has the disks and little else.
 pub(crate) fn drive(name: &str, person: u32) -> Result<Drive, Refused> {
-    let (folder, file) = PATH.rsplit_once('/').unwrap_or_default();
-    let read = Dir::open(folder).and_then(|folder| folder.read(file, LIST_MOST));
-    let (text, _) = read.map_err(|error| failed(&error))?;
-    let text = String::from_utf8_lossy(&text);
-    let list = List::read(&text).map_err(|error| Refused::Failed(format!("{PATH}: {error}")))?;
     let is_it = |drive: &Drive| drive.name.as_deref() == Some(name);
-    let drive = list.drives.into_iter().find(is_it).ok_or(Refused::Gone)?;
+    let drive = listed()?.drives.into_iter().find(is_it).ok_or(Refused::Gone)?;
     match drive.whose {
         Whose::Person(owner) if owner != person => Err(Refused::NotAllowed),
         _ => Ok(drive),
     }
+}
+
+/// volumed's list.
+pub(crate) fn listed() -> Result<List, Refused> {
+    let (folder, file) = PATH.rsplit_once('/').unwrap_or_default();
+    let read = Dir::open(folder).and_then(|folder| folder.read(file, LIST_MOST));
+    let (text, _) = read.map_err(|error| failed(&error))?;
+    let text = String::from_utf8_lossy(&text);
+    List::read(&text).map_err(|error| Refused::Failed(format!("{PATH}: {error}")))
 }
 
 fn failed(error: &io::Error) -> Refused {
@@ -492,6 +522,25 @@ mod tests {
         );
         assert_eq!(drives[3].format.as_deref(), Some("exFAT"));
         assert_eq!(drives[3].place.as_deref(), Some("/volumes/HOLIDAY"));
+    }
+
+    #[test]
+    fn what_came_and_went_is_of_what_a_person_carries_and_is_open() {
+        let list = |names: &[(&str, &str, &str)]| {
+            let part = |&(device, transport, at): &(&str, &str, &str)| {
+                mounted(part(device, device, transport), at, "exfat", None)
+            };
+            List { drives: drives_of(names.iter().map(part).collect()) }
+        };
+        let names = |drives: Vec<Drive>| -> Vec<String> {
+            drives.iter().map(|drive| drive.called().to_owned()).collect()
+        };
+        let before =
+            list(&[("sda1", "sata", "/volumes/DATA"), ("sdb1", "usb", "/volumes/HOLIDAY")]);
+        let after = list(&[("sdc1", "sata", "/volumes/MORE"), ("sdd1", "usb", "/volumes/WORK")]);
+        let Changed { came, went } = changed(&before, &after);
+        assert_eq!((names(came), names(went)), (vec!["WORK".into()], vec!["HOLIDAY".into()]));
+        assert_eq!(changed(&before, &before), Changed::default());
     }
 
     #[test]

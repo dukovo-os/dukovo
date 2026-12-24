@@ -124,10 +124,11 @@ where
 /// # use dukui::row_edit;
 /// # #[derive(Default)]
 /// # struct Files { listed: Vec<u32> }
-/// # #[derive(Clone, Debug, PartialEq, Commands)]
-/// # enum FilesCommand {
-/// #     /// Renames a file.
-/// #     Rename { file: u32, name: String },
+/// # #[derive(Clone, Debug, PartialEq)]
+/// # enum FilesCommand { Rename { file: u32, name: String } }
+/// # impl Commands for FilesCommand {
+/// #     fn id(&self) -> &'static str { "files.rename" }
+/// #     fn attributes(&self) -> dukui::Attributes { dukui::Attributes::new().internal() }
 /// # }
 /// impl Files {
 ///     fn name_of(&self, _file: &u32) -> Text { Text::data("notes.txt") }

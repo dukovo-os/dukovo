@@ -159,6 +159,13 @@ _/kernel/block/_*name*_/removable_
 	medium is removable, *0* for any other, as on Linux (ADR 0430). With
 	no medium in it, the drive's _size_ is *0*.
 
+_/kernel/block/_*name*_/diskseq_
+	For a disk: a number that no other disk has had since the machine
+	started, higher than that of each one found before it, as on Linux.
+	A stick that is pulled out and plugged in again has another number,
+	though its name be the same. Linux also moves it when a drive's medium
+	changes, which _media_changes_ counts here.
+
 _/kernel/block/_*name*_/media_changes_
 	For a drive whose medium comes and goes: how many times a medium
 	went in or came out since the drive was found. *volumed*(8) mounts

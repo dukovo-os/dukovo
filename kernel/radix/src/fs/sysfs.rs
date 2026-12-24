@@ -39,8 +39,11 @@
 //!   `discard_max_bytes` and the rest), and in its `device` the `model`,
 //!   `serial` and `firmware_rev` it gives, for SATA, NVMe and USB disks;
 //!   and its `transport`, how it is attached, as lsblk's TRAN names it
-//!   (`sata`, `nvme`, `usb`, `raid`; Radix's own); and its `stat`, what it has done, in the 17 numbers of Linux's
-//!   `/sys/block/<disk>/stat` (block/stat.rst), which iostat(1) reads;
+//!   (`sata`, `nvme`, `usb`, `raid`; Radix's own); and its `stat`, what it
+//!   has done, in the 17 numbers of Linux's `/sys/block/<disk>/stat`
+//!   (block/stat.rst), which iostat(1) reads; and its `diskseq`, a number
+//!   that no other disk has had since the start, by which volumed(8) tells
+//!   a stick that was plugged in again under the same name;
 //!   and `removable`, 1 for a drive whose medium comes and goes, which
 //!   has `media_changes` too, how many times one went in or came out
 //!   (Radix's own, which volumed(8) watches, ADR 0430), and for a CD,
@@ -1057,6 +1060,9 @@ impl Listing for Blocks {
             dir.add("parttype", value(move |text| writeln!(text, "{}", place.kind))?)?;
             dir.add("partuuid", value(move |text| writeln!(text, "{}", place.unique))?)?;
             return Ok(dir);
+        }
+        if let Some(sequence) = disk::sequence(name) {
+            dir.add("diskseq", value(move |text| writeln!(text, "{sequence}"))?)?;
         }
         // Whether its medium comes and goes, as Linux has it; for a drive
         // whose does, how many times one went in or came out since it was

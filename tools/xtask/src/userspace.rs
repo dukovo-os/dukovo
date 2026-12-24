@@ -821,7 +821,6 @@ pub const HOST_TESTED: &[&str] = &[
     "touchpad",
     "tuf",
     "uninstall",
-    "volumes",
     "window-frame",
     "window-protocols",
     "window-test",

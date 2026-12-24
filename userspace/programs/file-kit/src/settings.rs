@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dukui::{Commands, Subscription};
-use serde_json::Value;
 pub use settings_file::files::{
     Favorite, Files, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
 };
@@ -157,42 +156,6 @@ impl Change {
             Change::Show(path) => sidebar.hidden.retain(|its| its != path),
         }
     }
-
-    /// The value its key has in `files`, as the file is to hold it.
-    fn value(&self, files: &Files) -> Value {
-        match self {
-            Change::OpenAt(_) => match &files.open_at {
-                OpenAt::Home => "home".into(),
-                OpenAt::Computer => "computer".into(),
-                OpenAt::Last => "last".into(),
-                OpenAt::Folder(path) => path.clone().into(),
-            },
-            Change::NewIn(_) => word_of(&NewIn::WORDS, &files.new_in),
-            Change::OnePress(_) => files.one_press.into(),
-            Change::TabRow(_) => files.tab_row.into(),
-            Change::DefaultLook(_) => word_of(&Look::WORDS, &files.view.default),
-            Change::SameView(_) => files.view.same.into(),
-            Change::FoldersFirst(_) => files.folders_first.into(),
-            Change::Hidden(_) => files.hidden.into(),
-            Change::Endings(_) => files.endings.into(),
-            Change::CheckBoxes(_) => word_of(&When::CHECK_BOXES, &files.check_boxes),
-            Change::FolderSizes(_) => word_of(&When::FOLDER_SIZES, &files.folder_sizes),
-            Change::In1024s(_) => if files.in_1024s { 1_024 } else { 1_000 }.into(),
-            Change::AskTrash(_) => files.ask_trash.into(),
-            Change::TrashDays(_) => files.trash.days.map_or("never".into(), Value::from),
-            Change::Join(_) => files.sidebar.join.into(),
-            Change::Favorite { .. } | Change::NameFavorite { .. } | Change::NoFavorite(_) => {
-                files.sidebar.favorites.iter().map(Favorite::entry).collect()
-            }
-            Change::Order(_) => files.sidebar.order.clone().into(),
-            Change::Hide(_) | Change::Show(_) => files.sidebar.hidden.clone().into(),
-        }
-    }
-}
-
-/// The word that stands for `value` in the file. Every value has one.
-fn word_of<T: PartialEq>(words: &[(&str, T)], value: &T) -> Value {
-    words.iter().find(|(_, its)| its == value).map_or(Value::Null, |(word, _)| (*word).into())
 }
 
 /// Puts the favorite `path` before the one with the path `before`, or at
@@ -245,8 +208,9 @@ impl Write {
                     let _ = files.lay("", text, settings_file::desktop::Whose::Person);
                 }
                 change.make(&mut files);
+                let value = files.value(change.key()).unwrap_or_default();
                 let (within, key) = parts(change.key());
-                with(before, &within, key, &change.value(&files)).map(Some)
+                with(before, &within, key, &value).map(Some)
             }
             Writing::PutBack(key) => {
                 let (within, key) = parts(key);

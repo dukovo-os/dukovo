@@ -65,6 +65,7 @@ atlas-files userspace/programs/file-kit/ userspace/programs/file-work/
 atlas-files userspace/programs/systools/src/authd/file_service.rs
 atlas-files userspace/programs/systools/src/authd/file_service/
 atlas-files userspace/programs/desktopd/src/files.rs userspace/programs/desktopd/src/files/
+atlas-files userspace/launchers/atlas.toml userspace/templates/
 atlas-unlock kernel/fs/bitlocker/ kernel/fs/ntfs/ userspace/programs/sessiond/src/
 atlas-unlock userspace/programs/session-screens/ userspace/programs/disk/src/label.rs
 atlas-unlock userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
@@ -665,7 +666,7 @@ desktop-terminal tools/xtask/src/screen.rs userspace/programs/window-frame/ user
 desktop-terminal kernel/lib/tty/ kernel/radix/src/fs/tty.rs userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
 desktop-terminal tools/xtask/src/licenses.rs
 desktop-terminal userspace/programs/systools/src/signals.rs
-desktop-usb userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/eject.rs userspace/programs/volumes/ userspace/programs/notifications/
+desktop-usb userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/eject.rs userspace/programs/file-work/src/drives.rs userspace/programs/notifications/
 desktop-usb userspace/programs/sessiond/ userspace/programs/systools/src/authd/desktop.rs userspace/defaults/spark/services/volumed.toml tools/xtask/src/test/cases/desktop-usb.rs tools/xtask/src/test/cases/desktop-quick.rs
 desktop-window userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/

@@ -57,6 +57,12 @@ pub(crate) fn put<T>(set: &mut T, read: Option<T>) {
     }
 }
 
+/// The word of `value` among `words`, as the file has it. Every value has
+/// one.
+pub(crate) fn word<T: PartialEq>(words: &[(&'static str, T)], value: &T) -> Value {
+    words.iter().find(|(_, its)| its == value).map_or(Value::Null, |(word, _)| (*word).into())
+}
+
 /// Lays the settings of `text`, the JSON of the file `file`, over `set`.
 /// Returns what is wrong in the text, a line for each thing.
 pub(crate) fn lay<T: Laid>(set: &mut T, file: &str, text: &str, whose: Whose) -> Vec<String> {
