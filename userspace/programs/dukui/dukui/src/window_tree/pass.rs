@@ -437,7 +437,7 @@ fn note_overflow(node: &mut Retained) {
     }
     node.laid.overflow_logged = true;
     let has = node.laid.relative.size;
-    let made = node.made.place().map(|made| format!(", made at {made},")).unwrap_or_default();
+    let made = node.made.place().map_or_default(|made| format!(", made at {made},"));
     log::debug(format_args!(
         "{}{made} needs {:.1} by {:.1} px and has {:.1} by {:.1}; it is clipped",
         node.name, wanted.width, wanted.height, has.width, has.height

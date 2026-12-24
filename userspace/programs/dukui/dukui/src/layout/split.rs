@@ -37,7 +37,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use dukui_platform::{CursorShape, Key, Named};
-use dukui_render::geometry::{Circle, Path, Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Circle, Path, Point, Rect, Size};
 use dukui_render::stroke::StrokeStyle;
 use dukui_tokens::Token;
 
@@ -61,6 +61,9 @@ pub(super) const DIVIDER: f64 = 1.0;
 /// The width of a handle's grab strip, which the divider runs down the
 /// middle of.
 const GRAB: f64 = 8.0;
+
+/// How wide the divider is while the keyboard moves it.
+const RINGED: f64 = 4.0;
 
 /// How far the arrow keys move a handle.
 const KEY_STEP: f64 = 16.0;
@@ -1048,26 +1051,25 @@ impl AnyWidget for HandleWidget {
             painter.stroke(&strip, cx.color_named(edge), &StrokeStyle::new(1.0));
         }
         painter.fill(&line, cx.color(Token::Border));
-        if lit || cx.ringed() {
+        let ringed = cx.ringed();
+        if ringed {
+            // A ring around it would be two lines from edge to edge, with
+            // nothing between them to see.
+            let bar = Rect::new(
+                Point::new(bounds.left() + (GRAB - RINGED) / 2.0, bounds.top()),
+                Size::new(RINGED, bounds.height()),
+            );
+            painter.fill(&bar, cx.color(Token::Focus));
+        }
+        if lit || ringed {
             // Dots on the divider say it can be moved without relying on
             // color.
+            let dots = cx.color(if ringed { Token::Background } else { Token::Muted });
             let middle = bounds.top() + bounds.height() / 2.0;
             let x = bounds.left() + GRAB / 2.0;
             for step in [-6.0, 0.0, 6.0] {
-                painter
-                    .fill(&Circle::new(Point::new(x, middle + step), 1.0), cx.color(Token::Muted));
+                painter.fill(&Circle::new(Point::new(x, middle + step), 1.0), dots);
             }
-        }
-        if cx.ringed() {
-            let ring = Rect::new(
-                Point::new(bounds.left() + (GRAB - 3.0) / 2.0, bounds.top()),
-                Size::new(3.0, bounds.height()),
-            );
-            painter.stroke(
-                &RoundedRect::new(ring.inset(-1.0), 2.0),
-                cx.color(Token::Focus),
-                &StrokeStyle::new(2.0),
-            );
         }
     }
 

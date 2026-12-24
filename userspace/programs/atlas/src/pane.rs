@@ -312,10 +312,14 @@ impl Pane {
         if self.history.go(to, self.left()) {
             self.arrive(coming, with, cx);
         } else {
-            // It is there already.
+            // It is there already, and stays as it is where nothing more is
+            // said of it.
             self.field = None;
-            self.coming = Some(coming);
-            self.come(cx);
+            if coming != Left::default() {
+                self.coming = Some(coming);
+                self.come(cx);
+            }
+            cx.focus(self.list());
         }
     }
 
