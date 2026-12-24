@@ -2304,6 +2304,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-worker"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui-render",
+ "file-inside",
+ "file-work",
+ "gif",
+ "libc",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"

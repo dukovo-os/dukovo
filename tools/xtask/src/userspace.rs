@@ -784,6 +784,7 @@ pub const HOST_TESTED: &[&str] = &[
     "file-job",
     "file-kit",
     "file-work",
+    "file-worker",
     "font-index",
     "game-kit",
     "git-https-test",

@@ -57,7 +57,9 @@ pub fn word(word: &str) -> bool {
     word.len() <= WORD_MAX && !word.contains(char::is_control)
 }
 
-fn is_a_time(taken: Taken) -> bool {
+/// Whether a calendar and a clock can show it.
+#[must_use]
+pub fn is_a_time(taken: Taken) -> bool {
     let is_leap = |year: u16| {
         year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
     };

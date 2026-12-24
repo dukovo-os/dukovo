@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "file-worker"
+description = "Reads what is inside one file, with that file and nothing else at hand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# DukUI's readers of pictures (ADR 1054).
+dukui-render = { path = "../dukui/dukui-render" }
+file-inside = { path = "../file-inside" }
+file-work = { path = "../file-work" }
+# The libc crate with its Radix module, which ob patches in from the
+# rust-std port (ADR 0070): the numbers of limits.
+libc = "0.2.191"
+serde_json = "1.0.140"
+sysapi = { path = "../sysapi" }
+
+[dev-dependencies]
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

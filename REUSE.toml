@@ -319,6 +319,13 @@ path = "userspace/programs/systools/notices/LICENSE-boringtun.md"
 SPDX-FileCopyrightText = "2019 Cloudflare, Inc."
 SPDX-License-Identifier = "BSD-3-Clause"
 
+# The pictures that file-worker's tests read, each of one or two plain
+# colors, made with Pillow.
+[[annotations]]
+path = "userspace/programs/file-worker/tests/files/*.jpg"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The documents the commands' --json options print, which their unit tests
 # hold against (ADR 0541). JSON has no comments.
 [[annotations]]
