@@ -34,5 +34,16 @@ pub mod toolchain;
 
 pub use error::{Context, Error, Result};
 
+use std::path::{Path, PathBuf};
+
 /// The name of Dukovo's target to Rust.
 pub const TARGET: &str = "x86_64-unknown-radix";
+
+/// The file beside `path` in which this process writes what goes there once
+/// it is whole.
+#[must_use]
+pub fn beside(path: &Path) -> PathBuf {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".{}.new", std::process::id()));
+    PathBuf::from(beside)
+}

@@ -146,9 +146,9 @@ fn workspace(name: &str) -> Project {
         "fn main() { println!(\"{} {}\", notes::WORDS.trim(), shared::WORDS); }\n",
     );
     folder.write("words", "one");
-    folder.write("shared/Cargo.toml", &package("shared", ""));
+    folder.write_long_ago("shared/Cargo.toml", &package("shared", ""));
     folder.write("shared/src/lib.rs", "pub const WORDS: &str = \"shared\";\n");
-    folder.write("other/Cargo.toml", &package("other", ""));
+    folder.write_long_ago("other/Cargo.toml", &package("other", ""));
     folder.write("other/src/lib.rs", "");
     let package = Package { manifest: folder.at("app/Cargo.toml"), ..package_of(&folder) };
     Project::start(folder, Plain(package), false)
@@ -349,14 +349,24 @@ mod with_a_script {
         echo
     "#;
 
-    /// Writes the lock, and says that there is one package.
+    /// Writes the lock, and says that there is one package, and the one in the
+    /// folder that `target/store` names if that is there.
     const SETTLE: &str = r#"
         cd "$1" || exit 1
         echo >> target/settled
         while [ -e target/hold-crates ]; do sleep 0.01; done
         cp Cargo.toml Cargo.lock
+        store=
+        node=
+        if [ -e target/store ]; then
+            store=',{"id":"store","source":null,"manifest_path":"'"$(cat target/store)"'/Cargo.toml",
+                    "targets":[]}'
+            node='"store"'
+        fi
         echo '{"packages":[{"id":"notes","source":null,"manifest_path":"'"$1"'/Cargo.toml",
-               "targets":[]}],"resolve":{"nodes":[{"id":"notes","dependencies":[]}]}}'
+               "targets":[]}'"$store"'],
+               "resolve":{"nodes":[{"id":"notes","dependencies":['"$node"']},
+                                   {"id":"store","dependencies":[]}]}}'
     "#;
 
     struct Script(Package);
@@ -468,10 +478,7 @@ mod with_a_script {
             folder.write(file, text);
         }
         folder.write(".gitignore", "key\n");
-        folder.write("key", "first");
-        // Long before any build begins.
-        let key = fs::File::options().write(true).open(folder.at("key")).unwrap();
-        key.set_modified(SystemTime::now() - Duration::from_mins(1)).unwrap();
+        folder.write_long_ago("key", "first");
         folder
     }
 
@@ -514,6 +521,32 @@ mod with_a_script {
         assert_eq!(project.ends(), "one first");
         project.begins(&["key"]);
         assert_eq!(project.ends(), "one second");
+        project.is_silent();
+    }
+
+    #[test]
+    fn what_names_the_crates_and_is_saved_while_they_are_settled_settles_them_again() {
+        let (folder, store) = (with_a_key("watch-settle"), Scratch::new("watch-store"));
+        store.write_long_ago("Cargo.toml", "one");
+        store.write("src/lib.rs", "one");
+        folder.write("target/store", store.path().to_str().unwrap());
+        folder.write("target/hold-crates", "");
+        folder.write("target/settled", "");
+        let commands = Script(package_of(&folder));
+        let project = Project::start(folder, commands, false);
+        project.begins(&[]);
+        project.ran("settled", 1);
+        store.write("Cargo.toml", "two");
+        store.write("src/lib.rs", "two");
+        fs::remove_file(project.folder.at("target/hold-crates")).unwrap();
+        assert!(matches!(project.next(), News::Moved(_)));
+        assert_eq!(project.ends(), "one first");
+        // The build began after the code was saved, and has it.
+        let News::Building { files, .. } = project.next() else { panic!("another begins") };
+        assert_eq!(files, [store.at("Cargo.toml")]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        assert_eq!(project.next(), News::Unchanged);
+        assert_eq!((project.count("settled"), project.count("builds")), (2, 2));
         project.is_silent();
     }
 

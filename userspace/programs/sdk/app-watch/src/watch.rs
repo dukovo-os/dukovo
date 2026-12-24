@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_build::{Context, Error, Result};
 
-use crate::files::{Change, Files, Followed};
+use crate::files::{self, Change, Files, Followed};
 use crate::inputs::Packages;
 use crate::job::Stop;
 use crate::kept::Kept;
@@ -423,7 +423,7 @@ impl Follow {
                 self.count += 1;
                 let (stop, began) = (Stop::default(), Instant::now());
                 let settles = !std::mem::replace(&mut self.is_settled, true);
-                let reads = SystemTime::now();
+                let reads = self.now_in_files();
                 self.running = Some(Running { stop, saved, began, reads, asked, settles });
                 self.tell(News::Building { files, saved });
                 if settles {
@@ -457,10 +457,14 @@ impl Follow {
     /// The crates are settled, and the build goes on with them.
     fn settled(&mut self, packages: Packages) {
         self.kinds.packages = packages;
-        // The build reads those that are followed anew from here on.
-        let changes = self.files.follow(self.followed(), None);
+        // The build reads those that are followed anew from here on. What
+        // names the crates was read before, so that it may be older there.
+        let settled = self.running.as_ref().map(|running| running.reads);
+        let since = |path: &Path| settled.filter(|_| Kinds::settles(path));
+        let changes = self.files.follow(self.followed(), since);
+        let reads = self.now_in_files();
         if let Some(running) = &mut self.running {
-            running.reads = SystemTime::now();
+            running.reads = reads;
         }
         self.compile();
         self.take_in(changes);
@@ -533,7 +537,12 @@ impl Follow {
         if followed == *self.files.followed() {
             return Ok(Vec::new());
         }
-        self.files.follow(followed, Some(reads))
+        self.files.follow(followed, |_| Some(reads))
+    }
+
+    /// The time by the clock of the project's files.
+    fn now_in_files(&self) -> SystemTime {
+        files::now_in(&self.commands.package().target)
     }
 
     fn failed(&mut self, problems: Vec<Problem>) {

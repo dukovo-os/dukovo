@@ -312,8 +312,8 @@ impl Log {
     /// Shows a line the app wrote.
     fn show(&mut self, stream: Stream, line: &str) {
         let of_the_past = self.app.asked && stream == Stream::Err;
-        if of_the_past && let Some(test) = recorded::Asked::read(line) {
-            self.test = Some(test);
+        if of_the_past && let Some(test) = recorded::Asked::read(line, self.say) {
+            self.test = test;
             return;
         }
         let line = plain_but_tabs(line);
