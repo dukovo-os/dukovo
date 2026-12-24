@@ -228,6 +228,19 @@ pub struct Figures {
     pub effective_nodes: u64,
 }
 
+/// What one process is to another, by the container's user map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// The effective user and group of the one looked at, which own its
+    /// files in `/proc`.
+    pub user: u32,
+    /// The group.
+    pub group: u32,
+    /// Whether the other may look into it: Linux's ptrace access check, by
+    /// the ids it opens files as (proc(5), PTRACE_MODE_READ_FSCREDS).
+    pub may_look: bool,
+}
+
 /// The container a linuxd serves.
 pub trait Container: Send + Sync {
     /// The number in the container's space of the process or thread whose
@@ -237,6 +250,10 @@ pub trait Container: Send + Sync {
     /// The machine number of the process or thread whose number in the
     /// container's space is `local`; `None` if none has it.
     fn machine(&self, local: u64) -> Option<u64>;
+
+    /// What the process `at` is to the process `from`, both machine
+    /// numbers; `None` if `at` has gone or is not in the container's map.
+    fn look(&self, from: u64, at: u64) -> Option<Look>;
 
     /// The container's user map.
     fn users(&self) -> &UserMap;
@@ -328,6 +345,11 @@ impl Container for Inside {
         number_space::machine(&SYS, startup::SLOT_NUMBERS, local).ok().map(|found| found.machine)
     }
 
+    fn look(&self, from: u64, at: u64) -> Option<Look> {
+        let found = user_map::look(&SYS, startup::SLOT_USERS, from, at).ok()?;
+        Some(Look { user: found.user, group: found.group, may_look: found.may_look })
+    }
+
     fn users(&self) -> &UserMap {
         &self.users
     }
@@ -404,12 +426,20 @@ impl Container for Inside {
 /// A container in memory, for the host's tests: a table of numbers, a
 /// user map, a host name and the domain's figures.
 #[cfg(test)]
+#[derive(Clone)]
 pub struct Fake {
     /// Each process or thread of the space: its number there and its
     /// machine number.
     pub numbers: Vec<(u64, u64)>,
     /// The user map.
     pub map: UserMap,
+    /// The user and group inside of each process, by its machine number,
+    /// that is not the container's root.
+    pub owners: std::collections::BTreeMap<u64, (u32, u32)>,
+    /// The processes, by machine number, that have CAP_SYS_PTRACE.
+    pub tracers: Vec<u64>,
+    /// The processes, by machine number, that have not taken the map.
+    pub unmapped: Vec<u64>,
     /// The host name.
     pub host: HostName,
     /// The domain's figures.
@@ -429,6 +459,9 @@ impl Fake {
         Fake {
             numbers: numbers.to_vec(),
             map: UserMap { users: one(0, 1000), groups: one(0, 100), owner: 1000 },
+            owners: std::collections::BTreeMap::new(),
+            tracers: Vec::new(),
+            unmapped: Vec::new(),
             host: HostName { name: "box".into(), domain: "(none)".into() },
             figures: Figures {
                 weight: 100,
@@ -458,6 +491,15 @@ impl Container for Fake {
 
     fn machine(&self, local: u64) -> Option<u64> {
         self.numbers.iter().find(|(found, _)| *found == local).map(|(_, machine)| *machine)
+    }
+
+    fn look(&self, from: u64, at: u64) -> Option<Look> {
+        self.local(at).filter(|_| !self.unmapped.contains(&at))?;
+        let owner = |machine| self.owners.get(&machine).copied().unwrap_or((0, 0));
+        let ((user, group), known) = (owner(at), self.local(from).is_some());
+        let may_look =
+            from == at || known && (owner(from) == (user, group) || self.tracers.contains(&from));
+        Some(Look { user, group, may_look })
     }
 
     fn users(&self) -> &UserMap {

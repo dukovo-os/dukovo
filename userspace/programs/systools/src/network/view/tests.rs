@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
 
@@ -97,6 +99,20 @@ impl Fake {
     /// Has netd have made what `text` says.
     pub fn made(&self, text: &str) {
         fs::write(self.0.join("made"), text).unwrap();
+    }
+
+    /// Has netd take `name` away at the moment its list is read, which then
+    /// says `text`.
+    pub fn takes_away(&self, name: &str, text: &'static str) -> JoinHandle<()> {
+        let (list, link) = (self.0.join("made"), self.interfaces().join(name));
+        fs::remove_file(&list).unwrap();
+        sysapi::fs::make_fifo(&list, 0o600).unwrap();
+        std::thread::spawn(move || {
+            // The open waits for the reader's.
+            let mut list = fs::OpenOptions::new().write(true).open(list).unwrap();
+            fs::remove_dir_all(link).unwrap();
+            list.write_all(text.as_bytes()).unwrap();
+        })
     }
 
     pub fn interfaces(&self) -> PathBuf {

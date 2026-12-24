@@ -71,12 +71,16 @@ async function openRack(ctx) {
   });
 }
 
-/** The facts' row, drawn from `ctx.data`. */
-export function makeFacts(ctx) {
+/** What the facts' row says, from `ctx.data`. */
+export function factsOf(ctx) {
   const { server, fru } = ctx.data;
-  const rows = factRows(server, { tag: serviceTag(fru), admin: ctx.admin, up: upWords(server.machine?.up_seconds) });
+  return factRows(server, { tag: serviceTag(fru), admin: ctx.admin, up: upWords(server.machine?.up_seconds) });
+}
+
+/** The facts' row of `rows` (`factsOf`). */
+export function makeFacts(ctx, rows) {
   return h('dl', { class: 'sv-factrow' }, rows.map((row) => h('div', {},
     h('dt', {}, row.label),
     h('dd', { class: row.mono ? 'mono' : null }, row.muted ? h('span', { class: 'muted' }, row.value) : row.value,
-      row.change && [' ', button('Change', () => openRack(ctx), 'link small')]))));
+      row.change && [' ', button('Change', () => openRack(ctx), 'link small', 'rack')]))));
 }

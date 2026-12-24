@@ -779,6 +779,13 @@ pub trait Node: Send + Sync + Any {
         Ok(None)
     }
 
+    /// Whether the open that gave it ([`Node::open`]) made it, as an open of
+    /// `ptmx` makes a pseudo-terminal: it is then the caller's, and through
+    /// a user map gets a record that says so, as a file made there does.
+    fn made_by_open(&self) -> bool {
+        false
+    }
+
     /// The entry `name` of a directory.
     fn lookup(&self, _name: &str) -> Result<NodeRef> {
         Err(Error::NotDirectory)
@@ -1054,6 +1061,13 @@ pub trait Node: Send + Sync + Any {
     /// ([`owners::OwnerCell`]); this reads it each time.
     fn owner_record(&self) -> Option<owners::OwnerRecord> {
         owners::OwnerRecord::parse(&self.get_attribute(owners::RECORD).ok()?)
+    }
+
+    /// The cell that keeps its owner record in memory, if its filesystem
+    /// has one: what tells a write that it has nothing to take from the
+    /// file ([`owners::remove_privileges`]).
+    fn owner_cell(&self) -> Option<&owners::OwnerCell> {
+        None
     }
 
     /// Writes what the node holds in memory to the disk.

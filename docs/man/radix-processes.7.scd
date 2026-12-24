@@ -159,9 +159,18 @@ The kernel checks the whole archive before it uses any of it, and Spark
 checks it again when it mounts it: every header's checksum, every number
 and size, every path relative, at most 255 bytes and free of *.* and
 *..*, the paths in order with each directory before what is in it, at
-most 16,384 entries, and only regular files and directories. radix-rt
-serves it as a read-only file system to Spark. The full file system
-layer comes in Phase 7.
+most 16,384 entries, and only regular files, symbolic links and
+directories. The kernel serves it as the read-only file system *bootfs*
+(*radix-files*(7)).
+
+The files of Rescue's boot archive (*dukovo-rescue*(8)) are packed, so
+that it takes a third of the room on the EFI system partition (ADR 0939).
+A packed file has the type *Z* in its header, the bytes it takes in the
+archive as its size, and its own size in the header's last 12 bytes. Its
+data is a table of where each of its pieces ends, 32 bits each, the low
+byte first, and then the pieces: 128 KiB of the file each, as a zstd
+frame, or as they are where that saves too little. The kernel unpacks a
+piece when it is read. The first program is never packed.
 
 # THE FIRST PROGRAM
 

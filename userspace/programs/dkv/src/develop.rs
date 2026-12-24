@@ -82,15 +82,6 @@ pub enum News {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         process: Option<u32>,
     },
-    /// Its first window has something in it.
-    Shown {
-        /// How long that took since the program was started.
-        after_ms: u32,
-        /// The window's size, in points.
-        width: u32,
-        /// See `width`.
-        height: u32,
-    },
     /// Text the app wrote to standard output.
     Out {
         /// The text. Bytes that are no UTF-8 are replaced.

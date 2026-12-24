@@ -340,15 +340,19 @@ fn gather(programs: &[PathBuf], folder: &Path) -> Result<Vec<String>> {
 /// tests `names` of each of `programs`, and ends the app. TERM, which Ctrl+C
 /// sends it, ends the tests and the app: a shell heeds it while it waits,
 /// so a test program runs beside it as the app does.
+///
+/// The trap comes after the app: a process that a shell with a trap starts
+/// has that trap too until it runs its program, and a TERM that reached it
+/// before then would end nothing.
 fn script(id: &str, programs: &[String], names: &[String], words: &[String]) -> String {
     let quote = |word: &str| format!("'{}'", word.replace('\'', r"'\''"));
     let tests = format!("{THERE}/{id}-test");
     let named: Vec<String> = names.iter().chain(words).map(|name| quote(name)).collect();
     let named = named.join(" ");
     let mut text = format!(
-        "trap 'kill $app $tests 2>/dev/null; wait; exit 143' TERM\n\
-         bundle develop {THERE}/{id} >{tests}/develop.log 2>&1 &\n\
+        "bundle develop {THERE}/{id} >{tests}/develop.log 2>&1 &\n\
          app=$!\n\
+         trap 'kill $app $tests 2>/dev/null; wait; exit 143' TERM\n\
          code=0\n\
          export DUKOVO_TEST_APP={id}{} WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-0}}\"\n",
         dkv::develop::SUFFIX

@@ -33,6 +33,7 @@
 #[cfg(not(any(target_os = "linux", target_os = "radix")))]
 mod elsewhere;
 
+pub mod alloc_count;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod clock;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

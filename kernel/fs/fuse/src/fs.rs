@@ -28,6 +28,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use radix_sync::Mutex;
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
+use radix_vfs::owners::OwnerRecord;
 use radix_vfs::{
     APPEND, Access, AccessChange, Error, FileSystem, FsInfo, FsKind, In, Kind, ListFn, Node,
     NodeRef, Out, Result, Setting, Stat, acl, want,
@@ -58,12 +59,13 @@ struct Shared {
     conn: KArc<Connection>,
     /// The live nodes, by ID, in order of their IDs.
     nodes: Mutex<KVec<(u64, Weak<FuseNode, Alloc>)>>,
-    /// Whether the program answered an extended attribute's request with
-    /// ENOSYS: none is asked for again.
-    no_attributes: AtomicBool,
-    /// Whether it answered `CREATE` with ENOSYS: files are made with
-    /// `MKNOD` and then opened.
+    /// Whether the program answered `CREATE` with ENOSYS: files are made
+    /// with `MKNOD` and then opened.
     no_create: AtomicBool,
+    /// The user and group every node is in truth of, when the owners the
+    /// program gives are ids inside the user map that user made
+    /// ([`FuseFs::serve`]).
+    maker: Option<(u32, u32)>,
 }
 
 impl Shared {
@@ -200,11 +202,30 @@ impl FuseFs {
     /// first call waits for. Fails with [`Error::InUse`] if it was
     /// mounted before.
     pub fn mount(conn: &KArc<Connection>, read_only: bool) -> Result<KArc<FuseFs>> {
+        FuseFs::made(conn, read_only, None)
+    }
+
+    /// As [`FuseFs::mount`], for a program that serves a view of its own:
+    /// requests name the thread that makes them
+    /// ([`Connection::name_threads`]). With `maker`, the user and group
+    /// that made a user map, the owners the program gives are ids inside
+    /// that map: a capability with the map shows and checks them as it
+    /// does a file's record, and every other sees the maker's own files.
+    pub fn serve(conn: &KArc<Connection>, maker: Option<(u32, u32)>) -> Result<KArc<FuseFs>> {
+        conn.name_threads();
+        FuseFs::made(conn, false, maker)
+    }
+
+    fn made(
+        conn: &KArc<Connection>,
+        read_only: bool,
+        maker: Option<(u32, u32)>,
+    ) -> Result<KArc<FuseFs>> {
         let shared = mem::arc(Shared {
             conn: conn.clone(),
             nodes: Mutex::new(mem::vec()),
-            no_attributes: AtomicBool::new(false),
             no_create: AtomicBool::new(false),
+            maker,
         })?;
         let attr = Attr {
             ino: abi::ROOT,
@@ -293,8 +314,22 @@ impl FuseNode {
         self.nodeid
     }
 
+    /// Whether the program at the other end of `conn` serves it.
+    pub fn served_by(&self, conn: &KArc<Connection>) -> bool {
+        KArc::ptr_eq(&self.shared.conn, conn)
+    }
+
     fn conn(&self) -> &Connection {
         &self.shared.conn
+    }
+
+    /// Its owner, group and mode as the program gives them, but never
+    /// set-ID: a program's files run as whoever runs them (`nosuid`).
+    fn given(&self) -> Access {
+        let a = self.attr();
+        let mode =
+            (a.mode & 0o7777) as u16 & !(radix_vfs::mode::SET_USER | radix_vfs::mode::SET_GROUP);
+        Access { owner: a.uid, group: a.gid, mode }
     }
 
     /// Sends a request about this node and waits for the answer.
@@ -357,16 +392,27 @@ impl FuseNode {
             Kind::Directory => return Err(Error::IsDirectory),
             _ => return Err(Error::InvalidArgument),
         }
-        let mut files = self.files.lock();
-        let held = if write { &mut files.write } else { &mut files.read };
-        if let Some(fh) = *held {
+        let kept = {
+            let files = self.files.lock();
+            if write { files.write } else { files.read }
+        };
+        if let Some(fh) = kept {
             return Ok(fh);
         }
         let flags = if write { open::WRITE } else { open::READ };
         let mut body = [0u8; 8];
         body[..4].copy_from_slice(&flags.to_le_bytes());
+        // Asked with the lock free: a program that does not answer holds
+        // this caller alone, and one that is killed leaves the file to the
+        // others. Of two that ask at once, the first answered is kept.
         let data = self.call(op::OPEN, &[&body])?;
         let fh = Reader::new(&data).u64()?;
+        let mut files = self.files.lock();
+        let held = if write { &mut files.write } else { &mut files.read };
+        if let Some(first) = *held {
+            let _ = self.conn().release(op::RELEASE, self.nodeid, fh, flags);
+            return Ok(first);
+        }
         *held = Some(fh);
         Ok(fh)
     }
@@ -463,17 +509,13 @@ impl FuseNode {
         self.make(op::MKNOD, access, &[&body, name.as_bytes(), &[0]])
     }
 
-    /// Sends an extended attribute's request, unless the program has
-    /// none.
+    /// Sends an extended attribute's request, unless the program has no
+    /// such operation.
     fn attribute_call(&self, opcode: u32, parts: &[&[u8]]) -> Result<KVec<u8>> {
-        if self.shared.no_attributes.load(Ordering::Acquire) {
+        if self.conn().lacks(opcode) {
             return Err(Error::NotSupported);
         }
-        let asked = self.call(opcode, parts);
-        if matches!(asked, Err(Error::NotSupported)) {
-            self.shared.no_attributes.store(true, Ordering::Release);
-        }
-        asked
+        self.call(opcode, parts)
     }
 
     /// Reads a list of names that each end in a NUL.
@@ -557,12 +599,17 @@ impl Node for FuseNode {
     }
 
     fn access(&self) -> Access {
-        let a = self.attr();
-        // Never set-ID: a program's files run as whoever runs them
-        // (`nosuid`).
-        let mode =
-            (a.mode & 0o7777) as u16 & !(radix_vfs::mode::SET_USER | radix_vfs::mode::SET_GROUP);
-        Access { owner: a.uid, group: a.gid, mode }
+        let given = self.given();
+        match self.shared.maker {
+            Some((owner, group)) => Access { owner, group, ..given },
+            None => given,
+        }
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.shared.maker?;
+        let Access { owner: uid, group: gid, mode } = self.given();
+        Some(OwnerRecord { uid, gid, mode, kind: None, major: 0, minor: 0 })
     }
 
     fn set_access(&self, change: &AccessChange) -> Result<()> {

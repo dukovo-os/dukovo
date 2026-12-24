@@ -61,7 +61,7 @@ use dukui_platform::{
 
 use super::palette::layer;
 use super::windows::nanos;
-use super::{Common, WindowHost};
+use super::{Common, Drawn, WindowHost};
 use crate::access;
 use crate::context;
 use crate::controls::menu;
@@ -135,6 +135,9 @@ pub(super) struct Layer {
     side: Option<Edge>,
     /// The configure its next frame answers.
     configure: Option<u32>,
+    /// When the earliest configure that gave it another size, and that no
+    /// frame answers yet, came.
+    resized_at: Option<u64>,
     /// It is to be drawn.
     due: bool,
     /// The number of its last frame.
@@ -142,6 +145,8 @@ pub(super) struct Layer {
     /// Its next frame draws all of it: its first, or one after a change
     /// it could not draw.
     whole: bool,
+    /// Its pixels as last handed over.
+    drawn: Option<Drawn>,
     /// The widget the focus goes back to when it closes, or none where no
     /// widget had it, if it took the focus.
     restore: Option<Option<NodeRef>>,
@@ -160,6 +165,7 @@ impl Layer {
         self.size = None;
         self.asked_size = None;
         self.configure = None;
+        self.resized_at = None;
         self.whole = true;
         self.reader = false;
     }
@@ -581,9 +587,11 @@ impl WindowHost {
                         asked_size: None,
                         side: None,
                         configure: None,
+                        resized_at: None,
                         due: false,
                         serial: 0,
                         whole: true,
+                        drawn: None,
                         restore: None,
                         reader: false,
                     })
@@ -728,8 +736,9 @@ impl WindowHost {
                     // button of a window that has no keyboard. Else it has
                     // it once they come back to the window.
                     let claim = self.is_unattended(app).then_some(Claim::Person);
-                    let title = self.title.clone();
-                    WindowOptions { title, size, role, claim, ..WindowOptions::default() }
+                    // The window server knows by the ID whose dialog it is.
+                    let (app_id, title) = (self.app_id.clone(), self.title.clone());
+                    WindowOptions { app_id, title, size, role, claim, ..WindowOptions::default() }
                 }
             };
             match app.platform.open(&options) {
@@ -1069,6 +1078,9 @@ impl WindowHost {
             .or(layer.size)
             .or_else(|| layer.measured.get().map(|measured| points_of(measured, text_size)));
         let resized = size != layer.size;
+        if resized {
+            layer.resized_at.get_or_insert((app.clock)());
+        }
         layer.size = size;
         layer.configure = serial.or(layer.configure);
         layer.due = true;
@@ -1538,11 +1550,15 @@ impl WindowHost {
         for index in 0..self.surfaces.layers.len() {
             let Some(layer) = self.surfaces.get(index) else { continue };
             let (Some(window), Some(size)) = (layer.window, layer.size) else { continue };
-            let changed = if layer.whole { None } else { damaged.surface(FIRST + index) };
-            if changed.as_ref().is_some_and(Vec::is_empty) && !layer.due {
+            if !(layer.whole || layer.due || damaged.surface(FIRST + index)) {
                 continue;
             }
-            let drawn = self.draw_surface(app, index, (window, size), changed, (start, end));
+            if (layer.whole || damaged.anew())
+                && let Some(layer) = self.surfaces.get_mut(index)
+            {
+                layer.drawn = None;
+            }
+            let drawn = self.draw_surface(app, index, (window, size), (start, end));
             if let Some(layer) = self.surfaces.get_mut(index) {
                 layer.whole = !drawn;
             }
@@ -1550,15 +1566,13 @@ impl WindowHost {
     }
 
     /// Hands the render thread a frame of layer `index`, whose surface is
-    /// `window` of `size`, that draws `changed` of it, in the window's
-    /// logical pixels, or all of it with none. Returns whether it could:
-    /// a popup not yet placed is not drawn.
+    /// `window` of `size`, that draws what looks different from its last
+    /// frame. Returns whether it could: a popup not yet placed is not drawn.
     fn draw_surface<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         index: usize,
         (window, size): (WindowId, Points),
-        changed: Option<Vec<Rect>>,
         built: (u64, u64),
     ) -> bool {
         if self.layer_place(index).is_none() {
@@ -1570,26 +1584,16 @@ impl WindowHost {
             return false;
         };
         let content = [FIRST + index, 0];
-        let (Some(scene), Some(place)) =
-            (self.tree.paint_surface(&content), self.tree.place_of(&content))
-        else {
-            return false;
-        };
-        // The surface's pixels are counted from its content's corner.
-        let damage = changed.map(|rects| {
-            let from_corner: Vec<Rect> = rects
-                .iter()
-                .map(|rect| {
-                    let x = rect.origin.x - place.origin.x;
-                    Rect::new(Point::new(x, rect.origin.y - place.origin.y), rect.size)
-                })
-                .collect();
-            super::device_damage(&from_corner, self.tree.env().device_scale())
-        });
+        let Some(scene) = self.tree.paint_surface(&content) else { return false };
         let Some(layer) = self.surfaces.get_mut(index) else { return false };
+        let scene = Arc::new(scene);
+        let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
+        let damage = drawn.changes_from(layer.drawn.as_ref());
+        layer.drawn = Some(drawn);
         let mut frame = Frame::new((width, height), self.scale, built);
-        frame.base = Some((Arc::new(scene), damage));
+        frame.base = Some((scene, damage));
         frame.configure = layer.configure.take();
+        frame.configured = layer.resized_at.take();
         layer.serial += 1;
         frame.serial = layer.serial;
         layer.due = false;
@@ -1806,6 +1810,10 @@ impl AnyWidget for LayerWidget {
 
     fn paint(&self, _cx: &mut PaintCx<'_>, _painter: &mut Painter<'_>) {
         // The content is drawn on its surface, not in the window.
+    }
+
+    fn apart(&self) -> bool {
+        true
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

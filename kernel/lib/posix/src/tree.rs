@@ -526,13 +526,17 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
     /// Whether `sender` may send signals to `target`: itself, a process
     /// below it in the tree, or one that `same_user` says acts for the same
     /// user as it, in its session (ADR 0214) or in the resource domain that
-    /// `same_domain` says they share (ADR 0526), given their handles.
+    /// `same_domain` says they share (ADR 0526), given their handles. Any
+    /// but itself only if `maps_let` allows it too, which is asked with
+    /// whether the two are in one session: the user maps they are in may
+    /// tell apart users who are one person outside.
     pub fn may_signal(
         &self,
         sender: u64,
         target: u64,
         same_user: impl Fn(&T, &T) -> bool,
         same_domain: impl Fn(&T, &T) -> bool,
+        maps_let: impl Fn(&T, &T, bool) -> bool,
     ) -> bool {
         if sender == target {
             return true;
@@ -541,8 +545,10 @@ impl<T: Clone, A: Allocator> Tree<T, A> {
             return false;
         };
         let (one, other) = (&from.handle, &to.handle);
-        (same_user(one, other) && (from.session == to.session || same_domain(one, other)))
-            || self.is_below(sender, to)
+        let same_session = from.session == to.session;
+        let reaches = (same_user(one, other) && (same_session || same_domain(one, other)))
+            || self.is_below(sender, to);
+        reaches && maps_let(one, other, same_session)
     }
 
     /// Whether `sender` may trace `target`: itself, which the caller turns

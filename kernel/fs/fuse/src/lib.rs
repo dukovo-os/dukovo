@@ -56,7 +56,8 @@ pub enum Wake {
     Stop,
 }
 
-/// Who makes a request: the running thread's user, group and process.
+/// Who makes a request: the running thread, and its process's user and
+/// group.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Caller {
     /// The user's number.
@@ -65,6 +66,8 @@ pub struct Caller {
     pub gid: u32,
     /// The process's number.
     pub pid: u32,
+    /// The thread's number.
+    pub thread: u32,
 }
 
 /// What the crate needs from the kernel.

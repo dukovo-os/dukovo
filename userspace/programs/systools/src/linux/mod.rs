@@ -12,7 +12,8 @@
 //! about the files its arguments name that the view does not hold. The
 //! sandbox ([`sandbox`]) then carries the plan out, starts linuxd and the
 //! program, and waits for it, starting linuxd again if it ends
-//! ([`supervise`]).
+//! ([`supervise`]) and answering for it once it is given up
+//! ([`fallback`]).
 //!
 //! When a run fails before the program starts, the line `linux` prints
 //! names what it could not do; the files it wrote for the program are in
@@ -21,6 +22,7 @@
 pub(crate) mod elf;
 mod environment;
 mod etc;
+pub(crate) mod fallback;
 mod private;
 mod sandbox;
 mod supervise;

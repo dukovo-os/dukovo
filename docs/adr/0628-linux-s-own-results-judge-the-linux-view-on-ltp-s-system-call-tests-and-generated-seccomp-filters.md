@@ -72,7 +72,8 @@ rules as written; they cannot show that the rules were read right.
   container runtime gives each container, as a container on Linux has a
   tmpfs of its own there. Its pages come from the room the memory files
   share, half of memory, so that however many runs make one they hold no
-  more together.
+  more together, and are charged to a domain, the container's for one of
+  Hull's (ADR 0614).
 - **The seccomp differential.** `seccomp-diff`
   (`userspace/posix/linux/seccomp-diff.c`) makes 2,000 filters from a
   seed: those Linux takes, of every instruction seccomp allows, and one in
@@ -83,7 +84,9 @@ rules as written; they cannot show that the rules were read right.
 - **CI.** `.github/workflows/linux-suite.yml` runs it for a pull request
   that changes the Linux layer: the kernel's Linux table and libraries,
   radix-bpf, linuxd, `linux run`, the Linux base, the suite's programs
-  or the suite itself. Its report, the results on both systems and the
+  or the suite itself, or the kernel code the table's calls end in (the
+  native methods, memory, filesystems, sockets, IPC and the scheduler).
+  Its report, the results on both systems and the
   logs of the cases that failed on Dukovo are kept as an artifact, and a
   failed run prints in the job's log the report, with the lines of each
   failed case's log that say why, the machine's threads and what each

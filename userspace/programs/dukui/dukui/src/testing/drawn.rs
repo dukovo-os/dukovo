@@ -320,11 +320,10 @@ impl Sight<'_> {
                 "give it more room or shorter words"
             };
             format!("{} is all that shows of {}: {mend}", quoted(&as_read(left)), quoted(&whole))
-        } else {
-            let (line, seen) = lines.iter().find_map(|(line, seen)| match seen {
-                Seen::Cut(seen) => Some((line, seen)),
-                _ => None,
-            })?;
+        } else if let Some((line, seen)) = lines.iter().find_map(|(line, seen)| match seen {
+            Seen::Cut(seen) => Some((line, seen)),
+            _ => None,
+        }) {
             let missing = |all: f64, seen: f64| (100.0 * (1.0 - seen / all)).round();
             let across = missing(line.width(), seen.width());
             let (percent, side) = if across >= missing(line.height(), seen.height()) {
@@ -337,8 +336,31 @@ impl Sight<'_> {
                  before they do",
                 quoted(&whole)
             )
+        } else {
+            let out = self.spilled(said)?;
+            format!(
+                "{} is drawn {out:.0} logical pixels past the edge of its own element, which has \
+                 less room than it asks for: give it that, such as by a height of `Length::Fill` \
+                 for what is beside it",
+                quoted(&whole)
+            )
         };
         Some(self.about(said, Rule::CutWords, what, "are cut"))
+    }
+
+    /// How far `said` goes past the edge of the element that draws it, in
+    /// logical pixels, if that is more than a tail of a letter. An element
+    /// asks for the room its words take, and draws past its edge when what
+    /// is around it gives it less: over what is beside it, or under.
+    fn spilled(&self, said: &Said<'_>) -> Option<f64> {
+        let place = self.tree.place_of(said.path)?;
+        let past = |line: &Rect| {
+            let across = (place.left() - line.left()).max(line.right() - place.right());
+            let down = (place.top() - line.top()).max(line.bottom() - place.bottom());
+            across.max(down)
+        };
+        let out = said.lines.iter().map(|(line, _)| past(line)).fold(0.0, f64::max);
+        (out > said.words.size * BELOW).then_some(out)
     }
 
     /// The finding `what` about `said`, whose words `wrong` in a few words.

@@ -13,6 +13,9 @@
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use app_build::{Context, Error, Result};
 
@@ -25,6 +28,10 @@ const KEPT: u64 = 2;
 const LOCK: &str = "lock";
 /// How much of two programs is held against each other at a time.
 const PIECE: usize = 64 << 10;
+/// How long a copy may be busy after it was written.
+const BUSY: Duration = Duration::from_secs(2);
+/// How long a busy copy is let be before it is started again.
+const PAUSE: Duration = Duration::from_millis(2);
 
 /// The folder of one watch's programs, which goes with it.
 #[derive(Debug)]
@@ -91,6 +98,24 @@ impl Kept {
             if entry.file_name() != LOCK {
                 let _ = fs::remove_dir_all(entry.path());
             }
+        }
+    }
+}
+
+/// Starts `cmd`, whose program is such a copy. Linux runs no file that is
+/// open for writing, and a process that another thread started while the copy
+/// was written has it open until it runs a program of its own.
+pub(crate) fn start(cmd: &mut Command) -> io::Result<Child> {
+    let began = Instant::now();
+    loop {
+        match cmd.spawn() {
+            Err(why) if why.kind() == io::ErrorKind::ExecutableFileBusy => {
+                if began.elapsed() > BUSY {
+                    return Err(why);
+                }
+                thread::sleep(PAUSE);
+            }
+            started => return started,
         }
     }
 }
@@ -167,5 +192,23 @@ mod tests {
         drop(one);
         let three = Kept::new(&folder.at("watch")).unwrap();
         assert!(three.folder.ends_with("0"), "a folder is taken again");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_that_something_still_holds_open_starts_once_it_is_let_go() {
+        let folder = Scratch::new("kept-busy");
+        let program = folder.at("echo");
+        fs::copy("/bin/echo", &program).unwrap();
+        let holds = File::options().append(true).open(&program).unwrap();
+        let busy = Command::new(&program).spawn().map(drop).unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::ExecutableFileBusy);
+        let lets_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(holds);
+        });
+        let mut child = start(&mut Command::new(&program)).unwrap();
+        assert!(child.wait().unwrap().success());
+        lets_go.join().unwrap();
     }
 }

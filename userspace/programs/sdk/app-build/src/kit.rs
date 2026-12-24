@@ -42,6 +42,12 @@ pub const WHOLE: &str = ".whole";
 /// The folder beside this package's with what a developer's own computer
 /// lacks of a Dukovo.
 pub const DEV: &str = "dev";
+/// The feature of DukUI's that has an app's programs show their previews on
+/// the developer's own computer.
+pub const PREVIEW: &str = "dukui/preview";
+/// The feature of DukUI's that has an app open its windows on a computer
+/// that is no Dukovo.
+pub const WINDOW: &str = "dukui/window";
 /// What an app reads there to find its fonts.
 const FONTS: [&str; 2] = ["fonts", "index"];
 

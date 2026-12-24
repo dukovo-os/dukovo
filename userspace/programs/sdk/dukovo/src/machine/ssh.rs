@@ -468,21 +468,23 @@ static STOPPING: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
 /// The thread that hears Ctrl+C, started once.
 static HEARING: OnceLock<()> = OnceLock::new();
 
-/// What asks `dukovo` to end: Ctrl+C, and where there are signals, SIGTERM.
-/// Programs that it runs in process groups of their own hear neither.
+/// What asks `dukovo` to end: Ctrl+C, and where there are signals, SIGTERM
+/// and SIGHUP, which comes as the terminal closes. Programs that it runs in
+/// process groups of their own hear none of them.
 struct AsksToEnd {
     #[cfg(unix)]
-    signals: [(i32, tokio::signal::unix::Signal); 2],
+    signals: [(i32, tokio::signal::unix::Signal); 3],
 }
 
 impl AsksToEnd {
     #[cfg(unix)]
     fn hear() -> std::io::Result<AsksToEnd> {
         use tokio::signal::unix::{SignalKind, signal};
-        let (interrupt, terminate) = (SignalKind::interrupt(), SignalKind::terminate());
+        let heard = |kind: SignalKind| signal(kind).map(|signal| (kind.as_raw_value(), signal));
         let signals = [
-            (interrupt.as_raw_value(), signal(interrupt)?),
-            (terminate.as_raw_value(), signal(terminate)?),
+            heard(SignalKind::interrupt())?,
+            heard(SignalKind::terminate())?,
+            heard(SignalKind::hangup())?,
         ];
         Ok(AsksToEnd { signals })
     }
@@ -496,10 +498,11 @@ impl AsksToEnd {
     /// can come.
     #[cfg(unix)]
     async fn next(&mut self) -> Option<i32> {
-        let [(first, interrupts), (second, terminates)] = &mut self.signals;
+        let [(first, interrupts), (second, terminates), (third, hangs_up)] = &mut self.signals;
         tokio::select! {
             heard = interrupts.recv() => heard.map(|()| *first),
             heard = terminates.recv() => heard.map(|()| *second),
+            heard = hangs_up.recv() => heard.map(|()| *third),
         }
     }
 
@@ -509,9 +512,9 @@ impl AsksToEnd {
     }
 }
 
-/// Hears Ctrl+C from here on, and SIGTERM: what it gives receives one `()`
-/// for each while it is kept. Once it is dropped, both end `dukovo`, as they
-/// do before the first call.
+/// Hears Ctrl+C from here on, SIGTERM and SIGHUP: what it gives receives one
+/// `()` for each while it is kept. Once it is dropped, each ends `dukovo`, as
+/// it does before the first call.
 pub fn ctrl_c() -> Stop {
     let (sender, receiver) = mpsc::channel(2);
     *STOPPING.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);

@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn a_frame_that_showed_late_is_a_missed_one() {
-        let late = Record { predicted: 5, presented: Some(9), ..record(1, None, 1, 1) };
+        let late = Record { predicted: 5, presented: Some(16 * MS), ..record(1, None, 1, 1) };
         let shown = frames(&[late], &[], 16 * MS, None);
         assert!(shown.outline.line(1).unwrap().wrong);
     }

@@ -551,7 +551,7 @@ pub fn sign_and_pack(folder: &Path, id: &str, secret: &SecretKey, out: &Path) ->
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }
-    let beside = outside::beside(out);
+    let beside = app_build::beside(out);
     let packed = pack_whole(folder, &beside).and_then(|()| {
         std::fs::rename(&beside, out).context(|| format!("writing {}", out.display()))
     });

@@ -24,9 +24,25 @@
 // until the rest of DukUI does.
 #![cfg_attr(not(test), expect(dead_code, reason = "a feature or the tests alone call it"))]
 
+#[cfg(all(feature = "preview", target_os = "radix"))]
+compile_error!(
+    "the feature `preview` is for the developer's own computer: no program for Dukovo has it"
+);
+
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.
 extern crate self as dukui;
+
+/// Runs a statement in measuring builds alone, so that no other build pays
+/// for a count.
+macro_rules! measure {
+    ($counted:expr) => {
+        #[cfg(feature = "measure")]
+        {
+            $counted;
+        }
+    };
+}
 
 mod about;
 pub mod access;
@@ -81,6 +97,8 @@ pub mod layout;
 mod log;
 #[doc(hidden)]
 pub mod marks;
+#[cfg(feature = "measure")]
+pub mod measure;
 mod memory;
 mod model;
 mod modifiers;
@@ -182,10 +200,10 @@ pub use component::{Component, Declare};
 pub use controls::menu;
 pub use controls::{
     Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
-    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NumberField, Picture,
+    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Link, Mark, Meter, NumberField, Picture,
     Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle, TokenField,
     TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice, choices,
-    combo_field, double_tap_at, image, keys_label, meter, number_field, password_field,
+    combo_field, double_tap_at, image, keys_label, link, meter, number_field, password_field,
     pen_gesture, progress, search_field, slider, status_page, stepper, swatch, text, text_area,
     text_editor, text_field, toggle, token_field,
 };

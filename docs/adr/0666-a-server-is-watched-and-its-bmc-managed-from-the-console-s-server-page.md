@@ -56,7 +56,10 @@ BMC device to do so.
   default), bmc asks the BMC at its new address for up to two minutes and
   puts the old settings back when it does not answer, so a wrong address
   does not cut the server off. The person may turn the check off for an
-  address this machine cannot reach.
+  address this machine cannot reach. An address that already answers and is
+  not the BMC's is refused before anything is written, and a change that
+  fails part way or is stopped by a signal is undone, with or without the
+  check.
 - **A password goes only to the BMC.** bmc reads a new password from its
   input, never from its arguments; the console sends it only in the body
   of the change and keeps nothing; the buffer is wiped once sent. A name
@@ -68,8 +71,9 @@ BMC device to do so.
   which changes nothing. An account that still has it is flagged in the
   list and on the page, with the way to change it.
 - **Clearing the log keeps a copy.** `bmc events --clear --keep FILE` writes
-  the entries to the file before it erases the log, and leaves the log as
-  it was when the copy cannot be written; the console keeps it in
+  the entries to the file before it erases the log, reads the log again if
+  it gained entries meanwhile, and leaves the log as it was when the copy
+  cannot be written; the console keeps it in
   `/system/state/hardware/bmc-events-cleared.json`. The lines metricsd wrote
   of the entries stay in the log (ADR 0667).
 - **An event is said in a sentence.** Each entry of the event log carries

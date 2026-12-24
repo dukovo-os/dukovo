@@ -38,7 +38,7 @@ export async function show(view) {
       }
       const names = new Set((containers ?? []).map((one) => one.name));
       return [
-        table(['Name', 'Made for', 'Made'], secrets.map((secret, at) => {
+        table(['Name', 'Made for', 'Made'], secrets.map((secret) => {
           const made = secondsOf(secret.created);
           // With the list not read, the container is taken to be there, which warns the more.
           const there = secret.container !== null && (containers === null || names.has(secret.container));
@@ -48,7 +48,7 @@ export async function show(view) {
               : there ? h('a', { href: addressOf(owner, secret.container) }, secret.container)
                 : `${secret.container}, which is gone`),
             h('td', { 'data-label': 'Made', title: made ? view.time.full(made) : null }, made ? view.time.when(made) : 'Not known'),
-            h('td', { class: 'end' }, removeButton(`ct-secret-${at}`, secret.name, () => remove(owner, secret, there))));
+            h('td', { class: 'end' }, removeButton(`ct-secret-remove-${secret.name}`, secret.name, () => remove(owner, secret, there))));
         })),
         h('p', { class: 'small muted' }, 'A secret\'s value is never shown again after it is made.'),
       ];

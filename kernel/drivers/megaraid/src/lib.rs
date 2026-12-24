@@ -36,6 +36,7 @@
 
 pub mod change;
 pub mod dcmd;
+pub mod follow;
 pub mod frame;
 pub mod fusion;
 pub mod ids;
@@ -147,6 +148,8 @@ pub enum Error {
     BadRequest,
     /// Every command is in flight.
     Full,
+    /// The controller was given up ([`MegaRaid::give_up`]).
+    GivenUp,
 }
 
 impl core::fmt::Display for Error {
@@ -161,6 +164,7 @@ impl core::fmt::Display for Error {
             Error::Device(what) => f.write_str(what),
             Error::BadRequest => f.write_str("a command it cannot carry"),
             Error::Full => f.write_str("every command is in flight"),
+            Error::GivenUp => f.write_str("the controller was given up"),
         }
     }
 }
@@ -283,6 +287,14 @@ impl Slots {
         }
     }
 
+    /// Frees the first taken slot.
+    fn take_back(&mut self) -> Option<u16> {
+        let (n, word) = self.busy.iter_mut().enumerate().find(|(_, word)| **word != 0)?;
+        let bit = word.trailing_zeros() as usize;
+        *word &= *word - 1;
+        Some((n * 64 + bit) as u16)
+    }
+
     /// How many are taken.
     fn in_flight(&self) -> usize {
         self.busy.iter().map(|word| word.count_ones() as usize).sum()
@@ -318,6 +330,8 @@ enum Transport {
 /// queues.
 pub struct MegaRaid {
     transport: Transport,
+    /// It takes no more commands ([`MegaRaid::give_up`]).
+    given_up: bool,
 }
 
 impl MegaRaid {
@@ -326,14 +340,17 @@ impl MegaRaid {
     /// queues, from `alloc`, which returns that many zeroed pages of DMA
     /// memory below 4 GiB. `msix` says whether the host will take its
     /// interrupts through MSI-X (vector 0). `wait` sleeps the milliseconds
-    /// it is given: the firmware may take minutes to start. Its interrupts
-    /// stay off until [`MegaRaid::enable_interrupts`].
+    /// it is given: the firmware may take minutes to start. `stop_dma` turns
+    /// the controller's DMA off: a firmware that has not taken its queues in
+    /// time may still do so, and their memory is given back only after that.
+    /// Its interrupts stay off until [`MegaRaid::enable_interrupts`].
     pub fn new(
         regs: Mmio,
         device: u16,
         msix: bool,
         alloc: &mut dyn FnMut(usize) -> Option<Dma>,
         wait: &mut dyn FnMut(u32),
+        stop_dma: &mut dyn FnMut(),
     ) -> Result<MegaRaid, Error> {
         let family = Family::of(device).ok_or(Error::Device("not a MegaRAID controller"))?;
         let regs = regs::Registers::new(regs, family)?;
@@ -342,7 +359,15 @@ impl MegaRaid {
         } else {
             Transport::Mfi(mfi::Mfi::new(regs, alloc, wait)?)
         };
-        Ok(MegaRaid { transport })
+        let started = match &transport {
+            Transport::Mfi(t) => t.started(wait),
+            Transport::Fusion(t) => t.started(wait),
+        };
+        if let Err(err) = started {
+            stop_dma();
+            return Err(err);
+        }
+        Ok(MegaRaid { transport, given_up: false })
     }
 
     /// The controller's family.
@@ -429,6 +454,9 @@ impl MegaRaid {
         data: &[(u64, u32)],
         direction: Direction,
     ) -> Result<u16, Error> {
+        if self.given_up {
+            return Err(Error::GivenUp);
+        }
         match &mut self.transport {
             Transport::Mfi(t) => t.submit(target, lun, cdb, data, direction),
             Transport::Fusion(t) => t.submit(target, lun, cdb, data, direction),
@@ -447,6 +475,9 @@ impl MegaRaid {
         data: &[(u64, u32)],
         direction: Direction,
     ) -> Result<u16, Error> {
+        if self.given_up {
+            return Err(Error::GivenUp);
+        }
         match &mut self.transport {
             Transport::Mfi(t) => t.submit_member(device, cdb, data, direction),
             Transport::Fusion(t) => t.submit_member(device, cdb, data, direction),
@@ -465,18 +496,46 @@ impl MegaRaid {
         if data.len() > dcmd_segments() {
             return Err(Error::BadRequest);
         }
+        if self.given_up {
+            return Err(Error::GivenUp);
+        }
         match &mut self.transport {
             Transport::Mfi(t) => t.submit_dcmd(opcode, mailbox, data, direction),
             Transport::Fusion(t) => t.submit_dcmd(opcode, mailbox, data, direction),
         }
     }
 
-    /// The next command that ended: its context, and how.
+    /// The next command that ended: its context, and how. One that was in
+    /// flight when the controller was given up ends with the status
+    /// [`frame::PENDING`], which no firmware gives.
     pub fn complete(&mut self) -> Option<(u16, Answer)> {
-        match &mut self.transport {
+        let ended = match &mut self.transport {
             Transport::Mfi(t) => t.complete(),
             Transport::Fusion(t) => t.complete(),
+        };
+        if ended.is_some() || !self.given_up {
+            return ended;
         }
+        let slot = match &mut self.transport {
+            Transport::Mfi(t) => t.take_back(),
+            Transport::Fusion(t) => t.take_back(),
+        };
+        slot.map(|slot| (slot, Answer::new(frame::PENDING, 0, 0, 0)))
+    }
+
+    /// Gives up a controller whose firmware faulted and answers no more:
+    /// [`MegaRaid::complete`] gives back each command in flight, once, those
+    /// the firmware ended before it faulted as they ended, and no other
+    /// command is taken ([`Error::GivenUp`]). Whoever sent a command may use
+    /// its memory again once it is given back, so the controller's DMA must
+    /// be off before this.
+    pub fn give_up(&mut self) {
+        self.given_up = true;
+    }
+
+    /// Whether it was given up.
+    pub fn given_up(&self) -> bool {
+        self.given_up
     }
 
     /// Sends a management command and waits for it, `timeout_ms` at most,

@@ -11,7 +11,7 @@ import { bytesWords, counted, roughly } from '../../lib/size-words.js';
 import { placeWords } from './bay-model.js';
 import { capital, findDisk, listOf, seenWords, volumesOfDisk } from './model.js';
 
-/** "2 years 6 months powered on (21,804 hours)": how long a disk has been on, from its hours. */
+/** "2 years 6 months powered on (21,804 hours)": how long a disk has been on, from its hours, which a disk of less than a day has as its age. */
 export function ageWords(hours) {
   if (!Number.isFinite(hours) || hours < 0) return null;
   const months = Math.round(hours / 730.5);
@@ -21,7 +21,7 @@ export function ageWords(hours) {
   if (years > 0) age = rest > 0 ? `${counted(years, 'year')} ${counted(rest, 'month')}` : counted(years, 'year');
   else if (months > 0) age = counted(months, 'month');
   else if (hours >= 24) age = counted(Math.floor(hours / 24), 'day');
-  else age = counted(Math.floor(hours), 'hour');
+  else return `${counted(Math.floor(hours), 'hour')} powered on`;
   return `${age} powered on (${new Intl.NumberFormat('en-US').format(Math.round(hours))} hours)`;
 }
 

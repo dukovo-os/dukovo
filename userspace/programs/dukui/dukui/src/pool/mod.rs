@@ -269,6 +269,10 @@ fn async_runtime() -> &'static tokio::runtime::Runtime {
 /// Radix tells a program nothing of which CPUs share a core, so this
 /// counts CPUs, not cores, until sysapi gives the topology.
 pub(crate) fn cpu_count() -> usize {
+    #[cfg(feature = "measure")]
+    if let Some(cpus) = crate::measure::pool_cpus() {
+        return cpus;
+    }
     system::allowed()
         .filter(|&cpus| cpus > 0)
         .or_else(|| std::thread::available_parallelism().ok().map(std::num::NonZero::get))

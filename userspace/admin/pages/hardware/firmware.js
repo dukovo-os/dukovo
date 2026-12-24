@@ -6,7 +6,8 @@
 // administrator, and this file with the answer; a machine that tells none has
 // no card.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { firmwareRows } from '../server/inventory-model.js';
 import { makeCard } from './cards.js';
 
@@ -16,18 +17,19 @@ const COLUMNS = ['Part', 'Version', 'Read from'];
 export function makeFirmware(ctx) {
   const card = makeCard('firmware', 'Firmware');
   card.element.classList.add('hw-wide');
+  const set = stable(card.body);
 
   function draw() {
     const { rows } = firmwareRows(ctx.data.firmware, Infinity);
     if (rows.length === 0) return false;
-    fill(card.body, h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
+    set([rows], () => [h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
       h('caption', { class: 'sr-only' }, 'Firmware versions'),
       h('thead', {}, h('tr', {}, COLUMNS.map((name) => h('th', { scope: 'col' }, name)))),
       h('tbody', {}, rows.map((row) => h('tr', {},
         h('td', { 'data-label': COLUMNS[0] }, h('b', {}, row.part)),
         h('td', { 'data-label': COLUMNS[1], class: 'mono' }, row.version),
         h('td', { 'data-label': COLUMNS[2] }, row.from)))))),
-    h('p', { class: 'small muted' }, h('a', { href: '/updates#firmware' }, 'Firmware sets on the Updates page')));
+    h('p', { class: 'small muted' }, h('a', { href: '/updates#firmware', 'data-focus': 'sets' }, 'Firmware sets on the Updates page'))]);
     return true;
   }
 

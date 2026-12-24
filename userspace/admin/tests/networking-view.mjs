@@ -55,6 +55,7 @@ export async function openNetworking(context, { admin = true, unlocked = true, r
   const answers = { ...reads(), ...replaced };
   const runs = [];
   const heads = [];
+  const timers = [];
   const view = {
     main: page.document.createElement('main'),
     slot: page.document.createElement('div'),
@@ -74,12 +75,12 @@ export async function openNetworking(context, { admin = true, unlocked = true, r
     },
     on: () => {},
     onPrefs: () => {},
-    every: () => {},
+    every: (ms, fn) => timers.push([ms, fn]),
     notice: () => {},
     problem: (error, { slot } = {}) => slot?.append(page.document.createElement('p')),
     api: {
       get: async (path) => {
-        const value = answers[path];
+        const value = typeof answers[path] === 'function' ? answers[path]() : answers[path];
         if (value === undefined) {
           throw new ApiError({
             id: 'ADM-404', title: `no answer for ${path}`, detail: '', fix: '', status: 404,
@@ -87,8 +88,12 @@ export async function openNetworking(context, { admin = true, unlocked = true, r
         }
         return value;
       },
-      run: async (action, args) => {
+      run: async (action, args, { where } = {}) => {
         runs.push([action, args]);
+        if (answers[action] !== undefined) {
+          view.problem(answers[action], where);
+          return { ok: false };
+        }
         return { ok: true, result: {} };
       },
       panel: () => page.document.createElement('div'),
@@ -103,6 +108,11 @@ export async function openNetworking(context, { admin = true, unlocked = true, r
     view,
     runs,
     heads,
+    /** Lets the time between two reads of `ms` pass. */
+    tick: async (ms) => {
+      for (const [every, fn] of timers) if (every === ms) await fn();
+      await settle();
+    },
     /** The section whose heading has the id `id`. */
     section: (id) => view.main.querySelector(`section[aria-labelledby="${id}"]`),
     /** The button with the words `words`, the first under `root`. */

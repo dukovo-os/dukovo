@@ -10,8 +10,10 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/signalfd.h>
+#include <sys/time.h>
 #include <sys/timerfd.h>
 #ifdef __radix__
 #include <sys/pidfd.h>
@@ -261,6 +263,48 @@ static void timers(void) {
 	int boot = timerfd_create(CLOCK_BOOTTIME, TFD_NONBLOCK);
 	CHECK(boot >= 0);
 	close(boot);
+}
+
+// A timer that expires all the time says so once until that is taken: its
+// file changes no more until it is read, which an edge-triggered queue
+// shows, and its signal is taken as often as the program asks.
+static void timers_untaken(void) {
+	int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+	int queue = epoll_create1(0);
+	CHECK(fd >= 0 && queue >= 0);
+	struct epoll_event event = {.events = EPOLLIN | EPOLLET};
+	CHECK(epoll_ctl(queue, EPOLL_CTL_ADD, fd, &event) == 0);
+	// The queue's first look at a new watch is this wait's: one made once
+	// the timer is due could come before its expiry is counted, and the
+	// count would be a second edge, which epoll allows.
+	CHECK(epoll_wait(queue, &event, 1, 0) == 0);
+	struct itimerspec set = {.it_value.tv_nsec = 1, .it_interval.tv_nsec = 1};
+	CHECK(timerfd_settime(fd, 0, &set, NULL) == 0);
+	for(int i = 0; i < 3; i++) {
+		CHECK(epoll_wait(queue, &event, 1, 5000) == 1 && (event.events & EPOLLIN));
+		CHECK(epoll_wait(queue, &event, 1, 50) == 0);
+		CHECK(count_of(fd) > 1000000);
+	}
+	close(queue);
+	close(fd);
+
+	sigset_t alarm, mask;
+	sigemptyset(&alarm);
+	sigaddset(&alarm, SIGALRM);
+	CHECK(sigprocmask(SIG_BLOCK, &alarm, &mask) == 0);
+	struct itimerval every = {.it_value.tv_usec = 1, .it_interval.tv_usec = 1};
+	CHECK(setitimer(ITIMER_REAL, &every, NULL) == 0);
+	struct timespec most = {.tv_sec = 5};
+	for(int i = 0; i < 3; i++) {
+		check_sleep_ms(5);
+		CHECK(sigtimedwait(&alarm, NULL, &most) == SIGALRM);
+	}
+	every = (struct itimerval){0};
+	CHECK(setitimer(ITIMER_REAL, &every, NULL) == 0);
+	most = (struct timespec){0};
+	while(sigtimedwait(&alarm, NULL, &most) == SIGALRM)
+		;
+	CHECK(sigprocmask(SIG_SETMASK, &mask, NULL) == 0);
 }
 
 static void timer_errors(void) {
@@ -614,6 +658,7 @@ int main(void) {
 	RUN(counters);
 	RUN(counter_waits);
 	RUN(timers);
+	RUN(timers_untaken);
 	RUN(timer_errors);
 	RUN(signals);
 	RUN(signal_masks);

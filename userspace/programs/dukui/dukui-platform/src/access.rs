@@ -532,11 +532,13 @@ pub(crate) struct Listener {
 
 impl Listener {
     /// Takes whether a reader listens, as the window server says it, and
-    /// says whether that changed, which the app is told. The window server
+    /// whether one `began` to since this was last called. Says whether the
+    /// app is to be told: that a reader began or stopped. The window server
     /// stops a program whose 64 updates wait by saying nobody listens, and
-    /// a reader that listens again is sent the whole tree.
-    pub(crate) fn listen(&mut self, wanted: bool) -> bool {
-        if wanted == self.wanted {
+    /// a reader that listens again is sent the whole tree, also where it
+    /// stopped and began between two calls.
+    pub(crate) fn listen(&mut self, wanted: bool, began: bool) -> bool {
+        if wanted == self.wanted && !(wanted && began) {
             return false;
         }
         self.wanted = wanted;
@@ -579,18 +581,45 @@ impl Listener {
     }
 }
 
+/// The tree a screen reader keeps of a window, for a program that shows it.
+#[derive(Debug)]
+pub struct AsRead {
+    listener: Listener,
+    tree: Tree,
+}
+
+impl Default for AsRead {
+    fn default() -> AsRead {
+        let mut listener = Listener::default();
+        listener.listen(true, true);
+        AsRead { listener, tree: Tree::default() }
+    }
+}
+
+impl AsRead {
+    /// Takes `update` in, the first of which is to be the whole tree: those
+    /// before it change nothing.
+    pub fn apply(&mut self, update: TreeUpdate) {
+        let sent = self.listener.take(update, WHOLE_MOST);
+        if let Some(update) = sent.and_then(|bytes| Update::read(&bytes)) {
+            self.tree.apply(update);
+        }
+    }
+
+    /// The tree as it is now.
+    #[must_use]
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+}
+
 /// The tree a screen reader makes of `update`, a window's whole tree, for
 /// an app that shows its own: empty for an update that is not whole.
 #[must_use]
 pub fn as_read(update: TreeUpdate) -> Tree {
-    let mut listener = Listener::default();
-    listener.listen(true);
-    let mut tree = Tree::default();
-    let sent = listener.take(update, WHOLE_MOST);
-    if let Some(update) = sent.and_then(|bytes| Update::read(&bytes)) {
-        tree.apply(update);
-    }
-    tree
+    let mut read = AsRead::default();
+    read.apply(update);
+    read.tree
 }
 
 #[cfg(test)]

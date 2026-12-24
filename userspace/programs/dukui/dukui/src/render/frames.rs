@@ -145,6 +145,16 @@ impl Rig {
         let shown = self.screen.shown(self.id).unwrap();
         shown.pixels[(y * shown.width + x) as usize]
     }
+
+    /// The shown frame's pixels, row by row from the top.
+    pub(crate) fn shown(&self) -> Vec<u32> {
+        self.screen.shown(self.id).unwrap().pixels.clone()
+    }
+
+    /// Whether the frame on the screen said that it covers all under it.
+    pub(crate) fn covers(&self) -> bool {
+        self.screen.shown(self.id).unwrap().covers
+    }
 }
 
 #[test]

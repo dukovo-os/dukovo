@@ -7,6 +7,9 @@
 //! The entries are the data a menu is made of. Each shows as a flat button
 //! with the command's icon and label, in a row that is one stop of Tab's
 //! with the arrow keys moving inside it (`Toolbar` for the screen reader).
+//! A submenu shows as a flat button that opens it, and the entries of
+//! `.end(..)` are at the bar's other end.
+//!
 //! When the row does not fit, entries leave from its end one at a time,
 //! skipping those marked `.keep_visible()`, into the More button after
 //! the others; they come back in order as the bar grows. The More menu is
@@ -78,6 +81,8 @@ const NARROWEST: f64 = 320.0;
 pub(super) struct Slot {
     spec: Spec,
     keep: bool,
+    /// It is at the bar's end.
+    end: bool,
 }
 
 /// Entries as a command bar takes them: opaque to an app.
@@ -86,8 +91,9 @@ pub(super) struct Slot {
 pub struct Slots(Vec<Slot>);
 
 /// What a command bar takes as an entry: what `item(command)`,
-/// `check_item(..)` and `radio_items(..)` make, `menu::separator()`, one
-/// marked `.keep_visible()`, or an `Option` or a `Vec` of them.
+/// `check_item(..)`, `radio_items(..)` and `submenu(..)` make,
+/// `menu::separator()`, one marked `.keep_visible()`, or an `Option` or a
+/// `Vec` of them.
 pub trait IntoBarEntries<C> {
     /// The entries.
     #[doc(hidden)]
@@ -145,17 +151,19 @@ impl<C> KeepVisible<C> for Entry<C> {
 /// The slot of `spec`, or none for what a bar cannot show.
 fn slot_of(spec: Spec, keep: bool) -> Option<Slot> {
     match spec {
-        Spec::Command { .. } | Spec::Separator => Some(Slot { spec, keep }),
+        Spec::Command { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Separator => {
+            Some(Slot { spec, keep, end: false })
+        }
         Spec::Standard { .. } => {
             log::bug(format_args!(
                 "a command bar holds the app's own commands: a standard command is in a menu"
             ));
             None
         }
-        Spec::Group { .. } | Spec::Submenu { .. } | Spec::Lazy { .. } | Spec::Details { .. } => {
+        Spec::Group { .. } | Spec::Details { .. } => {
             log::bug(format_args!(
-                "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)` and \
-                 separators, not a menu"
+                "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)`, \
+                 `submenu(..)` and separators"
             ));
             None
         }
@@ -213,6 +221,15 @@ impl<C> CommandBar<C> {
         self
     }
 
+    /// Entries at the bar's end, after the room that the others leave. They
+    /// are the first that leave into More.
+    #[must_use]
+    pub fn end(mut self, entries: impl IntoBarEntries<C>) -> CommandBar<C> {
+        let entries = entries.into_bar_entries().0;
+        self.given.extend(entries.into_iter().map(|slot| Slot { end: true, ..slot }));
+        self
+    }
+
     /// Entries the bar does not show until the person adds them in
     /// Customize Toolbar.
     #[must_use]
@@ -238,26 +255,32 @@ struct Known {
     key: String,
     spec: Spec,
     keep: bool,
+    end: bool,
 }
 
 /// The keys of `specs`, each different from the others: a command's id,
 /// with the message or the words of the choice's label for a radio item,
-/// and for a separator the key of the entry before it, which an entry that
+/// those of its label for a menu, and for a separator the key of the entry before it, which an entry that
 /// comes or goes elsewhere does not move. They are written to disk, so what
 /// changes from view to view or with a translation is no part of them: a
 /// check item's value, a command's target, a label's English and arguments.
 fn keys_of(specs: &[Spec]) -> Vec<String> {
+    fn said(label: &Text) -> &str {
+        match label.parts() {
+            Parts::Message { id, .. } => id,
+            Parts::Words(words) => words,
+        }
+    }
     let mut keys: Vec<String> = Vec::with_capacity(specs.len());
     for spec in specs {
         let mut key = match spec {
             Spec::Command { act, label, check: Check::Radio(_), .. } => {
-                let label = label.as_ref().map(|label| match label.parts() {
-                    Parts::Message { id, .. } => id,
-                    Parts::Words(words) => words,
-                });
-                format!("{} {}", act.command.id(), label.unwrap_or_default())
+                format!("{} {}", act.command.id(), label.as_ref().map_or_default(said))
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
+            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => {
+                format!("menu {}", said(label))
+            }
             _ => format!("-{}", keys.last().map_or("", String::as_str)),
         };
         while keys.contains(&key) {
@@ -286,7 +309,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
         let in_app_order: Vec<Known> = keys
             .into_iter()
             .zip(all)
-            .map(|(key, slot)| Known { key, spec: slot.spec, keep: slot.keep })
+            .map(|(key, slot)| Known { key, spec: slot.spec, keep: slot.keep, end: slot.end })
             .collect();
         // The children follow the person's layout, the entries it leaves
         // out after the rest, so Tab, the arrows and the screen reader
@@ -308,6 +331,14 @@ impl<C> IntoElement<C> for CommandBar<C> {
                     let kind =
                         ItemKind { act: act.clone(), label: label.clone(), check: check.clone() };
                     Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                }
+                Spec::Submenu { label, items } => {
+                    entry.spec.acts(&mut acts);
+                    flat_menu_button(label.clone(), MenuArg::of(Rc::clone(items))).into_element()
+                }
+                Spec::Lazy { label, source } => {
+                    let menu = MenuArg::from_source(Rc::clone(source));
+                    flat_menu_button(label.clone(), menu).into_element()
                 }
                 _ => Element::new(Kind::Widget(Rc::new(DividerKind)), Vec::new(), false),
             };
@@ -440,7 +471,7 @@ impl BarWidget {
         self.kind
             .in_app_order
             .iter()
-            .filter(|entry| matches!(entry.spec, Spec::Command { .. }))
+            .filter(|entry| !matches!(entry.spec, Spec::Separator))
             .map(|entry| Row {
                 key: entry.key.clone(),
                 label: entry.spec.label(&self.translations),
@@ -471,7 +502,7 @@ impl BarWidget {
                 let shown: Vec<String> = self
                     .present()
                     .into_iter()
-                    .filter(|at| matches!(self.kind.known[*at].spec, Spec::Command { .. }))
+                    .filter(|at| !matches!(self.kind.known[*at].spec, Spec::Separator))
                     .map(|at| self.kind.known[at].key.clone())
                     .collect();
                 customize::dialog_content(&name, &self.session, &self.rows(), &shown, &defaults)
@@ -573,16 +604,25 @@ impl AnyWidget for BarWidget {
         *self.kind.overflow.left.borrow_mut() =
             left.iter().map(|at| self.kind.known[*at].spec.clone()).collect();
         let mut across = PADDING;
+        // Those at the end begin after the room that is left. The More button
+        // is after them.
+        let more_wide = if left.is_empty() { 0.0 } else { GAP + more };
+        let at_end = stay.iter().rev().take_while(|at| self.kind.known[**at].end).count();
+        let end_from = stay.len() - at_end;
+        let spare = (inner - row_width(&widths, &stay) - more_wide).max(0.0);
         self.fitted.placed.clear();
         self.fitted.reachable.clear();
-        for at in &stay {
+        for (place, at) in stay.iter().enumerate() {
+            if place == end_from && spare.is_finite() {
+                across += spare;
+            }
             let size = cx.measure(*at, loose);
             cx.place(*at, Point::new(across, DOWN + (height - size.height) / 2.0), size);
             across += size.width + GAP;
             self.fitted.placed.push(*at);
             let reachable = match &self.kind.known[*at].spec {
                 Spec::Command { act, .. } => Shown::of(cx.env(), act).available,
-                _ => false,
+                spec => !matches!(spec, Spec::Separator),
             };
             self.fitted.reachable.push(reachable);
         }
@@ -625,6 +665,10 @@ impl AnyWidget for BarWidget {
 
     fn opens_menu(&self) -> bool {
         self.kind.name.is_some()
+    }
+
+    fn wants_window(&self) -> bool {
+        true
     }
 
     fn surface(&self) -> Option<Surface> {

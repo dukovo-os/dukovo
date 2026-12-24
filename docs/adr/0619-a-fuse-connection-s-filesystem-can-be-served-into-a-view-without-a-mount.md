@@ -26,9 +26,21 @@ A view needs only a capability to a directory, as it attaches anything else
   `INIT` at once as `mount_fuse` does, and puts a capability to its root in
   `to`, acting for this capability's name, with the read, write, copy and
   transfer rights, never control.
-- It needs no right on the directory it is called on, since it adds nothing
-  to any tree: the root it gives is reached only through that capability,
-  as a view's directories are. ADR 0226's rules hold: no devices, no
+- **Who asks.** A request's header has, in the word Linux leaves 0
+  (`total_extlen` and `padding`), the machine number of the thread that
+  made it (version 21), as `/proc/thread-self` is the asking thread's and
+  the header Linux defines names the process alone. A connection that
+  `mount_fuse` mounts has 0 there, as on Linux.
+- **Owners inside a user map.** `map`, a user map's slot or 0 (version 21),
+  says whose ids the owners the program gives are. With one, a capability
+  with the map sees and checks them as it does the ids a file's record
+  keeps (ADR 0632), and every other sees files of the map's maker. Without
+  it the ids are the machine's, and in a container a process of user 33
+  inside would be a stranger's file.
+- It needs the write right on the directory it is called on, since the root
+  it gives changes files in that directory's name, and no other, since it
+  adds nothing to any tree: the root is reached only through that
+  capability, as a view's directories are. ADR 0226's rules hold: no devices, no
   set-user-ID, the kernel checks owners and modes, and names hold no
   slashes.
 

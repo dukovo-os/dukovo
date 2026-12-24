@@ -13,6 +13,7 @@ use serde_json::{Value as Json, json};
 
 use super::{Unfit, Unkept};
 use crate::document::{Edit, EditKind};
+use crate::image::{Alpha, Image};
 use crate::task::TaskEnd;
 use crate::{
     Carried, Commands, DateTime, FileError, FileRef, Keys, PermissionState, Secret, SystemEvent,
@@ -58,6 +59,8 @@ enum Kept {
     File(Option<FileRef>),
     #[command(internal)]
     Bytes(Vec<u8>),
+    #[command(internal)]
+    Drawn(Carried<Result<(String, Image), Text>>),
     #[command(internal)]
     Failed(Carried<std::io::Error>),
     #[command(internal)]
@@ -122,6 +125,24 @@ fn each_kind_of_field_comes_back_as_it_was() {
     for command in commands {
         assert_eq!(again(&command), command);
     }
+}
+
+#[test]
+fn a_picture_keeps_its_pixels_unless_it_is_a_huge_one() {
+    let drawn = |width: u16, height: u16| {
+        let pixels = [200, 100, 50, 255, 0, 0, 0, 0].repeat(usize::from(width / 2));
+        let image = Image::new(width, height, pixels.repeat(height.into()), Alpha::Straight);
+        Kept::Drawn(Carried::new(Ok(("red.png".to_owned(), image.unwrap()))))
+    };
+    let taken = |command: Kept| {
+        let Kept::Drawn(drawn) = command else { panic!() };
+        drawn.into_inner().unwrap()
+    };
+    let (name, image) = taken(again(&drawn(4, 3)));
+    assert_eq!((name.as_str(), image.width(), image.height()), ("red.png", 4, 3));
+    assert_eq!(image.drawn_pixels(), taken(drawn(4, 3)).1.drawn_pixels());
+    let Unkept(kind) = drawn(4098, 4096).write_down().unwrap_err();
+    assert_eq!(kind, "a picture of more than 16 million pixels");
 }
 
 #[test]

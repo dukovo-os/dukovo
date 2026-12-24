@@ -22,10 +22,23 @@
 //! and compare its lines and runs with what the window shows.
 #![forbid(unsafe_code)]
 
+/// Runs a statement in measuring builds alone, so that no other build pays
+/// for a count.
+macro_rules! measure {
+    ($counted:expr) => {
+        #[cfg(feature = "measure")]
+        {
+            $counted;
+        }
+    };
+}
+
 mod cache;
 pub mod edit;
 mod fonts;
 mod laid;
+#[cfg(feature = "measure")]
+pub mod measure;
 mod setting;
 mod shaper;
 mod style;

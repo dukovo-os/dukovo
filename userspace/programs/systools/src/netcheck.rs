@@ -999,6 +999,7 @@ mod tests {
         Interface {
             name: name.into(),
             index: 2,
+            made: 1,
             mtu: 1500,
             mac: "52:54:00:12:34:56".into(),
             loopback: false,

@@ -13,9 +13,8 @@ impl WindowTree {
     /// The menus that wait for the window, each with the path of the
     /// widget that shows it, in tree order.
     pub(crate) fn menu_asks(&self) -> Vec<(Vec<usize>, Ask)> {
-        let Some(root) = self.root.as_ref() else { return Vec::new() };
         let mut asks = Vec::new();
-        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+        self.each_wanting(&mut |node, path| {
             if let Some(ask) = node.state.as_ref().and_then(|widget| widget.menu_ask()) {
                 asks.push((path.to_vec(), ask));
             }

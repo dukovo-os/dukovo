@@ -150,9 +150,14 @@ flags Seals: u32 {
 /// (Linux's fs.inotify.max_user_watches is larger; this is per account).
 /// (Since version 14, ADR 0615.)
 const WATCHES_MAX: u32 = 8192;
-/// The most events a watch file holds unread; past it one overflow
-/// event (Linux's IN_Q_OVERFLOW) stands for those lost. (Since version
-/// 14, ADR 0615.)
+/// The most watch files one account may have made and not closed, as
+/// Linux's fs.inotify.max_user_instances is for a user. (Since version
+/// 18.)
+const WATCH_FILES_MAX: u32 = 128;
+/// The most events a watch file holds unread. Past it, or once the domain
+/// of the process that made the file, which they are charged to, has no
+/// memory for more, one overflow event (Linux's IN_Q_OVERFLOW) stands for
+/// those lost. (Since version 14, ADR 0615.)
 const WATCH_QUEUE_MAX: u32 = 16384;
 
 /// An open file description's status flags.
@@ -403,7 +408,7 @@ struct LineageEntry {
 }
 
 /// A file.
-interface file = 0x000c version 17 {
+interface file = 0x000c version 18 {
     kind = file;
     /// Reads from byte `offset` into `buffer`; returns how many bytes it
     /// read, fewer than asked at the end of the file. Needs the read right.
@@ -480,8 +485,9 @@ interface file = 0x000c version 17 {
     /// either (TIME_OMIT). The filesystem keeps them as finely as it can
     /// (FAT: two seconds, and the day for reads); reading a file never
     /// changes its read time (ADR 0076). Devices and pipes keep no times
-    /// and fail with not_permitted. Needs the write right, and to set a
-    /// time to one given, the file's owner or the bypass right
+    /// and fail with not_permitted. Needs the write right, or the read
+    /// right after an open with radix-directory(2)'s `changes_by_owner`,
+    /// and to set a time to one given, the file's owner or the bypass right
     /// (not_permitted), as radix-directory(2)'s `set_times`.
     method set_times = 11 (accessed: u64, modified: u64) -> ()
         raises [no_such_slot, empty_slot, missing_rights, not_permitted, read_only, io, corrupt];
@@ -684,7 +690,8 @@ interface file = 0x000c version 17 {
     /// radix-directory(2)'s `set_access` does, each that is its KEEP
     /// staying (ADR 0213), with the owners radix-directory(2)'s
     /// `set_access` needs. Pipes, sockets and devices keep none, and
-    /// fail with not_permitted. Needs the write right.
+    /// fail with not_permitted. Needs the write right, or the read right
+    /// after an open with radix-directory(2)'s `changes_by_owner`.
     method set_access = 26 (owner: u32, group: u32, mode: u32) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, not_permitted,
                 read_only, no_space, quota_exceeded, io, corrupt];

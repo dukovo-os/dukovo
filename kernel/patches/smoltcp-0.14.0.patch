@@ -284,6 +284,18 @@ request first, which took the room of the reply: a ping longer than half
 the buffer was never answered. The interface answers requests, so the
 socket takes replies alone, as Linux's ping sockets do.
 
+A router that drops a segment too long for its next link says so, and a
+TCP socket had no way to hear it: it sent the same segment until it timed
+out. `shorten_segments` has it send no longer ones than the way takes
+(RFC 1191, RFC 8201), and what is under way again, for the sequence number
+of a segment under way alone (RFC 5927). The kernel reads the reports
+(ADR 0345).
+
+With `segmentation-offload`, TCP writes packets longer than the MTU for
+the device to cut. Interface sent those of IPv4 alone, and dropped those of
+IPv6 as too long, so a connection over IPv6 with more than one segment to
+send sent nothing. It sends both.
+
 To be offered upstream.
 
 --- a/src/iface/interface/tcp.rs
@@ -5979,3 +5991,208 @@ To be offered upstream.
      let socket = sockets.get_mut::<icmp::Socket>(socket_handle);
      assert!(socket.can_recv());
      assert_eq!(
+--- a/src/iface/interface/mod.rs
++++ b/src/iface/interface/mod.rs
+@@ -1457,18 +1457,18 @@
+ 
+         let total_ip_len = ip_repr.buffer_len();
+ 
++        // We need to check if we need to fragment the packet.
++        let should_fragment = total_ip_len > self.caps.ip_mtu();
++
++        // If the second condition is false (i.e. the metadata includes a target segment
++        // size), the packet will be segmented by the device and fragmentation on our side
++        // is not necessary.
++        #[cfg(feature = "segmentation-offload")]
++        let should_fragment = should_fragment && meta.segmentation_offload_size.is_none();
++
+         match &mut ip_repr {
+             #[cfg(feature = "proto-ipv4")]
+             IpRepr::Ipv4(repr) => {
+-                // If we have an IPv4 packet, then we need to check if we need to fragment it.
+-                let should_fragment = total_ip_len > self.caps.ip_mtu();
+-
+-                // If the second condition is false (i.e. the metadata includes a target segment
+-                // size), the packet will be segmented by the device and fragmentation on our side
+-                // is not necessary.
+-                #[cfg(feature = "segmentation-offload")]
+-                let should_fragment = should_fragment && meta.segmentation_offload_size.is_none();
+-
+                 if should_fragment {
+                     #[cfg(feature = "proto-ipv4-fragmentation")]
+                     {
+@@ -1572,11 +1572,12 @@
+             // We don't support IPv6 fragmentation yet.
+             #[cfg(feature = "proto-ipv6")]
+             IpRepr::Ipv6(_) => {
+-                // Check if we need to fragment it.
+-                if total_ip_len > self.caps.ip_mtu() {
++                if should_fragment {
+                     net_debug!("IPv6 fragmentation support is unimplemented. Dropping.");
+                     Ok(())
+                 } else {
++                    tx_token.set_meta(meta);
++
+                     tx_token.consume(total_len, |mut tx_buffer| {
+                         #[cfg(feature = "medium-ethernet")]
+                         if matches!(self.caps.medium, Medium::Ethernet) {
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -1281,6 +1281,29 @@
+         self.tx_waker.wake();
+     }
+ 
++    /// Hears that the segment sent at `seq` was too long for its way, which
++    /// takes `mss` octets, options with them (RFC 1191, RFC 8201): sends no
++    /// longer ones from then on, and what is not acknowledged again. The
++    /// congestion window stays as it is, as nothing was lost to congestion.
++    ///
++    /// Returns false, and does nothing, for a segment that is not under way,
++    /// as anyone can say so of one but not know its number (RFC 5927), and
++    /// for one that sends no octets longer than that already.
++    pub fn shorten_segments(&mut self, cx: &mut Context, seq: TcpSeqNumber, mss: usize) -> bool {
++        // A SYN is never too long, and the MSS is still to come.
++        let synchronized = !matches!(self.state, State::SynSent | State::SynReceived);
++        let under_way = seq >= self.local_seq_no && seq < self.remote_last_seq;
++        if !synchronized || !under_way || mss >= self.remote_mss {
++            return false;
++        }
++        self.remote_mss = mss;
++        self.congestion_controller.inner_mut().set_mss(mss);
++        self.pending_fast_retransmit = false;
++        self.rewind();
++        self.wait_to_retransmit(cx.now());
++        true
++    }
++
+     /// Return the timeout duration.
+     ///
+     /// See also the [set_timeout](#method.set_timeout) method.
+@@ -3442,6 +3465,41 @@
+         }
+     }
+ 
++    /// Rewinds "last sequence number sent", as if we never had sent them.
++    /// This will cause all data in the queue to be sent again. What the
++    /// remote endpoint said it had goes too, as it may not have it now
++    /// (RFC 2018 section 8).
++    fn rewind(&mut self) {
++        self.remote_last_seq = self.local_seq_no;
++        self.sacked = [None; SACKED];
++        self.recovery = None;
++        self.retransmit_hole = None;
++    }
++
++    /// Sets the timer as octets are to be sent again.
++    fn wait_to_retransmit(&mut self, now: Instant) {
++        // Clear the `should_retransmit` state. If we can't retransmit right
++        // now for whatever reason (like zero window), this avoids an
++        // infinite polling loop where `poll_at` returns `Now` but `dispatch`
++        // can't actually do anything.
++        self.timer.set_for_idle(now, self.keep_alive);
++
++        // With the other end's window shut, nothing would go again, and
++        // nothing would come to open it if the update that opens it was
++        // lost: the socket waited for ever. Probe the window now, and on
++        // from the timeout backed off, as Linux's retransmit timer sends
++        // its probe when the window is shut (tcp_retransmit_timer).
++        if self.remote_win_len == 0 && !self.tx_buffer.is_empty() {
++            self.timer = Timer::ZeroWindowProbe {
++                expires_at: now,
++                delay: self.rtte.retransmission_timeout(),
++            };
++        }
++
++        // Inform RTTE, so that it can avoid bogus measurements.
++        self.rtte.on_retransmit();
++    }
++
+     pub(crate) fn dispatch<F, E>(&mut self, cx: &mut Context, emit: F) -> Result<(), E>
+     where
+         F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
+@@ -3501,14 +3559,7 @@
+                     .inner_mut()
+                     .on_rto(cx.now(), in_flight);
+ 
+-                // Rewind "last sequence number sent", as if we never
+-                // had sent them. This will cause all data in the queue
+-                // to be sent again. What the remote endpoint said it had
+-                // goes too, as it may not have it now (RFC 2018 section 8).
+-                self.remote_last_seq = self.local_seq_no;
+-                self.sacked = [None; SACKED];
+-                self.recovery = None;
+-                self.retransmit_hole = None;
++                self.rewind();
+ 
+                 // Inform RTTE, so that it can can handle RTO backoff
+                 self.rtte.on_rto();
+@@ -3525,26 +3576,7 @@
+                 self.pending_fast_retransmit = true;
+             }
+ 
+-            // Clear the `should_retransmit` state. If we can't retransmit right
+-            // now for whatever reason (like zero window), this avoids an
+-            // infinite polling loop where `poll_at` returns `Now` but `dispatch`
+-            // can't actually do anything.
+-            self.timer.set_for_idle(cx.now(), self.keep_alive);
+-
+-            // With the other end's window shut, nothing would go again, and
+-            // nothing would come to open it if the update that opens it was
+-            // lost: the socket waited for ever. Probe the window now, and on
+-            // from the timeout backed off, as Linux's retransmit timer sends
+-            // its probe when the window is shut (tcp_retransmit_timer).
+-            if self.remote_win_len == 0 && !self.tx_buffer.is_empty() {
+-                self.timer = Timer::ZeroWindowProbe {
+-                    expires_at: cx.now(),
+-                    delay: self.rtte.retransmission_timeout(),
+-                };
+-            }
+-
+-            // Inform RTTE, so that it can avoid bogus measurements.
+-            self.rtte.on_retransmit();
++            self.wait_to_retransmit(cx.now());
+         }
+ 
+         #[cfg(feature = "socket-tcp-pause-synack")]
+@@ -9704,6 +9736,41 @@
+     }
+ 
+     #[test]
++    fn test_shorten_segments() {
++        let mut s = socket_established();
++        s.remote_mss = 6;
++        s.send_slice(b"abcdef012345").unwrap();
++        for (offset, payload) in [(0, &b"abcdef"[..]), (6, &b"012345"[..])] {
++            recv!(s, time 0, Ok(TcpRepr {
++                seq_number: LOCAL_SEQ + 1 + offset,
++                ack_number: Some(REMOTE_SEQ + 1),
++                payload,
++                ..RECV_TEMPL
++            }));
++        }
++
++        // Neither about octets acknowledged or not sent, nor for longer
++        // segments.
++        let socket = &mut s.socket;
++        for (seq, mss) in [(LOCAL_SEQ, 4), (LOCAL_SEQ + 13, 4), (LOCAL_SEQ + 1, 6)] {
++            assert!(!socket.shorten_segments(&mut s.cx, seq, mss));
++        }
++        // About the second segment: both go again, shorter.
++        assert!(socket.shorten_segments(&mut s.cx, LOCAL_SEQ + 7, 4));
++        assert!(!socket.shorten_segments(&mut s.cx, LOCAL_SEQ + 1, 4));
++        for (offset, payload) in [(0, &b"abcd"[..]), (4, &b"ef01"[..]), (8, &b"2345"[..])] {
++            recv!(s, time 10, Ok(TcpRepr {
++                seq_number: LOCAL_SEQ + 1 + offset,
++                ack_number: Some(REMOTE_SEQ + 1),
++                payload,
++                ..RECV_TEMPL
++            }));
++        }
++        assert!(s.timer.is_retransmit());
++        recv_nothing!(s, time 10);
++    }
++
++    #[test]
+     fn test_zero_window_probe_after_rto() {
+         let mut s = socket_established();
+         s.send_slice(b"abcdef").unwrap();

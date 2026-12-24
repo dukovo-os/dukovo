@@ -90,6 +90,8 @@ app's name, version and SDK.
 	One of which only words and pictures changed reads them and runs on.
 	Code that does not build says what is wrong and leaves the app as it
 	is. Ctrl+C ends it, with what the app was refused in all its starts.
+	*Make a Test of This* in the app's inspector writes a test that begins
+	at the chosen step, with its recording in _tests/recordings/_.
 
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.
@@ -135,10 +137,10 @@ app's name, version and SDK.
 	no Fluent file holds, and for what would keep the app from being packed
 	or installed. Then it shows every preview in each theme, size and
 	language, and says what a person could not read, reach or make out.
-	*dukovo-check*(7) has every rule. *--fix* corrects what has one right answer, and says each
-	change before it makes it. *--sarif* writes the findings as SARIF, with
-	the paths that the files have in the Git repository, and code hosts show
-	them beside the code.
+	*dukovo-check*(7) has every rule. *--fix* corrects what has one right
+	answer, and says each change before it makes it. *--sarif* writes the
+	findings as SARIF, with the paths that the files have in the Git
+	repository, and code hosts show them beside the code.
 
 *trace* [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--profile trace*] [*--data*] [*--summary*] [*--save* _file_] [*--export chrome*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_]
 	Runs the app as *run* does, taking the place of one that runs, and

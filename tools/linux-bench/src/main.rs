@@ -6,7 +6,8 @@
 //!
 //! ```text
 //! linux-bench [--rounds <count>] [--posix-bench <program>] [--git <program>]
-//!             [--disc <device>] [--sd <device>] [--only scaling|display|desktop|linux]
+//!             [--disc <device>] [--sd <device>]
+//!             [--only scaling|display|desktop|twins|linux]
 //! linux-bench --exit <code>
 //! ```
 //!
@@ -17,6 +18,8 @@
 //! `ob bench` boots for them, which has a virtio graphics card and a
 //! virtio mouse. With `--only desktop`, as process 1, it runs the Linux
 //! desktop that `ob bench --desktop` measures Dukovo's beside
+//! ([`desktop`]). With `--only twins`, or `linux-bench.twins` on the kernel
+//! command line, as process 1, it runs the toolkit comparison of `ob twins`
 //! ([`desktop`]).
 //!
 //! The rows of a static Linux program's own system calls,
@@ -141,6 +144,10 @@ const CLOCK_WORD: &str = "linux-bench.clock=base";
 /// out, as `ob bench --scaling` boots a machine of its own for them.
 const SCALING_WORD: &str = "linux-bench.scaling";
 
+/// The kernel command line word that has process 1 run the toolkit
+/// comparison (`ob twins`), for the same reason a word as [`CLOCK_WORD`].
+const TWINS_WORD: &str = "linux-bench.twins";
+
 /// Where Linux keeps the CPUs' frequency policies, one folder each.
 const CPUFREQ: &str = "/sys/devices/system/cpu/cpufreq";
 
@@ -191,6 +198,7 @@ fn main() {
     let mut scaling = false;
     let mut display = false;
     let mut desktop = false;
+    let mut twins = false;
     let mut linux = false;
     // `--exit <code>` is what `lx_fork_exec_wait` runs this program as: it
     // ends before anything else is set up, so that the row times the
@@ -215,6 +223,7 @@ fn main() {
             ("--only", Some(what)) if what == "scaling" => scaling = true,
             ("--only", Some(what)) if what == "display" => display = true,
             ("--only", Some(what)) if what == "desktop" => desktop = true,
+            ("--only", Some(what)) if what == "twins" => twins = true,
             ("--only", Some(what)) if what == "linux" => linux = true,
             ("--btrfs-log", Some(mode)) if mode == "make" || mode == "list" => {
                 btrfs_log = Some(mode);
@@ -223,7 +232,8 @@ fn main() {
                 eprintln!(
                     "usage: linux-bench [--rounds <count>] [--posix-bench <program>] \
                      [--git <program>] [--disc <device>] [--sd <device>] \
-                     [--btrfs-log make|list] [--only scaling|display|desktop|linux] | --exit <code>"
+                     [--btrfs-log make|list] [--only scaling|display|desktop|twins|linux] \
+                     | --exit <code>"
                 );
                 std::process::exit(2);
             }
@@ -257,6 +267,17 @@ fn main() {
             power_off();
         }
         return;
+    }
+    if std::process::id() == 1 && (twins || on_command_line(TWINS_WORD)) {
+        // `ob twins`' boot: the comparison, and nothing else.
+        desktop::twins();
+        println!("linux-bench: done");
+        power_off();
+        return;
+    }
+    if twins {
+        eprintln!("linux-bench: --only twins is for process 1 of `ob twins`");
+        std::process::exit(2);
     }
     if desktop {
         // `ob bench --desktop`'s boot: the desktop with the program the

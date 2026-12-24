@@ -11,6 +11,10 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# `dukui::measure`: tells a program outside the app about each frame, over
+# the socket `DUKUI_MEASURE` names, and counts what DukUI did for it. The
+# app does the same work as without it, and the telling.
+measure = ["dukui-render/measure", "dukui-text/measure", "dukui-platform/measure"]
 # `dukui::widget`: the custom widget API (section 22.3 of the design), whose
 # parts are public only with this feature, since it is the part of DukUI's
 # API most likely to change until the SDK preview in Phase 24. System apps
@@ -42,7 +46,7 @@ testing = [
 # An app shown on a developer's computer (ADR 1246): one of its previews, or
 # the app itself, alive in the window of `dukovo preview`, and in every theme,
 # language and size. `dukovo` turns it on; it is never in a bundle.
-preview = ["testing", "dep:dukui-host"]
+preview = ["testing", "dep:dukui-host", "dep:iana-time-zone"]
 # What the app does, marked for `dukovo trace` (ADR 1249), as in a debug
 # build: `dukovo` turns it on for its runs and for `--profile trace`, and
 # never for a bundle.
@@ -138,6 +142,10 @@ window-protocols = { path = "../../window-protocols", optional = true }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
 
+[target.'cfg(not(target_os = "radix"))'.dependencies]
+# The time zone of the developer's computer, for an app that runs there.
+iana-time-zone = { version = "0.1.65", optional = true }
+
 [target.'cfg(any(target_os = "radix", target_os = "linux"))'.dependencies]
 # The names of the signals `dukovo run --watch` tells an app by.
 libc = "0.2.191"
@@ -173,7 +181,7 @@ name = "properties"
 path = "tests/properties.rs"
 required-features = ["testing"]
 
-# The sample apps, which build as programs without the `testing` feature and
+# The sample app, which builds as a program without the `testing` feature and
 # whose tests need it.
 [[example]]
 name = "clock"
@@ -181,10 +189,6 @@ test = true
 
 [[example]]
 name = "groceries"
-test = true
-
-[[example]]
-name = "notes"
 test = true
 
 [lints]

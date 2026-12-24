@@ -10,8 +10,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use dukui_platform::Modifiers;
 use dukui_render::tiles::{CallingThread, Pixels, Renderer};
 
+use super::menu_button;
 use super::spec::Link;
 use super::widget::content;
 use crate::access::{Action, Role};
@@ -272,6 +274,37 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
 }
 
+/// A menu whose choices have the words the view gives them.
+struct Counted;
+
+impl Component for Counted {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let words = [(Order::Title, "Titles, 3"), (Order::Date, "Dates, 1")];
+        let words = words.map(|(order, words)| (order, Text::verbatim(words)));
+        let menu = menu![
+            Text::verbatim("Sort"),
+            super::radio_items_of(Order::Date, words, NoteCommand::Sort)
+        ];
+        menu_button(Text::verbatim("Sort"), menu).into_element()
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Counted>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn radio_items_can_have_words_of_their_own() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Counted);
+    app.click(Role::PopupButton, "Sort");
+    assert!(app.find(Role::RadioMenuItem, "Dates, 1").is_checked());
+    app.click(Role::RadioMenuItem, "Titles, 3");
+    assert_eq!(ran(), [NoteCommand::Sort(Order::Title)]);
+}
+
 #[test]
 fn f10_opens_the_first_menu_and_the_arrows_move_among_the_menus_and_items() {
     let mut app = app();
@@ -292,6 +325,22 @@ fn f10_opens_the_first_menu_and_the_arrows_move_among_the_menus_and_items() {
     app.press("Escape");
     app.press("Escape");
     assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn alt_alone_opens_the_first_menu_and_with_another_modifier_held_none() {
+    let mut app = app();
+    app.hold_alt(true);
+    assert!(app.surfaces().is_empty(), "not before it is let go");
+    app.hold_alt(false);
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("Escape");
+    let held = Modifiers::default();
+    for others in [Modifiers { control: true, ..held }, Modifiers { shift: true, ..held }] {
+        app.hold_alt_with(true, others);
+        app.hold_alt_with(false, others);
+        assert!(app.surfaces().is_empty(), "{others:?}");
+    }
 }
 
 #[test]

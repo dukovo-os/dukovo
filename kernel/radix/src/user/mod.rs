@@ -613,11 +613,6 @@ impl<T> Fifo<T> {
         self.items.len() - self.head
     }
 
-    /// The item at the back, the one added last.
-    pub(crate) fn back(&self) -> Option<&T> {
-        self.items[self.head..].last().and_then(Option::as_ref)
-    }
-
     /// The item at the front.
     pub(crate) fn front(&self) -> Option<&T> {
         self.items.get(self.head).and_then(Option::as_ref)

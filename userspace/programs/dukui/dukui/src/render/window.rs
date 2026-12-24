@@ -14,6 +14,7 @@ use dukui_render::compose::{Composer, Mode};
 use dukui_render::damage::Damage;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{CallingThread, Order, PixelRect, Pixels, Renderer, TileWorkers};
+use dukui_render::tuning::tuned;
 use sysapi::memory::rows::RowWriter;
 
 use super::handover::Frame;
@@ -86,6 +87,9 @@ pub(crate) struct Window {
     clock: fn() -> u64,
     /// The number of the newest frame of the UI thread's it took.
     taken: u64,
+    /// The committed frames a measuring build has not told of yet.
+    #[cfg(feature = "measure")]
+    telling: crate::measure::Telling,
 }
 
 impl Window {
@@ -117,6 +121,8 @@ impl Window {
             timelines,
             clock: sysapi::time::monotonic_ns,
             taken: 0,
+            #[cfg(feature = "measure")]
+            telling: crate::measure::Telling::default(),
         }
     }
 
@@ -284,6 +290,7 @@ impl Window {
                 crate::marks::shown(self.id, record, refresh);
             }
         });
+        measure!(self.tell_of(number));
     }
 
     /// The frame `number` never showed.
@@ -293,6 +300,18 @@ impl Window {
                 crate::marks::shown(self.id, record, None);
             }
         });
+        measure!(self.tell_of(number));
+    }
+
+    /// Tells the measuring program what became of the frame `number`.
+    #[cfg(feature = "measure")]
+    fn tell_of(&mut self, number: u64) {
+        let record = lock(&self.timelines).get(&self.id).and_then(|timeline| {
+            timeline.records().rev().find(|record| record.number == number).copied()
+        });
+        if let Some(record) = record {
+            self.telling.told(self.id.0, &record);
+        }
     }
 
     /// When it next needs the render thread after `now`: at once to draw
@@ -488,8 +507,8 @@ impl Window {
             self.number += 1;
         }
         if committed {
-            // Rows the frame draws across the whole width need no copy; other
-            // rows it touches are drawn only in the tiles it damages.
+            // Rows the frame draws across the whole width need no copy; of
+            // other rows it touches it draws only the blocks it damages.
             if !canvas.catch_up(whole_rows(&damage, size.0)) {
                 // Nothing kept to copy the rows behind from: they are drawn.
                 let behind = canvas.behind.clone();
@@ -514,7 +533,8 @@ impl Window {
             } else {
                 damage.rects().iter().copied().map(platform_rect).collect()
             };
-            let commit = Commit { number: self.number, damage: &rects, configure, scale };
+            let covers = composer.covers();
+            let commit = Commit { number: self.number, damage: &rects, configure, scale, covers };
             if let Err(error) = drawn.and_then(|()| presenter.commit(self.id, &commit)) {
                 // The composer has what changed; the next frame draws all
                 // of it, and answers the configure.
@@ -538,6 +558,7 @@ impl Window {
             presented: None,
             discarded: !committed,
             damage: pixels,
+            configured: frame.as_ref().and_then(|frame| frame.configured),
             made: u32::try_from(made).unwrap_or(u32::MAX),
             layers: u32::try_from(composer.made()).unwrap_or(u32::MAX),
         });
@@ -549,6 +570,7 @@ impl Window {
         self.layers_due = !self.flat && composer.lacking();
         if let Some(record) = record {
             self.timeline(|timeline| timeline.push(record));
+            measure!(self.telling.committed(self.id.0, &record));
         }
         self.moving = !sampled.settled;
         // A scroll keeps the display's rate, since lag there is felt.
@@ -611,6 +633,16 @@ fn platform_rect(rect: PixelRect) -> Rect {
     }
 }
 
+/// The row write for a copy of `bytes` in all. A measuring build may be told
+/// from how many KiB on it is to write past the cache.
+fn writer(bytes: usize) -> RowWriter {
+    match tuned("past", u64::MAX) {
+        u64::MAX => RowWriter::for_pass(bytes),
+        least if bytes as u64 >= least << 10 => RowWriter::for_pass(usize::MAX),
+        _ => RowWriter::for_pass(0),
+    }
+}
+
 /// Copies every row of the shown frame into `canvas` with the row write,
 /// in pieces over `workers`.
 fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
@@ -630,7 +662,8 @@ fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
         let (to, from) = &mut *piece;
         // One writer for each piece's thread, sized by the whole copy, so a
         // copy past the cache streams on every thread alike.
-        RowWriter::for_pass(bytes).write(to, from);
+        writer(bytes).write(to, from);
     });
     canvas.behind = 0..0;
+    measure!(crate::measure::copied(bytes));
 }

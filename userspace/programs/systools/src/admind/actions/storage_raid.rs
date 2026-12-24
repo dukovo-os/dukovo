@@ -18,6 +18,11 @@
 //! or the word `clear`. The command reads it on its input and refuses any
 //! other, as it does at a terminal.
 //!
+//! The action that deletes a volume takes its `size`, and those that change
+//! one disk its `serial` number, as `storage.raid` showed them: a page may be
+//! older than the disks it shows, and the change is made only of what the
+//! person saw. Without them the change is of what is there.
+//!
 //! When an action fails, its words are the command's; `storage raid events`
 //! says what the controller logged. The boot test `admin-actions` asks each
 //! read on a machine with no controller.
@@ -72,6 +77,14 @@ const SIZE_LEN: usize = 23;
 const NAME_PATTERN: &str = "^([!-~]([ -~]*[!-~])?)?$";
 /// The most characters of a volume's name.
 const NAME_LEN: usize = 15;
+/// A disk's serial number, as the kernel shows it.
+const SERIAL_PATTERN: &str = "^[!-~]([ -~]*[!-~])?$";
+/// The most characters of a serial number: the disk's page of it that the
+/// controller keeps.
+const SERIAL_LEN: usize = 64;
+/// The most bytes of a volume's size: as many as a number of JSON counts
+/// without loss.
+const BYTES_MAX: i64 = 9_007_199_254_740_991;
 /// The most bytes typed to confirm: a volume's name and a line end.
 const CONFIRM_MAX: usize = 32;
 
@@ -107,6 +120,14 @@ const BAYS: Field = Field::text(
     BAYS_LEN,
     Some(BAYS_PATTERN),
 );
+const SERIAL: Field = Field::text(
+    "serial",
+    "The serial number the disk is to have: another disk is not changed.",
+    1,
+    SERIAL_LEN,
+    Some(SERIAL_PATTERN),
+)
+.optional();
 const STRIPE: Field = Field::text(
     "stripe",
     "How much goes to one disk before the next, a power of two such as 256K.",
@@ -165,6 +186,16 @@ fn bay(field: &'static str, value: &str) -> Result<(), Bad> {
         return Err(refused(field, &format!("{value} is not a bay")));
     }
     parse_bay(value).map(drop).map_err(|why| refused(field, &why))
+}
+
+fn serial(value: Option<&str>) -> Result<(), Bad> {
+    let Some(value) = value else { return Ok(()) };
+    let printable = value.bytes().all(|b| (b' '..=b'~').contains(&b));
+    let ends = value.starts_with(' ') || value.ends_with(' ');
+    if value.is_empty() || value.len() > SERIAL_LEN || !printable || ends {
+        return Err(refused("serial", "it is not a disk's serial number"));
+    }
+    Ok(())
 }
 
 fn bays(value: &str) -> Result<(), Bad> {
@@ -517,6 +548,8 @@ impl Action for Create {
 pub struct Deletion {
     pub controller: i64,
     pub volume: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
     pub confirm: String,
 }
 
@@ -524,6 +557,13 @@ impl Args for Deletion {
     const FIELDS: &'static [Field] = &[
         CONTROLLER,
         VOLUME,
+        Field::number(
+            "size",
+            "The bytes the volume is to hold: another volume is not deleted.",
+            0,
+            BYTES_MAX,
+        )
+        .optional(),
         Field::document(
             "confirm",
             "The volume's name, else its sd name, else its number, typed to confirm.",
@@ -534,6 +574,7 @@ impl Args for Deletion {
     fn check(&self) -> Result<(), Bad> {
         number("controller", self.controller, CONTROLLER_MAX)?;
         number("volume", self.volume, VOLUME_MAX)?;
+        self.size.map_or(Ok(()), |size| number("size", size, BYTES_MAX))?;
         typed(&self.confirm)
     }
 }
@@ -560,7 +601,10 @@ impl Action for Delete {
     type Args = Deletion;
 
     fn argv(args: &Deletion) -> Vec<String> {
-        raid(args.controller, &["delete", &volume_word(args.controller, args.volume)])
+        let volume = volume_word(args.controller, args.volume);
+        let mut argv = raid(args.controller, &["delete", &volume]);
+        options(&mut argv, &[("size", args.size.map(|size| size.to_string()))]);
+        argv
     }
 
     fn input(args: &Deletion) -> Option<Secret> {
@@ -572,8 +616,9 @@ impl Action for Delete {
     }
 
     fn examples() -> Examples<Deletion> {
-        let good = vec![Deletion { controller: 0, volume: 0, confirm: "data".into() }];
+        let good = vec![Deletion { controller: 0, volume: 0, size: None, confirm: "data".into() }];
         let bad = vec![
+            json!({ "controller": 0, "volume": 0, "size": -1, "confirm": "data" }),
             json!({ "controller": 0, "volume": 0 }),
             json!({ "controller": 0, "volume": 0, "confirm": "" }),
             json!({ "controller": 0, "volume": -1, "confirm": "data" }),
@@ -685,15 +730,18 @@ pub struct NewSpare {
     pub controller: i64,
     pub bay: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<i64>,
 }
 
 impl Args for NewSpare {
-    const FIELDS: &'static [Field] = &[CONTROLLER, BAY, VOLUME.optional()];
+    const FIELDS: &'static [Field] = &[CONTROLLER, BAY, SERIAL, VOLUME.optional()];
 
     fn check(&self) -> Result<(), Bad> {
         number("controller", self.controller, CONTROLLER_MAX)?;
         bay("bay", &self.bay)?;
+        serial(self.serial.as_deref())?;
         self.volume.map_or(Ok(()), |volume| number("volume", volume, VOLUME_MAX))
     }
 }
@@ -714,7 +762,7 @@ impl Action for Spare {
     fn argv(args: &NewSpare) -> Vec<String> {
         let mut argv = raid(args.controller, &["spare", &args.bay]);
         let volume = args.volume.map(|volume| volume_word(args.controller, volume));
-        options(&mut argv, &[("for", volume)]);
+        options(&mut argv, &[("serial", args.serial.clone()), ("for", volume)]);
         argv
     }
 
@@ -723,7 +771,7 @@ impl Action for Spare {
     }
 
     fn examples() -> Examples<NewSpare> {
-        let good = vec![NewSpare { controller: 0, bay: "3".into(), volume: None }];
+        let good = vec![NewSpare { controller: 0, bay: "3".into(), serial: None, volume: None }];
         let bad = vec![
             json!({ "controller": 0 }),
             json!({ "controller": 0, "bay": "x" }),
@@ -734,21 +782,31 @@ impl Action for Spare {
     }
 }
 
-/// A disk, by its bay.
+/// A disk, by its bay and its serial number.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InBay {
     pub controller: i64,
     pub bay: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
 }
 
 impl Args for InBay {
-    const FIELDS: &'static [Field] = &[CONTROLLER, BAY];
+    const FIELDS: &'static [Field] = &[CONTROLLER, BAY, SERIAL];
 
     fn check(&self) -> Result<(), Bad> {
         number("controller", self.controller, CONTROLLER_MAX)?;
-        bay("bay", &self.bay)
+        bay("bay", &self.bay)?;
+        serial(self.serial.as_deref())
     }
+}
+
+/// The verb `verb` on the disk `args` names.
+fn one_disk(args: &InBay, verb: &str) -> Vec<String> {
+    let mut argv = raid(args.controller, &[verb, &args.bay]);
+    options(&mut argv, &[("serial", args.serial.clone())]);
+    argv
 }
 
 fn bay_examples(undo: Option<(&'static str, Value)>) -> Examples<InBay> {
@@ -757,8 +815,10 @@ fn bay_examples(undo: Option<(&'static str, Value)>) -> Examples<InBay> {
         json!({ "controller": 0, "bay": "" }),
         json!({ "controller": 0, "bay": "raid0:bay3" }),
         json!({ "controller": 0, "bay": "--yes" }),
+        json!({ "controller": 0, "bay": "3", "serial": "" }),
+        json!({ "controller": 0, "bay": "3", "serial": "S1\tto=off" }),
     ];
-    examples(vec![InBay { controller: 0, bay: "3".into() }], bad, undo)
+    examples(vec![InBay { controller: 0, bay: "3".into(), serial: None }], bad, undo)
 }
 
 /// `storage raid unspare`.
@@ -775,7 +835,7 @@ impl Action for Unspare {
     type Args = InBay;
 
     fn argv(args: &InBay) -> Vec<String> {
-        raid(args.controller, &["unspare", &args.bay])
+        one_disk(args, "unspare")
     }
 
     fn subject(args: &InBay) -> Option<String> {
@@ -793,16 +853,23 @@ impl Action for Unspare {
 pub struct DiskTo {
     pub controller: i64,
     pub bay: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
     pub to: String,
 }
 
 impl Args for DiskTo {
-    const FIELDS: &'static [Field] =
-        &[CONTROLLER, BAY, Field::one_of("to", "What the disk is to become.", &DISK_STATES)];
+    const FIELDS: &'static [Field] = &[
+        CONTROLLER,
+        BAY,
+        SERIAL,
+        Field::one_of("to", "What the disk is to become.", &DISK_STATES),
+    ];
 
     fn check(&self) -> Result<(), Bad> {
         number("controller", self.controller, CONTROLLER_MAX)?;
         bay("bay", &self.bay)?;
+        serial(self.serial.as_deref())?;
         one_of("to", &self.to, &DISK_STATES)
     }
 }
@@ -824,6 +891,7 @@ impl Action for DiskState {
 
     fn argv(args: &DiskTo) -> Vec<String> {
         let mut argv = raid(args.controller, &[&args.to, &args.bay]);
+        options(&mut argv, &[("serial", args.serial.clone())]);
         if matches!(args.to.as_str(), "offline" | "with-raid") {
             argv.push("--yes".into());
         }
@@ -835,7 +903,8 @@ impl Action for DiskState {
     }
 
     fn examples() -> Examples<DiskTo> {
-        let good = vec![DiskTo { controller: 0, bay: "1".into(), to: "offline".into() }];
+        let good =
+            vec![DiskTo { controller: 0, bay: "1".into(), serial: None, to: "offline".into() }];
         let bad = vec![
             json!({ "controller": 0, "bay": "1" }),
             json!({ "controller": 0, "bay": "1", "to": "remove" }),
@@ -858,7 +927,7 @@ impl Action for Remove {
     type Args = InBay;
 
     fn argv(args: &InBay) -> Vec<String> {
-        raid(args.controller, &["remove", &args.bay])
+        one_disk(args, "remove")
     }
 
     fn subject(args: &InBay) -> Option<String> {
@@ -1159,8 +1228,8 @@ mod tests {
             ),
             (
                 "storage.raid-delete",
-                json!({ "controller": c, "volume": 1, "confirm": "data" }),
-                "delete raid0:vol1",
+                json!({ "controller": c, "volume": 1, "size": 1_000_000, "confirm": "data" }),
+                "delete raid0:vol1 --size 1000000",
             ),
             (
                 "storage.raid-set",
@@ -1179,21 +1248,25 @@ mod tests {
             ),
             (
                 "storage.raid-spare",
-                json!({ "controller": c, "bay": "3", "volume": 0 }),
-                "spare 3 --for raid0:vol0",
+                json!({ "controller": c, "bay": "3", "serial": "S3", "volume": 0 }),
+                "spare 3 --serial S3 --for raid0:vol0",
             ),
             ("storage.raid-unspare", json!({ "controller": c, "bay": "3" }), "unspare 3"),
             (
                 "storage.raid-disk",
-                json!({ "controller": c, "bay": "1", "to": "with-raid" }),
-                "with-raid 1 --yes",
+                json!({ "controller": c, "bay": "1", "serial": "S1", "to": "with-raid" }),
+                "with-raid 1 --serial S1 --yes",
             ),
             (
                 "storage.raid-disk",
                 json!({ "controller": c, "bay": "1", "to": "rebuild" }),
                 "rebuild 1",
             ),
-            ("storage.raid-remove", json!({ "controller": c, "bay": "1" }), "remove 1"),
+            (
+                "storage.raid-remove",
+                json!({ "controller": c, "bay": "1", "serial": "S1" }),
+                "remove 1 --serial S1",
+            ),
             ("storage.raid-patrol", json!({ "controller": c, "to": "stop" }), "patrol stop"),
             (
                 "storage.raid-patrol",

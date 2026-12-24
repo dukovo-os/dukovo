@@ -1,0 +1,98 @@
+format = 1
+prefix = "with"
+owner = "model"
+
+[commands.theme]
+flags = ["view"]
+description = "Shows the app in this theme."
+args = [{ name = "value", type = "theme" }]
+value = "value"
+
+[commands.text]
+flags = ["view"]
+description = "Shows it with text of this size, in percent."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+range = "50..=400"
+
+[commands.language]
+flags = ["view"]
+description = "Shows it in this language."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.direction]
+flags = ["view"]
+description = "Lays it out in this direction, whatever its language's is."
+args = [{ name = "value", type = "lines" }]
+value = "value"
+
+[commands.size]
+flags = ["view"]
+description = "Gives its first window this size."
+args = [{ name = "value", type = "extent" }]
+value = "value"
+
+[commands.scale]
+flags = ["view"]
+description = "Draws it for a screen of this scale, in percent. With none it is as this screen's."
+args = [{ name = "value", type = "option", of = "u32" }]
+value = "value"
+
+[commands.motion]
+flags = ["view"]
+description = "Moves things on their way, or not."
+args = [{ name = "value", type = "motion" }]
+value = "value"
+
+[commands.permissions]
+flags = ["view"]
+description = "Lets it do this much."
+args = [{ name = "value", type = "permissions" }]
+value = "value"
+
+[commands.clock]
+flags = ["view"]
+description = "Has its clock say this."
+args = [{ name = "value", type = "hour" }]
+value = "value"
+
+[commands.region]
+flags = ["view"]
+description = "Shows it as in this country."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.long-words]
+flags = ["view"]
+description = "Shows every message two letters in five longer, or in English again."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["Ctrl+L"]
+
+[commands.back-to-usual]
+icon = "edit-undo"
+flags = ["view"]
+description = "Shows it as usual again."
+
+[internal.variant]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[types.extent]
+variants = ["own", "small", "medium", "wide"]
+
+[types.hour]
+variants = ["now", "midnight", "year-end", "leap-day"]
+
+[types.lines]
+variants = ["left-to-right", "right-to-left"]
+
+[types.motion]
+variants = ["full", "reduced"]
+
+[types.permissions]
+variants = ["as-asked", "everything", "no-network", "nothing"]
+
+[types.theme]
+variants = ["dark", "light", "high-contrast"]

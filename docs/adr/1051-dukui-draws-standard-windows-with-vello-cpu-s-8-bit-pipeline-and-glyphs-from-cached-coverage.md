@@ -71,7 +71,22 @@ sources. In brief:
   context with the same transform whichever thread draws it, on the CPU
   pool (ADR 1028). The render thread alone draws the same tiles. So the
   pixels are the same on one core or sixty-four (section 38.4), and a
-  golden image does not depend on how many workers drew it.
+  golden image does not depend on how many workers drew it. Of a tile
+  that damage touches only the damaged part is drawn, rounded out to
+  vello_cpu's own tiles of four pixels, by the same context at the same
+  place, and so its pixels are those of the tile drawn whole. A layer's
+  picture that lies on whole pixels over all else in a tile, as a
+  scrolling list's does, is laid over the finished tile by DukUI's own
+  loop with vello_cpu's arithmetic, within 1 in a channel of it at the
+  picture's sides (amended 2026-12-23).
+- **An outline of one width is filled as a band.** The outline of a
+  rectangle, a rounded rectangle or a circle is the space between two of
+  the same shape, one larger and one smaller, filled by the even-odd
+  rule. The stroker's outline of the same ring counts coverage twice
+  where it closes, which shows as a heavier spot, and makes the path anew
+  at each frame. Dashed and other lines go through the stroker, and an
+  icon keeps the outlines the stroker made of its lines (amended
+  2026-12-23).
 - **The level.** `dukui-render` passes `Level::new()` to vello_cpu, and
   `Level::fallback()` in tests, so golden images are the scalar path's.
   The change sent upstream for identical pixels across levels is the

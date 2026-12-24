@@ -259,14 +259,6 @@ fn shelf() -> TestApp {
     TestApp::new(App::new("org.dukovo.shelf").window(Shelf::default))
 }
 
-/// The person closes the driven window with its title bar's button.
-fn close_by_person(app: &mut TestApp) {
-    app.start();
-    let window = app.engine().window();
-    app.engine_mut().host.platform_mut().push(Event::Close(window));
-    app.settle();
-}
-
 #[test]
 fn a_component_opens_a_window_that_the_test_drives_by_its_place() {
     let mut app = shelf();
@@ -324,12 +316,11 @@ fn an_owned_window_closes_with_its_owner_and_others_stay() {
 fn the_persons_close_sends_the_windows_close_command_which_decides() {
     let mut app = shelf();
     app.click(Role::Button, "Open One");
-    let _ = app.window(1);
     ran();
-    close_by_person(&mut app);
+    app.window(1).close();
     assert_eq!(ran(), ["book 1 AskClose"]);
     assert_eq!(app.windows(), 2, "the book kept its window, as one asking to save does");
-    close_by_person(&mut app);
+    app.window(1).close();
     assert_eq!(ran(), ["book 1 AskClose"]);
     assert_eq!(app.windows(), 1);
 }

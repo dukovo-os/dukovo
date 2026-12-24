@@ -158,21 +158,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 /// leave the counter's lock as its own tests take it. Gives the bundle's
 /// file.
 fn counter_bundle(ctx: &Ctx) -> Result<PathBuf, String> {
-    let scratch = ctx.root.join(COUNTER_FOLDER);
-    if scratch.exists() {
-        std::fs::remove_dir_all(&scratch)
-            .map_err(|err| format!("removing {}: {err}", scratch.display()))?;
-    }
-    std::fs::create_dir_all(&scratch)
-        .map_err(|err| format!("making {}: {err}", scratch.display()))?;
-    let mut build =
-        userspace::host_cargo_of(ctx, "build", &["dukui-tool"]).map_err(|err| err.to_string())?;
-    build.args(["--bin", "dukui"]);
-    process::run(ctx, &mut build).map_err(|err| err.to_string())?;
-    let mut new = std::process::Command::new(ctx.target.join("programs-host/debug/dukui"));
-    new.args(["new", "counter"]).current_dir(&scratch);
-    host_tool(&mut new)?;
-    let app = scratch.join("counter");
+    let app = new_app(ctx, &ctx.root.join(COUNTER_FOLDER), "counter")?;
     let bundle = crate::app::bundle(ctx, &app).map_err(|err| err.to_string())?;
     // `cargo test` in the app's folder builds from the lock `ob app` left
     // it, and moves no crate of it.
@@ -183,6 +169,25 @@ fn counter_bundle(ctx: &Ctx) -> Result<PathBuf, String> {
         return Err(format!("`dukui new counter` made {}, not {COUNTER_FILE}", bundle.display()));
     }
     Ok(bundle)
+}
+
+/// Writes the app `name` with the real `dukui new` in `scratch`, a folder
+/// below the tree that holds nothing else, and gives the app's own.
+pub(super) fn new_app(ctx: &Ctx, scratch: &Path, name: &str) -> Result<PathBuf, String> {
+    if scratch.exists() {
+        std::fs::remove_dir_all(scratch)
+            .map_err(|err| format!("removing {}: {err}", scratch.display()))?;
+    }
+    std::fs::create_dir_all(scratch)
+        .map_err(|err| format!("making {}: {err}", scratch.display()))?;
+    let mut build =
+        userspace::host_cargo_of(ctx, "build", &["dukui-tool"]).map_err(|err| err.to_string())?;
+    build.args(["--bin", "dukui"]);
+    process::run(ctx, &mut build).map_err(|err| err.to_string())?;
+    let mut new = std::process::Command::new(ctx.target.join("programs-host/debug/dukui"));
+    new.args(["new", name]).current_dir(scratch);
+    host_tool(&mut new)?;
+    Ok(scratch.join(name))
 }
 
 /// Makes the disk as [`make_disk`] does, with `script` as the script the

@@ -32,6 +32,7 @@ use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
 use crate::rng::Rng;
+use crate::time::settings;
 use crate::{DateTime, Error, Result};
 
 /// The size a window has until the app says one, in points.
@@ -51,6 +52,7 @@ const FIRST: Size = Size { width: 960, height: 640 };
 /// When there is no desktop to show a window on, or it goes, and when the
 /// app has no window.
 pub fn launch(id: &str, data: PathBuf, make: impl FnOnce() -> App + Send + 'static) -> Result {
+    settings::follow_computer();
     let show = showing(id, Dress::Bare);
     let ran = window::show(show, move |stage| kept(make(), stage, data));
     ran.unwrap_or_else(|error| Err(not_shown(id, &error)))
@@ -67,6 +69,7 @@ pub fn launch(id: &str, data: PathBuf, make: impl FnOnce() -> App + Send + 'stat
     expect(dead_code, reason = "an app is on the window server there, or is not for this system")
 )]
 pub(crate) fn run(mut app: App) -> Result {
+    settings::follow_computer();
     let id = app.id().to_owned();
     let failed = |error: std::io::Error| Error::new(format!("{id} cannot start"), error);
     // A copy that shows the app's past says so to the app that started it,

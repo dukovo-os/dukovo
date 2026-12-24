@@ -15,7 +15,7 @@ left. The gallery, dukui-gallery(1), shows the widgets in place.
 direction. A child may be an `Option`, and `None` takes no room.
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/window.rs:component}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/window.rs:component}}
 ```
 
 - `.spacing(..)` is the gap between children and `.padding(..)` the room

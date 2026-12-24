@@ -6,11 +6,12 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use app_build::cargo::Package;
 
 use super::*;
+use crate::kept;
 use crate::testing::{Plain, Scratch, package_of};
 use crate::{Level, News, Problem};
 
@@ -78,7 +79,10 @@ fn cargo_builds_what_changed_and_says_what_is_wrong_where() {
     let project = Project::start(folder, commands, false);
     project.begins(&[]);
     let said = |project: &Project| match project.next() {
-        News::Built { programs, .. } => Command::new(&programs[0]).output().unwrap().stdout,
+        News::Built { programs, .. } => {
+            let program = kept::start(Command::new(&programs[0]).stdout(Stdio::piped()));
+            program.unwrap().wait_with_output().unwrap().stdout
+        }
         other => panic!("{other:?}"),
     };
     assert_eq!(said(&project).trim_ascii(), b"one");
@@ -142,9 +146,9 @@ fn workspace(name: &str) -> Project {
         "fn main() { println!(\"{} {}\", notes::WORDS.trim(), shared::WORDS); }\n",
     );
     folder.write("words", "one");
-    folder.write("shared/Cargo.toml", &package("shared", ""));
+    folder.write_long_ago("shared/Cargo.toml", &package("shared", ""));
     folder.write("shared/src/lib.rs", "pub const WORDS: &str = \"shared\";\n");
-    folder.write("other/Cargo.toml", &package("other", ""));
+    folder.write_long_ago("other/Cargo.toml", &package("other", ""));
     folder.write("other/src/lib.rs", "");
     let package = Package { manifest: folder.at("app/Cargo.toml"), ..package_of(&folder) };
     Project::start(folder, Plain(package), false)
@@ -321,10 +325,13 @@ fn a_file_behind_a_link_is_followed_where_it_is() {
 mod with_a_script {
     use super::*;
 
-    /// Builds the program, which is a copy of `src/main.rs`, once there is no
-    /// `target/hold`. It is wrong with `wrong` in it.
+    /// Builds the program, which is a copy of `src/main.rs`, and of `key` if
+    /// there is one as the build begins, once there is no `target/hold`. It is
+    /// wrong with `wrong` in it.
     const BUILD: &str = r#"
         cd "$1" || exit 1
+        : > target/key
+        if [ -e key ]; then cp key target/key; fi
         echo >> target/builds
         while [ -e target/hold ]; do sleep 0.01; done
         if grep -q wrong src/main.rs; then
@@ -332,23 +339,34 @@ mod with_a_script {
             exit 101
         fi
         fresh=false
-        if cmp -s src/main.rs target/notes; then fresh=true; fi
-        cp src/main.rs target/notes
-        echo 'target/notes: src/main.rs i18n/en-US/notes.ftl' > target/notes.d
+        cat src/main.rs target/key > target/new
+        if cmp -s target/new target/notes; then fresh=true; fi
+        mv target/new target/notes
+        echo "target/notes: src/main.rs i18n/en-US/notes.ftl $(ls key 2> target/none)" > target/notes.d
         echo '{"reason":"compiler-artifact","manifest_path":"'"$1"'/Cargo.toml",
                "target":{"name":"notes"},"profile":{"test":false},"fresh":'$fresh',
                "filenames":["'"$1"'/target/notes"],"executable":"'"$1"'/target/notes"}' | tr -d '\n'
         echo
     "#;
 
-    /// Writes the lock, and says that there is one package.
+    /// Writes the lock, and says that there is one package, and the one in the
+    /// folder that `target/store` names if that is there.
     const SETTLE: &str = r#"
         cd "$1" || exit 1
         echo >> target/settled
         while [ -e target/hold-crates ]; do sleep 0.01; done
         cp Cargo.toml Cargo.lock
+        store=
+        node=
+        if [ -e target/store ]; then
+            store=',{"id":"store","source":null,"manifest_path":"'"$(cat target/store)"'/Cargo.toml",
+                    "targets":[]}'
+            node='"store"'
+        fi
         echo '{"packages":[{"id":"notes","source":null,"manifest_path":"'"$1"'/Cargo.toml",
-               "targets":[]}],"resolve":{"nodes":[{"id":"notes","dependencies":[]}]}}'
+               "targets":[]}'"$store"'],
+               "resolve":{"nodes":[{"id":"notes","dependencies":['"$node"']},
+                                   {"id":"store","dependencies":[]}]}}'
     "#;
 
     struct Script(Package);
@@ -450,6 +468,86 @@ mod with_a_script {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+
+    /// A program that has the file `key`, which Git ignores.
+    fn with_a_key(name: &str) -> Scratch {
+        let folder = Scratch::new(name);
+        for (file, text) in [("Cargo.toml", "one"), ("target/builds", ""), ("src/main.rs", "one ")]
+        {
+            folder.write(file, text);
+        }
+        folder.write(".gitignore", "key\n");
+        folder.write_long_ago("key", "first");
+        folder
+    }
+
+    #[test]
+    fn a_file_that_is_saved_as_a_program_is_told_that_first_has_it_is_built_again() {
+        let folder = with_a_key("watch-key-told");
+        let (sender, heard) = mpsc::channel();
+        let key = folder.at("key");
+        let mut saves = Some("second");
+        // Whoever is told may save it at once.
+        let news = move |news| {
+            if let (News::Built { .. }, Some(text)) = (&news, saves) {
+                fs::write(&key, text).unwrap();
+                saves = None;
+            }
+            drop(sender.send(news));
+        };
+        let commands = Arc::new(Script(package_of(&folder)));
+        let watch = Watch::with(commands, folder.path(), false, news).unwrap();
+        let project = Project { watch: Some(watch), heard, folder };
+        project.begins(&[]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        assert_eq!(project.ends(), "one first");
+        project.begins(&["key"]);
+        assert_eq!(project.ends(), "one second");
+        project.is_silent();
+    }
+
+    #[test]
+    fn a_file_that_is_saved_while_the_first_program_with_it_is_built_is_built_again() {
+        let folder = with_a_key("watch-key-meanwhile");
+        folder.write("target/hold", "");
+        let commands = Script(package_of(&folder));
+        let project = Project::start(folder, commands, false);
+        project.begins(&[]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        project.started(1);
+        project.folder.write("key", "second");
+        project.let_go();
+        assert_eq!(project.ends(), "one first");
+        project.begins(&["key"]);
+        assert_eq!(project.ends(), "one second");
+        project.is_silent();
+    }
+
+    #[test]
+    fn what_names_the_crates_and_is_saved_while_they_are_settled_settles_them_again() {
+        let (folder, store) = (with_a_key("watch-settle"), Scratch::new("watch-store"));
+        store.write_long_ago("Cargo.toml", "one");
+        store.write("src/lib.rs", "one");
+        folder.write("target/store", store.path().to_str().unwrap());
+        folder.write("target/hold-crates", "");
+        folder.write("target/settled", "");
+        let commands = Script(package_of(&folder));
+        let project = Project::start(folder, commands, false);
+        project.begins(&[]);
+        project.ran("settled", 1);
+        store.write("Cargo.toml", "two");
+        store.write("src/lib.rs", "two");
+        fs::remove_file(project.folder.at("target/hold-crates")).unwrap();
+        assert!(matches!(project.next(), News::Moved(_)));
+        assert_eq!(project.ends(), "one first");
+        // The build began after the code was saved, and has it.
+        let News::Building { files, .. } = project.next() else { panic!("another begins") };
+        assert_eq!(files, [store.at("Cargo.toml")]);
+        assert!(matches!(project.next(), News::Moved(_)));
+        assert_eq!(project.next(), News::Unchanged);
+        assert_eq!((project.count("settled"), project.count("builds")), (2, 2));
+        project.is_silent();
     }
 
     #[test]

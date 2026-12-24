@@ -13,7 +13,9 @@
 pub mod apps;
 pub mod golden;
 pub mod grid;
+pub mod picture;
 pub mod post;
+pub mod reading;
 pub mod scene;
 pub mod screen;
 
@@ -23,12 +25,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_build::Result;
 use app_watch::alive::Heard;
-use app_watch::pictures::Pictures;
+use app_watch::pictures::{Difference, Pictures};
 use app_watch::previews::{self, Program, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, Watch};
-use dukui_host::Input;
 use dukui_host::report::Listed;
 use dukui_host::shown::Shown;
+use dukui_host::{Input, Room};
 
 use self::apps::Apps;
 use self::golden::Golden;
@@ -192,7 +194,7 @@ impl Session {
 
 impl<S: Starts> Session<S> {
     /// A session that follows nothing yet.
-    fn with(opening: Opening, post: Post<Event>, starts: S) -> Session<S> {
+    pub(crate) fn with(opening: Opening, post: Post<Event>, starts: S) -> Session<S> {
         let golden = Golden::new(Pictures::of(&opening.project.package));
         Session {
             project: opening.project,
@@ -535,11 +537,17 @@ impl<S: Starts> Session<S> {
         }
     }
 
-    /// Has the golden pictures compared.
-    fn look(&mut self) {
-        let Some(found) = self.previews.as_ref().filter(|_| self.shows_golden) else { return };
+    /// The preview that the golden picture of `difference` is of, and the
+    /// variant.
+    pub fn preview_of<'a>(&'a self, difference: &'a Difference) -> Option<(&'a Listed, &'a str)> {
+        let mut found = self.previews()?.iter();
+        found.find_map(|one| difference.preview(std::slice::from_ref(&one.listed)))
+    }
+
+    /// The programs that have the previews, with those that each has.
+    pub fn programs(&self) -> Vec<(Program, Vec<Listed>)> {
         let mut programs: Vec<(Program, Vec<Listed>)> = Vec::new();
-        for one in found {
+        for one in self.previews.iter().flatten() {
             let there = programs.iter().position(|(program, _)| program.path == one.program);
             let place = there.unwrap_or_else(|| {
                 programs.push((self.program(one.program.clone()), Vec::new()));
@@ -547,7 +555,15 @@ impl<S: Starts> Session<S> {
             });
             programs[place].1.push(one.listed.clone());
         }
-        let post = self.post.clone();
+        programs
+    }
+
+    /// Has the golden pictures compared.
+    fn look(&mut self) {
+        if self.previews.is_none() || !self.shows_golden {
+            return;
+        }
+        let (programs, post) = (self.programs(), self.post.clone());
         self.golden.look(programs, move |number, said| post.put(Event::Golden(number, said)));
     }
 
@@ -563,6 +579,16 @@ impl<S: Starts> Session<S> {
     /// it.
     pub fn input(&mut self, input: Input) {
         self.screen.input(input);
+    }
+
+    /// The window that shows the app as it was has this much room.
+    pub fn past_has_room(&mut self, room: Room) {
+        self.screen.past_mut().has_room(room);
+    }
+
+    /// Whether a program waits to hear that its picture was shown.
+    pub fn owes(&self) -> bool {
+        self.screen.owes()
     }
 
     /// The picture was shown.
@@ -624,4 +650,4 @@ fn list(programs: &[Program], stop: &Stop) -> Option<std::result::Result<Vec<Fou
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

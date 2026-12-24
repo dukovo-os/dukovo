@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `#[dukui::allow(contrast, reason = "..")]`: a rule of `dukovo check`'s
-//! that the elements a function makes may break, and why. The function stays
+//! that a function, or the elements it makes, may break, and why. The function stays
 //! as it is: `dukovo check` reads the attribute from the source.
 
 use proc_macro2::{Span, TokenStream};
@@ -10,9 +10,10 @@ use syn::ext::IdentExt as _;
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, Ident, ItemFn, LitStr, Result, Token};
 
-/// The rules a preview is held to, by their names in dukovo-check(7): those
-/// of `Rule` in DukUI's `inspector/check.rs`, where a test allows each.
-const RULES: [&str; 11] = [
+/// The rules by their names in dukovo-check(7): those a preview is held to,
+/// which are `Rule` in DukUI's `inspector/check.rs`, where a test allows
+/// each, and `unrecorded`, for which `dukovo check` reads the code.
+const RULES: [&str; 12] = [
     "nameless",
     "contrast",
     "cut-words",
@@ -24,6 +25,7 @@ const RULES: [&str; 11] = [
     "drags",
     "refused",
     "restless",
+    "unrecorded",
 ];
 
 /// What the attribute is to look like.
@@ -104,6 +106,7 @@ mod tests {
         for said in [
             quote!(contrast, reason = "the ink is the brand's"),
             quote!(cut - words, reason = "the whole path is in the tooltip",),
+            quote!(unrecorded, reason = "the time is only logged"),
         ] {
             assert_eq!(expand(said, method.clone()).unwrap().to_string(), method.to_string());
         }

@@ -27,16 +27,17 @@ use radix_abi::process::{self, IO_LEVELS, IoClass, LimitKind, PriorityWhich, Sch
 use radix_checkpoint::Writer;
 use radix_checkpoint::thread as checkpoint;
 use radix_hal::{MAX_CPUS, UserMode};
+use radix_linux::credentials::Reach;
 use radix_mm::Kmalloc;
-use radix_posix::tree::Life;
+use radix_posix::tree::{Life, Member};
 use radix_sched::CpuSet;
 
-use super::{find, find_thread, join, kmalloc, with_tree};
+use super::{find, find_thread, join, kmalloc, may_reach, with_tree};
 use crate::Arch;
 use crate::sched::{self, Policy, ThreadRef};
 use crate::user::methods::{Answer, answer};
 use crate::user::process::ProcessRef;
-use crate::user::{Result, UserRef, error};
+use crate::user::{Result, UserRef, error, numbers, users};
 
 /// The most nice levels go from: the fair class's largest share.
 const NICE_MIN: i32 = -20;
@@ -242,35 +243,50 @@ fn processes_named(
     which: PriorityWhich,
     who: u64,
 ) -> Result<Vec<(ProcessRef, bool), Kmalloc>> {
+    let me = &user.process;
+    match which {
+        PriorityWhich::Process => {
+            let mut processes = Vec::new_in(kmalloc());
+            let (_, target, permitted) = thread_named(user, who)?;
+            processes.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
+            let _ = processes.push_within_capacity((target.process.clone(), permitted));
+            Ok(processes)
+        }
+        PriorityWhich::Group => processes_where(user, |own, member| {
+            member.group == if who == 0 { own.group } else { who }
+        }),
+        PriorityWhich::User => {
+            let who = u32::try_from(who).map_err(|_| error(Kernel::NoSuchProcess))?;
+            let who = (who != 0).then_some(who);
+            processes_where(user, |_, member| {
+                // From inside a number space, only the processes it has
+                // numbers for, as on Linux.
+                numbers::seen_by(me, member.pid).is_some()
+                    && users::is_of_user(me, who, &member.handle)
+            })
+        }
+    }
+}
+
+/// The live processes `wanted` says yes to, given the caller's own entry in
+/// the tree and each other's, and whether the caller, `user`'s process, may
+/// change each.
+fn processes_where(
+    user: &UserRef,
+    wanted: impl Fn(&Member<ProcessRef>, &Member<ProcessRef>) -> bool,
+) -> Result<Vec<(ProcessRef, bool), Kmalloc>> {
     let mut processes: Vec<(ProcessRef, bool), Kmalloc> = Vec::new_in(kmalloc());
-    if which == PriorityWhich::Process {
-        let (_, target, permitted) = thread_named(user, who)?;
-        processes.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
-        let _ = processes.push_within_capacity((target.process.clone(), permitted));
-        return Ok(processes);
-    }
-    // Every process is user 0's until there are users (Phase 13).
-    if which == PriorityWhich::User && who != 0 {
-        return Err(error(Kernel::NoSuchProcess));
-    }
     let me = &user.process;
     with_tree(|tree| -> Result<()> {
         join(tree, me)?;
         let tree = &*tree;
-        let group = match (which, who) {
-            (PriorityWhich::Group, 0) => tree.get(me.number()).map_or(0, |m| m.group),
-            (PriorityWhich::Group, group) => group,
-            _ => 0,
-        };
+        let own = tree.get(me.number()).ok_or(error(Kernel::NoSuchProcess))?;
         for member in tree.members() {
-            if matches!(member.life, Life::Zombie { .. })
-                || (which == PriorityWhich::Group && member.group != group)
-            {
+            if matches!(member.life, Life::Zombie { .. }) || !wanted(own, member) {
                 continue;
             }
             processes.try_reserve(1).map_err(|_| error(Kernel::NoMemory))?;
-            let permitted =
-                tree.may_signal(me.number(), member.pid, super::same_user, super::same_domain);
+            let permitted = may_reach(tree, me.number(), member.pid, Reach::Schedule);
             let _ = processes.push_within_capacity((member.handle.clone(), permitted));
         }
         Ok(())
@@ -305,14 +321,14 @@ pub(super) fn thread_named(user: &UserRef, number: u64) -> Result<Named> {
     }
     let process = with_tree(|tree| -> Result<Option<(ProcessRef, bool)>> {
         join(tree, me)?;
-        let permitted = tree.may_signal(me.number(), number, super::same_user, super::same_domain);
+        let permitted = may_reach(tree, me.number(), number, Reach::Schedule);
         Ok(find(tree, number).map(|process| (process, permitted)))
     })?;
     if let Some((process, permitted)) = process {
         let (thread, target) = find_thread(&process, number).ok_or(error(Kernel::NoSuchProcess))?;
         return Ok((thread, target, permitted));
     }
-    for (process, permitted) in processes_named(user, PriorityWhich::User, 0)? {
+    for (process, permitted) in processes_where(user, |_, _| true)? {
         if let Some((thread, target)) = find_thread(&process, number) {
             return Ok((thread, target, permitted));
         }
