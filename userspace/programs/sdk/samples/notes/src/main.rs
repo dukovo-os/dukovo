@@ -9,8 +9,9 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use dukui::app;
+use dukui::menu::{self, MenuBar};
 use dukui::prelude::*;
+use dukui::{app, menu_bar};
 
 use store::{Loaded, MOST_CHARS, MOST_NOTES};
 
@@ -64,6 +65,10 @@ struct Notes {
 }
 
 impl Notes {
+    fn menus() -> MenuBar<NotesCommand> {
+        menu_bar![menu::file![], menu::edit![], menu::help![]]
+    }
+
     /// The note that is open: the only one selected.
     fn open(&self) -> Option<(u32, &str)> {
         let &note = self.selection.only()?;
@@ -118,6 +123,7 @@ impl Notes {
                 text_area(words, move |text| NotesCommand::SetText { note, text })
                     .max_length(MOST_CHARS)
                     .id("text")
+                    .width(Length::Fill)
                     .height(Length::Fill)
             }
             None => text(t!("notes-pick-one")).caption().center(),
@@ -144,7 +150,7 @@ impl Component for Notes {
             (self.unread > 0)
                 .then(|| { info_bar(InfoKind::Warning, t!("notes-unread", count = self.unread)) }),
         ];
-        split![
+        let panes = split![
             col![
                 row![button(NotesCommand::New), button(NotesCommand::Delete)],
                 list(Notes::listed, |notes: &Notes, note: &u32| notes.row(*note))
@@ -157,8 +163,8 @@ impl Component for Notes {
             .padding(Space::Related)
             .min_width(220.0),
             col![problems, self.editor()].padding(Space::Margin),
-        ]
-        .into()
+        ];
+        col![Notes::menus(), panes.height(Length::Fill)]
     }
 
     fn run(&mut self, command: NotesCommand, cx: &mut Cx<Notes>) {
@@ -235,4 +241,24 @@ fn notes() -> App {
 
 fn main() -> dukui::Result {
     notes().launch()
+}
+
+/// The app over a few notes, one of them open, for `dukovo preview`.
+#[dukui::preview]
+fn library() -> App {
+    let window = || {
+        let words = [
+            "Packing list\nPassport, charger, walking boots",
+            "Ideas for Sunday\nThe market, then the river path",
+            "Shopping\nMilk, eggs, coffee",
+        ];
+        let folder = app::data_folder();
+        for (note, text) in (1..).zip(words) {
+            store::save(&folder, note, text).expect("the preview's folder takes a note");
+        }
+        let mut notes = Notes::default();
+        notes.selection.select(3);
+        Window::new(notes).size(640.0, 400.0)
+    };
+    App::new("org.example.notes").window(window).single_window()
 }

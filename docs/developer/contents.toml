@@ -28,6 +28,46 @@ at = "start/your-first-app"
 from = "docs/handbook/src/first-dukui-app.md"
 tab = "Start"
 
+[[tree.group.page]]
+title = "The Notes app, in nine steps"
+at = "learn/notes"
+
+[[tree.group.page.under]]
+title = "1. A window"
+at = "learn/notes/1-window"
+
+[[tree.group.page.under]]
+title = "2. A list"
+at = "learn/notes/2-list"
+
+[[tree.group.page.under]]
+title = "3. New and Delete"
+at = "learn/notes/3-commands"
+
+[[tree.group.page.under]]
+title = "4. An editor"
+at = "learn/notes/4-editor"
+
+[[tree.group.page.under]]
+title = "5. Undo"
+at = "learn/notes/5-undo"
+
+[[tree.group.page.under]]
+title = "6. Reasons"
+at = "learn/notes/6-reasons"
+
+[[tree.group.page.under]]
+title = "7. Files"
+at = "learn/notes/7-disk"
+
+[[tree.group.page.under]]
+title = "8. Tests"
+at = "learn/notes/8-tests"
+
+[[tree.group.page.under]]
+title = "9. Finishing"
+at = "learn/notes/9-finish"
+
 [[tree.group]]
 title = "Coming from"
 kind = "Guide"

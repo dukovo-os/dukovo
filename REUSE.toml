@@ -45,6 +45,7 @@ path = [
     "userspace/programs/dukui/dukui-tool/template/*",
     "userspace/programs/sdk/dukovo/templates/**",
     "userspace/programs/sdk/samples/**",
+    "docs/developer/learn/notes/step-*/**",
 ]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
