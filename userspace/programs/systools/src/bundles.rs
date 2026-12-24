@@ -40,6 +40,7 @@
 // the dkv crate's, which ob packs the catalog's bundles with too.
 #[allow(unused_imports)]
 pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
+mod address;
 pub(crate) mod advice;
 pub(crate) mod app_data;
 pub(crate) mod as_service;
@@ -103,6 +104,7 @@ const USAGE: &str =
        bundle feed FOLDER [FILE.dkv...] [--key SECRET-KEY-FILE] [--days N]
        bundle unpack FILE.dkv FOLDER
        bundle install FILE.dkv [--unsigned] [--for-everyone] [--yes]
+       bundle install https://ADDRESS/FILE.dkv [--for-everyone] [--yes]
        bundle install ID [--from CATALOG] [--sha256 HEX] [--for-everyone] [--yes]
        bundle search WORD...
        bundle search --json [WORD...]
@@ -340,6 +342,17 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         (Some("unpack"), []) if confined => Ok(confine::confined()),
         (Some("unpack"), [archive, folder]) => unpack(archive, folder),
+        (Some("install"), [what])
+            if from.is_none() && sha256.is_none() && address::is_one(what) =>
+        {
+            if unsigned {
+                return Err(fail("--unsigned takes a file that is here, not an address".into()));
+            }
+            let file = address::fetch(what)?;
+            let request = Request::Install { everyone, yes };
+            let (stream, input) = ask(&request, Some(&file)).map_err(fail)?;
+            installing(what, &stream, input)
+        }
         (Some("install"), [what]) if from.is_none() && sha256.is_none() && is_file(what) => {
             install(what, everyone, yes, unsigned)
         }
@@ -1105,7 +1118,7 @@ fn installing(
             }
             Answer::Error(why) => {
                 eprintln!("bundle: {what}: {why}");
-                if why.ends_with(signed::NO_SIGNATURE) && is_file(what) {
+                if why.ends_with(signed::NO_SIGNATURE) && is_file(what) && !address::is_one(what) {
                     eprintln!(
                         "bundle: if you trust where it came from, `bundle install --unsigned \
                          {what}` signs it with your developer key and installs it"

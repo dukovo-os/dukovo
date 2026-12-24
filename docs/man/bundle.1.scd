@@ -33,6 +33,8 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle install* _file_*.dkv* [*--unsigned*] [*--for-everyone*] [*--yes*]
 
+*bundle install* _address_ [*--for-everyone*] [*--yes*]
+
 *bundle install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 
 *bundle search* _word_...
@@ -271,6 +273,13 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	than this computer runs (*requires_os*, *manifest.json*(5)) is
 	refused, saying which. A file with no signature is refused, unless
 	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
+
+*install* _address_ [*--for-everyone*] [*--yes*]
+	Fetches a bundle's file from its publisher's own page, such as
+	_https://alex.example.org/notes/notes.dkv_, and installs it as a
+	file. Only an address that begins with _https://_ is taken: the key is
+	new to this computer, so nothing else says who sends the file. Later
+	versions come through the bundle's own feed (*update*).
 
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
 	Fetches the newest version of _id_ from the first catalog that lists
