@@ -201,6 +201,15 @@ impl Store {
         }
     }
 
+    /// What the stored model of the file `id` holds now, as the file would
+    /// have it.
+    pub(crate) fn state(&self, id: FileId) -> Option<Tree> {
+        match &self.files[id.0].source {
+            Source::Model(_, copy) => copy()().ok(),
+            Source::Own(_) => None,
+        }
+    }
+
     /// Keeps the stored model of the type `model`, which `copy` copies, in
     /// `disk`.
     pub(crate) fn keep(
@@ -263,6 +272,11 @@ impl Store {
     /// Starts the writes whose time has come by `now`, or every one still
     /// to be made while the app quits.
     pub(crate) fn turn(&mut self, now: u64) {
+        // Of an app that plays a recording, or stands where one ended, the
+        // files are another's.
+        if self.played.is_some() {
+            return;
+        }
         let hurried = self.is_hurried();
         for index in 0..self.files.len() {
             let file = &mut self.files[index];
@@ -282,6 +296,9 @@ impl Store {
 
     /// How long from `now` until a write is due.
     pub(crate) fn wake_in(&self, now: u64) -> Option<Duration> {
+        if self.played.is_some() {
+            return None;
+        }
         if self.files.iter().any(|file| file.changed) {
             return Some(Duration::ZERO);
         }
@@ -392,7 +409,7 @@ impl Store {
     /// How many files are still to be written: while the app runs, those
     /// being written, since the rest wait for their time.
     pub(crate) fn left(&self) -> usize {
-        let hurried = self.is_hurried();
+        let hurried = self.is_hurried() && self.played.is_none();
         let left = |file: &&File| file.writing || hurried && file.is_unwritten();
         self.files.iter().filter(left).count()
     }

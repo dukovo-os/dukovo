@@ -17,6 +17,7 @@
 //! with it (`stay`).
 
 mod alive;
+mod past;
 mod stay;
 mod variants;
 

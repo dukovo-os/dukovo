@@ -14,14 +14,20 @@
 //!   ended before leaves it for the version after.
 //! - `DUKUI_REPLAY=FILE`: the app begins with what `FILE` recorded, up to
 //!   the command of the number `DUKUI_REPLAY_TO`, if that is set.
+//! - `DUKUI_PAST=1`: it plays `DUKUI_REPLAY` and stands still there. The app
+//!   starts itself again so for the inspector's line of time (`beside.rs`).
 //!
 //! How far it was played is said on standard error, in a line for `dukovo`
-//! to read ([`SAYS`]).
+//! to read ([`SAYS`]); an app that stands still says it on its standard
+//! output, to the app that started it.
 //!
-//! Only code built with debug assertions writes its commands down, so the
-//! recording of an app that people have holds none of them.
+//! What enters an app is written down where the inspector may be opened on
+//! it, so that its line of time is there when it opens, unless
+//! `DUKUI_RECORD=0` says otherwise. Only code built with debug assertions
+//! writes its commands down, so the recording of an app that people have
+//! holds none of them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +37,7 @@ use serde_json::json;
 use super::{App, Begin, Folders, OwnWindows};
 use crate::error::{Error, Result};
 use crate::host::AppHost;
+use crate::inspector;
 use crate::launch::Request;
 use crate::recording::{Played, Recording};
 use crate::stored::store::OWN;
@@ -39,11 +46,42 @@ use crate::stored::store::OWN;
 /// DukUI's own folder of its data.
 const LEFT: &str = "recording.jsonl";
 
+/// What has the app leave its recording for its next version.
+const RECORD: &str = "DUKUI_RECORD";
+
+/// What has the app stand still at the end of what it plays.
+pub(super) const PAST: &str = "DUKUI_PAST";
+
 /// The start of the line that says how far a recording was played. JSON
 /// follows: `steps`, `of`, and where there are any `why` and `differs`; or
 /// `error`, when nothing was played. As the app ends, `unkept` says why its
 /// next version will find nothing to play.
-const SAYS: &str = "dukovo-played: ";
+pub(super) const SAYS: &str = "dukovo-played: ";
+
+/// Which version of an app that `dukovo` follows this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Version {
+    /// It begins afresh.
+    First,
+    /// It goes on where the last one stood.
+    Next,
+}
+
+impl Version {
+    /// What the value of [`RECORD`] says.
+    fn from(value: Option<&OsStr>) -> Option<Version> {
+        match value?.to_str()? {
+            "1" => Some(Version::First),
+            "next" => Some(Version::Next),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `dukovo` follows this app, and reads what it says.
+pub(super) fn is_followed() -> bool {
+    Version::from(std::env::var_os(RECORD).as_deref()).is_some()
+}
 
 /// What a developer asks of the app's past.
 pub(super) struct Asked {
@@ -54,6 +92,8 @@ pub(super) struct Asked {
     /// The file it leaves its recording in when it ends for its next
     /// version, if it does.
     leaves: Option<PathBuf>,
+    /// Whether it shows what it played and nothing more.
+    stands: bool,
 }
 
 impl Asked {
@@ -63,13 +103,21 @@ impl Asked {
     ///
     /// When it asks for a recording that cannot be played.
     pub(super) fn of(app: &App, folders: &Folders) -> Result<Asked> {
-        Asked::from(&app.id, &folders.data, |name| std::env::var_os(name))
+        let given = |name: &str| std::env::var_os(name);
+        Asked::from(&app.id, &folders.data, inspector::allowed(), given)
     }
 
-    fn from(id: &str, data: &Path, given: impl Fn(&str) -> Option<OsString>) -> Result<Asked> {
-        let asked = given("DUKUI_RECORD");
-        let is_next = asked.as_ref().is_some_and(|value| value == "next");
-        let records = is_next || asked.is_some_and(|value| value == "1");
+    /// What `given` asks of the app `id`, with its files in `data`, on which
+    /// the inspector may be opened if it is `inspected`.
+    fn from(
+        id: &str,
+        data: &Path,
+        inspected: bool,
+        given: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Asked> {
+        let for_next = Version::from(given(RECORD).as_deref());
+        let records = given(RECORD).map_or(inspected, |_| for_next.is_some());
+        let plain = Asked { plays: None, records, leaves: None, stands: false };
         if let Some(file) = given("DUKUI_REPLAY") {
             let to = given("DUKUI_REPLAY_TO").map(|to| to.to_str().and_then(|to| to.parse().ok()));
             let recording = match to {
@@ -81,28 +129,34 @@ impl Asked {
                 let file = file.display();
                 Error::new(format!("{id} could not start from the recording {file}"), why)
             })?;
-            return Ok(Asked { plays: Some((recording, to.flatten())), records, leaves: None });
+            let stands = given(PAST).is_some_and(|value| value == "1");
+            return Ok(Asked { plays: Some((recording, to.flatten())), stands, ..plain });
         }
-        if !records {
-            return Ok(Asked { plays: None, records, leaves: None });
-        }
+        let Some(version) = for_next else { return Ok(plain) };
         let left = data.join(OWN).join(LEFT);
-        let recording = if !is_next {
-            let _ = fs::remove_file(&left);
-            None
-        } else if left.exists() {
-            let read = Recording::of_app(id, &left);
-            read.inspect_err(|why| eprintln!("{SAYS}{}", json!({ "error": why }))).ok()
-        } else {
-            let why = "the last version left nothing to go on with";
-            eprintln!("{SAYS}{}", json!({ "error": why }));
-            None
+        let recording = match version {
+            Version::First => {
+                let _ = fs::remove_file(&left);
+                None
+            }
+            Version::Next if left.exists() => {
+                let read = Recording::of_app(id, &left);
+                read.inspect_err(|why| eprintln!("{SAYS}{}", json!({ "error": why }))).ok()
+            }
+            Version::Next => {
+                let why = "the last version left nothing to go on with";
+                eprintln!("{SAYS}{}", json!({ "error": why }));
+                None
+            }
         };
-        Ok(Asked {
-            plays: recording.map(|recording| (recording, None)),
-            records,
-            leaves: Some(left),
-        })
+        let plays = recording.map(|recording| (recording, None));
+        Ok(Asked { plays, leaves: Some(left), ..plain })
+    }
+
+    /// Whether this process is to show the app as it was, beside the app
+    /// itself.
+    pub(super) fn is_past() -> bool {
+        std::env::var_os(PAST).is_some_and(|value| value == "1")
     }
 
     /// Has `app` begin so.
@@ -134,9 +188,18 @@ impl Asked {
             return host.open_first(windows, request);
         };
         let rehearsed = host.play(windows, recording);
+        if self.stands {
+            // It says how far it came once it shows.
+            return host.show_past(rehearsed);
+        }
         let played = host.take_over(rehearsed)?;
         eprintln!("{SAYS}{}", line(&played));
         Ok(())
+    }
+
+    /// Whether what enters the app is written down.
+    pub(super) fn records(&self) -> bool {
+        self.records
     }
 
     /// Whether the app leaves its recording for its next version.
@@ -145,7 +208,7 @@ impl Asked {
     }
 
     /// Removes what the last version left, once the app can leave its own.
-    pub(super) fn is_past(&self) {
+    pub(super) fn forget_left(&self) {
         if let Some(left) = &self.leaves {
             let _ = fs::remove_file(left);
         }
@@ -164,7 +227,7 @@ impl Asked {
 }
 
 /// How far a recording was played, for `dukovo`.
-fn line(played: &Played) -> serde_json::Value {
+pub(super) fn line(played: &Played) -> serde_json::Value {
     let mut line = json!({ "steps": played.steps(), "of": played.of });
     if let Some(why) = played.misfit() {
         line["why"] = why.into();
@@ -202,7 +265,7 @@ mod tests {
         /// What `given` asks of the app with these files.
         fn asks(&self, given: &[(&str, &str)]) -> Result<Asked> {
             let value = |name: &str| given.iter().find(|(its, _)| *its == name);
-            Asked::from(ID, &self.0, |name| value(name).map(|(_, value)| value.into()))
+            Asked::from(ID, &self.0, false, |name| value(name).map(|(_, value)| value.into()))
         }
     }
 
@@ -238,6 +301,13 @@ mod tests {
             assert!(asked.plays.is_none() && !asked.records && !asked.leaves(), "{given:?}");
         }
         assert!(data.left().exists(), "it is no file of such an app's");
+        // One the inspector may be opened on is written down, and leaves
+        // nothing.
+        let nothing = |_: &str| None;
+        let inspected = Asked::from(ID, &data.0, true, nothing).unwrap();
+        assert!(inspected.records && inspected.plays.is_none() && !inspected.leaves());
+        let not = |name: &str| (name == "DUKUI_RECORD").then(|| "0".into());
+        assert!(!Asked::from(ID, &data.0, true, not).unwrap().records);
     }
 
     #[test]
@@ -250,7 +320,7 @@ mod tests {
         assert!(ended_too_soon.plays.is_some());
         let asked = data.asks(&next).unwrap();
         assert!(asked.plays.is_some() && asked.records && asked.leaves());
-        asked.is_past();
+        asked.forget_left();
         assert!(data.asks(&next).unwrap().plays.is_none());
         // One that does not read does not stand in the way of the app.
         fs::write(data.left(), "{}").unwrap();
@@ -277,6 +347,9 @@ mod tests {
         assert_eq!((whole.app(), to), (ID, None));
         let part = [("DUKUI_REPLAY", name), ("DUKUI_REPLAY_TO", "12")];
         assert_eq!(data.asks(&part).unwrap().plays.unwrap().1, Some(12));
+        assert!(!data.asks(&part).unwrap().stands);
+        let past = [("DUKUI_REPLAY", name), ("DUKUI_PAST", "1")];
+        assert!(data.asks(&past).unwrap().stands);
         let bad = [("DUKUI_REPLAY", name), ("DUKUI_REPLAY_TO", "all")];
         assert!(data.asks(&bad).is_err());
         recording("org.example.other").save(&file).unwrap();

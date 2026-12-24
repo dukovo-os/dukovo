@@ -4,18 +4,22 @@
 //! An app on Dukovo's desktop: one process, its connection to the window
 //! server, and its start again after an update.
 
+#[cfg(any(test, feature = "shell"))]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dukui_platform::{Platform, PlatformError, Wayland, WindowOptions};
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::Platform as _;
+use dukui_platform::{PlatformError, Wayland, WindowOptions};
 
+use super::beside::{self, Copies};
 use super::past::Asked;
 use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
 use crate::error::{Error, Result};
-use crate::host::AppHost;
+use crate::host::{AppHost, OwnWindows};
 use crate::i18n::{Catalog, Translations};
 use crate::image::Pictures;
 use crate::launch::single::{self, Joined};
@@ -49,6 +53,9 @@ pub(super) fn run(mut app: App) -> Result {
         ));
     };
     let request = Request::of_this_process();
+    if Asked::is_past() {
+        return run_past(app, windows, catalog, bundle);
+    }
     let serving = match joined(&id, &request) {
         Ok(Some(Joined::HandedOver)) => return Ok(()),
         Ok(Some(Joined::App(serving))) => Some(serving),
@@ -58,8 +65,12 @@ pub(super) fn run(mut app: App) -> Result {
     let folders = folders(&id, in_bundle);
     let past = Asked::of(&app, &folders)?;
     past.begins(&mut app);
+    let data = folders.data.clone();
     let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
     let mut host = app.host(platform, folders, catalog, bundle.clone())?;
+    if past.records() {
+        host.shows_beside(Copies::of_this_program(&data, host.waker()));
+    }
     past.opens(&mut host, windows, request).map_err(|error| desktop_error(&id, &error))?;
     host.send_notifications(Outbox::to_notifyd());
     host.serve(serving);
@@ -72,6 +83,27 @@ pub(super) fn run(mut app: App) -> Result {
         start_again(in_bundle);
     }
     ran.map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
+}
+
+/// Runs `app` as the copy that shows it as it was, for the app that started
+/// it ([`beside`]).
+fn run_past(
+    mut app: App,
+    windows: OwnWindows,
+    catalog: Catalog,
+    bundle: Option<PathBuf>,
+) -> Result {
+    let id = app.id.clone();
+    // The app's own words go where its errors do from here on.
+    let to = sysapi::output::take()
+        .map_err(|error| Error::new(format!("{id} cannot say that it shows its past"), error))?;
+    let folders = folders(&id, bundle.is_some());
+    let past = Asked::of(&app, &folders)?;
+    past.begins(&mut app);
+    let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
+    let mut host = app.host(platform, folders, catalog, bundle)?;
+    let shown = past.opens(&mut host, windows, Request::default());
+    shown.and_then(|()| beside::run_past(&mut host, to)).map_err(|error| desktop_error(&id, &error))
 }
 
 impl App {
@@ -143,7 +175,7 @@ fn run_developed(
 ) -> std::result::Result<(), PlatformError> {
     match Told::hear(host.waker()) {
         Ok(()) => {
-            past.is_past();
+            past.forget_left();
             eprintln!("{HEARS}");
         }
         Err(error) => {

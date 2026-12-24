@@ -54,10 +54,13 @@ pub(crate) struct Rehearsed {
 #[derive(Default)]
 struct Playing {
     windows: Vec<Shown>,
-    /// What the app asked of its windows and the app host has not come to,
-    /// each with the root of the window that asked.
-    calls: VecDeque<(InstanceId, WindowCall)>,
+    /// What the app asked of its windows and the app host has not come to.
+    calls: Asked,
 }
+
+/// What an app asks of its windows, each with the root of the window that
+/// asks.
+pub(super) type Asked = VecDeque<(InstanceId, WindowCall)>;
 
 impl Playing {
     /// Closes the windows that closed themselves, up to the next one that
@@ -216,22 +219,37 @@ impl<P: Platform> AppHost<P> {
     /// When the window server lacks what a window needs.
     pub(crate) fn take_over(&mut self, rehearsed: Rehearsed) -> Result<Played, PlatformError> {
         self.app.runtime.end_play();
+        let claim = |in_front: bool| (!in_front).then_some(Claim::Nobody);
+        let (played, calls) = self.open_rehearsed(rehearsed, claim)?;
+        // What the app asked for last, and had no batch for any more.
+        for (from, call) in calls {
+            self.carry_out(from, call);
+        }
+        Ok(played)
+    }
+
+    /// Opens the windows of what the app `rehearsed`, each on whose behalf
+    /// `claim` says of the one used last and of the others. Returns what the
+    /// app still asks of its windows.
+    ///
+    /// # Errors
+    ///
+    /// When the window server lacks what a window needs.
+    pub(super) fn open_rehearsed(
+        &mut self,
+        rehearsed: Rehearsed,
+        claim: impl Fn(bool) -> Option<Claim>,
+    ) -> Result<(Played, Asked), PlatformError> {
         // They open in the order they did then, for one may belong to
         // another, with the one used last in front.
         let Playing { windows, calls } = rehearsed.windows;
         let used = self.app.runtime.used_last();
         let front = used.or_else(|| windows.last().map(|window| window.root));
         for Shown { public, root, spec, mut opening } in windows {
-            if front != Some(root) {
-                opening.claim = Some(Claim::Nobody);
-            }
+            opening.claim = claim(front == Some(root));
             self.open_window(public, root, &spec, opening)?;
         }
-        // What the app asked for last, and had no batch for any more.
-        for (from, call) in calls {
-            self.carry_out(from, call);
-        }
-        Ok(rehearsed.played)
+        Ok((rehearsed.played, calls))
     }
 
     /// The window that opened with what `opened` says, and how.

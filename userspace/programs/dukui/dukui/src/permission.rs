@@ -27,7 +27,9 @@ use std::sync::Arc;
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
-use crate::runtime::{Asking, Runtime};
+#[cfg(feature = "testing")]
+use crate::runtime::Asking;
+use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
 use crate::system_event::SystemEvent;
 use crate::{Component, Cx, Model, ModelCx, Text, log};
