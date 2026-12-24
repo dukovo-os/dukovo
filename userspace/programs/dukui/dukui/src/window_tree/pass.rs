@@ -38,8 +38,8 @@ use crate::modifiers::Modifiers;
 use crate::reconcile::Retained;
 use crate::widget::{Constraints, LayoutCx, Length};
 
-/// How far a size may pass its place before it counts as an overflow: the
-/// rounding of sums of lengths.
+/// How far a size may be from its place and still fit it, and pass it
+/// before that counts as an overflow: the rounding of sums of lengths.
 const SLACK: f64 = 1e-6;
 
 /// One pass over a window's tree.
@@ -168,9 +168,13 @@ pub(crate) fn place(
     if node.laid.pass != pass.number {
         measure(pass, node, Constraints::tight(size), around);
     }
-    if node.laid.arranged.map(|(_, measure)| measure.size) != Some(size) {
+    let is_as_measured = |measure: &Measure| {
+        (measure.size.width - size.width).abs() < SLACK
+            && (measure.size.height - size.height).abs() < SLACK
+    };
+    if !node.laid.arranged.is_some_and(|(_, measure)| is_as_measured(&measure)) {
         let measured = &node.laid.measured;
-        let asked = measured.iter().find(|(_, measure)| measure.size == size).or_else(|| {
+        let asked = measured.iter().find(|(_, measure)| is_as_measured(measure)).or_else(|| {
             measured.iter().rev().find(|(_, measure)| {
                 measure.size.width >= size.width && measure.size.height >= size.height
             })

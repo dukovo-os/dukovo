@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn a_count_shares_the_width_between_its_cells() {
         let across = Across::of(GridColumns::Count(4), 0.0, 400.0);
-        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0, gap: 0.0 });
+        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0, before: 0.0, gap: 0.0 });
         let gapped = Across::of(GridColumns::Count(2), 10.0, 210.0);
         assert_eq!((gapped.width, gapped.start(1)), (100.0, 110.0));
         assert_eq!(Across::of(GridColumns::Count(0), 0.0, 90.0).count, 1);

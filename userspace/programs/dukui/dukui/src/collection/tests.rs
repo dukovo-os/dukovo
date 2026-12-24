@@ -64,6 +64,8 @@ enum Note {
     Seen(Visible<u32>),
     NearEnd,
     Reveal(u32),
+    /// Scrolls so that the note is the first in view.
+    First(u32),
     Focus,
     SelectAll,
     /// Adds the note after the last.
@@ -91,6 +93,7 @@ impl Commands for Note {
             Note::Seen(_) => "note.seen",
             Note::NearEnd => "note.near-end",
             Note::Reveal(_) => "note.reveal",
+            Note::First(_) => "note.first",
             Note::Focus => "note.focus",
             Note::SelectAll => "note.select-all",
             Note::Add => "note.add",
@@ -312,6 +315,7 @@ impl Component for Notes {
             Note::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
             Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
             Note::Reveal(id) => cx.reveal("notes", id),
+            Note::First(id) => cx.scroll_to_row("notes", id),
             Note::Focus => cx.focus("notes"),
             Note::SelectAll => self.selection.select_all(),
             Note::Other(count) => self.ids = (1_001..=1_000 + count).collect(),
@@ -571,6 +575,33 @@ fn cx_reveal_scrolls_the_list_to_the_row_it_names() {
     app.run(Note::Reveal(5));
     app.expect(Role::ListItem, "Note 5");
     app.expect_none(Role::ListItem, "Note 700");
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_row_first_in_view_or_as_near_as_the_end_allows() {
+    let mut app = showing(1_000, Options::default());
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let top = |app: &mut TestApp, id: u32| {
+        app.run(Note::First(id));
+        app.find(Role::ListItem, &format!("Note {id}")).place().expect("the row shows")[1] - list[1]
+    };
+    let inset = top(&mut app, 1);
+    assert_eq!(top(&mut app, 700), inset, "from above it");
+    assert_eq!(top(&mut app, 300), inset, "from below it");
+    // One in sight already moves up too, which a reveal would leave.
+    assert_eq!(top(&mut app, 303), inset);
+    assert!(top(&mut app, 999) > inset, "the list ends before");
+    let last = app.find(Role::ListItem, "Note 1000").place().expect("the last row shows");
+    assert_eq!(last[1] + last[3], list[1] + list[3] - inset);
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_row_right_under_its_section_s_pinned_header() {
+    let mut app = showing(1_000, Options { sections: true, ..Options::default() });
+    app.run(Note::First(705));
+    let row = app.find(Role::ListItem, "Note 705").place().expect("the row shows");
+    let header = app.find(Role::Heading, "Group 70").place().expect("its header shows");
+    assert_eq!(row[1], header[1] + header[3]);
 }
 
 #[test]

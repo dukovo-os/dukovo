@@ -175,3 +175,16 @@ fn a_new_message_shows_at_the_end_while_the_list_is_there() {
     app.run(Chat::NewForOld);
     assert_eq!(top(&mut app, 1_202), last + 20 - 60);
 }
+
+#[test]
+fn rows_measured_at_two_widths_are_laid_out_for_the_places_that_sums_give_them() {
+    // The rows are taller than they were taken for, so a scroll bar comes
+    // and they are measured again beside it. A row's place is a sum of
+    // heights, so it is not to the last bit as tall as the row was measured:
+    // to measure it a third time for that is a bug, which panics here.
+    let height = |number| 50.0 + f64::from(number % 7) / 7.0;
+    let messages = Messages { first: 1_000, end: 1_009, anchor: Edge::Top, height };
+    let mut app = TestApp::showing(messages);
+    app.resize(400, 300);
+    app.expect(Role::ListItem, &name(1_005));
+}
