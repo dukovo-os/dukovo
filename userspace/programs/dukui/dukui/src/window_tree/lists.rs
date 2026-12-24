@@ -11,6 +11,7 @@ use std::any::Any;
 use dukui_render::geometry::{Point, Rect};
 
 use crate::collection::ListWidget;
+use crate::element::Act;
 use crate::reconcile::Retained;
 use crate::widget::Dirty;
 
@@ -39,6 +40,33 @@ impl WindowTree {
                 visit(path, list);
             }
         }
+    }
+
+    /// The commands of the widgets that tell the app the size the last
+    /// layout gave them, each with its widget's path, in view order.
+    pub(crate) fn sized(&mut self) -> Vec<(Vec<usize>, Act)> {
+        fn walk(
+            node: &mut Retained,
+            scale: f64,
+            path: &mut Vec<usize>,
+            sent: &mut Vec<(Vec<usize>, Act)>,
+        ) {
+            let size = node.content.size;
+            if let Some(act) = node.state.as_mut().and_then(|widget| widget.sized(size, scale)) {
+                sent.push((path.clone(), act));
+            }
+            for (index, child) in node.children.iter_mut().enumerate() {
+                path.push(index);
+                walk(child, scale, path, sent);
+                path.pop();
+            }
+        }
+        let scale = self.env().device_scale();
+        let mut sent = Vec::new();
+        if let Some(root) = self.root.as_mut() {
+            walk(root, scale, &mut Vec::new(), &mut sent);
+        }
+        sent
     }
 
     /// Whether a list wants rows it does not show, or goes on with a

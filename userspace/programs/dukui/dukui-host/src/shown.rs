@@ -103,7 +103,7 @@ impl Shown {
             text_size: self.text,
             reduce_motion: self.still,
             languages: vec![self.language.clone()],
-            formats: format!("{language}-{}", self.region),
+            formats: format!("{language}-{}{}", self.region, clock_and_week(&self.region)),
             measurement,
             temperature,
             ..Look::default()
@@ -117,17 +117,34 @@ impl Shown {
     }
 }
 
+/// The extensions of the formats that say how many hours the clocks of
+/// `region` have and the day its week begins on, as Dukovo's own settings
+/// have them (`Formats` in `settings-file`), for the regions that the window
+/// offers.
+fn clock_and_week(region: &str) -> &'static str {
+    match region {
+        "US" | "IN" => "-u-hc-h12-fw-sun",
+        "EG" => "-u-hc-h12-fw-sat",
+        "BR" | "JP" => "-u-hc-h23-fw-sun",
+        _ => "-u-hc-h23-fw-mon",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use dukui_platform::{Measurement, Temperature};
 
     use super::*;
 
+    /// The formats of an American: a clock of 12 hours, and a week that
+    /// begins on Sunday.
+    const AMERICAN: &str = "en-US-u-hc-h12-fw-sun";
+
     #[test]
     fn the_usual_look_is_a_dark_american_one() {
         let look = Shown::default().look();
         assert_eq!((look.scheme, look.text_size), (Scheme::Dark, 100));
-        assert_eq!((look.languages, look.formats.as_str()), (vec!["en-US".into()], "en-US"));
+        assert_eq!((look.languages, look.formats.as_str()), (vec!["en-US".into()], AMERICAN));
         assert_eq!(look.measurement, Measurement::Us);
         assert!(look.tokens.is_empty() && !look.reduce_motion);
     }
@@ -136,7 +153,7 @@ mod tests {
     fn numbers_are_written_in_the_language_as_the_region_does() {
         let shown = Shown { language: "de-DE".into(), region: "CH".into(), ..Shown::default() };
         let look = shown.look();
-        assert_eq!(look.formats, "de-CH");
+        assert_eq!(look.formats, "de-CH-u-hc-h23-fw-mon");
         assert_eq!(
             (look.measurement, look.temperature),
             (Measurement::Metric, Temperature::Celsius)
@@ -146,7 +163,7 @@ mod tests {
     #[test]
     fn long_words_keep_the_numbers_of_english() {
         let shown = Shown { language: LONG_WORDS.into(), ..Shown::default() };
-        assert_eq!(shown.look().formats, "en-US");
+        assert_eq!(shown.look().formats, AMERICAN);
     }
 
     #[test]

@@ -46,7 +46,7 @@ testing = [
 # An app shown on a developer's computer (ADR 1246): one of its previews, or
 # the app itself, alive in the window of `dukovo preview`, and in every theme,
 # language and size. `dukovo` turns it on; it is never in a bundle.
-preview = ["testing", "dep:dukui-host"]
+preview = ["testing", "dep:dukui-host", "dep:iana-time-zone"]
 # An app that `cargo run` starts opens a window of the developer's own
 # system, on Linux and Windows and in a debug build, and so does the window
 # of `dukovo preview` everywhere. It is for a build that is not for Dukovo.
@@ -137,6 +137,10 @@ dukui-host = { path = "../dukui-host", optional = true }
 window-protocols = { path = "../../window-protocols", optional = true }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
+
+[target.'cfg(not(target_os = "radix"))'.dependencies]
+# The time zone of the developer's computer, for an app that runs there.
+iana-time-zone = { version = "0.1.65", optional = true }
 
 [target.'cfg(any(target_os = "radix", target_os = "linux"))'.dependencies]
 # The names of the signals `dukovo run --watch` tells an app by.

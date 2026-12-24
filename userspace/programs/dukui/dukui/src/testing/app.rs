@@ -1228,6 +1228,15 @@ impl TestWindow<'_> {
         self.set_hidden(false);
     }
 
+    /// Closes the window as the person does with its close button: a window
+    /// with a Close command hears that, and decides.
+    pub fn close(&mut self) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().push(Event::Close(window));
+        self.app.settle();
+    }
+
     fn set_hidden(&mut self, suspended: bool) {
         let scale = self.app.scale;
         let engine = self.app.engine_mut();

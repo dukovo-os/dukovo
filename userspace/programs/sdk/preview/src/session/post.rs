@@ -88,6 +88,15 @@ impl<T> Post<T> {
     }
 }
 
+impl<T> Taken<T> {
+    /// A row that is closed.
+    pub fn over() -> Taken<T> {
+        let (post, taken) = row();
+        post.close();
+        taken
+    }
+}
+
 impl<T> Drop for Taken<T> {
     fn drop(&mut self) {
         Post(Arc::clone(&self.0)).close();
@@ -109,6 +118,14 @@ impl<T> Stream for Taken<T> {
         }
         row.reader = Some(cx.waker().clone());
         Poll::Pending
+    }
+}
+
+#[cfg(test)]
+impl<T> Post<T> {
+    /// Ends the row: nothing more comes after what waits.
+    pub fn end(&self) {
+        self.0.lock().closed = true;
     }
 }
 

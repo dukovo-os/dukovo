@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `link` worked as a person works it: a page with a link to help and one
+//! to each of two lines of code.
+
+use std::cell::RefCell;
+
+use super::link;
+use crate::access::{Action, Role};
+use crate::element::{Element, IntoElement};
+use crate::testing::TestApp;
+use crate::{Attributes, CommandState, Commands, Component, Cx, Text, col};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cmd {
+    Help,
+    Line(u32),
+}
+
+impl Commands for Cmd {
+    fn id(&self) -> &'static str {
+        match self {
+            Cmd::Help => "page.help",
+            Cmd::Line(_) => "page.line",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim(match self {
+            Cmd::Help => "More about notes",
+            Cmd::Line(_) => "Go to the line",
+        }))
+    }
+}
+
+thread_local! {
+    /// The commands the window ran, in order.
+    static RAN: RefCell<Vec<Cmd>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Page {
+    lines: [u32; 2],
+    has_help: bool,
+}
+
+impl Component for Page {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let [first, second] = self.lines.map(|line| {
+            let words = Text::data(&format!("notes.rs:{line}"));
+            link(Cmd::Line(line)).words(words)
+        });
+        col![link(Cmd::Help), first, second].into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Page>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+        self.lines = self.lines.map(|line| line + 1);
+    }
+
+    fn command_state(&self, command: &Cmd) -> CommandState {
+        if *command == Cmd::Help && !self.has_help {
+            return CommandState::unavailable(Text::verbatim("There is no network"));
+        }
+        CommandState::available()
+    }
+}
+
+fn page(has_help: bool) -> TestApp {
+    RAN.with_borrow_mut(Vec::clear);
+    TestApp::showing(Page { lines: [7, 30], has_help })
+}
+
+fn ran() -> Vec<Cmd> {
+    RAN.with_borrow_mut(std::mem::take)
+}
+
+#[test]
+fn a_link_has_the_words_it_shows_for_its_name() {
+    let mut app = page(true);
+    app.expect(Role::Link, "More about notes");
+    app.expect(Role::Link, "notes.rs:7");
+    app.expect(Role::Link, "notes.rs:30");
+    app.expect_none(Role::Link, "Go to the line");
+}
+
+#[test]
+fn a_press_enter_and_the_screen_reader_follow_a_link() {
+    let mut app = page(true);
+    app.click(Role::Link, "notes.rs:30");
+    assert_eq!(ran(), [Cmd::Line(30)]);
+    // Its words follow what the page says next.
+    app.find(Role::Link, "notes.rs:31").perform(Action::Default);
+    assert_eq!(ran(), [Cmd::Line(31)]);
+    app.press("Shift+Tab");
+    app.press("Enter");
+    assert_eq!(ran(), [Cmd::Line(9)]);
+}
+
+#[test]
+fn a_link_that_leads_nowhere_now_is_passed_by_and_says_why() {
+    let mut app = page(false);
+    app.click(Role::Link, "More about notes");
+    assert!(ran().is_empty());
+    assert_eq!(app.focused().map(|found| found.text()).as_deref(), Some("notes.rs:7"));
+    assert_eq!(app.find(Role::Link, "More about notes").reason(), "There is no network");
+}
