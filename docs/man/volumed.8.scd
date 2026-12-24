@@ -174,12 +174,13 @@ graphical sign-in, *sessiond*(8)'s, and not locked. When nobody is, the
 drive is root's with mode 0755, which everyone reads and only an
 administrator writes, and so it is with a drive that was in when the
 machine started, which Spark mounts. It becomes the next person's who signs
-in or unlocks at the screen: volumed unmounts it and mounts it again in its
-place, as theirs. One that something has open stays as it is until the next
-time somebody comes:
+in or unlocks at the screen: volumed unmounts it and mounts it again as
+theirs. One that Spark mounted by its device's name is at its label from then
+on, as if it had been plugged in. One that something has open stays as it is
+until the next time somebody comes:
 
 ```
-volumed: mounted /volumes/sdb again, for ann
+volumed: mounted /volumes/sdb again at /volumes/PHOTOS, for ann
 volumed: cannot mount /volumes/sdc again for ann: Device or resource busy; left as it was
 ```
 

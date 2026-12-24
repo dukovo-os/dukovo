@@ -249,7 +249,8 @@ impl Files {
         let table = table(Files::order, columns)
             .sort(self.sorts, FilesCommand::Sort)
             .columns(&self.columns, FilesCommand::Arrange)
-            .column_menu();
+            .column_menu()
+            .quiet_header();
         files!(table, self).into_element()
     }
 

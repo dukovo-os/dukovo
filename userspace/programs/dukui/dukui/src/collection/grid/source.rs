@@ -16,6 +16,7 @@
 //! described anew, in the same frame.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -58,12 +59,14 @@ struct Held {
 pub(super) struct Cells {
     list: Rc<dyn ListSource>,
     shape: Shape,
+    /// Whether the cells leave room for a check box.
+    checks: Cell<bool>,
 }
 
 impl Cells {
     /// The items of `list` in cells laid out as `shape` says.
     pub(super) fn new(list: Rc<dyn ListSource>, shape: Shape) -> Cells {
-        Cells { list, shape }
+        Cells { list, shape, checks: Cell::new(false) }
     }
 
     fn grid_of(snapshot: &Snapshot) -> Option<&Held> {
@@ -122,6 +125,10 @@ impl Grid for Cells {
         Self::grid_of(snapshot).is_some_and(|held| self.runs_sideways(&held.items))
     }
 
+    fn leave_check_room(&self, leave: bool) {
+        self.checks.set(leave && self.shape.cells_fill());
+    }
+
     fn held(&self, snapshot: &Snapshot, row: usize) -> usize {
         Self::grid_of(snapshot).and_then(|held| held.rows.held(row)).unwrap_or(0)
     }
@@ -169,6 +176,7 @@ impl ListSource for Cells {
                     apart: look.as_ref().map_or(Apart::No, RowLook::apart),
                     name: None,
                     fills: self.shape.cells_fill(),
+                    checks: self.checks.get(),
                 };
                 let name = self.list.row_name(owner, &held.items, item);
                 Some(kind.node(content, name, look.and_then(|look| look.chip())))

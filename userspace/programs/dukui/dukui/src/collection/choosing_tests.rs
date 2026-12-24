@@ -16,7 +16,7 @@ use crate::access::Role;
 use crate::testing::{Direction, Modifiers, TestApp};
 use crate::widget::Length;
 use crate::{
-    Attributes, Commands, Component, Element, IntoElement, Keys, Selecting, Selection,
+    Attributes, Commands, Component, Element, GridColumns, IntoElement, Keys, Selecting, Selection,
     SelectionChange, Text, grid_list, list, text,
 };
 
@@ -67,6 +67,8 @@ enum Shape {
     List,
     Table,
     Grid,
+    /// A grid whose items fill their cells, as a name beside its icon does.
+    Filled,
 }
 
 struct Files {
@@ -136,6 +138,10 @@ impl Component for Files {
                 grid_list(Files::ids, |_: &Files, id: &u32| text(name(*id)).into_element())
                     .columns(3)
             ),
+            Shape::Filled => finish!(
+                grid_list(Files::ids, |_: &Files, id: &u32| text(name(*id)).into_element())
+                    .columns(GridColumns::Fill(180.0))
+            ),
         }
     }
 
@@ -171,7 +177,7 @@ fn role_in(shape: Shape) -> Role {
     match shape {
         Shape::List => Role::ListItem,
         Shape::Table => Role::RowHeader,
-        Shape::Grid => Role::GridCell,
+        Shape::Grid | Shape::Filled => Role::GridCell,
     }
 }
 
@@ -401,6 +407,19 @@ fn a_check_box_is_at_the_corner_of_a_cell() {
     app.press_at((left + 10.0, top + 10.0));
     app.release_at((left + 10.0, top + 10.0));
     assert_eq!(seen().chosen, [1, 2]);
+}
+
+/// Its picture shows each name beside its box, not under it.
+#[test]
+fn a_cell_that_its_item_fills_makes_room_for_its_check_box() {
+    let mut app = files(4, Shape::Filled, framed().check_boxes_for_fingers());
+    app.resize(400, 60);
+    let [_, top, right, bottom] = place(&mut app, Shape::Filled, 2);
+    app.tap_at((right - 4.0, f64::midpoint(top, bottom)));
+    let [left, top, _, bottom] = place(&mut app, Shape::Filled, 1);
+    app.tap_at((left + 14.0, f64::midpoint(top, bottom)));
+    assert_eq!(seen().chosen, [1, 2]);
+    app.snapshot("check-boxes-in-filled-cells");
 }
 
 #[test]

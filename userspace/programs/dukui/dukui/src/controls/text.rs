@@ -22,7 +22,7 @@ use std::sync::Arc;
 use dukui_render::geometry::{Line, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
-use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate};
+use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle, Truncate, Weight};
 use dukui_tokens::Token;
 
 use super::look::{text_options, underline};
@@ -227,7 +227,12 @@ impl Words {
     /// character boundary of the text shown.
     #[must_use]
     pub fn marked(mut self, ranges: impl IntoIterator<Item = Range<usize>>, mark: Mark) -> Words {
-        self.0.marks.extend(ranges.into_iter().map(|range| (range, mark)));
+        for range in ranges {
+            if mark == Mark::Strong {
+                self.0.options.weights.push((range.clone(), Weight::Bold));
+            }
+            self.0.marks.push((range, mark));
+        }
         self
     }
 

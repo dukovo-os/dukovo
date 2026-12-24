@@ -85,6 +85,9 @@ const TRASHED: Duration = Duration::from_secs(2);
 /// key that opens it.
 pub(super) const SHOWS: Duration = Duration::from_secs(3);
 
+/// How often the shell looks for what Atlas is to have done, a second apart.
+const TRIES: u32 = 180;
+
 /// How long a window may take to come up, how much of the screen's middle it
 /// covers at the least, in percent, and how long that is the same once it is
 /// there.
@@ -183,15 +186,21 @@ pub(super) fn goes_to(vm: &mut Vm, path: &str) -> Result<(), String> {
 
 /// Has the shell in the terminal wait until `test` is true and say `mark`,
 /// with what `answer` prints. The terminal is the window that was used
-/// before Atlas, and Atlas is in front again afterwards.
+/// before Atlas, and Atlas is in front again afterwards. When it does not
+/// become true, the case ends before the session locks, with Atlas on the
+/// screen for its last picture.
 pub(super) fn on_the_disk(vm: &mut Vm, mark: &str, test: &str, answer: &str) -> Result<(), String> {
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
-    vm.type_text(&format!("until {test}; do sleep 1; done; logger \"{mark}: $({answer})\"\n"))?;
-    vm.expect(&format!("alice: {mark}: "))?;
+    vm.type_text(&format!(
+        "n=0; until {test} || [ $n -ge {TRIES} ]; do n=$((n+1)); sleep 1; done; \
+         if [ $n -lt {TRIES} ]; then logger \"{mark}: $({answer})\"; \
+         else logger \"never {mark}\"; fi\n"
+    ))?;
+    let came = vm.expect_first(&[&format!("alice: {mark}: "), &format!("alice: never {mark}")])?;
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
-    Ok(())
+    if came == 0 { Ok(()) } else { Err(format!("never {mark}: {test}")) }
 }
 
 fn small_work(vm: &mut Vm) -> Result<(), String> {

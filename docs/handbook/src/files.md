@@ -266,10 +266,12 @@ USB disks are disks too, named after the SATA ones (`sdc` and on, on the
 Dell), whether they speak the Bulk-Only Transport or, as USB 3 disks do,
 USB Attached SCSI. A card in a laptop's own SD card reader is
 `mmcblk0`, its partitions `mmcblk0p1` and on, as on Linux. Those plugged
-in at boot are mounted as the others are. One plugged in later is mounted by its filesystem's label, at
-`/volumes/<label>`, by volumed(8), which also unmounts the volumes of a
-stick pulled out. Before pulling one out, eject it, so that what it holds
-is written first:
+in at boot are mounted as the others are. One plugged in later is mounted
+by its filesystem's label, at `/volumes/<label>`, by volumed(8), which also
+unmounts the volumes of a stick pulled out. A FAT, exFAT or NTFS stick that
+was in at boot is at its label too once somebody signs in at the screen,
+whose it is from then on. Before pulling one out, eject it, so that what it
+holds is written first:
 
 ```
 # ls /volumes

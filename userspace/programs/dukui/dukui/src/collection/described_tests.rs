@@ -5,6 +5,7 @@
 //! then a part of the screens around it at a time.
 
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use dukui_platform::{Button, PointerKind, ScrollPhase};
 
@@ -141,8 +142,10 @@ fn view_then_steps(shape: Shape) -> Vec<usize> {
     std::iter::once(view).chain([step; 8]).collect()
 }
 
-fn click(app: &mut TestApp) -> Vec<usize> {
-    for pressed in [true, false] {
+/// Presses `times` times on a file, with no frame between them, and gives
+/// what the frames after describe.
+fn click(app: &mut TestApp, times: usize) -> Vec<usize> {
+    for pressed in [true, false].repeat(times) {
         let kind = PointerKind::Button { button: Button::Primary, pressed };
         app.pointer(kind, (50.0, 50.0), Modifiers::NONE);
     }
@@ -184,8 +187,10 @@ fn another_folder_is_described_as_a_jump_is() {
         scroll(&mut app, 50_000.0);
         let (view, step) = view_and_step(shape);
         let all = view + 8 * step;
-        assert_eq!(click(&mut app), [all], "{shape:?}: the same files, one of them chosen");
-        let frames = click(&mut app);
+        assert_eq!(click(&mut app, 1), [all], "{shape:?}: the same files, one of them chosen");
+        app.advance(Duration::from_secs(1));
+        assert!(DESCRIBED.take().is_empty(), "{shape:?}: nothing changes meanwhile");
+        let frames = click(&mut app, 2);
         assert!(frames[0] <= view + step, "{shape:?}: {frames:?}");
         assert!(frames[1..].iter().all(|files| *files == step), "{shape:?}: {frames:?}");
         assert_eq!(frames.iter().sum::<usize>(), all, "{shape:?}: {frames:?}");

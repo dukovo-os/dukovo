@@ -187,7 +187,7 @@ impl ListWidget {
         held: Modifiers,
     ) -> Handled {
         let Some(entry) = self.put_cursor(item) else { return Handled::No };
-        self.reveal(entry);
+        self.bring_into_sight(entry);
         if !held.control {
             let gesture = if held.shift { Gesture::Extend(item) } else { Gesture::Only(item) };
             self.select(cx, gesture);

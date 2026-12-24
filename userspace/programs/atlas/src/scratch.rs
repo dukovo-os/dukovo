@@ -15,8 +15,9 @@ use std::{fs, thread};
 use dukui::Text;
 use dukui::i18n::{Catalog, Translations};
 use file_kit::places::Places;
-use file_work::ask::{Answer, Answered, Ask, Asked, Hello};
+use file_work::ask::{Answer, Answered, Ask, Asked, End, Hello};
 use file_work::lines;
+use file_work::said::{Checked, Ended, How};
 
 use crate::common::Common;
 
@@ -116,6 +117,22 @@ impl Played {
     pub(crate) fn was_left_alone(&self) -> bool {
         self.asked_yet().is_none()
     }
+}
+
+/// docd's word that work on one file is done: it can be undone as `act`,
+/// and made `made`.
+pub(crate) fn done(act: Option<u64>, made: Vec<String>) -> Answer {
+    let ended = Ended {
+        how: How::Done,
+        done: 1,
+        of: 1,
+        bytes: 0,
+        stayed: 0,
+        left: 0,
+        not_kept: Vec::new(),
+        checked: Checked::No,
+    };
+    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made }))
 }
 
 /// How long a test waits for what is to come, however busy the machine is.
