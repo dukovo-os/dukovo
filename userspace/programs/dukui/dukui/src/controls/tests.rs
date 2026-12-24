@@ -201,6 +201,21 @@ fn a_text_wraps_to_its_width_and_ends_with_an_ellipsis_when_asked() {
 }
 
 #[test]
+fn lines_that_no_width_broke_take_the_width_of_the_widest() {
+    let words = "budget.ods\nSpreadsheet, 48 KB\nToday";
+    let widest = shaper().layout(words, &TextStyle::body(), &Options::default(), None, 1.0);
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let mut env = env();
+        env.direction = direction;
+        let window = shown_in(env, &col![text(Text::verbatim(words))], 400.0, 200.0);
+        let size = place(&window, &[0]).size;
+        let more = size.width - widest.size().width;
+        assert!((0.0..1.0).contains(&more), "{direction:?}: {more} wider");
+        assert_eq!(size.height, 57.0, "three lines");
+    }
+}
+
+#[test]
 fn the_roles_set_the_size_of_the_type() {
     let height = |element: E| place(&shown(&element), &[0]).height();
     assert_eq!(height(col![text(Text::verbatim("Title")).heading()]), 22.0);
