@@ -85,6 +85,7 @@ DukUI keeps it from your own files and accounts:
 
 - Its data folder, and the home that its choosers show, with a few sample
   files, are made for the preview and removed with it.
+  Only the inspector saves among your own files, first in the project.
 - A permission is asked for with the real card, and the answer is yours to
   pick each time.
 - A notification shows over the preview, with *Preview* on it.

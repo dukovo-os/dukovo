@@ -35,7 +35,7 @@ use dukui_platform::WindowOptions;
 
 use super::past::Copies;
 use super::stay::Stay;
-use super::{allow, catalog, named_fonts, no_window, shared};
+use super::{allow, catalog, named_fonts, no_window, project, shared};
 use crate::app::{App, Begin, Folders};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
@@ -221,6 +221,9 @@ pub(super) fn start(
     };
     runtime.use_test_permissions();
     runtime.keep_choosers_within(stay.home());
+    if let Some(project) = project() {
+        runtime.open_developer_s_choosers_in(project);
+    }
     let options = WindowOptions { title, app_id: id.clone(), ..WindowOptions::default() };
     let mut host = AppHost::start(stage, runtime, shared, options, sysapi::time::monotonic_ns)
         .map_err(|error| crate::Error::new(format!("{id} could not start"), error))?;

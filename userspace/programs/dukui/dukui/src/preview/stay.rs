@@ -4,12 +4,14 @@
 //! The folders an app has while it is previewed: one for its own files, and
 //! a home with a few of a person's, which its choosers show. Both are made
 //! as it starts and go as it ends, so that nothing it does reaches the
-//! developer's files. Where the window that shows it names their folder
+//! developer's files. Those of an app that was stopped, as with Ctrl+C, go
+//! as the next one starts. Where the window that shows it names their folder
 //! (`DUKUI_PREVIEW_HOME`), they are the window's: the app's next build finds
 //! them as this one leaves them.
 
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 /// The files of the home, each with what is in it.
 const FILES: [(&str, &str); 9] = [
@@ -37,11 +39,18 @@ const MOON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 96 6
 /// The empty folders of the home.
 const FOLDERS: [&str; 3] = ["Desktop", "Music", "Videos"];
 
+/// The start of the name of a process's own folder. Digits follow.
+const NAMED: &str = "dukovo-preview-";
+
+/// The file of such a folder that its process holds locked while it runs.
+const HELD: &str = "held";
+
 /// The folders, which go with this unless they are the window's.
 #[derive(Debug)]
 pub(super) struct Stay {
     root: PathBuf,
-    lent: bool,
+    /// The lock on this process's own folder.
+    held: Option<File>,
 }
 
 impl Stay {
@@ -53,7 +62,7 @@ impl Stay {
     /// When they cannot be made.
     pub(super) fn new(given: Option<PathBuf>) -> io::Result<Stay> {
         let Some(root) = given else { return Stay::of_its_own() };
-        let stay = Stay { root, lent: true };
+        let stay = Stay { root, held: None };
         // The home is made last.
         if !stay.home().is_dir() {
             stay.furnish()?;
@@ -62,11 +71,22 @@ impl Stay {
     }
 
     fn of_its_own() -> io::Result<Stay> {
+        let within = std::env::temp_dir();
         let number = u64::from_le_bytes(sysapi::random::bytes()?);
-        let root = std::env::temp_dir().join(format!("dukovo-preview-{number:016x}"));
+        let root = within.join(format!("{NAMED}{number:016x}"));
         // One that is there is not this process's to use.
-        fs::create_dir(&root)?;
-        let stay = Stay { root, lent: false };
+        let mut own = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut own, 0o700);
+        own.create(&root)?;
+        // It has its name once it is locked, so that nobody takes it for one
+        // that was left.
+        let making = root.join("making");
+        let held = File::create_new(&making)?;
+        held.lock()?;
+        fs::rename(making, root.join(HELD))?;
+        remove_left(&within, &root);
+        let stay = Stay { root, held: Some(held) };
         stay.furnish()?;
         Ok(stay)
     }
@@ -106,7 +126,8 @@ impl Stay {
 
 impl Drop for Stay {
     fn drop(&mut self) {
-        if self.lent {
+        // Windows removes no file that is open.
+        if self.held.take().is_none() {
             return;
         }
         if let Err(error) = fs::remove_dir_all(&self.root) {
@@ -114,6 +135,49 @@ impl Drop for Stay {
             crate::log::info(format_args!("{} stays: {error}", root.display()));
         }
     }
+}
+
+/// Removes from `within` the folders of processes that ended without doing
+/// so. `own` is this process's.
+fn remove_left(within: &Path, own: &Path) {
+    let Ok(entries) = fs::read_dir(within) else { return };
+    for entry in entries.flatten() {
+        let root = entry.path();
+        let is_named = entry.file_name().to_str().is_some_and(|name| name.starts_with(NAMED));
+        if is_named && root != own && is_left(&root, own) {
+            // Another may be at it too, or it stays for the next.
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+}
+
+/// Whether nobody holds the folder `root`, and it is of the person who has
+/// `own`.
+fn is_left(root: &Path, own: &Path) -> bool {
+    let is_file = |file: &Path| fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
+    let held = root.join(HELD);
+    is_of_same(root, own)
+        && is_file(&held)
+        && File::open(held).is_ok_and(|held| held.try_lock().is_ok())
+}
+
+/// Whether one person has the folders `one` and `other`. The temporary
+/// folder of a Unix is everybody's.
+#[cfg(unix)]
+fn is_of_same(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let owner = |path: &Path| {
+        let folder = fs::symlink_metadata(path).ok().filter(fs::Metadata::is_dir)?;
+        Some(folder.uid())
+    };
+    owner(one).is_some_and(|uid| owner(other) == Some(uid))
+}
+
+/// The temporary folder is the person's own.
+#[cfg(not(unix))]
+fn is_of_same(_: &Path, _: &Path) -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -136,6 +200,20 @@ mod tests {
     fn two_stays_share_nothing() {
         let (one, other) = (Stay::new(None).unwrap(), Stay::new(None).unwrap());
         assert_ne!(one.root(), other.root());
+    }
+
+    #[test]
+    fn what_a_stopped_app_left_goes_as_the_next_starts() {
+        let (running, mut stopped) = (Stay::new(None).unwrap(), Stay::new(None).unwrap());
+        // The system lets go of the lock of a process that is gone.
+        drop(stopped.held.take());
+        let other = std::env::temp_dir().join(format!("{NAMED}of-another-{}", std::process::id()));
+        fs::create_dir(&other).unwrap();
+        let next = Stay::new(None).unwrap();
+        assert!(!stopped.root().exists());
+        assert!(running.home().is_dir() && next.home().is_dir());
+        assert!(other.is_dir(), "it may have been made only now");
+        fs::remove_dir(other).unwrap();
     }
 
     #[test]
