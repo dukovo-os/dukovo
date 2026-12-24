@@ -58,6 +58,9 @@ mod explore;
 #[cfg(test)]
 mod explore_tests;
 mod files;
+mod find_window;
+#[cfg(test)]
+mod find_window_tests;
 #[cfg(test)]
 mod following_tests;
 mod found;
@@ -152,6 +155,8 @@ mod time_tests;
 mod times;
 #[cfg(test)]
 mod tip_tests;
+#[cfg(test)]
+mod title_bar_tests;
 #[cfg(test)]
 mod touch_tests;
 mod typing;

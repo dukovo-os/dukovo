@@ -15,10 +15,8 @@ readerd - speak for the screen reader
 
 readerd is the screen reader's voice (ADR 0324). Spark runs it as the
 *readerd* service, which ends at once, doing nothing, unless
-*reader.toml*(5) says *on = true*, the kernel's command line has the
-flag *speech*, as the stick's *Install with speech* entry does, or the
-person at the screen turned the reader on: *consoled*(8) then makes the file
-_/system/live/readerd/asked_ and starts the service, as *sessiond*(8) asks.
+*reader.toml*(5) says *on = true* or the kernel's command line has the
+flag *speech*, as the stick's *Install with speech* entry does.
 
 It listens on _/system/live/readerd/socket_, which only root can open,
 for lines of text, each a word and what goes with it:
@@ -77,9 +75,6 @@ _/system/state/reader/reader.toml_
 
 _/system/live/readerd/socket_
 	The socket.
-
-_/system/live/readerd/asked_
-	There while the person at the screen has the reader on.
 
 _/devices/audio/speech_
 	The default output's speech file.

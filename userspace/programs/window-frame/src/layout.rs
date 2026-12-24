@@ -124,6 +124,8 @@ pub enum Part {
     /// The mark of the AI client that acts in the window, which is
     /// windowd's wherever it lies ([`crate::draw::mark_at`]).
     Mark,
+    /// The pin of a window that is kept on top ([`Layout::pin`]).
+    Pin,
     /// Nothing of the window.
     Outside,
 }
@@ -183,6 +185,9 @@ pub struct Layout {
     /// The part of the title bar the window's program draws, if the
     /// bar is shared and the program named one.
     pub region: Option<Rect>,
+    /// The rows of the content right below the title bar that the frame
+    /// goes on under ([`Layout::extended`]), if there are any.
+    pub glass: Option<Rect>,
     /// Where the icon is.
     pub icon: Rect,
     /// Where the title may be written.
@@ -257,6 +262,7 @@ impl Layout {
             surface: all,
             content: all,
             region: None,
+            glass: None,
             icon: Rect::default(),
             title: Rect::default(),
             buttons: [Rect::default(); 3],
@@ -328,6 +334,7 @@ impl Layout {
             surface,
             content,
             region,
+            glass: None,
             icon,
             title,
             buttons,
@@ -362,9 +369,56 @@ impl Layout {
         }
     }
 
+    /// The layout with the frame going on under the first `rows` rows of
+    /// the content, as the window's program asks for its header: what
+    /// the program leaves see-through there shows the frame, and the line
+    /// around the content is around the rows below ([`Layout::page`]).
+    /// One row of the content stays below at the least, and a window
+    /// with no frame has nothing that could go on.
+    #[must_use]
+    pub fn extended(self, rows: i32) -> Layout {
+        let rows = rows.clamp(0, (self.content.h - 1).max(0));
+        let glass = Rect { h: rows, ..self.content };
+        Layout { glass: (self.shape.framed() && !glass.is_empty()).then_some(glass), ..self }
+    }
+
+    /// The content below the rows the frame goes on under: what the
+    /// frame's line is around.
+    pub fn page(&self) -> Rect {
+        let rows = self.glass.map_or(0, |glass| glass.h);
+        Rect { y: self.content.y + rows, h: self.content.h - rows, ..self.content }
+    }
+
+    /// The parts of the window's surface that lie over the frame itself:
+    /// the region of a shared title bar, and the rows the frame goes on
+    /// under.
+    pub fn over_frame(&self) -> impl Iterator<Item = Rect> {
+        [self.region, self.glass].into_iter().flatten()
+    }
+
     /// The rectangle of `button`.
     pub fn button(&self, button: Button) -> Rect {
         self.buttons[button as usize]
+    }
+
+    /// Where the pin of a window that is kept on top shows: left of the
+    /// buttons, on the part of the title bar that is windowd's of a shared
+    /// one too. A window with no frame has none.
+    pub fn pin(&self) -> Option<Rect> {
+        let (side, first) = (self.icon.w, self.buttons[0]);
+        let x = first.x - side - side / 2;
+        (self.shape.framed() && x > self.icon.right())
+            .then(|| Rect::new(x, (self.bar_rows() - side) / 2, side, side))
+    }
+
+    /// The layout for a window that is kept on top: its title ends before
+    /// the pin.
+    #[must_use]
+    pub fn pinned(mut self) -> Layout {
+        if let Some(pin) = self.pin() {
+            self.title.w = (pin.x - self.icon.w / 4 - self.title.x).clamp(0, self.title.w);
+        }
+        self
     }
 
     /// The rows of the frame that are the title bar: none of a window
@@ -461,6 +515,14 @@ impl Layout {
             return Part::Content;
         }
         Part::Title
+    }
+
+    /// As [`Layout::part_at_marked`], in the frame of a window that is kept
+    /// on top if `kept`: the pin is there then.
+    pub fn part_at_pinned(&self, x: i32, y: i32, mark: Option<Rect>, kept: bool) -> Part {
+        let part = self.part_at_marked(x, y, mark);
+        let on_pin = || self.pin().is_some_and(|pin| pin.contains(x, y));
+        if kept && part == Part::Title && on_pin() { Part::Pin } else { part }
     }
 
     /// As [`Layout::part_at`], in a frame that shows a mark in `mark`
@@ -708,6 +770,30 @@ mod tests {
         // With no region the whole bar is windowd's.
         assert_eq!(layout.part_at(200, 20), Part::Title);
         assert_eq!(Layout::insets(&theme), (30, 226));
+    }
+
+    #[test]
+    fn the_frame_goes_on_under_the_first_rows_of_the_content() {
+        let theme = Theme::basic();
+        for (bar, high) in [(Bar::Shared, 436), (Bar::Full, 400)] {
+            let layout = Layout::of(&theme, (600, high), Shape::Normal, bar, None);
+            assert_eq!((layout.glass, layout.page()), (None, layout.content));
+            let header = layout.extended(34);
+            assert_eq!(header.glass, Some(Rect::new(5, 36, 600, 34)));
+            assert_eq!(header.page(), Rect::new(5, 70, 600, 366));
+            // Nothing else of the window is elsewhere for it: the rows
+            // are the program's as the rest of the content is.
+            assert_eq!(Layout { glass: None, ..header }, layout);
+            assert_eq!(header.part_at(200, 40), Part::Content);
+            // A row of the content stays below, and less than none is
+            // none.
+            assert_eq!(layout.extended(10_000).page(), Rect::new(5, 435, 600, 1));
+            assert_eq!((layout.extended(0), layout.extended(-1)), (layout, layout));
+        }
+        for bare in [Shape::Full, Shape::Attached] {
+            let layout = Layout::of(&theme, (600, 400), bare, Bar::Full, None);
+            assert_eq!(layout.extended(34), layout);
+        }
     }
 
     #[test]

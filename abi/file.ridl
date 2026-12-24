@@ -403,7 +403,7 @@ struct LineageEntry {
 }
 
 /// A file.
-interface file = 0x000c version 17 {
+interface file = 0x000c version 18 {
     kind = file;
     /// Reads from byte `offset` into `buffer`; returns how many bytes it
     /// read, fewer than asked at the end of the file. Needs the read right.
@@ -988,4 +988,11 @@ interface file = 0x000c version 17 {
         -> (count: u32, written: u32, cut: bool)
         raises [no_such_slot, empty_slot, not_socket, not_connected, invalid_argument,
                 bad_address];
+    /// As `sync`, and lets go of what the page cache holds of the file, so
+    /// that the next read gives what the disk has: whoever copied a file
+    /// can check it so. A page written in the meantime, and the pages of a
+    /// file that no disk has, stay. Needs the read right. (Since version
+    /// 18, ADR 1237.)
+    method forget = 50 () -> ()
+        raises [no_such_slot, empty_slot, missing_rights, io, corrupt];
 }

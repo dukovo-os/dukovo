@@ -250,6 +250,13 @@ pub enum ScreenEvent {
     /// The guest may sign in, or went off: the tiles are to be asked
     /// again (ADR 1126). `guest-ready`.
     GuestReady,
+    /// The programs of screen session `number` pause a moment from now, as
+    /// its managed person's hours end (ADR 1111), or go on after all, which
+    /// [`ScreenEvent::Thawed`] says: `pausing N`.
+    Pausing {
+        /// The session.
+        number: u64,
+    },
     /// The managed person of screen session `number` is past their hours
     /// (ADR 1111): sessiond locks it with the time-up screen until
     /// `until`, the second of the Unix clock their hours start again, 0
@@ -265,6 +272,16 @@ pub enum ScreenEvent {
         /// The session.
         number: u64,
     },
+    /// What the file service of the session's person is doing, for a
+    /// sign-out to wait for, as it is their last session (ADR 1222):
+    /// `working N WORK`, and `working N` once there is nothing.
+    Working {
+        /// The session.
+        number: u64,
+        /// The work, a line of JSON whose words are file-work's
+        /// (`allow::Running`), which whoever shows it reads.
+        work: Option<String>,
+    },
 }
 
 impl ScreenEvent {
@@ -274,21 +291,35 @@ impl ScreenEvent {
             ScreenEvent::Ended { number, how } => format!("ended {number} {}\n", how.word()),
             ScreenEvent::GuestWiping => "guest-wiping\n".into(),
             ScreenEvent::GuestReady => "guest-ready\n".into(),
+            ScreenEvent::Pausing { number } => format!("pausing {number}\n"),
             ScreenEvent::Frozen { number, until } => format!("frozen {number} {until}\n"),
             ScreenEvent::Thawed { number } => format!("thawed {number}\n"),
+            ScreenEvent::Working { number, work: None } => format!("working {number}\n"),
+            ScreenEvent::Working { number, work: Some(work) } => {
+                format!("working {number} {work}\n")
+            }
         }
     }
 
     /// The event in `line`; a line of a kind it does not know is `None`,
     /// for a later authd may say more.
     pub fn decode(line: &str) -> Option<ScreenEvent> {
-        let words: Vec<&str> = line.trim_end_matches('\n').split(' ').collect();
+        let line = line.trim_end_matches('\n');
+        if let Some(rest) = line.strip_prefix("working ") {
+            let (number, work) = match rest.split_once(' ') {
+                Some((number, work)) => (number, Some(work.to_owned())),
+                None => (rest, None),
+            };
+            return Some(ScreenEvent::Working { number: number.parse().ok()?, work });
+        }
+        let words: Vec<&str> = line.split(' ').collect();
         match words[..] {
             ["ended", number, how] => {
                 Some(ScreenEvent::Ended { number: number.parse().ok()?, how: Ended::of(how)? })
             }
             ["guest-wiping"] => Some(ScreenEvent::GuestWiping),
             ["guest-ready"] => Some(ScreenEvent::GuestReady),
+            ["pausing", number] => Some(ScreenEvent::Pausing { number: number.parse().ok()? }),
             ["frozen", number, until] => Some(ScreenEvent::Frozen {
                 number: number.parse().ok()?,
                 until: until.parse().ok()?,
@@ -439,10 +470,23 @@ mod tests {
         assert_eq!(frozen.encode(), "frozen 412 1765000000\n");
         let thawed = ScreenEvent::Thawed { number: 412 };
         assert_eq!(thawed.encode(), "thawed 412\n");
-        for event in [frozen, thawed, ScreenEvent::Frozen { number: 7, until: 0 }] {
+        let pausing = ScreenEvent::Pausing { number: 412 };
+        assert_eq!(pausing.encode(), "pausing 412\n");
+        for event in [pausing, frozen, thawed, ScreenEvent::Frozen { number: 7, until: 0 }] {
             assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
         }
         assert_eq!(ScreenEvent::decode("thawed x\n"), None);
+    }
+
+    #[test]
+    fn what_holds_a_sign_out_is_passed_on_as_it_was_said() {
+        let work = r#"{"what":"Copying 214 files","more":0}"#.to_owned();
+        let working = ScreenEvent::Working { number: 412, work: Some(work) };
+        assert_eq!(working.encode(), "working 412 {\"what\":\"Copying 214 files\",\"more\":0}\n");
+        for event in [working, ScreenEvent::Working { number: 7, work: None }] {
+            assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
+        }
+        assert_eq!(ScreenEvent::decode("working x {}\n"), None);
     }
 
     #[test]

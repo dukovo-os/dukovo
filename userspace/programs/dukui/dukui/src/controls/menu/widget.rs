@@ -3,12 +3,15 @@
 
 //! The widgets of an open menu: the menu, a column of items that is one
 //! stop of the keyboard whose arrows move among the items, and the item,
-//! which runs its command, opens its submenu, or draws a line.
+//! which runs its command, opens its submenu, or draws a line or a
+//! heading.
 //!
 //! The menu takes what no item does: Left and Right between the menus of
 //! a bar or back out of a submenu, Home and End, the letter of an access
 //! key with Alt held, and typed letters, which move to the next item that
-//! starts with them. An item that runs closes the whole chain through the
+//! starts with them. A submenu opens by a press, by the arrow that points
+//! to it, or once the pointer has been on its item for [`REST`], and closes
+//! when the pointer has been on another item for as long. An item that runs closes the whole chain through the
 //! menus' [`Link`]; the element that opened them stops answering a
 //! surface, and the window gives the focus back. A submenu is the item's
 //! own surface, placed against the item. When a menu draws or answers
@@ -16,6 +19,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,11 +28,12 @@ use dukui_platform::{Key, Named};
 use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
-use super::spec::{Ask, Check, Link, Spec};
+use super::spec::{Ask, Check, Link, Mark, Spec};
+use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
@@ -40,7 +45,7 @@ use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
-    LayoutCx, PaintCx, PopupEvent, Surface, SurfaceKind, UpdateCx,
+    LayoutCx, PaintCx, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
 use crate::window_tree::env::Direction;
 
@@ -53,6 +58,11 @@ const MARK: f64 = 24.0;
 
 /// How large an item's icon is drawn, in the room for its mark.
 const ICON: f64 = 16.0;
+/// How high the row of icons is, how wide each of its places is at the
+/// least, and how large the icons are.
+const TILE_ROW: f64 = 30.0;
+const TILE: f64 = 36.0;
+const TILE_ICON: f64 = 18.0;
 /// How far the line between the marks and the labels is from the labels.
 const RULE: f64 = 3.0;
 /// The room at the end of an item for a submenu's arrow.
@@ -65,6 +75,10 @@ const INSET: f64 = 8.0;
 const MOST: f64 = 480.0;
 /// The height of a separator.
 const LINE: f64 = 9.0;
+/// How long the pointer is on an item before the item's submenu opens, and
+/// another's that is open closes: long enough to cross an item on the way
+/// into the submenu, and short enough not to be waited for.
+const REST: Duration = Duration::from_millis(250);
 /// How long typed letters wait for the next one before they start over.
 const PAUSE: Duration = Duration::from_secs(1);
 
@@ -93,11 +107,12 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             label: label.clone(),
             key: key.as_ref().map(|key| key.key),
             selectable: match spec {
-                Spec::Separator | Spec::Group { .. } => false,
+                Spec::Separator | Spec::Heading(_) | Spec::Group { .. } => false,
                 Spec::Command { state: Some(state), .. }
                 | Spec::Standard { state: Some(state), .. } => state.is_available(),
                 _ => true,
             },
+            tile: spec.is_tile(),
         })
         .collect();
     let slots = Rc::new(slots);
@@ -108,8 +123,9 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
             let shortcut = match spec {
-                Spec::Command { keys: Some(keys), .. } => spoken(keys),
-                Spec::Command { act, .. } => spoken_shortcut(&*act.command),
+                Spec::Command { act, keys, .. } => {
+                    keys.and_then(spoken).or_else(|| spoken_shortcut(&*act.command))
+                }
                 Spec::Standard { standard, .. } => spoken_shortcut(standard),
                 _ => None,
             };
@@ -146,6 +162,7 @@ fn identity(spec: &Spec, label: &str) -> (&'static str, String) {
         Spec::Standard { standard, .. } => (standard.id(), String::new()),
         Spec::Submenu { .. } | Spec::Lazy { .. } => ("submenu", label.to_owned()),
         Spec::Separator => ("separator", String::new()),
+        Spec::Heading(_) => ("heading", label.to_owned()),
         Spec::Group { .. } => ("group", String::new()),
         Spec::Details { .. } => ("details", String::new()),
     }
@@ -157,6 +174,18 @@ pub(crate) struct Slot {
     label: String,
     key: Option<char>,
     selectable: bool,
+    /// It stands in a row of icons with those beside it that do too.
+    tile: bool,
+}
+
+/// The row of icons that the item `at` stands in, or the item alone.
+fn row_of(slots: &[Slot], at: usize) -> Range<usize> {
+    if !slots[at].tile {
+        return at..at + 1;
+    }
+    let before = slots[..at].iter().rev().take_while(|slot| slot.tile).count();
+    let after = slots[at..].iter().take_while(|slot| slot.tile).count();
+    at - before..at + after
 }
 
 /// The name of a menu's kind, by which the host knows its surface.
@@ -176,12 +205,48 @@ impl ElementKind for MenuKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(MenuWidget { kind: self.clone() })
+        Box::new(MenuWidget { kind: self.clone(), lines: Vec::new() })
     }
 }
 
 struct MenuWidget {
     kind: MenuKind,
+    /// How far down the lines under the rows of icons are.
+    lines: Vec<f64>,
+}
+
+impl MenuWidget {
+    /// Moves the focus from the item `from` to the next one that can be
+    /// chosen, down or up, round the ends. A row of icons is one step, which
+    /// begins at its first.
+    fn step(&self, cx: &mut EventCx<'_>, from: usize, down: bool) {
+        let slots = &self.kind.slots;
+        let (row, count) = (row_of(slots, from), slots.len());
+        let to = (1..count)
+            .map(|by| if down { from + by } else { from + count - by } % count)
+            .find(|at| slots[*at].selectable && !row.contains(at));
+        let first = to.and_then(|to| row_of(slots, to).find(|at| slots[*at].selectable));
+        if let Some(first) = first {
+            cx.focus_child(first);
+        }
+    }
+
+    /// Moves the focus along the row of icons that the item with the focus
+    /// is in. Answers false for one that is in none.
+    fn step_along(&self, cx: &mut EventCx<'_>, forward: bool) -> bool {
+        let slots = &self.kind.slots;
+        let Some(from) = cx.via_child().filter(|from| slots[*from].tile) else { return false };
+        let row = row_of(slots, from);
+        let to = if forward {
+            (from + 1..row.end).find(|at| slots[*at].selectable)
+        } else {
+            (row.start..from).rfind(|at| slots[*at].selectable)
+        };
+        if let Some(to) = to {
+            cx.focus_child(to);
+        }
+        true
+    }
 }
 
 impl AnyWidget for MenuWidget {
@@ -197,15 +262,31 @@ impl AnyWidget for MenuWidget {
         let across = (room.max.width - 2.0 * PAD).max(0.0);
         let loose = Constraints { min: Size::default(), max: Size::new(across, f64::INFINITY) };
         let sizes: Vec<Size> = (0..cx.len()).map(|index| cx.measure(index, loose)).collect();
-        let width = sizes.iter().fold(0.0_f64, |most, size| most.max(size.width)).max(160.0);
-        let width = width.min(across.max(0.0));
+        let rows: Vec<Range<usize>> = {
+            let slots = &self.kind.slots;
+            (0..slots.len()).map(|at| row_of(slots, at)).filter(|row| !row.is_empty()).collect()
+        };
+        let width = rows
+            .iter()
+            .map(|row| sizes[row.clone()].iter().map(|size| size.width).sum())
+            .fold(160.0, f64::max)
+            .min(across);
         let mut top = PAD;
-        for (index, size) in sizes.iter().enumerate() {
-            let tight = Size::new(width, size.height);
+        self.lines.clear();
+        for (index, (size, row)) in sizes.iter().zip(&rows).enumerate() {
+            // The icons of a row share its width.
+            let part = width / row.len() as f64;
+            let tight = Size::new(part, size.height);
             let fixed = Constraints { min: tight, max: tight };
             let size = cx.measure(index, fixed);
-            cx.place(index, Point::new(PAD, top), size);
-            top += size.height;
+            cx.place(index, Point::new(PAD + part * (index - row.start) as f64, top), size);
+            if index + 1 == row.end {
+                top += size.height;
+            }
+            if index + 1 == row.end && self.kind.slots[index].tile {
+                self.lines.push(top + LINE / 2.0);
+                top += LINE;
+            }
         }
         room.fit(Size::new(width + 2.0 * PAD, top + PAD))
     }
@@ -215,6 +296,11 @@ impl AnyWidget for MenuWidget {
         let radius = cx.token_size("corner.menu");
         painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
         cx.paint_children(painter);
+        for line in &self.lines {
+            let from = Point::new(bounds.left() + PAD, bounds.top() + line.floor());
+            let line = Rect::new(from, Size::new(bounds.width() - 2.0 * PAD, 1.0));
+            painter.fill(&line, cx.color(Token::AreaBorder));
+        }
         let edge = RoundedRect::new(bounds.inset(0.5), radius);
         painter.stroke(&edge, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
     }
@@ -231,15 +317,7 @@ impl AnyWidget for MenuWidget {
                 match key.key() {
                     Key::Named(step @ (Named::Up | Named::Down)) => {
                         let Some(from) = cx.via_child() else { return Handled::No };
-                        let slots = &self.kind.slots;
-                        let count = slots.len();
-                        let down = *step == Named::Down;
-                        let next = (1..count).map(|by| {
-                            if down { (from + by) % count } else { (from + count - by) % count }
-                        });
-                        if let Some(found) = next.into_iter().find(|at| slots[*at].selectable) {
-                            cx.focus_child(found);
-                        }
+                        self.step(cx, from, *step == Named::Down);
                     }
                     Key::Named(Named::Home) => {
                         if let Some(first) = self.kind.slots.iter().position(|slot| slot.selectable)
@@ -258,6 +336,9 @@ impl AnyWidget for MenuWidget {
                         // into a submenu, which an item took; the other
                         // goes back, or to the bar's menu beside.
                         let forward = (*side == Named::Right) != rtl;
+                        if self.step_along(cx, forward) {
+                            return Handled::Yes;
+                        }
                         if self.kind.top {
                             cx.step_bar(if forward { 1 } else { -1 });
                         } else if !forward {
@@ -281,6 +362,11 @@ impl AnyWidget for MenuWidget {
                     _ => return Handled::No,
                 }
                 Handled::Yes
+            }
+            // Its edge, a line or a heading; an item says so itself.
+            Event::Pointer(pointer) if pointer.phase() == PointerPhase::Move => {
+                self.kind.link.enter();
+                Handled::No
             }
             _ => Handled::No,
         }
@@ -334,6 +420,21 @@ impl ElementKind for ItemKind {
         "menu_item"
     }
 
+    /// The words of an icon that has none beside it, and for any item why it
+    /// cannot be chosen now.
+    fn tooltip(&self) -> Option<crate::Text> {
+        let state = match &self.spec {
+            Spec::Command { state, .. } | Spec::Standard { state, .. } => state.as_ref(),
+            _ => None,
+        };
+        let refusal = state.filter(|state| !state.is_available()).and_then(CommandState::reason);
+        let words = || match &self.shortcut {
+            Some(keys) => format!("{} ({keys})", self.label),
+            None => self.label.clone(),
+        };
+        refusal.cloned().or_else(|| self.spec.is_tile().then(|| crate::Text::from(words())))
+    }
+
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         let mut widget = ItemWidget {
             kind: self.clone(),
@@ -343,6 +444,7 @@ impl ElementKind for ItemKind {
             hint: None,
             translations: Rc::clone(&cx.env.translations),
             sub: None,
+            opened_at: None,
             rtl: false,
             versions: 0,
         };
@@ -360,6 +462,9 @@ struct ItemWidget {
     translations: Rc<Translations>,
     /// The submenu while it is open.
     sub: Option<Panel>,
+    /// When the pointer had come to the item as the submenu opened last. It
+    /// does not open again for that, once a key closed it.
+    opened_at: Option<Duration>,
     rtl: bool,
     versions: u64,
 }
@@ -380,10 +485,16 @@ impl ItemWidget {
             _ => Shown { available: true, reason: None },
         };
         self.translations = Rc::clone(&env.translations);
+        self.rtl = env.direction == Direction::RightToLeft;
     }
 
     fn separator(&self) -> bool {
         matches!(self.kind.spec, Spec::Separator)
+    }
+
+    /// Whether it is only looked at: a line, or a heading.
+    fn inert(&self) -> bool {
+        matches!(self.kind.spec, Spec::Separator | Spec::Heading(_))
     }
 
     fn submenu(&self) -> bool {
@@ -398,8 +509,24 @@ impl ItemWidget {
         }
     }
 
+    /// Whether its submenu shows.
+    fn is_open(&self) -> bool {
+        self.sub.as_ref().is_some_and(|panel| !panel.closed())
+    }
+
+    /// When the pointer came to the item it is on, if that is this one.
+    fn pointed_at(&self) -> Option<Duration> {
+        self.kind.link.pointed().filter(|(on, _)| *on == self.kind.index).map(|(_, since)| since)
+    }
+
     fn open_submenu(&mut self) {
         let Some(entries) = self.entries() else { return };
+        self.opened_at = self.pointed_at();
+        if self.opened_at.is_none() {
+            // Opened by a key: an item the pointer happens to lie on does
+            // not close it.
+            self.kind.link.forget();
+        }
         self.versions += VERSIONS_PER_OPEN;
         let link = Link::child(&self.kind.link);
         self.sub = Some(Panel::new(entries, link, false, self.versions, &self.translations));
@@ -423,8 +550,7 @@ impl ItemWidget {
                 self.kind.link.close_all();
             }
             Spec::Submenu { .. } | Spec::Lazy { .. } => {
-                self.rtl = cx.direction() == Direction::RightToLeft;
-                if self.sub.as_ref().is_none_or(Panel::closed) {
+                if !self.is_open() {
                     self.open_submenu();
                 }
             }
@@ -434,7 +560,7 @@ impl ItemWidget {
                 }
                 self.kind.link.close_all();
             }
-            Spec::Group { .. } | Spec::Separator => return,
+            Spec::Group { .. } | Spec::Separator | Spec::Heading(_) => return,
         }
         cx.relayout();
     }
@@ -458,7 +584,12 @@ impl AnyWidget for ItemWidget {
         if self.separator() {
             return room.fit(Size::new(0.0, LINE));
         }
-        let label = cx.line(&self.kind.label, &TextStyle::body(), Some(MOST));
+        if self.kind.spec.is_tile() {
+            return room.fit(Size::new(TILE, TILE_ROW));
+        }
+        let heading = matches!(self.kind.spec, Spec::Heading(_));
+        let weight = if heading { Weight::Semibold } else { Weight::Regular };
+        let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
         self.hint = self.kind.shortcut.as_deref().map(|keys| {
             let hint = cx.line(keys, &TextStyle::body(), Some(MOST));
@@ -492,19 +623,27 @@ impl AnyWidget for ItemWidget {
             painter.fill(&line, cx.color(Token::AreaBorder));
             return;
         }
-        let lit = self.shown.available
-            && (self.touch.hovered
-                || cx.ringed()
-                || self.sub.as_ref().is_some_and(|s| !s.closed()));
+        let lit = self.shown.available && (self.touch.hovered || cx.ringed() || self.is_open());
         if lit {
             let outline = RoundedRect::new(bounds, cx.token_size("corner.field"));
             painter.fill(&outline, cx.color_named("item.hover.1"));
             let edge = RoundedRect::new(bounds.inset(0.5), cx.token_size("corner.field"));
             painter.stroke(&edge, cx.color_named("item.hover.border"), &StrokeStyle::new(1.0));
         }
+        if let Spec::Command { act, check: Check::Tile, .. } = &self.kind.spec {
+            if let Some(icon) = act.command.attributes().icon {
+                let dim = if self.shown.available { 1.0 } else { 0.4 };
+                let place = in_the_middle(bounds, TILE_ICON);
+                painter.opacity(dim, |painter| paint_icon(cx, painter, icon, place));
+            }
+            return;
+        }
         paint_rule(painter);
-        let ink = if self.shown.available { Token::Text } else { Token::Muted };
-        let ink = cx.color(ink);
+        let ink = cx.color(match &self.kind.spec {
+            Spec::Heading(_) => Token::Instruction,
+            _ if self.shown.available => Token::Text,
+            _ => Token::Muted,
+        });
         // The mark before the label.
         let mark = Rect::new(
             Point::new(
@@ -538,8 +677,14 @@ impl AnyWidget for ItemWidget {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
             }
-            Spec::Command { check: Check::Picture(image), .. } => {
+            Spec::Command { check: Check::Picture(image), .. }
+            | Spec::Submenu { mark: Some(Mark::Picture(image)), .. }
+            | Spec::Lazy { mark: Some(Mark::Picture(image)), .. } => {
                 painter.image(image, in_the_middle(slot, ICON));
+            }
+            Spec::Submenu { mark: Some(Mark::Icon(icon)), .. }
+            | Spec::Lazy { mark: Some(Mark::Icon(icon)), .. } => {
+                paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
             }
             Spec::Standard { standard, .. } => {
                 if let Some(icon) = standard.attributes().icon {
@@ -589,7 +734,7 @@ impl AnyWidget for ItemWidget {
     }
 
     fn focus(&self) -> Focus {
-        if self.separator() || !self.shown.available { Focus::None } else { Focus::Stop }
+        if self.inert() || !self.shown.available { Focus::None } else { Focus::Stop }
     }
 
     fn surface(&self) -> Option<Surface> {
@@ -625,7 +770,7 @@ impl AnyWidget for ItemWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
-        if self.separator() {
+        if self.inert() {
             return Handled::No;
         }
         if let Event::Popup(PopupEvent::Dismiss) = event {
@@ -658,6 +803,17 @@ impl AnyWidget for ItemWidget {
             }
         }
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+        if let Event::Pointer(pointer) = event {
+            // Only a pointer that moves chooses: a menu that opens under one
+            // that lies still waits for it.
+            match pointer.phase() {
+                PointerPhase::Move if self.touch.hovered => {
+                    self.kind.link.point(self.kind.index, cx.now());
+                }
+                PointerPhase::Leave | PointerPhase::Cancel => self.kind.link.leave(self.kind.index),
+                _ => {}
+            }
+        }
         if touched.changed {
             cx.repaint();
         }
@@ -667,9 +823,31 @@ impl AnyWidget for ItemWidget {
         Handled::Yes
     }
 
+    fn due(&self) -> Option<Duration> {
+        let (_, since) = self.kind.link.pointed()?;
+        let is_due = match self.pointed_at() {
+            Some(since) => self.submenu() && !self.is_open() && self.opened_at != Some(since),
+            None => self.is_open(),
+        };
+        is_due.then(|| since.saturating_add(crate::system::accessibility().timeout(REST)))
+    }
+
+    fn tick(&mut self, _now: Duration) -> bool {
+        match self.pointed_at() {
+            Some(_) => self.open_submenu(),
+            None => self.sub = None,
+        }
+        true
+    }
+
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         if self.separator() {
             node.set_role(Role::Separator);
+            return;
+        }
+        if let Spec::Heading(_) = self.kind.spec {
+            node.set_role(Role::Label);
+            node.set_name(crate::Text::from(self.kind.label.clone()));
             return;
         }
         node.set_role(match &self.kind.spec {
@@ -688,11 +866,7 @@ impl AnyWidget for ItemWidget {
             node.set_state(State::Checked);
         }
         if self.submenu() {
-            node.set_state(if self.sub.as_ref().is_some_and(|panel| !panel.closed()) {
-                State::Expanded
-            } else {
-                State::Collapsed
-            });
+            node.set_state(if self.is_open() { State::Expanded } else { State::Collapsed });
             node.add_action(Action::Expand);
         }
         match (&self.shown.reason, self.shown.available) {

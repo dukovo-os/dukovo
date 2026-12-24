@@ -182,11 +182,9 @@ dukui-format-date-medium = { DATETIME($when, dateStyle: "medium", timeZone: "UTC
 dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
 dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }
 dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
-dukui-format-time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
 dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
-dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
 dukui-format-month-day-long = { DATETIME($when, month: "long", day: "numeric", timeZone: "UTC") }
 dukui-format-list = { LIST($items) }
 
@@ -360,6 +358,16 @@ dukui-table-sorted =
        *[other] , key { $place } of { $keys }
     }
 
+# The menu of a table's columns, which a header opens: after the columns,
+# the ones shown under More, and what fits the columns to what they hold.
+
+dukui-table-more-columns = More
+dukui-table-fit-column = Fit this one
+dukui-table-fit-columns = Fit all
+dukui-table-reset-columns = Put the columns back
+dukui-table-column-always-shows = This column always shows.
+dukui-table-columns-are-so = The columns are already like that.
+
 # Trees (section 13.3): the row under an expanded item whose children are
 # not loaded yet, which the screen reader reads, and the one under an
 # expanded item with no children.
@@ -436,6 +444,9 @@ dukui-quit-stop = Stop
 # web address.
 dukui-notification-client = At { $client }'s client's request
 dukui-notification-page = At { $site }'s request
+# The words in a notification's empty reply field, unless the app names its
+# own.
+dukui-notification-reply = Reply
 
 ## Signing in
 
@@ -484,10 +495,6 @@ dukui-bar-customize-down-entry = Move { $entry } down
 # Breadcrumbs (section 12): the name of the region the screen reader moves
 # to, and of the button that holds the folded part of a path.
 
-# What the reader says after the name of a page in a list whose pages are
-# in groups, as the one of Settings: "Taskbar, page 3 of 5 in Personalize".
-dukui-nav-page = page { $place } of { $count } in { $group }
-
 dukui-breadcrumb = Path
 dukui-breadcrumb-folded = Earlier places
 
@@ -500,6 +507,8 @@ dukui-pages-first = This is the first page.
 dukui-pages-last = There is no page to go forward to.
 dukui-split-resize = Resize panes
 dukui-split-pane = Pane { $number }
+dukui-column-resize = Resize the { $column } column
+dukui-column-resize-numbered = Resize column { $number }
 
 # Meters (section 12): what the screen reader says after a meter's value
 # outside the middle of its range, and what its color means.
@@ -580,6 +589,11 @@ dukui-drag-canceled = Drag canceled
 dukui-drag-failed = The dropped items could not be made: { $reason }
 dukui-drag-not-made = The dropped items could not be made.
 dukui-drag-gone = The place the items were dropped on closed before they arrived.
+
+# After what a drop does, while a drag is over its place, as in "Move to
+# Receipts  Ctrl to copy": the key that has the drop do the other thing.
+dukui-drag-key-copies = { $key } to copy
+dukui-drag-key-moves = { $key } to move
 
 # The About window (section 9.6).
 dukui-about-title = About { $name }

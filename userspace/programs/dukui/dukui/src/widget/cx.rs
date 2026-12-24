@@ -39,6 +39,7 @@ use crate::render::ScrollLayer;
 use crate::standard::Standard;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
+use crate::window_tree::drawings::paint_or_repeat;
 use crate::window_tree::env::{Direction, Env, Inherited};
 use crate::window_tree::paint::{self as painting, PaintWalk};
 use crate::window_tree::pass::{self, Measure, Pass};
@@ -280,6 +281,21 @@ impl LayoutCx<'_> {
     pub(crate) fn data(&self, index: usize) -> Option<&dyn Any> {
         let data = self.children[index].modifiers.layout_data.as_ref()?;
         Some(&*data.0)
+    }
+
+    /// Where the node at `path` under this widget is, across from the corner
+    /// reading starts at, once its child on the way there is placed.
+    pub(crate) fn place_below(&self, path: &[usize]) -> Option<Rect> {
+        let (&first, rest) = path.split_first()?;
+        let mut node = self.children.get(first).filter(|child| child.laid.placed)?;
+        let mut origin = node.laid.relative.origin;
+        for &index in rest {
+            let padding = node.laid.padding;
+            node = node.children.get(index).filter(|child| child.laid.placed)?;
+            let inner = node.laid.relative.origin;
+            origin = Point::new(origin.x + padding + inner.x, origin.y + padding + inner.y);
+        }
+        Some(Rect::new(origin, node.laid.relative.size))
     }
 
     /// The size of the spacing token `space` in this region, in logical
@@ -542,9 +558,10 @@ impl PaintCx<'_> {
         self.children.len()
     }
 
-    /// Where child `index` is in the window, if the last layout placed it.
+    /// Where child `index` is in the window, if there is one and the last
+    /// layout placed it.
     pub(crate) fn child_place(&self, index: usize) -> Option<Rect> {
-        let child = &self.children[index];
+        let child = self.children.get(index)?;
         child.laid.placed.then_some(child.place)
     }
 
@@ -566,6 +583,36 @@ impl PaintCx<'_> {
         for child in self.children.iter().filter(|child| child.laid.placed) {
             painting::paint_node(&walk, child, painter, self.inherited);
         }
+    }
+
+    /// Draws `draw` over the widget's scroll layer, within `area` of the
+    /// window: what the widget draws into `painter` is under the rows it
+    /// drew into that layer. It is called after the layer was made. Where
+    /// the window has no layers, `draw` goes into `painter`. `serial` is the
+    /// number of the node drawn so, which keys its layer.
+    pub(crate) fn paint_over(
+        &self,
+        painter: &mut Painter<'_>,
+        (serial, area): (u64, Rect),
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        let (Some(layers), Some(over)) = (self.walk.layers, self.walk.over) else {
+            draw(painter);
+            return;
+        };
+        let after = layers.borrow().len();
+        over.borrow_mut().push(painting::still_layer(self.scale(), serial, after, area, draw));
+    }
+
+    /// The layout data of child `index`, which its parent reads.
+    pub(crate) fn data(&self, index: usize) -> Option<&dyn Any> {
+        let data = self.children[index].modifiers.layout_data.as_ref()?;
+        Some(&*data.0)
+    }
+
+    /// The number of child `index`'s node.
+    pub(crate) fn child_serial(&self, index: usize) -> u64 {
+        self.children[index].serial
     }
 
     /// Whether child `index`, or a child leaving from it, still moves at
@@ -609,6 +656,38 @@ impl PaintCx<'_> {
         PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
             .paint_child(index, painter);
     }
+
+    /// Paints child `index` as [`PaintCx::paint_child_of_item`] does, or
+    /// draws again what it drew before, while nothing in it changes: what
+    /// the items of a list hold, most of which stay as they are when the
+    /// list is painted.
+    pub(crate) fn repeat_child_of_item(
+        &self,
+        index: usize,
+        selected: bool,
+        painter: &mut Painter<'_>,
+    ) {
+        let child = &self.children[index];
+        if child.laid.placed {
+            let on_selected = selected || self.inherited.on_selected;
+            let inherited = Inherited { on_selected, ..self.inherited };
+            paint_or_repeat(self.walk, child, painter, inherited);
+        }
+    }
+}
+
+/// How the draft of an item's name in the field that renames it ended. The
+/// new name is none where the draft holds the name the item has.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DraftEnd {
+    /// With Enter.
+    Enter(Option<String>),
+    /// With the focus leaving the field.
+    Leaving(Option<String>),
+    /// With Tab, to go on with the next item, or `back` to the one before.
+    Tab { name: Option<String>, back: bool },
+    /// With Escape, which drops it.
+    Escape,
 }
 
 /// What a widget's event asks of the window beyond its commands, which
@@ -627,10 +706,10 @@ pub(crate) enum Effect {
     PrimarySelection(Option<String>),
     /// Have the screen reader say this, as soon as the politeness says.
     Announce(Text, Politeness),
-    /// The field of a list row being renamed ended: with the text the
-    /// person gave, which the list sends to the app, or with none when
-    /// they kept the name or dropped the draft (`.edit_row`).
-    Renamed(Option<String>),
+    /// The draft in the field of an item being renamed ended (`.edit_row`).
+    DraftEnded(DraftEnd),
+    /// The draft in the field of an item being renamed holds another text.
+    DraftChanged(String),
     /// The person answered the question a `confirm` command asked: `true`
     /// runs the command, `false` drops it.
     Confirmed(bool),
@@ -656,6 +735,9 @@ pub(crate) enum Effect {
     StepBar(isize),
     /// Load this picture again, as a failed picture's retry button asks.
     Retry(crate::image::ImageSource),
+    /// The person moves, maximizes or asks the menu of the window in the
+    /// title bar's content.
+    Title(crate::host::TitleAct),
     /// Build the window's view again: what it reads changed outside the
     /// app's state, as a command bar's layout does.
     ViewDue,
@@ -701,6 +783,9 @@ pub struct EventCx<'a, C = ()> {
     /// Where the widget `below` leads to is, from this widget's top-left
     /// corner; none when the event was meant for this widget.
     pub(crate) target: Option<Rect>,
+    /// Where the widget that this one asked for (`AnyWidget::seeks`) is,
+    /// from this widget's top-left corner.
+    pub(crate) sought: Option<Rect>,
     /// The key of the widget's part the event is for, as the reader's
     /// action on a part's node is.
     pub(crate) part: Option<u64>,
@@ -725,6 +810,7 @@ impl EventCx<'_> {
             reduce_motion: self.reduce_motion,
             below: self.below,
             target: self.target,
+            sought: self.sought,
             part: self.part,
             route,
             _commands: PhantomData,
@@ -809,6 +895,12 @@ impl<C> EventCx<'_, C> {
         self.effects.push(Effect::ViewDue);
     }
 
+    /// Where the widget that this one asked for (`AnyWidget::seeks`) is,
+    /// from this widget's top-left corner.
+    pub(crate) fn sought(&self) -> Option<Rect> {
+        self.sought
+    }
+
     /// The app's clock when the event came, from the time the app
     /// started: what the editing core times a pause in typing by.
     pub(crate) fn now(&self) -> Duration {
@@ -855,10 +947,15 @@ impl<C> EventCx<'_, C> {
         self.target
     }
 
-    /// Ends the renaming of the list row whose field this is, with the
-    /// text to rename it to, or none to keep its name.
-    pub(crate) fn renamed(&mut self, text: Option<String>) {
-        self.effects.push(Effect::Renamed(text));
+    /// Ends the draft of the item's name whose field this is.
+    pub(crate) fn end_draft(&mut self, end: DraftEnd) {
+        self.effects.push(Effect::DraftEnded(end));
+    }
+
+    /// Has the list say what is wrong with `text`, which the draft of an
+    /// item's name in this field now holds.
+    pub(crate) fn draft_changed(&mut self, text: String) {
+        self.effects.push(Effect::DraftChanged(text));
     }
 
     /// Has the nearest offer of the standard command `standard` run,

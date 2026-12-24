@@ -140,13 +140,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let answer = self.wait_for_answer()?;
         self.pace.rested();
         self.talk.say(Report::Going);
-        let rows: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
+        let by_hand: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
+        let unchosen: HashMap<u32, Choice> = answer.unchosen.iter().copied().collect();
         let open = self.clashes.iter_mut().filter(|met| met.choice.is_none());
         for ((id, met), told) in open.enumerate().zip(met) {
             met.trash = told.trash;
-            let single = rows.get(&(id as u32)).copied();
-            let unless_same = answer.leave_same && single.is_none();
-            let choice = single.unwrap_or(answer.others);
+            let id = id as u32;
+            let chosen = by_hand.get(&id).copied();
+            let unless_same = answer.leave_same && chosen.is_none();
+            let choice = chosen.or_else(|| unchosen.get(&id).copied()).unwrap_or(answer.others);
             met.choice = Some(Chosen { choice, unless_same });
         }
         Ok(())

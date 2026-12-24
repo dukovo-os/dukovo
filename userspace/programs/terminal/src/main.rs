@@ -31,7 +31,7 @@ use std::process::ExitCode;
 use crate::run::Terminal;
 use crate::shell::Launch;
 
-const USAGE: &str = "usage: terminal [--stay] [COMMAND [ARGUMENT...]]";
+const USAGE: &str = "usage: terminal [COMMAND [ARGUMENT...]]";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,19 +46,14 @@ enum Asked {
 
 /// Reads the command line `words`, the program's name left off: an
 /// option of the terminal's own, or the command its first tab runs in
-/// place of the shell, with its arguments. `--stay` keeps that tab once
-/// the command ended. `--` ends the terminal's options, for a command whose
-/// name starts with a dash.
+/// place of the shell, with its arguments. `--` ends the terminal's
+/// options, for a command whose name starts with a dash.
 ///
 /// # Errors
 ///
-/// The option the terminal does not know, or `--stay` with no command.
+/// The option the terminal does not know.
 fn read(words: Vec<OsString>) -> Result<Asked, String> {
     let mut command = words;
-    let stays = command.first().is_some_and(|word| word == "--stay");
-    if stays {
-        command.remove(0);
-    }
     match command.first().map(|word| word.to_string_lossy().into_owned()).as_deref() {
         Some("--help" | "-h") => return Ok(Asked::Help),
         Some("--version") => return Ok(Asked::Version),
@@ -67,10 +62,7 @@ fn read(words: Vec<OsString>) -> Result<Asked, String> {
         _ => {}
     }
     let command = (!command.is_empty()).then_some(command);
-    if stays && command.is_none() {
-        return Err("--stay needs a command".to_owned());
-    }
-    Ok(Asked::Run(Launch { command, folder: None, stays }))
+    Ok(Asked::Run(Launch { command, folder: None }))
 }
 
 fn main() -> ExitCode {
@@ -109,24 +101,12 @@ mod tests {
     #[test]
     fn the_command_line_names_what_the_first_tab_runs() {
         assert_eq!(read(words(&[])), Ok(Asked::Run(Launch::default())));
-        let top = Launch { command: Some(words(&["top", "-d", "1"])), ..Launch::default() };
+        let top = Launch { command: Some(words(&["top", "-d", "1"])), folder: None };
         assert_eq!(read(words(&["top", "-d", "1"])), Ok(Asked::Run(top)));
         // After `--` nothing is the terminal's own.
-        let dashed = Launch { command: Some(words(&["--help"])), ..Launch::default() };
+        let dashed = Launch { command: Some(words(&["--help"])), folder: None };
         assert_eq!(read(words(&["--", "--help"])), Ok(Asked::Run(dashed)));
         assert_eq!(read(words(&["--"])), Ok(Asked::Run(Launch::default())));
-    }
-
-    #[test]
-    fn a_command_s_tab_stays_where_that_is_asked() {
-        let command = Some(words(&["ls", "--stay"]));
-        let stays = Launch { command, stays: true, ..Launch::default() };
-        for line in [&["--stay", "ls", "--stay"][..], &["--stay", "--", "ls", "--stay"]] {
-            assert_eq!(read(words(line)), Ok(Asked::Run(stays.clone())), "{line:?}");
-        }
-        let none = Err("--stay needs a command".to_owned());
-        assert_eq!(read(words(&["--stay"])), none);
-        assert_eq!(read(words(&["--stay", "--"])), none);
     }
 
     #[test]

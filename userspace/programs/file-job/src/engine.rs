@@ -4,7 +4,8 @@
 //! The work itself: what every act has in common. An act goes through its
 //! items one after the other; what fails is put aside and the rest goes on,
 //! but for trouble that would meet every file, a full drive or one that was
-//! taken out, which holds the job until somebody says how it goes on.
+//! taken out, which holds the job until somebody says how it goes on or the
+//! very drive is back.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -52,6 +53,8 @@ const LEFT_MAX: usize = 10_000;
 /// times: for ten minutes.
 const TRY_AGAIN: Duration = Duration::from_secs(10);
 const TRIES: u32 = 60;
+/// How often a job looks whether a drive that was taken out is back.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Why a job does not go on with what it is at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,7 +239,8 @@ pub struct Job<'a, F: Files, T: Talk> {
     again: bool,
     /// Whether it was told to stop while it took old files away.
     stopping: bool,
-    held: bool,
+    /// What holds it still, and whether it tries again by itself.
+    held: Option<(Why, bool)>,
     tries: u32,
     /// Whether it takes something to the Trash that was copied there.
     throwing: bool,
@@ -292,7 +296,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             not_kept: Vec::new(),
             again: false,
             stopping: false,
-            held: false,
+            held: None,
             tries: 0,
             throwing: false,
             putting_back: plan.act == Act::PutBack,
@@ -583,17 +587,22 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
     }
 
-    /// Holds still for `why` until somebody says that it goes on, or until
-    /// it is time to try a computer again.
+    /// Holds still for `why` until somebody says that it goes on, until the
+    /// drive is back, or until it is time to try a computer again.
     fn hold(&mut self, why: &Why, path: &str) -> Done<()> {
         let by_itself = *why == Why::ServerGone && self.tries < TRIES;
-        if !(self.held && by_itself) {
+        let looks = *why == Why::DriveGone;
+        let held = Some((why.clone(), by_itself));
+        if self.held != held || !(by_itself || looks) {
             let (why, path) = (why.clone(), path.to_owned());
             self.talk.say(Report::Held { why, path, by_itself });
         }
-        self.held = true;
+        self.held = held;
+        let at_most = if looks { Some(LOOK_AGAIN) } else { by_itself.then_some(TRY_AGAIN) };
+        let mut was_away = false;
         loop {
-            match self.talk.hear(by_itself.then_some(TRY_AGAIN)) {
+            was_away |= looks && self.lost_a_drive();
+            match self.talk.hear(at_most) {
                 Some(Word::Go) => {
                     self.tries = 0;
                     break;
@@ -604,6 +613,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                     self.tries += 1;
                     break;
                 }
+                None if was_away && self.are_back() => break,
                 _ => {}
             }
         }
@@ -614,7 +624,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// Takes that something was done: whatever held the job is gone.
     fn went_on(&mut self) {
         self.tries = 0;
-        if std::mem::take(&mut self.held) {
+        if self.held.take().is_some() {
             self.talk.say(Report::Going);
         }
     }
@@ -659,7 +669,14 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
     /// Whether a drive that can go is not where it was.
     fn lost_a_drive(&self) -> bool {
         let mut fleeting = self.drives.values().filter(|(_, drive)| drive.is_fleeting());
-        fleeting.any(|(path, drive)| self.files.drive(path).top != drive.top)
+        fleeting.any(|(path, drive)| !drive.is_there(&self.files.drive(path)))
+    }
+
+    /// Whether every drive that can go is where it was, and none is another
+    /// one with the same name: the files would go to that one.
+    fn are_back(&self) -> bool {
+        let mut fleeting = self.drives.values().filter(|(_, drive)| drive.is_fleeting());
+        fleeting.all(|(path, drive)| drive.is_same(&self.files.drive(path)))
     }
 
     /// Leaves out the file at `path`.

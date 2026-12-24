@@ -5,9 +5,12 @@
 //!
 //! A screen has a left and a right side, and each side an upper and a
 //! lower part: a window snaps to a side, a half of the screen, or to
-//! a part of one, a quarter. Where the sides meet, and where each
-//! side's parts do, are the screen's splits: in the middle until the
-//! person drags an edge two snapped windows share.
+//! a part of one, a quarter. It also has three columns, its thirds.
+//! Where the sides meet, where each side's parts do and where the
+//! columns do are the screen's splits: in the middle, and a third and
+//! two thirds of the way across, until a layout or a drag of an edge
+//! two snapped windows share moves them. Which zones make up a layout
+//! is [`super::layouts`]'s to say.
 
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::Edge;
@@ -30,6 +33,28 @@ pub enum Level {
     Lower,
 }
 
+/// A column of the three a screen divides into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The left one.
+    Left,
+    /// The middle one.
+    Middle,
+    /// The right one.
+    Right,
+}
+
+/// A place across the screen where two zones meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Divider {
+    /// Where the two sides meet.
+    Sides,
+    /// Where the left column meets the middle one.
+    First,
+    /// Where the middle column meets the right one.
+    Second,
+}
+
 /// A zone of a screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
@@ -37,64 +62,117 @@ pub enum Zone {
     Half(Side),
     /// A part of a side.
     Quarter(Side, Level),
+    /// A column from the top to the bottom.
+    Third(Place),
 }
 
 impl Zone {
-    /// The six zones, the halves first.
-    pub const ALL: [Zone; 6] = [
+    /// The nine zones, the halves first: for a test that looks at each.
+    #[cfg(test)]
+    pub const ALL: [Zone; 9] = [
         Zone::Half(Side::Left),
         Zone::Half(Side::Right),
         Zone::Quarter(Side::Left, Level::Upper),
         Zone::Quarter(Side::Right, Level::Upper),
         Zone::Quarter(Side::Left, Level::Lower),
         Zone::Quarter(Side::Right, Level::Lower),
+        Zone::Third(Place::Left),
+        Zone::Third(Place::Middle),
+        Zone::Third(Place::Right),
     ];
 
-    /// The side it is on.
-    pub fn side(self) -> Side {
+    /// The side it is on, which a column has none of.
+    pub fn side(self) -> Option<Side> {
         match self {
-            Zone::Half(side) | Zone::Quarter(side, _) => side,
+            Zone::Half(side) | Zone::Quarter(side, _) => Some(side),
+            Zone::Third(_) => None,
         }
     }
 
-    /// The edge or the corner of a window snapped to it that lies
-    /// along the splits: where the zone meets the others.
-    pub fn inner(self) -> Edge {
+    /// The edges or the corner of a window snapped to it that lie
+    /// along the splits: where the zone meets the others. The middle
+    /// column meets one at each side.
+    pub fn inner(self) -> &'static [Edge] {
         match self {
-            Zone::Half(Side::Left) => Edge::Right,
-            Zone::Half(Side::Right) => Edge::Left,
-            Zone::Quarter(Side::Left, Level::Upper) => Edge::BottomRight,
-            Zone::Quarter(Side::Left, Level::Lower) => Edge::TopRight,
-            Zone::Quarter(Side::Right, Level::Upper) => Edge::BottomLeft,
-            Zone::Quarter(Side::Right, Level::Lower) => Edge::TopLeft,
+            Zone::Half(Side::Left) | Zone::Third(Place::Left) => &[Edge::Right],
+            Zone::Half(Side::Right) | Zone::Third(Place::Right) => &[Edge::Left],
+            Zone::Third(Place::Middle) => &[Edge::Left, Edge::Right],
+            Zone::Quarter(Side::Left, Level::Upper) => &[Edge::BottomRight],
+            Zone::Quarter(Side::Left, Level::Lower) => &[Edge::TopRight],
+            Zone::Quarter(Side::Right, Level::Upper) => &[Edge::BottomLeft],
+            Zone::Quarter(Side::Right, Level::Lower) => &[Edge::TopLeft],
         }
     }
 
     /// Whether every side `edge` names of a window snapped to it lies
     /// along a split.
     pub fn meets_at(self, edge: Edge) -> bool {
-        let inner = self.inner();
         let sides = |edge: Edge| [edge.left(), edge.right(), edge.top(), edge.bottom()];
-        sides(edge).into_iter().zip(sides(inner)).all(|(named, lies)| lies || !named)
+        let inner = self.inner().iter().fold([false; 4], |found, edge| {
+            let lies = sides(*edge);
+            core::array::from_fn(|side| found[side] || lies[side])
+        });
+        sides(edge).into_iter().zip(inner).all(|(named, lies)| lies || !named)
     }
 
-    /// Whether it and `other` have a place in common, wherever the
-    /// splits are.
-    pub fn overlaps(self, other: Zone) -> bool {
-        match (self, other) {
-            (Zone::Quarter(side, level), Zone::Quarter(other, at)) => side == other && level == at,
-            _ => self.side() == other.side(),
+    /// The divider that the left or right side `edge` names of a window
+    /// snapped to it lies along.
+    pub fn divider(self, edge: Edge) -> Divider {
+        match self {
+            Zone::Half(_) | Zone::Quarter(..) => Divider::Sides,
+            Zone::Third(Place::Left) => Divider::First,
+            Zone::Third(Place::Middle) if edge.left() => Divider::First,
+            Zone::Third(Place::Middle | Place::Right) => Divider::Second,
+        }
+    }
+
+    /// Whether one of its sides lies along `divider`.
+    pub fn lies_on(self, divider: Divider) -> bool {
+        match divider {
+            Divider::Sides => self.side().is_some(),
+            Divider::First => matches!(self, Zone::Third(Place::Left | Place::Middle)),
+            Divider::Second => matches!(self, Zone::Third(Place::Middle | Place::Right)),
+        }
+    }
+
+    /// The edge or the corner of a window snapped to it that moves when
+    /// `divider` does: the one a resize holds while its program lags.
+    pub fn moved_edge(self, divider: Divider) -> Edge {
+        match (self, divider) {
+            (Zone::Third(Place::Middle), Divider::First) => Edge::Left,
+            _ => self.inner()[self.inner().len() - 1],
+        }
+    }
+
+    /// Which edges of the screen it lies against: left, right, top and
+    /// bottom.
+    pub fn against(self) -> [bool; 4] {
+        match self {
+            Zone::Half(side) => [side == Side::Left, side == Side::Right, true, true],
+            Zone::Quarter(side, level) => [
+                side == Side::Left,
+                side == Side::Right,
+                level == Level::Upper,
+                level == Level::Lower,
+            ],
+            Zone::Third(place) => [place == Place::Left, place == Place::Right, true, true],
         }
     }
 }
 
 /// The one part in this many of a screen's side that a split is told
 /// in.
-const WHOLE: i64 = 1 << 16;
+pub(super) const WHOLE: i64 = 1 << 16;
 
 /// The least and the most of a screen a split leaves on one side: an
 /// eighth and seven.
 const LEAST: i64 = WHOLE / 8;
+
+/// A screen whose width and height are the whole a split is told in,
+/// on which shares are compared and told.
+pub(super) fn unit() -> Rectangle<i32, Logical> {
+    Rectangle::from_size((WHOLE as i32, WHOLE as i32).into())
+}
 
 /// Where a screen's zones meet, each as a share of the screen's width
 /// or height.
@@ -106,11 +184,14 @@ pub struct Splits {
     left: i64,
     /// How far down the right side's do.
     right: i64,
+    /// How far across the three columns meet.
+    columns: [i64; 2],
 }
 
 impl Default for Splits {
     fn default() -> Splits {
-        Splits { across: WHOLE / 2, left: WHOLE / 2, right: WHOLE / 2 }
+        let columns = [share(1, 3), share(2, 3)];
+        Splits { across: WHOLE / 2, left: WHOLE / 2, right: WHOLE / 2, columns }
     }
 }
 
@@ -126,12 +207,32 @@ impl Splits {
     /// leaves an eighth on either side of it, as a split does.
     pub fn of_shares([across, left, right]: [i64; 3]) -> Option<Splits> {
         let may = |share: i64| (LEAST..=WHOLE - LEAST).contains(&share);
-        (may(across) && may(left) && may(right)).then_some(Splits { across, left, right })
+        (may(across) && may(left) && may(right)).then(|| {
+            let columns = Splits::default().columns;
+            Splits { across, left, right, columns }
+        })
     }
 
-    /// The column of `screen` the sides meet at.
-    fn column(self, screen: Rectangle<i32, Logical>) -> i32 {
-        screen.loc.x + (i64::from(screen.size.w) * self.across / WHOLE) as i32
+    /// How far across the columns meet, each in parts of 65536.
+    pub fn columns(self) -> [i64; 2] {
+        self.columns
+    }
+
+    /// The splits with the columns meeting at `columns`, if each column
+    /// is an eighth wide at least.
+    pub fn with_columns(self, columns @ [first, second]: [i64; 2]) -> Option<Splits> {
+        let may = first >= LEAST && second - first >= LEAST && WHOLE - second >= LEAST;
+        may.then_some(Splits { columns, ..self })
+    }
+
+    /// The column of `screen` that `divider` is at.
+    fn column(self, screen: Rectangle<i32, Logical>, divider: Divider) -> i32 {
+        let across = match divider {
+            Divider::Sides => self.across,
+            Divider::First => self.columns[0],
+            Divider::Second => self.columns[1],
+        };
+        screen.loc.x + (i64::from(screen.size.w) * across / WHOLE) as i32
     }
 
     /// The row of `screen` the parts of `side` meet at.
@@ -140,33 +241,60 @@ impl Splits {
         screen.loc.y + (i64::from(screen.size.h) * down / WHOLE) as i32
     }
 
-    /// The column of `screen` the sides meet at, and the row the parts
-    /// of `side` do.
-    pub fn meet(self, screen: Rectangle<i32, Logical>, side: Side) -> Point<i32, Logical> {
-        Point::from((self.column(screen), self.row(screen, side)))
+    /// The column of `screen` that `divider` is at, and the row the
+    /// parts of `side` meet at.
+    pub fn meet(
+        self,
+        screen: Rectangle<i32, Logical>,
+        divider: Divider,
+        side: Side,
+    ) -> Point<i32, Logical> {
+        Point::from((self.column(screen, divider), self.row(screen, side)))
     }
 
     /// The area `zone` has of a screen whose area is `screen`.
     pub fn area(self, screen: Rectangle<i32, Logical>, zone: Zone) -> Rectangle<i32, Logical> {
         let (left, right) = (screen.loc.x, screen.loc.x + screen.size.w);
         let (top, bottom) = (screen.loc.y, screen.loc.y + screen.size.h);
-        let column = self.column(screen);
-        let (from, to) = match zone.side() {
-            Side::Left => (left, column),
-            Side::Right => (column, right),
+        let column = |divider| self.column(screen, divider);
+        let (from, to) = match zone {
+            Zone::Half(Side::Left) | Zone::Quarter(Side::Left, _) => (left, column(Divider::Sides)),
+            Zone::Half(Side::Right) | Zone::Quarter(Side::Right, _) => {
+                (column(Divider::Sides), right)
+            }
+            Zone::Third(Place::Left) => (left, column(Divider::First)),
+            Zone::Third(Place::Middle) => (column(Divider::First), column(Divider::Second)),
+            Zone::Third(Place::Right) => (column(Divider::Second), right),
         };
         let (above, below) = match zone {
-            Zone::Half(_) => (top, bottom),
+            Zone::Half(_) | Zone::Third(_) => (top, bottom),
             Zone::Quarter(side, Level::Upper) => (top, self.row(screen, side)),
             Zone::Quarter(side, Level::Lower) => (self.row(screen, side), bottom),
         };
         Rectangle::new(Point::from((from, above)), (to - from, below - above).into())
     }
 
-    /// Has the sides of a screen whose area is `screen` meet at the
-    /// column `x`, or as near to it as leaves each side an eighth.
-    pub fn meet_across(&mut self, screen: Rectangle<i32, Logical>, x: i32) {
-        self.across = share(x - screen.loc.x, screen.size.w);
+    /// Whether `one` and `other` have a place in common.
+    pub fn overlaps(self, one: Zone, other: Zone) -> bool {
+        self.area(unit(), one).overlaps(self.area(unit(), other))
+    }
+
+    /// Of the zones of `layout`, those none of `taken` has a place in.
+    pub fn free(self, layout: &[Zone], taken: &[Zone]) -> Vec<Zone> {
+        let free = |zone: &&Zone| taken.iter().all(|taken| !self.overlaps(*taken, **zone));
+        layout.iter().filter(free).copied().collect()
+    }
+
+    /// Has `divider` of a screen whose area is `screen` be at the column
+    /// `x`, or as near to it as leaves each side of it an eighth.
+    pub fn move_divider(&mut self, screen: Rectangle<i32, Logical>, divider: Divider, x: i32) {
+        let to = share(x - screen.loc.x, screen.size.w);
+        let [first, second] = self.columns;
+        match divider {
+            Divider::Sides => self.across = to,
+            Divider::First => self.columns[0] = to.min(second - LEAST),
+            Divider::Second => self.columns[1] = to.max(first + LEAST),
+        }
     }
 
     /// Has the parts of `side` of such a screen meet at the row `y`,
@@ -227,15 +355,20 @@ pub enum Then {
 
 /// What Super with `arrow` has a window that fills `now` do. Left and
 /// right snap it to that side, a part of a side to the same part of
-/// the other. Up and down go through a side's parts: from a half to a
-/// quarter, from a quarter back to the half; up from the top is the
-/// whole screen, and down from the bottom is the window as it was. A
-/// full-screen window is as it was before at the down arrow, and
-/// stays at the others.
+/// the other, and a column to the next one. Up and down go through a
+/// side's parts: from a half to a quarter, from a quarter back to the
+/// half; up from the top is the whole screen, and down from the bottom
+/// is the window as it was. Up from a column is the whole screen and
+/// down from it the window as it was. A full-screen window is as it
+/// was before at the down arrow, and stays at the others.
 pub fn after(now: Fills, arrow: Arrow) -> Then {
     let to = match (now, arrow) {
         (Fills::Screen, Arrow::Down) => return Then::Fill(Fills::Nothing),
         (Fills::Screen, _) => return Then::Stay,
+        (Fills::Zone(Zone::Third(place)), Arrow::Left) => Zone::Third(before(place)),
+        (Fills::Zone(Zone::Third(place)), Arrow::Right) => Zone::Third(behind(place)),
+        (Fills::Zone(Zone::Third(_)), Arrow::Up) => return Then::Fill(Fills::All),
+        (Fills::Zone(Zone::Third(_)), Arrow::Down) => return Then::Fill(Fills::Nothing),
         (Fills::Zone(Zone::Quarter(_, level)), Arrow::Left) => Zone::Quarter(Side::Left, level),
         (Fills::Zone(Zone::Quarter(_, level)), Arrow::Right) => Zone::Quarter(Side::Right, level),
         (_, Arrow::Left) => Zone::Half(Side::Left),
@@ -255,6 +388,22 @@ pub fn after(now: Fills, arrow: Arrow) -> Then {
         (Fills::Zone(Zone::Quarter(side, _)), Arrow::Up | Arrow::Down) => Zone::Half(side),
     };
     if now == Fills::Zone(to) { Then::Stay } else { Then::Fill(Fills::Zone(to)) }
+}
+
+/// The column left of `place`, or `place` for the first.
+fn before(place: Place) -> Place {
+    match place {
+        Place::Right => Place::Middle,
+        Place::Left | Place::Middle => Place::Left,
+    }
+}
+
+/// The column right of `place`, or `place` for the last.
+fn behind(place: Place) -> Place {
+    match place {
+        Place::Left => Place::Middle,
+        Place::Middle | Place::Right => Place::Right,
+    }
 }
 
 /// How near an edge of a screen, in points, the pointer is at it.
@@ -320,12 +469,6 @@ pub fn dragged_to(screen: Rectangle<i32, Logical>, at: Point<f64, Logical>, oute
     }
 }
 
-/// The largest zone that none of `taken` has a place in: what windowd
-/// offers the other windows after a snap.
-pub fn free(taken: &[Zone]) -> Option<Zone> {
-    Zone::ALL.into_iter().find(|zone| taken.iter().all(|taken| !taken.overlaps(*zone)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +496,7 @@ mod tests {
     #[test]
     fn a_split_is_where_it_was_put_and_each_side_s_parts_meet_on_their_own() {
         let (mut splits, screen) = (Splits::default(), rect(0, 0, 1024, 768));
-        splits.meet_across(screen, 700);
+        splits.move_divider(screen, Divider::Sides, 700);
         splits.meet_down(screen, Side::Left, 301);
         assert_eq!(splits.area(screen, LEFT), rect(0, 0, 700, 768));
         assert_eq!(splits.area(screen, RIGHT), rect(700, 0, 324, 768));
@@ -367,9 +510,9 @@ mod tests {
     #[test]
     fn a_split_leaves_each_side_an_eighth() {
         let (mut splits, screen) = (Splits::default(), rect(0, 0, 1024, 768));
-        splits.meet_across(screen, 10);
+        splits.move_divider(screen, Divider::Sides, 10);
         assert_eq!(splits.area(screen, LEFT).size.w, 128);
-        splits.meet_across(screen, 5000);
+        splits.move_divider(screen, Divider::Sides, 5000);
         assert_eq!(splits.area(screen, RIGHT).size.w, 128);
         splits.meet_down(screen, Side::Right, -3);
         assert_eq!(splits.area(screen, quarter(Side::Right, Level::Upper)).size.h, 96);
@@ -445,9 +588,9 @@ mod tests {
     #[test]
     fn the_edges_of_a_snapped_window_that_lie_along_a_split_are_the_inner_ones() {
         let upper = quarter(Side::Left, Level::Upper);
-        assert_eq!((LEFT.inner(), RIGHT.inner()), (Edge::Right, Edge::Left));
-        assert_eq!(upper.inner(), Edge::BottomRight);
-        assert_eq!(quarter(Side::Right, Level::Lower).inner(), Edge::TopLeft);
+        assert_eq!((LEFT.inner(), RIGHT.inner()), (&[Edge::Right][..], &[Edge::Left][..]));
+        assert_eq!(upper.inner(), [Edge::BottomRight]);
+        assert_eq!(quarter(Side::Right, Level::Lower).inner(), [Edge::TopLeft]);
         assert!(LEFT.meets_at(Edge::Right));
         assert!(!LEFT.meets_at(Edge::Left) && !LEFT.meets_at(Edge::BottomRight));
         assert!(upper.meets_at(Edge::Right) && upper.meets_at(Edge::Bottom));
@@ -457,25 +600,101 @@ mod tests {
     #[test]
     fn a_split_s_lines_are_where_the_zones_meet() {
         let (mut splits, screen) = (Splits::default(), rect(100, 50, 1024, 768));
-        assert_eq!(splits.meet(screen, Side::Left), Point::from((612, 434)));
+        let meet = |splits: Splits, side| splits.meet(screen, Divider::Sides, side);
+        assert_eq!(meet(splits, Side::Left), Point::from((612, 434)));
         splits.meet_down(screen, Side::Right, 250);
-        splits.meet_across(screen, 400);
-        assert_eq!(splits.meet(screen, Side::Right), Point::from((400, 250)));
-        assert_eq!(splits.meet(screen, Side::Left), Point::from((400, 434)));
+        splits.move_divider(screen, Divider::Sides, 400);
+        assert_eq!(meet(splits, Side::Right), Point::from((400, 250)));
+        assert_eq!(meet(splits, Side::Left), Point::from((400, 434)));
+    }
+
+    const fn third(place: Place) -> Zone {
+        Zone::Third(place)
+    }
+
+    const COLUMNS: [Zone; 3] = [third(Place::Left), third(Place::Middle), third(Place::Right)];
+
+    #[test]
+    fn the_columns_are_a_third_wide_until_they_are_moved() {
+        let (splits, screen) = (Splits::default(), rect(0, 0, 1920, 1080));
+        let areas = COLUMNS.map(|zone| splits.area(screen, zone));
+        assert_eq!(areas[0], rect(0, 0, 640, 1080));
+        assert_eq!(areas[1], rect(640, 0, 640, 1080));
+        assert_eq!(areas[2], rect(1280, 0, 640, 1080));
     }
 
     #[test]
-    fn the_largest_free_zone_is_offered() {
-        assert_eq!(free(&[LEFT]), Some(RIGHT));
-        assert_eq!(free(&[RIGHT]), Some(LEFT));
-        let upper = quarter(Side::Left, Level::Upper);
-        assert_eq!(free(&[upper]), Some(RIGHT));
-        assert_eq!(free(&[upper, RIGHT]), Some(quarter(Side::Left, Level::Lower)));
-        assert_eq!(
-            free(&[LEFT, quarter(Side::Right, Level::Lower)]),
-            Some(quarter(Side::Right, Level::Upper))
+    fn each_column_stays_an_eighth_wide_at_least() {
+        let (mut splits, screen) = (Splits::default(), rect(0, 0, 1024, 768));
+        let widths = |splits: Splits| COLUMNS.map(|zone| splits.area(screen, zone).size.w);
+        splits.move_divider(screen, Divider::First, 0);
+        assert_eq!(widths(splits)[0], 128);
+        splits.move_divider(screen, Divider::First, 5000);
+        assert_eq!(widths(splits)[1], 128);
+        splits.move_divider(screen, Divider::Second, 0);
+        assert_eq!(widths(splits)[1], 128);
+        splits.move_divider(screen, Divider::Second, 5000);
+        assert_eq!(widths(splits)[2], 128);
+        let eighth = 8192;
+        assert!(splits.with_columns([eighth, 2 * eighth]).is_some());
+        for wrong in [[eighth - 1, 3 * eighth], [eighth, 2 * eighth - 1], [eighth, 7 * eighth + 1]]
+        {
+            assert_eq!(splits.with_columns(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn zones_overlap_where_the_splits_put_them() {
+        let mut splits = Splits::default();
+        assert!(!splits.overlaps(LEFT, RIGHT));
+        assert!(splits.overlaps(LEFT, quarter(Side::Left, Level::Lower)));
+        assert!(
+            !splits.overlaps(quarter(Side::Left, Level::Upper), quarter(Side::Right, Level::Lower))
         );
-        assert_eq!(free(&[LEFT, RIGHT]), None);
-        assert_eq!(free(&[]), Some(LEFT));
+        assert!(!splits.overlaps(third(Place::Left), third(Place::Middle)));
+        assert!(splits.overlaps(LEFT, third(Place::Middle)));
+        assert!(!splits.overlaps(LEFT, third(Place::Right)));
+        splits.move_divider(unit(), Divider::Sides, unit().size.w / 4);
+        assert!(!splits.overlaps(LEFT, third(Place::Middle)));
+    }
+
+    #[test]
+    fn the_zones_of_a_layout_that_nothing_lies_in_are_free() {
+        let splits = Splits::default();
+        let halves = [LEFT, RIGHT];
+        assert_eq!(splits.free(&halves, &[LEFT]), [RIGHT]);
+        assert_eq!(splits.free(&halves, &[RIGHT]), [LEFT]);
+        let upper = quarter(Side::Left, Level::Upper);
+        assert_eq!(splits.free(&halves, &[upper]), [RIGHT]);
+        assert_eq!(splits.free(&halves, &[LEFT, RIGHT]), []);
+        assert_eq!(splits.free(&halves, &[]), halves);
+        assert_eq!(splits.free(&COLUMNS, &[COLUMNS[1]]), [COLUMNS[0], COLUMNS[2]]);
+    }
+
+    #[test]
+    fn the_arrows_go_from_column_to_column_and_stay_at_the_outer_ones() {
+        let [left, middle, right] = COLUMNS.map(Fills::Zone);
+        let to = |fills| Then::Fill(fills);
+        assert_eq!(after(left, Arrow::Left), Then::Stay);
+        assert_eq!(after(left, Arrow::Right), to(middle));
+        assert_eq!(after(middle, Arrow::Left), to(left));
+        assert_eq!(after(middle, Arrow::Right), to(right));
+        assert_eq!(after(right, Arrow::Right), Then::Stay);
+        assert_eq!(after(middle, Arrow::Up), to(Fills::All));
+        assert_eq!(after(middle, Arrow::Down), to(Fills::Nothing));
+    }
+
+    #[test]
+    fn the_middle_column_is_dragged_at_both_sides() {
+        let middle = third(Place::Middle);
+        assert_eq!(middle.inner(), [Edge::Left, Edge::Right]);
+        assert!(middle.meets_at(Edge::Left) && middle.meets_at(Edge::Right));
+        assert!(!middle.meets_at(Edge::Top) && !middle.meets_at(Edge::BottomLeft));
+        let dividers = [Edge::Left, Edge::Right].map(|edge| middle.divider(edge));
+        assert_eq!(dividers, [Divider::First, Divider::Second]);
+        let moved = dividers.map(|divider| middle.moved_edge(divider));
+        assert_eq!(moved, [Edge::Left, Edge::Right]);
+        assert_eq!(third(Place::Left).moved_edge(Divider::First), Edge::Right);
+        assert_eq!(third(Place::Right).moved_edge(Divider::Second), Edge::Left);
     }
 }

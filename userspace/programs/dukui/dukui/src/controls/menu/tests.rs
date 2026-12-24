@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dukui_render::tiles::{CallingThread, Pixels, Renderer};
 
@@ -225,6 +226,41 @@ fn a_check_item_shows_its_value_and_sends_the_other_one() {
     assert!(app.find(Role::CheckMenuItem, "Pin").is_checked());
 }
 
+/// A list whose rows take Delete, and whose menu says so.
+struct Rows;
+
+impl Component for Rows {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        button(NoteCommand::Share).context_menu(crate::context_menu![
+            menu::heading(Text::verbatim("Shown")),
+            menu::radio_item(true, NoteCommand::Pin(true)),
+            menu::radio_item(false, NoteCommand::Pin(false)),
+            menu::item(NoteCommand::Archive).shows_keys("Delete"),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Rows>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_heading_is_read_and_passed_over_and_keys_shown_do_nothing_by_themselves() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Rows);
+    app.press("Delete");
+    assert!(ran().is_empty(), "the list has the key, not the menu");
+    app.right_click(Role::Button, "Share");
+    app.expect(Role::Label, "Shown");
+    assert_eq!(focused(&mut app).as_deref(), Some("Pin"));
+    app.press("Up");
+    assert_eq!(focused(&mut app).as_deref(), Some("Archive"), "round the end, past the heading");
+    app.press("Up Enter");
+    assert_eq!(ran(), [NoteCommand::Pin(false)]);
+}
+
 /// What the view says of an element after its menu and its badge is about
 /// the element.
 struct Wrapped;
@@ -270,6 +306,91 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     app.click(Role::RadioMenuItem, "Date");
     assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
+}
+
+/// How long the pointer is on an item in these tests: a little more than
+/// its submenu takes to open.
+const RESTS: Duration = Duration::from_millis(300);
+
+#[test]
+fn a_submenu_opens_under_a_pointer_that_stays_and_closes_when_it_stays_on_another() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.expect_none(Role::RadioMenuItem, "Title");
+    app.advance(RESTS);
+    app.expect(Role::RadioMenuItem, "Title");
+    // Another submenu takes its place, and an item with none ends it.
+    app.hover(Role::MenuItem, "Move To");
+    app.expect(Role::RadioMenuItem, "Title");
+    app.advance(RESTS);
+    app.expect_none(Role::RadioMenuItem, "Title");
+    assert_eq!(app.surfaces().len(), 2, "the folders show");
+    app.hover(Role::MenuItem, "Empty Trash");
+    app.advance(RESTS);
+    assert_eq!(app.surfaces().len(), 1);
+    assert_eq!(ran(), vec![], "pointing runs nothing");
+}
+
+#[test]
+fn a_submenu_stays_while_the_pointer_crosses_another_item_on_its_way_into_it() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.advance(RESTS);
+    app.hover(Role::MenuItem, "Move To");
+    app.advance(RESTS / 4);
+    app.hover(Role::RadioMenuItem, "Title");
+    app.advance(RESTS * 4);
+    app.expect(Role::RadioMenuItem, "Title");
+}
+
+#[test]
+fn a_submenu_that_a_key_closed_or_opened_goes_by_the_pointer_only_once_it_moves_elsewhere() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.advance(RESTS);
+    app.press("Left");
+    app.advance(RESTS * 4);
+    app.expect_none(Role::RadioMenuItem, "Title");
+    // The pointer lies on Sort By while the keys open Move To.
+    app.press("Down");
+    app.press("Right");
+    app.advance(RESTS * 4);
+    assert_eq!(app.surfaces().len(), 2, "the folders show");
+}
+
+/// Two items of a choice of their own, and a submenu with an icon.
+struct Sized(u32);
+
+impl Component for Sized {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let large = NoteCommand::MoveTo(1);
+        let small = NoteCommand::MoveTo(2);
+        col![text(Text::verbatim("Sizes"))].context_menu(crate::context_menu![
+            menu::radio_item(self.0 == 64, large),
+            menu::radio_item(self.0 == 32, small),
+            crate::submenu![Text::verbatim("More"), menu::separator()].icon("view-grid"),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Sized>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_radio_item_of_its_own_has_a_dot_while_it_is_selected_and_sends_its_command() {
+    ran();
+    let mut app = TestApp::showing(Sized(32));
+    app.right_click(Role::Label, "Sizes");
+    assert!(app.find(Role::RadioMenuItem, "Folder Two").is_checked());
+    assert!(!app.find(Role::RadioMenuItem, "Folder One").is_checked());
+    app.click(Role::RadioMenuItem, "Folder One");
+    assert_eq!(ran(), vec![NoteCommand::MoveTo(1)]);
 }
 
 #[test]
@@ -563,7 +684,7 @@ fn an_entry_that_repeats_a_standard_item_of_its_menu_is_shown_once() {
 fn a_split_buttons_command_shows_its_tooltip_on_the_rest() {
     let mut app = app();
     app.hover(Role::PopupButton, "Share");
-    app.advance(std::time::Duration::from_millis(600));
+    app.advance(Duration::from_millis(600));
     app.expect(Role::Label, "Share the note with the team");
 }
 
@@ -847,32 +968,6 @@ fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
         nodes.extend(node.children);
     }
     assert_eq!(shortcuts, ["Super+E"]);
-}
-
-#[test]
-fn an_item_shows_the_keys_it_is_given_as_the_app_runs_in_place_of_its_command_s() {
-    let shown = |keys: Option<&str>| {
-        let menu = menu::Menu::<Files>::untitled(|entries| {
-            let item = menu::item(Files);
-            entries.push(match keys {
-                Some(keys) => item.keys(keys),
-                None => item,
-            });
-        });
-        let mut window = WindowTree::new(Env::for_tests());
-        window.show(&content(&menu.specs, &Link::new(), &Translations::english(), true));
-        window.layout(Size::new(300.0, 100.0));
-        let mut nodes = window.access_nodes();
-        let mut shortcuts = Vec::new();
-        while let Some(node) = nodes.pop() {
-            shortcuts.extend(node.node.shortcut().map(str::to_owned));
-            nodes.extend(node.children);
-        }
-        shortcuts
-    };
-    assert_eq!(shown(None), ["Super+E"]);
-    assert_eq!(shown(Some("Super+Shift+F9")), ["Super+Shift+F9"]);
-    assert_eq!(shown(Some("Ctrl+Alt++")), ["Control+Alt++"]);
 }
 
 #[test]

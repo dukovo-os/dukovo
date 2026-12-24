@@ -755,22 +755,7 @@ real path:
   _~/documents_, read-only or not as given, each made if it is not
   there;
 - *files.home*: all of your home, which holds the data of no other app
-  (APPS' DATA). What the desktop starts commands from and goes by is there
-  to read alone: _~/.config/desktop.json_, _~/.config/windowd.json_,
-  _~/.local/share/launchers_ and _~/.local/state/desktopd_, by any path the
-  program has to them (ADR 1214). The two files are those of the program's
-  start, whatever *settings*(1) writes since. A name there that has nothing
-  yet is an empty device, as are the names beside the two files that their
-  writers use: the lock's, such as _.windowd.json.lock_, and the new
-  version's. A link on the way that leads to a folder the program is not
-  given, as from _~/.config_ to one in _/shared_, is an empty device too.
-  One of these files that has a second name elsewhere in your home (*ln*(1))
-  gets a file of its own before the program starts, with the same text, so
-  that the program does not write it by the other name; if it cannot, as on
-  a full disk, *bundle* says so. The folders on the way to them, such as
-  _~/.config_, cannot be renamed or removed. Your shell's start-up files
-  are as any other of yours, so the program can change what starts with
-  your terminal;
+  (APPS' DATA);
 - *files.volumes*: _/volumes_, the drives you plug in;
 - *files.shared*: the folders of _/shared_ it names;
 - *files.app-data*: the data folders of the other apps it names, to
@@ -1319,6 +1304,10 @@ bundle you can run, by ID and then yours before everyone's:
 *held*
 	Whether it is held at its version.
 
+*running*
+	Whether an app of it that you started runs now. One that ran before
+	bundled started again is not known.
+
 *withdrawn*
 	As in *list*.
 
@@ -1345,7 +1334,8 @@ them before an install: *id*, *name*, *version*, *publisher*, *summary*,
 *service_list*, *license*, *provides* and *uses* as there, and, which *info* has not,
 *catalog*, *sha256*, *download_bytes*, *services_need_everyone*, *data*,
 *installed* and *refusal*. It has none of *used_by*, *grants*, *folder*,
-*data_size*, *previous* and *held*, which only an installed bundle has.
+*data_size*, *previous*, *held* and *running*, which only an installed
+bundle has.
 
 *catalog*
 	The catalog whose file it is.

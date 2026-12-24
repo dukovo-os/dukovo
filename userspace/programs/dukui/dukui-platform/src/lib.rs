@@ -61,7 +61,7 @@ pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
 pub use present::{Canvas, Commit, Held, Presenter};
-use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
+use shell::{Panel, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -221,6 +221,29 @@ pub struct WindowOptions {
     pub claim: Option<Claim>,
 }
 
+/// What takes the answer to [`Platform::find_window`]: whether there is a
+/// window. It is dropped where no answer comes.
+pub struct WindowAnswer(Box<dyn FnOnce(bool)>);
+
+impl WindowAnswer {
+    /// An answer that `takes` takes.
+    #[must_use]
+    pub fn new(takes: impl FnOnce(bool) + 'static) -> WindowAnswer {
+        WindowAnswer(Box::new(takes))
+    }
+
+    /// Gives the answer.
+    pub fn give(self, has: bool) {
+        (self.0)(has);
+    }
+}
+
+impl fmt::Debug for WindowAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WindowAnswer")
+    }
+}
+
 /// On whose behalf an app brings a window of its own forward. The window
 /// server gives the keyboard to a window the person asked for, and shows
 /// any other behind the window they work in, so that what they type next
@@ -285,6 +308,60 @@ pub enum Role {
     Panel(Panel),
 }
 
+/// The room a shared title bar leaves the app, in points: how high the bar
+/// is, and the columns at its left and right that stay the window server's,
+/// for the icon and for the buttons with a strip to move the window by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BarRoom {
+    /// The rows of the title bar.
+    pub height: u32,
+    /// The window server's columns at the left.
+    pub left: u32,
+    /// The window server's columns at the right.
+    pub right: u32,
+}
+
+/// What the window's frame leaves to the app (DukUI design, sections 7.2
+/// and 7.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameState {
+    /// The title bar's room, from a window server that shares title bars,
+    /// whether it shares this one or not.
+    pub bar: Option<BarRoom>,
+    /// The title bar lies over the window's own top rows, as many as the
+    /// bar is high, and the app draws a part of it
+    /// ([`OverFrame::region`]). Otherwise the bar is above the window.
+    pub shared: bool,
+    /// The frame goes on under the rows the app names
+    /// ([`OverFrame::rows`]).
+    pub goes_on: bool,
+}
+
+/// What the app draws over the window's frame, in points from the window's
+/// corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverFrame {
+    /// The part of a shared title bar the app draws.
+    pub region: Option<Area>,
+    /// How many rows right below the title bar the frame goes on under.
+    pub rows: u32,
+}
+
+/// What the person does with the window's frame in a part of it the app
+/// draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameAct {
+    /// They drag it: the window moves with the pointer until its button is
+    /// let go.
+    Move,
+    /// They double-clicked: the window fills its screen's work area, or is
+    /// as it was.
+    ToggleMaximized,
+    /// They ask for the window's menu, at this place in the window's
+    /// points.
+    Menu(i32, i32),
+}
+
 /// How the window server has a window be, beside its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
@@ -305,8 +382,10 @@ pub struct WindowState {
     /// it is drawn with no layers (section 35.5).
     pub resizing: bool,
     /// The window server keeps it above the person's other windows: the
-    /// app asked, or the person chose Keep Above.
+    /// app asked, or the person chose Keep on top.
     pub above: bool,
+    /// What its frame leaves to the app.
+    pub frame: FrameState,
 }
 
 /// What a frame shows: the window's pixels, as premultiplied BGRA in
@@ -598,10 +677,6 @@ pub enum Event {
         /// The popup or the panel.
         window: WindowId,
     },
-    /// A screen was plugged in or pulled out. Every program hears of it;
-    /// which screens there are is told to the desktop alone
-    /// ([`ShellEvent::Screens`]).
-    ScreensChanged,
     /// What the desktop alone is told.
     Shell(ShellEvent),
     /// A key, for the window with the keyboard.
@@ -903,6 +978,32 @@ pub trait Platform {
     /// way to ask does nothing.
     fn wants_service(&mut self) {}
 
+    /// Asks whether the process of the number `process`, or the nearest one
+    /// above it that has any, has a window that the person can be shown by
+    /// [`Platform::show_window_of`]. The app's own windows are none. What
+    /// the window server says goes to `answer`, which is dropped where
+    /// there is none to come: the app is one that may not ask, as in a
+    /// sandbox, or the window server is gone.
+    ///
+    /// # Errors
+    ///
+    /// When the window server cannot be asked.
+    fn find_window(&mut self, process: u64, answer: WindowAnswer) -> Result<(), PlatformError> {
+        drop((process, answer));
+        Ok(())
+    }
+
+    /// Shows the person that window, with the keyboard, if there is one by
+    /// now: as they asked, by the last key, button or act of their screen
+    /// reader's that the app was told of, no more than a second ago.
+    ///
+    /// # Errors
+    ///
+    /// When the window server cannot be asked.
+    fn show_window_of(&mut self, _process: u64) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("the windows of other programs"))
+    }
+
     /// The number of `window`'s surface on the app's connection to the
     /// window server, by which another program that knows the app's process
     /// names the window to it. None while the window is not open.
@@ -919,7 +1020,9 @@ pub trait Platform {
     /// When the window server lacks what a window needs.
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError>;
 
-    /// Closes the window. Closing one that is not open does nothing.
+    /// Closes the window. Closing one that is not open does nothing. The
+    /// window a popup was opened from is told next where the keyboard went
+    /// that the popup had ([`Event::Focus`]).
     fn close(&mut self, window: WindowId);
 
     /// Gives the window another title.
@@ -1051,19 +1154,6 @@ pub trait Platform {
         Ok(())
     }
 
-    /// Has the window server send the desktop's keys to `window` too while
-    /// it has the keyboard, if it `holds` them, for a person who presses the
-    /// keys that something is to have, or gives them back. Where no window
-    /// server has keys of its own, or keeps them, it does nothing.
-    ///
-    /// # Errors
-    ///
-    /// When the window is not open.
-    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
-        let _ = (window, holds);
-        Ok(())
-    }
-
     /// Tells the window server where the control with the keyboard and
     /// the text cursor of `window` are, for a magnifier that follows them.
     /// The platform sends them only while the window server asks for
@@ -1076,6 +1166,21 @@ pub trait Platform {
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         let _ = (window, spots);
         Ok(())
+    }
+
+    /// Has the panel `window` show `pictures` of windows and desktops in
+    /// place of those it showed, over what it draws there. The window
+    /// server draws them; the app is never given what they show.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open panel of the desktop's.
+    fn set_pictures(
+        &mut self,
+        _window: WindowId,
+        _pictures: &[shell::Pictured],
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("pictures of windows"))
     }
 
     /// Proposes `key` as the global shortcut of the command `command`,
@@ -1129,6 +1234,66 @@ pub trait Platform {
         Err(PlatformError::Lacks("a window's hints"))
     }
 
+    /// Asks for the window to draw a part of its title bar, or to leave
+    /// the bar to the window server, as it is at first. The window server
+    /// answers with a configure when that changes ([`FrameState::shared`]):
+    /// the person may have turned shared title bars off.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn share_title_bar(&mut self, _window: WindowId, _share: bool) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a title bar that is shared"))
+    }
+
+    /// Says what the window draws over its frame from its next frame on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_over_frame(&mut self, _window: WindowId, _over: OverFrame) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a frame the app draws over"))
+    }
+
+    /// Carries out what the person did with the frame where the app draws
+    /// over it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn act_on_frame(&mut self, _window: WindowId, _act: FrameAct) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a frame the app draws over"))
+    }
+
+    /// Shows how far something in the window is on its taskbar button, from
+    /// 0 to 1; none takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_progress(&mut self, _window: WindowId, _done: Option<f64>) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Puts `count` on the app's taskbar button; 0 takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_badge(&mut self, _count: u32) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Has the window's taskbar button ask for the person, until the
+    /// window has the keyboard.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn request_attention(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
     /// Asks for the window to fill its screen with no frame, or to be as
     /// it was before. The window server answers with a configure.
     ///
@@ -1179,15 +1344,6 @@ pub trait Platform {
     ///
     /// When the window is not open, or is no panel.
     fn place_panel(&mut self, _window: WindowId, _place: PanelPlace) -> Result<(), PlatformError> {
-        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
-    }
-
-    /// Has the panel `window` be as `manner` says.
-    ///
-    /// # Errors
-    ///
-    /// As [`Platform::place_panel`].
-    fn set_manner(&mut self, _window: WindowId, _manner: PanelManner) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
     }
 

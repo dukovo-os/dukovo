@@ -12,7 +12,7 @@ use crate::testing::TestApp;
 use crate::{
     Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Suggestion, Text,
 };
-use crate::{col, combo_field, search_field};
+use crate::{button, col, combo_field, search_field, text_field};
 
 thread_local! {
     /// The commands that ran.
@@ -559,4 +559,56 @@ fn golden_images_of_a_combo_field_closed_and_with_its_suggestions_open() {
         app.press("Tab");
         app.press("Alt+Down");
     });
+}
+
+/// A plain field for an address, which Tab completes, before another
+/// control.
+struct Bar(Mail);
+
+impl Bar {
+    fn addresses(&self, query: &str) -> Vec<Suggestion<Cmd>> {
+        self.0.addresses(query)
+    }
+}
+
+impl Component for Bar {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let field = text_field(&self.0.address, Cmd::SetAddress);
+        let field = field.suggestions(Bar::addresses).tab_completes().on_submit(Cmd::Submit);
+        col![field, button(Cmd::Grow)].into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _cx: &mut Cx<Bar>) {
+        RAN.with_borrow_mut(|ran| ran.push(command.clone()));
+        if let Cmd::SetAddress(address) = command {
+            self.0.address = address;
+        }
+    }
+}
+
+#[test]
+fn tab_writes_the_first_suggestion_into_a_field_that_it_completes() {
+    let mut app = TestApp::showing(Bar(Mail::new()));
+    app.click(Role::TextField, "Address");
+    app.type_text("https://dukovo.org/d");
+    app.expect(Role::ListItem, "https://dukovo.org/docs/");
+    app.press("Tab");
+    assert_eq!(app.find(Role::TextField, "Address").value(), "https://dukovo.org/docs/");
+    assert!(!ran().contains(&Cmd::Submit), "the person types on");
+    app.press("Escape");
+    app.press("Tab");
+    assert_eq!(app.focused().map(|found| found.text()).as_deref(), Some("Grow"));
+}
+
+#[test]
+fn tab_writes_the_suggestion_that_is_lit() {
+    let mut app = TestApp::showing(Bar(Mail::new()));
+    app.click(Role::TextField, "Address");
+    app.type_text("https://dukovo.org/d");
+    app.press("Down");
+    app.press("Down");
+    app.press("Tab");
+    assert_eq!(app.find(Role::TextField, "Address").value(), "https://dukovo.org/download/");
 }

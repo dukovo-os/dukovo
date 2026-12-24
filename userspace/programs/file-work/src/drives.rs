@@ -66,6 +66,12 @@ impl List {
             .filter(|drive| drive.place.as_deref().is_some_and(|place| crate::is_in(path, place)));
         on.max_by_key(|drive| drive.place.as_ref().map(String::len))
     }
+
+    /// The drives that a person carries, those that are open: each is at its
+    /// name in `/volumes`, and can be ejected by it.
+    pub fn carried(&self) -> impl Iterator<Item = &Drive> {
+        self.drives.iter().filter(|drive| drive.place.is_some() && drive.can_be_ejected())
+    }
 }
 
 /// A drive: a filesystem that can be opened, or a disk or a part of one
@@ -104,6 +110,12 @@ pub struct Drive {
 }
 
 impl Drive {
+    /// Its [name](Drive::name), and the system's device for want of one.
+    #[must_use]
+    pub fn called(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.device)
+    }
+
     /// Whether it can be ejected: whatever a person carries can.
     #[must_use]
     pub fn can_be_ejected(&self) -> bool {
@@ -274,6 +286,21 @@ mod tests {
         assert_eq!(on("/volumes/A"), Some("A"));
         assert_eq!(on("/volumes/A/b"), Some("A"));
         assert_eq!(on("/volumes/AB"), Some("system"));
+    }
+
+    #[test]
+    fn a_person_carries_what_is_open_and_can_be_pulled_out() {
+        let list = List {
+            drives: vec![
+                drive("system", Some("/"), Kind::System),
+                drive("DATA", Some("/volumes/DATA"), Kind::Inside),
+                drive("STICK", Some("/volumes/STICK"), Kind::Usb),
+                drive("LOCKED", None, Kind::Usb),
+                Drive { name: None, ..drive("", Some("/volumes/sdb1"), Kind::Card) },
+            ],
+        };
+        let carried: Vec<&str> = list.carried().map(Drive::called).collect();
+        assert_eq!(carried, ["STICK", "sdb1"]);
     }
 
     #[test]

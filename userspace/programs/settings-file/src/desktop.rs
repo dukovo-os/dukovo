@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What desktop.json(5) holds: the taskbar, the Super menu and the
-//! wallpaper, as the person has them.
+//! What desktop.json(5) holds: the taskbar, the Super menu, the wallpaper
+//! and the icons on the desktop, as the person has them.
 //!
 //! Two files hold it, as windowd.json(5) is held: the system's,
 //! [`SYSTEM`], for everyone, and the person's own, [`PERSONAL`] in their
@@ -19,22 +19,20 @@
 //! default, and a line there.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::{Reading, object_of, read};
+pub use crate::laid::Whose;
 
-mod bar;
-mod places;
-mod value;
+use crate::Reading;
+use crate::laid::{self, Laid, Lay, put};
 
-pub use bar::{
-    AreaIcon, BarScreens, BarWindows, DATE_LEAST, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES,
-    Taskbar,
+mod icons;
+
+pub use icons::{
+    At, CELLS_MOST, ICON_NAME_MOST, ICON_SIZES, ICONS_MOST, IconScreens, Icons, Item, Sort,
 };
-pub use places::{Hidden, PLACES_MOST, Places, SYSTEM_PLACES};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";
@@ -45,10 +43,6 @@ pub const PERSONAL: &str = ".config/desktop.json";
 /// How many launchers a list of pins holds: more than the widest screen
 /// has room for on its taskbar, at 40 points each.
 pub const PINS_MOST: usize = 256;
-
-/// How many words the list of hidden icons holds: several times as many as
-/// the notification area has icons.
-const ICONS_MOST: usize = 32;
 
 /// How many bytes a launcher's ID has at the most: a bundle's ID and a
 /// launcher's, each of which is a word.
@@ -66,22 +60,31 @@ const SCREEN_MOST: usize = 128;
 /// kernel's limit.
 const PATH_MOST: usize = 4096;
 
-/// How many apps start at a sign-in at the most: they start one after
-/// another, and more would take a minute.
-pub const STARTUP_MOST: usize = 64;
+/// The tiles of the quick settings, in the order they have as built.
+pub const TILES: [&str; 6] =
+    ["do-not-disturb", "night-light", "dark-theme", "accessibility", "power-mode", "network"];
 
-/// How many minutes a picture of a slide show stays, up to a day; 0 is no
-/// slide show.
-pub const SLIDE_MINUTES: RangeInclusive<u32> = 0..=1440;
+/// How many names `center.tiles` holds: those there are, and as many again
+/// and more that a later version's file may have.
+pub const TILES_MOST: usize = 32;
 
-/// How many hours a copy stays in the clipboard's history.
-pub const CLIPBOARD_HOURS: RangeInclusive<u32> = 1..=72;
+/// The signs of the notification area that can be hidden, from its start.
+pub const SIGNS: [&str; 3] = ["network", "volume", "battery"];
 
-/// How many desktops of a screen have a picture of their own at the most:
-/// as many as a screen has.
-const DESKTOPS_MOST: u32 = 64;
+/// How many names `taskbar.hidden_icons` holds: far more than a taskbar
+/// has room for, as a later version's file may have signs of its own.
+pub const SIGNS_MOST: usize = 32;
 
-pub use crate::laid::Whose;
+/// How many bytes the name of a tile or a sign has at the most: a few words.
+const NAME_MOST: usize = 64;
+
+/// How many desktops a screen's row holds at the most, as the window server
+/// has it: more are told apart by no dot and no picture.
+pub const DESKTOPS_MOST: usize = 16;
+
+/// How many bytes a desktop's name has at the most, which is what the window
+/// server takes.
+pub const DESKTOP_NAME_MOST: usize = 64;
 
 /// What the power button of the Super menu does when it is pressed. Its
 /// menu has the others.
@@ -145,20 +148,20 @@ pub enum Picture {
     Named(String),
     /// A file of the person's, by its whole path.
     File(PathBuf),
-    /// One color, `0xRRGGBB`.
-    Color(u32),
 }
 
-impl Picture {
-    /// As the file has it: a name, a path, or `#rrggbb`.
-    #[must_use]
-    pub fn word(&self) -> String {
-        match self {
-            Picture::Named(name) => name.clone(),
-            Picture::File(path) => path.display().to_string(),
-            Picture::Color(color) => format!("#{color:06x}"),
-        }
-    }
+/// `taskbar`: the bar with the windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taskbar {
+    /// The launchers that are always on it, by their IDs, in order.
+    pub pinned: Vec<String>,
+    /// The signs of the notification area that are hidden, by their names.
+    /// A name that is no sign's stays in the file.
+    pub hidden_icons: Vec<String>,
+    /// Whether the clock has the date.
+    pub date: bool,
+    /// Whether the clock has the seconds.
+    pub seconds: bool,
 }
 
 /// `super_menu`: the menu of the Super button.
@@ -172,12 +175,8 @@ pub struct SuperMenu {
     pub show_recent: bool,
     /// Whether it shows the list of all apps.
     pub show_all: bool,
-    /// Whether it shows the person's name and picture.
-    pub show_person: bool,
     /// What its power button does.
     pub power_button: PowerButton,
-    /// What the person changed of the places on its left.
-    pub places: Places,
 }
 
 /// The wallpaper of one screen, where it is not every screen's.
@@ -187,9 +186,6 @@ pub struct ScreenWallpaper {
     pub picture: Option<Picture>,
     /// How that is laid, if in a way of its own.
     pub fit: Option<Fit>,
-    /// The pictures of those of its desktops that have their own, by the
-    /// desktop's number from 1.
-    pub desktops: BTreeMap<u32, Picture>,
 }
 
 /// `wallpaper`: what is behind the windows.
@@ -204,42 +200,24 @@ pub struct Wallpaper {
     /// Whether a picture that has a light and a dark side shows the one
     /// the theme has.
     pub match_theme: bool,
-    /// How many minutes each picture of a slide show stays; 0 without one.
-    pub slide_minutes: u32,
-    /// The folder whose pictures the slide show has; the system's own
-    /// pictures without one.
-    pub slide_folder: Option<PathBuf>,
     /// What a screen has of its own, by the screen's key, as windowd.json
     /// names it: its name or its monitor's maker and model.
     pub screens: BTreeMap<String, ScreenWallpaper>,
 }
 
-/// `clipboard`: what is kept of what was copied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Clipboard {
-    /// Whether the last copies are kept, until the person signs out.
-    pub history: bool,
-    /// How many hours one of them stays.
-    pub hours: u32,
-}
-
-/// `session`: what starts at a sign-in.
+/// `center`: the panel beside the screen's edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Session {
-    /// Whether the apps that were open at the last sign-out open again.
-    pub open_again: bool,
-    /// The launchers that start, by their IDs, in order.
-    pub startup: Vec<String>,
-    /// Those of them that are turned off, and wait to be turned on again.
-    pub startup_off: Vec<String>,
+pub struct Center {
+    /// The tiles of the quick settings that show, in order, by their
+    /// names. A name that is no tile's stays in the file.
+    pub tiles: Vec<String>,
 }
 
-impl Session {
-    /// The launchers that start at the next sign-in, in order.
-    pub fn starts(&self) -> impl Iterator<Item = &str> {
-        let on = |id: &&String| !self.startup_off.contains(id);
-        self.startup.iter().filter(on).map(String::as_str)
-    }
+/// `clock`: the time and the month.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    /// Whether the month says the number of each week.
+    pub week_numbers: bool,
 }
 
 /// What desktop.json sets.
@@ -254,12 +232,15 @@ pub struct Desktop {
     pub super_menu: SuperMenu,
     /// What is behind the windows.
     pub wallpaper: Wallpaper,
-    /// The lines that the person took out of the menus.
-    pub hidden_lines: Hidden,
-    /// What is kept of what was copied.
-    pub clipboard: Clipboard,
-    /// What starts at a sign-in.
-    pub session: Session,
+    /// The icons on the desktop.
+    pub icons: Icons,
+    /// The names of each screen's desktops by the screen's name, one for each
+    /// place of its row and empty for a desktop without one.
+    pub desktops: BTreeMap<String, Vec<String>>,
+    /// The panel beside the screen's edge.
+    pub center: Center,
+    /// The time and the month.
+    pub clock: Clock,
     /// The keys that the person's file does not change, such as
     /// `wallpaper.picture`.
     pub fixed: BTreeSet<String>,
@@ -269,80 +250,53 @@ impl Default for Desktop {
     fn default() -> Desktop {
         let pins = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect();
         Desktop {
-            taskbar: Taskbar::default(),
+            taskbar: Taskbar {
+                pinned: pins(&["atlas", "terminal"]),
+                hidden_icons: Vec::new(),
+                date: true,
+                seconds: false,
+            },
             main_screen: None,
             super_menu: SuperMenu {
-                pinned: pins(&["terminal", "settings", "help"]),
+                pinned: pins(&["atlas", "terminal", "help"]),
                 show_pinned: true,
                 show_recent: true,
                 show_all: true,
-                show_person: true,
                 power_button: PowerButton::ShutDown,
-                places: Places::default(),
             },
             wallpaper: Wallpaper {
                 picture: Picture::Named("twilight".to_owned()),
                 fit: Fit::Fill,
                 span: false,
                 match_theme: true,
-                slide_minutes: 0,
-                slide_folder: None,
                 screens: BTreeMap::new(),
             },
-            hidden_lines: Hidden::new(),
-            clipboard: Clipboard { history: false, hours: 8 },
-            session: Session { open_again: true, startup: Vec::new(), startup_off: Vec::new() },
+            icons: Icons::default(),
+            desktops: BTreeMap::new(),
+            center: Center { tiles: TILES.map(str::to_owned).to_vec() },
+            clock: Clock::default(),
             fixed: BTreeSet::new(),
         }
     }
 }
 
-/// Lays the value of a key over what the settings have.
-type Lay = fn(&mut Desktop, &mut Reading<'_>, &str, &Value);
-
 /// Every key but `fixed`, by its name as a mistake in it is named.
-const KEYS: &[(&str, Lay)] = &[
+const KEYS: &[(&str, Lay<Desktop>)] = &[
     ("main_screen", |set, file, key, value| {
         set.main_screen = file.screen(key, value).or(set.main_screen.take());
     }),
     ("taskbar.pinned", |set, file, key, value| {
         put(&mut set.taskbar.pinned, file.pins(key, value));
     }),
-    ("taskbar.edge", |set, file, key, value| {
-        put(&mut set.taskbar.edge, file.word(key, value, &Edge::WORDS));
-    }),
-    ("taskbar.size", |set, file, key, value| {
-        put(&mut set.taskbar.size, file.whole(key, value, &SIZES));
-    }),
-    ("taskbar.transparency", |set, file, key, value| {
-        put(&mut set.taskbar.transparency, file.whole(key, value, &TRANSPARENCIES));
-    }),
-    ("taskbar.locked", |set, file, key, value| {
-        put(&mut set.taskbar.locked, file.flag(key, value));
-    }),
-    ("taskbar.hide", |set, file, key, value| {
-        put(&mut set.taskbar.hide, file.flag(key, value));
-    }),
-    ("taskbar.labels", |set, file, key, value| {
-        put(&mut set.taskbar.labels, file.word(key, value, &Labels::WORDS));
-    }),
-    ("taskbar.screens", |set, file, key, value| {
-        put(&mut set.taskbar.screens, file.word(key, value, &BarScreens::WORDS));
-    }),
-    ("taskbar.windows", |set, file, key, value| {
-        put(&mut set.taskbar.windows, file.word(key, value, &BarWindows::WORDS));
+    ("taskbar.hidden_icons", |set, file, key, value| {
+        let read = file.names(key, value, &NamesOf::SIGNS);
+        put(&mut set.taskbar.hidden_icons, read);
     }),
     ("taskbar.date", |set, file, key, value| {
         put(&mut set.taskbar.date, file.flag(key, value));
     }),
     ("taskbar.seconds", |set, file, key, value| {
         put(&mut set.taskbar.seconds, file.flag(key, value));
-    }),
-    ("taskbar.battery_percent", |set, file, key, value| {
-        put(&mut set.taskbar.battery_percent, file.flag(key, value));
-    }),
-    ("taskbar.hidden_icons", |set, file, key, value| {
-        put(&mut set.taskbar.hidden_icons, file.icons(key, value));
     }),
     ("super_menu.pinned", |set, file, key, value| {
         put(&mut set.super_menu.pinned, file.pins(key, value));
@@ -355,12 +309,6 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("super_menu.show_all", |set, file, key, value| {
         put(&mut set.super_menu.show_all, file.flag(key, value));
-    }),
-    ("super_menu.show_person", |set, file, key, value| {
-        put(&mut set.super_menu.show_person, file.flag(key, value));
-    }),
-    ("super_menu.places", |set, file, key, value| {
-        put(&mut set.super_menu.places, file.places(key, value));
     }),
     ("super_menu.power_button", |set, file, key, value| {
         put(&mut set.super_menu.power_button, file.word(key, value, &PowerButton::WORDS));
@@ -377,45 +325,54 @@ const KEYS: &[(&str, Lay)] = &[
     ("wallpaper.match_theme", |set, file, key, value| {
         put(&mut set.wallpaper.match_theme, file.flag(key, value));
     }),
-    ("wallpaper.slide_minutes", |set, file, key, value| {
-        put(&mut set.wallpaper.slide_minutes, file.whole(key, value, &SLIDE_MINUTES));
-    }),
-    ("wallpaper.slide_folder", |set, file, key, value| {
-        put(&mut set.wallpaper.slide_folder, file.folder(key, value));
-    }),
     ("wallpaper.screens", |set, file, key, value| {
         file.wallpapers(key, value, &mut set.wallpaper.screens);
     }),
-    ("menus.hidden", |set, file, key, value| {
-        put(&mut set.hidden_lines, file.hidden_lines(key, value));
+    ("center.tiles", |set, file, key, value| {
+        put(&mut set.center.tiles, file.names(key, value, &NamesOf::TILES));
     }),
-    ("clipboard.history", |set, file, key, value| {
-        put(&mut set.clipboard.history, file.flag(key, value));
+    ("clock.week_numbers", |set, file, key, value| {
+        put(&mut set.clock.week_numbers, file.flag(key, value));
     }),
-    ("clipboard.hours", |set, file, key, value| {
-        put(&mut set.clipboard.hours, file.whole(key, value, &CLIPBOARD_HOURS));
+    ("icons.show", |set, file, key, value| {
+        put(&mut set.icons.show, file.flag(key, value));
     }),
-    ("session.open_again", |set, file, key, value| {
-        put(&mut set.session.open_again, file.flag(key, value));
+    ("icons.items", |set, file, key, value| {
+        put(&mut set.icons.items, file.icon_items(key, value));
     }),
-    ("session.startup", |set, file, key, value| {
-        put(&mut set.session.startup, file.launchers(key, value, STARTUP_MOST));
+    ("icons.size", |set, file, key, value| {
+        put(&mut set.icons.size, file.whole(key, value, &ICON_SIZES));
     }),
-    ("session.startup_off", |set, file, key, value| {
-        put(&mut set.session.startup_off, file.launchers(key, value, STARTUP_MOST));
+    ("icons.grid", |set, file, key, value| {
+        put(&mut set.icons.grid, file.flag(key, value));
+    }),
+    ("icons.arrange", |set, file, key, value| {
+        put(&mut set.icons.arrange, file.flag(key, value));
+    }),
+    ("icons.sort", |set, file, key, value| {
+        put(&mut set.icons.sort, file.word(key, value, &Sort::WORDS));
+    }),
+    ("icons.one_press", |set, file, key, value| {
+        put(&mut set.icons.one_press, file.flag(key, value));
+    }),
+    ("icons.screens", |set, file, key, value| {
+        put(&mut set.icons.screens, file.word(key, value, &IconScreens::WORDS));
+    }),
+    ("desktops", |set, file, key, value| {
+        file.desktops(key, value, &mut set.desktops);
     }),
 ];
 
-/// Has `set` be what was read, if it was right.
-fn put<T>(set: &mut T, read: Option<T>) {
-    if let Some(read) = read {
-        *set = read;
-    }
+/// What a list of names is of, as a mistake in it is said.
+struct NamesOf {
+    one: &'static str,
+    all: &'static str,
+    most: usize,
 }
 
-/// Whether `key` is a key of the file that can be fixed.
-fn is_key(key: &str) -> bool {
-    KEYS.iter().any(|(name, _)| *name == key)
+impl NamesOf {
+    const TILES: NamesOf = NamesOf { one: "a tile", all: "tiles", most: TILES_MOST };
+    const SIGNS: NamesOf = NamesOf { one: "an icon", all: "icons", most: SIGNS_MOST };
 }
 
 /// Whether `id` can be a launcher's ID: `BUNDLE/LAUNCHER`, or a word alone
@@ -443,11 +400,6 @@ fn names_a_screen(key: &str) -> bool {
 /// The picture `text` names.
 fn picture_of(text: &str) -> Option<Picture> {
     let plain = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
-    if let Some(color) = text.strip_prefix('#') {
-        let right = color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let color = right.then(|| u32::from_str_radix(color, 16).ok()).flatten();
-        return color.map(Picture::Color);
-    }
     if text.starts_with('/') {
         let right = text.len() <= PATH_MOST && !text.chars().any(char::is_control);
         return right.then(|| Picture::File(PathBuf::from(text)));
@@ -491,34 +443,34 @@ impl Reading<'_> {
         Some(pins)
     }
 
-    /// `value`, which is to be a list of the words of icons. A word that no
-    /// icon has yet is as good as one that has: it may be a later version's.
-    fn icons(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
-        let word = |text: &str| {
-            let letter =
-                |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-            !text.is_empty() && text.len() <= 32 && text.bytes().all(letter)
-        };
+    /// `value`, which is to be a list of tiles' names. One that is in it
+    /// twice shows once.
+    fn names(&mut self, key: &str, value: &Value, of: &NamesOf) -> Option<Vec<String>> {
+        let NamesOf { one, all, most } = of;
         let Some(list) = value.as_array() else {
-            self.complain(key, format_args!("is {value}, not a list of icons"));
+            self.complain(key, format_args!("is {value}, not a list of {all}"));
             return None;
         };
-        let mut icons: Vec<String> = Vec::new();
+        let plain = |name: &str| {
+            let fits = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
+            !name.is_empty() && name.len() <= NAME_MOST && name.bytes().all(fits)
+        };
+        let mut names: Vec<String> = Vec::new();
         for entry in list {
-            let Some(icon) = entry.as_str().filter(|icon| word(icon)) else {
-                self.complain(key, format_args!("has {entry}, not an icon such as \"volume\""));
+            let Some(name) = entry.as_str().filter(|name| plain(name)) else {
+                self.complain(key, format_args!("has {entry}, not {one} such as \"network\""));
                 continue;
             };
-            if icons.iter().any(|its| its == icon) {
+            if names.iter().any(|other| other == name) {
                 continue;
             }
-            if icons.len() == ICONS_MOST {
-                self.complain(key, format_args!("has more than {ICONS_MOST} icons"));
+            if names.len() == *most {
+                self.complain(key, format_args!("has more than {most} {all}"));
                 break;
             }
-            icons.push(icon.to_owned());
+            names.push(name.to_owned());
         }
-        Some(icons)
+        Some(names)
     }
 
     /// `value`, which is to be a screen's key.
@@ -540,43 +492,62 @@ impl Reading<'_> {
             self.complain(
                 key,
                 format_args!(
-                    "is {value}, not a picture's name such as \"twilight\", a file's whole path or \
-                     a color such as \"#1b3a5c\""
+                    "is {value}, not a picture's name such as \"twilight\" or a file's whole path"
                 ),
             );
         }
         picture
     }
 
-    /// `value`, which is to be a folder's whole path, or nothing for none.
-    fn folder(&mut self, key: &str, value: &Value) -> Option<Option<PathBuf>> {
-        if value.is_null() {
-            return Some(None);
-        }
-        let path = match value.as_str().and_then(picture_of) {
-            Some(Picture::File(path)) => Some(path),
-            _ => None,
-        };
-        if path.is_none() {
-            self.complain(key, format_args!("is {value}, not a folder's whole path or null"));
-        }
-        path.map(Some)
-    }
-
-    /// `value`, which is to be an object of desktops' numbers and the
-    /// picture of each, which is laid over `desktops`.
-    fn desktops(&mut self, key: &str, value: &Value, desktops: &mut BTreeMap<u32, Picture>) {
+    /// `value`, which is to be an object of screens' names and the list of
+    /// each one's desktops, which takes the place of the list in `screens`.
+    fn desktops(&mut self, key: &str, value: &Value, screens: &mut BTreeMap<String, Vec<String>>) {
         let Some(entries) = self.object(key, value) else { return };
-        for (number, value) in entries {
-            let Some(at) = number.parse().ok().filter(|at| (1..=DESKTOPS_MOST).contains(at)) else {
-                let range = format_args!("a desktop's number from 1 to {DESKTOPS_MOST}");
-                self.complain(key, format_args!("has an entry whose key is not {range}"));
+        for (screen, value) in entries {
+            if !names_a_screen(screen) {
+                self.complain(key, "has an entry whose key cannot be a screen's");
+                continue;
+            }
+            if screens.len() == SCREENS_MOST && !screens.contains_key(screen) {
+                self.complain(key, format_args!("has more than {SCREENS_MOST} screens"));
+                break;
+            }
+            let key = format!("{key}.{screen}");
+            let Some(list) = value.as_array() else {
+                self.complain(&key, "is not a list of desktops");
                 continue;
             };
-            if let Some(picture) = self.picture(&format!("{key}.{number}"), value) {
-                desktops.insert(at, picture);
+            if list.len() > DESKTOPS_MOST {
+                self.complain(&key, format_args!("has more than {DESKTOPS_MOST} desktops"));
+            }
+            let row = list.iter().take(DESKTOPS_MOST).enumerate();
+            let names = row.map(|(at, entry)| self.desktop(&format!("{key}.{at}"), entry));
+            screens.insert(screen.clone(), names.collect());
+        }
+    }
+
+    /// The name of the desktop `value`, which is to be an object; empty for
+    /// one that has none or a wrong one.
+    fn desktop(&mut self, key: &str, value: &Value) -> String {
+        let mut name = String::new();
+        for (within, value) in self.object(key, value).into_iter().flatten() {
+            let key = format!("{key}.{within}");
+            if within != "name" {
+                self.complain(&key, "is not a setting the desktop knows");
+                continue;
+            }
+            let right = |name: &&str| {
+                name.len() <= DESKTOP_NAME_MOST && !name.chars().any(char::is_control)
+            };
+            match value.as_str().filter(right) {
+                Some(read) => read.clone_into(&mut name),
+                None => self.complain(
+                    &key,
+                    format_args!("is {value}, not a name of at most {DESKTOP_NAME_MOST} bytes"),
+                ),
             }
         }
+        name
     }
 
     /// `value`, which is to be an object of screens' keys and what each
@@ -605,11 +576,21 @@ impl Reading<'_> {
                 match within.as_str() {
                     "picture" => set.picture = self.picture(&key, value).or(set.picture.take()),
                     "fit" => set.fit = self.word(&key, value, &Fit::WORDS).or(set.fit),
-                    "desktops" => self.desktops(&key, value, &mut set.desktops),
                     _ => self.complain(&key, "is not a setting the desktop knows"),
                 }
             }
         }
+    }
+}
+
+impl Laid for Desktop {
+    const SYSTEM: &'static str = SYSTEM;
+    const KEYS: &'static [(&'static str, Lay<Desktop>)] = KEYS;
+    const KNOWN_BY: &'static str = "the desktop";
+    const EXAMPLE: &'static str = "wallpaper.picture";
+
+    fn fixed(&mut self) -> &mut BTreeSet<String> {
+        &mut self.fixed
     }
 }
 
@@ -619,49 +600,7 @@ impl Desktop {
     /// Returns what is wrong in the text, a line for each thing; a key
     /// that is wrong stays as it was, and so does one that is fixed.
     pub fn lay(&mut self, file: &str, text: &str, whose: Whose) -> Vec<String> {
-        let root = match object_of(file, text) {
-            Ok(root) => root,
-            Err(why) => return vec![why],
-        };
-        let mut reading = Reading::new(file);
-        for (key, value) in &root {
-            if key == "fixed" {
-                self.lay_fixed(&mut reading, value, whose);
-                continue;
-            }
-            // A group's keys are in it; a key by itself is at the root.
-            if is_key(key) {
-                self.lay_key(&mut reading, key, value, whose);
-                continue;
-            }
-            let Some(group) = reading.object(key, value) else { continue };
-            for (within, value) in group {
-                self.lay_key(&mut reading, &format!("{key}.{within}"), value, whose);
-            }
-        }
-        reading.into_wrong()
-    }
-
-    /// Lays `value` over the key `key`.
-    fn lay_key(&mut self, reading: &mut Reading<'_>, key: &str, value: &Value, whose: Whose) {
-        let Some((_, lay)) = KEYS.iter().find(|(name, _)| *name == key) else {
-            reading.complain(key, "is not a setting the desktop knows");
-            return;
-        };
-        if whose == Whose::Person && self.is_fixed(key) {
-            reading.complain(key, format_args!("is fixed in {SYSTEM}, and stays as it is there"));
-            return;
-        }
-        lay(self, reading, key, value);
-    }
-
-    /// Lays `value`, a file's list of the keys that are fixed.
-    fn lay_fixed(&mut self, reading: &mut Reading<'_>, value: &Value, whose: Whose) {
-        if whose == Whose::Person {
-            reading.complain("fixed", format_args!("counts in {SYSTEM} alone"));
-            return;
-        }
-        self.fixed.extend(reading.fixed(value, is_key, "wallpaper.picture"));
+        laid::lay(self, file, text, whose)
     }
 
     /// Whether the system's file fixes the key `key`, such as
@@ -675,19 +614,7 @@ impl Desktop {
     /// `personal` laid over them, and what is wrong in the two. A file
     /// that is not there is not wrong.
     pub fn read(system: &Path, personal: Option<&Path>) -> (Desktop, Vec<String>) {
-        let mut desktop = Desktop::default();
-        let mut wrong = Vec::new();
-        let files = [(Some(system), Whose::System), (personal, Whose::Person)];
-        for (file, whose) in files {
-            let Some(file) = file else { continue };
-            let name = file.display().to_string();
-            match read(file) {
-                Ok(None) => {}
-                Ok(Some(text)) => wrong.extend(desktop.lay(&name, &text, whose)),
-                Err(error) => wrong.push(format!("{name}: {error}")),
-            }
-        }
-        (desktop, wrong)
+        laid::read_both(system, personal)
     }
 }
 
@@ -739,9 +666,7 @@ mod tests {
             show_pinned: true,
             show_recent: true,
             show_all: false,
-            show_person: true,
             power_button: PowerButton::Sleep,
-            places: Places::default(),
         };
         assert_eq!(desktop.super_menu, menu);
         let wallpaper = &desktop.wallpaper;
@@ -751,16 +676,9 @@ mod tests {
         let named = |name: &str| Some(Picture::Named(name.into()));
         assert_eq!(
             of("DEL U2720Q"),
-            ScreenWallpaper {
-                picture: named("dusk"),
-                fit: Some(Fit::Center),
-                ..ScreenWallpaper::default()
-            }
+            ScreenWallpaper { picture: named("dusk"), fit: Some(Fit::Center) }
         );
-        assert_eq!(
-            of("virtio0/0"),
-            ScreenWallpaper { picture: named("fog"), ..ScreenWallpaper::default() }
-        );
+        assert_eq!(of("virtio0/0"), ScreenWallpaper { picture: named("fog"), fit: None });
     }
 
     #[test]
@@ -789,7 +707,7 @@ mod tests {
                 "person: `wallpaper.fit` is \"zoom\", not \"fill\", \"fit\", \"stretch\", \
                  \"center\" or \"tile\"",
                 "person: `wallpaper.picture` is \"../sea.jpg\", not a picture's name such as \
-                 \"twilight\", a file's whole path or a color such as \"#1b3a5c\"",
+                 \"twilight\" or a file's whole path",
                 "person: `wallpaper.screens` has an entry whose key cannot be a screen's",
                 "person: `wallpaper.screens.a` is not an object",
                 "person: `wallpaper.screens.b.fit` is \"no\", not \"fill\", \"fit\", \"stretch\", \
@@ -801,6 +719,33 @@ mod tests {
         assert_eq!(desktop.taskbar.pinned, ["terminal"]);
         assert_eq!((desktop.wallpaper.fit, desktop.wallpaper.span), (Fit::Fit, true));
         assert_eq!(desktop.super_menu, Desktop::default().super_menu);
+    }
+
+    #[test]
+    fn a_screen_s_desktops_are_read_by_their_places_and_the_person_s_list_wins() {
+        let (desktop, wrong) = laid(
+            r#"{"desktops": {"DP-1": [{"name": "Mail"}], "DP-2": [{"name": "Play"}]}}"#,
+            r#"{"desktops": {"DP-1": [{"name": "Work"}, {}, {"name": "Music"}]}}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(desktop.desktops["DP-1"], ["Work", "", "Music"]);
+        assert_eq!(desktop.desktops["DP-2"], ["Play"]);
+    }
+
+    #[test]
+    fn a_wrong_desktop_is_said_and_keeps_its_place() {
+        let long = "x".repeat(DESKTOP_NAME_MOST + 1);
+        let text = serde_json::json!({ "desktops": {
+            "": [], "a": 3, "b": [3, {"name": long}, {"name": 1, "color": 2}, {"name": "c"}],
+        } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        assert_eq!(desktop.desktops["b"], ["", "", "", "c"]);
+        assert_eq!(wrong.len(), 6, "{wrong:?}");
+        assert!(!desktop.desktops.contains_key("a"));
+        let row = vec![serde_json::json!({}); DESKTOPS_MOST + 1];
+        let text = serde_json::json!({ "desktops": { "a": row } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.desktops["a"].len(), wrong.len()), (DESKTOPS_MOST, 1));
     }
 
     #[test]
@@ -830,30 +775,57 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_icon_no_version_here_knows_is_kept_and_passed_over() {
-        let person = r#"{"taskbar": {"hidden_icons": ["volume", "bell", "volume", "N o", 3]}}"#;
-        let (desktop, wrong) = laid("{}", person);
-        assert_eq!(desktop.taskbar.hidden_icons, ["volume", "bell"]);
-        assert_eq!(wrong.len(), 2, "{wrong:?}");
-        let hidden = AreaIcon::WORDS.map(|(_, icon)| desktop.taskbar.hides(icon));
-        assert_eq!(hidden, [false, true, false]);
-        assert!(AreaIcon::WORDS.iter().all(|(word, icon)| *word == icon.word()));
+    fn with_no_icons_key_settings_and_terminal_stand_on_the_grid_of_the_main_screen() {
+        let icons = Desktop::default().icons;
+        let launchers: Vec<_> = icons.items.iter().map(|item| item.launcher.as_str()).collect();
+        assert_eq!(launchers, ["settings", "terminal"]);
+        assert!(icons.show && icons.grid && !icons.arrange && !icons.one_press);
+        assert_eq!((icons.size, icons.sort, icons.screens), (48, Sort::None, IconScreens::Main));
     }
 
-    /// The page's list of the keys is this file's table.
     #[test]
-    fn the_keys_are_those_of_desktop_json_5() {
-        let page = include_str!("../../../../docs/man/desktop.json.5.scd");
-        // A key's own lines begin with its name between stars; keys that
-        // belong together share a line.
-        let terms = page.lines().filter(|line| line.starts_with('*') && line.ends_with('*'));
-        let names = terms.flat_map(|line| line.split(", ")).map(|name| name.trim_matches('*'));
-        let ours = |name: &&str| {
-            let group = |key: &str| key.split('.').next().map(str::to_owned);
-            *name != "fixed" && Desktop::keys().any(|key| group(key) == group(name))
+    fn an_icon_is_a_launcher_alone_or_with_a_name_and_a_place_that_may_lie_between_cells() {
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"icons": {"items": ["help", {"launcher": "terminal", "name": "Shell", "at": [1, 2.5]},
+                "help"], "size": 96, "sort": "kind", "screens": "all", "show": false,
+                "grid": false, "arrange": true, "one_press": true}}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        let icons = desktop.icons;
+        let shell = Item {
+            launcher: "terminal".into(),
+            name: Some("Shell".into()),
+            at: Some(At::new(1.0, 2.5)),
         };
-        let documented: BTreeSet<&str> = names.filter(ours).collect();
-        assert_eq!(documented, Desktop::keys().collect());
+        assert_eq!(icons.items, [Item::new("help"), shell.clone()]);
+        assert_eq!(
+            shell.value(),
+            serde_json::json!({ "launcher": "terminal", "name": "Shell", "at": [1, 2.5] })
+        );
+        assert_eq!((icons.size, icons.sort, icons.screens), (96, Sort::Kind, IconScreens::All));
+        assert!(!icons.show && !icons.grid && icons.arrange && icons.one_press);
+    }
+
+    #[test]
+    fn a_wrong_icon_is_said_and_the_others_stand() {
+        let long = "x".repeat(ICON_NAME_MOST + 1);
+        let text = serde_json::json!({ "icons": { "size": 31, "items": [
+            "a b", 3, {"name": "n"}, {"launcher": "a/x", "name": long, "at": [1], "glow": 1},
+            {"launcher": "b/x", "name": "a\nb", "at": [-1, 0]}, "c/x",
+        ] } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        let items = desktop.icons.items;
+        assert_eq!(items, [Item::new("a/x"), Item::new("b/x"), Item::new("c/x")]);
+        assert_eq!((wrong.len(), desktop.icons.size), (9, 48), "{wrong:#?}");
+    }
+
+    #[test]
+    fn there_are_no_more_icons_than_their_most() {
+        let ids: Vec<String> = (0..=ICONS_MOST).map(|at| format!("a/{at}")).collect();
+        let text = serde_json::json!({ "icons": { "items": ids } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.icons.items.len(), wrong.len()), (ICONS_MOST, 1));
     }
 
     #[test]
@@ -880,6 +852,42 @@ mod tests {
     }
 
     #[test]
+    fn the_tiles_keep_names_that_are_not_known_and_the_week_numbers_are_off() {
+        let built = Desktop::default();
+        assert_eq!(built.center.tiles, TILES);
+        assert!(!built.clock.week_numbers);
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"center": {"tiles": ["network", "later-one", "network", "No", 3]},
+                "clock": {"week_numbers": true}}"#,
+        );
+        assert_eq!(desktop.center.tiles, ["network", "later-one"]);
+        assert!(desktop.clock.week_numbers);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+    }
+
+    #[test]
+    fn the_taskbar_has_every_sign_and_the_date_until_the_person_hides_them() {
+        let built = Desktop::default().taskbar;
+        assert_eq!((built.hidden_icons, built.date, built.seconds), (vec![], true, false));
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"taskbar": {"hidden_icons": ["battery", "later-one", "battery", 3],
+                "date": false, "seconds": true}}"#,
+        );
+        let taskbar = desktop.taskbar;
+        assert_eq!(taskbar.hidden_icons, ["battery", "later-one"]);
+        assert!(!taskbar.date && taskbar.seconds);
+        assert_eq!(
+            wrong,
+            ["person: `taskbar.hidden_icons` has 3, not an icon such as \"network\""]
+        );
+        let most: Vec<String> = (0..=SIGNS_MOST).map(|at| "a".repeat(at + 1)).collect();
+        let text = serde_json::json!({ "taskbar": { "hidden_icons": most } }).to_string();
+        assert_eq!(laid("{}", &text).0.taskbar.hidden_icons.len(), SIGNS_MOST);
+    }
+
+    #[test]
     fn both_files_are_read_and_one_that_cannot_be_is_named() {
         let folder = std::env::temp_dir().join(format!("desktop-json-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
@@ -901,12 +909,12 @@ mod tests {
 
     #[test]
     fn a_key_no_version_here_knows_stays_when_another_is_changed() {
-        let before = r#"{"taskbar": {"glow": "top"}, "wallpaper": {"fit": "fit"}}"#;
+        let before = r#"{"taskbar": {"edge": "top"}, "wallpaper": {"fit": "fit"}}"#;
         let fit = Value::from("tile");
         let after = crate::with(Some(before), &["wallpaper"], "fit", &fit).unwrap();
         assert_eq!(after.trim_end(), before.replace("\"fit\"}", "\"tile\"}"));
         let (desktop, wrong) = laid("{}", &after);
-        assert_eq!(wrong, ["person: `taskbar.glow` is not a setting the desktop knows"]);
+        assert_eq!(wrong, ["person: `taskbar.edge` is not a setting the desktop knows"]);
         assert_eq!(desktop.wallpaper.fit, Fit::Tile);
     }
 }

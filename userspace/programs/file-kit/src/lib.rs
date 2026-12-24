@@ -30,7 +30,6 @@
 mod bell;
 pub mod drag;
 pub mod drives;
-mod following;
 pub mod kinds;
 pub mod language;
 pub mod lately;

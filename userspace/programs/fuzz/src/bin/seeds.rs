@@ -786,27 +786,6 @@ fn main() {
 
     for (name, text) in [
         (
-            "every-key",
-            r#"{"name": "Backup photos", "summary": "Copies them", "command": ["./b.sh", "a b"],
-                "folder": "/users/ana", "icon": "backup", "keywords": ["pictures"], "terminal": true}"#,
-        ),
-        ("least", r#"{"name": "A", "command": ["a"]}"#),
-        (
-            "mistakes",
-            r#"{"name": "A", "command": ["a"], "icon": "../a", "terminal": 1, "keywords": [2], "x": {}}"#,
-        ),
-        ("no-command", r#"{"name": "A", "command": []}"#),
-        ("folder", r#"{"name": "A", "command": ["a"], "folder": "here"}"#),
-        ("no-object", r#"["a"]"#),
-        ("cut", r#"{"name": "A", "comm"#),
-        ("command", "/users/ana\0./b.sh\0a b\0"),
-        ("home", "\0network\0show\0"),
-    ] {
-        put("own-launcher", name, text.as_bytes());
-    }
-
-    for (name, text) in [
-        (
             "list",
             "launcher\torg.dukovo.mosaic/main\tme\tlisted\twindow\tupdate\t1.0.0\tDukovo catalog\t\
              icons/mosaic.svg\tMine Mosaic\tClear the board without a guess\nkeyword\tmines\n\
@@ -828,6 +807,24 @@ fn main() {
         ),
     ] {
         put("launchers", name, text.as_bytes());
+    }
+
+    // notification-lines: how many bytes come at a time, then lines, one of
+    // them with a picture after it.
+    for (name, lines) in [
+        (
+            "send",
+            &b"\x07{\"ask\":\"send\",\"title\":\"Build done\",\"body\":\"In 4 minutes\",\"key\":\"build\",\
+               \"actions\":[{\"id\":\"log\",\"label\":\"Show the log\"}],\"progress\":{\"percent\":40}}\n"[..],
+        ),
+        (
+            "picture",
+            b"\x20{\"ask\":\"send\",\"title\":\"A picture\",\"picture\":{\"kind\":\"png\",\"bytes\":8}}\n\
+              \x89PNG\r\n\x1a\n{\"ask\":\"withdraw\",\"key\":\"build\"}\n",
+        ),
+        ("list", b"\xff{\"ask\":\"list\"}\n{\"ask\":\"answers\"}\n"),
+    ] {
+        put("notification-lines", name, lines);
     }
 
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each

@@ -229,8 +229,6 @@ pub struct Panel {
     pub line: Colour,
     /// The line between groups of lines.
     pub rule: Colour,
-    /// The width of the window menu.
-    pub menu_width: i32,
     /// The width of the list of windows.
     pub list_width: i32,
     /// The radius of its corners.
@@ -277,11 +275,29 @@ pub struct Panel {
     pub shadow_rows: i32,
     /// The shadow.
     pub shadow: Colour,
-    /// The fill of a division the pointer is not on, and the line
-    /// around it.
+    /// The ground of a picture of a window, and the line around it.
     pub target: Colour,
     /// See [`Panel::target`].
     pub target_line: Colour,
+    /// The zones in the pictures of layouts.
+    pub zone: Zone,
+}
+
+/// The colours of the picture of a layout: its plate, and the zones on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Zone {
+    /// The plate the zones of one layout stand on.
+    pub plate: Colour,
+    /// The fill of a zone, and the line around it.
+    pub fill: Fill,
+    /// See [`Zone::fill`].
+    pub line: Colour,
+    /// The fill of the zone the pointer or the keys are on, and the line
+    /// around it.
+    pub lit: Fill,
+    /// See [`Zone::lit`].
+    pub lit_line: Colour,
 }
 
 /// The sizes and colours of a banner, which shows a notification over
@@ -984,6 +1000,10 @@ const APP: &str = "app";
 /// ([`Theme::bar_tone`]).
 pub const ORDINARY_ROWS: i32 = 480;
 
+/// The size of the body text, in 10ths of a pixel, for which the lengths
+/// of the boxes that grow with the text are given ([`Theme::points`]).
+const ORDINARY_BODY: i32 = 135;
+
 /// The table laid over a scheme's `elevated` when the window colour is
 /// near its own.
 const ALTERNATE: &str = "elevated-alternate";
@@ -1391,7 +1411,6 @@ impl Panel {
     const fn scaled(self, by: By) -> Panel {
         Panel {
             fill: self.fill.scaled(by),
-            menu_width: by.of(self.menu_width),
             list_width: by.of(self.list_width),
             radius: by.of(self.radius),
             padding: by.of(self.padding),
@@ -1476,6 +1495,12 @@ impl Theme {
     #[must_use]
     pub fn zoomed(self, zoom: Zoom) -> Theme {
         if zoom.is_one() { self } else { self.scaled(zoom.by()) }
+    }
+
+    /// `points` of a box that is laid out for the ordinary size of the
+    /// text, as long as they are beside this theme's text.
+    pub(crate) fn points(&self, points: i32) -> i32 {
+        (points * self.text.body + ORDINARY_BODY / 2) / ORDINARY_BODY
     }
 
     /// The theme with every length and every text's size as much
@@ -1591,7 +1616,6 @@ impl Theme {
             ("top-edge", self.top_edge, 0, self.bar),
             ("drag-strip", self.drag_strip, 0, 1024),
             ("lightness", i32::from(self.lightness), 0, 100),
-            ("panel.menu-width", self.panel.menu_width, 120, 2048),
             ("panel.list-width", self.panel.list_width, 120, 2048),
             ("panel.row", self.panel.row, 12, 128),
             ("panel.radius", self.panel.radius, 0, 32),
@@ -1874,7 +1898,7 @@ mod tests {
         // Every size is the dark scheme's.
         assert_eq!((light.border, light.bar, light.radius), (dark.border, dark.bar, dark.radius));
         assert_eq!(light.button_widths, dark.button_widths);
-        assert_eq!(light.panel.menu_width, dark.panel.menu_width);
+        assert_eq!(light.panel.list_width, dark.panel.list_width);
         assert_eq!(light.banner.padding, dark.banner.padding);
         // The colours are its own: a pale frame, dark words and marks,
         // a dark blue outline, and a close button as red as ever.

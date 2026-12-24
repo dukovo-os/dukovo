@@ -398,6 +398,24 @@ fn a_line_is_drawn_under_the_underlined_letters_alone() {
     assert!((15..25).contains(&to.0), "to the end of the second, not {}", to.0);
 }
 
+#[test]
+fn what_a_message_is_filled_in_with_has_a_color_of_its_own() {
+    let words = || {
+        let to = Text::message_in("test-to", "test-to = HH { $to }\n").arg("to", "HH");
+        text(to).style(TextStyle::body().size(30.0))
+    };
+    let view = col![words().filled_in(Token::Bad)];
+    let mut windows = [col![words()], view].map(|view| shown_in(env(), &view, 160.0, 50.0));
+    let [plain, colored] = windows.each_mut().map(|window| pixels(window, 160, 50));
+    let changed: Vec<u16> = (0..160)
+        .filter(|&x| (0..50).any(|y| pixel(&plain, 160, x, y) != pixel(&colored, 160, x, y)))
+        .collect();
+    // The second word alone: the first ends well before the middle.
+    assert!(changed[0] > 45, "from {}", changed[0]);
+    let bad = token(Resolved::built_in(), "bad");
+    assert!((0..160).any(|x| (0..50).any(|y| near(pixel(&colored, 160, x, y), bad))));
+}
+
 // Images.
 
 pub(crate) fn picture(width: u16, height: u16) -> Image {
@@ -763,17 +781,6 @@ fn a_buttons_content_is_read_as_its_value_and_not_as_nodes_of_its_own() {
     );
     let size = place(&window, &[0]).size;
     assert_eq!(size.height, 24.0);
-}
-
-#[test]
-fn a_button_that_shows_and_hides_something_says_whether_it_shows() {
-    let view = col![button(Cmd::Save).expanded(true), button(Cmd::Save).expanded(false)];
-    let mut window = shown(&col![view, button(Cmd::Save)]);
-    let found = nodes(&mut window);
-    assert!(found[0].node.has_state(State::Expanded));
-    assert!(found[1].node.has_state(State::Collapsed));
-    let plain = &found[2].node;
-    assert!(!plain.has_state(State::Expanded) && !plain.has_state(State::Collapsed));
 }
 
 // Toggles.

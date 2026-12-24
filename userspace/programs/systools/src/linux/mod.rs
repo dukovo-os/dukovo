@@ -42,7 +42,6 @@ use crate::args::{Arg, Args};
 use crate::bundled;
 use crate::bundles::app_data::{Folder, Folders};
 use crate::bundles::folder::Dir;
-use crate::bundles::guarded::{self, Guarded};
 use crate::bundles::protocol::Find;
 use crate::bundles::run::{self, Given, Sealed, Target};
 use crate::bundles::started;
@@ -273,18 +272,6 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
     let private = private::Private::make(run.private, uid, std::process::id()).map_err(refused)?;
     let etc = write_etc(&private, &run.user, &home_env, &home)?;
     let network = network(&run.given);
-    // A bundle's program, unless the person lets it reach what they do.
-    let guarded = if run.bundle.is_some() && !run.your_home {
-        if run.whole_home {
-            guarded::make_folders(&home);
-        }
-        for why in guarded::leave_one_name(&home) {
-            eprintln!("linux: the program may change this file by its other name: {why}");
-        }
-        Guarded::of(&home)
-    } else {
-        Guarded::NONE
-    };
 
     let facts = Facts {
         program: run.program.real.clone(),
@@ -307,7 +294,6 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         network,
         allow: run.allow,
         allow_write: run.allow_write,
-        guarded,
         whole_home: run.whole_home,
     };
     let mut view = facts.plan(&[]).map_err(refused)?;
@@ -505,7 +491,6 @@ struct Facts {
     network: Vec<String>,
     allow: Vec<String>,
     allow_write: Vec<String>,
-    guarded: Guarded,
     whole_home: bool,
 }
 
@@ -532,7 +517,6 @@ impl Facts {
             allow: &self.allow,
             allow_write: &self.allow_write,
             asked,
-            guarded: &self.guarded,
             whole_home: self.whole_home,
         })
     }

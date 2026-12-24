@@ -38,6 +38,18 @@ pub(crate) enum Check {
     Mark(bool),
     /// A dot when it is the choice made.
     Radio(bool),
+    /// Its command's icon alone, in a row with those beside it that are so
+    /// too. The label is its tooltip.
+    Tile,
+}
+
+/// What a submenu shows before its label.
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    /// The system's icon of this name.
+    Icon(&'static str),
+    /// This picture.
+    Picture(Image),
 }
 
 /// The standard menus (`menu::file!` and the rest).
@@ -70,13 +82,14 @@ impl Group {
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    /// `keys` shows in place of the command's shortcut.
+    /// `keys` are those that do the same where the menu is, for a command
+    /// that has none of its own.
     Command {
         act: Act,
         label: Option<Text>,
         check: Check,
+        keys: Option<&'static str>,
         state: Option<CommandState>,
-        keys: Option<Rc<str>>,
     },
     /// A standard command, which goes to the nearest offer. `state` and
     /// `label` are what the window answered; none while it is not asked.
@@ -86,10 +99,12 @@ pub(crate) enum Spec {
     Group { group: Group, extra: Vec<Spec> },
     /// A line between groups of items.
     Separator,
+    /// What the items below it are about.
+    Heading(Text),
     /// A submenu built with its menu.
-    Submenu { label: Text, items: Rc<Vec<Spec>> },
+    Submenu { label: Text, mark: Option<Mark>, items: Rc<Vec<Spec>> },
     /// A submenu built when it opens.
-    Lazy { label: Text, source: Rc<dyn MenuSource> },
+    Lazy { label: Text, mark: Option<Mark>, source: Rc<dyn MenuSource> },
     /// Show Details, which a context menu holds for an element with a
     /// hover card (section 20.2): the window answers with the path of the
     /// element, or drops the item when it has no card.
@@ -106,8 +121,13 @@ impl Spec {
             Spec::Details { path } => path.is_none(),
             Spec::Group { .. } => true,
             Spec::Submenu { items, .. } => items.iter().any(Spec::unresolved),
-            Spec::Separator | Spec::Lazy { .. } => false,
+            Spec::Separator | Spec::Heading(_) | Spec::Lazy { .. } => false,
         }
+    }
+
+    /// Whether it shows its icon alone, in a row with those beside it.
+    pub(crate) fn is_tile(&self) -> bool {
+        matches!(self, Spec::Command { check: Check::Tile, .. })
     }
 
     /// The commands the entry and what it holds send, for the element that
@@ -117,7 +137,11 @@ impl Spec {
             Spec::Command { act, .. } => into.push(act.clone()),
             Spec::Submenu { items, .. } => items.iter().for_each(|spec| spec.acts(into)),
             Spec::Group { extra, .. } => extra.iter().for_each(|spec| spec.acts(into)),
-            Spec::Standard { .. } | Spec::Details { .. } | Spec::Separator | Spec::Lazy { .. } => {}
+            Spec::Standard { .. }
+            | Spec::Details { .. }
+            | Spec::Separator
+            | Spec::Heading(_)
+            | Spec::Lazy { .. } => {}
         }
     }
 
@@ -131,7 +155,9 @@ impl Spec {
             Spec::Standard { standard, label, .. } => label.clone().unwrap_or_else(|| {
                 t.format(&label_message(standard as &dyn crate::command::AnyCommand))
             }),
-            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => t.format(label),
+            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } | Spec::Heading(label) => {
+                t.format(label)
+            }
             Spec::Details { .. } => t.format(&Text::message("dukui-menu-show-details")),
             Spec::Group { .. } | Spec::Separator => String::new(),
         }
@@ -175,6 +201,8 @@ pub(crate) struct Link {
     origin: Rc<RefCell<Vec<usize>>>,
     /// The letters typed since the last pause, and when the last came.
     typed: RefCell<(String, Duration)>,
+    /// The item of this menu the pointer is on, and when it came there.
+    pointed: Cell<Option<(usize, Duration)>>,
 }
 
 impl Link {
@@ -186,6 +214,7 @@ impl Link {
             owner: Rc::default(),
             origin: Rc::default(),
             typed: RefCell::default(),
+            pointed: Cell::default(),
         })
     }
 
@@ -197,6 +226,7 @@ impl Link {
             owner: Rc::clone(&parent.owner),
             origin: Rc::clone(&parent.origin),
             typed: RefCell::default(),
+            pointed: Cell::default(),
         })
     }
 
@@ -216,6 +246,43 @@ impl Link {
         if let Some(parent) = &self.parent {
             parent.close_all();
         }
+    }
+
+    /// Notes that the pointer moves on the item `index` of this menu at
+    /// `now`.
+    pub(crate) fn point(&self, index: usize, now: Duration) {
+        self.enter();
+        if self.pointed().is_none_or(|(on, _)| on != index) {
+            self.pointed.set(Some((index, now)));
+        }
+    }
+
+    /// Notes that the pointer is in this menu. The items of the menus it
+    /// hangs from that the pointer crossed on its way here are left, so none
+    /// of them closes this menu.
+    pub(crate) fn enter(&self) {
+        let mut above = self.parent.as_ref();
+        while let Some(link) = above {
+            link.pointed.set(None);
+            above = link.parent.as_ref();
+        }
+    }
+
+    /// Notes that the pointer is not on the item `index` any more.
+    pub(crate) fn leave(&self, index: usize) {
+        if self.pointed().is_some_and(|(on, _)| on == index) {
+            self.forget();
+        }
+    }
+
+    /// Forgets which item the pointer is on, until it moves.
+    pub(crate) fn forget(&self) {
+        self.pointed.set(None);
+    }
+
+    /// The item of this menu the pointer is on, and since when.
+    pub(crate) fn pointed(&self) -> Option<(usize, Duration)> {
+        self.pointed.get()
     }
 
     /// Notes the component whose methods build the chain's lazy menus.

@@ -56,6 +56,11 @@ aer 112
 aml-off 30
 ansible 121
 app-data 559
+atlas-drives 260
+atlas-files 420
+atlas-small 240
+atlas-troubles 300
+atlas-unlock 220
 audio-cd 60
 audio-usb 66
 audio-virtio 64
@@ -129,16 +134,18 @@ crash-log-bios 37
 crash-log-uefi 37
 crontab 480
 desktop-apps 76
-desktop-files 110
 desktop-games 88
+desktop-glance 360
 desktop-more-games 100
+desktop-notify 300
 desktop-reader 69
 desktop-restart 45
+desktop-picture 300
+desktop-quick 300
+desktop-usb 300
 desktop-session 109
 desktop-start 300
 desktop-terminal 75
-# An estimate, not measured: two boots, the second with two sign-ins.
-desktop-yours 170
 developer-tools 240
 dhcp 25
 dirty-limit 68

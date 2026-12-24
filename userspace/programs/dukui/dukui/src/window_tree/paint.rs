@@ -35,7 +35,7 @@ use super::motion::{self, MotionBook};
 use super::pass::overflow;
 use crate::controls::look::data_color;
 use crate::reconcile::Retained;
-use crate::render::{ElementLayer, Painter, ScrollLayer};
+use crate::render::{ElementLayer, Lift, Painter, ScrollLayer};
 use crate::style::Outline;
 use crate::widget::PaintCx;
 
@@ -59,9 +59,35 @@ pub(crate) struct PaintWalk<'e> {
     /// the window's draw so and nothing above moves, fades, turns or cuts
     /// them.
     pub(crate) elements: Option<&'e Lifting>,
+    /// Where a list puts what it draws over its rows, which are in a layer
+    /// over the window's scene ([`PaintCx::paint_over`]).
+    pub(crate) over: Option<&'e RefCell<Vec<ElementLayer>>>,
     /// What moving elements show at the time the window is drawn for,
     /// and the elements leaving.
     pub(crate) motion: &'e MotionBook,
+    /// How far down the window lies over its own frame, in logical pixels.
+    pub(crate) over_frame: f64,
+    /// Whether an item in which nothing changed may draw again what it drew
+    /// before ([`super::drawings`]).
+    pub(crate) repeats: bool,
+}
+
+impl PaintWalk<'_> {
+    /// How many layers were made so far, of each kind.
+    pub(super) fn layers_made(&self) -> [usize; 3] {
+        [
+            self.layers.map_or(0, |layers| layers.borrow().len()),
+            self.elements.map_or(0, |elements| elements.layers.borrow().len()),
+            self.over.map_or(0, |over| over.borrow().len()),
+        ]
+    }
+
+    /// Counts `place` as drawn, for the elements lifted before it.
+    pub(super) fn passed(&self, place: Rect) {
+        if let Some(elements) = self.elements {
+            elements.drawn(place);
+        }
+    }
 }
 
 /// The elements one paint lifts into layers of their own, and where the
@@ -143,9 +169,7 @@ pub(crate) fn paint_node(
     if lift(walk, node, around) {
         return;
     }
-    if let Some(elements) = walk.elements {
-        elements.drawn(node.place);
-    }
+    walk.passed(node.place);
     let transform = motion::transform(node, walk.motion.now);
     let flat = transform.is_some()
         || motion::opacity(node, walk.motion.now).is_some()
@@ -188,7 +212,7 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
         None => {
             let mut scene = Scene::new(scale);
             let mut layer = Painter::new(&mut scene, Rect::new(Point::default(), area));
-            let inside = PaintWalk { layers: None, elements: None, ..*walk };
+            let inside = PaintWalk { layers: None, elements: None, over: None, ..*walk };
             let to_corner =
                 dukui_render::geometry::Transform::translate(Vector::new(-origin.x, -origin.y));
             layer.transform(to_corner, |layer| framed(&inside, node, layer, around));
@@ -218,6 +242,39 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
     let from = elements.later.borrow().len();
     elements.layers.borrow_mut().push((layer, now.union(&rest), from));
     true
+}
+
+/// Set in the serial of a layer that no moving element was lifted into, as
+/// the window's own overlay's and those over a list's rows.
+pub(crate) const OVER: u64 = 1 << 63;
+
+/// A layer that stays where it is, over the first `after` scroll layers:
+/// what `draw` draws within `area` of the window.
+pub(crate) fn still_layer(
+    scale: f64,
+    serial: u64,
+    after: usize,
+    area: Rect,
+    draw: impl FnOnce(&mut Painter<'_>),
+) -> ElementLayer {
+    // The corner on a whole device pixel, as a lifted element's is.
+    let corner = ((area.left() * scale).floor(), (area.top() * scale).floor());
+    let origin = Point::new(corner.0 / scale, corner.1 / scale);
+    let size = Size::new(area.right() - origin.x, area.bottom() - origin.y);
+    let mut scene = Scene::new(scale);
+    let mut layer = Painter::new(&mut scene, Rect::new(Point::default(), size));
+    let to_corner = dukui_render::geometry::Transform::translate(Vector::new(-origin.x, -origin.y));
+    layer.transform(to_corner, draw);
+    let still = |rest| Lift { rest, moving: None };
+    ElementLayer {
+        serial: serial | OVER,
+        after,
+        scene: Arc::new(scene),
+        corner,
+        size: (side(size.width * scale), side(size.height * scale)),
+        anchor: (0.0, 0.0),
+        lifts: [still(corner.0), still(corner.1), still(1.0), still(1.0), still(0.0)],
+    }
 }
 
 /// How far beyond its place `node` draws, in logical pixels: its focus
@@ -362,8 +419,12 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
 const GLASS_ALPHA: f32 = 0.55;
 
 /// Fills `place` with the pane's color: translucent over the window's
-/// glass, solid when the person reduces transparency.
+/// glass, solid when the person reduces transparency. Where the window
+/// server draws the frame under it, the frame is its ground.
 fn draw_glass(walk: &PaintWalk<'_>, painter: &mut Painter<'_>, place: Rect, tokens: &Resolved) {
+    if place.top() < walk.over_frame {
+        return;
+    }
     let pane = color_named(tokens, Token::Pane.name());
     let ground = if walk.env.reduce_transparency {
         pane.with_alpha(1.0)

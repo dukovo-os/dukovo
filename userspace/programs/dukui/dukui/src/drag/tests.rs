@@ -10,6 +10,7 @@ use crate::layout::Point;
 
 fn landed() -> Landed {
     Landed {
+        asks: false,
         place: PlaceAny::default(),
         operation: DropOperation::Copy,
         point: Point::new(1.0, 2.0),

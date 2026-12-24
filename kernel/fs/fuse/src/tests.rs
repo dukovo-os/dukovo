@@ -85,6 +85,9 @@ struct Mem {
     /// gives: 0 for those that change at any time, as linuxd's of a
     /// process's files.
     kept_for: u64,
+    /// The error to answer `RENAME2` with, as a program that cannot tell
+    /// whether a name is there does.
+    no_rename_new: Option<i32>,
 }
 
 fn attr(id: u64, n: &MemNode) -> Attr {
@@ -288,6 +291,22 @@ impl Mem {
                 self.nodes.get_mut(&to_dir).unwrap().children.insert(to, child);
                 Ok(Vec::new())
             }
+            op::RENAME2 => {
+                if let Some(errno) = self.no_rename_new {
+                    return Some(Err(errno));
+                }
+                let to_dir = r.u64().unwrap();
+                assert_eq!(r.u32().unwrap(), abi::RENAME_NOREPLACE);
+                assert_eq!(r.u32().unwrap(), 0);
+                let from = name(&mut r);
+                let to = name(&mut r);
+                if self.nodes[&to_dir].children.contains_key(&to) {
+                    return Some(Err(errno::EEXIST));
+                }
+                let child = self.nodes.get_mut(&id).unwrap().children.remove(&from).unwrap();
+                self.nodes.get_mut(&to_dir).unwrap().children.insert(to, child);
+                Ok(Vec::new())
+            }
             op::STATFS => {
                 let mut w = Writer::with_capacity(80).unwrap();
                 w.u64(100)
@@ -421,6 +440,31 @@ fn files_are_made_written_read_listed_and_removed() {
     // Every name given back, every file closed.
     assert!(m.nodes.values().all(|n| n.lookups == 0), "names not forgotten");
     assert_eq!(m.open, 0);
+}
+
+#[test]
+fn a_rename_that_replaces_nothing_is_the_programs_to_make() {
+    let (fs, mem, server) = mounted(31, 4096);
+    let root = fs.root();
+    let dir = root.create("docs", Kind::Directory, Access { mode: 0o755, ..RW }).unwrap();
+    let moving = root.create("moving", Kind::File, RW).unwrap();
+    let there = dir.create("there", Kind::File, RW).unwrap();
+    there.write(0, &Slice(b"kept")).unwrap();
+    assert_eq!(root.move_entry("moving", &*dir, "there", false), Err(Error::Exists));
+    assert_eq!(there.stat().size, 4);
+    root.move_entry("moving", &*dir, "moved", false).unwrap();
+    assert!(KArc::ptr_eq(&dir.lookup("moved").unwrap(), &moving));
+    assert!(root.lookup("moving").is_err());
+    assert!(!mem.lock().unwrap().seen.contains(&op::RENAME));
+    // Programs without the request, and with it but not the flag.
+    for errno in [errno::ENOSYS, errno::EINVAL] {
+        mem.lock().unwrap().no_rename_new = Some(errno);
+        assert_eq!(dir.move_entry("moved", &*root, "back", false), Err(Error::NotSupported));
+    }
+    assert!(dir.lookup("moved").is_ok());
+    drop((there, moving, dir, root));
+    drop(fs);
+    server.join().unwrap();
 }
 
 #[test]

@@ -6,8 +6,7 @@
 //!
 //! windowd is one thread that waits in poll(2) for the display layer,
 //! consoled, inputd, notifyd, each device, each program and the next
-//! frame's time. Nothing it does between two waits waits itself: what the
-//! person's settings file is to hold is written on a thread of its own.
+//! frame's time. Nothing it does between two waits waits itself.
 //!
 //! It goes on without consoled, inputd and notifyd, and asks each
 //! again when it is away (ADRs 0845 and 0849).
@@ -33,7 +32,6 @@
 //! (ADR 0847).
 
 mod desktopd;
-pub mod kept;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -60,7 +58,6 @@ use window_protocols::shell::How;
 
 use crate::app_list::AppList;
 use crate::apps;
-use crate::by_time::{ByTime, ClockSet};
 use crate::clients::{App, Serves, Who};
 use crate::consent::service::Service;
 use crate::desktop::Desktop;
@@ -71,13 +68,15 @@ use crate::keys::Chord;
 use crate::link::Card;
 use crate::log;
 use crate::look::Places;
-use crate::notices::{Notice, Notices};
+use crate::notices::{News, Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
-use crate::screen_link::{Said, Says, ScreenLink, Step};
-use crate::settings::{Files, Locking, Looks, OwnScreens, SignIn};
+use crate::screen_link::{Said, Says, ScreenLink, Step, VolumeKey};
+use crate::screen_picture::saving::Saver;
+use crate::settings::{Files, Locking, Looks, SignIn};
 use crate::shell_protocol::launch::Start;
 use crate::socket::Listening;
+use crate::stuck;
 use crate::terminal;
 
 pub use desktopd::Up;
@@ -142,11 +141,11 @@ struct Woke {
     settings: bool,
     /// bundled wrote.
     app_list: bool,
-    /// The clock was set.
-    clock: bool,
     inputd: bool,
     program_came: bool,
     notifyd: bool,
+    /// A picture of the screen is ready for the clipboard.
+    pictured: bool,
     /// The devices that wrote, as places in [`Devices::waited_on`].
     devices: Vec<usize>,
     /// The programs that wrote, as places in [`Desktop::waited_on`].
@@ -172,10 +171,6 @@ pub struct Session {
     pub files: Files,
     /// Where themes and fonts are read from.
     pub places: Places,
-    /// The theme, for one that goes by the time of day.
-    pub theme: ByTime,
-    /// What rings when the clock is set, if the system has such a timer.
-    pub clock: Option<ClockSet>,
     /// The connection to notifyd.
     pub notices: Notices,
     /// The desktop's screen reader.
@@ -193,6 +188,8 @@ pub struct Session {
     pub says_shown: Option<OwnedFd>,
     /// The link to sessiond, for a window server of a screen session.
     pub screen: Option<Screen>,
+    /// What saves the pictures of the screen, once one was taken.
+    pub saver: Option<Saver>,
 }
 
 /// Where the window server of a screen session connects when sessiond
@@ -251,12 +248,6 @@ impl Screen {
     /// that.
     fn tell(&mut self, locking: Locking, look: Look) {
         (self.locking, self.look) = (Some(locking), Some(look));
-        self.tell_news();
-    }
-
-    /// Tells sessiond that the desktop looks as `look` says from now on.
-    fn tell_look(&mut self, look: Look) {
-        self.look = Some(look);
         self.tell_news();
     }
 
@@ -336,8 +327,7 @@ impl Session {
     ///
     /// Why the desktop cannot go on, for the person to read.
     pub fn run(&mut self) -> Result<Ended, String> {
-        kept::put_left_trial_back(&mut self.desktop, &mut self.files);
-        self.lay_settings(None)?;
+        self.lay_settings()?;
         loop {
             for said in self.desktop.said() {
                 eprintln!("desktop: {said}");
@@ -345,7 +335,8 @@ impl Session {
             if let Some(lights) = self.desktop.lights() {
                 self.devices.light(lights);
             }
-            kept::keep(&mut self.desktop, &mut self.files);
+            self.keep_choices();
+            self.save_pictures();
             self.read_out();
             for chord in self.desktop.asked() {
                 match chord {
@@ -354,14 +345,13 @@ impl Session {
                     Chord::Lock => self.ask_to_lock(),
                     Chord::Terminal => self.start_terminal(),
                     Chord::Brightness(step) => self.ask_brightness(step),
+                    Chord::Volume(key) => self.ask_volume(key),
                     Chord::Sleep => self.ask_to_sleep(),
                 }
             }
             let now = time::monotonic_ns();
-            if self.theme.due().is_some_and(|due| due <= now) {
-                self.follow_time(now);
-            }
             self.start_apps();
+            self.end_programs(now);
             self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
@@ -374,6 +364,7 @@ impl Session {
                 continue;
             }
             self.say_up(now);
+            self.bring_notifications();
             if let Some(service) = &mut self.service {
                 service.look_after();
             }
@@ -390,7 +381,6 @@ impl Session {
                 self.screen.as_ref().and_then(Screen::due),
                 self.desktop.sign_out_due(),
                 self.files.due(),
-                self.theme.due(),
             ];
             let due = due.into_iter().flatten().min();
             let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -403,16 +393,10 @@ impl Session {
 
     /// Reads the settings files and has the desktop be as they say.
     /// What is wrong in them is said on the standard error, once.
-    ///
-    /// `before` is what the person's file had of the screens, for files
-    /// that changed while the desktop runs: a change of the screens is
-    /// then tried.
-    fn lay_settings(&mut self, before: Option<OwnScreens>) -> Result<(), String> {
+    fn lay_settings(&mut self) -> Result<(), String> {
         let sign_in = self.screen.as_ref().and_then(|screen| screen.sign_in);
         let (settings, mut wrong) = self.files.read(sign_in, &|name| std::env::var(name).ok());
-        let looks = self.theme.set(&settings, time::monotonic_ns());
-        let (dress, more) = self.desktop.dress().as_set(looks, &self.places);
-        let look = look_of(looks);
+        let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
         wrong.extend(more);
         let (pointers, more) =
             Pointers::as_set(&settings.pointer, settings.look.still, &self.places.pointers);
@@ -423,18 +407,44 @@ impl Session {
         self.desktop.dress_in(dress);
         self.desktop.point_with(pointers);
         if let Some(screen) = &mut self.screen {
-            screen.tell(settings.session, look);
+            screen.tell(settings.session, look_of(&settings.look));
         }
         self.want_desktopd(settings.shell);
         self.devices.set(settings.pads, time::monotonic_ns(), &mut self.desktop);
-        let laid = match before {
-            Some(before) => {
-                let now = time::monotonic_ns();
-                kept::lay_changed(&mut self.desktop, &self.files, &settings, before, now)
+        self.desktop.set(&settings).map_err(|err| err.to_string())
+    }
+
+    /// Keeps what the person chose, from a window's menu or by a key
+    /// of the desktop's, in their settings file. A choice that cannot
+    /// be kept holds until the settings are next read.
+    fn keep_choices(&mut self) {
+        for (app, lets) in self.desktop.chosen() {
+            if let Err(why) = self.files.keep_app(&app, lets) {
+                eprintln!("desktop: the choice for {app} is not kept: {why}");
             }
-            None => self.desktop.set(&settings),
-        };
-        laid.map_err(|err| err.to_string())
+        }
+        for choice in self.desktop.chose() {
+            if let Err(why) = self.files.keep_choice(&choice) {
+                eprintln!("desktop: `{}` is not kept: {why}", choice.name());
+            }
+        }
+    }
+
+    /// Has the pictures of the screen that were taken saved, on a thread
+    /// that is started for the first.
+    fn save_pictures(&mut self) {
+        for taken in self.desktop.take_pictures() {
+            if self.saver.is_none() {
+                let home = std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from);
+                match Saver::start(home, notifications::SOCKET.into(), process::euid() == 0) {
+                    Ok(saver) => self.saver = Some(saver),
+                    Err(why) => eprintln!("desktop: pictures cannot be saved: {why}"),
+                }
+            }
+            if !self.saver.as_mut().is_some_and(|saver| saver.save(taken)) {
+                self.desktop.pictures_wait();
+            }
+        }
     }
 
     /// Asks consoled and inputd again, whichever is away and due to be
@@ -483,6 +493,7 @@ impl Session {
             // For a person who hears it, and for one who reads it.
             self.borrowed.say(Speech::Say(READER_AGAIN.to_owned()));
             let notice = Notice {
+                id: None,
                 from: "Desktop".to_owned(),
                 title: READER_AGAIN.to_owned(),
                 body: String::new(),
@@ -534,20 +545,10 @@ impl Session {
         self.desktop.sessiond_is_there(linked);
         self.desktop.sign_out_step(now_ns);
         let says = self.desktop.take_says();
-        let Some(screen) = &mut self.screen else { return };
-        let mut unsaid = Vec::new();
-        for says in says {
-            let Says::Run { serial, .. } = says else {
+        if let Some(screen) = &mut self.screen {
+            for says in says {
                 screen.link.say(&says);
-                continue;
-            };
-            let command = self.desktop.take_command(serial);
-            if !command.is_some_and(|command| screen.link.say_with(&says, &[command.as_fd()])) {
-                unsaid.push(serial);
             }
-        }
-        for serial in unsaid {
-            self.desktop.app_started(serial, Err("The session is busy. Try again."));
         }
     }
 
@@ -592,6 +593,26 @@ impl Session {
         }
     }
 
+    /// Has the programs ended that the person chose to end because they do
+    /// not answer: by sessiond, or, in a desktop that never had one, by
+    /// windowd itself. Without the one that is away nothing ends, as windowd
+    /// may signal none of the person's programs in a screen session.
+    fn end_programs(&mut self, now_ns: u64) {
+        for program in self.desktop.take_ends() {
+            let ended = match &mut self.screen {
+                Some(screen) if !screen.link.is_gone() => {
+                    screen.link.say(&Says::EndProgram(program.process));
+                    Ok(())
+                }
+                Some(_) => Err("the session's service does not answer".to_owned()),
+                None => stuck::end(program),
+            };
+            if let Err(why) = ended {
+                self.desktop.not_ended(now_ns, program.process, &why);
+            }
+        }
+    }
+
     /// Starts the program of the system's that `start` asks for in this
     /// desktop. Returns its process, or why there is none, in words for the
     /// person.
@@ -599,22 +620,12 @@ impl Session {
         if start.how == How::Administrator {
             return Err("This desktop starts nothing as the administrator.".to_owned());
         }
-        let (command, folder) = match &start.command {
-            Some(own) => {
-                let terminal = [terminal::PROGRAM, "--stay", "--"].map(str::to_owned);
-                let terminal = terminal.into_iter().filter(|_| start.terminal);
-                (terminal.chain(own.words.iter().cloned()).collect(), Some(&*own.folder))
-            }
-            None => {
-                let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
-                let only = "This desktop starts only the system's own programs.";
-                (command.ok_or(only)?, None)
-            }
-        };
+        let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
+        let command = command.ok_or("This desktop starts only the system's own programs.")?;
         let socket = self.listening.listener.local_addr().ok();
         let path = socket.as_ref().and_then(|socket| socket.as_pathname());
         let path = path.ok_or("The desktop's socket has no path.")?;
-        let started = terminal::start_program(&command, folder, path);
+        let started = terminal::start_program(&command, start.folder.as_deref(), path);
         started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
     }
 
@@ -653,6 +664,15 @@ impl Session {
     fn ask_brightness(&mut self, step: Step) {
         if let Some(screen) = &mut self.screen {
             screen.link.say(&Says::Brightness(step));
+        }
+    }
+
+    /// Asks sessiond for the change of the volume of `key`; it answers
+    /// the level to show. In a desktop with no sessiond audiod(8) has the
+    /// keys.
+    fn ask_volume(&mut self, key: VolumeKey) {
+        if let Some(screen) = &mut self.screen {
+            screen.link.say(&Says::Volume(key));
         }
     }
 
@@ -716,9 +736,7 @@ impl Session {
             PollFd::optional(self.clients_waited_on(now_ns), heard),
             PollFd::optional(self.files.waited_on(), heard),
             PollFd::optional(self.app_list.as_ref().and_then(AppList::waited_on), heard),
-            PollFd::optional(self.clock.as_ref().map(ClockSet::waited_on), heard),
-            // The next turn of the loop settles what was written.
-            PollFd::optional(self.files.writer_waited_on(), heard),
+            PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -748,32 +766,11 @@ impl Session {
             client_waits: spoke(&fds[7]),
             settings: spoke(&fds[8]),
             app_list: spoke(&fds[9]),
-            clock: spoke(&fds[10]),
+            pictured: spoke(&fds[10]),
             devices: places(&fds[fixed..fixed + devices]),
             programs: places(&fds[fixed + devices..fixed + devices + programs]),
             apps: places(&fds[fixed + devices + programs..]),
         })
-    }
-
-    /// The wall clock came to read another time than it was thought to: the
-    /// hours of the tint and of the theme are looked at again.
-    fn clock_moved(&mut self) {
-        self.desktop.clock_moved();
-        self.follow_time(time::monotonic_ns());
-    }
-
-    /// Has the desktop show in the other theme if that holds at `now_ns`,
-    /// for a theme that goes by the time of day.
-    fn follow_time(&mut self, now_ns: u64) {
-        let Some(looks) = self.theme.look_again(now_ns) else { return };
-        let (dress, wrong) = self.desktop.dress().as_set(looks, &self.places);
-        if let Some(screen) = &mut self.screen {
-            screen.tell_look(look_of(looks));
-        }
-        self.desktop.dress_in(dress);
-        for wrong in self.files.news_beside(wrong) {
-            eprintln!("desktop: {wrong}");
-        }
     }
 
     /// The link to sessiond, to wait on, if there is one that is not
@@ -827,10 +824,7 @@ impl Session {
                     self.desktop.power(State { on_battery, saving });
                 }
                 Said::Sleep => self.desktop.sleeps(),
-                Said::Wake(seconds) => {
-                    self.desktop.wakes(seconds);
-                    self.clock_moved();
-                }
+                Said::Wake(seconds) => self.desktop.wakes(seconds),
                 // Only the built-in panel dark while another screen
                 // shows waits on a display driver that knows which is
                 // the panel (section 4.19).
@@ -842,9 +836,17 @@ impl Session {
                     self.desktop
                         .app_started(serial, process.as_ref().copied().map_err(|why| &**why));
                 }
+                Said::NotEnded { process, why } => {
+                    self.desktop.not_ended(time::monotonic_ns(), process, &why);
+                }
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
                 Said::WhoAsks { serial, app } => self.desktop.who_asks(serial, &app),
                 Said::AiService { comes } => self.start_service(comes),
+                Said::Notifications { comes } => {
+                    if let Some(screen) = &mut self.screen {
+                        self.desktop.notifications_said(&mut screen.link, comes);
+                    }
+                }
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
             }
@@ -885,7 +887,7 @@ impl Session {
                 return Ok(());
             }
         }
-        self.lay_settings(None)
+        self.lay_settings()
     }
 
     /// Hears what `woke` says spoke. Returns how the window server is
@@ -902,21 +904,8 @@ impl Session {
         if AGAIN.take() {
             return Ok(Some(Ended::ToStartAgain));
         }
-        if RELOAD.take() {
-            self.files.read_again();
-        }
-        if self.files.changed(woke.settings, time::monotonic_ns()) {
-            self.lay_settings(Some(self.files.own_screens()))?;
-        }
-        if woke.clock {
-            match self.clock.as_ref().map(ClockSet::heard) {
-                Some(Ok(true)) => self.clock_moved(),
-                Some(Err(err)) => {
-                    eprintln!("desktop: the clock's setting is not heard of: {err}");
-                    self.clock = None;
-                }
-                Some(Ok(false)) | None => {}
-            }
+        if RELOAD.take() || self.files.changed(woke.settings, time::monotonic_ns()) {
+            self.lay_settings()?;
         }
         // A reader that ended is found by the next turn of the loop.
         CHILD.take();
@@ -953,9 +942,17 @@ impl Session {
         }
         if woke.notifyd {
             let now = time::monotonic_ns();
-            for notice in self.notices.read(now) {
-                self.desktop.notified(now, notice);
+            for news in self.notices.read(now) {
+                match news {
+                    News::Came(notice) => self.desktop.notified(now, notice),
+                    News::Gone(ids) => self.desktop.notices_gone(now, &ids),
+                }
             }
+        }
+        if woke.pictured
+            && let Some(png) = self.saver.as_mut().and_then(Saver::copies)
+        {
+            self.desktop.copy_picture(png);
         }
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);
@@ -1038,14 +1035,13 @@ impl Session {
             // In the back there is nothing to give back.
             let _ = self.desktop.holder().give_back();
         }
-        // Last, as each may take a moment.
+        // Last, as it may take a moment.
         if let Some(service) = &mut self.service {
             service.end();
         }
         if let Some(desktopd) = &mut self.desktopd {
             desktopd.end();
         }
-        kept::finish(&mut self.desktop, &mut self.files);
     }
 }
 

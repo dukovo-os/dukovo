@@ -49,7 +49,7 @@ pub use custom::Widget;
 pub use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
 #[cfg(not(feature = "unstable-widget-api"))]
 pub(crate) use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
-pub(crate) use cx::{Dirty, Effect};
+pub(crate) use cx::{Dirty, DraftEnd, Effect};
 // Without the feature the crate's own golden images of the rating example
 // still name the trait, as `dukui::widget`'s.
 #[cfg(not(feature = "unstable-widget-api"))]
@@ -58,7 +58,8 @@ pub(crate) use cx::{Dirty, Effect};
     expect(unused_imports, reason = "the rating example's golden images name it")
 )]
 pub(crate) use custom::Widget;
-pub use dukui_platform::{Edge, Key, Modifiers, Named};
+pub use dukui_platform::Edge;
+pub(crate) use event::notch;
 pub use event::{
     Composition, Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture,
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase,
@@ -82,6 +83,7 @@ use crate::controls::menu;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::element::{ElementKind, Node};
 use crate::keep::Kept;
+use crate::key::ElementKey;
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
 use crate::standard::Standard;
@@ -214,6 +216,18 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// For the content of a column browser: how many of its first children
+    /// are columns, which Left and Right move the focus between.
+    fn columns(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether it keeps which widget under it had the focus last, as a
+    /// group does of its items: a column of a column browser.
+    fn remembers_focus(&self) -> bool {
+        false
+    }
+
     /// Whether it is the chosen one of the items of its group, which the
     /// group lands the focus on (section 16.1): the checked radio button.
     fn selected(&self) -> bool {
@@ -233,11 +247,10 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
-    /// Whether it waits for a key now and, while it has the focus, takes
-    /// every key before any shortcut, menu or surface of the window's does,
-    /// and with them those the window server has for itself. It is sent the
-    /// keys alone, and nothing around it is.
-    fn holds_keys(&self) -> bool {
+    /// Whether it hears the pointer over it and the keyboard in it also
+    /// where a widget within it takes the event
+    /// (`dukui::widget::Widget::overhears`).
+    fn overhears(&self) -> bool {
         false
     }
 
@@ -258,6 +271,13 @@ pub(crate) trait AnyWidget: Any {
     /// goes to. A grid's part is a cell of a row.
     fn focused_path(&self) -> Vec<usize> {
         Vec::new()
+    }
+
+    /// The path, from its children down, of a widget inside it whose place
+    /// it needs to handle `event`, which [`EventCx::sought`] then gives: a
+    /// list's row's name, past which a press may draw a frame.
+    fn seeks(&self, _event: &Event) -> Option<Vec<usize>> {
+        None
     }
 
     /// For a widget whose children the reader reads in groups, as a list's
@@ -358,13 +378,50 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
-    /// While a drag has rested at `point`, from the widget's corner, over
-    /// a place its `drop_place` marked `spring`: opens what is there, as
-    /// a tree opens a folder row. Returns whether it did, so the window is
-    /// laid out again.
-    fn spring_open(&mut self, _point: crate::layout::Point) -> bool {
+    /// A drag has rested on `item`, which its `drop_place` gave as the one
+    /// that a rest opens: opens it, as a tree does a folder's row, or, where
+    /// the app was `sent` the command that does, notes it. Returns whether
+    /// there is something to close again.
+    fn spring_open(&mut self, _item: &ElementKey, _sent: bool) -> bool {
         false
     }
+
+    /// The drag that opened what [`AnyWidget::spring_open`] did is over:
+    /// that stays open where something was `dropped` here, and closes
+    /// again where the drag left with nothing dropped. Returns whether
+    /// what it shows or sends changed.
+    fn spring_end(&mut self, _dropped: bool) -> bool {
+        false
+    }
+
+    /// While rows dragged from it are over it, for a widget whose rows the
+    /// person puts in another order: what a drop at `point`, from its
+    /// corner, does with those of `keys`, which `drag_keys` gave. None
+    /// where they may not go.
+    fn reorder_place(
+        &self,
+        _point: crate::layout::Point,
+        _keys: &dyn Any,
+    ) -> Option<crate::drag::OwnDrop> {
+        None
+    }
+
+    /// Its rows of `keys` were dropped at `point`, where
+    /// [`AnyWidget::reorder_place`] said they may go. Returns whether they
+    /// go anywhere, of which it then tells the app.
+    fn reorder_dropped(&mut self, _point: crate::layout::Point, _keys: &dyn Any) -> bool {
+        false
+    }
+
+    /// How fast, in logical pixels a second, a drag held at `point`, from
+    /// its corner, scrolls it: none away from its edges, and at one with
+    /// nothing more past it.
+    fn drag_scrolls(&self, _point: crate::layout::Point) -> Option<crate::layout::Vector> {
+        None
+    }
+
+    /// Scrolls by `by` as such a drag does.
+    fn drag_scroll(&mut self, _by: crate::layout::Vector) {}
 
     /// What the list of suggestions it shows waits for from the window: the
     /// component's method that makes them, and the text to call it with

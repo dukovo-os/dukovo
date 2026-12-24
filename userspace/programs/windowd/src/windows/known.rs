@@ -6,7 +6,7 @@
 //! A window with a key ([`crate::places`]) has its place kept, and one
 //! that shows with a key the table has a place for shows there: on the
 //! screen it was on, at the corner and size its frame had, filling what
-//! it filled. Its program is asked for that size and shape in the
+//! it filled, kept on top and on all desktops if it was. Its program is asked for that size and shape in the
 //! window's first configure, so that the first frame it draws is the
 //! one that shows.
 //!
@@ -32,6 +32,7 @@ use super::zones::Fills;
 use super::{Home, Restore, Screen, Windows, inside, tiled};
 use crate::places::{self, Key, Place};
 use crate::screens::layout;
+use crate::titlebar::TitleBar;
 
 /// How a window that is known again shows.
 #[derive(Clone, Copy, Debug)]
@@ -145,6 +146,7 @@ impl Windows {
             Fills::Zone(zone) if shape == Shape::Normal => {
                 self.snap_on(index, screen, zone);
                 self.framed[index].restore = before;
+                self.restore_group(index, place.group);
             }
             Fills::Zone(_) | Fills::Nothing | Fills::Screen => {}
         }
@@ -201,6 +203,9 @@ impl Windows {
                 frame: frame.map(Into::into),
                 fills,
                 minimized: framed.minimized,
+                group: self.kept_group(&framed.window),
+                above: TitleBar::of(&framed.window).above_by_person(),
+                everywhere: framed.everywhere(),
             };
             placed.push((key, Some(place)));
         }

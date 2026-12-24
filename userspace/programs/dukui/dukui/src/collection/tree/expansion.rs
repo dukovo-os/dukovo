@@ -11,6 +11,7 @@
 
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::ops::Range;
 
 use crate::Keys;
 use crate::command::Commands;
@@ -18,7 +19,7 @@ use crate::element::Act;
 
 use super::super::source::{Gesture, ListSource, Snapshot};
 use super::branches::{Branches, Expansion, Place};
-use super::flatten::{end_of_subtree, parent};
+use super::flatten::{Node, end_of_subtree, parent};
 use super::row::{ARROW, arrow_start};
 use super::source::{Held, Kept, Pending, TreeSource};
 
@@ -91,6 +92,33 @@ where
         };
         held.pending.borrow_mut().push(Pending::OpenAll(node.key.clone()));
         Expansion { acts: Vec::new(), reread: true }
+    }
+
+    fn subtree(&self, snapshot: &Snapshot, index: usize) -> Range<usize> {
+        Self::held(snapshot).map_or(index..index, |held| index..end_of_subtree(&held.rows, index))
+    }
+
+    fn collapse(&self, snapshot: &Snapshot, indices: &[usize]) -> Expansion {
+        let Some(held) = Self::held(snapshot) else { return Expansion::default() };
+        let open = |index: &&usize| held.rows.get(**index).is_some_and(Node::is_open);
+        let nodes: Vec<&Node<K>> =
+            indices.iter().filter(open).filter_map(|index| held.rows.get(*index)).collect();
+        if nodes.is_empty() {
+            return Expansion::default();
+        }
+        match &self.expansion {
+            Kept::Widget => {
+                let toggles = nodes.iter().map(|node| Pending::Toggle(node.key.clone(), false));
+                held.pending.borrow_mut().extend(toggles);
+                Expansion { acts: Vec::new(), reread: true }
+            }
+            Kept::App(expanded, make) => {
+                let kept =
+                    expanded.iter().filter(|key| !nodes.iter().any(|node| node.key == **key));
+                let act = Self::act(make(kept.cloned().collect()));
+                Expansion { acts: vec![act], reread: false }
+            }
+        }
     }
 
     fn parent(&self, snapshot: &Snapshot, index: usize) -> Option<usize> {

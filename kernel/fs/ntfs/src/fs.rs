@@ -711,6 +711,8 @@ pub(crate) struct Space {
 pub(crate) struct Inner {
     pub(crate) vol: Volume,
     pub(crate) read_only: bool,
+    /// Whose every file is, if the mount said.
+    pub(crate) owner: Option<u32>,
     pub(crate) upcase: Upcase,
     /// The namespace lock (see the module documentation), with the room
     /// lookups and listings work in.
@@ -1169,6 +1171,10 @@ pub struct Options {
     /// stays marked dirty (ADR 0238). It changes nothing of a volume
     /// Windows did not hibernate with.
     pub discard_hibernation: bool,
+    /// The user whose alone every file and directory is
+    /// ([`radix_vfs::Access::of_mount`]). A file made on the volume has
+    /// its directory's Windows permissions either way.
+    pub owner: Option<u32>,
 }
 
 impl NtfsFs {
@@ -1187,7 +1193,7 @@ impl NtfsFs {
     pub fn mount_with(device: DeviceRef, options: Options) -> Result<KArc<NtfsFs>> {
         let read_only = options.read_only;
         let forced = options.discard_hibernation && !read_only;
-        let Opened { inner, about, kept, unclean } = open(device, read_only, forced)?;
+        let Opened { inner, about, kept, unclean } = open(device, options, forced)?;
         let About { label, version, flags } = about;
         let root = Inner::node_for(&inner, records::ROOT)?;
         if root.kind != Kind::Directory {
@@ -1285,7 +1291,7 @@ struct Writable {
 /// The volume on `device`, but for its root: its geometry, master file
 /// table and up-case table, and what `$Volume` says of it ([`NtfsFs::mount`]).
 #[inline(never)]
-fn open(device: DeviceRef, read_only: bool, forced: bool) -> Result<Opened> {
+fn open(device: DeviceRef, options: Options, forced: bool) -> Result<Opened> {
     let info = device.info();
     let cache = BlockCache::new(device);
     let geo = read_geometry(&cache, info.sectors * radix_block::SECTOR)?;
@@ -1299,9 +1305,9 @@ fn open(device: DeviceRef, read_only: bool, forced: bool) -> Result<Opened> {
     let upcase = load_upcase(&vol)?;
     let about = about(&vol)?;
     let bitmap = load_bitmap(&vol)?;
-    let (writable, kept) = write_state(&vol, &about, growable, read_only, forced)?;
+    let (writable, kept) = write_state(&vol, &about, growable, options.read_only, forced)?;
     let unclean = writable.as_ref().is_some_and(|w| w.unclean);
-    let inner = assemble(vol, read_only, upcase, bitmap, writable, about.flags)?;
+    let inner = assemble(vol, options, upcase, bitmap, writable, about.flags)?;
     Ok(Opened { inner, about, kept, unclean })
 }
 
@@ -1351,7 +1357,7 @@ fn write_state(
 #[inline(never)]
 fn assemble(
     mut vol: Volume,
-    read_only: bool,
+    options: Options,
     upcase: Upcase,
     bitmap: Runs,
     writable: Option<Writable>,
@@ -1371,7 +1377,8 @@ fn assemble(
     let scratch = scratch(geo.index_size)?;
     Ok(mem::arc(Inner {
         vol,
-        read_only,
+        read_only: options.read_only,
+        owner: options.owner,
         upcase,
         ns: Mutex::new(scratch),
         space: Mutex::new(space),
@@ -1568,6 +1575,10 @@ impl FileSystem for NtfsFs {
 
     fn read_only(&self) -> bool {
         self.inner.read_only
+    }
+
+    fn owner(&self) -> Option<u32> {
+        self.inner.owner
     }
 
     fn label(&self, out: &mut dyn fmt::Write) -> fmt::Result {

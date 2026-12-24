@@ -14,11 +14,15 @@
 //!
 //! When a column's width does not follow a drag, read `widget.rs`: the rows
 //! take their widths from the table's [`ColumnLayout`] when they lay out.
+//! When a column is missing or narrower than its layout says, read
+//! `fit.rs`.
 
 mod columns;
 mod copy;
+mod fit;
 mod head;
 mod header;
+mod menu;
 mod rows;
 mod shared;
 mod sorts;
@@ -35,11 +39,10 @@ use crate::command::{Commands, Route};
 use crate::element::{Act, Element, IntoElement, Kind};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Align;
-use crate::style::Outline;
 use crate::widget::Length;
 use crate::{Component, Text};
 
-use super::list::{List, ListKind, list};
+use super::list::{List, Parts, list};
 use super::moves::Move;
 use super::options::list_options;
 use super::source::{ItemsMethod, ListSource};
@@ -70,6 +73,9 @@ pub struct TableColumn<T: Component, I> {
     align: Align,
     hidden: bool,
     required: bool,
+    rare: bool,
+    least: Option<f64>,
+    leaves: Option<u32>,
     sort: Option<ElementKey>,
     cell: CellFn<T, I>,
 }
@@ -91,6 +97,9 @@ where
         align: Align::Start,
         hidden: false,
         required: false,
+        rare: false,
+        least: None,
+        leaves: None,
         sort: None,
         cell: Rc::new(move |component, item| cell(component, item).into_element()),
     }
@@ -139,6 +148,36 @@ impl<T: Component, I> TableColumn<T, I> {
         self
     }
 
+    /// Has the column leave a table too narrow for all its columns: those
+    /// of turn 1 leave first, then those of turn 2, and so on, until the
+    /// columns that share the room have their least width. They come back
+    /// as the table grows, and the layout does not change.
+    ///
+    /// A column that sorts the table leaves in its turn too, so a table
+    /// that is sorted by it says so elsewhere, as in a menu.
+    #[must_use]
+    pub fn leaves(mut self, turn: u32) -> TableColumn<T, I> {
+        self.leaves = Some(turn);
+        self
+    }
+
+    /// The least a column that shares the room is wide before the columns
+    /// that leave do, in logical pixels: 160, without this.
+    #[must_use]
+    pub fn least_width(mut self, width: f64) -> TableColumn<T, I> {
+        self.least = Some(width);
+        self
+    }
+
+    /// Lists the column under More in the menu of columns
+    /// ([`Table::column_menu`]), apart from those most people choose
+    /// among.
+    #[must_use]
+    pub fn rare(mut self) -> TableColumn<T, I> {
+        self.rare = true;
+        self
+    }
+
     /// Makes the column's header a sort control for `key`, the key a
     /// table's `.sort` value names the column by.
     #[must_use]
@@ -180,6 +219,9 @@ where
                 align: column.align,
                 hidden: column.hidden,
                 required: column.required,
+                rare: column.rare,
+                least: column.least,
+                leaves: column.leaves,
                 sort: column.sort,
             };
             (meta, column.cell)
@@ -201,17 +243,18 @@ fn describe_row<T: Component, I>(
     item: &I,
 ) -> Element<T::Command> {
     let shown = shared.arrange();
-    let columns = shown.iter().map(|shown| shown.column).collect();
+    // The first column declared names the row, wherever the person moved
+    // it.
+    let names = shown.iter().min().copied();
     let cells = shown
         .iter()
-        .enumerate()
-        .map(|(at, shown)| {
-            let meta = &shared.columns[shown.column];
-            let content = cells[shown.column](component, item);
-            CellKind::element(content, meta.title.clone(), meta.align, at == 0)
+        .map(|column| {
+            let meta = &shared.columns[*column];
+            let content = cells[*column](component, item);
+            CellKind::element(content, meta.title.clone(), meta.align, Some(*column) == names)
         })
         .collect();
-    RowKind::element(shared, columns, cells)
+    RowKind::element(shared, shown, cells)
 }
 
 impl<T, I, K, S> Table<T, I, K, S>
@@ -268,8 +311,11 @@ where
 
     /// Makes the layout of the columns the app's state: `value` is their
     /// order, widths and which are hidden, and `make` makes the command
-    /// that tells the app the layout the person's change asks for. Without
-    /// it the table keeps the layout itself.
+    /// that tells the app the layout the person's change asks for.
+    ///
+    /// With it the person also moves a column by dragging its header.
+    /// Without it the table keeps the widths itself, and the columns stay
+    /// in their order.
     #[must_use]
     pub fn columns(
         self,
@@ -277,6 +323,20 @@ where
         make: impl Fn(ColumnLayout) -> T::Command + 'static,
     ) -> Table<T, I, K, S> {
         self.shared.keep_layout(value.clone(), Rc::new(move |layout| act(make(layout))));
+        self
+    }
+
+    /// Opens the menu of columns with a secondary press on a header, or the
+    /// menu key while a header has the focus: every column with a mark
+    /// beside those that show, a way to fit the one pressed or all of them
+    /// to what they hold, and a way to put the columns back as they were
+    /// declared.
+    ///
+    /// The menu changes the layout, so it needs `.columns(value, make)`;
+    /// without it a debug build logs a bug, and no menu opens.
+    #[must_use]
+    pub fn column_menu(self) -> Table<T, I, K, S> {
+        self.shared.offer_menu();
         self
     }
 
@@ -326,12 +386,13 @@ where
     S: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
-        let (list, scrolling, drag) = self.list.into_parts();
-        let source: Rc<dyn ListSource> = Rc::new(Rows { list });
-        let kind = ListKind { source, scrolling, filled: None };
-        let rows = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-            .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
-        let mut rows = drag.apply(rows);
+        if self.shared.menu_lacks_layout() {
+            menu::warn_of_no_layout(std::any::type_name::<T>());
+        }
+        let parts = self.list.into_parts();
+        self.shared.leave_room(parts.look.inset);
+        let source: Rc<dyn ListSource> = Rc::new(Rows { list: parts.source });
+        let mut rows = Parts { source, ..parts }.element();
         if let Some(name) = self.rows_name {
             rows = rows.id(name);
         }
@@ -339,7 +400,7 @@ where
             .shared
             .arrange()
             .into_iter()
-            .map(|shown| HeaderKind::element(&self.shared, shown.column))
+            .map(|column| HeaderKind::element(&self.shared, column))
             .collect();
         let head = HeadKind::element(&self.shared, cells);
         let children = vec![head, rows];

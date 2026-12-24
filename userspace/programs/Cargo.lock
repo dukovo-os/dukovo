@@ -386,6 +386,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "acl",
+ "dukui",
+ "file-kit",
+ "file-work",
+ "libc",
+ "manifest",
+ "serde_json",
+ "settings-file",
+ "sha2 0.10.9",
+ "sysapi",
+ "uninstall",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -402,6 +420,8 @@ name = "audio"
 version = "1.0.0-alpha.1"
 dependencies = [
  "md-5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1000,6 +1020,7 @@ dependencies = [
  "display",
  "keymap",
  "libc",
+ "notifications",
  "radix-abi",
  "radix-display",
  "radix-fbcon",
@@ -1577,13 +1598,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "desktop-keys"
-version = "1.0.0-alpha.1"
-dependencies = [
- "window-protocols",
-]
-
-[[package]]
 name = "desktop-reader"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1602,10 +1616,11 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "audio",
- "desktop-keys",
  "dukui",
  "dukui-render",
  "file-kit",
+ "file-work",
+ "futures-core",
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
@@ -1613,12 +1628,13 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
- "nukesh",
+ "notifications",
  "serde",
  "serde_json",
  "settings-file",
  "supplies",
  "sysapi",
+ "uninstall",
  "window-protocols",
 ]
 
@@ -1819,6 +1835,7 @@ dependencies = [
  "jiff",
  "keymap",
  "manifest",
+ "notifications",
  "reading",
  "ropey",
  "screen-colors",
@@ -3870,9 +3887,6 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
- "serde_json",
- "settings-file",
- "sysapi",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -4267,6 +4281,17 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "notifications"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sysapi",
 ]
 
 [[package]]
@@ -6393,16 +6418,15 @@ dependencies = [
  "accounts",
  "aids",
  "display",
+ "file-work",
  "input",
  "keymap",
- "launchers",
  "libc",
  "png",
  "radix-abi",
  "screen-loan",
  "serde_json",
  "session-screens",
- "settings-file",
  "spark-api",
  "supplies",
  "sysapi",
@@ -6412,31 +6436,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "settings"
-version = "1.0.0-alpha.1"
-dependencies = [
- "accounts",
- "desktop-keys",
- "dukui",
- "file-kit",
- "file-work",
- "icu_normalizer",
- "input",
- "keymap",
- "launchers",
- "libc",
- "nukesh",
- "serde_json",
- "settings-file",
- "sysapi",
-]
-
-[[package]]
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
- "desktop-keys",
- "jiff",
  "libc",
  "serde_json",
  "sysapi",
@@ -7099,6 +7101,8 @@ dependencies = [
  "disk",
  "display",
  "dkv",
+ "file-job",
+ "file-work",
  "getrandom 0.4.3",
  "gimli",
  "http",
@@ -7120,6 +7124,7 @@ dependencies = [
  "mdns-sd",
  "miniz_oxide 0.9.1",
  "netproto",
+ "notifications",
  "object",
  "qrcodegen",
  "radix-abi",
@@ -7625,6 +7630,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
+name = "uninstall"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7736,14 +7750,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "volumes"
-version = "1.0.0-alpha.1"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "vte"
@@ -8063,7 +8069,6 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
  "consent",
- "desktop-keys",
  "desktop-reader",
  "display",
  "display-pattern",
@@ -8074,6 +8079,8 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "notifications",
+ "png",
  "radix-abi",
  "radix-display",
  "reading",

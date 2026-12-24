@@ -39,6 +39,17 @@ pub(crate) enum Part {
     Strip,
     /// The label of the place the thumb is dragged to.
     Label,
+    /// The word the person types to find an item.
+    Word,
+    /// Why the name being given to an item is refused, under its field.
+    Refusal,
+}
+
+impl Part {
+    /// Whether the part is drawn over the rows, as big as its words.
+    pub(crate) fn floats(self) -> bool {
+        matches!(self, Part::Label | Part::Word | Part::Refusal)
+    }
 }
 
 /// What a menu item or a link asks of the list.
@@ -109,8 +120,13 @@ pub(crate) fn pick(item: Pick, at: usize, drawn: Option<Rc<Node>>) -> Rc<Node> {
 }
 
 /// The label of the place the thumb is dragged to, around its `text`.
-pub(crate) fn label(text: Rc<Node>) -> Rc<Node> {
-    node(LabelKind, Some(Part::Label), ElementKey::new(Part::Label), vec![text])
+pub(crate) fn label(part: Part, text: Rc<Node>) -> Rc<Node> {
+    node(
+        LabelKind { refuses: part == Part::Refusal },
+        Some(part),
+        ElementKey::new(part),
+        vec![text],
+    )
 }
 
 /// A group of parts.
@@ -263,8 +279,11 @@ impl AnyWidget for PickWidget {
 }
 
 /// The label of the thumb's place.
-#[derive(Clone)]
-struct LabelKind;
+#[derive(Clone, Copy)]
+struct LabelKind {
+    /// Whether it says why something is refused.
+    refuses: bool,
+}
 
 impl ElementKind for LabelKind {
     fn name(&self) -> &'static str {
@@ -272,14 +291,20 @@ impl ElementKind for LabelKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(LabelWidget)
+        Box::new(LabelWidget { kind: *self })
     }
 }
 
 /// The room around the label's text.
 const LABEL_PADDING: (f64, f64) = (8.0, 4.0);
 
-struct LabelWidget;
+/// The radius of the corners of the reason a name is refused, whose words
+/// may take several lines.
+const REFUSAL_RADIUS: f64 = 4.0;
+
+struct LabelWidget {
+    kind: LabelKind,
+}
 
 impl AnyWidget for LabelWidget {
     fn update(&mut self, _element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
@@ -295,9 +320,16 @@ impl AnyWidget for LabelWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bubble = RoundedRect::new(cx.bounds(), cx.bounds().height() / 2.0);
+        let bounds = cx.bounds();
+        // Its line stands inside its bounds, which a layer of it is cut to.
+        let (radius, line) = if self.kind.refuses {
+            (REFUSAL_RADIUS, Token::Bad)
+        } else {
+            (bounds.height() / 2.0, Token::Border)
+        };
+        let bubble = RoundedRect::new(bounds.inset(0.5), radius);
         painter.fill(&bubble, cx.color(Token::Pane));
-        painter.stroke(&bubble, cx.color(Token::Border), &StrokeStyle::new(1.0));
+        painter.stroke(&bubble, cx.color(line), &StrokeStyle::new(1.0));
         cx.paint_children(painter);
     }
 

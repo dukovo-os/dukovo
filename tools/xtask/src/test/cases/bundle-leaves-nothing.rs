@@ -109,7 +109,7 @@ const OUTLIVES: &[&str] = &[
     // in it, the console's journal of what changed in the settings (ADR
     // 0516), which keeps a service's file as it keeps any change there,
     // and the others' state, which changes as the system runs.
-    "/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind)(/.*)?",
+    "/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?",
     // timed's status, which it writes first when its first look at a time
     // server ends, however long after the start that is.
     "/system/live/timed(/.*)?",

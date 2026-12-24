@@ -458,6 +458,7 @@ fn at_flag_values_are_linuxs() {
     assert_eq!(AT_EMPTY_PATH, 0x1000);
     assert_eq!(AT_EACCESS, 0x200);
     assert_eq!(AT_STATX_SYNC_TYPE, 0x6000);
+    assert_eq!(RENAME_NOREPLACE, 1);
 }
 
 /// The native flags every open has, as the C library passes them.

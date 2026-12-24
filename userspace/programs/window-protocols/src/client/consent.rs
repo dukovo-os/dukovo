@@ -15,7 +15,7 @@ use sysapi::memory::MemoryFile;
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
-use super::{Global, NotSent, bind, bind_with, request, string, text};
+use super::{Global, NotSent, bind, bind_with, halves, long, request, string, text};
 use crate::consent::{
     APP_ACTIONS, Answer, CONSENT, FILE_MOST, How, Rule, TEXT_MOST, app_actions, card, object::*,
 };
@@ -101,17 +101,6 @@ impl<T> Hears<T> {
     fn take(&self) -> Vec<(u64, T)> {
         core::mem::take(&mut *self.told.lock().unwrap_or_else(PoisonError::into_inner))
     }
-}
-
-/// The number whose halves are `high` and `low`.
-fn long(high: u32, low: u32) -> u64 {
-    u64::from(high) << 32 | u64::from(low)
-}
-
-/// The two arguments of a number of 64 bits, its high half first.
-fn halves<Id, Fd>(number: u64) -> [Argument<Id, Fd>; 2] {
-    // Each cast takes the 32 bits it is meant to.
-    [Argument::Uint((number >> 32) as u32), Argument::Uint(number as u32)]
 }
 
 impl ObjectData for Hears<Told> {

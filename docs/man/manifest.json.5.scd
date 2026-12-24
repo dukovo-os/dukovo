@@ -482,7 +482,7 @@ defines these:
 :  Use these folders of /shared (*folders*)
 :  on first use
 |  *files.home*
-:  Use all of your files, and can change what starts with your terminal
+:  Use all of your files
 :  with a warning
 |  *files.app-data*
 :  Read these other apps' private data (*apps*)
@@ -515,6 +515,10 @@ defines these:
 |  *notifications*
 :  Show notifications
 :  always, unless you turn it off
+|  *notifications.critical*
+:  Show urgent notifications that come through do not disturb
+   (notify-send(1)'s *critical*, unless you turn that off)
+:  at install
 |  *display*
 :  Show windows
 :  at install

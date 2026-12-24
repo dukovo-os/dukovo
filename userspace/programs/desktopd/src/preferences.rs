@@ -21,12 +21,10 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
-use settings_file::desktop::SYSTEM_PLACES;
-use settings_file::desktop::{Desktop, Edge, PINS_MOST, Whose, names_a_launcher};
+use settings_file::desktop::{Desktop, ICONS_MOST, Item, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
 
-use crate::menus::MenuName;
-use crate::startup::APPS_MOST;
+use crate::desktop_icons::edit::Change as IconChange;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,61 +51,6 @@ impl Pins {
             Pins::SuperMenu => &desktop.super_menu.pinned,
         }
     }
-}
-
-/// A setting of the taskbar that the taskbar itself changes, with what it is
-/// to be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bar {
-    /// `taskbar.edge`.
-    Edge(Edge),
-    /// `taskbar.size`.
-    Size(u32),
-    /// `taskbar.locked`.
-    Locked(bool),
-    /// `taskbar.hide`.
-    Hide(bool),
-    /// `taskbar.date`.
-    Date(bool),
-    /// `taskbar.seconds`.
-    Seconds(bool),
-}
-
-impl Bar {
-    /// Its key within `taskbar`.
-    #[must_use]
-    pub fn key(self) -> &'static str {
-        match self {
-            Bar::Edge(_) => "edge",
-            Bar::Size(_) => "size",
-            Bar::Locked(_) => "locked",
-            Bar::Hide(_) => "hide",
-            Bar::Date(_) => "date",
-            Bar::Seconds(_) => "seconds",
-        }
-    }
-
-    /// As the file has it.
-    fn value(self) -> Value {
-        match self {
-            Bar::Edge(edge) => {
-                Edge::WORDS.iter().find(|(_, of)| *of == edge).map(|(word, _)| *word).into()
-            }
-            Bar::Size(size) => size.into(),
-            Bar::Locked(on) | Bar::Hide(on) | Bar::Date(on) | Bar::Seconds(on) => on.into(),
-        }
-    }
-}
-
-/// `all` with `moved` at the place of `onto`, or as it is where one of the
-/// two is not in it.
-fn reordered(mut all: Vec<String>, moved: &str, onto: &str) -> Vec<String> {
-    let at = |all: &[String], place: &str| all.iter().position(|its| its == place);
-    if let (Some(from), Some(to)) = (at(&all, moved), at(&all, onto)) {
-        let place = all.remove(from);
-        all.insert(to, place);
-    }
-    all
 }
 
 /// A part of the Super menu that can be hidden.
@@ -137,6 +80,19 @@ impl Part {
 /// their home folder. It watches the file.
 const WINDOWS: &str = ".config/windowd.json";
 
+/// The seconds that the person, or else the system, has windowd(1) show a
+/// banner for, as `files` say, the system's first.
+#[must_use]
+pub fn banner_seconds(files: &[PathBuf]) -> Option<u32> {
+    let set = |file: &PathBuf| {
+        let text = read(file).ok().flatten()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        let seconds = value.get("notifications")?.get("timeout_seconds")?.as_u64()?;
+        u32::try_from(seconds).ok().filter(|seconds| (1..=60).contains(seconds))
+    };
+    files.iter().rev().find_map(set)
+}
+
 /// Has the window server at the home folder `home` draw in the `dark`
 /// scheme, or in the light one. It waits for a moment if another program
 /// is writing the file.
@@ -155,7 +111,7 @@ pub struct Write {
     system: PathBuf,
     person: PathBuf,
     within: &'static str,
-    key: &'static str,
+    key: String,
     value: Box<dyn Fn(&Desktop) -> Value + Send>,
 }
 
@@ -185,7 +141,7 @@ impl Write {
             if let Some(text) = before {
                 let _ = under.lay("the person's", text, Whose::Person);
             }
-            with(before, &[self.within], self.key, &(self.value)(&under)).map(Some)
+            with(before, &[self.within], &self.key, &(self.value)(&under)).map(Some)
         })
     }
 }
@@ -202,10 +158,6 @@ pub struct Preferences {
     /// What is to be written, and whether a [`Write`] is under way.
     waiting: VecDeque<Write>,
     writing: bool,
-    /// The folder that is watched beside the files, and whether it was found
-    /// to have others since that was last asked.
-    folder: Option<PathBuf>,
-    own_changed: bool,
 }
 
 impl Preferences {
@@ -228,23 +180,8 @@ impl Preferences {
             wrong: wrong.clone(),
             waiting: VecDeque::new(),
             writing: false,
-            folder: None,
-            own_changed: false,
         };
         (preferences, wrong)
-    }
-
-    /// Watches the files in `folder` as well, for the caller to read when a
-    /// look is due, as those beside the settings.
-    pub fn watch_folder(&mut self, folder: &Path) {
-        self.watched.watch_folder(folder);
-        self.folder = Some(folder.to_owned());
-    }
-
-    /// Whether a look found other files in the folder that is watched, since
-    /// this was last asked.
-    pub fn own_changed(&mut self) -> bool {
-        std::mem::take(&mut self.own_changed)
     }
 
     /// The settings.
@@ -275,9 +212,7 @@ impl Preferences {
     /// what else is wrong in the files. While something of the person's is
     /// still to be written they are read after it.
     pub fn changed(&mut self, now_ns: u64) -> (bool, Vec<String>) {
-        let changed = self.watched.changed(now_ns);
-        self.own_changed |= changed.iter().any(|path| Some(path) == self.folder.as_ref());
-        if changed.is_empty() || self.writes() {
+        if self.watched.changed(now_ns).is_empty() || self.writes() {
             return (false, Vec::new());
         }
         self.again()
@@ -321,18 +256,37 @@ impl Preferences {
     fn set(
         &mut self,
         within: &'static str,
-        key: &'static str,
+        key: &str,
         value: impl Fn(&Desktop) -> Value + Send + 'static,
     ) -> Result<(), Text> {
         let name = format!("{within}.{key}");
-        if self.desktop.is_fixed(&name) {
+        if self.desktop.is_fixed(&name) || self.desktop.is_fixed(within) {
             return Err(t!("setting-fixed", name = name, file = self.system.display().to_string()));
         }
-        let shown = json!({ within: { key: value(&self.desktop) } }).to_string();
+        let key = key.to_owned();
+        let shown = json!({ within: { (key.as_str()): value(&self.desktop) } }).to_string();
         let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
         let (system, person) = (self.system.clone(), self.person.clone());
         self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
         Ok(())
+    }
+
+    /// Has the desktops of the screen called `screen` be called `names`, in
+    /// the order of its row. A list that the system fixes stays as it is, in
+    /// silence: the person did not ask for the writing of it.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn keep_desktops(&mut self, screen: &str, names: &[String]) -> Result<(), Text> {
+        if self.desktop.is_fixed("desktops") {
+            return Ok(());
+        }
+        let row: Vec<Value> = names
+            .iter()
+            .map(|name| if name.is_empty() { json!({}) } else { json!({ "name": name }) })
+            .collect();
+        self.set("desktops", screen, move |_| Value::from(row.clone()))
     }
 
     /// Has the list of pins `pins` be as `edit` leaves it.
@@ -346,67 +300,6 @@ impl Preferences {
             let mut list = pins.of(desktop).to_vec();
             edit(&mut list);
             Value::from(list)
-        })
-    }
-
-    /// Takes the place `place` out of the Super menu.
-    ///
-    /// # Errors
-    ///
-    /// Why it cannot be, in words for the person.
-    pub fn remove_place(&mut self, place: String) -> Result<(), Text> {
-        self.set("super_menu", "places", move |desktop| {
-            let mut places = desktop.super_menu.places.clone();
-            let built = SYSTEM_PLACES.iter().any(|(its, built)| *its == place && *built);
-            places.show(&place, built, false);
-            places.value()
-        })
-    }
-
-    /// Has the place `moved` of the Super menu stand where `onto` does:
-    /// after it when it comes from above, and before it from below.
-    ///
-    /// # Errors
-    ///
-    /// Why it cannot be, in words for the person.
-    pub fn move_place(&mut self, moved: String, onto: String) -> Result<(), Text> {
-        self.set("super_menu", "places", move |desktop| {
-            let mut places = desktop.super_menu.places.clone();
-            let all = places.all(&SYSTEM_PLACES).into_iter().map(|(its, _)| its);
-            places.order = reordered(all.collect(), &moved, &onto);
-            places.value()
-        })
-    }
-
-    /// Takes `line` out of the menu `menu`, or with `hidden` unset puts it
-    /// back.
-    ///
-    /// # Errors
-    ///
-    /// Why it cannot be, in words for the person.
-    pub fn hide_line(&mut self, menu: MenuName, line: String, hidden: bool) -> Result<(), Text> {
-        self.set("menus", "hidden", move |desktop| {
-            let mut menus = desktop.hidden_lines.clone();
-            let lines = menus.entry(menu.word().to_owned()).or_default();
-            lines.retain(|its| *its != line);
-            if hidden {
-                lines.push(line.clone());
-            }
-            menus.retain(|_, lines| !lines.is_empty());
-            json!(menus)
-        })
-    }
-
-    /// Has every line of the menu `menu` show again.
-    ///
-    /// # Errors
-    ///
-    /// Why it cannot be, in words for the person.
-    pub fn put_back(&mut self, menu: MenuName) -> Result<(), Text> {
-        self.set("menus", "hidden", move |desktop| {
-            let mut menus = desktop.hidden_lines.clone();
-            menus.remove(menu.word());
-            json!(menus)
         })
     }
 
@@ -461,61 +354,6 @@ impl Preferences {
         self.pins(pins, move |list| list.retain(|pin| !ids.contains(pin)))
     }
 
-    /// Turns the history of what was copied on.
-    ///
-    /// # Errors
-    ///
-    /// As [`Preferences::pin`].
-    pub fn keep_copies(&mut self) -> Result<(), Text> {
-        self.set("clipboard", "history", |_| Value::from(true))
-    }
-
-    /// Has the launcher `id` start at a sign-in, or no longer.
-    ///
-    /// # Errors
-    ///
-    /// As [`Preferences::pin`], and when as many start as are started.
-    pub fn start_at_sign_in(&mut self, id: &str, on: bool) -> Result<(), Text> {
-        let session = &self.desktop.session;
-        if on && !names_a_launcher(id) {
-            return Err(t!("no-pin"));
-        }
-        let there = session.startup.iter().any(|app| app == id);
-        if on && !there && session.startup.len() >= APPS_MOST {
-            return Err(t!("startup-full", most = APPS_MOST));
-        }
-        let turned_off = session.startup_off.iter().any(|app| app == id);
-        let its = id.to_owned();
-        if on != there {
-            self.set("session", "startup", move |desktop| {
-                let mut list = desktop.session.startup.clone();
-                list.retain(|app| *app != its);
-                if on {
-                    list.push(its.clone());
-                }
-                Value::from(list)
-            })?;
-        }
-        if turned_off {
-            let its = id.to_owned();
-            self.set("session", "startup_off", move |desktop| {
-                let mut list = desktop.session.startup_off.clone();
-                list.retain(|app| *app != its);
-                Value::from(list)
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Has the apps that are open at a sign-out open again, or not.
-    ///
-    /// # Errors
-    ///
-    /// As [`Preferences::pin`].
-    pub fn set_open_again(&mut self, on: bool) -> Result<(), Text> {
-        self.set("session", "open_again", move |_| Value::from(on))
-    }
-
     /// Shows or hides a part of the Super menu.
     ///
     /// # Errors
@@ -525,13 +363,43 @@ impl Preferences {
         self.set("super_menu", part.key(), move |_| Value::from(shown))
     }
 
-    /// Has the taskbar be as `bar` says.
+    /// Sets the key `icons`.`key`, which is not the list of the icons.
     ///
     /// # Errors
     ///
-    /// As [`Preferences::pin`].
-    pub fn set_bar(&mut self, bar: Bar) -> Result<(), Text> {
-        self.set("taskbar", bar.key(), move |_| bar.value())
+    /// Why it cannot be, in words for the person.
+    pub fn set_icons(&mut self, key: &'static str, value: Value) -> Result<(), Text> {
+        self.set("icons", key, move |_| value.clone())
+    }
+
+    /// Has the icons be as `change` leaves them. A change of nothing is not
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn change_icons(&mut self, change: IconChange) -> Result<(), Text> {
+        let there = &self.desktop.icons.items;
+        let mut after = there.clone();
+        change.apply(&mut after);
+        if let IconChange::Add { launcher, .. } = &change
+            && !there.iter().any(|item| item.launcher == *launcher)
+        {
+            if !names_a_launcher(launcher) {
+                return Err(t!("no-pin"));
+            }
+            if there.len() >= ICONS_MOST {
+                return Err(t!("icons-full", most = ICONS_MOST));
+            }
+        }
+        if after == *there {
+            return Ok(());
+        }
+        self.set("icons", "items", move |desktop| {
+            let mut items = desktop.icons.items.clone();
+            change.apply(&mut items);
+            items.iter().map(Item::value).collect()
+        })
     }
 
     /// The person's file.
@@ -558,15 +426,6 @@ mod tests {
     use super::*;
     use crate::text::english;
 
-    #[test]
-    fn a_place_dropped_on_another_takes_its_place_from_above_or_below() {
-        let all = || ["a", "b", "c"].map(str::to_owned).to_vec();
-        assert_eq!(reordered(all(), "a", "c"), ["b", "c", "a"]);
-        assert_eq!(reordered(all(), "c", "a"), ["c", "a", "b"]);
-        assert_eq!(reordered(all(), "b", "b"), all());
-        assert_eq!(reordered(all(), "gone", "a"), all());
-    }
-
     fn files(name: &str, system: &str, person: &str) -> (Preferences, Vec<String>) {
         let folder = crate::scratch::folder(name);
         let (s, p) = (folder.join("system.json"), folder.join("home/desktop.json"));
@@ -590,6 +449,21 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_s_desktops_are_written_by_their_places_and_not_over_a_fixed_key() {
+        let (mut set, _) = files("desktops", "{}", r#"{"desktops": {"DP-2": [{"name": "Play"}]}}"#);
+        set.keep_desktops("DP-1", &["Work".into(), String::new(), "Music".into()]).unwrap();
+        write(&mut set);
+        let text = fs::read_to_string(set.file()).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = serde_json::json!([{"name": "Work"}, {}, {"name": "Music"}]);
+        assert_eq!(file["desktops"]["DP-1"], row);
+        assert_eq!(set.desktop().desktops["DP-2"], ["Play"]);
+        let (mut set, _) = files("fixed-desktops", r#"{"fixed": ["desktops"]}"#, "");
+        set.keep_desktops("DP-1", &["Work".into()]).unwrap();
+        assert!(set.next_write().is_none());
+    }
+
+    #[test]
     fn a_pin_changes_one_key_of_the_persons_file_and_nothing_else() {
         let (mut set, wrong) =
             files("pin", "{}", "{\"wallpaper\": {\"fit\": \"tile\"}, \"later\": 1}\n");
@@ -598,12 +472,12 @@ mod tests {
         write(&mut set);
         set.pin(Pins::Taskbar, "a/x").unwrap();
         assert!(set.next_write().is_none(), "it is pinned");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings", "a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["atlas", "terminal", "a/x"]);
         let text = fs::read_to_string(set.file()).unwrap();
         assert!(text.contains("\"fit\": \"tile\"") && text.contains("\"later\": 1"), "{text}");
         set.unpin(Pins::Taskbar, &["terminal".into()]).unwrap();
         write(&mut set);
-        assert_eq!(set.desktop().taskbar.pinned, ["settings", "a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["atlas", "a/x"]);
         set.set_pins(Pins::SuperMenu, vec!["b/x".into()]).unwrap();
         write(&mut set);
         set.show(Part::Recent, false).unwrap();
@@ -613,30 +487,11 @@ mod tests {
     }
 
     #[test]
-    fn what_the_taskbar_changes_of_itself_is_read_as_it_was_set() {
-        let (mut set, _) = files("bar", "{}", "");
-        for bar in [
-            Bar::Edge(Edge::Left),
-            Bar::Size(56),
-            Bar::Locked(false),
-            Bar::Hide(true),
-            Bar::Date(false),
-            Bar::Seconds(true),
-        ] {
-            set.set_bar(bar).unwrap();
-        }
-        write(&mut set);
-        let bar = &set.desktop().taskbar;
-        assert_eq!((bar.edge, bar.size, bar.locked, bar.hide), (Edge::Left, 56, false, true));
-        assert_eq!((bar.date, bar.seconds), (false, true));
-    }
-
-    #[test]
     fn a_fixed_key_is_not_changed_and_says_so() {
         let (mut set, _) = files("fixed", r#"{"fixed": ["taskbar.pinned"]}"#, "");
         let why = english(&set.pin(Pins::Taskbar, "a/x").unwrap_err());
         assert!(why.starts_with("taskbar.pinned is set for everyone in /"), "{why}");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["atlas", "terminal"]);
         assert!(!set.file().exists());
         set.pin(Pins::SuperMenu, "a/x").unwrap();
         write(&mut set);
@@ -647,6 +502,26 @@ mod tests {
         let (mut set, _) = files("none", "{}", "");
         set.unpin(Pins::Taskbar, &["a/x".into()]).unwrap();
         assert!(set.next_write().is_none());
+    }
+
+    #[test]
+    fn each_change_of_the_icons_writes_one_key_and_a_fixed_one_none() {
+        let (mut set, _) = files("icons", "{}", "{\"later\": 1}\n");
+        set.change_icons(IconChange::Remove(vec!["terminal".into()], Vec::new())).unwrap();
+        set.set_icons("size", Value::from(64)).unwrap();
+        write(&mut set);
+        set.change_icons(IconChange::Remove(vec!["terminal".into()], Vec::new())).unwrap();
+        assert!(set.next_write().is_none(), "nothing changes");
+        let file: Value = serde_json::from_str(&fs::read_to_string(set.file()).unwrap()).unwrap();
+        assert_eq!(
+            file,
+            json!({"later": 1, "icons": {"items": [{"launcher": "settings"}], "size": 64}})
+        );
+        let (mut set, _) = files("fixed-icons", r#"{"fixed": ["icons.items"]}"#, "");
+        assert!(set.change_icons(IconChange::Remove(vec!["terminal".into()], Vec::new())).is_err());
+        assert!(set.next_write().is_none());
+        set.set_icons("show", Value::from(false)).unwrap();
+        write(&mut set);
     }
 
     #[test]
@@ -671,8 +546,7 @@ mod tests {
         set.pin(Pins::Taskbar, "a/x").unwrap();
         set.pin(Pins::Taskbar, "b/x").unwrap();
         fs::create_dir_all(set.file()).unwrap();
-        let built = vec!["terminal", "settings"];
-        for pinned in [[&built[..], &["a/x", "b/x"]].concat(), built] {
+        for pinned in [vec!["atlas", "terminal", "a/x", "b/x"], vec!["atlas", "terminal"]] {
             assert!(set.next_write().unwrap().write().is_err());
             set.wrote(None);
             assert_eq!(set.desktop().taskbar.pinned, pinned);

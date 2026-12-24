@@ -16,6 +16,7 @@ use window_frame::{Bar, Button, Canvas, Layout, Lit, Look, Rect, Shape, Theme};
 use window_test::{Client, Heard, Open, ResizeEdge};
 
 use super::snap::rest;
+use super::window_menu::menu_of;
 use super::{PATIENCE, World, framed, look, middle};
 use crate::look::Places;
 use crate::screens::BACKGROUND;
@@ -28,8 +29,6 @@ const SIZE: (u32, u32) = (320, 200);
 /// 1024 by 768: all of it but the title bar.
 const FILLS: (u32, u32) = (1024, 732);
 
-/// How wide the window menu and the list of windows are.
-pub(super) const MENU_WIDTH: i32 = 330;
 const LIST_WIDTH: i32 = 480;
 
 /// The frame of a window whose own pixels are `size`.
@@ -44,18 +43,9 @@ pub(super) fn on(layout: &Layout, button: Button) -> (i32, i32) {
 }
 
 /// The window menu's lines for a window that is maximized or not.
-pub(super) fn menu(maximized: bool) -> [Entry<'static>; 8] {
-    let line = |words, key, off| Entry::Line { words, key, mark: Mark::None, off };
-    [
-        line("Restore", "", !maximized),
-        line("Move", "", maximized),
-        line("Size", "", maximized),
-        line("Minimize", "", false),
-        line("Maximize", "", maximized),
-        line("Keep Above", "", false),
-        Entry::Gap,
-        line("Close", "Alt+F4", false),
-    ]
+pub(super) fn menu(maximized: bool) -> Vec<Entry<'static>> {
+    let off: &[&str] = if maximized { &["Move", "Size", "Maximize"] } else { &["Restore"] };
+    menu_of(off, &[], false)
 }
 
 /// The list's lines for windows of `titles`, and where the list's
@@ -680,18 +670,18 @@ fn the_window_menu_does_what_the_buttons_do_and_has_the_keys_move_and_resize() {
     let under_bar = (left, top + layout.bar_rows());
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), None, under_bar);
+    world.shows_menu(&menu(false), None, under_bar);
     world.tap(KEY_DOWN);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(1), under_bar);
+    world.shows_menu(&menu(false), Some(1), under_bar);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
+    world.shows_menu(&menu(false), Some(14), under_bar);
     for _ in 0..4 {
         world.tap(KEY_DOWN);
     }
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(4), under_bar);
+    world.shows_menu(&menu(false), Some(4), under_bar);
     world.tap(KEY_ENTER);
     assert_eq!(world.follow(&program, SIZE, 8), (FILLS, true));
 
@@ -701,8 +691,9 @@ fn the_window_menu_does_what_the_buttons_do_and_has_the_keys_move_and_resize() {
     world.button(BTN_RIGHT, true);
     world.button(BTN_RIGHT, false);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(true), None, (300, 10));
-    let (x, y) = row_of(MENU_WIDTH, (300, 10), 0);
+    world.shows_menu(&menu(true), None, (300, 10));
+    let line = world.menu_line("Restore").at.loc;
+    let (x, y) = (line.x + 4, line.y + 4);
     world.click(x, y);
     assert_eq!(world.follow(&program, SIZE, 9), (SIZE, false));
     world.settle();
@@ -816,7 +807,7 @@ fn a_program_has_the_pointer_move_and_resize_its_window_with_the_button_it_was_t
     // window.
     world.ask(&program, |client| client.ask_menu(10, 10)).unwrap();
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), None, (own.0 + 40, own.1 + 30));
+    world.shows_menu(&menu(false), None, (own.0 + 40, own.1 + 30));
     world.tap(KEY_ESC);
     world.settle();
     assert_eq!(world.colour(own.0 as u32 + 42, own.1 as u32 + 30), pattern::colour(8, 12, 10));

@@ -69,7 +69,6 @@ mod required;
 mod screen;
 mod session;
 mod term;
-mod voice;
 mod welcome;
 
 use std::fs::{File, OpenOptions};
@@ -99,7 +98,6 @@ use session::{Console, Shell};
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
 use sysapi::{Pid, fd, kernel, process, users};
-use voice::Voice;
 
 const USAGE: &str = "usage: consoled [--consoles N] [--shell PATH] [--graphical N]";
 
@@ -350,13 +348,6 @@ fn run(path: &str) {
     }
 }
 
-/// Starts what starts the screen reader's service, or stops it, and gives
-/// its process.
-fn start_voice(on: bool) -> io::Result<i32> {
-    let child = std::process::Command::new(voice::SERVICE).args(voice::words(on)).spawn()?;
-    i32::try_from(child.id()).map_err(io::Error::other)
-}
-
 /// Logs the consoles' geometry on each screen, which the boot tests read
 /// the first screen by.
 fn log_geometry(screen: &Screen) {
@@ -393,8 +384,6 @@ struct Consoled {
     bar: Option<Bar>,
     /// What the screen reader says, while readerd runs (ADR 0324).
     reader: Reader,
-    /// The reader's service as the person at the graphical console has it.
-    voice: Voice,
     /// The console whose text is kept for the reader, while it listens.
     speaking: Option<usize>,
     /// Whether the reader last found the screens another program's: the
@@ -560,9 +549,9 @@ impl Consoled {
             self.sessiond_ended();
             return;
         }
-        // Only sessiond, which checks who may, shows its console, powers
-        // the machine off from the graphical sign-in or turns the screen
-        // reader on; another borrower's line of these is passed over.
+        // Only sessiond, which checks who may, shows its console or
+        // powers the machine off from the graphical sign-in; another
+        // borrower's line of either is passed over.
         if graphical && heard.show {
             self.show_graphical();
         }
@@ -576,10 +565,6 @@ impl Consoled {
                 run(REBOOT);
             }
             None => {}
-        }
-        if let Some(on) = heard.reader.filter(|_| graphical) {
-            eprintln!("consoled: the screen reader is turned {}", if on { "on" } else { "off" });
-            self.voice.want(on, start_voice);
         }
         if let Some(console) = heard.console.filter(|&console| Some(console) != own)
             && !heard.left
@@ -1097,11 +1082,6 @@ impl Consoled {
     /// Reaps the ended children and starts new sessions for them.
     fn reap(&mut self) {
         while let Some((pid, status)) = process::reap() {
-            if self.voice.ended(pid, start_voice) {
-                // readerd listens by now if it was started.
-                self.reader.look_again();
-                continue;
-            }
             let Some(console) = self.consoles.iter_mut().find(|c| c.child() == Some(pid)) else {
                 continue;
             };
@@ -1444,7 +1424,6 @@ fn main() -> ExitCode {
         prompts,
         bar: None,
         reader: Reader::new(Instant::now()),
-        voice: Voice::default(),
         spoke_away: false,
         speaking: None,
         access,

@@ -411,10 +411,14 @@ fn the_ring_and_the_reader_follow_the_cell_in_a_right_to_left_grid() {
 fn an_arrow_after_a_click_shows_the_ring_on_the_cell_it_moves_to() {
     let mut app = showing(7, 3, Options::default());
     app.click(Role::GridCell, "Icon 1");
-    let drawn = |app: &mut TestApp| format!("{:?}", app.scroll_layers().remove(0).content);
-    assert!(!drawn(&mut app).contains("geometry: Path"), "a click shows no ring");
+    // The chosen cell's look is drawn the same on any cell: the ring is
+    // what an arrow adds to it.
+    let paths = |app: &mut TestApp| {
+        format!("{:?}", app.scroll_layers().remove(0).content).matches("geometry: Path").count()
+    };
+    let clicked = paths(&mut app);
     app.press("Right");
-    assert!(drawn(&mut app).contains("geometry: Path"), "the arrow shows the ring");
+    assert_eq!(paths(&mut app), clicked + 1, "the arrow shows the ring, and the click did not");
 }
 
 #[test]

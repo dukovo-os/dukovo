@@ -2,18 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a list does with the person's input: the wheel and the touchpad,
-//! clicks, keys and the screen reader's actions (sections 13.1 and 16.1).
+//! keys and the screen reader's actions (sections 13.1 and 16.1). What the
+//! pointer's presses do is in `press.rs`.
 //!
-//! Clicks and keys select as the platform's lists do: a click selects one
-//! row, Ctrl-click toggles one, Shift-click extends from the anchor; the
+//! Keys select as the platform's lists do: the
 //! arrows move and select, from the selection's anchor (else its first
 //! item, else the first row) where no row has the keyboard, Shift+arrows
 //! extend, Ctrl+arrows move without selecting;
 //! Space toggles the keyboard's row in a list that selects many rows and
 //! selects it alone in one that selects one row, Ctrl+Space toggles it in
 //! either, and a list that selects nothing leaves Space to the window;
-//! Ctrl+A selects every item. Enter and a
-//! double-click activate. Alt+Up and Alt+Down move the selected rows when
+//! Ctrl+A selects every item and Ctrl+Shift+I the others. Enter activates;
+//! with Ctrl or Shift held it is left to the window, whose commands may open
+//! the item elsewhere. Alt+Up and Alt+Down move the selected rows when
 //! the list reorders. Left and Right fold and unfold a section from its
 //! header, and letters typed together find the item whose name starts
 //! with them. A tree's list also expands and collapses with Left, Right
@@ -30,20 +31,13 @@ use crate::access::Action;
 use crate::element::Act;
 use crate::layout::{Snap, next_page};
 use crate::standard::Standard;
-use crate::widget::{
-    Event, EventCx, Handled, KeyEvent, KeyPhase, PointerButton, PointerEvent, PointerPhase,
-    ScrollDelta,
-};
+use crate::widget::{Event, EventCx, Handled, KeyEvent, KeyPhase, ScrollDelta};
 
 use super::entries::{Entries, Entry};
 use super::find::Found;
 use super::moves;
 use super::source::{Folds, Gesture, Selects};
 use super::widget::ListWidget;
-
-/// The longest between two presses that make a double-click, in
-/// microseconds, as pointer events are timed.
-const DOUBLE_CLICK: u64 = 500_000;
 
 impl ListWidget {
     pub(super) fn handle(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -80,9 +74,15 @@ impl ListWidget {
     /// fingers stretch the rows past an end, and a flick coasts on when
     /// they lift; the render thread runs the coast.
     fn scrolled(&mut self, cx: &mut EventCx<'_>, scroll: &ScrollDelta) -> Handled {
+        if let Some(handled) = self.sized(cx, scroll) {
+            return handled;
+        }
         if scroll.precise() != self.touchpad {
             self.touchpad = scroll.precise();
             cx.relayout();
+        }
+        if self.sideways.on {
+            return self.scrolled_sideways(cx, scroll);
         }
         let (snap, entries, page) = (self.scrolling.snap, &self.entries, cx.size().height);
         let from = self.offset;
@@ -100,145 +100,15 @@ impl ListWidget {
         Handled::Yes
     }
 
-    /// Selects, activates or folds what the primary button pressed.
-    fn pointed(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> Handled {
-        if let Some(handled) =
-            self.bar_pointer(cx, pointer).or_else(|| self.index_pointer(cx, pointer))
-        {
-            return handled;
-        }
-        if self.settle_pressed(cx, pointer) {
-            return Handled::Yes;
-        }
-        if pointer.phase() == PointerPhase::Down
-            && pointer.button() == Some(PointerButton::Secondary)
-        {
-            self.select_pointed_for_menu(cx, pointer);
-            return Handled::No;
-        }
-        if pointer.phase() != PointerPhase::Down || pointer.button() != Some(PointerButton::Primary)
-        {
-            return Handled::No;
-        }
-        let nanos = pointer.time().saturating_mul(1_000);
-        self.slow_click = None;
-        if let Some(here) = self.coasting.stop(nanos) {
-            // A touch stops a coast where it is, and does nothing more.
-            self.offset = here;
-            cx.relayout();
-            return Handled::Yes;
-        }
-        let Some(entry) = self.entry_at(pointer.position().y) else { return Handled::No };
-        self.cursor = Some(entry);
-        cx.repaint();
-        let row = match entry {
-            Entry::Header(section) => {
-                self.toggle_fold(cx, section);
-                return Handled::Yes;
-            }
-            Entry::Item(row) => row,
-        };
-        self.cell = self.cell_at(pointer.position().x, cx.size().width, cx.direction());
-        let index = self.item_at(row);
-        if self.press_arrow(cx, pointer, index) == Handled::Yes {
-            return Handled::Yes;
-        }
-        let Some(snapshot) = &self.snapshot else { return Handled::No };
-        // The items may be read again before the next press or the lift,
-        // so both know the item by its key.
-        let key = self.source.item_key(snapshot, index);
-        let double = self.last_press.as_ref().is_some_and(|(at, item)| {
-            *item == key && pointer.time().saturating_sub(*at) <= DOUBLE_CLICK
-        });
-        self.last_press = (!double).then(|| (pointer.time(), key.clone()));
-        if double {
-            self.activate(cx, index);
-            return Handled::Yes;
-        }
-        let gesture_on: fn(usize) -> Gesture = match pointer.modifiers() {
-            Modifiers { shift: true, .. } => Gesture::Extend,
-            Modifiers { control: true, .. } => Gesture::Toggle,
-            _ => Gesture::Only,
-        };
-        let gesture = gesture_on(index);
-        if self.waits_for_lift(gesture, index) {
-            // The press may begin a drag of the whole selection, so the
-            // selection changes only when the button lifts.
-            self.narrows_to = Some((gesture_on, key));
-            return Handled::Yes;
-        }
-        if matches!(gesture, Gesture::Only(_)) {
-            let due = nanos.saturating_add(DOUBLE_CLICK.saturating_mul(1_000));
-            self.slow_click(index, due, cx.via());
-        }
-        self.select(cx, gesture);
-        Handled::Yes
-    }
-
-    /// Whether a press on the item `index` changes the selection only
-    /// when the button lifts, as a drag of the selection may begin first:
-    /// a plain press on one of several selected items, and, in a list
-    /// whose rows drag, a Ctrl or Shift press on a selected one, since
-    /// those keys ask a drag for a copy or a move (section 16.4).
-    fn waits_for_lift(&self, gesture: Gesture, index: usize) -> bool {
-        let Some(snapshot) = &self.snapshot else { return false };
-        if !self.source.item_selected(snapshot, index) {
-            return false;
-        }
-        match gesture {
-            Gesture::Only(_) => self.source.selected_indices(snapshot).len() > 1,
-            _ => self.source.drags(),
-        }
-    }
-
-    /// Changes the selection as a press on the selection left it to, when
-    /// the button lifts; a press that is canceled, as by a drag, leaves the
-    /// selection. Returns whether `pointer` was that lift.
-    fn settle_pressed(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> bool {
-        if self.narrows_to.is_none() {
-            return false;
-        }
-        match pointer.phase() {
-            PointerPhase::Up => {
-                if let Some((gesture_on, key)) = self.narrows_to.take()
-                    && let Some(snapshot) = &self.snapshot
-                    && let Some(index) = self.source.item_position(snapshot, &key)
-                {
-                    self.select(cx, gesture_on(index));
-                }
-                true
-            }
-            PointerPhase::Down | PointerPhase::Move | PointerPhase::Enter => false,
-            _ => {
-                self.narrows_to = None;
-                false
-            }
-        }
-    }
-
-    /// A secondary press on a row that is not in the selection selects it
-    /// alone, so the context menu that the press goes on to open acts on
-    /// what the person pointed at (section 16.6 of the design). A row
-    /// that is selected keeps the selection it is part of.
-    fn select_pointed_for_menu(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) {
-        let Some(Entry::Item(row)) = self.entry_at(pointer.position().y) else { return };
-        let Some(snapshot) = &self.snapshot else { return };
-        let index = self.item_at(row);
-        self.cursor = Some(Entry::Item(row));
-        cx.repaint();
-        if !self.source.selected_indices(snapshot).contains(&index) {
-            self.select(cx, Gesture::Only(index));
-        }
-    }
-
     /// Moves, selects, activates, reorders, folds or finds as `key` says.
     fn keyed(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
         let held = key.modifiers();
         self.slow_click = None;
-        if let Some(handled) = self.move_cell(cx, key) {
+        if let Some(handled) = self.grid_key(cx, key) {
             return handled;
         }
-        let page = (cx.size().height / self.entries.estimate().max(1.0)).floor().max(1.0) as usize;
+        let page = self.viewport.height / self.entries.estimate().max(1.0);
+        let page = page.floor().max(1.0) as usize;
         let step = match key.key() {
             Key::Named(Named::Up) => Some(Step::Back(1)),
             Key::Named(Named::Down) => Some(Step::On(1)),
@@ -250,11 +120,13 @@ impl ListWidget {
         };
         if let Some(step) = step {
             if held.alt && matches!(step, Step::Back(1) | Step::On(1)) {
-                return self.reorder(cx, matches!(step, Step::Back(_)));
+                return self.reorder(cx, matches!(step, Step::Back(_)), 1);
             }
             return self.step(cx, step, held);
         }
         match key.key() {
+            Key::Named(Named::Enter) if held.control || held.shift => Handled::No,
+            Key::Named(Named::Escape) => self.escaped(cx),
             Key::Named(Named::Enter) => match self.keyboard_entry() {
                 Some(Entry::Item(row)) => self.activate(cx, self.item_at(row)),
                 Some(Entry::Header(section)) => self.toggle_fold(cx, section),
@@ -296,21 +168,58 @@ impl ListWidget {
                 self.select(cx, Gesture::All);
                 Handled::Yes
             }
+            Key::Character(letter)
+                if held.control && held.shift && letter.eq_ignore_ascii_case("i") =>
+            {
+                if self.source.selects() != Selects::Many {
+                    return Handled::No;
+                }
+                self.select(cx, Gesture::Others);
+                Handled::Yes
+            }
             _ => self.typed(cx, key),
         }
     }
 
-    /// Moves the keyboard's row by `step`: selecting it alone, extending
-    /// the selection to it with Shift, or neither with Ctrl.
-    fn step(&mut self, cx: &mut EventCx<'_>, step: Step, held: Modifiers) -> Handled {
-        let count = self.entries.len();
-        if count == 0 {
+    /// Escape takes a frame away, and in a collection that frames choose in
+    /// selects nothing; else it is the window's.
+    fn escaped(&mut self, cx: &mut EventCx<'_>) -> Handled {
+        if self.cancel_frame(cx) {
+            return Handled::Yes;
+        }
+        let chosen = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !self.source.selected_indices(snapshot).is_empty());
+        if !self.source.selecting().frame || !chosen {
             return Handled::No;
         }
+        self.select(cx, Gesture::Nothing);
+        Handled::Yes
+    }
+
+    /// Moves the keyboard's row by `step`: selecting it alone, extending
+    /// the selection to it with Shift, or neither with Ctrl.
+    pub(super) fn step(&mut self, cx: &mut EventCx<'_>, step: Step, held: Modifiers) -> Handled {
         let from = self
             .cursor
             .or_else(|| self.selection_start())
             .and_then(|entry| self.entries.index_of(self.folded_into(entry)));
+        self.step_from(cx, from, step, held)
+    }
+
+    /// [`ListWidget::step`] from the entry at the index `from`.
+    pub(super) fn step_from(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        from: Option<usize>,
+        step: Step,
+        held: Modifiers,
+    ) -> Handled {
+        let count = self.entries.len();
+        if count == 0 {
+            return Handled::No;
+        }
         let headers_stop = !matches!(self.source.folds(), Folds::Never);
         let stops = |at: usize| headers_stop || matches!(self.entries.entry(at), Entry::Item(_));
         let target = match (step, from) {
@@ -335,10 +244,13 @@ impl ListWidget {
             }
         };
         let Some(target) = target else { return Handled::No };
-        let entry = self.entries.entry(target);
-        if Some(entry) == self.cursor && !matches!(step, Step::First | Step::Last) {
+        if self.cursor.is_some()
+            && Some(target) == from
+            && !matches!(step, Step::First | Step::Last)
+        {
             return Handled::Yes;
         }
+        let entry = self.step_lands(self.entries.entry(target), step);
         self.cursor = Some(entry);
         self.reveal(entry);
         if let Entry::Item(row) = entry
@@ -368,14 +280,14 @@ impl ListWidget {
     /// The row the arrows start from while none has the keyboard: the one
     /// of the selection's anchor, or else of its first item, as after the
     /// app restored or set the selection.
-    fn selection_start(&mut self) -> Option<Entry> {
+    pub(super) fn selection_start(&mut self) -> Option<Entry> {
         let snapshot = self.snapshot.as_ref()?;
         let item = self
             .source
             .anchor(snapshot)
             .or_else(|| self.source.selected_indices(snapshot).first().copied())?;
         let row = self.source.row_of(snapshot, item)?;
-        self.cell = item.saturating_sub(self.source.item_of(snapshot, row, 0));
+        self.cell = self.source.grid().map_or(0, |grid| grid.cell_of(snapshot, item));
         Some(Entry::Item(row))
     }
 
@@ -388,8 +300,11 @@ impl ListWidget {
     }
 
     /// Sends `.on_activate`'s command for the item `index`.
-    fn activate(&mut self, cx: &mut EventCx<'_>, index: usize) -> Handled {
+    pub(super) fn activate(&mut self, cx: &mut EventCx<'_>, index: usize) -> Handled {
         let Some(snapshot) = &self.snapshot else { return Handled::No };
+        if self.busy.contains(&index) {
+            return Handled::Yes;
+        }
         let made = self.activations.iter().find(|(item, _)| *item == index).map(|(_, act)| act);
         match made.cloned().or_else(|| self.source.activate(snapshot, index)) {
             Some(act) => {
@@ -400,23 +315,23 @@ impl ListWidget {
         }
     }
 
-    /// Moves the selected rows one place up or down, as `.reorder` lets
-    /// Alt+Up and Alt+Down.
-    fn reorder(&mut self, cx: &mut EventCx<'_>, up: bool) -> Handled {
+    /// Moves the selected items `by` places back or on, as `.reorder` lets
+    /// Alt and the arrows.
+    pub(super) fn reorder(&mut self, cx: &mut EventCx<'_>, back: bool, by: usize) -> Handled {
         let (Some(snapshot), Some(across)) = (&self.snapshot, self.source.reorders()) else {
             return Handled::No;
         };
         let mut moved = self.source.selected_indices(snapshot);
         if moved.is_empty()
-            && let Some(Entry::Item(index)) = self.keyboard_entry()
+            && let Some(Entry::Item(row)) = self.keyboard_entry()
         {
-            moved.push(index);
+            moved.push(self.item_at(row));
         }
-        let entries = &self.entries;
-        let section_of = |item: usize| entries.section_of(item);
-        let section = |at: usize| entries.section_items(at);
-        let Some(step) = moves::step(&moved, snapshot.len, up, across, &section_of, &section)
-        else {
+        let count = self.source.items(snapshot);
+        let section_of = |item: usize| self.section_of_item(item);
+        let section = |at: usize| self.items_of_section(at).unwrap_or(count..count);
+        let way = moves::Way { back, by, across };
+        let Some(step) = moves::step(&moved, count, way, &section_of, &section) else {
             return Handled::Yes;
         };
         if let Some(act) = self.source.reorder(snapshot, &moved, step) {
@@ -499,10 +414,13 @@ impl ListWidget {
             return Handled::No;
         }
         let from = match self.cursor {
-            Some(Entry::Item(index)) => index,
+            Some(Entry::Item(row)) => self.item_at(row),
             _ => 0,
         };
         self.find.typed(text, nanos(key.time()), from);
+        self.find.show(cx.now());
+        // Its word is one of the parts the host builds with the rows.
+        self.restate = true;
         // The host goes on with the search in the frame it lays out.
         cx.relayout();
         Handled::Yes
@@ -512,6 +430,9 @@ impl ListWidget {
     /// keyboard's row when it acts on the list. Its focus on a row puts
     /// the keyboard's row there.
     fn acted(&mut self, cx: &mut EventCx<'_>, action: &Action) -> Handled {
+        if let (Some(_), [_, _, cell, ..]) = (self.source.grid(), cx.via()) {
+            self.cell = *cell;
+        }
         let target = match cx.via_child() {
             // A child past the rows is the list's own part, as its marks.
             Some(child) => match self.shown.get(child) {
@@ -542,18 +463,19 @@ impl ListWidget {
     }
 
     /// Goes on with typing to find among the rows the list described, for
-    /// a list with no `.row_name`: `names` holds the name the screen reader
-    /// reads for each of the list's children.
-    pub(crate) fn find_described(&mut self, names: Vec<Option<String>>) -> Found {
-        let mut named: Vec<(usize, String)> = self
-            .shown
-            .iter()
-            .zip(names)
-            .filter_map(|(entry, name)| match entry {
-                Entry::Item(item) => Some((*item, name?)),
-                Entry::Header(_) => None,
-            })
-            .collect();
+    /// a list with no `.row_name`: `names` holds the names the screen reader
+    /// reads for each of the list's children, one for each cell in a grid.
+    pub(crate) fn find_described(&mut self, names: Vec<Vec<Option<String>>>) -> Found {
+        let Some(snapshot) = &self.snapshot else { return Found::Nothing };
+        let mut named = Vec::new();
+        for (entry, names) in self.shown.iter().zip(names) {
+            let Entry::Item(row) = *entry else { continue };
+            for (cell, name) in names.into_iter().enumerate() {
+                if let Some(name) = name {
+                    named.push((self.source.item_of(snapshot, row, cell), name));
+                }
+            }
+        }
         // The keyboard's row and the pinned header are described out of
         // the items' order.
         named.sort_unstable_by_key(|(item, _)| *item);
@@ -565,15 +487,14 @@ impl ListWidget {
     pub(crate) fn folded_items(&self) -> Vec<Range<usize>> {
         (0..self.entries.sections())
             .filter(|section| self.entries.folded(*section))
-            .map(|section| self.entries.section_items(section))
+            .filter_map(|section| self.items_of_section(section))
             .collect()
     }
 
     /// Puts the keyboard on the item `index` the search found, and gives
     /// the change that selects it alone, as an arrow would.
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
-        let entry = Entry::Item(index);
-        self.cursor = Some(entry);
+        let entry = self.put_cursor(index)?;
         self.reveal(entry);
         self.source.select(self.snapshot.as_ref()?, Gesture::Only(index))
     }
@@ -581,7 +502,7 @@ impl ListWidget {
 
 /// Where a key moves the keyboard's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Back(usize),
     On(usize),
     First,

@@ -11,21 +11,21 @@
 
 use accounts::request::{Launched, Opens, Request};
 use display::screen_link::Launches;
-use launchers::run::Command;
 
 use crate::sessions::Number;
 
 /// What asks authd for `launcher`, or its task `task`, in session `number`,
-/// to start as `how` says.
+/// to start as `how` says, in `folder` if one was chosen.
 ///
 /// # Errors
 ///
-/// For an app as the administrator, in words for the person: an app has no
-/// rights but its own.
+/// For an app as the administrator or in a folder, in words for the person:
+/// an app has no rights but its own, and its sandbox none of the folders.
 pub fn request(
     number: Number,
     launcher: &str,
     task: Option<String>,
+    folder: Option<String>,
     how: Launches,
 ) -> Result<Request, &'static str> {
     let Some((id, launcher)) = launcher.split_once('/') else {
@@ -34,9 +34,13 @@ pub fn request(
             number,
             name: launcher.to_owned(),
             task,
+            folder,
             administrator,
         });
     };
+    if folder.is_some() {
+        return Err("An app does not start in a folder.");
+    }
     let opens = match how {
         Launches::InFront => Opens::InFront,
         Launches::Behind => Opens::Behind,
@@ -45,14 +49,6 @@ pub fn request(
     };
     let launched = Some(Launched { launcher: launcher.to_owned(), task });
     Ok(Request::ScreenApp { number, id: id.to_owned(), opens, launched })
-}
-
-/// What asks authd for `command`, one of the person's own, in session
-/// `number`: in a terminal and as the administrator as asked. The person
-/// asked for it, so its window opens in front.
-pub fn run(number: Number, command: Command, terminal: bool, administrator: bool) -> Request {
-    let Command { folder, words } = command;
-    Request::ScreenRun { number, shown: true, terminal, administrator, folder, words }
 }
 
 /// What authd answered for a program it started: the number of its process,
@@ -70,34 +66,27 @@ mod tests {
 
     #[test]
     fn a_launcher_of_an_app_s_and_one_of_the_system_s_are_asked_for_by_their_own_requests() {
-        let asked = request(40, "org.dukovo.notes@2/main", Some("today".into()), Launches::Behind);
+        let asked =
+            request(40, "org.dukovo.notes@2/main", Some("today".into()), None, Launches::Behind);
         let launched = Launched { launcher: "main".into(), task: Some("today".into()) };
         let id = "org.dukovo.notes@2".to_owned();
         let app =
             Request::ScreenApp { number: 40, id, opens: Opens::Behind, launched: Some(launched) };
         assert_eq!(asked, Ok(app));
         for (how, administrator) in [(Launches::InFront, false), (Launches::Administrator, true)] {
-            let name = "logs".to_owned();
-            let program = Request::ScreenProgram { number: 40, name, task: None, administrator };
-            assert_eq!(request(40, "logs", None, how), Ok(program));
+            let (name, folder) = ("logs".to_owned(), Some("/volumes/stick".to_owned()));
+            let program = Request::ScreenProgram {
+                number: 40,
+                name,
+                task: None,
+                folder: folder.clone(),
+                administrator,
+            };
+            assert_eq!(request(40, "logs", None, folder, how), Ok(program));
         }
-        assert!(request(40, "org.dukovo.notes/main", None, Launches::Administrator).is_err());
-    }
-
-    #[test]
-    fn a_command_of_the_person_s_is_asked_for_word_for_word() {
-        let words = vec!["./back up.sh".to_owned(), "--to=a b".to_owned()];
-        let folder = "/users/ana".to_owned();
-        let command = Command { folder: folder.clone(), words: words.clone() };
-        let asked = Request::ScreenRun {
-            number: 40,
-            shown: true,
-            terminal: true,
-            administrator: false,
-            folder,
-            words,
-        };
-        assert_eq!(run(40, command, true, false), asked);
+        let app = "org.dukovo.notes/main";
+        assert!(request(40, app, None, None, Launches::Administrator).is_err());
+        assert!(request(40, app, None, Some("/".to_owned()), Launches::InFront).is_err());
     }
 
     #[test]

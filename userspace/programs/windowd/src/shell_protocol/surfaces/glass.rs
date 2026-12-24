@@ -11,32 +11,24 @@
 //! While the person has transparency off there is none, and desktopd
 //! draws its panel on a ground of its own.
 //!
-//! desktopd says how much of the blur there is (`set_blur`), and with none
-//! what lies behind shows as it is.
-//!
-//! It is made anew only when something under it changed, the panel moved or
-//! was given another blur, or its own surface has color in other places than
-//! before: over the wallpaper alone it is kept.
+//! It is made anew only when something under it changed, or when the
+//! panel's own surface has color in other places than before.
 
 use std::cell::RefCell;
 
-use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
-use smithay::backend::renderer::utils::{CommitCounter, with_renderer_surface_state};
-use smithay::backend::renderer::{Color32F, Renderer, TextureFilter};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
+use smithay::backend::renderer::{Color32F, Renderer};
 use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Point, Rectangle};
 use window_frame::theme::Pane;
 use window_frame::{Beneath, Colour, Rect, Zoom, backdrop};
-use window_protocols::shell::{BLUR_WHOLE, Backdrop, Layer};
+use window_protocols::shell::{Backdrop, Layer};
 
 use super::{Panel, Surfaces};
 use crate::picture::Picture;
 use crate::scene::{Onto, Piece, Scene};
-use crate::windows::glaze::{pixels_of, solid};
-
-/// What a piece of a frame was when it was looked at.
-type Told = (Id, CommitCounter, Rectangle<i32, Physical>);
+use crate::windows::glaze::{Told, pixels_of, smoothing, solid, told};
 
 /// The blurred picture behind a panel, if it has one.
 #[derive(Debug, Default)]
@@ -50,8 +42,6 @@ struct Made {
     /// Where the panel was in its screen's frame, as far as that shows it,
     /// at which zoom, and the pieces under it.
     on: (Rectangle<i32, Physical>, Zoom),
-    /// How much of the blur there was.
-    blur: u32,
     /// How far from the panel's corner that begins.
     from: Point<i32, Physical>,
     lower: Vec<Told>,
@@ -94,9 +84,9 @@ struct Under {
 }
 
 impl Panel {
-    /// Whether it asked for glass that blurs.
+    /// Whether it asked for glass.
     fn wants_glass(&self) -> bool {
-        self.now.backdrop == Backdrop::Glass && self.now.blur > 0
+        self.now.backdrop == Backdrop::Glass
     }
 
     /// Looks at what lies beneath the panel, which has `lower` behind it
@@ -123,18 +113,15 @@ impl Panel {
         let mut own = Vec::new();
         self.own_pieces(renderer, under.onto, &mut own);
         let all = Rect::new(0, 0, on.size.w, on.size.h);
-        let (blur, saturate, brighten) = look_through(&under.pane, self.now.blur);
-        let band = backdrop::band(all, blur);
+        let band = backdrop::band(all, under.pane.blur);
         let near = Rectangle::new(on.loc + Point::from((band.x, band.y)), (band.w, band.h).into());
-        let told = |piece: &Piece| piece.told_by(zoom);
+        let told = |piece: &Piece| told(piece, zoom);
         let lower_told: Vec<Told> =
-            lower.iter().map(told).filter(|(_, _, lies)| lies.overlaps(near)).collect();
+            lower.iter().map(told).filter(|((_, _, lies), _)| lies.overlaps(near)).collect();
         let own_told: Vec<Told> = own.iter().map(told).collect();
         let mut made = self.glass.0.borrow_mut();
         let on = (on, under.zoom);
-        let same = made.as_ref().is_some_and(|made| {
-            (made.on, made.blur) == (on, self.now.blur) && made.lower == lower_told
-        });
+        let same = made.as_ref().is_some_and(|made| made.on == on && made.lower == lower_told);
         if same && made.as_ref().is_some_and(|made| made.own == own_told) {
             return Ok(());
         }
@@ -151,26 +138,16 @@ impl Panel {
             Some(kept) => (kept.beneath, kept.picture),
             None => {
                 let seen = pixels_of(renderer, lower, (zoom, solid(under.ground)), near)?;
-                let beneath = Beneath::of(band, &seen, blur, saturate, brighten);
+                let Pane { blur, saturate, brighten, .. } = under.pane;
+                let beneath = Beneath::of(band, &seen, blur, saturate[0], brighten[0]);
                 (beneath, Picture::default())
             }
         };
         draw(&mut picture, under.zoom, all, &beneath, &colored);
-        let blur = self.now.blur;
-        let (lower, own) = (lower_told, own_told);
-        *made = Some(Made { picture, beneath, on, blur, from, lower, own, colored });
+        *made =
+            Some(Made { picture, beneath, on, from, lower: lower_told, own: own_told, colored });
         Ok(())
     }
-}
-
-/// How far `pane` blurs, and how strong and how light it makes the colors,
-/// with `share` thousandths of its blur: the less there is of it, the
-/// nearer what is beneath is to how it is.
-fn look_through(pane: &Pane, share: u32) -> (i32, i32, i32) {
-    let share = share.min(BLUR_WHOLE).cast_signed();
-    let part = |whole: i32| whole * share / BLUR_WHOLE.cast_signed();
-    let toned = |whole: i32| 100 + part(whole - 100);
-    (part(pane.blur), toned(pane.saturate[0]), toned(pane.brighten[0]))
 }
 
 /// Draws `beneath` into `picture`, the picture of `all` for a screen at
@@ -222,12 +199,8 @@ impl Scene<'_> {
             let Some(last) = layers.iter().rposition(glass) else { continue };
             let (_, zoom) = self.windows.on_at(area.loc.to_f64());
             let Some(pane) = theme.zoomed(zoom).pane else { continue };
-            // What is drawn larger than it is has its pixels as the
-            // screen's own frame has them.
-            let filter =
-                if zoom.is_whole() { TextureFilter::Nearest } else { TextureFilter::Linear };
-            renderer.upscale_filter(filter)?;
-            let onto = Onto::new(area, zoom.number());
+            renderer.upscale_filter(smoothing(zoom))?;
+            let onto = self.onto(area, zoom.number());
             let under = Under { onto, frame: onto.rect(area), zoom, pane, ground: theme.ground };
             for layer in &layers[..=last] {
                 self.glaze_layer(renderer, *layer, (screen, area), &under)?;
@@ -254,7 +227,7 @@ impl Scene<'_> {
                 panel.glaze(renderer, under, &lower)?;
             }
             let mut its = Vec::new();
-            panel.pieces(renderer, under.onto, &mut its)?;
+            panel.pieces(renderer, &self.panels.copies, under.onto, &mut its)?;
             lower.splice(0..0, its);
         }
         Ok(())

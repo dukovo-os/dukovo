@@ -469,7 +469,7 @@ impl Node for ShmDir {
         Ok(())
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         check_name(from)?;
         check_name(to)?;
         let target = radix_vfs::downcast::<ShmDir>(to_dir).ok_or(Error::CrossMount)?;
@@ -479,11 +479,12 @@ impl Node for ShmDir {
         let mut entries = self.entries.lock();
         let at = entries.find(from).map_err(|_| Error::NotFound)?;
         if from == to {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(Error::Exists) };
         }
         let moving = entries.at(at).file.clone();
         let time = now();
         let replaced = match entries.find(to) {
+            Ok(_) if !replace => return Err(Error::Exists),
             Ok(old) => {
                 // Two names of one file: nothing happens, as POSIX has it.
                 if KArc::ptr_eq(&entries.at(old).file, &moving) {

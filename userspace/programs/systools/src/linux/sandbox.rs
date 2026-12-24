@@ -550,9 +550,9 @@ mod radix {
                 directory::attach_names(&SYS, s.view, at.as_bytes(), s.scratch, &list, false)
             }
             _ if attach.under => {
-                directory::attach_under(&SYS, s.view, at.as_bytes(), s.scratch, attach.locked)
+                directory::attach_under(&SYS, s.view, at.as_bytes(), s.scratch, false)
             }
-            _ => directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, attach.locked),
+            _ => directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false),
         };
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed(format!("attaching {}", attach.at)))

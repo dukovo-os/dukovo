@@ -72,6 +72,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, LayoutCx,
     PadEvent, PaintCx, PenGesture, PointerButton, PointerEvent, PointerPhase, TextLayout, UpdateCx,
 };
+use crate::window_tree::env::Direction;
 
 /// How wide a canvas is when its parent gives it room without end.
 const NATURAL: Size = Size::new(240.0, 160.0);
@@ -111,12 +112,27 @@ impl CanvasCx<'_, '_> {
         self.cx.scale()
     }
 
+    /// Which way the text around the canvas runs, for one whose drawing
+    /// points.
+    #[must_use]
+    pub fn direction(&self) -> Direction {
+        self.cx.direction()
+    }
+
     /// The color of `token` in the scheme the canvas shows in, which a
     /// canvas that uses the theme's colors draws with:
     /// `painter.fill(&bar, cx.color(Token::Accent))`.
     #[must_use]
     pub fn color(&self, token: Token) -> Color {
         self.cx.color(token)
+    }
+
+    /// The color for lines and words of `token` that the canvas draws over
+    /// whatever is behind it: the token's own, and on a selected item in
+    /// high contrast the one that reads there.
+    #[must_use]
+    pub fn ink(&self, token: Token) -> Color {
+        self.cx.ink(token)
     }
 
     /// `text` laid out in `style`, wrapped at `width` when there is one,

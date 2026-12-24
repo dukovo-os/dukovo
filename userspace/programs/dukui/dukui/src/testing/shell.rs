@@ -10,9 +10,12 @@
 //! window server would.
 
 use dukui_platform::Size;
-#[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::{PanelManner, PanelPlace, ShellEvent, ShellRequest};
 use dukui_platform::shell::{Screen, ScreenId};
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::{
+    Claim, Platform as _,
+    shell::{Pictured, ShellEvent, ShellRequest},
+};
 
 #[cfg(any(test, feature = "shell"))]
 use super::TestApp;
@@ -57,16 +60,6 @@ impl TestApp {
         self.settle_work();
     }
 
-    /// Has the program that copied something last write it as each of
-    /// `parts` when the app reads that copy, by the bits of
-    /// [`copied`](crate::shell::copied): a read is answered, and is not
-    /// among what [`TestApp::shell_asked`] gives.
-    pub fn set_copied(&mut self, parts: impl IntoIterator<Item = (u32, Vec<u8>)>) {
-        self.start();
-        let parts = parts.into_iter().map(|(kind, bytes)| (kind, bytes.into())).collect();
-        self.engine_mut().host.platform_mut().set_copied(parts);
-    }
-
     /// What the app asked of the window server since the test last looked,
     /// in order, and whether each was for the person. What only the person
     /// may ask for is not there when it was for no one: it was refused.
@@ -89,16 +82,26 @@ impl TestApp {
         Rect::new(Point::new(f64::from(area.x), f64::from(area.y)), size)
     }
 
-    /// Where the panel that the test drives asked to lie, and how it asked
-    /// to be.
+    /// Gives the panel that the test drives the keyboard, as a press on one
+    /// that takes it does.
     ///
     /// # Panics
     ///
-    /// When it is no panel.
-    pub fn panel(&mut self) -> (PanelPlace, PanelManner) {
+    /// When it takes none.
+    pub fn give_panel_keyboard(&mut self) {
+        self.show();
+        let window = self.engine().window();
+        let given = self.engine_mut().host.platform_mut().activate(window, Claim::Person);
+        given.expect("a panel that takes the keyboard is driven");
+        self.settle_work();
+    }
+
+    /// The small pictures of windows and desktops that the panel the test
+    /// drives shows: of windows that the app was told are there.
+    pub fn window_pictures(&mut self) -> Vec<Pictured> {
         self.show();
         let engine = self.engine();
-        engine.host.platform().panel(engine.window()).expect("a panel is driven")
+        engine.host.platform().pictures(engine.window()).to_vec()
     }
 
     /// Has the person be done with the panel that the test drives, as when

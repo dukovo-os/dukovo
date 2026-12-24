@@ -310,6 +310,16 @@ fn the_second_gate_narrows_what_a_name_may_do() {
         vfs.rename(&ALICE, &root, "tmp/alices", &ALICE, &root, "tmp/bobs"),
         Err(Error::NotPermitted)
     );
+    // Replacing nothing, that a name is there comes first, as on Linux:
+    // alice may look in the directory.
+    assert_eq!(
+        vfs.rename_new(&ALICE, &root, "tmp/alices", &ALICE, &root, "tmp/bobs"),
+        Err(Error::Exists)
+    );
+    assert_eq!(
+        vfs.rename_new(&ALICE, &root, "tmp/bobs", &ALICE, &root, "tmp/x"),
+        Err(Error::NotPermitted)
+    );
     // A hard link: of her own file, or one she may read and write.
     assert_eq!(
         vfs.link(&ALICE, &root, "tmp/bobs", &ALICE, &root, "tmp/l", true),
@@ -376,6 +386,8 @@ fn a_directory_one_may_not_search_hides_its_names_from_every_call() {
     let moved = "home/alice/moved";
     assert_eq!(vfs.rename(&ALICE, &root, missing, &ALICE, &root, moved), Err(Error::Denied));
     assert_eq!(vfs.rename(&ALICE, &root, own, &ALICE, &root, notes), Err(Error::Denied));
+    assert_eq!(vfs.rename_new(&ALICE, &root, missing, &ALICE, &root, moved), Err(Error::Denied));
+    assert_eq!(vfs.rename_new(&ALICE, &root, own, &ALICE, &root, notes), Err(Error::Denied));
     // The same from the directory itself, as through a descriptor that
     // only names it.
     let home_bob = vfs.resolve(&K, &root, "home/bob").unwrap();
@@ -846,6 +858,15 @@ fn a_slash_or_a_dot_after_a_file_is_not_a_directory() {
     vfs.rename(&K, &root, "dir/", &K, &root, "moved/").unwrap();
     assert_eq!(vfs.stat(&K, &root, "moved").unwrap().kind, Kind::Directory);
     vfs.rename(&K, &root, "moved", &K, &root, "dir").unwrap();
+    // Replacing nothing, a name that is there is, `.` and `..` too.
+    for to in ["dir/", "dir/.", "dir/..", "file", "to-dir"] {
+        let kept = vfs.rename_new(&K, &root, "empty-not", &K, &root, to);
+        let there = if to.contains('.') { Error::Exists } else { Error::NotFound };
+        assert_eq!(kept, Err(there), "nothing to {to}");
+        assert_eq!(vfs.rename_new(&K, &root, "dir", &K, &root, to), Err(Error::Exists), "{to}");
+    }
+    vfs.rename_new(&K, &root, "dir/", &K, &root, "moved/").unwrap();
+    vfs.rename_new(&K, &root, "moved", &K, &root, "dir").unwrap();
     // Linking: from a file with `/` after it, and to a new name with one,
     // which asks for a directory that is not there.
     assert_eq!(
@@ -1191,6 +1212,8 @@ fn a_mount_whose_disk_is_gone_unmounts_though_its_sync_fails() {
     assert_eq!(vfs.unmount(&K, &root, "stick"), Err(Error::Io));
     assert_eq!(vfs.lose(|source| source == "sdb"), 0);
     assert_eq!(vfs.lose(|source| source == "sdb1"), 1);
+    // It held nothing that the disk had not seen.
+    vfs.mounts(|mount| assert!(!mount.is_cut_short()));
     vfs.unmount(&K, &root, "stick").unwrap();
     assert_eq!(vfs.lose(|source| source == "sdb1"), 0);
     vfs.remove(&K, &root, "stick").unwrap();
@@ -1245,6 +1268,18 @@ fn powering_off_syncs_changes_the_writeback_thread_leaves_for_later() {
     vfs.sync_all().unwrap();
     assert_eq!(waiting.syncs.load(Ordering::Relaxed), 1);
     vfs.unmount(&K, &root, "data").unwrap();
+}
+
+#[test]
+fn a_mount_is_cut_short_once_its_disk_is_gone_with_changes_it_never_saw() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "stick", DIR).unwrap();
+    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let mount = vfs.mount(&K, &root, "stick", waiting, "sdb1", false).unwrap();
+    assert!(!mount.is_cut_short());
+    vfs.lose(|source| source == "sdb1");
+    assert!(mount.is_cut_short());
 }
 
 #[test]
@@ -2050,6 +2085,31 @@ fn dirty_pages_of_files_on_disks_are_counted_until_written() {
     assert_eq!(tmpfs.counted_pages(), 0);
 }
 
+/// What was forgotten is read from the disk again, and what the disk does
+/// not have is not forgotten.
+#[test]
+fn a_file_whose_pages_were_forgotten_is_read_from_the_disk() {
+    let disk = FakeDisk { limit: 1 << 20, ..FakeDisk::default() };
+    let cache = FileCache::new(0, 0);
+    let data = std::vec![7u8; 3 * 4096];
+    assert_eq!(cache.write(0, &Slice(&data), &disk), Ok(data.len()));
+    cache.sync(&disk).unwrap();
+    assert_eq!(cache.write(4096, &Slice(&[9]), &disk), Ok(1));
+    cache.forget(&disk);
+    assert_eq!((cache.pages(), cache.dirty_pages()), (1, 1));
+    cache.sync(&disk).unwrap();
+    cache.forget(&disk);
+    assert_eq!(cache.pages(), 0);
+    let mut out = std::vec![0u8; data.len()];
+    assert_eq!(cache.read(0, &mut SliceMut(&mut out[..]), &disk), Ok(data.len()));
+    assert_eq!((out[4095], out[4096], out[4097]), (7, 9, 7));
+
+    let tmpfs = FileCache::new(0, 0);
+    assert_eq!(tmpfs.write(0, &Slice(&data), &Memory), Ok(data.len()));
+    tmpfs.forget(&Memory);
+    assert_eq!(tmpfs.pages(), 3);
+}
+
 /// A write from a bad buffer, one whose pages cannot be made, keeps what
 /// it wrote before it, makes up none of the file's other bytes, cached or
 /// on the disk, and leaves zeros past the file's end.
@@ -2139,6 +2199,7 @@ enum TreeOp {
     Write(u8, u8, u8),
     Remove(u8, u8),
     Rename(u8, u8, u8, u8),
+    RenameNew(u8, u8, u8, u8),
 }
 
 proptest! {
@@ -2150,6 +2211,7 @@ proptest! {
         (0u8..4, 0u8..4, any::<u8>()).prop_map(|(d, n, b)| TreeOp::Write(d, n, b)),
         (0u8..4, 0u8..4).prop_map(|(d, n)| TreeOp::Remove(d, n)),
         (0u8..4, 0u8..4, 0u8..4, 0u8..4).prop_map(|(a, b, c, d)| TreeOp::Rename(a, b, c, d)),
+        (0u8..4, 0u8..4, 0u8..4, 0u8..4).prop_map(|(a, b, c, d)| TreeOp::RenameNew(a, b, c, d)),
     ], 1..80)) {
         // Directories "", "d1", "d2", "d3" may exist at the top; names
         // n0..n3 in each. The model maps a path to None (a directory) or
@@ -2192,9 +2254,18 @@ proptest! {
                         model.remove(&p);
                     }
                 }
-                TreeOp::Rename(a, b, c, d) => {
+                TreeOp::Rename(a, b, c, d) | TreeOp::RenameNew(a, b, c, d) => {
                     let (from, to) = (path(a, b), path(c, d));
-                    let got = vfs.rename(&K, &root, &from, &K, &root, &to);
+                    let replace = matches!(op, TreeOp::Rename(..));
+                    let got = if replace {
+                        vfs.rename(&K, &root, &from, &K, &root, &to)
+                    } else {
+                        vfs.rename_new(&K, &root, &from, &K, &root, &to)
+                    };
+                    if !replace && model.contains_key(&from) && model.contains_key(&to) {
+                        prop_assert_eq!(got, Err(Error::Exists));
+                        continue;
+                    }
                     let from_kind = model.get(&from).copied();
                     let to_kind = model.get(&to).copied();
                     let from_prefix = std::format!("{from}/");

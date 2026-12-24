@@ -16,6 +16,12 @@
 /// (`accounts::PASSWORD_MAX`).
 pub const SECRET_MAX: usize = 1024;
 
+/// How many digits a group of a BitLocker recovery key has.
+pub const RECOVERY_KEY_GROUP: usize = 6;
+
+/// How many groups the key has.
+pub const RECOVERY_KEY_GROUPS: usize = 8;
+
 /// A password being typed.
 pub struct Secret {
     bytes: Box<[u8; SECRET_MAX]>,
@@ -93,6 +99,20 @@ impl Secret {
         std::hint::black_box(differs) == 0 && self.len == other.len
     }
 
+    /// Which of the groups of digits typed so far, from 1, no recovery key
+    /// has: Windows makes each of them 11 times a number of 16 bits, so that
+    /// a digit typed wrong shows at once.
+    pub fn wrong_group(&self) -> Option<usize> {
+        let (groups, _) = self.bytes[..self.len].as_chunks::<RECOVERY_KEY_GROUP>();
+        let is_wrong = |group: &[u8; RECOVERY_KEY_GROUP]| {
+            let number = group.iter().fold(0u32, |number, &digit| {
+                number.wrapping_mul(10).wrapping_add(u32::from(digit.wrapping_sub(b'0')))
+            });
+            !number.is_multiple_of(11) || number / 11 > u32::from(u16::MAX)
+        };
+        groups.iter().position(is_wrong).map(|at| at + 1)
+    }
+
     /// Its text: only UTF-8 is ever pushed.
     fn as_str(&self) -> &str {
         str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
@@ -108,6 +128,22 @@ impl Drop for Secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_of_a_recovery_key_that_none_has_is_named() {
+        let typed = |digits: &str| {
+            let mut secret = Secret::new();
+            digits.chars().for_each(|digit| assert!(secret.push(digit)));
+            secret.wrong_group()
+        };
+        // 11 times 60000, 11 times 65535, and 11 times 65536.
+        assert_eq!(typed("660000720885"), None);
+        assert_eq!(typed("660000720896"), Some(2));
+        assert_eq!(typed("660001720885"), Some(1));
+        // One that is not whole yet is not looked at.
+        assert_eq!(typed("66000072088"), None);
+        assert_eq!(typed(""), None);
+    }
 
     #[test]
     fn two_secrets_are_the_same_only_when_every_byte_is() {

@@ -642,6 +642,14 @@ fn spent_numbers_number_the_widgets_anew_and_the_reader_gets_the_whole_tree() {
 }
 
 #[test]
+fn a_layer_that_stays_is_where_its_area_is() {
+    let area = Rect::new(Point::new(30.0, 20.0), Size::new(50.0, 10.0));
+    let layer = super::paint::still_layer(2.0, 7, 0, area, |_| {});
+    assert_eq!((layer.lifts[0].rest, layer.lifts[1].rest), (60.0, 40.0));
+    assert_eq!(layer.size, (100, 20));
+}
+
+#[test]
 fn a_drag_over_a_layered_window_draws_its_overlay_again_and_damages_none_of_its_scene() {
     let mut window = shown(&col![probe(100.0, 40.0), probe(100.0, 40.0)], 200.0, 100.0);
     window.set_layered(true);

@@ -5,7 +5,7 @@
 //! posted and is still kept, and the person's press or reply.
 
 use super::TestApp;
-use crate::notification::{LockScreen, NotificationKey, NotifyAt, Recurrence, Urgency};
+use crate::notification::{Heard, LockScreen, NotificationKey, NotifyAt, Recurrence, Urgency};
 use crate::{Origin, Text};
 
 /// A notification the app posted, as it stands when asked for.
@@ -18,13 +18,17 @@ pub struct PostedNotification {
     at: NotifyAt,
     repeat: Option<Recurrence>,
     actions: Vec<String>,
+    /// The names of the buttons on the wire, beside their labels.
+    action_ids: Vec<String>,
+    reply: Option<String>,
+    default_action: bool,
+    wire: Option<String>,
     urgency: Urgency,
     progress: Option<Option<f64>>,
     lock_screen: LockScreen,
     has_picture: bool,
     shown: bool,
     origin: Origin,
-    number: u64,
 }
 
 impl PostedNotification {
@@ -68,6 +72,18 @@ impl PostedNotification {
     #[must_use]
     pub fn actions(&self) -> Vec<String> {
         self.actions.clone()
+    }
+
+    /// The words of its empty reply field, if it has one.
+    #[must_use]
+    pub fn reply(&self) -> Option<String> {
+        self.reply.clone()
+    }
+
+    /// Whether a press on the notification itself runs a command.
+    #[must_use]
+    pub fn has_default_action(&self) -> bool {
+        self.default_action
     }
 
     /// How urgently it asks for the person.
@@ -131,14 +147,20 @@ impl TestApp {
                     body: notice.body.as_ref().map(text),
                     at: notice.at,
                     repeat: notice.repeat.clone(),
-                    actions: notice.buttons.iter().map(|(label, _)| text(label)).collect(),
+                    actions: notice.buttons.iter().map(|button| text(&button.label)).collect(),
+                    action_ids: notice.buttons.iter().map(|button| button.id.clone()).collect(),
+                    reply: notice.reply.as_ref().map(|_| {
+                        let words = notice.reply_label.clone();
+                        text(&words.unwrap_or_else(|| Text::message("dukui-notification-reply")))
+                    }),
+                    default_action: notice.default_action.is_some(),
+                    wire: kept.wire.clone(),
                     urgency: notice.urgency,
                     progress: notice.progress,
                     lock_screen: notice.lock_screen,
                     has_picture: notice.image.is_some(),
                     shown: kept.shown,
                     origin: kept.origin.clone(),
-                    number: kept.number,
                 }
             })
             .collect();
@@ -147,24 +169,28 @@ impl TestApp {
 
     /// The person presses the notification of key `id`: its button named
     /// `action`, or with `None` the notification itself, which sends its
-    /// `.default_action`. The notification is over then.
+    /// `.default_action`. What it holds no command for goes to
+    /// `App::on_notification`. The notification is over then, unless it
+    /// repeats.
     ///
     /// # Panics
     ///
-    /// When no shown notification has the key, when it has no such button
-    /// or, with `None`, no default action.
+    /// When no shown notification has the key, when it has no such button,
+    /// or when neither a command nor `App::on_notification` takes the press.
     pub fn press_notification(&mut self, id: impl Into<NotificationKey>, action: Option<&str>) {
         let posted = self.shown_notification(&id.into());
-        let button = action.map(|action| {
-            posted.actions.iter().position(|label| label == action).unwrap_or_else(|| {
+        let action = action.map(|action| {
+            let at = posted.actions.iter().position(|label| label == action).unwrap_or_else(|| {
                 panic!(
                     "the notification \"{}\" has no button \"{action}\"; it has {:?}",
                     posted.title, posted.actions
                 )
-            })
+            });
+            posted.action_ids[at].clone()
         });
-        let sent = self.engine_mut().host.runtime_mut().press_notification(posted.number, button);
-        assert!(sent, "pressing the notification \"{}\" sends nothing", posted.title);
+        let answer = Heard::Answer { key: posted.wire, action, reply: None };
+        let taken = self.engine_mut().host.hear_notification(answer);
+        assert!(taken, "pressing the notification \"{}\" sends nothing", posted.title);
         self.settle_work();
     }
 
@@ -176,9 +202,24 @@ impl TestApp {
     /// When no shown notification has the key, or it takes no reply.
     pub fn reply_to_notification(&mut self, id: impl Into<NotificationKey>, text: &str) {
         let posted = self.shown_notification(&id.into());
-        let runtime = self.engine_mut().host.runtime_mut();
-        let sent = runtime.reply_to_notification(posted.number, text.to_owned());
-        assert!(sent, "the notification \"{}\" takes no reply", posted.title);
+        assert!(posted.reply.is_some(), "the notification \"{}\" takes no reply", posted.title);
+        let answer = Heard::Answer { key: posted.wire, action: None, reply: Some(text.to_owned()) };
+        let taken = self.engine_mut().host.hear_notification(answer);
+        assert!(taken, "the reply to \"{}\" sends nothing", posted.title);
+        self.settle_work();
+    }
+
+    /// The person closes the notification of key `id`, which
+    /// `App::on_notification` hears of.
+    ///
+    /// # Panics
+    ///
+    /// When no shown notification has the key.
+    pub fn close_notification(&mut self, id: impl Into<NotificationKey>) {
+        let posted = self.shown_notification(&id.into());
+        let host = &mut self.engine_mut().host;
+        host.hear_notification(Heard::Closed(posted.wire));
+        host.runtime_mut().forget_notification(&posted.id.expect("found by its key"));
         self.settle_work();
     }
 

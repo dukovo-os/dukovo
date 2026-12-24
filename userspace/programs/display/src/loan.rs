@@ -133,10 +133,6 @@ pub enum Ask {
     /// sign-in's power button. consoled takes it from the graphical
     /// console's borrower alone, which has checked who may (sessiond(8)).
     Power(Power),
-    /// The screen reader's service is to run, or not: the person at the
-    /// graphical sign-in or in a session turned the reader on or off.
-    /// consoled takes it from the graphical console's borrower alone.
-    Reader(bool),
 }
 
 /// What [`Ask::Power`] asks for.
@@ -171,7 +167,6 @@ impl Ask {
             }
             Ask::Show => "show\n".to_owned(),
             Ask::Power(power) => format!("power {}\n", power.word()),
-            Ask::Reader(on) => format!("reader {}\n", if *on { "on" } else { "off" }),
         }
     }
 
@@ -183,8 +178,6 @@ impl Ask {
             "show" => return Some(Ask::Show),
             "power off" => return Some(Ask::Power(Power::Off)),
             "power restart" => return Some(Ask::Power(Power::Restart)),
-            "reader on" => return Some(Ask::Reader(true)),
-            "reader off" => return Some(Ask::Reader(false)),
             _ => {}
         }
         if let Some(number) = line.strip_prefix("console ") {
@@ -367,8 +360,6 @@ mod tests {
             Ask::Show,
             Ask::Power(Power::Off),
             Ask::Power(Power::Restart),
-            Ask::Reader(true),
-            Ask::Reader(false),
         ];
         for ask in asks {
             let line = ask.line();
@@ -381,14 +372,7 @@ mod tests {
         // An empty row has its blank still.
         assert_eq!(Ask::parse("row \n"), Some(Ask::Row(String::new())));
         assert_eq!(Ask::parse("row\n"), None);
-        for line in [
-            "power\n",
-            "power halt\n",
-            "show 7\n",
-            "power off now\n",
-            "reader\n",
-            "reader speech\n",
-        ] {
+        for line in ["power\n", "power halt\n", "show 7\n", "power off now\n"] {
             assert_eq!(Ask::parse(line), None, "{line:?}");
         }
     }

@@ -22,16 +22,22 @@ pub struct Bin<F: Files> {
     pub info: F::Folder,
     /// The top of the drive it is at; none for the one in the home.
     pub top: Option<String>,
-    /// Where the drive is attached that it is on.
+    /// Where the drive is attached that it is on: `/` for the system's,
+    /// also where a part of it, such as the homes, is attached apart.
     pub drive: String,
 }
 
 /// The Trashes of `person` on the drives of this computer, their own first.
 pub fn all<F: Files>(files: &F, person: &Person) -> Vec<Bin<F>> {
     let mut bins = Vec::new();
+    let system = files.drive("/");
+    let drive_at = |path: &str| {
+        let drive = files.drive(path);
+        if drive.source == system.source { system.top.clone() } else { drive.top }
+    };
     let home = &person.home;
     if let Ok(bin) = open(files, &join(home, IN_HOME)) {
-        let drive = files.drive(home).top;
+        let drive = drive_at(home);
         bins.push(Bin { files: bin.0, path: bin.1, info: bin.2, top: None, drive });
     }
     for top in files.tops() {
@@ -40,7 +46,7 @@ pub fn all<F: Files>(files: &F, person: &Person) -> Vec<Bin<F>> {
             continue;
         }
         if let Ok(bin) = open(files, &trash) {
-            let drive = top.clone();
+            let drive = drive_at(&top);
             bins.push(Bin { files: bin.0, path: bin.1, info: bin.2, top: Some(top), drive });
         }
     }

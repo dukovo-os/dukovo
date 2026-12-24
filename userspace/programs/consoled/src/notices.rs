@@ -3,13 +3,14 @@
 
 //! Notifications on the screen's bottom line (ADR 0212).
 //!
-//! consoled follows notifyd(8)'s notifications and shows the newest on
-//! the bottom line of the screen, over the shown console's last line, for
-//! as long as it asks (8 seconds unless it says otherwise), or a critical
-//! one, or one of 0 seconds, until a key is pressed, though for a day at
-//! most if it is not the system's. A newer notification
-//! takes the line at once; `notifications` lists them. While notifyd is
-//! not running, consoled tries again every 5 seconds.
+//! consoled follows notifyd(8)'s notifications and shows the newest that
+//! its account's settings give a banner (ADR 1205) on the bottom line of
+//! the screen, over the shown console's last line, for as long as it asks
+//! (8 seconds unless it says otherwise), or a critical one, or one of 0
+//! seconds, until a key is pressed, though for a day at most if it is not
+//! the system's. A newer notification takes the line at once;
+//! `notifications` lists them. While notifyd is not running, consoled
+//! tries again every 5 seconds.
 //!
 //! consoled runs as root, so notifyd sends it every account's. A console
 //! shows whoever is signed in on it their own and the system's, and one
@@ -21,55 +22,22 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use notifications::{Item, Lines, List, Notification, ROOT, Request, SOCKET, Urgency};
 
 use crate::term::{self, BOLD, Cell, WIDE_TAIL};
-
-/// notifyd's socket.
-pub const SOCKET: &str = "/system/live/notify/socket";
 
 /// How long consoled waits to try notifyd again.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// notifyd's request for new notifications as they come, none of the old.
-const FOLLOW: &[u8] = b"{\"ask\":\"list\",\"count\":0,\"follow\":true}\n";
-
-/// Root's account: its notifications are the system's, and it sees all.
-const ROOT: u32 = 0;
-
 /// How long one account's notification waits for a key, as that person
 /// may never come to a console. The system's waits for whoever comes.
 const WAITS_MOST: Duration = Duration::from_hours(24);
-
-/// The most bytes of a line from notifyd; a longer one is dropped.
-const LINE_MAX: usize = 64 * 1024;
 
 /// A non-blocking connection to the socket at `path`, made at once or
 /// not at all: consoled's loop must never wait, not even for a notifyd
 /// or an authd that does not accept.
 pub fn connect_now(path: &str) -> io::Result<UnixStream> {
     sysapi::net::connect_now(Path::new(path))
-}
-
-/// What consoled reads of a notification (notifyd(8)).
-#[derive(Debug, Deserialize)]
-struct Notification {
-    #[serde(default)]
-    user: Option<u32>,
-    #[serde(default)]
-    to: Vec<u32>,
-    name: String,
-    #[serde(default)]
-    app: Option<String>,
-    #[serde(default)]
-    urgency: String,
-    title: String,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    seconds: u32,
-    #[serde(default)]
-    terminal: Option<String>,
 }
 
 /// Whom a notification is for, by notifyd's rule.
@@ -112,32 +80,16 @@ pub struct Shown {
     readers: Readers,
 }
 
-/// How a notification looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Urgency {
-    Low,
-    Normal,
-    Critical,
-}
-
 impl Shown {
     fn of(notification: Notification, now: Instant) -> Shown {
-        let from = match &notification.app {
-            Some(app) if *app != notification.name => format!("{} ({app})", notification.name),
-            _ => notification.name.clone(),
-        };
-        let mut text = format!("{from}: {}", notification.title);
+        let mut text = format!("{}: {}", notification.from(), notification.title);
         let body: Vec<&str> =
             notification.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         if !body.is_empty() {
             text.push_str(" - ");
             text.push_str(&body.join(" "));
         }
-        let urgency = match notification.urgency.as_str() {
-            "low" => Urgency::Low,
-            "critical" => Urgency::Critical,
-            _ => Urgency::Normal,
-        };
+        let urgency = notification.urgency;
         let readers = Readers { sender: notification.user, to: notification.to };
         let waits = urgency == Urgency::Critical || notification.seconds == 0;
         let time = match waits {
@@ -189,8 +141,8 @@ impl Shown {
 /// consoled's connection to notifyd and what it shows.
 pub struct Notices {
     stream: Option<UnixStream>,
-    /// A line read in part.
-    pending: Vec<u8>,
+    /// What notifyd sent since the last whole line.
+    lines: Lines,
     /// When to try notifyd again.
     retry_at: Option<Instant>,
     /// Whether consoled said notifyd went away, so it says so once.
@@ -205,7 +157,7 @@ impl Notices {
     pub fn new(now: Instant) -> Notices {
         Notices {
             stream: None,
-            pending: Vec::new(),
+            lines: Lines::default(),
             retry_at: Some(now),
             said_gone: false,
             shown: Vec::new(),
@@ -248,7 +200,11 @@ impl Notices {
 
     fn connect(&mut self, now: Instant) {
         let connected = connect_now(SOCKET).and_then(|mut stream| {
-            stream.write_all(FOLLOW)?;
+            // Each as it comes, and none of the old.
+            let request = Request::List(List { count: Some(0), follow: true });
+            let mut line = serde_json::to_vec(&request)?;
+            line.push(b'\n');
+            stream.write_all(&line)?;
             Ok(stream)
         });
         match connected {
@@ -268,7 +224,7 @@ impl Notices {
             self.said_gone = true;
         }
         self.stream = None;
-        self.pending.clear();
+        self.lines = Lines::default();
         self.retry_at = Some(now + RETRY);
     }
 
@@ -288,19 +244,23 @@ impl Notices {
     }
 
     /// Takes in `bytes` from notifyd, and shows the notifications whole
-    /// in them.
+    /// in them that have a banner.
     fn take(&mut self, bytes: &[u8], now: Instant) {
-        self.pending.extend_from_slice(bytes);
-        while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
-            if let Ok(notification) = serde_json::from_slice::<Notification>(&line) {
+        self.lines.push(bytes);
+        loop {
+            let line = match self.lines.take_next() {
+                Ok(Some(Item::Line(line))) => line,
+                Ok(Some(Item::Picture(_))) => continue,
+                Ok(None) => return,
+                Err(err) => return self.lost(now, &err.to_string()),
+            };
+            if let Ok(notification) = serde_json::from_slice::<Notification>(&line)
+                && notification.banner
+            {
                 let new = Shown::of(notification, now);
                 self.shown.retain(|shown| shown.readers != new.readers);
                 self.shown.push(new);
             }
-        }
-        if self.pending.len() > LINE_MAX {
-            self.pending.clear();
         }
     }
 
@@ -332,7 +292,7 @@ mod tests {
         let on_line = |notices: &Notices| {
             notices.shown_to(Some(1000), None).map(|shown| (shown.text.clone(), shown.until))
         };
-        let first = br#"{"id":1,"user":1000,"time":"t","process":57,"name":"notify-send","app":"backup","urgency":"normal","title":"Backup done","body":"3 disks\ncopied","seconds":8}"#;
+        let first = br#"{"id":1,"user":1000,"time":"t","process":57,"name":"notify-send","app":"backup","urgency":"normal","title":"Backup done","body":"3 disks\ncopied","seconds":8,"banner":true}"#;
         notices.take(first, now);
         assert_eq!(on_line(&notices), None, "not a whole line yet");
         notices.take(b"\n", now);
@@ -347,7 +307,7 @@ mod tests {
         notices.tick(now + Duration::from_secs(8));
         assert_eq!(on_line(&notices), None);
         // A critical one stays until a key is pressed; a bad line is skipped.
-        let critical = b"not json\n{\"user\":0,\"name\":\"powerd\",\"urgency\":\"critical\",\"title\":\"Battery low\",\"seconds\":0}\n";
+        let critical = b"not json\n{\"user\":0,\"name\":\"powerd\",\"urgency\":\"critical\",\"title\":\"Battery low\",\"seconds\":0,\"banner\":true}\n";
         notices.take(critical, now);
         assert_eq!(on_line(&notices).unwrap().1, None);
         notices.tick(now + Duration::from_secs(3600));
@@ -358,7 +318,7 @@ mod tests {
 
     /// Has `notices` take one titled `title`, with the fields `more`.
     fn send(notices: &mut Notices, title: &str, more: &str, now: Instant) {
-        let line = format!("{{\"name\":\"x\",\"title\":\"{title}\",{more}}}\n");
+        let line = format!("{{\"name\":\"x\",\"title\":\"{title}\",\"banner\":true,{more}}}\n");
         notices.take(line.as_bytes(), now);
     }
 
@@ -390,6 +350,17 @@ mod tests {
         send(&mut notices, "nobody's", r#""seconds":8"#, now);
         assert_eq!((text(&notices, Some(1000)), text(&notices, None)), (None, None));
         assert!(text(&notices, Some(0)).is_some());
+    }
+
+    #[test]
+    fn one_without_a_banner_is_not_on_the_line() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        send(&mut notices, "shown", r#""user":1000,"seconds":8"#, now);
+        let quiet = br#"{"name":"x","title":"quiet","user":1000,"seconds":8,"banner":false}"#;
+        notices.take(quiet, now);
+        notices.take(b"\n", now);
+        assert_eq!(notices.shown_to(Some(1000), None).unwrap().text, "x: shown");
     }
 
     #[test]

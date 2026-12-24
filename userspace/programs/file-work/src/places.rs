@@ -47,6 +47,8 @@ const SYSTEM: [&str; 6] =
 /// Folders in which each thing is a home, a drive or an app that a program
 /// of the system put there.
 const LOOKED_AFTER: [&str; 3] = ["/users", "/volumes", "/applications"];
+/// The names in a folder of apps that are bundled(8)'s own.
+const BUNDLED: [&str; 3] = ["add-ons", "commands", "linux"];
 /// What the path of a home starts with, but for one that somebody chose
 /// another place for.
 const USERS: &str = "/users/";
@@ -74,6 +76,15 @@ pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     }
     // A home may be anywhere: what it is in stays with it.
     is_in(home, path).then_some(Keeper::Home)
+}
+
+/// Whether the folder at `path` is where bundled(8) puts an app, everyone's
+/// or that of the person whose home is `home`.
+#[must_use]
+pub fn is_app(path: &str, home: &str) -> bool {
+    let Some((folder, name)) = crate::split(path) else { return false };
+    let is_for_apps = folder == "/applications" || folder == crate::join(home, "applications");
+    is_for_apps && !name.starts_with('.') && !BUNDLED.contains(&name)
 }
 
 /// The names in `folder` whose [`keeper`] is another than that of all else
@@ -166,7 +177,7 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOME_FOLDERS, Keeper, closed, in_the_way, keeper, names_apart};
+    use super::{HOME_FOLDERS, Keeper, closed, in_the_way, is_app, keeper, names_apart};
     use crate::plan::{Act, Item, Rights};
 
     const HOME: &str = "/users/dana";
@@ -202,6 +213,23 @@ mod tests {
             ("/systems", Some(Keeper::System)),
         ] {
             assert_eq!(keeper(path, HOME), whose, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_app_is_what_bundled_puts_right_in_a_folder_of_apps() {
+        for path in ["/applications/notes", "/users/dana/applications/python@3.15"] {
+            assert!(is_app(path, HOME), "{path}");
+        }
+        for path in [
+            "/applications",
+            "/applications/notes/bin",
+            "/applications/commands",
+            "/users/dana/applications/add-ons",
+            "/users/dana/applications/.previous-notes",
+            "/users/sam/applications/game",
+        ] {
+            assert!(!is_app(path, HOME), "{path}");
         }
     }
 

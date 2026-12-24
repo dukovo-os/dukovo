@@ -266,11 +266,12 @@ closes the connection, but for a session (below):
 	connection stays open for *ask* and *done* lines (PROMPTS). Only
 	root may, as *consoled*(8) runs; a later one takes over.
 
-*prompted* _number_ *password*|*once*|*always*|*never*|*cancelled*|*elsewhere* _password_
-	What came of prompt _number_: the password typed, what the person
-	chose at a question, a prompt closed, or a terminal that is not a
-	console's, with an empty _password_ for all but the first. Only the
-	process that asked *prompts* may.
+*prompted* _number_ *password*|*drive-key*|*drive-key-keep*|*once*|*always*|*never*|*cancelled*|*elsewhere* _typed_
+	What came of prompt _number_: the password typed, what was typed to
+	open a locked drive, with *drive-key-keep* to keep it in the keyring
+	too, what the person chose at a question, a prompt closed, or a
+	terminal that is not a console's, with an empty _typed_ for all but
+	the first three. Only the process that asked *prompts* may.
 
 *choose* _terminal_ _name_ *permission*|*warning*|*grant* _text_
 	Asks _name_, on the console of _terminal_, a question of
@@ -463,6 +464,15 @@ closes the connection, but for a session (below):
 	Open the asker's keyring with their password, which waits after a
 	wrong one as a sign-in does, or close it now.
 
+*files* _ask_
+	What the file service of a person asks (FILE SERVICES), a line of
+	JSON. Only a *docd* that authd started may.
+
+*drives* _ask_
+	What the person at the screen asks to have done with a drive (DRIVES),
+	a line of JSON. Only a program of the screen session in front may,
+	while it is not locked.
+
 *console* _verb_ _field_...
 	A request of the web console (ADR 0514): *begin*, *trusted*, *code*,
 	*challenge*, *passkey*, *start*, *unlock*, *extend*, *lock*, *end*,
@@ -554,38 +564,32 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator* _name_ [_task_]
+*screen-program* _N_ *person*|*administrator* _name_ [_task_ [_folder_]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
 	asker names a launcher and never a command. One that runs in a
 	terminal is started in one. As *administrator* the command runs through
-	*elevate*(8), which has the secure screen ask for a password. The
-	answer is *ok* and the process number, with the word *terminal* after
-	the number of a terminal, and the start is in the audit log. Refused
+	*elevate*(8), which has the secure screen ask for a password. It
+	starts in _folder_, an absolute path of at most 1024 bytes, which is
+	entered with the person's own rights, and in their home folder without
+	one or where they may not enter it. The answer is *ok* and the process
+	number, with the word *terminal* after the number of a terminal, and
+	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask.
 
-*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _folder_ _words_
-	Starts a command that the person typed on the desktop, or one of the
-	launchers they made (*launchers*(5)), in session _N_: the program that
-	the first of the _words_ names, found on the person's _PATH_ when it is
-	no path, with the others as its arguments, and no shell in between. It
-	starts in _folder_, a whole path, or in the person's home when that is
-	empty. The program is looked for and the folder entered as the person,
-	never as root, by *login --run* (*login*(1)). With *terminal* it runs
-	in a terminal's window that stays once it ended (*terminal --stay*);
-	as *administrator* it runs there too, through *elevate*(8), which has
-	the secure screen ask for a password. The folder and the words have at
-	most 32768 bytes together, and there are at most 256 words. The answer
-	is *ok* and the process number, with the word *terminal* after the
-	number of a terminal, or why it did not start: that there is no such
-	program, or that the folder cannot be opened. It comes once that is
-	known, and authd answers others meanwhile; a command that has not said
-	why it does not start within 10 seconds, as in a folder on a share that
-	does not answer, counts as started. The start is in the audit
-	log with the program's name and without its arguments, which can hold a
-	secret. Refused as *screen-terminal* is. Only *sessiond* may ask.
+*end-program* _N_ _process_
+	Ends the program that _process_ is of, in session _N_: its window
+	does not answer, and the person chose *End it* (*windowd*(1), *A
+	WINDOW THAT DOES NOT ANSWER*). The program of an app is all that its
+	runner started; another is the process and all it started. They are
+	killed at once. Refused for a process of another session or another
+	account, so for what runs through *elevate*(8), and for the desktop's
+	own programs. What a program started as another account keeps
+	running. The answer is *ok* and how many processes were ended, or
+	why it was not, and both are in the audit log. Refused for a session
+	that is not ready or is ending. Only *sessiond* may ask.
 
 *screen-ai-service* _N_
 	What session _N_'s window server starts *actionsd* with
@@ -594,6 +598,14 @@ closes the connection, but for a session (below):
 	the person, and a connection to *bundled*(8) that authd opened for
 	them. authd makes both anew for each start. Refused for a session
 	that is not ready or is ending. Only *sessiond* may ask.
+
+*screen-notifications* _N_
+	A connection to *notifyd*(8) for the desktop of session _N_: the
+	answer *ok* comes with one descriptor, on which authd has said, as
+	root, which account and session it speaks for. The desktop needs no
+	right of its own to show and answer the person's notifications.
+	Refused as *screen-ai-service* is, and while notifyd does not run.
+	Only *sessiond* may ask.
 
 *run-app* _id_ _display_
 	Runs the app _id_ for the person who asks, or the guest, with four
@@ -651,6 +663,11 @@ closes the connection, but for a session (below):
 	(1 to 240), made at the time-up
 	lock of their screen session with their own password, as *ask-time*
 	does from them (ADR 1111). Only *sessiond* may ask.
+	Each ask reaches the managers as a notification from "Family". A
+	press of its *Allow*, which *notifyd*(8) tells authd of, is the
+	manager's own *answer-ask* with *yes*, from the session they pressed
+	in, where the secure screen asks for their password for that ask
+	alone.
 
 *end-screen-session* _N_ *asked*|*forced*
 	Ends session _N_: with *asked* its processes are hung up, with
@@ -664,9 +681,13 @@ closes the connection, but for a session (below):
 	*ended* _N_ _how_, with _how_ *signed-out*, *forced* or *keeper*
 	(its keeper ended, SES-102); *guest-wiping*, as the guest's last
 	session is being erased and the guest cannot sign in;
-	*frozen* _N_ _until_ and *thawed* _N_, as a managed person's programs
-	are paused at the end of their hours, until the Unix time _until_,
-	and run again (ADR 1111); and *guest-ready*, once the guest may
+	*pausing* _N_, *frozen* _N_ _until_ and *thawed* _N_, as a managed
+	person's programs are to be paused at the end of their hours two
+	seconds from then, are paused until the Unix time _until_, and run
+	again (ADR 1111); *working* _N_ [_work_], what the file service of a
+	person does whose last session _N_ is, a line of JSON, and without
+	_work_ once it does nothing (FILE SERVICES), at most once a second;
+	and *guest-ready*, once the guest may
 	sign in again, or went off or on, when the tiles are to be asked
 	again (GUEST). A guest session ended as authd
 	started is told as *ended* _N_ *forced* on the first such
@@ -792,6 +813,98 @@ authd: alice's job crontab alice, process 71, ended with status 0x0
 The setting is kept for the person's account, and read and written by the
 person themselves (*crontab --keep-running*) or by an administrator
 (*user set --jobs-signed-out*).
+
+# FILE SERVICES
+
+Each person who is signed in has one file service, *docd*, which copies,
+moves and deletes files for their programs (ADR 1220). authd makes the
+socket their programs reach it by, _/system/live/authd/files/_*uid*_/files_,
+at their first session: in a folder of root's, so that no program of theirs
+can sit in docd's place, and of mode 0600, so that nobody else connects. It
+waits on the socket itself, starts docd as the person at the first
+connection, in their own domain and in no session, and hands it the socket.
+When docd ends, the next connection starts it again; one that ends within 10
+seconds of its start rests first, for a second, and longer each time in a
+row, up to 30.
+
+docd connects to authd and says one line of JSON in each *files* request:
+
+- *"serve"*: it is there. *ok* comes with the socket to listen on, and the
+  connection stays open for authd's word that it is to end.
+- *{"running": ...}*: what it does, how many files and how long yet, or
+  *null*. authd passes it on to *sessiond*(8) for a person with no other
+  session, who is asked before a sign-out ends it.
+- *{"allow": {"program": N}}*: do the plan that comes with it as root (WORK AS
+  AN ADMINISTRATOR), for the program _N_.
+
+When the last session of a person ends, authd tells their docd so. It has 10
+seconds to finish or take away the file that each of its jobs is at, and is
+killed then. An authd that was started again finds each docd that runs by the
+number in _/system/live/authd/files/_*uid*_/docd_, and goes on with it.
+
+# WORK AS AN ADMINISTRATOR
+
+No program with a window runs as root for a person's files. One job does (ADR
+1222), and the prompt for it is in authd's own words. The plan of the job
+comes from docd by a descriptor. authd starts *authd --file-work*, a child
+that is root with the tree alone, in the person's domain. It reads the plan
+and refuses it, whoever asks, when it would move, rename or delete a place
+that belongs to the system (ADR 1235), has more than 10,000 items or 16 MiB,
+or names a path that is not whole. It notes each file's drive, number, times
+and size, and says what the prompt has to say. sessiond then asks for the
+person's password, on the screen that the program was started from: for an
+administrator only, and not over SSH. Three wrong ones close the prompt.
+
+On the yes the child becomes */system/commands/file-job* with the same plan. A
+file that is another one by then is left out, and the job says so. What it
+makes belongs to the owner of the folder it is in, and nobody else may write
+to it: a copy takes no access list with it, and no right of a group or of
+everyone to write. What it moves is copied and then deleted where a rename
+would let somebody write in there who may not, and always on the way into
+_/system/settings_ or out of it. A person has at most 4 such jobs at once and
+one prompt. Nothing that is found on the disk makes authd
+refuse a plan: that would tell a program what is in a folder that is closed to
+it. Each job is in the audit log, with the words of its prompt:
+
+```
+alice allowed a job with files (password typed): process 812 does "Copy “hosts” into the system's settings?" (hosts, 1 KB; from Downloads to /system/settings; This changes how Dukovo works for everyone here.), for process 640
+```
+
+# DRIVES
+
+*drives* has a drive ejected, unlocked, renamed, or given to everyone here (ADR
+1223), for the person at the screen: from a program of their session, which has
+to be the one in front and not locked. The drive is one that *volumed*(8) lists
+in _/system/live/disk/drives.json_, by its name there, and not another
+person's.
+
+What is on a drive was written by a stranger, so authd reads none of it. A
+child of its own, *authd --drive*, does what is asked, as root with the tree
+alone, in which it mounts and unmounts for everybody, and answers the program by
+itself. It goes on when that program ends, so that a drive is not left unmounted
+half way. One thing is done with a drive at a
+time, and with 8 drives at once. It is done with the drive that was found, or
+that the prompt was about, and not with another that has its name or its device
+by then.
+
+A drive that is ejected goes with every other volume on its disk, and once all
+is written, a notification says that it can be pulled out. While a program uses
+something on the disk, nothing is unmounted, and the answer names the programs,
+each by its app's name or else by its process's.
+
+To say that a drive is for everyone here, or no longer, takes an administrator's
+password, on the same prompt as for work with files. It is in the audit log.
+
+For a locked drive, one that Windows encrypted with BitLocker, authd starts
+*authd --unlock-drive*, which reads what the drive takes. A drive on which
+BitLocker is suspended opens at once. For another the person is asked on the
+trusted prompt for its password or its recovery key, three times at the most,
+and the program that asked learns nothing but whether the drive is open. If the
+person wants the key kept, it goes into their keyring once it opened the drive,
+as *bitlocker* and the number that Windows gave the drive (KEYRINGS), and opens
+it the next time without a question. *keyring remove* takes it out again. One
+that does not open the drive stays, unless the person has the new one kept: the
+number can be copied to another drive.
 
 # WRONG PASSWORDS
 
@@ -1283,8 +1396,9 @@ the guest's sign-in meanwhile (SES-103), telling *sessiond*
   goes on answering;
 . it drops the keyring and the notices for the guest, removes the
   number's sign-in records (the machine's own keep their lines) and its
-  grants file, has *bundled*(8) forget its grants (*forget-person*), and
-  removes the number's shared memory objects in _/devices/shm_;
+  grants file, has *bundled*(8) forget its grants (*forget-person*) and
+  *notifyd*(8) its notifications, and removes the number's shared memory
+  objects in _/devices/shm_;
 . it gives the account the next number of the block and a fresh home,
   or, when the guest is turned off, removes the account; and tells
   *sessiond* *guest-ready*.
@@ -1813,6 +1927,26 @@ command line. authd knows that app from its own note of the runner
 nearest above the program within the session, never from a name or an
 environment.
 
+Work as an administrator is asked for with
+
+```
+screen-files 15 412 alice first ?Copy “hosts” into the system's settings?\t-hosts, 1 KB\t/from Downloads to /system/settings\t!This changes how Dukovo works for everyone here.
+```
+
+the prompt's number, the screen session, whose password it is, *first* or
+*again* after a wrong one, and authd's words with a tab before each but the
+first: the question after *?*, the files after *-*, the places after */* and
+what else it means after *!*. A locked drive's key is asked for with
+
+```
+screen-drive 16 412 alice first either keeps BACKUP\t465 GB, locked with BitLocker.
+```
+
+where the word after *first* or *again* is what opens it, *password*,
+*recovery-key* or *either*, and *keeps* says that the person's keyring is open
+to keep it, *-* that it is not. When either is closed, or not answered in 5
+minutes, the program that asked is told that it was canceled.
+
 A *choose* request is passed on the same way,
 
 ```
@@ -2135,6 +2269,14 @@ _/system/live/authd/boot_
 
 _/system/live/authd/socket_
 	The socket authd answers at.
+
+_/system/live/authd/files/_*uid*
+	The folder of a person's file service (FILE SERVICES), root's: the
+	socket *files*, theirs, mode 0600, and *docd*, the number of its
+	process.
+
+_/system/live/disk/drives.json_
+	The drives that *volumed*(8) lists, which authd reads (DRIVES).
 
 _/system/live/authd/tmp/_*number*
 	Each person's own _/tmp_, which only root lists.

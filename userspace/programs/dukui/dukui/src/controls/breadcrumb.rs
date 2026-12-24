@@ -116,8 +116,8 @@ where
                 act: act.clone(),
                 label: Some(place.name()),
                 check: Check::None,
-                state: None,
                 keys: None,
+                state: None,
             });
         }
         let kind = PlaceKind { name: place.name(), act, last };

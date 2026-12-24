@@ -15,10 +15,6 @@ your **home folder**, which is yours alone. In it are folders that every
 home starts with, such as Desktop, Documents, Downloads, Pictures, Music
 and Videos.
 
-**Documents**, **Pictures**, **Downloads** and others stand at the left of
-that menu too, and open there at once. To choose which ones, or to add a
-folder of your own, open **Settings > Personalize > Super menu**.
-
 ## Going about
 
 A window of Atlas has these parts:
@@ -86,9 +82,7 @@ asked what to do; nothing is replaced without your word.
 
 **Delete** moves what is chosen to the **Trash**, where it stays. To get
 something back, open the Trash in the sidebar, choose it and choose **Put
-back**. Things that have been in the Trash for 30 days are deleted for
-good. **Settings > System > Storage** changes how many days, shows how
-full each drive is, and empties the Trash at once.
+back**. The Trash is emptied of things that have been in it for 30 days.
 
 **Shift+Delete**, or **Delete** inside the Trash, deletes for good after
 asking. That cannot be taken back.
@@ -108,8 +102,11 @@ computer**, by its name, with a bar that shows how full it is. Copy to it
 as to any folder.
 
 Before you pull it out, press the **Eject** button beside its name. Atlas
-says when it can be taken out, and what still uses it if it cannot. A
-drive that is locked has **Unlock** in its menu, which asks for its
+says when it can be taken out, and what still uses it if it cannot. If one
+is pulled out in the middle of a copy, the copy waits: plug the drive in
+again, and it goes on.
+
+A drive that is locked has **Unlock** in its menu, which asks for its
 password or recovery key.
 
 ## Who may use it
@@ -118,20 +115,6 @@ Choose a file or folder and press **Alt+Enter** for its **Properties**.
 **Who may use it** says in plain words who can read it and who can change
 it, and lets you change that for what is yours. Changing what is not yours
 asks for an administrator. See [Users and administration](users.md).
-
-## Atlas as you like it
-
-**Settings > Apps > Atlas** has the choices, among them:
-
-- which folder a new window shows, and whether one press opens things or
-  two;
-- one view for every folder, or a view of its own for each;
-- whether the endings of names, such as `.txt`, and hidden files show;
-- what the sidebar has, in the order that you drag it into;
-- which lines the menus have. The tick beside a line takes it out or puts
-  it back.
-
-A change shows at once in every window.
 
 ## Every key
 

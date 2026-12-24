@@ -1000,6 +1000,9 @@ pub struct Flags {
     /// Writing an NTFS that Windows hibernated with anyway, throwing the
     /// hibernation away: NTFS only (ADR 0238).
     pub discard_hibernation: bool,
+    /// The user whose every file on it is and who alone reads it: FAT,
+    /// exFAT and NTFS only, which keep no owners (ADR 1223).
+    pub owner: Option<u32>,
 }
 
 /// Makes a filesystem of the kind named `kind` for `mount`: `fat`,
@@ -1010,7 +1013,7 @@ pub struct Flags {
 /// with a log to replay, fails a writable mount with `NotSupported` (ADRs
 /// 0130, 0140, 0141 and 0237), and mounts read-only.
 pub fn make(kind: &str, source: Option<&NodeRef>, flags: Flags) -> radix_vfs::Result<Made> {
-    let Flags { read_only, compress, discard_hibernation } = flags;
+    let Flags { read_only, compress, discard_hibernation, owner } = flags;
     use core::fmt::Write;
     let mut name = radix_klog::TextBuf::<32>::new();
     let fs: FsRef = match kind {
@@ -1030,10 +1033,13 @@ pub fn make(kind: &str, source: Option<&NodeRef>, flags: Flags) -> radix_vfs::Re
                 None => name.write_str(kind),
             };
             match kind {
-                "fat" => mount_fat(device, read_only)?,
-                "exfat" => mount_exfat(device, read_only)?,
+                "fat" => mount_fat(device, read_only, owner)?,
+                "exfat" => mount_exfat(device, read_only, owner)?,
                 "ext4" => mount_ext4(device, read_only)?,
-                "ntfs" => mount_ntfs(device, name.as_str(), read_only, discard_hibernation)?,
+                "ntfs" => {
+                    let options = radix_ntfs::fs::Options { read_only, discard_hibernation, owner };
+                    mount_ntfs(device, name.as_str(), options)?
+                }
                 "iso9660" => mount_iso9660(device, read_only)?,
                 "udf" => mount_udf(device, read_only)?,
                 _ => mount_btrfs(device, name.as_str(), read_only, compress)?,
@@ -1063,14 +1069,22 @@ pub fn make(kind: &str, source: Option<&NodeRef>, flags: Flags) -> radix_vfs::Re
 /// filesystem's mount is, so that a mount system call's stack holds only
 /// the frames of the one it makes.
 #[inline(never)]
-fn mount_fat(device: radix_block::DeviceRef, read_only: bool) -> radix_vfs::Result<FsRef> {
-    fs_ref(radix_fat::FatFs::mount(device, read_only)?)
+fn mount_fat(
+    device: radix_block::DeviceRef,
+    read_only: bool,
+    owner: Option<u32>,
+) -> radix_vfs::Result<FsRef> {
+    fs_ref(radix_fat::FatFs::mount_for(device, read_only, owner)?)
 }
 
 /// Mounts the exFAT filesystem on `device` ([`mount_fat`]).
 #[inline(never)]
-fn mount_exfat(device: radix_block::DeviceRef, read_only: bool) -> radix_vfs::Result<FsRef> {
-    fs_ref(radix_exfat::ExfatFs::mount(device, read_only)?)
+fn mount_exfat(
+    device: radix_block::DeviceRef,
+    read_only: bool,
+    owner: Option<u32>,
+) -> radix_vfs::Result<FsRef> {
+    fs_ref(radix_exfat::ExfatFs::mount_for(device, read_only, owner)?)
 }
 
 /// Mounts the ext4 filesystem on `device` ([`mount_fat`]).
@@ -1093,17 +1107,15 @@ fn mount_udf(device: radix_block::DeviceRef, read_only: bool) -> radix_vfs::Resu
 }
 
 /// Mounts the NTFS filesystem on `device`, the disk `name` ([`mount_fat`]),
-/// throwing away Windows' hibernation on it if `discard_hibernation`.
-/// Mounted read-only, it says why it could not be written, if that is so
-/// (ADR 0237); and it says when it threw a hibernation away (ADR 0238).
+/// as `options` say. Mounted read-only, it says why it could not be
+/// written, if that is so (ADR 0237); and it says when it threw a
+/// hibernation away (ADR 0238).
 #[inline(never)]
 fn mount_ntfs(
     device: radix_block::DeviceRef,
     name: &str,
-    read_only: bool,
-    discard_hibernation: bool,
+    options: radix_ntfs::fs::Options,
 ) -> radix_vfs::Result<FsRef> {
-    let options = radix_ntfs::fs::Options { read_only, discard_hibernation };
     let fs = radix_ntfs::NtfsFs::mount_with(device, options)?;
     if let Some(why) = fs.kept_from_writing() {
         warn!("Files: the NTFS of {name} is only read: {why}");

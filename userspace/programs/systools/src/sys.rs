@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use radix_abi::capability::{self, Rights};
-use radix_abi::directory::{self, OpenFlags};
+use radix_abi::directory::{self, MountFlags, OpenFlags};
 use radix_abi::errors::{File, Kernel};
 use radix_abi::{Status, startup};
 
@@ -27,6 +27,28 @@ pub const SLOT_PROCESS: u32 = startup::SLOT_PROCESS;
 /// The slot of file descriptor `fd` (radix-posix(7)).
 pub fn slot_of(fd: i32) -> u32 {
     startup::SLOT_FD_BASE + fd as u32
+}
+
+/// Mounts the filesystem of `kind` on the block device in slot `source` at
+/// `path` beneath the directory in slot `base`. With an `owner`, a user's
+/// number, all that is on it is theirs alone, which only a filesystem that
+/// keeps no owners takes (ADR 1223).
+///
+/// # Errors
+///
+/// What radix-directory(2)'s `mount` and `mount_owned` fail with.
+pub fn mount_disk(
+    base: u32,
+    path: &[u8],
+    kind: &[u8],
+    source: u32,
+    flags: MountFlags,
+    owner: Option<u32>,
+) -> Result<(), Status> {
+    match owner {
+        Some(owner) => directory::mount_owned(&SYS, base, path, kind, source, flags, owner),
+        None => directory::mount(&SYS, base, path, kind, source, flags),
+    }
 }
 
 /// The name of slot `slot` of a program's capability space: `fd N` for a

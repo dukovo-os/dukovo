@@ -9,16 +9,21 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::access::Role;
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
 use crate::text::Text;
 
+use super::super::choice::Choice;
 use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::Step;
+use super::super::row_edit::Renames;
+use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
+use super::super::state::RowLook;
 
 /// A list's source whose rows are the rows of a table.
 pub(super) struct Rows {
@@ -90,12 +95,36 @@ impl ListSource for Rows {
         self.list.select(snapshot, gesture)
     }
 
+    fn selecting(&self) -> Selecting {
+        self.list.selecting()
+    }
+
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        self.list.selection()
+    }
+
+    fn choose(&self, snapshot: &Snapshot, choice: &Choice<'_>) -> Option<Act> {
+        self.list.choose(snapshot, choice)
+    }
+
+    fn middle(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.list.middle(snapshot, item)
+    }
+
+    fn zoom(&self, steps: i32) -> Option<Act> {
+        self.list.zoom(steps)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.list.pruned(snapshot)
     }
 
     fn activate(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
         self.list.activate(snapshot, index)
+    }
+
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        self.list.look(owner, snapshot, item)
     }
 
     fn activations(
@@ -107,12 +136,44 @@ impl ListSource for Rows {
         self.list.activations(owner, snapshot, entries)
     }
 
+    fn renames(&self) -> Option<&dyn Renames> {
+        self.list.renames()
+    }
+
+    fn selects_several(&self) -> bool {
+        self.list.selects_several()
+    }
+
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
         self.list.keys_of(snapshot, indices)
     }
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
         self.list.place_of(snapshot, spot)
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.list.empty_menu()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        self.list.put(snapshot, moved, spot)
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        self.list.indices_of_keys(snapshot, keys)
+    }
+
+    fn springs(&self) -> bool {
+        self.list.springs()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.list.spring(owner, snapshot, item)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.list.spring_back()
     }
 
     fn drops_on_rows(&self) -> bool {

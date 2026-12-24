@@ -201,6 +201,19 @@ pub(crate) fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, name: &str
     }
 }
 
+/// Draws the ground of a tooltip in `rect`, which what lies over the view
+/// for a while stands on: a slider's value, what a drop does, what is being
+/// done to an item. Its corners are of `radius`.
+pub(crate) fn tip_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, radius: f64) {
+    let (top, bottom) = (cx.color_named("tooltip.fill.1"), cx.color_named("tooltip.fill.2"));
+    painter.fill(&RoundedRect::new(rect, radius), two_stops(&rect, top, bottom));
+    painter.stroke(
+        &RoundedRect::new(rect.inset(0.5), radius),
+        cx.color(dukui_tokens::Token::Control),
+        &StrokeStyle::new(1.0),
+    );
+}
+
 /// Draws a line of `ink` under what `range` names of `laid`, whose top left
 /// is at `origin`: the letter of an access key, what an input method
 /// composes, a match of a search.

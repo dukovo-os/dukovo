@@ -8,7 +8,8 @@ use input::abi::{
     BTN_LEFT, KEY_A, KEY_D, KEY_DOWN, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_RIGHT,
     KEY_TAB, KEY_UP,
 };
-use window_protocols::shell::{ScreenId, TITLE_MOST, state};
+use window_protocols::client::ShellWindow;
+use window_protocols::shell::{Layout, ScreenId, TITLE_MOST, state};
 use window_protocols::title_bar::{Kind as WindowKind, bar};
 use window_test::Heard;
 
@@ -63,7 +64,7 @@ fn each_window_is_told_with_its_title_its_place_and_who_it_belongs_to() {
     assert_eq!(two.place, (x + 32, y + 32, size.0, size.1));
     assert!(two.used > one.used);
     assert_eq!(list.desktops.len(), 1);
-    assert_eq!((list.desktops[0].count, list.desktops[0].shown), (1, 0));
+    assert_eq!((list.desktops[0].count(), list.desktops[0].shown), (1, 0));
 }
 
 #[test]
@@ -243,7 +244,7 @@ fn a_window_is_shown_on_its_own_desktop_and_out_of_the_minimized_ones() {
     world.ask(&program, |client| client.minimize().unwrap());
     chord(&mut world, &SUPER_CTRL, KEY_D);
     let list = desktopd.list(&mut world);
-    assert_eq!((list.desktops[0].count, list.desktops[0].shown), (2, 1));
+    assert_eq!((list.desktops[0].count(), list.desktops[0].shown), (2, 1));
     let serial = desktopd.serial(&mut world);
     desktopd.windows.activate(window, serial).unwrap();
     let list = desktopd.list(&mut world);
@@ -439,27 +440,36 @@ fn a_desk_that_is_cleared_comes_back_with_its_order_and_its_keyboard() {
 }
 
 #[test]
-fn a_desk_on_which_a_window_was_opened_or_brought_forward_since_is_cleared_anew() {
+fn a_window_opened_on_a_cleared_desk_is_cleared_over_the_others_and_comes_back_with_them() {
     let mut world = World::one_screen();
     let _three = three(&mut world);
     let clear = |world: &mut World| chord(world, &[KEY_LEFTMETA], KEY_D);
     clear(&mut world);
-    let new = titled(&mut world, "Four");
+    let _four = titled(&mut world, "Four");
     assert_eq!(world.desktop.titles_shown(), ["Four"]);
     clear(&mut world);
     assert!(world.desktop.titles_shown().is_empty());
     clear(&mut world);
-    assert_eq!(world.desktop.titles_shown(), ["Four"]);
+    // "One" was minimized before the desk was cleared.
+    assert_eq!(world.desktop.titles_shown(), ["Two", "Three", "Four"]);
+}
+
+#[test]
+fn a_window_brought_forward_from_a_cleared_desk_comes_alone_and_is_the_persons_again() {
+    let mut world = World::one_screen();
+    let _three = three(&mut world);
+    let clear = |world: &mut World| chord(world, &[KEY_LEFTMETA], KEY_D);
     clear(&mut world);
-    // One that is minimized is brought forward, and minimized again.
     chord(&mut world, &[KEY_LEFTALT], KEY_TAB);
-    assert_eq!(world.desktop.titles_shown().len(), 1);
+    let [alone] = world.desktop.titles_shown().try_into().unwrap();
+    // The person minimizes it: clearing the desk did not, and does not bring
+    // it back.
     chord(&mut world, &[KEY_LEFTMETA], KEY_DOWN);
     assert!(world.desktop.titles_shown().is_empty());
     clear(&mut world);
-    // Nothing shows, and what was cleared is not what was there last.
-    assert!(world.desktop.titles_shown().is_empty());
-    drop(new);
+    let mut others = vec!["Two", "Three"];
+    others.retain(|title| *title != alone);
+    assert_eq!(world.desktop.titles_shown(), others);
 }
 
 #[test]
@@ -493,4 +503,76 @@ fn a_desktopd_that_reads_nothing_of_the_windows_costs_the_desktop_nothing() {
     world.desktop.set(&Settings::default()).unwrap();
     let ended = world.ask(&desktopd.program, |client| client.caught_up().is_err());
     assert!(!ended);
+}
+
+/// The screen's windows as desktopd is told of them: whether they lie as
+/// they were arranged, and the group and the place of each.
+type Laid = (bool, Vec<(u32, (i32, i32))>);
+
+fn laid(world: &mut World, desktopd: &Desktopd) -> Laid {
+    let list = desktopd.list(world);
+    let place = |window: &ShellWindow| (window.group, (window.place.0, window.place.1));
+    (list.desktops[0].arranged, list.windows.iter().map(place).collect())
+}
+
+#[test]
+fn windows_are_laid_side_by_side_and_put_back_and_desktopd_is_told_of_both() {
+    let mut world = World::one_screen();
+    let programs = ["One", "Two"].map(|title| titled(&mut world, title));
+    let desktopd = Desktopd::on(&mut world);
+    let output = world.ask(&desktopd.program, |client| client.outputs()[0].clone());
+    let before = laid(&mut world, &desktopd);
+    assert!(!before.0 && before.1.iter().all(|(group, _)| *group == 0));
+    desktopd.windows.arrange(&output, Some(Layout::Halves)).unwrap();
+    let (arranged, windows) = laid(&mut world, &desktopd);
+    let [(one, at_one), (two, at_two)] = windows[..] else { panic!("{windows:?}") };
+    // The one used last is the first of the two halves.
+    assert!(arranged && one != 0 && one == two, "{one} {two}");
+    assert_eq!((at_two, at_one.1), ((0, 0), 0));
+    assert!(at_one.0 > 400, "{at_one:?}");
+    // Nothing is said again while nothing changes.
+    let batches = desktopd.windows.batches();
+    world.settle();
+    let list = desktopd.list(&mut world);
+    assert_eq!(desktopd.windows.batches(), batches);
+    let suit = [Layout::Halves, Layout::TwoThirds, Layout::Quarters, Layout::Stacked];
+    assert_eq!(list.desktops[0].layouts, suit);
+    desktopd.windows.arrange(&output, None).unwrap();
+    assert_eq!(laid(&mut world, &desktopd), before);
+    // Once the person changed one it says so, and that one stays.
+    desktopd.windows.arrange(&output, Some(Layout::Halves)).unwrap();
+    assert!(laid(&mut world, &desktopd).0);
+    chord(&mut world, &[KEY_LEFTMETA], KEY_UP);
+    let changed = laid(&mut world, &desktopd);
+    assert!(!changed.0);
+    desktopd.windows.arrange(&output, None).unwrap();
+    let after = laid(&mut world, &desktopd);
+    assert_eq!((after.0, after.1[0], after.1[1].1), (false, before.1[0], changed.1[1].1));
+    drop(programs);
+}
+
+#[test]
+fn a_group_comes_forward_together_for_a_person_s_serial_alone() {
+    let mut world = World::one_screen();
+    let [one, two] = ["One", "Two"].map(|title| titled(&mut world, title));
+    let desktopd = Desktopd::on(&mut world);
+    let output = world.ask(&desktopd.program, |client| client.outputs()[0].clone());
+    desktopd.windows.arrange(&output, Some(Layout::Halves)).unwrap();
+    let group = desktopd.window(&mut world, 0).group;
+    let over = titled(&mut world, "Three");
+    let minimized = desktopd.window(&mut world, 0).id;
+    desktopd.windows.minimize(minimized).unwrap();
+    let serial = desktopd.serial(&mut world);
+    let hidden = |world: &mut World| states(world, &desktopd)[0] & state::MINIMIZED != 0;
+    desktopd.windows.show_group(group, serial + 1000).unwrap();
+    // One that no window is in is passed over, though a person asks.
+    desktopd.windows.show_group(group + 7, serial).unwrap();
+    assert!(hidden(&mut world) && active(&mut world, &over));
+    let serial = desktopd.serial(&mut world);
+    desktopd.windows.show_group(group, serial).unwrap();
+    assert!(!hidden(&mut world));
+    assert!(active(&mut world, &one) || active(&mut world, &two));
+    // Both lie over the third, which is in the middle.
+    let order = world.desktop.titles_shown();
+    assert_eq!(order.iter().position(|title| title == "Three"), Some(0), "{order:?}");
 }

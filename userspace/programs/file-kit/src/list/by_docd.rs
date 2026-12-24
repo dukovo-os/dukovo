@@ -253,7 +253,6 @@ fn in_trash(eye: &mut Eye, trashed: Vec<Trashed>) -> Vec<Item> {
             goes: thing.until.map(|seconds| Moment(seconds, 0)),
             drive: drive_of(&thing.at).map(str::to_owned),
             from: thing.from,
-            size: thing.size,
         }));
         items.push(item);
     }

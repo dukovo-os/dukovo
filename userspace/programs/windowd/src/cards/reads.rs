@@ -174,8 +174,7 @@ impl Cards {
                 (showing.keyed() == Some(spot), area)
             })
         };
-        let spoken = shown.held.spoken.as_ref().unwrap_or(sheet);
-        let asked = (!shown.withdrawn).then(|| spoken.clone());
+        let asked = (!shown.withdrawn).then(|| sheet.clone());
         let (id, about, area) = (shown.held.id, sheet.about, showing.area());
         Some(Reads { id, sheet: asked, about, pieces, area })
     }

@@ -297,6 +297,14 @@ fn removing_and_renaming_keep_directories_whole() {
     assert_eq!(c.rename("three", &*root, "d"), Err(Error::IsDirectory));
     assert_eq!(root.rename("d", &*c, "three"), Err(Error::NotDirectory));
     assert_eq!(root.rename("c", &*root, "a"), Err(Error::NotEmpty));
+    // Told to replace nothing, none of these replaces what is there, and
+    // the disk is as the model has it below.
+    assert_eq!(a.move_entry("b", &*root, "d", false), Err(Error::Exists));
+    assert_eq!(c.move_entry("three", &*root, "d", false), Err(Error::Exists));
+    assert_eq!(c.move_entry("three", &*c, "three", false), Err(Error::Exists));
+    assert_eq!(root.move_entry("missing", &*root, "d", false), Err(Error::NotFound));
+    c.move_entry("three", &*root, "elsewhere", false).unwrap();
+    root.move_entry("elsewhere", &*c, "three", false).unwrap();
     a.rename("b", &*root, "d").unwrap();
     let moved: Vec<(String, Thing)> = model
         .range("/a/b".to_string()..)

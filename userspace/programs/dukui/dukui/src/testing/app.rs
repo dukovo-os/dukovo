@@ -454,10 +454,14 @@ impl TestApp {
     }
 
     /// The next moment something of the app comes by itself: a timer, the
-    /// person's midnight, or a frame of an animation the app draws.
+    /// person's midnight, a frame of an animation the app draws, or a step
+    /// of a drag that rests or scrolls what is under it.
     fn next_stop(&mut self) -> Option<DateTime> {
+        let now = self.clock.get();
         let engine = self.engine.as_mut()?;
+        let step = engine.host.drag_wakes_in().and_then(|step| now.checked_add(step));
         let wakes = engine.host.runtime_mut().wakes_at();
+        let wakes = step.map_or(wakes, |step| step.min(wakes));
         if !engine.host.wants_frames() {
             return Some(wakes);
         }
@@ -542,6 +546,17 @@ impl TestApp {
         self.start();
         let screen = dukui_platform::Area { x: -left, y: -top, width, height };
         self.engine_mut().host.platform_mut().set_screen(screen);
+    }
+
+    /// Has the person let the app share its windows' title bars, as they do
+    /// unless they turned that off, or not, as a test starts. The content
+    /// of `.title_bar(..)` is then in a bar 36 points high, over the
+    /// window's top rows, and the frame goes on under `.extend_glass()`.
+    pub fn share_title_bars(&mut self, shared: bool) {
+        let bar = dukui_platform::BarRoom { height: 36, left: 30, right: 226 };
+        self.show();
+        self.engine_mut().host.platform_mut().set_title_bars(shared.then_some(bar));
+        self.settle();
     }
 
     /// The popups and dialogs the window's widgets show, in the order
@@ -674,6 +689,22 @@ impl TestApp {
     /// its `range`, and when `command_state` refuses the command, naming
     /// the reason: no sender's command is run then.
     pub fn run<C: Commands>(&mut self, command: C) {
+        self.run_from(crate::Origin::Person, command);
+    }
+
+    /// As [`TestApp::run`], for a command that the app sends by itself, as
+    /// when another program told it something: a panel that opens from it is
+    /// not given the keyboard.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::run`].
+    #[cfg(any(test, feature = "shell"))]
+    pub fn run_unasked<C: Commands>(&mut self, command: C) {
+        self.run_from(crate::Origin::App, command);
+    }
+
+    fn run_from<C: Commands>(&mut self, origin: crate::Origin, command: C) {
         self.start();
         let engine = self.engine_mut();
         let root = engine.host.shown().root();
@@ -701,7 +732,7 @@ impl TestApp {
                 );
             }
         }
-        engine.host.runtime_mut().send(to, Box::new(command), crate::Origin::Person);
+        engine.host.runtime_mut().send(to, Box::new(command), origin);
         self.show();
     }
 
@@ -880,6 +911,38 @@ impl TestApp {
         tree.take_scroll_layers()
     }
 
+    /// The pictures of the window and of the layers its lists draw into,
+    /// first as the next frame would draw them and then with everything
+    /// drawn anew, which look alike.
+    #[cfg(test)]
+    pub(crate) fn drawn_twice(&mut self) -> [Vec<dukui_render::golden::Picture>; 2] {
+        use dukui_render::{golden, tiles::CallingThread};
+
+        let (_, window) = self.scene();
+        let tree = self.engine_mut().host.shown_mut().tree_mut();
+        tree.set_layered(true);
+        let renderer = golden::scalar_renderer();
+        [false, true].map(|anew| {
+            if anew {
+                tree.mark_whole();
+            }
+            let scene = tree.paint();
+            let layers = tree.take_scroll_layers();
+            let layers = layers.iter().map(|layer| {
+                let size = (f64::from(layer.size.0), layer.recorded.len() as f64);
+                (&*layer.content, size)
+            });
+            let scale = scene.scale();
+            std::iter::once((&scene, (window.0 * scale, window.1 * scale)))
+                .chain(layers)
+                .map(|(scene, (width, height))| {
+                    let (width, height) = (width / scene.scale(), height / scene.scale());
+                    golden::draw(scene, width, height, &renderer, &CallingThread)
+                })
+                .collect()
+        })
+    }
+
     /// The running app.
     pub(super) fn engine_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("the test app has started")
@@ -995,11 +1058,8 @@ impl TestApp {
         engine.host.set_direction(direction);
         let size = Size { width, height };
         // A panel has the size its place gives it.
-        if !engine.host.is_desktop() && engine.host.shown().size() != size {
-            let state = WindowState { active: true, ..WindowState::default() };
-            let configure =
-                Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
-            engine.host.platform_mut().push(configure);
+        if !engine.host.is_desktop() {
+            engine.host.platform_mut().set_size(window, size);
         }
         self.settle_work();
     }
@@ -1103,15 +1163,6 @@ impl TestWindow<'_> {
         self.set_hidden(false);
     }
 
-    /// Gives it the keyboard, or takes the keyboard from it, as the person
-    /// does by going to another program's window and back.
-    pub fn set_focused(&mut self, focused: bool) {
-        let engine = self.app.engine_mut();
-        let window = engine.window();
-        engine.host.platform_mut().push(Event::Focus { window, focused });
-        self.app.settle_work();
-    }
-
     fn set_hidden(&mut self, suspended: bool) {
         let engine = self.app.engine_mut();
         let window = engine.window();
@@ -1136,7 +1187,7 @@ impl TestWindow<'_> {
     }
 
     /// Whether it stays above the other windows (`.keep_above`, or the
-    /// window menu's Keep Above).
+    /// window menu's Keep on top).
     #[must_use]
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();
@@ -1155,7 +1206,8 @@ impl TestWindow<'_> {
     /// to 1, if any.
     #[must_use]
     pub fn taskbar_progress(&self) -> Option<f64> {
-        self.app.engine().host.shown().taskbar_progress()
+        let engine = self.app.engine();
+        engine.host.platform().on_taskbar(engine.window()).0
     }
 
     /// The size limits and the shape it keeps, as the window server was

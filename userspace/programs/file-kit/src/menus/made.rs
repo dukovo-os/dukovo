@@ -194,7 +194,8 @@ impl Around<'_> {
     }
 
     /// "Sort", with the columns and the two ways around.
-    fn sorts(&self) -> Part {
+    #[must_use]
+    pub fn sorts(&self) -> Part {
         let columns = if *self.at == Where::Trash { &TRASH_COLUMNS[..] } else { &COLUMNS };
         let mut parts = self.parts(columns.iter().map(|&column| Does::Sort(column)));
         parts.push(Part::Rule);
@@ -246,7 +247,8 @@ impl Around<'_> {
             }
             parts.push(self.part(Does::WhatUsesSpace));
         }
-        parts.extend(self.end(Does::Properties));
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Properties));
         Menu { name: "drive", row: Vec::new(), parts }
     }
 

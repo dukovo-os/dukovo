@@ -115,23 +115,12 @@ impl AnyWidget for TreeRow {
         {
             let bounds = cx.bounds();
             let center = ARROW / 2.0 + arrow_start(self.level);
-            let (x, sign) = match cx.direction() {
-                Direction::LeftToRight => (bounds.left() + center, 1.0),
-                Direction::RightToLeft => (bounds.right() - center, -1.0),
+            let x = match cx.direction() {
+                Direction::LeftToRight => bounds.left() + center,
+                Direction::RightToLeft => bounds.right() - center,
             };
             let y = content.top() + content.height() / 2.0;
-            let mut arrow = Path::new();
-            if expanded {
-                arrow.move_to(Point::new(x - REACH, y - REACH / 2.0));
-                arrow.line_to(Point::new(x, y + REACH / 2.0));
-                arrow.line_to(Point::new(x + REACH, y - REACH / 2.0));
-            } else {
-                arrow.move_to(Point::new(x - sign * REACH / 2.0, y - REACH));
-                arrow.line_to(Point::new(x + sign * REACH / 2.0, y));
-                arrow.line_to(Point::new(x - sign * REACH / 2.0, y + REACH));
-            }
-            let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
-            painter.stroke(&arrow, cx.ink(Token::Muted), &style);
+            paint_arrow(cx, painter, Point::new(x, y), expanded);
         }
         cx.paint_children(painter);
     }
@@ -143,8 +132,35 @@ impl AnyWidget for TreeRow {
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
 
+/// Draws the arrow of an item or a section around `center`: down where it
+/// is `expanded`, and else toward the end of a line.
+pub(in crate::collection) fn paint_arrow(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    center: Point,
+    expanded: bool,
+) {
+    let (x, y) = (center.x, center.y);
+    let mut arrow = Path::new();
+    if expanded {
+        arrow.move_to(Point::new(x - REACH, y - REACH / 2.0));
+        arrow.line_to(Point::new(x, y + REACH / 2.0));
+        arrow.line_to(Point::new(x + REACH, y - REACH / 2.0));
+    } else {
+        let onward = match cx.direction() {
+            Direction::LeftToRight => REACH / 2.0,
+            Direction::RightToLeft => -REACH / 2.0,
+        };
+        arrow.move_to(Point::new(x - onward, y - REACH));
+        arrow.line_to(Point::new(x + onward, y));
+        arrow.line_to(Point::new(x - onward, y + REACH));
+    }
+    let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
+    painter.stroke(&arrow, cx.ink(Token::Muted), &style);
+}
+
 /// `room` less `lead` of width at its start.
-fn narrowed(room: Constraints, lead: f64) -> Constraints {
+pub(in crate::collection) fn narrowed(room: Constraints, lead: f64) -> Constraints {
     Constraints {
         min: Size::new((room.min.width - lead).max(0.0), 0.0),
         max: Size::new((room.max.width - lead).max(0.0), f64::INFINITY),

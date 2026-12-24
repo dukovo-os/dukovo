@@ -59,6 +59,7 @@ mod encoding;
 mod error;
 pub mod feedback;
 mod file;
+mod find_window;
 #[doc(hidden)]
 pub mod folder;
 pub mod format;
@@ -158,27 +159,28 @@ pub use carried::Carried;
 pub use changed::Changed;
 pub use chooser::{FileRequest, FolderRequest, OpenAnswer, OpenMany, OpenOne, SaveAs};
 pub use collection::{
-    Activate, ChildrenMethod, ColumnLayout, GridList, IntoItems, IntoSections, IntoTreeChildren,
-    Items, ItemsMethod, List, MOST_SORTS, MarkKind, Move, Place, ScrollMark, SectionsMethod,
-    Selection, SelectionChange, Sort, Sorts, Table, TableColumn, Tree, TreeAnswer, TreeChildren,
-    Visible, grid_list, list, table, table_column, table_copy, tree,
+    Activate, BrowserColumn, ChildrenMethod, ColumnBrowser, ColumnLayout, GridColumns, GridFlow,
+    GridList, IntoItems, IntoSections, IntoTreeChildren, Items, ItemsMethod, List, MOST_SORTS,
+    MarkKind, Move, Place, RowEdit, RowState, ScrollMark, SectionsMethod, Selecting, Selection,
+    SelectionChange, Sort, Sorts, Table, TableColumn, Tree, TreeAnswer, TreeChildren, Visible,
+    browser_column, column_browser, grid_list, list, row_edit, table, table_column, table_copy,
+    tree,
 };
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
 pub use controls::menu;
 pub use controls::{
     Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
-    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NextKeys, NumberField,
-    Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
-    TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
-    choices, combo_field, double_tap_at, image, keys_label, meter, next_keys, number_field,
-    password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
-    text, text_area, text_editor, text_field, toggle, token_field,
+    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NumberField, Picture,
+    Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle, TokenField,
+    TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice, choices,
+    combo_field, double_tap_at, image, keys_label, meter, number_field, password_field,
+    pen_gesture, progress, search_field, slider, status_page, stepper, swatch, text, text_area,
+    text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,
-    breadcrumb, disclosure, info_bar, nav_group, nav_item, nav_pane, nav_pane_within, nav_section,
-    pages, tab, tabs,
+    breadcrumb, disclosure, info_bar, nav_item, nav_pane, nav_section, pages, tab, tabs,
 };
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
@@ -200,7 +202,9 @@ pub use layout::{Adaptive, Pane, Room, Split, adaptive, col, pane, responsive, r
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
 pub use network::{Connectivity, Network};
-pub use notification::{LockScreen, Notification, NotificationKey, NotifyAt, Recurrence, Urgency};
+pub use notification::{
+    LockScreen, Notification, NotificationEvent, NotificationKey, NotifyAt, Recurrence, Urgency,
+};
 pub use number::{
     Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError,
 };

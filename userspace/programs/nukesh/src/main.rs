@@ -22,6 +22,7 @@
 mod abbr;
 mod arith;
 mod assist;
+mod ast;
 mod brace;
 mod builtins;
 mod colors;
@@ -47,6 +48,7 @@ mod interactive;
 mod jobs;
 mod nebix;
 mod notify;
+mod parse;
 mod pattern;
 mod personality;
 mod project;
@@ -57,15 +59,15 @@ mod script;
 mod settings;
 mod sheet;
 mod shell;
+mod show;
 mod suggest;
 mod sys;
+mod text;
 mod trap;
 mod typed;
 mod vars;
 
 use std::rc::Rc;
-
-use nukesh::{ast, parse, show, text};
 
 use crate::shell::{Flow, Shell};
 

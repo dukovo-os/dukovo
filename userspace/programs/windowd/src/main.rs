@@ -34,23 +34,25 @@
 
 mod access;
 mod activation;
+mod answers;
 mod app_list;
 mod appearance;
 mod apps;
 mod banners;
-mod by_time;
 mod came_up;
 mod cards;
 mod clients;
 mod clipboard;
 mod consent;
 mod constraints;
+mod copies;
 mod curve;
 mod desktop;
 mod desktop_program;
 mod devices;
+mod drives;
+mod find_window;
 mod frame_clock;
-mod given_keys;
 mod global_shortcuts;
 mod handed;
 mod handoff;
@@ -64,40 +66,53 @@ mod log;
 mod look;
 mod magnify;
 mod manager;
+mod motion;
 mod mouse_keys;
 mod near;
 mod notices;
+mod offers;
 mod osd;
+mod outlines;
 mod panel;
 mod picker;
 mod picture;
 mod places;
+mod plates;
 mod pointer;
 mod power;
 mod reader;
 mod scene;
+mod scenes;
 mod screen_link;
+mod screen_picture;
 mod screens;
 mod session;
 mod session_protocol;
 mod settings;
+mod shake;
 mod shell;
 mod shell_protocol;
 mod shm;
 mod sign_out;
+mod slides;
+mod snap_bar;
 mod socket;
 mod stamps;
 mod starts;
+mod stuck;
+mod taskbar_protocol;
 mod tearing;
 mod terminal;
 #[cfg(feature = "test-input")]
 mod test_input;
 mod text_input;
+mod tinting;
 mod tips;
 mod titlebar;
 #[cfg(feature = "test-input")]
 mod tree_kept;
 mod typed;
+mod window_menu;
 mod windows;
 
 #[cfg(test)]
@@ -114,7 +129,6 @@ use std::process::ExitCode;
 use display::Holder;
 use sysapi::{fd, process, signal, time};
 
-use by_time::{ByTime, ClockSet};
 use consent::service::{self, Service};
 use desktop::Desktop;
 use desktop_program::Program;
@@ -373,9 +387,8 @@ fn serve_on(
     let card = Card::new(holder).map_err(|err| format!("the display layer: {err}"))?;
     let devices = Devices::ask(card.as_fd()).map_err(|err| format!("inputd: {err}"))?;
     let mut desktop = Desktop::new(Holder::new(card), &layout).map_err(|err| err.to_string())?;
-    if let Some([places, trial]) = places::personal() {
-        desktop.keep_places(places, again.then(time::monotonic_ns));
-        desktop.keep_trial(trial);
+    if let Some(file) = places::personal() {
+        desktop.keep_places(file, again.then(time::monotonic_ns));
     }
     if screen.is_some() {
         desktop.serve_a_screen_session();
@@ -398,10 +411,6 @@ fn serve_on(
         woken,
         files: settings::Files::new(settings::personal()),
         places: Places::installed(),
-        theme: ByTime::default(),
-        clock: ClockSet::new()
-            .inspect_err(|err| eprintln!("desktop: the clock's setting is not heard of: {err}"))
-            .ok(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
         service,
@@ -411,6 +420,7 @@ fn serve_on(
         says_shown: None,
         up,
         screen,
+        saver: None,
     };
     // The desktop is up: `desktop` starts the person's command in it, and
     // sessiond lends the screens, which it is told once desktopd has drawn

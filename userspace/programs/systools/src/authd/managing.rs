@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use super::asks::{self, Ask, Asks, Install, State, What};
 use super::managed::{Allowed, Managed, Rules};
-use super::{Authd, Files, Notices, Pane, Peer, shown};
+use super::{Authd, Files, Notices, Pane, Peer, Prompting, family, shown};
 use crate::notifyd::{self, Urgency};
 use crate::{elevate, util};
 
@@ -48,6 +48,10 @@ const WARNINGS: [i64; 2] = [10, 2];
 /// How long authd waits for a person's threads to stop as it freezes
 /// them. Those still in a call then stop when it returns.
 const FREEZE_WAIT: Duration = Duration::from_secs(1);
+
+/// How many seconds before a person's programs pause they are told, so that
+/// they can save what they hold, as before the machine's sleep.
+const PAUSE_NOTICE: i64 = 2;
 
 /// The refusal of a request for an account's rules, to read or to change
 /// them, the same on every account.
@@ -68,6 +72,9 @@ const SYSTEM_ALONE: &str = "only root and the system's own accounts ask this";
 struct Time {
     /// The end they were told of, and the fewest minutes they were told.
     told: Option<(i64, i64)>,
+    /// When the programs of their screen session were told that they
+    /// pause, in seconds since 1970.
+    pausing: Option<i64>,
     /// Whether their domain is frozen.
     frozen: bool,
     /// While it is, when their hours start again, if a window comes.
@@ -188,7 +195,7 @@ pub(crate) struct InstallShown {
 }
 
 /// Seconds since 1970, now.
-fn wall_now() -> i64 {
+pub(super) fn wall_now() -> i64 {
     i64::try_from(util::now_ns() / 1_000_000_000).unwrap_or(i64::MAX)
 }
 
@@ -460,6 +467,15 @@ fn ask_words(what: &What) -> String {
     }
 }
 
+/// What a manager is told beside [`ask_words`]: what a yes gives.
+fn ask_about(what: &What) -> &'static str {
+    match what {
+        What::Install { .. } => "It can then be installed on this computer.",
+        What::Time { .. } => "Today, on this computer.",
+        What::AiActions { .. } => "It can then use apps in their name.",
+    }
+}
+
 /// The end of the more time `minutes` gives from `now`: past the end of
 /// the hours `now` is in, if it is in them.
 fn more_until(rules: &Rules, minutes: u32, now: i64, zone: &TimeZone) -> i64 {
@@ -503,7 +519,7 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     };
     let wall = wall_now();
     asks.tidy(wall);
-    let words = ask_words(&what);
+    let (words, about) = (ask_words(&what), ask_about(&what));
     // Asked again, it is the ask that waits, which its managers were told
     // of: they are not told again.
     let again = asks.waiting_for(user.uid, &what);
@@ -514,7 +530,7 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     if let Err(why) = asks.write() {
         return Answer::Refused(why);
     }
-    if again.is_some() {
+    if again == Some(id) {
         return Answer::Done(format!("{}{id}", request::ASKED));
     }
     let name = &user.name;
@@ -522,11 +538,8 @@ fn file_ask(files: &Files, user: &User, rules: &Rules, what: What) -> Answer {
     let managers = names(files, &rules.managers);
     let text = format!("{name} asks {words}: user answer {id} yes, or no (ask {id})");
     add_notices(&managers, &text);
-    notify(
-        rules.managers.clone(),
-        format!("{name} asks {words}"),
-        format!("Answer with user answer {id} yes, or no."),
-    );
+    let asks = format!("{name} asks {words}");
+    family::send(family::ask_notice(id, rules.managers.clone(), &asks, about));
     Answer::Done(format!("{}{id}", request::ASKED))
 }
 
@@ -839,6 +852,13 @@ impl Authd {
             return refused(format!("ask {id} is of an account that is not managed now"));
         };
         if let Err(answer) = self.manager_password(files, password, ask, peer, now) {
+            // A press on a notification has no program behind it that the
+            // secure screen could name.
+            if peer.process == family::NO_PROCESS
+                && let Some(Prompting::Password { behind, .. }) = &mut self.prompting
+            {
+                behind.app = family::APP.into();
+            }
             return answer;
         }
         let answered = match asks.answer(id, yes, peer.user, wall) {
@@ -879,7 +899,9 @@ impl Authd {
             _ => "",
         };
         add_notices(&asker, &format!("{by} said {word} to your ask {words}{then}."));
-        notify(vec![account], format!("{by} said {word}"), format!("To the ask {words}{then}."));
+        let (title, body) = (format!("{by} said {word}"), format!("To the ask {words}{then}."));
+        family::send(family::notice(vec![account], title, body));
+        self.family.look_again();
         (Answer::Done(format!("said {word} to ask {id}")), now)
     }
 
@@ -898,6 +920,7 @@ impl Authd {
             }
         }
         self.times.changed = true;
+        self.family.look_again();
     }
 
     /// Lapses the waiting asks of `number`, which is no longer managed.
@@ -909,6 +932,7 @@ impl Authd {
             eprintln!("authd: {why}");
         }
         self.times.changed = true;
+        self.family.look_again();
     }
 
     /// Freezes, thaws and tells the managed people with a session whose
@@ -963,8 +987,11 @@ impl Authd {
         let name = util::user_name(number);
         let mut time = self.times.people.get(&number).copied().unwrap_or_default();
         let may = !matches!(allowed, Allowed::NotUntil(_));
+        if may && !time.frozen && time.pausing.take().is_some() {
+            self.tell_thawed(number);
+        }
         if time.frozen && may && self.freeze(number, &name, false) {
-            (time.frozen, time.until) = (false, None);
+            time = Time { told: time.told, ..Time::default() };
             self.tell_thawed(number);
             notify(
                 told.to_vec(),
@@ -998,6 +1025,16 @@ impl Authd {
                 Some(warning.unwrap_or(end))
             }
             Allowed::NotUntil(start) => {
+                if !time.frozen && self.screens.of(number).is_some() {
+                    let told_at = *time.pausing.get_or_insert_with(|| {
+                        self.tell_pausing(number);
+                        wall
+                    });
+                    if let Some(at) = pauses_later(told_at, wall) {
+                        self.times.people.insert(number, time);
+                        return Some(at);
+                    }
+                }
                 if !time.frozen && self.freeze(number, &name, true) {
                     (time.frozen, time.until) = (true, start);
                     self.tell_frozen(number, start);
@@ -1046,6 +1083,13 @@ impl Authd {
     }
 }
 
+/// When the programs told at `told_at` that they pause do, if that is
+/// later than `wall`. A clock that was set back puts it off no longer.
+fn pauses_later(told_at: i64, wall: i64) -> Option<i64> {
+    let at = told_at + PAUSE_NOTICE;
+    (told_at..at).contains(&wall).then_some(at)
+}
+
 /// Who hears what happens to the managed account `number`: its person and
 /// its `managers`.
 fn told_of(number: u32, managers: &[u32]) -> Vec<u32> {
@@ -1063,7 +1107,7 @@ fn not_told(rules: Option<&Rules>, changes: bool, peer: Peer) -> Option<&'static
 }
 
 /// Whether `peer` answers an ask of an account whose rules are `rules`.
-fn may_answer(rules: Option<&Rules>, peer: Peer) -> bool {
+pub(super) fn may_answer(rules: Option<&Rules>, peer: Peer) -> bool {
     peer.is_root() || rules.is_some_and(|rules| rules.managers.contains(&peer.user))
 }
 
@@ -1094,6 +1138,14 @@ mod tests {
         assert_eq!(more_until(&hours, 30, noon, &zone), 20 * 3600 + 30 * 60);
         let night = 22 * 3600;
         assert_eq!(more_until(&hours, 30, night, &zone), night + 30 * 60);
+    }
+
+    #[test]
+    fn programs_pause_a_moment_after_they_were_told_whatever_the_clock_does() {
+        assert_eq!(pauses_later(100, 100), Some(102));
+        assert_eq!(pauses_later(100, 101), Some(102));
+        assert_eq!(pauses_later(100, 102), None);
+        assert_eq!(pauses_later(100, 40), None);
     }
 
     fn caller(user: u32) -> Peer {

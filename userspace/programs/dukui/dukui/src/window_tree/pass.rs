@@ -256,6 +256,7 @@ fn lay_out_once(
     let measure = Measure { size: outer.fit(wanted), wanted };
     node.laid.arranged = Some((room, measure));
     node.dirty.layout = false;
+    node.drawing.forget();
     measure
 }
 

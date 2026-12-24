@@ -61,6 +61,8 @@ pub(super) struct Pointer {
     landed: Point,
     /// The buttons down.
     held: Vec<PointerButton>,
+    /// Whether a panel that is only lent the keyboard has it.
+    pub(super) lent: Lent,
     /// A finger's touch, until it lifts.
     touched: Option<Touched>,
     /// Its last places as it moved, the newest last.
@@ -71,6 +73,20 @@ pub(super) struct Pointer {
     /// The shape it shows, and the window or surface it shows it over,
     /// once it was set.
     pub(super) cursor: Option<(WindowId, CursorShape)>,
+}
+
+/// Whether a panel that is only lent the keyboard has it
+/// ([`dukui_platform::shell::Panel::lent`]).
+#[derive(Debug, Default)]
+pub(super) enum Lent {
+    /// It has it from no press.
+    #[default]
+    No,
+    /// A press gave it the keyboard, which goes back once the press is over.
+    Pressed,
+    /// The press was in a field: it has the keyboard until this widget, the
+    /// one with the focus, goes.
+    Used(NodeRef),
 }
 
 /// A finger's touch that has not lifted yet.
@@ -103,6 +119,11 @@ impl Pointer {
         }
     }
 
+    /// Whether a button is down, also one whose press a drag took over.
+    pub(super) fn is_down(&self) -> bool {
+        self.holds_press() || !self.held.is_empty()
+    }
+
     /// Whether a press holds the pointer, which its widgets keep until
     /// its last button comes up.
     pub(super) fn holds_press(&self) -> bool {
@@ -130,10 +151,11 @@ impl Pointer {
     /// The widgets a press went to, and the cancel they are owed, as a
     /// drag takes the pointer from them at the move `moved`.
     pub(super) fn give_up_press(&mut self, moved: &Event) -> Option<(Vec<NodeRef>, Event)> {
+        let held = self.held.first().copied();
         let given_up = self.cancel(moved);
         if given_up.is_some() {
             // The button is still down: its release ends the drag.
-            self.held.push(PointerButton::Primary);
+            self.held.push(held.unwrap_or(PointerButton::Primary));
         }
         given_up
     }
@@ -212,7 +234,7 @@ fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
 
 impl WindowHost {
     /// The paths of the widgets under the pointer, the deepest first.
-    pub(super) fn hovered(&self) -> Vec<Vec<usize>> {
+    pub(crate) fn hovered(&self) -> Vec<Vec<usize>> {
         self.tree.find_all(&self.pointer.hovered)
     }
 
@@ -279,17 +301,28 @@ impl WindowHost {
                         return;
                     }
                 }
+                if self.panel.is_some_and(|placed| placed.panel.lent) {
+                    self.pointer.lent = Lent::Pressed;
+                }
                 self.tree.show_ring(false);
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
                 let pressed = self.pointer.pressed.take();
                 let first = pressed.is_none();
                 self.pointer.pressed = pressed.or_else(|| Some(self.tree.node_refs(&chain)));
-                let dispatched = self.tree.deliver(&chain, &widget_event);
                 // A drag starts only in the window, which alone it moves
                 // over.
+                if in_window
+                    && first
+                    && button == Button::Secondary
+                    && let Some(chosen) = self.hold_back_press(&chain, at, &widget_event)
+                {
+                    self.send(app, &chosen);
+                    return;
+                }
+                let dispatched = self.tree.deliver(&chain, &widget_event);
                 if in_window && button == Button::Primary && first {
-                    self.drag_pressed(&chain, at, dispatched.by.as_deref());
+                    self.drag_pressed(&chain, at, dispatched.by.as_deref(), button);
                 }
                 if button == Button::Middle {
                     self.paste_primary(app, &chain);
@@ -306,14 +339,17 @@ impl WindowHost {
                 };
                 let chain =
                     captured.map_or_else(|| self.hit_at(at), |chain| self.tree.find_all(&chain));
+                if let Some(press) = self.take_held_back() {
+                    sent.extend(self.tree.deliver(&chain, &press).sent);
+                }
                 let dispatched = self.tree.deliver(&chain, &widget_event);
-                sent.extend(self.hover(&self.hit_at(at), event));
+                sent.extend(self.hover(&self.lit_at(at), event));
                 Some(dispatched)
             }
             PointerKind::Enter | PointerKind::Move => match &self.pointer.pressed {
                 Some(chain) => Some(self.tree.deliver(&self.tree.find_all(chain), &widget_event)),
                 None => {
-                    let chain = self.hit_at(at);
+                    let chain = self.lit_at(at);
                     sent.extend(self.hover(&chain, event));
                     let dispatched = self.tree.deliver(&chain, &widget_event);
                     self.set_cursor(app, dispatched.cursor.unwrap_or_default());
@@ -325,6 +361,8 @@ impl WindowHost {
             sent.extend(dispatched.sent);
         }
         self.send(app, &sent);
+        // Nothing may change that would lay the window out.
+        self.return_lent_keyboard(app);
     }
 
     /// A finger touched the platform's window `window` at `(x, y)`, in

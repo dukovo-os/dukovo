@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The groups of items a choice or a set of choices shows: radio buttons
-//! one under the other, check boxes, buttons side by side in one strip,
-//! or items the app draws, side by side in as many rows as they need.
+//! one under the other, check boxes, or buttons side by side in one
+//! strip.
 //!
 //! A group holds an item for each choice, and each item holds the command
 //! that picks it, so a press on an item sends that command and the group
@@ -24,7 +24,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act, two_stops,
+    Face, Shown, Touch, button_face, control_height, from_start, same_act, two_stops,
 };
 use super::super::toggle::{BOX, GAP, paint_box};
 use crate::access::{self, Action, Role, State};
@@ -45,13 +45,6 @@ const SEGMENT_PADDING: f64 = 12.0;
 /// How wide the dot of a chosen radio button is.
 const DOT: f64 = 7.0;
 
-/// Room between two items the app draws.
-const DRAWN_GAP: f64 = 9.0;
-
-/// How far the ground under a drawn item reaches past it while the pointer
-/// is over it.
-const DRAWN_HOVER: f64 = 3.0;
-
 /// How the items of a group are placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -59,8 +52,6 @@ pub(super) enum Shape {
     Column,
     /// Side by side, joined into one strip.
     Strip,
-    /// Side by side and apart, wrapped into rows.
-    Flow,
 }
 
 /// What an item draws at its start.
@@ -72,8 +63,6 @@ pub(super) enum Mark {
     Check,
     /// None: the whole item is a button of a strip.
     Segment,
-    /// None: the item's one child, which the app made, is all it shows.
-    Drawn,
 }
 
 /// Where an item is in its group, which tells a strip's button which of
@@ -126,7 +115,7 @@ impl GroupKind {
     /// The group of a single choice's items.
     pub(super) fn of_choice(shown: Act, shape: Shape, raised: Vec<usize>) -> GroupKind {
         let focus = match shape {
-            Shape::Column | Shape::Flow => Focus::Chooser,
+            Shape::Column => Focus::Chooser,
             Shape::Strip => Focus::Group,
         };
         GroupKind { shown, shape, role: Role::RadioGroup, focus, raised }
@@ -135,7 +124,7 @@ impl GroupKind {
     /// The group of the items of a set.
     pub(super) fn of_set(shown: Act, shape: Shape, raised: Vec<usize>) -> GroupKind {
         let focus = match shape {
-            Shape::Column | Shape::Flow => Focus::None,
+            Shape::Column => Focus::None,
             Shape::Strip => Focus::Group,
         };
         GroupKind { shown, shape, role: Role::Group, focus, raised }
@@ -202,24 +191,6 @@ impl GroupWidget {
         room.fit(Size::new(widest, height))
     }
 
-    fn lay_out_flow(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let (mut across, mut down) = (0.0_f64, 0.0_f64);
-        let (mut widest, mut high) = (0.0_f64, 0.0_f64);
-        for index in 0..cx.len() {
-            let size =
-                cx.measure(index, Constraints::loose(Size::new(room.max.width, f64::INFINITY)));
-            if across > 0.0 && across + size.width > room.max.width {
-                down += high + DRAWN_GAP;
-                (across, high) = (0.0, 0.0);
-            }
-            cx.place(index, Point::new(across, down), size);
-            widest = widest.max(across + size.width);
-            high = high.max(size.height);
-            across += size.width + DRAWN_GAP;
-        }
-        room.fit(Size::new(widest, down + high))
-    }
-
     fn lay_out_strip(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
         let mut across = 0.0_f64;
@@ -259,7 +230,6 @@ impl AnyWidget for GroupWidget {
         match self.kind.shape {
             Shape::Column => Self::lay_out_column(cx, room),
             Shape::Strip => Self::lay_out_strip(cx, room),
-            Shape::Flow => Self::lay_out_flow(cx, room),
         }
     }
 
@@ -440,11 +410,6 @@ impl AnyWidget for ItemWidget {
         match self.kind.mark {
             Mark::Segment => self.lay_out_segment(cx, room),
             Mark::Radio | Mark::Check => self.lay_out_box(cx, room),
-            Mark::Drawn => {
-                let size = cx.measure(0, Constraints::loose(room.max));
-                cx.place(0, Point::new(0.0, 0.0), size);
-                room.fit(size)
-            }
         }
     }
 
@@ -454,13 +419,6 @@ impl AnyWidget for ItemWidget {
         painter.opacity(dim, |painter| match self.kind.mark {
             Mark::Segment => self.paint_segment(cx, painter, bounds),
             Mark::Radio | Mark::Check => self.paint_boxed(cx, painter, bounds),
-            Mark::Drawn => {
-                if self.touch.hovered && self.shown.available {
-                    let state = LookState { hovered: true, ..LookState::default() };
-                    cx.item(painter, state, bounds.inset(-DRAWN_HOVER));
-                }
-                cx.paint_child(0, painter);
-            }
         });
     }
 
@@ -486,9 +444,6 @@ impl AnyWidget for ItemWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(self.kind.role);
         node.set_name(self.kind.label.clone());
-        if self.kind.mark == Mark::Drawn {
-            node.leave_content_out();
-        }
         if self.kind.on {
             node.set_state(State::Checked);
         }

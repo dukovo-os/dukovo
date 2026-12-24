@@ -660,6 +660,33 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Lays the pixels `drawn` of another canvas, which are those of `rect`,
+    /// over this one: for a box that is drawn by itself and shows beside
+    /// another in one picture.
+    ///
+    /// # Panics
+    ///
+    /// If `drawn` is not the pixels of `rect` ([`Canvas::bytes_of`]).
+    pub fn lay(&mut self, rect: Rect, drawn: &[u8]) {
+        assert_eq!(drawn.len(), Canvas::bytes_of(&rect), "the pixels of {rect:?}");
+        let seen = rect.shared(&self.rect);
+        if seen.is_empty() {
+            return;
+        }
+        for y in seen.y..seen.bottom() {
+            let row = ((y - rect.y) * rect.w + (seen.x - rect.x)) as usize * PIXEL;
+            let over = drawn[row..row + seen.w as usize * PIXEL].as_chunks::<PIXEL>().0;
+            let pixels = self.run(y, seen.x, seen.right()).as_chunks_mut::<PIXEL>().0;
+            for (under, over) in pixels.iter_mut().zip(over) {
+                let left = 255 - u32::from(over[3]);
+                for (under, over) in under.iter_mut().zip(over) {
+                    let shows = (u32::from(*under) * left + 127) / 255;
+                    *under = u32::from(*over).saturating_add(shows).min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// Writes `text` in `font` and `colour`, its first letter's top
     /// left corner at `at`.
     pub fn text(&mut self, font: &Font<'_>, at: (i32, i32), text: &str, colour: Colour) {
@@ -712,6 +739,29 @@ mod tests {
         // The colours of a pixel that covers a part are less by that
         // part already.
         assert_eq!(shown_over([100, 50, 25, 128], [255, 255, 255]), [152, 177, 227]);
+    }
+
+    #[test]
+    fn the_pixels_of_another_canvas_lie_over_by_how_much_they_cover() {
+        let rect = Rect::new(0, 0, 4, 2);
+        // It begins outside at the left and the top: its second column and
+        // row are the first that show.
+        let over = Rect::new(-1, -1, 3, 3);
+        let mut own = drawn(over, |canvas| canvas.fill(over, Colour::rgb(0x01_0203)));
+        // Its last pixel covers half, the one in its middle nothing.
+        own[8 * PIXEL..].copy_from_slice(&[50, 25, 0, 128]);
+        own[4 * PIXEL..5 * PIXEL].fill(0);
+        let pixels = drawn(rect, |canvas| {
+            canvas.fill(rect, Colour::WHITE);
+            canvas.lay(over, &own);
+        });
+        assert_eq!(at(&pixels, rect, 0, 0), [255; 4]);
+        assert_eq!(at(&pixels, rect, 1, 0), [3, 2, 1, 255]);
+        assert_eq!(at(&pixels, rect, 1, 1), [177, 152, 127, 255]);
+        assert_eq!(at(&pixels, rect, 2, 1), [255; 4]);
+        // One that is nowhere on it changes nothing.
+        let far = Rect::new(9, 9, 3, 3);
+        assert_eq!(drawn(rect, |canvas| canvas.lay(far, &own)), vec![0; Canvas::bytes_of(&rect)]);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 # Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
 # 0692), of what actionsd(8) reads from apps and clients and writes for
 # the window server (ADRs 1048 and 1098), and of the desktop's settings
-# file (ADR 1207), launchers (ADR 1203) and own launchers, run by `./ob test fuzz` with cargo-fuzz on the pinned
+# file (ADR 1207) and launchers (ADR 1203), run by `./ob test fuzz` with cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
 # their own, apart from the programs' for Radix and from their host builds.
 
@@ -42,6 +42,7 @@ linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
 mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
+notifications = { path = "../notifications" }
 png = "0.18.1"
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
@@ -267,8 +268,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "own-launcher"
-path = "fuzz_targets/own-launcher.rs"
+name = "notification-lines"
+path = "fuzz_targets/notification-lines.rs"
 test = false
 doc = false
 bench = false

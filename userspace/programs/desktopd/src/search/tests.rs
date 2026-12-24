@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use launchers::{Launcher, Task};
 
 use super::*;
-use crate::settings_pages::Page;
 
 const NOW: u64 = 1_800_000_000;
 
@@ -82,6 +81,7 @@ fn launcher((id, name, keywords): (&str, &str, &str)) -> Launcher {
         "web/main" => vec![task("private", "New private window")],
         "editor/main" => vec![task("new", "New document")],
         "clock/main" => vec![task("timer", "Start a timer")],
+        ATLAS => vec![task("trash", "Trash"), task("here", "Files of this folder")],
         _ => Vec::new(),
     };
     Launcher {
@@ -104,10 +104,9 @@ fn index(apps: &[Launcher]) -> Index {
             program: "/system/commands/log".into(),
             arguments: Vec::new(),
             task_arguments: std::collections::BTreeMap::new(),
-            pages: Vec::new(),
         })
         .collect();
-    Index::new(&Apps::join(apps, &system, &[], &language), &language)
+    Index::new(&Apps::join(apps, &system, &language), &language)
 }
 
 fn made_up() -> Index {
@@ -134,7 +133,6 @@ fn key(target: &Target) -> String {
         Target::Window(id) => format!("window:{id}"),
         Target::Action(action) => action.id().into(),
         Target::Sum(value) => format!("={value}"),
-        Target::Setting(page) => format!("setting:{page}"),
     }
 }
 
@@ -252,20 +250,6 @@ fn the_kind_of_match_orders_before_use_and_use_before_the_name() {
 }
 
 #[test]
-fn what_is_called_just_what_was_typed_comes_before_what_begins_with_it() {
-    let mut runner = launcher(("a/runner", "Runner", ""));
-    runner.tasks = vec![launchers::Task { id: "work".into(), name: "Running work".into() }];
-    let index = index(&[runner]);
-    let mut usage = usage("whole");
-    let first = |usage: &Usage| first(&index.search("run", &[], usage, NOW, '.'));
-    // The action, though apps come before actions.
-    assert_eq!(first(&usage), "action:run");
-    // But what the person opens by that text is what they mean by it.
-    usage.opened("a/runner", "run", NOW);
-    assert_eq!(first(&usage), "a/runner");
-}
-
-#[test]
 fn equal_names_are_ordered_by_id_whatever_order_the_apps_came_in() {
     let apps = [launcher(("b/x", "Same", "")), launcher(("a/x", "Same", ""))];
     let results = index(&apps).search("same", &[], &usage("ties"), NOW, '.');
@@ -329,6 +313,19 @@ fn an_app_no_menu_lists_is_not_found() {
 }
 
 #[test]
+fn what_atlas_does_with_a_folder_is_not_found_without_one() {
+    let index = index(&[launcher((ATLAS, "Atlas", "files"))]);
+    let found = |query: &str| {
+        let results = index.search(query, &[], &usage("folder"), NOW, '.');
+        let hits = results.best.iter().chain(&results.apps);
+        hits.map(|hit| key(&hit.target)).collect::<Vec<_>>()
+    };
+    assert_eq!(found("trash"), ["atlas#trash"]);
+    assert_eq!(found("files"), ["atlas"]);
+    assert_eq!(found("folder"), [""; 0]);
+}
+
+#[test]
 fn a_letter_over_500_launchers_costs_little() {
     let apps: Vec<Launcher> = (0..500)
         .map(|n| {
@@ -359,64 +356,4 @@ fn a_letter_over_500_launchers_costs_little() {
     println!("the slowest letter over 500 launchers: {slowest:?}");
     let most = if cfg!(debug_assertions) { 10 } else { 1 };
     assert!(slowest < Duration::from_millis(most), "{slowest:?}");
-}
-
-fn pages(of: &[(&str, &str, &str)]) -> Vec<Page> {
-    let page = |&(id, title, words): &(&str, &str, &str)| Page {
-        id: id.into(),
-        title: title.into(),
-        group: "Personalize".into(),
-        words: words.split_whitespace().map(str::to_owned).collect(),
-    };
-    of.iter().map(page).collect()
-}
-
-#[test]
-fn a_page_of_settings_is_found_by_its_title_and_its_words_in_its_own_group() {
-    let listed = pages(&[("taskbar", "Taskbar", "size edge"), ("colors", "Colors", "theme")]);
-    let index = index(&[]).with_pages(&listed);
-    let search = |query: &str| index.search(query, &[], &usage("pages"), NOW, '.');
-    let target = |results: Results| results.best.map(|hit| hit.target);
-    assert_eq!(target(search("task")), Some(Target::Setting("taskbar".into())));
-    assert_eq!(target(search("edge")), Some(Target::Setting("taskbar".into())));
-    // Words that happen to stand in a row are no initials.
-    assert_eq!(search("se").best.filter(|hit| matches!(hit.target, Target::Setting(_))), None);
-}
-
-#[test]
-fn a_page_ranks_below_an_app_that_matches_as_well() {
-    let apps = [launcher(("a/x", "Zed colors", ""))];
-    let index = index(&apps).with_pages(&pages(&[("colors", "Colors", "")]));
-    let mut used = usage("pages-rank");
-    let results = index.search("colors", &[], &used, NOW, '.');
-    assert_eq!(results.best.unwrap().target, Target::App("a/x".into()));
-    assert_eq!(results.settings[0].target, Target::Setting("colors".into()));
-    // Not even the use of the page lifts it over the app.
-    used.opened("setting:colors", "colors", NOW);
-    let results = index.search("colors", &[], &used, NOW, '.');
-    assert_eq!(results.best.unwrap().target, Target::App("a/x".into()));
-}
-
-#[test]
-fn a_page_that_has_the_words_in_its_title_comes_before_one_that_has_them_on_it() {
-    let listed =
-        [("shortcuts", "Shortcuts", "To the taskbar's buttons"), ("taskbar", "Taskbar", "")];
-    let index = index(&[]).with_pages(&pages(&listed));
-    let mut used = usage("pages-title");
-    let best = |used: &Usage| index.search("taskbar", &[], used, NOW, '.').best.unwrap().target;
-    assert_eq!(best(&used), Target::Setting("taskbar".into()));
-    // Not for being opened often, but for being opened after these words.
-    used.opened("setting:shortcuts", "keys", NOW);
-    assert_eq!(best(&used), Target::Setting("taskbar".into()));
-    used.opened("setting:shortcuts", "taskbar", NOW);
-    assert_eq!(best(&used), Target::Setting("shortcuts".into()));
-}
-
-#[test]
-fn a_page_that_matches_better_than_every_app_is_the_best() {
-    let apps = [launcher(("a/x", "Subdisplayer", ""))];
-    let index = index(&apps).with_pages(&pages(&[("display", "Display", "")]));
-    let results = index.search("display", &[], &usage("pages-best"), NOW, '.');
-    assert_eq!(results.best.unwrap().target, Target::Setting("display".into()));
-    assert!(results.settings.is_empty());
 }

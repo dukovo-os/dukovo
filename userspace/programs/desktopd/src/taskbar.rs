@@ -8,21 +8,26 @@
 //! What the list does not say is kept in [`History`]: the order the apps
 //! opened in, so that a window that closes or changes moves nothing, and
 //! the apps that are starting. One [`History`] serves every screen.
-//!
-//! [`titles`] gives each window a button of its own where the person wants
-//! that, [`measure`] says how large everything is, and [`ink`] how what is
-//! on the bar's glass is read.
-
-pub mod ink;
-pub mod measure;
-pub mod titles;
 
 use std::time::{Duration, Instant};
 
 use window_protocols::client::ShellWindow as Window;
-use window_protocols::shell::{How, ScreenId, state};
+use window_protocols::shell::{How, Progress, ScreenId, state};
 
-use crate::apps::{App, Apps};
+use crate::apps::Apps;
+use crate::files::ATLAS;
+
+/// How tall the taskbar is, in the points of the screen.
+pub const HEIGHT: f64 = 40.0;
+
+/// How wide the Super button's place is.
+pub const ORB: f64 = 54.0;
+
+/// The room between two buttons of apps.
+pub const GAP: u32 = 4;
+
+/// The room before the first of them and after the last.
+pub const BESIDE: f64 = 6.0;
 
 /// How long a starting app's button fills in at the most.
 pub const STARTING_FOR: Duration = Duration::from_secs(5);
@@ -35,8 +40,8 @@ const WINDOWS_MOST: usize = 512;
 /// within [`STARTING_FOR`].
 const STARTING_MOST: usize = 16;
 
-/// The most characters of a program's own name and of a window's title, as
-/// long as a title bar has room for.
+/// The most characters of a program's own name, as long as a title bar has
+/// room for.
 const NAME_MOST: usize = 64;
 
 /// The most buttons that Super and a digit reach.
@@ -61,7 +66,7 @@ pub struct Key {
 }
 
 impl Key {
-    fn of(window: &Window) -> Key {
+    pub(crate) fn of(window: &Window) -> Key {
         let who = match &window.launcher {
             Some(id) => Who::Launcher(id.clone()),
             None => Who::Program(window.program.clone()),
@@ -163,6 +168,12 @@ pub struct Button {
     pub number: Option<u8>,
     /// Whether it can be started as the administrator.
     pub can_elevate: bool,
+    /// How far something of its windows is, of
+    /// [`WHOLE`](window_protocols::shell::WHOLE), and for Atlas the work on
+    /// files; none while there is nothing to say.
+    pub progress: Option<(Progress, u32)>,
+    /// How much waits in its app, or 0.
+    pub badge: u32,
 }
 
 impl Button {
@@ -195,28 +206,32 @@ pub struct Inputs<'a> {
     pub windows: &'a [Window],
     /// What was kept of them.
     pub history: &'a History,
+    /// How far the work on files is, while there is any.
+    pub work: Option<(Progress, u32)>,
     /// Whether the person can run a program as the administrator.
     pub administrator: bool,
 }
 
-/// `words` as a program gave them, for a button: its own name, where it has
-/// no launcher, or a window's title. Empty where it gave none.
-fn cut(words: &str) -> String {
-    words.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect()
+/// The name of a program with no launcher; empty for one that gave itself
+/// none.
+fn program_name(program: &str) -> String {
+    program.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect()
 }
 
-/// The buttons of a taskbar that has the windows of the screens `shown`,
-/// each with the desktop it shows: the pinned apps in the person's order,
-/// then the running ones in the order they opened. A pin of an app that is
-/// not there is not shown.
+/// The buttons of the taskbar on the screen `screen` while it shows the
+/// desktop `desktop`: the pinned apps in the person's order, then the
+/// running ones in the order they opened. While work on files runs, Atlas
+/// is there with or without a window. A pin of an app that is not there is
+/// not shown.
 #[must_use]
-pub fn buttons(inputs: &Inputs<'_>, shown: &[(ScreenId, u32)]) -> Vec<Button> {
-    let shows = |window: &Window| {
-        let mut screens = shown.iter().filter(|(screen, _)| window.screen == Some(*screen));
-        screens.any(|(_, desktop)| window.desktop == *desktop || window.is(state::EVERYWHERE))
-    };
-    let here: Vec<&Window> =
-        inputs.windows.iter().take(WINDOWS_MOST).filter(|w| shows(w)).collect();
+pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Button> {
+    let here: Vec<&Window> = inputs
+        .windows
+        .iter()
+        .take(WINDOWS_MOST)
+        .filter(|w| w.desktop == desktop || w.is(state::EVERYWHERE))
+        .filter(|w| w.screen == Some(screen))
+        .collect();
     let pinned = inputs
         .pins
         .iter()
@@ -230,7 +245,12 @@ pub fn buttons(inputs: &Inputs<'_>, shown: &[(ScreenId, u32)]) -> Vec<Button> {
         .filter(|key| !pinned.iter().any(|(pin, _)| pin == *key))
         .filter(|key| here.iter().any(|w| Key::of(w) == **key))
         .map(|key| (key.clone(), false));
-    let keys: Vec<(Key, bool)> = pinned.iter().cloned().chain(running).collect();
+    let atlas = Key { who: Who::Launcher(ATLAS.to_owned()), elevated: false };
+    let mut keys: Vec<(Key, bool)> = pinned.iter().cloned().chain(running).collect();
+    let works = inputs.work.is_some() && inputs.apps.get(ATLAS).is_some();
+    if works && !keys.iter().any(|(key, _)| *key == atlas) {
+        keys.push((atlas.clone(), false));
+    }
     keys.into_iter()
         .enumerate()
         .map(|(at, (key, pinned))| {
@@ -240,8 +260,8 @@ pub fn buttons(inputs: &Inputs<'_>, shown: &[(ScreenId, u32)]) -> Vec<Button> {
             let app = key.launcher().and_then(|id| inputs.apps.get(id));
             let name = match (&key.who, app) {
                 (_, Some(app)) => app.launcher.name.clone(),
-                (Who::Launcher(id), None) => cut(id),
-                (Who::Program(program), None) => cut(program),
+                (Who::Launcher(id), None) => program_name(id),
+                (Who::Program(program), None) => program_name(program),
             };
             let starting = key.launcher().filter(|_| !key.elevated).and_then(|id| {
                 inputs.history.starting.iter().find(|s| s.app == id).map(|s| s.until)
@@ -257,11 +277,28 @@ pub fn buttons(inputs: &Inputs<'_>, shown: &[(ScreenId, u32)]) -> Vec<Button> {
                 starting,
                 windows: windows.iter().map(|w| w.id).collect(),
                 number: u8::try_from(at + 1).ok().filter(|_| at < NUMBERED),
-                can_elevate: inputs.administrator && app.is_some_and(App::elevates),
+                can_elevate: inputs.administrator && app.is_some_and(|app| app.systems),
+                progress: inputs.work.filter(|_| key == atlas).or_else(|| progress_of(&windows)),
+                badge: windows.iter().map(|w| w.badge).max().unwrap_or(0),
                 key,
             }
         })
         .collect()
+}
+
+/// The progress of a button with the windows `windows`: the worst kind among
+/// them, and the average share of those that have a share. Failed is worse
+/// than paused, which is worse than normal; busy has no share.
+fn progress_of(windows: &[&Window]) -> Option<(Progress, u32)> {
+    let worst = [Progress::Failed, Progress::Paused, Progress::Normal, Progress::Busy];
+    let kind = worst.into_iter().find(|&kind| windows.iter().any(|w| w.progress.0 == kind))?;
+    let shares = windows
+        .iter()
+        .filter(|w| !matches!(w.progress.0, Progress::None | Progress::Busy))
+        .map(|w| w.progress.1);
+    let (sum, count) =
+        shares.fold((0_u64, 0_u64), |(sum, count), share| (sum + u64::from(share), count + 1));
+    Some((kind, sum.checked_div(count).unwrap_or(0) as u32))
 }
 
 /// How a button was pressed.
@@ -289,12 +326,14 @@ pub enum Deed {
     Show(u64),
     /// Minimize this window.
     Minimize(u64),
+    /// Open the previews of the button's windows.
+    Previews,
     /// Nothing can be done.
     Nothing,
 }
 
 /// What the press `how` on `button` does. With several windows a press
-/// shows the next one, in the order they opened.
+/// opens their previews.
 #[must_use]
 pub fn press(button: &Button, how: Press) -> Deed {
     let start = |how| match button.key.launcher() {
@@ -313,14 +352,16 @@ pub fn press(button: &Button, how: Press) -> Deed {
             ([], _) if button.starting.is_some() => Deed::Nothing,
             ([], _) => start(own),
             (&[one], Some(active)) if one == active => Deed::Minimize(one),
-            (&[first, ..], None) => Deed::Show(first),
-            (windows, Some(active)) => {
-                let after = windows.iter().copied().filter(|&id| id > active).min();
-                after.or_else(|| windows.iter().copied().min()).map_or(Deed::Nothing, Deed::Show)
-            }
+            (&[one], _) => Deed::Show(one),
+            _ => Deed::Previews,
         },
     }
 }
+
+/// The size of a button, and the smaller one it shrinks to.
+pub const SIZE: u32 = 36;
+/// As [`SIZE`], when there is little room.
+pub const SIZE_SMALL: u32 = 28;
 
 /// Which buttons are on the bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,32 +375,43 @@ pub struct Row {
     pub more: Vec<usize>,
 }
 
-/// How `count` buttons lie in `width` points with `gap` between two: at the
-/// first of `sizes` that they all fit at, or else at the last. The one of
-/// the active window, number `active` of them, is always on the bar.
+impl Row {
+    /// Where the middle of the button at `at` of the list lies, from the
+    /// start of the taskbar; that of the "more" button for one that is in its
+    /// list.
+    #[must_use]
+    pub fn center(&self, at: usize) -> f64 {
+        let place = self.shown.iter().position(|&shown| shown == at).unwrap_or(self.shown.len());
+        let size = f64::from(self.size);
+        ORB + BESIDE + place as f64 * (size + f64::from(GAP)) + size / 2.0
+    }
+}
+
+/// How `buttons` lie in `width` pixels with `gap` between two. The button
+/// of the active window is always on the bar.
 #[must_use]
-pub fn fit(count: usize, active: Option<usize>, (width, gap): (u32, u32), sizes: [u32; 2]) -> Row {
-    let all: Vec<usize> = (0..count).collect();
+pub fn fit(buttons: &[Button], width: u32, gap: u32) -> Row {
+    let all: Vec<usize> = (0..buttons.len()).collect();
     let holds = |size: u32| {
         let pitch = size.saturating_add(gap).max(1);
         usize::try_from(width.saturating_add(gap) / pitch).unwrap_or(usize::MAX)
     };
-    for size in sizes {
-        if count <= holds(size) {
+    for size in [SIZE, SIZE_SMALL] {
+        if buttons.len() <= holds(size) {
             return Row { size, shown: all, more: Vec::new() };
         }
     }
-    let [_, small] = sizes;
+    let active = buttons.iter().position(|b| b.active.is_some());
     // The "more" button takes a place.
-    let places = holds(small).saturating_sub(1).max(usize::from(active.is_some()));
-    let mut shown: Vec<usize> = (0..places.min(count)).collect();
+    let places = holds(SIZE_SMALL).saturating_sub(1).max(usize::from(active.is_some()));
+    let mut shown: Vec<usize> = (0..places.min(buttons.len())).collect();
     if let (Some(active), Some(last)) = (active, shown.last_mut())
         && active >= places
     {
         *last = active;
     }
     let more = all.into_iter().filter(|at| !shown.contains(at)).collect();
-    Row { size: small, shown, more }
+    Row { size: SIZE_SMALL, shown, more }
 }
 
 /// Where an app was dragged from.

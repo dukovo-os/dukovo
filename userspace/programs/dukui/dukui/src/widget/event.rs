@@ -38,7 +38,7 @@ const LINES_PER_NOTCH: f64 = 3.0;
 
 /// How far a wheel's notch scrolls, in logical pixels: whole lines of body
 /// text, so the wheel moves by what the person reads.
-fn notch() -> f64 {
+pub(crate) fn notch() -> f64 {
     LINES_PER_NOTCH * f64::from(crate::TextStyle::body().line_height())
 }
 
@@ -123,12 +123,6 @@ pub enum PopupEvent {
     /// when the screen's edge flipped it. The popup's content is told,
     /// so a bubble's arrow points at its element from where it is.
     Placed(Edge),
-    /// The middle of what the popup is placed against is this many logical
-    /// pixels along the side that faces it, from the popup's left edge
-    /// above or below it and from its top edge beside it. The window
-    /// server slides a popup to keep it on the screen, so a bubble's arrow
-    /// does not point from its own middle.
-    Aimed(i32),
 }
 
 impl Event {
@@ -146,13 +140,16 @@ impl Event {
             Platform::Button { button, pressed: true } => (PointerPhase::Down, Some(button)),
             Platform::Button { button, pressed: false } => (PointerPhase::Up, Some(button)),
             Platform::Scroll { x, y, precise, phase } => {
+                // A wheel turns only down, so Shift turns it sideways.
+                let (x, y) =
+                    if !precise && event.modifiers.shift && x == 0.0 { (y, 0.0) } else { (x, y) };
                 let delta = if precise {
                     Vector::new(x / text_size, y / text_size)
                 } else {
                     Vector::new(x * notch(), y * notch())
                 };
                 let scroll = ScrollDelta::new(position, delta, precise, phase.into(), event.time);
-                return Event::Scroll(scroll);
+                return Event::Scroll(scroll.with_modifiers(event.modifiers));
             }
         };
         let pointer = PointerEvent::builder(PointerKind::Mouse, phase, position, event.time)
@@ -207,6 +204,15 @@ impl Event {
     /// Whether the pointer left the window.
     pub(crate) fn is_leave(&self) -> bool {
         matches!(self, Event::Pointer(pointer) if pointer.phase() == PointerPhase::Leave)
+    }
+
+    /// Whether the pointer came over what the event is for, moved there or
+    /// was pressed there: what a widget that overhears is told of also when
+    /// another one took it.
+    pub(crate) fn is_overheard(&self) -> bool {
+        let heard =
+            |phase| matches!(phase, PointerPhase::Enter | PointerPhase::Move | PointerPhase::Down);
+        matches!(self, Event::Pointer(pointer) if heard(pointer.phase()))
     }
 
     /// The same event with its position made `position`.

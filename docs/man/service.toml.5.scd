@@ -482,6 +482,11 @@ override:
 		make one in _/devices_, where the kernel adds the devices the
 		machine has: the view goes without a device that is not there,
 		as *metricsd*(8)'s goes without a BMC on a machine that has none.
+		A folder it makes is the service's *account*'s alone, mode 0700.
+		The service's own live folder, _/system/live/_ and its name, is
+		its account's even when it was made first for another service that
+		reads it, and root's group may read it, mode 0750, so that such a
+		service can start before this one opens its folder to others.
 
 	A socket either list names, such as _/system/live/log/query_, is
 	reached through its folder: a socket cannot be opened to be

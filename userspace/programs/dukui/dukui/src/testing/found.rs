@@ -633,6 +633,13 @@ impl<'a> Found<'a> {
         self.node().is(State::Selected)
     }
 
+    /// Whether the reader says that something is being done to it, as to
+    /// an item that is being deleted.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.node().is(State::Busy)
+    }
+
     /// Whether what it holds shows, as an unfolded section's header.
     #[must_use]
     pub fn is_expanded(&self) -> bool {

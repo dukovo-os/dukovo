@@ -203,12 +203,17 @@ pub enum Choice {
 /// The answer to all clashes at once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
-    /// What was chosen for single ones, by their numbers.
+    /// What the person chose for single ones, by their numbers: it counts
+    /// whatever the files hold.
     #[serde(default)]
     pub rows: Vec<(u32, Choice)>,
+    /// What to do with single ones that the person chose nothing for by
+    /// itself, where it is not what is done with all others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchosen: Vec<(u32, Choice)>,
     /// What to do with all others.
     pub others: Choice,
-    /// Whether those that hold the same are left out first.
+    /// Whether those that hold the same are left out first, but for `rows`.
     #[serde(default)]
     pub leave_same: bool,
 }

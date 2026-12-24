@@ -15,25 +15,23 @@
 //!   [`Line::refusal`] says why.
 //! - [`Does::keys`] is the one table of keys. A program that has them as
 //!   attributes of its commands compares the two in a test.
-//! - The lines that the person took out of a menu go in [`Menu::without`],
-//!   which the program calls before it shows one. [`edited`] has the menus
-//!   and lines that can be edited so.
+//! - Which lines the person took out of a menu is asked by the menu's name
+//!   and the line's, [`Menu::name`] and [`Does::id`], in [`Menu::keep`].
 //!
 //! A line that is missing or dimmed for no reason is explained here, by
 //! `Around::refusal`.
 
 mod around;
-pub mod edited;
 pub mod made;
-pub mod templates;
+mod templates;
 #[cfg(test)]
 mod tests;
 
-use dukui::{Text, t};
+use dukui::{Standard, Text, t};
 use settings_file::files::Look;
 
 pub use around::{Around, Goal};
-pub use templates::{Template, own_templates};
+pub use templates::{Template, folder as templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
 
@@ -327,6 +325,26 @@ does! {
     NeverMind, "never-mind", None, [];
 }
 
+impl Does {
+    /// The standard command that the line is, if it is one that every app
+    /// has: the keys that a person gives to that are the line's too, and
+    /// its files go through the clipboard as an answer to the person.
+    #[must_use]
+    pub fn standard(&self) -> Option<Standard> {
+        Some(match self {
+            Does::Cut => Standard::Cut,
+            Does::Copy => Standard::Copy,
+            Does::Paste => Standard::Paste,
+            Does::MoveTo => Standard::MoveTo,
+            Does::Duplicate => Standard::Duplicate,
+            Does::Rename => Standard::Rename,
+            Does::Trash => Standard::Delete,
+            Does::SelectAll => Standard::SelectAll,
+            _ => return None,
+        })
+    }
+}
+
 /// The key of a view: Ctrl+1 to Ctrl+9, in the order of the menu.
 fn look_keys(look: Look) -> &'static [&'static str] {
     match look {
@@ -555,6 +573,22 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// The same with only those lines whose name `shows` allows, for the
+    /// ones the person took out. "Edit this menu" always stays, or nobody
+    /// could have a line back. A rule at an end or beside another goes with
+    /// the lines it stood between.
+    #[must_use]
+    pub fn keep(mut self, shows: impl Fn(&str) -> bool) -> Menu {
+        self.row.retain(|line| shows(line.does.id()));
+        self.parts.retain(|part| match part {
+            Part::Line(line) => line.does == Does::EditMenu || shows(line.does.id()),
+            Part::Rule => true,
+            Part::More { id, .. } => shows(id),
+        });
+        tidy(&mut self.parts);
+        self
+    }
+
     /// Every line with what it does, those in menus of their own too.
     pub fn lines(&self) -> impl Iterator<Item = &Line> {
         self.row.iter().chain(lines_of(&self.parts))

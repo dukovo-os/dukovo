@@ -24,7 +24,7 @@ use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Area, Button, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
     Placement, Platform, PlatformError, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland,
-    WindowId, WindowOptions, WindowState,
+    WindowAnswer, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
@@ -39,10 +39,12 @@ use window_test::{KINDS, ReaderTold};
 use super::clipboard::app as reader_kind;
 use super::consent::Actionsd;
 use super::desks::{SUPER_CTRL, chord};
+use super::desktopd::shows;
 use super::dialogs::dimmed;
 use super::glass::dress;
 use super::screens::set;
 use super::seeing::shows_enlarged;
+use super::typed::program;
 use super::{PATIENCE, PERSON, World, framed, look, middle};
 use crate::clients::{App as Bundle, Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
@@ -226,7 +228,7 @@ fn with_window() -> (World, App, WindowId) {
 
 /// What the app selects: `text`, in the kinds a test program reads.
 fn selected(text: &str) -> Offer {
-    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().into() };
+    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec() };
     Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
 }
 
@@ -369,11 +371,6 @@ fn a_key_is_told_as_the_layout_reads_it_with_its_text_and_the_modifiers_held() {
     let shortcut = keys.iter().find(|key| key.pressed && key.code == 30).unwrap();
     assert_eq!((&shortcut.key, shortcut.text.as_deref()), (&Key::Character("a".into()), None));
     assert!(shortcut.modifiers.control);
-    // The Paste key, which the desktop presses for a copy the person picks.
-    world.tap(135);
-    let keys = keys_until_release(&mut world, &app, 135);
-    let paste = keys.iter().find(|key| key.pressed).unwrap();
-    assert!(paste.pastes() && paste.code == 135, "{paste:?}");
 }
 
 #[test]
@@ -700,45 +697,6 @@ fn a_selection_the_desktop_refuses_leaves_the_one_it_took_selected() {
     std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
     select(&mut world, &app, "second");
     assert_eq!(pasted_elsewhere(&mut world, &app).as_deref(), Some("first"));
-}
-
-#[test]
-fn a_copy_the_desktop_refuses_leaves_the_one_it_took_on_the_clipboard() {
-    let (mut world, app, _) = with_window();
-    world.tap(KEY_A);
-    keys_until_release(&mut world, &app, u32::from(KEY_A));
-    let copy = |world: &mut World, text: &'static str| {
-        ask(world, &app, move |pump| {
-            pump.platform.clipboard().set(selected(text)).unwrap();
-            pump.send();
-        });
-        world.settle();
-        // The app hears what became of it.
-        ask(world, &app, |pump| pump.turn(Duration::ZERO));
-    };
-    copy(&mut world, "first");
-    // The person's key is too long ago for the next copies.
-    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
-    copy(&mut world, "second");
-    copy(&mut world, "third");
-    let reader = world.window_of(reader_kind(false), 8);
-    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
-    let done = serving(&app);
-    assert_eq!(world.pastes_own(&reader).as_deref(), Some("first"));
-    done.store(true, Ordering::Relaxed);
-    ask(&mut world, &app, |_| ());
-    // The next that it takes is the one that is read.
-    drop(reader);
-    world.settle();
-    world.tap(KEY_A);
-    keys_until_release(&mut world, &app, u32::from(KEY_A));
-    copy(&mut world, "fourth");
-    let reader = world.window_of(reader_kind(false), 8);
-    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
-    let done = serving(&app);
-    assert_eq!(world.pastes_own(&reader).as_deref(), Some("fourth"));
-    done.store(true, Ordering::Relaxed);
-    ask(&mut world, &app, |_| ());
 }
 
 #[test]
@@ -1118,6 +1076,52 @@ fn an_app_asks_for_the_service_and_names_its_window_by_its_surface() {
         pump.platform.surface(window)
     });
     assert_eq!(closed, None);
+}
+
+/// What `app` is answered of whether `process` has a window: nothing where
+/// no answer comes.
+fn has_window(world: &mut World, app: &App, process: u64) -> Option<bool> {
+    ask(world, app, move |pump| {
+        let (tell, told) = mpsc::channel();
+        let answer = WindowAnswer::new(move |has| tell.send(has).unwrap());
+        pump.platform.find_window(process, answer).unwrap();
+        loop {
+            match told.try_recv() {
+                Ok(has) => return Some(has),
+                Err(TryRecvError::Empty) => pump.turn(Duration::from_millis(20)),
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        }
+    })
+}
+
+#[test]
+fn an_app_of_the_person_s_own_finds_the_window_of_a_process_and_shows_it_as_they_press() {
+    let (mut world, app, _) = with_window();
+    let terminal = program(&mut world, 40, Kind::Own);
+    shows(&mut world, &terminal, "Terminal");
+    assert_eq!(
+        [40, 41].map(|process| has_window(&mut world, &app, process)),
+        [Some(true), Some(false)]
+    );
+    // Its window opened first, and lies free at its corner.
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.click(left as i32 + 10, top as i32 + 10);
+    world.settle();
+    assert_eq!(world.desktop.active_title().unwrap(), "Notes");
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+                if matches!(pointer.kind, PointerKind::Button { pressed: false, .. }))
+        });
+        pump.platform.show_window_of(40).unwrap();
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(world.desktop.active_title().unwrap(), "Terminal");
+
+    let sandboxed = start_as(&mut world, reader_kind(false));
+    assert_eq!(has_window(&mut world, &sandboxed, 40), None);
 }
 
 #[test]

@@ -5,7 +5,7 @@ desktopd(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-desktopd - the desktop's taskbar, Super menu and wallpaper
+desktopd - the desktop's taskbar, Super menu, notifications and wallpaper
 
 # SYNOPSIS
 
@@ -15,8 +15,9 @@ _/system/commands/desktopd_ _connection_ [*plain*]
 
 desktopd draws what a person sees around their windows in a graphical
 session: the taskbar of each screen, the Super menu and its search, the
-right-press menus, its dialogs and notice, and the picture behind the
-windows. *desktop*(1) says what each of these does.
+right-press menus, the banners of notifications, the center with the quick
+settings and the month, the list of sticks and cards, its dialogs and
+notice, and the picture behind the windows. *desktop*(1) says what each of these does.
 
 *windowd*(1) starts it, as soon as it runs in a screen session, unless
 *session.shell* in *windowd.json*(5) is *false* (ADR 1201). Nobody else
@@ -44,13 +45,15 @@ _connection_
 Of *windowd*(1): surfaces for its panels; the list of the windows and the
 desktop's own keys; to show, minimize or close a window, and to clear the
 desk; to start a launcher by its ID, with a task, a new window or as the
-administrator (ADR 1203); to run a command of the person's own, given in a
-sealed memory file; and to show a picture behind the windows.
+administrator (ADR 1203); to show a picture behind the windows; and for a
+connection to *notifyd*(8) that speaks for the person, on which it hears
+their notifications and answers them (ADR 1205).
 
 Of *sessiond*(8), on _/system/live/sessiond/socket_, one line each:
 *lock*, *switch*, *sign-out*, *sleep*, *restart* or *shut-down*. It waits
 2 seconds at most for the answer, and shows the person the reason for a
-refusal.
+refusal. For the quick settings it asks *volume*, *power-mode* and *eject*
+there too (*sessiond*(8), THE SOCKET).
 
 Of *bundled*(8), on _/system/live/bundled/socket_: the launchers of the
 person's bundles and of everyone's, followed as they change; their icons;
@@ -58,41 +61,6 @@ what it knows of an app, for *App details* and before an app is removed;
 and to remove an app of the person's own. An app that is everyone's is
 removed by running *bundle remove* through *elevate*(8), which keeps each
 person's settings and data.
-
-# THE RUN BOX
-
-*Super+R*, *Run...* in the menu of the Super button and _run_ typed in the
-Super menu open a box for one command. It is split into words as
-*nukesh*(1) splits it, with quotes and backslashes, and nothing in it is
-expanded: a line with *|*, *>*, *$* or like, which only a shell can do, is
-refused in words. What only prints, which is every command of the system
-that opens no window by a launcher, runs in a terminal that stays
-(*terminal*(1)).
-
-Under the field are the last 20 commands, and with something typed those
-that go on from it, the apps with a word that starts so, the programs on
-the _PATH_ and the folders and programs of a path.
-
-*Enter*
-	Start what is chosen, or what is typed. A name that is no program but
-	that of an app opens the app.
-
-*Shift+Enter*
-	In a terminal that stays.
-
-*Ctrl+Shift+Enter*
-	As the administrator, for an administrator.
-
-*Up*, *Down*
-	Choose one of what is offered.
-
-*Tab*
-	Complete what is typed; with nothing to complete, go to the buttons.
-
-The box closes once the command started. A command that is not there is
-said in the box, which stays. *Add to Super menu* makes a launcher of the
-command (*launchers*(5), *YOUR OWN*) and pins it there. A command typed with
-a space before it is not kept.
 
 # WHAT IT READS AND WRITES
 
@@ -103,19 +71,6 @@ _/system/settings/desktop.json_, _~/.config/desktop.json_
 
 _/system/resources/launchers/_
 	The system's launchers and their icons (*launchers*(5)).
-
-_/system/resources/settings/search.json_
-	The pages of *settings*(1), which the Super menu's search finds. Read
-	once at the start; without it the search finds no page, which the
-	system log says.
-
-_~/.local/share/launchers/_
-	The launchers of the person's own (*launchers*(5)), followed while it
-	runs.
-
-The folders of _PATH_
-	The names of the programs in them, at most 8192, each time the Run box
-	opens; and the folder of a path that is being typed there.
 
 _/system/resources/wallpapers/_
 	The system's pictures, and any picture of the person's that the
@@ -132,6 +87,15 @@ _/system/state/audio/audio.toml_, _/devices/audio_
 _/kernel/class/power_supply_, _/kernel/class/net_, _/processes/net/route_
 	The battery and the network.
 
+_/system/live/audio/state.json_
+	The sound and its outputs (*audiod*(8)).
+
+_/system/live/disk/drives.json_, _/volumes_
+	The volumes that can be ejected (*volumed*(8)), and their free room.
+
+_/kernel/class/backlight_, _/processes_
+	The brightness, and what uses the most power.
+
 _~/.config/windowd.json_, _~/.config/windowd-session.json_
 	Whether there is either, which tells a new person from one who used
 	the desktop without a taskbar, for the first notice.
@@ -143,9 +107,11 @@ _~/.config/desktop.json_
 	lock.
 
 _~/.config/windowd.json_
-	_look.theme_, when the person turns *Dark theme* on or off. That is a
-	choice of one theme, and ends *"by-time"* (*windowd.json*(5)) where the
-	file had it.
+	What the person turns on or off in the quick settings: the theme,
+	the screen tint and its warmth, and what *Accessibility* lists.
+
+_~/.local/state/desktopd/theme-before-contrast_
+	The theme to go back to when high contrast is turned off.
 
 _~/.local/state/desktopd/usage.json_
 	How often and how lately each app was started, and the text typed
@@ -153,31 +119,6 @@ _~/.local/state/desktopd/usage.json_
 	search (ADR 1204). At most 2048 apps and 200 texts of 64
 	characters, for the person alone. A file that cannot be read is set
 	aside as _usage.json.bad_.
-
-_~/.local/state/desktopd/run.json_
-	The last 20 commands started from the Run box, as they were typed and
-	with when, for the person alone. *Remove from this list* and *Clear the
-	list* in the menu of one take them out.
-
-_~/.local/share/launchers/_
-	A launcher that the person makes in the Run box, or removes.
-
-_~/.local/state/desktopd/session.json_
-	The apps that have windows, at most 32, and whether the session signed
-	out, for *Open my apps again* (*desktop*(1)). The window server says
-	when a sign-out begins, whoever asked for it, and when it is canceled:
-	in between, the windows that close stay noted.
-
-_~/.local/state/desktopd/startup.json_
-	How long each startup app took to show its first window, in
-	milliseconds.
-
-_$XDG_RUNTIME_DIR/desktopd-session_
-	The number of the session, a space and the number of the window
-	server's process. A desktopd that finds both as they are was started
-	again within a session, and starts nothing. One that finds its session
-	with another window server asks about the apps that were open and
-	starts no startup app.
 
 _~/.local/state/desktopd/first-time_
 	That the first notice has shown.

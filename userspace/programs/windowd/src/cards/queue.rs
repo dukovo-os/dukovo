@@ -19,8 +19,6 @@ pub enum Owner {
     Client(u32),
     /// An app's own, by its bundle's ID.
     App(String),
-    /// The desktop's own.
-    Desktop,
 }
 
 /// A card that waits.

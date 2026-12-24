@@ -10,7 +10,8 @@ use std::cell::Cell;
 
 use smithay::desktop::Window;
 
-use super::{Desk, Framed, Windows, desks, most_of};
+use super::desks::Desk;
+use super::{Framed, Windows, most_of};
 
 /// Whether a window is on all desktops of its screen, kept with the
 /// window.
@@ -63,11 +64,6 @@ impl Windows {
         &self.framed
     }
 
-    /// How often a window was given the keyboard or brought forward.
-    pub fn uses(&self) -> u64 {
-        self.uses
-    }
-
     /// Has `window`, or the window it is fastened to, be on all desktops of
     /// its screen with its dialogs, or on the one that shows alone.
     pub fn show_everywhere(&mut self, window: &Window, on: bool) {
@@ -84,35 +80,25 @@ impl Windows {
         }
     }
 
+    /// Has `window`, which has not shown yet, be on all desktops from the
+    /// first.
+    pub fn begins_everywhere(window: &Window) {
+        window.user_data().get_or_insert(Everywhere::default).0.set(true);
+    }
+
     /// The windows on the screen named `screen` that are on all of its
     /// desktops, and their dialogs: they are on whichever comes to show.
-    pub(super) fn everywhere_on(&self, screen: &str) -> Vec<Window> {
+    pub fn everywhere_on(&self, screen: &str) -> Vec<Window> {
         let on = |framed: &&Framed| {
             framed.screen == screen && self.with_parents(&framed.window).any(everywhere)
         };
         self.framed.iter().filter(on).map(|framed| framed.window.clone()).collect()
     }
 
-    /// Has the desktop at `desk` of the screen named `screen` show.
-    /// Returns whether another did before: a desktop that is not there
-    /// does not come to show.
-    pub fn show_desk(&mut self, screen: &str, desk: usize) -> bool {
-        let Some((_, area)) = self.screens().into_iter().find(|(name, _)| name == screen) else {
-            return false;
-        };
-        if desk >= self.row(screen).count() {
-            return false;
-        }
-        let mut stepped = false;
-        // A row has no more desktops than this to step over.
-        for _ in 1..desks::MOST {
-            let shown = self.row(screen).shown();
-            if shown == desk {
-                break;
-            }
-            stepped |= self.desk(area.loc.to_f64(), Desk::Step { back: desk < shown }, None);
-        }
-        stepped
+    /// Has the desktop at `desk` of the screen named `screen` show, if the
+    /// screen has it.
+    pub fn show_desk(&mut self, screen: &str, desk: usize) {
+        self.desk(screen, Desk::Show(desk), None);
     }
 
     /// Moves `window`, with the windows fastened to it and their dialogs,
@@ -155,6 +141,19 @@ impl Windows {
             self.space.unmap_elem(window);
         }
         showing
+    }
+
+    /// The windows that show on the screen `window` is on, but it, the
+    /// windows it is a dialog of and the dialogs of them all, from the back
+    /// to the front.
+    pub fn beside(&self, window: &Window) -> Vec<Window> {
+        let family = self.family_of(&self.root(window));
+        let Some(screen) = self.framed(window).map(Framed::screen) else { return Vec::new() };
+        let on = |other: &&Window| {
+            !family.contains(other)
+                && self.framed(other).is_some_and(|framed| framed.screen() == screen)
+        };
+        self.space.elements().filter(on).cloned().collect()
     }
 
     /// Shows `windows` again where they were, over one another as they are

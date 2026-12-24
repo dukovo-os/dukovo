@@ -9,14 +9,15 @@
 //! of layouts, which shows under it after the same rest. The tip's
 //! look is [`window_frame::tip`]'s.
 
-use std::borrow::Cow;
-
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use window_frame::{Button, Rect, Shape, tip};
 
 use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::scene::Over;
+
+/// What the tip of the pin of a window that is kept on top says.
+pub const KEPT: &str = "Kept on top";
 
 /// What a click on `button` does to a window of `shape`, as a tip
 /// says it.
@@ -51,24 +52,12 @@ pub const HELP_SESSION: &str = "Press Ctrl+Alt+T to open a terminal. \
 /// What the help line says on a console's desktop.
 pub const HELP_CONSOLE: &str = "Press Ctrl+Alt+T to open a terminal.";
 
-/// The help line of a desktop, a screen session's or not, with the keys
-/// that open a terminal, if there are any. It has nothing to say on a console
-/// whose person took them away.
-pub fn help(session: bool, terminal: Option<&str>) -> Cow<'static, str> {
-    let words = if session { HELP_SESSION } else { HELP_CONSOLE };
-    match terminal {
-        Some("Ctrl+Alt+T") => words.into(),
-        Some(keys) => words.replace("Ctrl+Alt+T", keys).into(),
-        None => words.split_once(". ").map_or("", |(_, rest)| rest).into(),
-    }
-}
-
 /// The help line of a desktop with no window: one line in the middle of
 /// the first screen, drawn as a tip is, in the frame library's text.
 #[derive(Debug)]
 pub struct Help {
     /// What it says.
-    words: Cow<'static, str>,
+    words: &'static str,
     /// The screen it was drawn for.
     on: On,
     /// Where on the desktop it lies.
@@ -79,21 +68,21 @@ pub struct Help {
 impl Help {
     /// The line `words` in the middle of `screen`, drawn for the pixels
     /// of that screen, whose area of the desktop and zoom `on` are.
-    pub fn new(dress: &Dress, words: Cow<'static, str>, on: On) -> Help {
+    pub fn new(dress: &Dress, words: &'static str, on: On) -> Help {
         let (screen, zoom) = on;
         let (theme, letters) = (&dress.theme, &*dress.letters);
-        let size = Size::from(tip::size(theme, letters, &words));
+        let size = Size::from(tip::size(theme, letters, words));
         let at = screen.loc + (screen.size - size).downscale(2).to_point();
         let theme = theme.zoomed(zoom);
-        let all = tip::bounds(&theme, letters, &words);
-        let picture = Picture::of(zoom, all, |canvas| tip::draw(&theme, letters, &words, canvas));
+        let all = tip::bounds(&theme, letters, words);
+        let picture = Picture::of(zoom, all, |canvas| tip::draw(&theme, letters, words, canvas));
         Help { words, on, at, picture }
     }
 
     /// What it says.
     #[cfg(test)]
-    pub fn words(&self) -> &str {
-        &self.words
+    pub fn words(&self) -> &'static str {
+        self.words
     }
 
     /// Whether it says `words` and was drawn for the screen `on`.

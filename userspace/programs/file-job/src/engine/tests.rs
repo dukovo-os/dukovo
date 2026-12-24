@@ -74,7 +74,7 @@ struct Starter<'a> {
 
 impl<'a> Starter<'a> {
     fn new(model: &'a Model, others: Choice) -> Starter<'a> {
-        let answer = Answer { rows: Vec::new(), others, leave_same: false };
+        let answer = Answer { rows: Vec::new(), unchosen: Vec::new(), others, leave_same: false };
         Starter { model, said: Vec::new(), answered: 0, says: None, answer, named: Vec::new() }
     }
 }

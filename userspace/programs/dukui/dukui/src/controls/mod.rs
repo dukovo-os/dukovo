@@ -38,7 +38,6 @@ pub(crate) mod look;
 pub mod menu;
 mod meter;
 mod nav;
-mod next_keys;
 pub(crate) mod pages;
 mod picture;
 pub(crate) mod placeholder;
@@ -78,7 +77,7 @@ pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::Row as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
-pub(crate) use field::draft_field;
+pub(crate) use field::{Draft, draft_field};
 pub use field::{
     Editor, Field, NumberField, Suggestion, TokenField, TokenLook, combo_field, number_field,
     password_field, search_field, stepper, text_area, text_editor, text_field, token_field,
@@ -87,8 +86,7 @@ pub(crate) use field::{Offered, SuggestionsAsk};
 pub use form::{form, section};
 pub use keys_label::{KeysLabel, keys_label};
 pub use meter::{Meter, meter};
-pub use nav::{NavItem, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
-pub use next_keys::{NextKeys, next_keys};
+pub use nav::{NavItem, nav_item, nav_pane, nav_section};
 pub use pages::{Page, pages};
 pub use picture::{Fit, Picture, image};
 pub(crate) use picture::{note_row, retry_button};
@@ -96,6 +94,7 @@ pub use progress::{Bar, progress};
 pub use slider::{Slider, SliderValue, slider};
 pub use swatch::{Swatch, swatch};
 pub use tabs::{Tab, tab, tabs};
-pub(crate) use text::WordsKind;
 pub use text::{Mark, Words, text};
+pub(crate) use text::{WordsKind, extent};
+pub(crate) use toggle::{BOX as CHECK_BOX, paint_check_box};
 pub use toggle::{Toggle, toggle};

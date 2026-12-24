@@ -173,8 +173,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for Shell {
             return watcher.post_error(Error::UsedSource, "the program copied with that before");
         }
         match source {
-            // It needs no window to copy, and is known by none.
-            _ if copies => shell.clipboard.copy(source.map(Source::Watcher), String::new()),
+            _ if copies => shell.clipboard.copy(source.map(Source::Watcher)),
             Some(source) => source.cancelled(),
             None => {}
         }
@@ -188,7 +187,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for Shell {
 impl Dispatch<ExtDataControlOfferV1, Source> for Shell {
     fn request(
         shell: &mut Shell,
-        client: &Client,
+        _client: &Client,
         _offer: &ExtDataControlOfferV1,
         request: ext_data_control_offer_v1::Request,
         from: &Source,
@@ -198,7 +197,7 @@ impl Dispatch<ExtDataControlOfferV1, Source> for Shell {
         use ext_data_control_offer_v1::Request;
         // `destroy`, and what a later version may add.
         if let Request::Receive { mime_type, fd } = request {
-            shell.clipboard.paste(client, from, mime_type, &fd);
+            shell.clipboard.paste(from, mime_type, &fd);
         }
     }
 }

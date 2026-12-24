@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use super::KeepVisible;
 use crate::access::Role;
 use crate::controls::menu::item;
-use crate::controls::menu::{check_item, radio_items, separator};
+use crate::controls::menu::{Menu, check_item, radio_items, separator, submenu};
 use crate::element::{Element, IntoElement};
 use crate::testing::{Ending, TestApp};
 use crate::window_tree::env::Direction;
@@ -108,6 +108,9 @@ pub(super) enum Shape {
     CustomizableChanging,
     /// Customizable, with a line after the first entry.
     CustomizableLines,
+    /// Menus among the entries, an icon that stands for its label, and
+    /// Pin and a menu at the bar's end.
+    Menus,
 }
 
 pub(super) struct Files {
@@ -117,6 +120,13 @@ pub(super) struct Files {
     pub(super) pinned: bool,
     /// The folder that shows, which Open names.
     pub(super) folder: u32,
+}
+
+impl Files {
+    #[allow(clippy::unused_self)]
+    fn made(&self) -> Menu<Cmd> {
+        crate::context_menu![item(Cmd::NewFolder), item(Cmd::Rename)]
+    }
 }
 
 impl Component for Files {
@@ -184,6 +194,18 @@ impl Component for Files {
                 item(Cmd::Delete),
                 item(Cmd::Help),
             ]
+            .into_element(),
+            Shape::Menus => command_bar![
+                submenu(Text::verbatim("New"), Files::made),
+                item(Cmd::Organize),
+                item(Cmd::Delete).icon_only(),
+                item(Cmd::Share),
+                submenu(Text::verbatim("Copies"), Files::made).icon("document-save"),
+            ]
+            .at_end([
+                check_item(self.pinned, Cmd::Pin).keep_visible(),
+                submenu(Text::verbatim("Views"), Files::made).icon("document-save").icon_only(),
+            ])
             .into_element(),
         };
         col![bar].into_element()
@@ -737,4 +759,48 @@ fn the_open_dialog_lists_an_entry_the_view_gains() {
     app.run(Shelve::Grow);
     app.settle();
     app.expect(Role::Button, "Remove Extra");
+}
+
+#[test]
+fn a_menu_in_the_bar_opens_under_its_button_and_is_a_submenu_in_more() {
+    let mut app = app_of(Shape::Menus);
+    app.click(Role::PopupButton, "New");
+    app.click(Role::MenuItem, "Rename");
+    assert_eq!(ran(), [Cmd::Rename]);
+    app.resize(330, 300);
+    app.expect_none(Role::PopupButton, "Copies");
+    app.click(Role::PopupButton, "More");
+    app.click(Role::MenuItem, "Copies");
+    app.click(Role::MenuItem, "New folder");
+    assert_eq!(ran(), [Cmd::NewFolder]);
+}
+
+#[test]
+fn an_icon_that_stands_for_its_label_says_it_in_its_tip() {
+    let mut app = app_of(Shape::Menus);
+    let [_, _, icon, _] = app.find(Role::Button, "Delete").place().expect("it shows");
+    let [_, _, words, _] = app.find(Role::Button, "Organize").place().expect("it shows");
+    assert!(icon < words, "{icon} is as wide as {words}");
+    for (role, name) in [(Role::Button, "Delete"), (Role::PopupButton, "Views")] {
+        app.hover(role, name);
+        app.advance(std::time::Duration::from_secs(2));
+        assert_eq!(app.surfaces().len(), 1, "the tip of {name}");
+    }
+}
+
+#[test]
+fn what_stands_at_the_end_stays_there_while_the_others_leave() {
+    let mut app = app_of(Shape::Menus);
+    for width in [900, 330] {
+        app.resize(width, 300);
+        let [left, _, wide, _] = app.find(Role::PopupButton, "Views").place().expect("it shows");
+        assert_eq!(left + wide, width as i32 - 6, "at the end of {width}");
+        app.expect(Role::ToggleButton, "Pin");
+    }
+    app.press("Tab");
+    app.press("End");
+    assert_eq!(focused(&mut app).as_deref(), Some("Views"));
+    app.press("Left");
+    app.press("Left");
+    assert_eq!(focused(&mut app).as_deref(), Some("More"));
 }

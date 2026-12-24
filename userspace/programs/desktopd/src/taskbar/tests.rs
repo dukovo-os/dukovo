@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use launchers::{Launcher, System};
-use settings_file::desktop::{Edge, Labels};
 
 use super::*;
 use crate::text::Language;
@@ -24,12 +23,10 @@ fn apps() -> Apps {
         program: "/system/commands/x".into(),
         arguments: vec![],
         task_arguments: BTreeMap::new(),
-        pages: Vec::new(),
     };
     Apps::join(
         &[launcher("a/x", "Alpha"), launcher("b/x", "Beta"), launcher("c/x", "Gamma")],
-        &[system("terminal", "Terminal"), system("help", "Help")],
-        &[],
+        &[system("terminal", "Terminal"), system("help", "Help"), system("atlas", "Atlas")],
         &Language::new("en"),
     )
 }
@@ -52,10 +49,6 @@ fn on(window: Window, bits: u32) -> Window {
     Window { state: window.state | bits, ..window }
 }
 
-/// The sizes of a button.
-const SIZE: u32 = 36;
-const SIZE_SMALL: u32 = 28;
-
 /// The screen whose taskbar is asked for.
 const SCREEN: ScreenId = ScreenId(1);
 
@@ -64,9 +57,19 @@ fn pins(ids: &[&str]) -> Vec<String> {
 }
 
 fn made(pins: &[String], windows: &[Window], history: &History) -> Vec<Button> {
+    working(None, pins, windows, history)
+}
+
+/// The buttons while the work on files is as far as `work` says.
+fn working(
+    work: Option<(Progress, u32)>,
+    pins: &[String],
+    windows: &[Window],
+    history: &History,
+) -> Vec<Button> {
     let apps = apps();
-    let inputs = Inputs { pins, apps: &apps, windows, history, administrator: true };
-    buttons(&inputs, &[(SCREEN, 0)])
+    let inputs = Inputs { pins, apps: &apps, windows, history, work, administrator: true };
+    buttons(&inputs, SCREEN, 0)
 }
 
 fn history(windows: &[Window]) -> History {
@@ -165,6 +168,36 @@ fn starting_ends_after_five_seconds_or_when_a_new_window_shows() {
 }
 
 #[test]
+fn a_button_says_the_worst_progress_of_its_windows_and_their_average_share() {
+    let case = |list: &[(Progress, u32)]| {
+        let windows: Vec<Window> = list
+            .iter()
+            .enumerate()
+            .map(|(at, &progress)| Window { progress, ..window(at as u64 + 1, "a/x") })
+            .collect();
+        made(&[], &windows, &history(&windows))[0].progress
+    };
+    assert_eq!(case(&[(Progress::None, 0)]), None);
+    let two = [(Progress::Normal, 200), (Progress::None, 900), (Progress::Normal, 600)];
+    assert_eq!(case(&two), Some((Progress::Normal, 400)));
+    let worse = [(Progress::Normal, 200), (Progress::Failed, 800)];
+    assert_eq!(case(&worse), Some((Progress::Failed, 500)));
+    let paused = [(Progress::Busy, 0), (Progress::Paused, 300)];
+    assert_eq!(case(&paused), Some((Progress::Paused, 300)));
+    assert_eq!(case(&[(Progress::Busy, 0)]), Some((Progress::Busy, 0)));
+}
+
+#[test]
+fn a_button_says_the_most_that_waits_in_its_app() {
+    let windows: Vec<Window> = [3, 120, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(at, badge)| Window { badge, ..window(at as u64 + 1, "a/x") })
+        .collect();
+    assert_eq!(made(&[], &windows, &history(&windows))[0].badge, 120);
+}
+
+#[test]
 fn only_the_first_nine_buttons_have_a_number() {
     let windows: Vec<Window> = (1..=11).map(|id| window(id, &format!("~p{id}"))).collect();
     let got = made(&[], &windows, &history(&windows));
@@ -172,7 +205,7 @@ fn only_the_first_nine_buttons_have_a_number() {
 }
 
 #[test]
-fn a_press_starts_shows_minimizes_or_goes_on_to_the_next_window() {
+fn a_press_starts_shows_minimizes_or_opens_the_previews() {
     let start = |app: &str, how| Deed::Start { app: app.into(), how };
     // The windows by number and state, the press, and what it asks.
     type Case<'a> = (&'a [(u64, u32)], Press, Deed);
@@ -180,9 +213,9 @@ fn a_press_starts_shows_minimizes_or_goes_on_to_the_next_window() {
         (&[], Press::Plain, start("terminal", How::Person)),
         (&[(1, 0)], Press::Plain, Deed::Show(1)),
         (&[(1, state::ACTIVE)], Press::Plain, Deed::Minimize(1)),
-        (&[(1, 0), (2, 0)], Press::Plain, Deed::Show(2)),
-        (&[(1, state::ACTIVE), (2, 0), (3, 0)], Press::Plain, Deed::Show(2)),
-        (&[(1, 0), (2, 0), (3, state::ACTIVE)], Press::Plain, Deed::Show(1)),
+        (&[(1, 0), (2, 0)], Press::Plain, Deed::Previews),
+        (&[(1, state::ACTIVE), (2, 0), (3, 0)], Press::Plain, Deed::Previews),
+        (&[(1, 0), (2, 0), (3, state::ACTIVE)], Press::Plain, Deed::Previews),
         (&[(1, state::ACTIVE)], Press::Another, start("terminal", How::Person)),
         (&[(1, 0)], Press::Administrator, start("terminal", How::Administrator)),
         (&[], Press::Another, start("terminal", How::Person)),
@@ -230,8 +263,7 @@ fn buttons_shrink_and_then_go_to_more_with_the_active_one_on_the_bar() {
         for (at, button) in list.iter_mut().enumerate() {
             button.active = (active == Some(at)).then_some(1);
         }
-        let active = list.iter().position(|b| b.active.is_some());
-        let row = fit(list.len(), active, (width, 2), [SIZE, SIZE_SMALL]);
+        let row = fit(&list, width, 2);
         assert_eq!((row.size, &row.shown[..], &row.more[..]), (size, shown, more), "{width}");
     }
 }
@@ -312,19 +344,18 @@ fn a_pin_is_put_at_its_place_among_those_that_show() {
 }
 
 #[test]
-fn a_pinned_app_that_does_not_run_has_its_name_in_a_wide_column() {
-    let buttons = made(&pins(&["terminal"]), &[], &history(&[]));
-    for (labels, label) in
-        [(Labels::Always, true), (Labels::WhenRoom, true), (Labels::Never, false)]
+fn atlas_shows_the_work_on_files_with_or_without_a_window() {
+    let half = Some((Progress::Normal, 500));
+    let history = History::default();
+    for (pinned, names_then) in
+        [(vec!["help", "atlas"], ["Help", "Atlas"]), (vec!["help"], ["Help", "Atlas"])]
     {
-        let bar = settings_file::desktop::Taskbar {
-            edge: Edge::Left,
-            labels,
-            ..settings_file::desktop::Taskbar::default()
-        };
-        let measures = measure::Measures::of(&bar, 1.0);
-        let laid = titles::lay(&buttons, &[], labels, (800, 2), &measures);
-        let shown = laid.slots[0].label.as_deref();
-        assert_eq!(shown, label.then_some("Terminal"), "{labels:?}");
+        let got = working(half, &pins(&pinned), &[], &history);
+        assert_eq!(names(&got), names_then);
+        assert_eq!((got[0].progress, got[1].progress), (None, half));
     }
+    assert_eq!(names(&made(&pins(&["help"]), &[], &history)), ["Help"]);
+    let windows = [window(1, "atlas"), window(2, "a/x")];
+    let got = working(half, &[], &windows, &self::history(&windows));
+    assert_eq!((names(&got), got[0].progress), (vec!["Atlas", "Alpha"], half));
 }

@@ -47,7 +47,8 @@ const TURN: Duration = Duration::from_millis(900);
 /// What a bar shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shows {
-    Fraction(f64),
+    /// How far the work is, and whether it holds still.
+    Fraction(f64, bool),
     Busy,
     Ring,
 }
@@ -62,7 +63,7 @@ pub struct Bar(Shows, MadeAt);
 #[track_caller]
 pub fn progress(fraction: f64) -> Bar {
     let fraction = if fraction.is_nan() { 0.0 } else { fraction.clamp(0.0, 1.0) };
-    Bar(Shows::Fraction(fraction), MadeAt::here())
+    Bar(Shows::Fraction(fraction, false), MadeAt::here())
 }
 
 /// A bar for work whose end is not known: a shine sweeps along it.
@@ -77,6 +78,18 @@ pub fn busy() -> Bar {
 #[track_caller]
 pub fn ring() -> Bar {
     Bar(Shows::Ring, MadeAt::here())
+}
+
+impl Bar {
+    /// Shows whether the work holds still, paused by the person or by what
+    /// it waits for: the bar is yellow then. Words beside it say why.
+    #[must_use]
+    pub fn paused(mut self, paused: bool) -> Bar {
+        if let Shows::Fraction(_, still) = &mut self.0 {
+            *still = paused;
+        }
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Bar {
@@ -109,7 +122,7 @@ impl AnyWidget for Bar {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         match self.0 {
             Shows::Ring => room.fit(Size::new(RING, RING)),
-            Shows::Fraction(_) | Shows::Busy => {
+            Shows::Fraction(..) | Shows::Busy => {
                 room.fit(Size::new(BAR_WIDTH, cx.token_size("control-size.progress")))
             }
         }
@@ -118,8 +131,8 @@ impl AnyWidget for Bar {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         match self.0 {
-            Shows::Ring => paint_ring(cx, painter, bounds),
-            Shows::Fraction(fraction) => {
+            Shows::Ring => paint_ring(cx, painter, bounds, 0.0),
+            Shows::Fraction(fraction, paused) => {
                 paint_track(cx, painter, bounds);
                 let width = ((bounds.width() - 2.0) * fraction).round();
                 if width > 0.0 {
@@ -128,7 +141,7 @@ impl AnyWidget for Bar {
                         Point::new(left, bounds.top() + 1.0),
                         Size::new(width, bounds.height() - 2.0),
                     );
-                    paint_fill(cx, painter, fill);
+                    paint_fill(cx, painter, fill, paused);
                 }
             }
             Shows::Busy => {
@@ -141,7 +154,7 @@ impl AnyWidget for Bar {
 
     fn loops(&self, bounds: Rect) -> Vec<Loop> {
         match self.0 {
-            Shows::Fraction(_) => Vec::new(),
+            Shows::Fraction(..) => Vec::new(),
             Shows::Busy => vec![Loop {
                 part: Bar::sweep(bounds),
                 property: Property::X,
@@ -168,7 +181,7 @@ impl AnyWidget for Bar {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::ProgressBar);
         match self.0 {
-            Shows::Fraction(fraction) => node.set_value(fraction, 0.0..=1.0),
+            Shows::Fraction(fraction, _) => node.set_value(fraction, 0.0..=1.0),
             Shows::Busy | Shows::Ring => node.set_state(State::Busy),
         }
     }
@@ -206,15 +219,21 @@ pub(super) fn paint_track(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: R
     painter.stroke(&edge, cx.color_named("field.border"), &StrokeStyle::new(1.0));
 }
 
-/// The filled part: three greens, with a shine along its top.
-fn paint_fill(cx: &PaintCx<'_>, painter: &mut Painter<'_>, fill: Rect) {
+/// The filled part: three greens, or yellows where the work is `paused`,
+/// with a shine along its top.
+fn paint_fill(cx: &PaintCx<'_>, painter: &mut Painter<'_>, fill: Rect, paused: bool) {
     let radius = (cx.token_size("corner.field") - 1.0).max(0.0);
     let outline = RoundedRect::new(fill, radius);
+    let colors = if paused {
+        ["progress.paused.1", "progress.paused.2", "progress.paused.3"]
+    } else {
+        ["progress.1", "progress.2", "progress.3"]
+    };
+    let colors = colors.map(|name| cx.color_named(name));
     if cx.high_contrast() {
-        painter.fill(&outline, cx.color_named("progress.1"));
+        painter.fill(&outline, colors[0]);
         return;
     }
-    let colors = ["progress.1", "progress.2", "progress.3"].map(|name| cx.color_named(name));
     let gradient = Gradient::linear(
         Point::new(0.0, fill.top()),
         Point::new(0.0, fill.bottom()),
@@ -243,21 +262,20 @@ fn paint_shine(cx: &PaintCx<'_>, painter: &mut Painter<'_>, sweep: Rect) {
     painter.fill(&sweep, gradient);
 }
 
-/// The ring: a faint circle and a quarter of it in the accent.
-fn paint_ring(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+/// The ring: a faint circle and a quarter of it in the accent, `turned`
+/// that part of a whole turn on.
+pub(crate) fn paint_ring(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, turned: f64) {
     let width = 2.0;
     let center = bounds.center();
     let radius = bounds.width().min(bounds.height()) / 2.0 - width / 2.0;
     let accent = cx.color(Token::Accent);
     painter.stroke(&Circle::new(center, radius), accent.with_alpha(0.25), &StrokeStyle::new(width));
+    let at = |quarters: f64| {
+        let (sin, cos) = (std::f64::consts::TAU * (turned + quarters / 4.0)).sin_cos();
+        Point::new(center.x + radius * sin, center.y - radius * cos)
+    };
     let mut arc = Path::new();
-    arc.move_to(Point::new(center.x, center.y - radius));
-    arc.arc_to(
-        Vector::new(radius, radius),
-        0.0,
-        false,
-        true,
-        Point::new(center.x + radius, center.y),
-    );
+    arc.move_to(at(0.0));
+    arc.arc_to(Vector::new(radius, radius), 0.0, false, true, at(1.0));
     painter.stroke(&arc, accent, &StrokeStyle::new(width).cap(Cap::Round));
 }

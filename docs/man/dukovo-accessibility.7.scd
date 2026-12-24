@@ -29,9 +29,7 @@ menu speaks from power-on, from recordings of the screen reader's voice,
 when Ctrl+Alt+S turns it on or *start_speech* keeps it on (*dukovo-boot*(7),
 *Speech in the boot menu*); the install stick's menu carries speech on
 into the installer; and *readerd*(8) speaks the consoles of the live and
-of the installed system, which the desktop's reader then follows. A person
-turns it on for themselves at the sign-in screen, from its accessibility
-menu, or in their session with *session reader on* (*session*(1)).
+of the installed system, which the desktop's reader then follows.
 
 # THE PROTOCOL
 

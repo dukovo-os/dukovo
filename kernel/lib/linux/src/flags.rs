@@ -94,6 +94,10 @@ pub const AT_EACCESS: u32 = 0x200;
 /// attributes. They change nothing for the files Radix has.
 pub const AT_STATX_SYNC_TYPE: u32 = 0x6000;
 
+/// `renameat2`: replace nothing, and fail with EEXIST if the new name is
+/// there.
+pub const RENAME_NOREPLACE: u32 = 1;
+
 /// `access`: the file exists.
 pub const F_OK: u32 = 0;
 /// `access`: the caller may read the file.
