@@ -1,15 +1,16 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Work on files in Atlas, by the keyboard, with the file service behind it
+//! Work on files in Atlas, mostly by the keyboard, with the file service behind it
 //! (ADRs 1220, 1222 and 1224). The first boot sets the machine up as
 //! desktop-start's does, and alice writes a large file that the second boot
 //! has not read yet.
 //!
 //! In the second boot she opens Atlas with Super+E beside a terminal. In
-//! Atlas she makes a folder, gives a file another name, copies a folder's
-//! files into another one, undoes that and does it again, and throws them
-//! away and undoes that. After each the shell in the terminal says what is
+//! Atlas she makes a folder, gives a file another name, drops one on the
+//! folder with the pointer and undoes that, copies a folder's files into
+//! another one, undoes that and does it again, and throws them away and
+//! undoes that. After each the shell in the terminal says what is
 //! on the disk. What trash(1) throws away there she undoes in Atlas too. A
 //! copy to a folder of root's opens the trusted prompt, and what comes after
 //! her password is root's.
@@ -28,7 +29,7 @@
 use super::super::*;
 use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
-use super::desktop_windows::CARD_AND_TABLET;
+use super::desktop_windows::{CARD_AND_TABLET, hold, point};
 use super::help_session::as_root;
 use super::session_prompts::{CARD_SHOWS, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, powers_off};
@@ -44,7 +45,7 @@ pub(super) const STICK: &str = "HOLIDAY";
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-files",
-    about: "work on files in Atlas by the keyboard (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says, and trash(1) shares both; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
+    about: "work on files in Atlas (ADRs 1220, 1222, 1224): Super+E opens it; a new folder, another name, a file dropped on a folder with the pointer, copies, their undo and redo, and the Trash and its undo are on the disk as the shell beside it says, and trash(1) shares both; a copy to root's folder asks at the trusted prompt and comes as root's; 2,000 files are copied, thrown away and deleted for good hardly slower than by cp and rm; a copy to a USB stick that a power cut ended leaves no file of its name, and goes on after the next sign-in",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -84,6 +85,11 @@ const TRASHED: Duration = Duration::from_secs(2);
 /// How long a view, a menu or a sheet may take to have the keyboard after the
 /// key that opens it.
 pub(super) const SHOWS: Duration = Duration::from_secs(3);
+
+/// How long the pointer rests where a drag begins, on its way and at its end:
+/// long enough for the window to say that it takes the files, and too short
+/// for a folder to open under them.
+const RESTS: Duration = Duration::from_millis(300);
 
 /// How often the shell looks for what Atlas is to have done, a second apart.
 const TRIES: u32 = 180;
@@ -215,6 +221,13 @@ fn small_work(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("two\n")?;
     on_the_disk(vm, "renamed", "[ \"$(cat w/from/two.txt)\" = 2 ]", "true")?;
 
+    drops_on_the_folder_above(vm, "1", "n")?;
+    on_the_disk(vm, "dropped", "[ -f 'w/from/New one/1.txt' ]", "ls w/from | wc -l")?;
+    vm.expect("3")?;
+    keys(vm, &["ctrl-z"])?;
+    on_the_disk(vm, "out again", "[ -f w/from/1.txt ]", "ls 'w/from/New one' | wc -l")?;
+    vm.expect("0")?;
+
     keys(vm, &["ctrl-a", "ctrl-c"])?;
     goes_to(vm, "~/w/to")?;
     keys(vm, &["ctrl-v"])?;
@@ -243,6 +256,38 @@ fn small_work(vm: &mut Vm) -> Result<(), String> {
     on_the_disk(vm, "put back", &puts_back, "true")?;
     on_the_disk(vm, "emptied", "trash --empty --yes", "trash --list")?;
     vm.expect("The Trash is empty.")
+}
+
+/// Drags the file whose name begins with `file` by its name onto the folder
+/// in the row above, whose name begins with `folder`. The rows are where the
+/// screen changes when the one is chosen after the other.
+fn drops_on_the_folder_above(vm: &mut Vm, file: &str, folder: &str) -> Result<(), String> {
+    let mut chosen = |name: &str| {
+        vm.type_text(name)?;
+        std::thread::sleep(SHOWS);
+        vm.screenshot()
+    };
+    let (before, after) = (chosen(folder)?, chosen(file)?);
+    let differs = |x: usize, y: usize| before.pixel(x, y) != after.pixel(x, y);
+    // Between the names and the dates, below the header and above the
+    // details pane, nothing else does.
+    let across = after.width * 9 / 16;
+    let mut lines = (after.height / 4..after.height * 3 / 4).filter(|&y| differs(across, y));
+    let top = lines.next().ok_or("no row was chosen by its first letter")?;
+    let rows = lines.next_back().unwrap_or(top) - top;
+    let (above, below) = (top + rows / 4, top + rows * 3 / 4);
+    let left = (0..across).find(|&x| differs(x, below)).unwrap_or_default();
+    // Past the icon.
+    let at = |y: usize| ((left + 40) as i32, y as i32);
+    let (from, to) = (at(below), at(above));
+    point(vm, from)?;
+    hold(vm, true)?;
+    for way in [(from.0 + 12, from.1), to] {
+        std::thread::sleep(RESTS);
+        point(vm, way)?;
+    }
+    std::thread::sleep(RESTS);
+    hold(vm, false)
 }
 
 /// A copy to a folder where only an administrator may write.
