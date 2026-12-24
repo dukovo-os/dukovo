@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The server's folder as a filesystem, served with fuser through
-//! /devices/fuse (ADR 0226).
+//! The server's folder as the files of a place of `folder-server`, which
+//! serves them through /devices/fuse (ADR 0226, ADR 1231).
 //!
 //! A node stands for a filehandle, which a rename leaves as it is; its
 //! number is the server's file number, as Linux's client shows it, unless
@@ -11,24 +11,31 @@
 //! them, as Linux's `default_permissions`, and each call carries its
 //! caller's numbers and groups, for the server to check them again.
 //!
+//! A listing asks what each name is, and keeps that for a moment, for the
+//! person who listed, so that the looks that follow ask the server nothing.
+//! Any change drops all that is kept: it may alter the attributes of files
+//! and folders that several listings hold.
+//!
 //! Each file the kernel opens is opened on the server, by an open-owner
 //! of its own, and closed when the kernel releases it; an open the server
 //! lost, after it restarted or the lease ran out, is opened again.
 //! Writes are UNSTABLE, as Linux's client sends them: the data is kept
 //! until a COMMIT, on fsync and release or past 16 MiB, finds it written,
 //! and is written again, FILE_SYNC, if the server restarted before it
-//! was. A folder is listed once, when it is opened.
+//! was. Nobody hears of an error of a release, so a file whose server
+//! cannot be reached then keeps its data and stays open, and is committed
+//! and closed before a later call, or at the end.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use fuser::{
-    FileAttr, FileType, Filesystem, KernelConfig, ReplyAttr, ReplyCreate, ReplyData,
-    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow,
+use folder_server::{
+    Changes, FileAttr, FileType, Files, Kept, Listed, Made, ROOT, Space, TimeOrNow, Who,
 };
 use libc::c_int;
 use nfsd::nfs::{Attrs, kind, op};
@@ -38,13 +45,6 @@ use crate::attrs::{self, Attr, Set, When};
 use crate::client::{Client, Fail, Ops, Results, lost_state};
 use crate::ids::Ids;
 use crate::rpc::Cred;
-
-/// How long the kernel keeps what it is told: the server's files change
-/// under other clients too.
-const TTL: Duration = Duration::from_secs(1);
-
-/// The root's node number, as the protocol fixes it.
-pub const ROOT: u64 = 1;
 
 /// Where node numbers of files whose own are taken start.
 const OTHERS: u64 = 1 << 63;
@@ -72,15 +72,16 @@ const LISTED_MAX: usize = 1 << 20;
 /// The size of a block as statfs gives it.
 const BLOCK: u64 = 4096;
 
-/// A file the kernel holds: its filehandle, and how many times the
-/// kernel was given it.
+/// A file the kernel holds: its filehandle, how many times the kernel
+/// was given it, and the folder and name it was last looked up as.
 struct Node {
     fh: Vec<u8>,
     lookups: u64,
+    place: Option<(u64, OsString)>,
 }
 
 /// The nodes the kernel holds, by number and by filehandle.
-pub struct Nodes {
+struct Nodes {
     nodes: HashMap<u64, Node>,
     by_fh: HashMap<Vec<u8>, u64>,
     next: u64,
@@ -88,9 +89,9 @@ pub struct Nodes {
 
 impl Nodes {
     /// The root's alone, the folder of `fh`.
-    pub fn new(fh: &[u8]) -> Nodes {
+    fn new(fh: &[u8]) -> Nodes {
         let mut nodes = HashMap::new();
-        nodes.insert(ROOT, Node { fh: fh.to_vec(), lookups: 1 });
+        nodes.insert(ROOT, Node { fh: fh.to_vec(), lookups: 1, place: None });
         let mut by_fh = HashMap::new();
         by_fh.insert(fh.to_vec(), ROOT);
         Nodes { nodes, by_fh, next: OTHERS }
@@ -118,7 +119,7 @@ impl Nodes {
             ino = self.next;
             self.next = self.next.wrapping_add(1).max(OTHERS);
         }
-        self.nodes.insert(ino, Node { fh: fh.to_vec(), lookups: 1 });
+        self.nodes.insert(ino, Node { fh: fh.to_vec(), lookups: 1, place: None });
         self.by_fh.insert(fh.to_vec(), ino);
         ino
     }
@@ -142,7 +143,7 @@ impl Nodes {
 struct Unstable {
     /// The server's write verifier when it took the data.
     verifier: Option<[u8; 8]>,
-    kept: Vec<(u64, Vec<u8>)>,
+    kept: VecDeque<(u64, Vec<u8>)>,
     bytes: usize,
 }
 
@@ -160,42 +161,43 @@ struct Open {
     unstable: Unstable,
 }
 
-/// A name of a listed folder.
-struct Listed {
-    name: OsString,
-    kind: FileType,
-    fileid: u64,
-}
+/// Whose listing of which folder is kept: folder, user and group.
+type Listing = (u64, u32, u32);
 
-/// What CREATE makes.
-#[derive(Clone, Copy)]
-pub enum Made<'a> {
-    Folder,
-    Link(&'a [u8]),
-    Fifo,
-    Socket,
-}
-
-/// Room and names, for statfs.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Space {
-    pub blocks: u64,
-    pub free: u64,
-    pub avail: u64,
-    pub files: u64,
-    pub files_free: u64,
-    pub max_name: u32,
-}
-
-/// The filesystem.
+/// The files of a server's folder.
 pub struct NfsFs {
     client: Arc<Mutex<Client>>,
     ids: Ids,
     nodes: Nodes,
     files: HashMap<u64, Open>,
-    listings: HashMap<u64, Vec<Listed>>,
+    /// The files the kernel closed that the server is still to be told of.
+    closing: Vec<u64>,
+    /// What listings said: each name's filehandle and attributes.
+    listed: Kept<Listing, (Vec<u8>, Attr)>,
     next_handle: u64,
     read_only: bool,
+    keeps: Duration,
+    /// The lease is renewed until this is dropped.
+    _renewing: Sender<()>,
+}
+
+/// Renews the lease while no call does, from a thread of its own.
+fn renewing(client: Arc<Mutex<Client>>) -> Sender<()> {
+    let (keep, dropped) = mpsc::channel();
+    let _ = thread::Builder::new().name("lease".into()).spawn(move || {
+        let lock = || client.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let period = (lock().lease / 3).max(Duration::from_secs(5));
+            if dropped.recv_timeout(period) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+            let mut client = lock();
+            if client.last.elapsed() >= period {
+                let _ = client.renew();
+            }
+        }
+    });
+    keep
 }
 
 /// The node kind of an nfs_ftype4.
@@ -308,20 +310,27 @@ fn device(major: u32, minor: u32) -> u32 {
 }
 
 impl NfsFs {
-    /// The files of the folder `root`, on `client`'s server.
-    pub fn new(client: Arc<Mutex<Client>>, root: &[u8], read_only: bool) -> NfsFs {
+    /// The files of the folder `root`, on `client`'s server, both as
+    /// [`crate::connect`] gives them. The kernel may keep what it is told of
+    /// them for `keeps`.
+    #[must_use]
+    pub fn new(client: Client, root: &[u8], read_only: bool, keeps: Duration) -> NfsFs {
+        let client = Arc::new(Mutex::new(client));
         NfsFs {
+            _renewing: renewing(Arc::clone(&client)),
             client,
             ids: Ids::new(),
             nodes: Nodes::new(root),
             files: HashMap::new(),
-            listings: HashMap::new(),
+            closing: Vec::new(),
+            listed: Kept::new(keeps),
             next_handle: 1,
             read_only,
+            keeps,
         }
     }
 
-    fn client(&self) -> MutexGuard<'_, Client> {
+    pub(crate) fn client(&self) -> MutexGuard<'_, Client> {
         self.client.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -338,9 +347,60 @@ impl NfsFs {
         if self.read_only { Err(libc::EROFS) } else { Ok(()) }
     }
 
-    /// The credential of `uid` in `gid`, with their other groups.
-    pub fn cred(&mut self, uid: u32, gid: u32) -> Cred {
-        self.ids.cred(uid, gid)
+    /// The credential of `who`, with their other groups.
+    fn cred(&mut self, who: Who) -> Cred {
+        self.ids.cred(who.uid, who.gid)
+    }
+
+    /// Begins a call that asks the server. The call's time starts before it
+    /// waits for the client, and covers what the server is still owed.
+    fn begin(&mut self) {
+        let started = Instant::now();
+        self.client().begin(started);
+        self.settle();
+    }
+
+    /// Begins a call that changes files: what listings said may not hold
+    /// after it.
+    fn changing(&mut self) {
+        self.listed.clear();
+        self.begin();
+    }
+
+    /// Commits and closes the files the kernel closed while the server could
+    /// not be reached, as far as it can be reached.
+    fn settle(&mut self) {
+        while let Some(&handle) = self.closing.last() {
+            if self.finish(handle).is_err() && self.client().lost {
+                return;
+            }
+            self.closing.pop();
+        }
+    }
+
+    /// Asks the server what `name` in the folder of `dir` is: its
+    /// filehandle and attributes.
+    fn ask_name(&mut self, who: Who, dir: &[u8], name: &OsStr) -> Result<(Vec<u8>, Attr), c_int> {
+        self.begin();
+        let cred = self.cred(who);
+        let mut ops = Ops::new();
+        ops.putfh(dir);
+        if name == ".." {
+            ops.op(op::LOOKUPP);
+        } else {
+            ops.op(op::LOOKUP).opaque(name.as_bytes());
+        }
+        ops.op(op::GETFH);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(&cred, &ops)?;
+        (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            walk.next(if name == ".." { op::LOOKUPP } else { op::LOOKUP })?;
+            let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
+            Ok((fh, attrs::decode(walk.next(op::GETATTR)?)?))
+        })()
+        .map_err(|fail| fail.errno())
     }
 
     /// Node `ino`'s attributes, as the kernel is given them.
@@ -373,323 +433,11 @@ impl NfsFs {
         self.attr(ino, a)
     }
 
-    /// Looks up `name` in folder `parent`.
-    pub fn look_up(&mut self, cred: &Cred, parent: u64, name: &OsStr) -> Result<FileAttr, c_int> {
-        let dir = self.nodes.fh(parent)?;
-        let mut ops = Ops::new();
-        ops.putfh(&dir);
-        if name == ".." {
-            ops.op(op::LOOKUPP);
-        } else {
-            ops.op(op::LOOKUP).opaque(name.as_bytes());
-        }
-        ops.op(op::GETFH);
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(cred, &ops)?;
-        let (fh, a) = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            walk.next(if name == ".." { op::LOOKUPP } else { op::LOOKUP })?;
-            let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
-            Ok((fh, attrs::decode(walk.next(op::GETATTR)?)?))
-        })()
-        .map_err(|fail| fail.errno())?;
-        Ok(self.found(&fh, &a))
-    }
-
-    /// The kernel lets go of `count` of node `ino`'s lookups.
-    pub fn let_go(&mut self, ino: u64, count: u64) {
-        self.nodes.forget(ino, count);
-    }
-
-    /// Node `ino`'s attributes.
-    pub fn attributes(&mut self, cred: &Cred, ino: u64) -> Result<FileAttr, c_int> {
-        let fh = self.nodes.fh(ino)?;
-        let mut ops = Ops::new();
-        ops.putfh(&fh);
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(cred, &ops)?;
-        let a = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
-        })()
-        .map_err(|fail| fail.errno())?;
-        Ok(self.attr(ino, &a))
-    }
-
-    /// Sets `set` on node `ino`, through open file `handle` if the kernel
-    /// names one: its attributes after.
-    pub fn set(
-        &mut self,
-        cred: &Cred,
-        ino: u64,
-        set: &Set,
-        handle: Option<u64>,
-    ) -> Result<FileAttr, c_int> {
-        self.writable()?;
-        let fh = self.nodes.fh(ino)?;
-        // A size is set through the file's open, if it is open to write;
-        // else with the anonymous stateid, all zeros.
-        let stateid = handle
-            .and_then(|handle| self.files.get(&handle))
-            .filter(|open| open.access & WRITE != 0 && set.size.is_some())
-            .filter(|open| open.generation == self.client().generation)
-            .map_or([0; 16], |open| open.stateid);
-        let mut ops = Ops::kept();
-        ops.putfh(&fh);
-        set.write(ops.op(op::SETATTR).fixed(&stateid));
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(cred, &ops)?;
-        let a = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            walk.next(op::SETATTR)?.bitmap()?;
-            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
-        })()
-        .map_err(|fail| fail.errno())?;
-        Ok(self.attr(ino, &a))
-    }
-
-    /// Makes `name` in folder `parent` with CREATE: a folder, a symbolic
-    /// link, a FIFO or a socket, with `mode`.
-    pub fn make(
-        &mut self,
-        cred: &Cred,
-        parent: u64,
-        name: &OsStr,
-        made: Made<'_>,
-        mode: u32,
-    ) -> Result<FileAttr, c_int> {
-        self.writable()?;
-        let dir = self.nodes.fh(parent)?;
-        let mut ops = Ops::kept();
-        ops.putfh(&dir);
-        let w = ops.op(op::CREATE);
-        let set = match made {
-            Made::Folder => {
-                w.u32(kind::DIR);
-                Set::mode(mode)
-            }
-            Made::Link(target) => {
-                w.u32(kind::LNK).opaque(target);
-                Set::default()
-            }
-            Made::Fifo => {
-                w.u32(kind::FIFO);
-                Set::mode(mode)
-            }
-            Made::Socket => {
-                w.u32(kind::SOCK);
-                Set::mode(mode)
-            }
-        };
-        w.opaque(name.as_bytes());
-        set.write(w);
-        ops.op(op::GETFH);
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(cred, &ops)?;
-        let (fh, a) = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            let r = walk.next(op::CREATE)?;
-            r.bool()?;
-            r.u64()?;
-            r.u64()?;
-            r.bitmap()?;
-            let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
-            Ok((fh, attrs::decode(walk.next(op::GETATTR)?)?))
-        })()
-        .map_err(|fail| fail.errno())?;
-        Ok(self.found(&fh, &a))
-    }
-
-    /// Removes `name` from folder `parent`: a file or an empty folder.
-    pub fn remove(&mut self, cred: &Cred, parent: u64, name: &OsStr) -> Result<(), c_int> {
-        self.writable()?;
-        let dir = self.nodes.fh(parent)?;
-        let mut ops = Ops::kept();
-        ops.putfh(&dir).op(op::REMOVE).opaque(name.as_bytes());
-        let results = self.run(cred, &ops)?;
-        let mut walk = results.walk();
-        walk.next(op::PUTFH).map_err(|fail| fail.errno())?;
-        walk.next(op::REMOVE).map(drop).map_err(|fail| fail.errno())
-    }
-
-    /// Renames `name` in `parent` to `new_name` in `new_parent`.
-    pub fn rename(
-        &mut self,
-        cred: &Cred,
-        parent: u64,
-        name: &OsStr,
-        new_parent: u64,
-        new_name: &OsStr,
-    ) -> Result<(), c_int> {
-        self.writable()?;
-        let (from, to) = (self.nodes.fh(parent)?, self.nodes.fh(new_parent)?);
-        let mut ops = Ops::kept();
-        ops.putfh(&from).op(op::SAVEFH);
-        ops.putfh(&to).op(op::RENAME).opaque(name.as_bytes()).opaque(new_name.as_bytes());
-        let results = self.run(cred, &ops)?;
-        let mut walk = results.walk();
-        let done = (|| -> Result<(), Fail> {
-            walk.next(op::PUTFH)?;
-            walk.next(op::SAVEFH)?;
-            walk.next(op::PUTFH)?;
-            walk.next(op::RENAME)?;
-            Ok(())
-        })();
-        done.map_err(|fail| fail.errno())
-    }
-
-    /// Links node `ino` into folder `new_parent` as `new_name`.
-    pub fn link(
-        &mut self,
-        cred: &Cred,
-        ino: u64,
-        new_parent: u64,
-        new_name: &OsStr,
-    ) -> Result<FileAttr, c_int> {
-        self.writable()?;
-        let (fh, dir) = (self.nodes.fh(ino)?, self.nodes.fh(new_parent)?);
-        let mut ops = Ops::kept();
-        ops.putfh(&fh).op(op::SAVEFH);
-        ops.putfh(&dir).op(op::LINK).opaque(new_name.as_bytes());
-        ops.op(op::RESTOREFH);
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(cred, &ops)?;
-        let a = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            walk.next(op::SAVEFH)?;
-            walk.next(op::PUTFH)?;
-            // change_info4.
-            let r = walk.next(op::LINK)?;
-            r.bool()?;
-            r.u64()?;
-            r.u64()?;
-            walk.next(op::RESTOREFH)?;
-            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
-        })()
-        .map_err(|fail| fail.errno())?;
-        Ok(self.found(&fh, &a))
-    }
-
-    /// What symbolic link `ino` holds.
-    pub fn read_link(&mut self, cred: &Cred, ino: u64) -> Result<Vec<u8>, c_int> {
-        let fh = self.nodes.fh(ino)?;
-        let mut ops = Ops::new();
-        ops.putfh(&fh).op(op::READLINK);
-        let results = self.run(cred, &ops)?;
-        let mut walk = results.walk();
-        let target = (|| -> Result<_, Fail> {
-            walk.next(op::PUTFH)?;
-            Ok(walk.next(op::READLINK)?.opaque(4096)?.to_vec())
-        })();
-        target.map_err(|fail| fail.errno())
-    }
-
     /// The open-owner of open file `handle`, unique to it.
     fn owner(handle: u64) -> Vec<u8> {
         let mut owner = b"dukovo-nfs-".to_vec();
         owner.extend_from_slice(&handle.to_be_bytes());
         owner
-    }
-
-    /// Opens node `ino` as `cred`, as open(2)'s `flags` ask: its handle.
-    pub fn open(&mut self, cred: &Cred, ino: u64, flags: i32) -> Result<u64, c_int> {
-        let access = access_of(flags);
-        if access & WRITE != 0 {
-            self.writable()?;
-        }
-        let fh = self.nodes.fh(ino)?;
-        let handle = self.handle();
-        let owner = Self::owner(handle);
-        let mut ops = Ops::kept();
-        ops.putfh(&fh);
-        let (client_id, generation) = {
-            let client = self.client();
-            (client.client_id(), client.generation)
-        };
-        open_args(ops.op(op::OPEN), access, client_id, &owner, None, None);
-        let results = self.run(cred, &ops)?;
-        let (stateid, delegation) = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            Ok(open_result(walk.next(op::OPEN)?)?)
-        })()
-        .map_err(|fail| fail.errno())?;
-        self.give_back(cred, &fh, delegation);
-        let generation = generation.max(self.client().generation);
-        let open = Open {
-            fh,
-            access,
-            cred: cred.clone(),
-            owner,
-            stateid,
-            generation,
-            unstable: Unstable::default(),
-        };
-        self.files.insert(handle, open);
-        Ok(handle)
-    }
-
-    /// Makes and opens `name` in folder `parent`, with `mode`, as open(2)'s
-    /// `flags` ask: its attributes and handle.
-    pub fn create(
-        &mut self,
-        cred: &Cred,
-        parent: u64,
-        name: &OsStr,
-        mode: u32,
-        flags: i32,
-    ) -> Result<(FileAttr, u64), c_int> {
-        self.writable()?;
-        let dir = self.nodes.fh(parent)?;
-        let access = access_of(flags) | WRITE;
-        let handle = self.handle();
-        let owner = Self::owner(handle);
-        let exclusive = flags & libc::O_EXCL != 0;
-        let mut set = Set::mode(mode);
-        if flags & libc::O_TRUNC != 0 && !exclusive {
-            set.size = Some(0);
-        }
-        let how = if exclusive { GUARDED } else { UNCHECKED };
-        let client_id = self.client().client_id();
-        let mut ops = Ops::kept();
-        ops.putfh(&dir);
-        open_args(
-            ops.op(op::OPEN),
-            access,
-            client_id,
-            &owner,
-            Some((how, &set)),
-            Some(name.as_bytes()),
-        );
-        ops.op(op::GETFH);
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(cred, &ops)?;
-        let (stateid, delegation, fh, a) = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            let (stateid, delegation) = open_result(walk.next(op::OPEN)?)?;
-            let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
-            Ok((stateid, delegation, fh, attrs::decode(walk.next(op::GETATTR)?)?))
-        })()
-        .map_err(|fail| fail.errno())?;
-        self.give_back(cred, &fh, delegation);
-        let generation = self.client().generation;
-        let open = Open {
-            fh: fh.clone(),
-            access,
-            cred: cred.clone(),
-            owner,
-            stateid,
-            generation,
-            unstable: Unstable::default(),
-        };
-        self.files.insert(handle, open);
-        Ok((self.found(&fh, &a), handle))
     }
 
     /// Returns a delegation given though none was wanted.
@@ -753,32 +501,6 @@ impl NfsFs {
         Err(libc::EIO)
     }
 
-    /// Reads at most `size` bytes of file `handle` from `offset`.
-    pub fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, c_int> {
-        let mut data = Vec::with_capacity(size as usize);
-        while data.len() < size as usize {
-            let at = offset + data.len() as u64;
-            let want = (size as usize - data.len()) as u32;
-            let (eof, got) = self.with_open(handle, |client, open| {
-                let want = want.min(client.max_read);
-                let mut ops = Ops::new();
-                ops.putfh(&open.fh).op(op::READ).fixed(&open.stateid).u64(at).u32(want);
-                let results = client.run(&open.cred, &ops)?;
-                let mut walk = results.walk();
-                walk.next(op::PUTFH)?;
-                let r = walk.next(op::READ)?;
-                let eof = r.bool()?;
-                Ok((eof, r.opaque(want as usize)?.to_vec()))
-            })?;
-            let short = got.is_empty();
-            data.extend_from_slice(&got);
-            if eof || short {
-                break;
-            }
-        }
-        Ok(data)
-    }
-
     /// Writes `data` to file `handle` at `offset`, `stable` as WRITE says:
     /// how many bytes the server took, its verifier, and whether it holds
     /// them only unstably.
@@ -805,56 +527,41 @@ impl NfsFs {
         })
     }
 
-    /// Writes `data` to file `handle` at `offset`: how many bytes were
-    /// written.
-    pub fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, c_int> {
+    /// Writes the unstable data file `handle` keeps again, FILE_SYNC. What
+    /// is not written stays kept.
+    fn rewrite(&mut self, handle: u64) -> Result<(), c_int> {
+        loop {
+            let open = self.files.get_mut(&handle).ok_or(libc::EBADF)?;
+            let Some((offset, data)) = open.unstable.kept.pop_front() else {
+                open.unstable = Unstable::default();
+                return Ok(());
+            };
+            // The file is not as a listing found it.
+            self.listed.clear();
+            if let Err(err) = self.write_stable(handle, offset, &data) {
+                let open = self.files.get_mut(&handle).ok_or(libc::EBADF)?;
+                open.unstable.kept.push_front((offset, data));
+                return Err(err);
+            }
+        }
+    }
+
+    /// Writes all of `data` to file `handle` at `offset`, FILE_SYNC.
+    fn write_stable(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<(), c_int> {
         let mut done = 0;
         while done < data.len() {
             let at = offset + done as u64;
-            let (n, verifier, unstable) = self.write_once(handle, at, &data[done..], UNSTABLE)?;
+            let (n, _, _) = self.write_once(handle, at, &data[done..], FILE_SYNC)?;
             if n == 0 {
                 return Err(libc::EIO);
             }
-            if unstable {
-                let open = self.files.get(&handle).ok_or(libc::EBADF)?;
-                if open.unstable.verifier.is_some_and(|kept| kept != verifier) {
-                    // The server restarted after it took the data kept,
-                    // which it may have lost: it is written again, to stay.
-                    self.rewrite(handle)?;
-                }
-                let open = self.files.get_mut(&handle).ok_or(libc::EBADF)?;
-                open.unstable.verifier = Some(verifier);
-                open.unstable.kept.push((at, data[done..done + n].to_vec()));
-                open.unstable.bytes += n;
-            }
             done += n;
-        }
-        if self.files.get(&handle).is_some_and(|open| open.unstable.bytes > KEEP_MAX) {
-            self.commit(handle)?;
-        }
-        u32::try_from(done).map_err(|_| libc::EIO)
-    }
-
-    /// Writes the unstable data file `handle` keeps again, FILE_SYNC.
-    fn rewrite(&mut self, handle: u64) -> Result<(), c_int> {
-        let open = self.files.get_mut(&handle).ok_or(libc::EBADF)?;
-        let kept = std::mem::take(&mut open.unstable).kept;
-        for (offset, data) in kept {
-            let mut done = 0;
-            while done < data.len() {
-                let at = offset + done as u64;
-                let (n, _, _) = self.write_once(handle, at, &data[done..], FILE_SYNC)?;
-                if n == 0 {
-                    return Err(libc::EIO);
-                }
-                done += n;
-            }
         }
         Ok(())
     }
 
     /// Has the server commit what file `handle` wrote unstably.
-    pub fn commit(&mut self, handle: u64) -> Result<(), c_int> {
+    fn commit(&mut self, handle: u64) -> Result<(), c_int> {
         if self.files.get(&handle).ok_or(libc::EBADF)?.unstable.kept.is_empty() {
             return Ok(());
         }
@@ -874,9 +581,14 @@ impl NfsFs {
         self.rewrite(handle)
     }
 
-    /// Closes file `handle`, after committing what it wrote.
-    pub fn release(&mut self, handle: u64) -> Result<(), c_int> {
+    /// Commits what file `handle` wrote and closes it. A file whose server
+    /// cannot be reached stays as it is, with its data, for a later try;
+    /// one whose server answers is closed, whatever it answers.
+    fn finish(&mut self, handle: u64) -> Result<(), c_int> {
         let committed = self.commit(handle);
+        if committed.is_err() && self.client().lost {
+            return committed;
+        }
         let open = self.files.remove(&handle).ok_or(libc::EBADF)?;
         if open.generation == self.client().generation {
             let mut ops = Ops::kept();
@@ -886,93 +598,467 @@ impl NfsFs {
         committed
     }
 
-    /// Lists folder `ino`: the listing's handle.
-    pub fn list(&mut self, cred: &Cred, ino: u64) -> Result<u64, c_int> {
-        let fh = self.nodes.fh(ino)?;
+    /// Scrambles the verifiers of the data kept, so that the next COMMIT
+    /// finds a server that restarted: for the tests.
+    #[cfg(test)]
+    pub(crate) fn expect_a_restart(&mut self) {
+        for open in self.files.values_mut() {
+            open.unstable.verifier = open.unstable.verifier.map(|_| [0xff; 8]);
+        }
+    }
+}
+
+impl Files for NfsFs {
+    fn keeps(&self) -> Duration {
+        self.keeps
+    }
+
+    fn look_up(&mut self, who: Who, folder: u64, name: &OsStr) -> Result<FileAttr, c_int> {
+        let dir = self.nodes.fh(folder)?;
+        let (fh, a) = match self.listed.find(&(folder, who.uid, who.gid), name) {
+            Some(listed) => listed.clone(),
+            None => self.ask_name(who, &dir, name)?,
+        };
+        let found = self.found(&fh, &a);
+        if let Some(node) = self.nodes.nodes.get_mut(&found.ino) {
+            node.place = Some((folder, name.to_owned()));
+        }
+        Ok(found)
+    }
+
+    fn forget(&mut self, node: u64, count: u64) {
+        self.nodes.forget(node, count);
+    }
+
+    fn attributes(&mut self, who: Who, node: u64) -> Result<FileAttr, c_int> {
+        let held = self.nodes.nodes.get(&node).ok_or(libc::ESTALE)?;
+        let fh = held.fh.clone();
+        let listed = held.place.as_ref().and_then(|(folder, name)| {
+            let (listed, a) = self.listed.find(&(*folder, who.uid, who.gid), name)?;
+            (*listed == fh).then(|| a.clone())
+        });
+        if let Some(a) = listed {
+            return Ok(self.attr(node, &a));
+        }
+        self.begin();
+        let cred = self.cred(who);
+        let mut ops = Ops::new();
+        ops.putfh(&fh);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(&cred, &ops)?;
+        let a = (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
+        })()
+        .map_err(|fail| fail.errno())?;
+        Ok(self.attr(node, &a))
+    }
+
+    fn set(&mut self, who: Who, node: u64, changes: &Changes) -> Result<FileAttr, c_int> {
+        self.writable()?;
+        let fh = self.nodes.fh(node)?;
+        self.changing();
+        let cred = self.cred(who);
+        let set = Set {
+            size: changes.size,
+            mode: changes.mode,
+            uid: changes.uid,
+            gid: changes.gid,
+            atime: changes.accessed.map(when),
+            mtime: changes.modified.map(when),
+        };
+        // A size is set through the file's open, if it is open to write;
+        // else with the anonymous stateid, all zeros.
+        let stateid = changes
+            .handle
+            .and_then(|handle| self.files.get(&handle))
+            .filter(|open| open.access & WRITE != 0 && set.size.is_some())
+            .filter(|open| open.generation == self.client().generation)
+            .map_or([0; 16], |open| open.stateid);
+        let mut ops = Ops::kept();
+        ops.putfh(&fh);
+        set.write(ops.op(op::SETATTR).fixed(&stateid));
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(&cred, &ops)?;
+        let a = (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            walk.next(op::SETATTR)?.bitmap()?;
+            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
+        })()
+        .map_err(|fail| fail.errno())?;
+        Ok(self.attr(node, &a))
+    }
+
+    fn read_link(&mut self, who: Who, node: u64) -> Result<Vec<u8>, c_int> {
+        let fh = self.nodes.fh(node)?;
+        self.begin();
+        let cred = self.cred(who);
+        let mut ops = Ops::new();
+        ops.putfh(&fh).op(op::READLINK);
+        let results = self.run(&cred, &ops)?;
+        let mut walk = results.walk();
+        let target = (|| -> Result<_, Fail> {
+            walk.next(op::PUTFH)?;
+            Ok(walk.next(op::READLINK)?.opaque(4096)?.to_vec())
+        })();
+        target.map_err(|fail| fail.errno())
+    }
+
+    fn make(
+        &mut self,
+        who: Who,
+        folder: u64,
+        name: &OsStr,
+        made: Made<'_>,
+        mode: u32,
+    ) -> Result<FileAttr, c_int> {
+        self.writable()?;
+        let dir = self.nodes.fh(folder)?;
+        self.changing();
+        let cred = self.cred(who);
+        let mut ops = Ops::kept();
+        ops.putfh(&dir);
+        let w = ops.op(op::CREATE);
+        let set = match made {
+            Made::Folder => {
+                w.u32(kind::DIR);
+                Set::mode(mode)
+            }
+            Made::Link(target) => {
+                w.u32(kind::LNK).opaque(target.as_bytes());
+                Set::default()
+            }
+            Made::Fifo => {
+                w.u32(kind::FIFO);
+                Set::mode(mode)
+            }
+            Made::Socket => {
+                w.u32(kind::SOCK);
+                Set::mode(mode)
+            }
+        };
+        w.opaque(name.as_bytes());
+        set.write(w);
+        ops.op(op::GETFH);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(&cred, &ops)?;
+        let (fh, a) = (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            let r = walk.next(op::CREATE)?;
+            r.bool()?;
+            r.u64()?;
+            r.u64()?;
+            r.bitmap()?;
+            let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
+            Ok((fh, attrs::decode(walk.next(op::GETATTR)?)?))
+        })()
+        .map_err(|fail| fail.errno())?;
+        Ok(self.found(&fh, &a))
+    }
+
+    /// REMOVE takes a file and an empty folder alike.
+    fn remove(&mut self, who: Who, folder: u64, name: &OsStr, _: bool) -> Result<(), c_int> {
+        self.writable()?;
+        let dir = self.nodes.fh(folder)?;
+        self.changing();
+        let cred = self.cred(who);
+        let mut ops = Ops::kept();
+        ops.putfh(&dir).op(op::REMOVE).opaque(name.as_bytes());
+        let results = self.run(&cred, &ops)?;
+        let mut walk = results.walk();
+        walk.next(op::PUTFH).map_err(|fail| fail.errno())?;
+        walk.next(op::REMOVE).map(drop).map_err(|fail| fail.errno())
+    }
+
+    fn rename(
+        &mut self,
+        who: Who,
+        from: (u64, &OsStr),
+        to: (u64, &OsStr),
+        replace: bool,
+    ) -> Result<(), c_int> {
+        // NFS 4's RENAME replaces what is there, and no step of it both
+        // looks and renames.
+        if !replace {
+            return Err(libc::EINVAL);
+        }
+        self.writable()?;
+        let (from_dir, to_dir) = (self.nodes.fh(from.0)?, self.nodes.fh(to.0)?);
+        self.changing();
+        let cred = self.cred(who);
+        let mut ops = Ops::kept();
+        ops.putfh(&from_dir).op(op::SAVEFH);
+        ops.putfh(&to_dir).op(op::RENAME).opaque(from.1.as_bytes()).opaque(to.1.as_bytes());
+        let results = self.run(&cred, &ops)?;
+        let mut walk = results.walk();
+        let done = (|| -> Result<(), Fail> {
+            walk.next(op::PUTFH)?;
+            walk.next(op::SAVEFH)?;
+            walk.next(op::PUTFH)?;
+            walk.next(op::RENAME)?;
+            Ok(())
+        })();
+        done.map_err(|fail| fail.errno())
+    }
+
+    fn link(&mut self, who: Who, node: u64, folder: u64, name: &OsStr) -> Result<FileAttr, c_int> {
+        self.writable()?;
+        let (fh, dir) = (self.nodes.fh(node)?, self.nodes.fh(folder)?);
+        self.changing();
+        let cred = self.cred(who);
+        let mut ops = Ops::kept();
+        ops.putfh(&fh).op(op::SAVEFH);
+        ops.putfh(&dir).op(op::LINK).opaque(name.as_bytes());
+        ops.op(op::RESTOREFH);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(&cred, &ops)?;
+        let a = (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            walk.next(op::SAVEFH)?;
+            walk.next(op::PUTFH)?;
+            // change_info4.
+            let r = walk.next(op::LINK)?;
+            r.bool()?;
+            r.u64()?;
+            r.u64()?;
+            walk.next(op::RESTOREFH)?;
+            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
+        })()
+        .map_err(|fail| fail.errno())?;
+        Ok(self.found(&fh, &a))
+    }
+
+    fn open(&mut self, who: Who, node: u64, flags: i32) -> Result<u64, c_int> {
+        let access = access_of(flags);
+        if access & WRITE != 0 {
+            self.writable()?;
+        }
+        let fh = self.nodes.fh(node)?;
+        self.begin();
+        let cred = self.cred(who);
+        let handle = self.handle();
+        let owner = Self::owner(handle);
+        let mut ops = Ops::kept();
+        ops.putfh(&fh);
+        let (client_id, generation) = {
+            let client = self.client();
+            (client.client_id(), client.generation)
+        };
+        open_args(ops.op(op::OPEN), access, client_id, &owner, None, None);
+        let results = self.run(&cred, &ops)?;
+        let (stateid, delegation) = (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            Ok(open_result(walk.next(op::OPEN)?)?)
+        })()
+        .map_err(|fail| fail.errno())?;
+        self.give_back(&cred, &fh, delegation);
+        let generation = generation.max(self.client().generation);
+        let open =
+            Open { fh, access, cred, owner, stateid, generation, unstable: Unstable::default() };
+        self.files.insert(handle, open);
+        Ok(handle)
+    }
+
+    fn create(
+        &mut self,
+        who: Who,
+        folder: u64,
+        name: &OsStr,
+        mode: u32,
+        flags: i32,
+    ) -> Result<(FileAttr, u64), c_int> {
+        self.writable()?;
+        let dir = self.nodes.fh(folder)?;
+        self.changing();
+        let cred = self.cred(who);
+        let access = access_of(flags) | WRITE;
+        let handle = self.handle();
+        let owner = Self::owner(handle);
+        let exclusive = flags & libc::O_EXCL != 0;
+        let mut set = Set::mode(mode);
+        if flags & libc::O_TRUNC != 0 && !exclusive {
+            set.size = Some(0);
+        }
+        let how = if exclusive { GUARDED } else { UNCHECKED };
+        let client_id = self.client().client_id();
+        let mut ops = Ops::kept();
+        ops.putfh(&dir);
+        open_args(
+            ops.op(op::OPEN),
+            access,
+            client_id,
+            &owner,
+            Some((how, &set)),
+            Some(name.as_bytes()),
+        );
+        ops.op(op::GETFH);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(&cred, &ops)?;
+        let (stateid, delegation, fh, a) = (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            let (stateid, delegation) = open_result(walk.next(op::OPEN)?)?;
+            let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
+            Ok((stateid, delegation, fh, attrs::decode(walk.next(op::GETATTR)?)?))
+        })()
+        .map_err(|fail| fail.errno())?;
+        self.give_back(&cred, &fh, delegation);
+        let generation = self.client().generation;
+        let open = Open {
+            fh: fh.clone(),
+            access,
+            cred,
+            owner,
+            stateid,
+            generation,
+            unstable: Unstable::default(),
+        };
+        self.files.insert(handle, open);
+        Ok((self.found(&fh, &a), handle))
+    }
+
+    fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, c_int> {
+        self.begin();
+        let mut data = Vec::with_capacity(size as usize);
+        while data.len() < size as usize {
+            let at = offset + data.len() as u64;
+            let want = (size as usize - data.len()) as u32;
+            let (eof, got) = self.with_open(handle, |client, open| {
+                let want = want.min(client.max_read);
+                let mut ops = Ops::new();
+                ops.putfh(&open.fh).op(op::READ).fixed(&open.stateid).u64(at).u32(want);
+                let results = client.run(&open.cred, &ops)?;
+                let mut walk = results.walk();
+                walk.next(op::PUTFH)?;
+                let r = walk.next(op::READ)?;
+                let eof = r.bool()?;
+                Ok((eof, r.opaque(want as usize)?.to_vec()))
+            })?;
+            let short = got.is_empty();
+            data.extend_from_slice(&got);
+            if eof || short {
+                break;
+            }
+        }
+        Ok(data)
+    }
+
+    fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, c_int> {
+        self.changing();
+        let mut done = 0;
+        while done < data.len() {
+            let at = offset + done as u64;
+            let (n, verifier, unstable) = self.write_once(handle, at, &data[done..], UNSTABLE)?;
+            if n == 0 {
+                return Err(libc::EIO);
+            }
+            if unstable {
+                let open = self.files.get(&handle).ok_or(libc::EBADF)?;
+                if open.unstable.verifier.is_some_and(|kept| kept != verifier) {
+                    // The server restarted after it took the data kept,
+                    // which it may have lost: it is written again, to stay.
+                    self.rewrite(handle)?;
+                }
+                let open = self.files.get_mut(&handle).ok_or(libc::EBADF)?;
+                open.unstable.verifier = Some(verifier);
+                open.unstable.kept.push_back((at, data[done..done + n].to_vec()));
+                open.unstable.bytes += n;
+            }
+            done += n;
+        }
+        if self.files.get(&handle).is_some_and(|open| open.unstable.bytes > KEEP_MAX) {
+            self.commit(handle)?;
+        }
+        u32::try_from(done).map_err(|_| libc::EIO)
+    }
+
+    fn sync(&mut self, handle: u64) -> Result<(), c_int> {
+        self.begin();
+        self.commit(handle)
+    }
+
+    fn close(&mut self, handle: u64) -> Result<(), c_int> {
+        if !self.files.contains_key(&handle) {
+            return Err(libc::EBADF);
+        }
+        let done = if self.client().lost {
+            Err(libc::ENOTCONN)
+        } else {
+            self.begin();
+            self.finish(handle)
+        };
+        if done.is_err() && self.files.contains_key(&handle) {
+            self.closing.push(handle);
+        }
+        done
+    }
+
+    fn list(&mut self, who: Who, node: u64) -> Result<Vec<Listed>, c_int> {
+        let fh = self.nodes.fh(node)?;
+        self.begin();
+        let cred = self.cred(who);
         let most = self.client().max_read.min(1 << 17);
-        let mut listed = Vec::new();
+        let (mut listed, mut looks) = (Vec::new(), HashMap::new());
         let (mut cookie, mut verifier) = (0u64, [0u8; 8]);
+        // Every entry counts, `.` and `..` too, so that no server has the
+        // listing go on for good.
+        let mut entries = 0;
         loop {
             let mut ops = Ops::new();
             let w = ops.putfh(&fh).op(op::READDIR);
             w.u64(cookie).fixed(&verifier).u32(most / 4).u32(most);
             attrs::ask(w, attrs::LISTED);
-            let results = self.run(cred, &ops)?;
-            let (eof, any) = (|| -> Result<_, Fail> {
+            let results = self.run(&cred, &ops)?;
+            let before = entries;
+            let eof = (|| -> Result<_, Fail> {
                 let mut walk = results.walk();
                 walk.next(op::PUTFH)?;
                 let r = walk.next(op::READDIR)?;
                 verifier = r.array()?;
-                let mut any = false;
                 while r.bool()? {
                     cookie = r.u64()?;
                     let name = r.opaque(4096)?.to_vec();
                     let a = attrs::decode(r)?;
-                    any = true;
+                    entries += 1;
                     if name == b"." || name == b".." {
                         continue;
                     }
-                    let kind = if a.error == 0 { file_type(a.kind) } else { FileType::RegularFile };
-                    listed.push(Listed { name: OsString::from_vec(name), kind, fileid: a.fileid });
+                    let name = OsString::from_vec(name);
+                    listed.push(Listed { name: name.clone(), kind: file_type(a.kind) });
+                    // A server may leave a name's attributes out.
+                    if a.error == 0 && !a.fh.is_empty() {
+                        looks.insert(name, (a.fh.clone(), a));
+                    }
                 }
-                Ok((r.bool()?, any))
+                Ok(r.bool()?)
             })()
             .map_err(|fail| fail.errno())?;
-            if eof || !any {
+            if eof || entries == before {
                 break;
             }
-            if listed.len() > LISTED_MAX {
+            if entries > LISTED_MAX {
                 return Err(libc::EFBIG);
             }
+            // A large folder is many answers, each with its own time.
+            self.client().begin(Instant::now());
         }
-        let handle = self.handle();
-        self.listings.insert(handle, listed);
-        Ok(handle)
+        self.listed.put((node, who.uid, who.gid), looks);
+        Ok(listed)
     }
 
-    /// The names of listing `handle`, with their kinds.
-    pub fn names(&self, handle: u64) -> Result<Vec<(OsString, FileType)>, c_int> {
-        let listing = self.listings.get(&handle).ok_or(libc::EBADF)?;
-        Ok(listing.iter().map(|listed| (listed.name.clone(), listed.kind)).collect())
-    }
-
-    /// The names of listing `handle` of folder `ino` from the `from`th
-    /// on, `.` and `..` first, each with its place, number and kind: a
-    /// page of a large folder starts where the last ended, without
-    /// going through those before it.
-    pub(crate) fn listed(
-        &self,
-        ino: u64,
-        handle: u64,
-        from: usize,
-    ) -> Result<impl Iterator<Item = (usize, u64, FileType, &OsStr)> + '_, c_int> {
-        let listing = self.listings.get(&handle).ok_or(libc::EBADF)?;
-        let dots = [
-            (ino, FileType::Directory, OsStr::new(".")),
-            (ROOT, FileType::Directory, OsStr::new("..")),
-        ];
-        let start = from.saturating_sub(dots.len());
-        let names =
-            listing.get(start..).unwrap_or_default().iter().enumerate().map(move |(j, listed)| {
-                let i = start + j;
-                let number = if listed.fileid > ROOT { listed.fileid } else { u64::MAX - i as u64 };
-                (dots.len() + i, number, listed.kind, listed.name.as_os_str())
-            });
-        let dots = dots
-            .into_iter()
-            .enumerate()
-            .skip(from)
-            .map(|(i, (number, kind, name))| (i, number, kind, name));
-        Ok(dots.chain(names))
-    }
-
-    /// The room and names left on the server's filesystem.
-    pub fn space(&mut self, cred: &Cred) -> Result<Space, c_int> {
+    fn space(&mut self, who: Who) -> Result<Space, c_int> {
         let fh = self.nodes.fh(ROOT)?;
+        self.begin();
+        let cred = self.cred(who);
         let mut ops = Ops::new();
         ops.putfh(&fh);
         getattr(&mut ops, attrs::SPACE);
-        let results = self.run(cred, &ops)?;
+        let results = self.run(&cred, &ops)?;
         let a = (|| -> Result<_, Fail> {
             let mut walk = results.walk();
             walk.next(op::PUTFH)?;
@@ -980,28 +1066,25 @@ impl NfsFs {
         })()
         .map_err(|fail| fail.errno())?;
         Ok(Space {
+            block: BLOCK as u32,
             blocks: a.space_total / BLOCK,
             free: a.space_free / BLOCK,
-            avail: a.space_avail / BLOCK,
+            available: a.space_avail / BLOCK,
             files: a.files_total,
             files_free: a.files_avail,
-            max_name: if a.max_name == 0 { 255 } else { a.max_name },
+            name_max: if a.max_name == 0 { 255 } else { a.max_name },
         })
     }
 
-    /// Has the client forget its client ID, as one that restarted with
-    /// `verifier`: for the tests.
-    #[cfg(test)]
-    pub fn forget_client(&mut self, verifier: [u8; 8]) {
-        self.client().forget(verifier);
-    }
-
-    /// Unmounted: what was written is committed, the files closed and
-    /// the session ended.
-    pub fn close_all(&mut self) {
+    /// Commits and closes what is open, as far as the server can be reached,
+    /// and ends the session.
+    fn end(&mut self) {
         let handles: Vec<u64> = self.files.keys().copied().collect();
         for handle in handles {
-            let _ = self.release(handle);
+            self.client().begin(Instant::now());
+            if self.finish(handle).is_err() && self.client().lost {
+                break;
+            }
         }
         self.client().goodbye();
     }
@@ -1012,335 +1095,5 @@ fn when(time: TimeOrNow) -> When {
     match time {
         TimeOrNow::SpecificTime(at) => When::At(at),
         TimeOrNow::Now => When::Now,
-    }
-}
-
-/// Answers with `attr`, or the error.
-fn entry(reply: ReplyEntry, done: Result<FileAttr, c_int>) {
-    match done {
-        Ok(attr) => reply.entry(&TTL, &attr, 0),
-        Err(err) => reply.error(err),
-    }
-}
-
-fn empty(reply: ReplyEmpty, done: Result<(), c_int>) {
-    match done {
-        Ok(()) => reply.ok(),
-        Err(err) => reply.error(err),
-    }
-}
-
-impl Filesystem for NfsFs {
-    fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), c_int> {
-        let most = self.client().max_write;
-        let _ = config.set_max_write(most);
-        Ok(())
-    }
-
-    fn destroy(&mut self) {
-        self.close_all();
-    }
-
-    fn lookup(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        let cred = self.cred(req.uid(), req.gid());
-        entry(reply, self.look_up(&cred, parent, name));
-    }
-
-    fn forget(&mut self, _req: &Request<'_>, ino: u64, nlookup: u64) {
-        self.let_go(ino, nlookup);
-    }
-
-    fn getattr(&mut self, req: &Request<'_>, ino: u64, _fh: Option<u64>, reply: ReplyAttr) {
-        let cred = self.cred(req.uid(), req.gid());
-        match self.attributes(&cred, ino) {
-            Ok(attr) => reply.attr(&TTL, &attr),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn setattr(
-        &mut self,
-        req: &Request<'_>,
-        ino: u64,
-        mode: Option<u32>,
-        uid: Option<u32>,
-        gid: Option<u32>,
-        size: Option<u64>,
-        atime: Option<TimeOrNow>,
-        mtime: Option<TimeOrNow>,
-        _ctime: Option<SystemTime>,
-        fh: Option<u64>,
-        _crtime: Option<SystemTime>,
-        _chgtime: Option<SystemTime>,
-        _bkuptime: Option<SystemTime>,
-        _flags: Option<u32>,
-        reply: ReplyAttr,
-    ) {
-        let cred = self.cred(req.uid(), req.gid());
-        let set = Set {
-            size,
-            mode: mode.map(|mode| mode & 0o7777),
-            uid,
-            gid,
-            atime: atime.map(when),
-            mtime: mtime.map(when),
-        };
-        let done = if set == Set::default() {
-            self.attributes(&cred, ino)
-        } else {
-            self.set(&cred, ino, &set, fh)
-        };
-        match done {
-            Ok(attr) => reply.attr(&TTL, &attr),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn readlink(&mut self, req: &Request<'_>, ino: u64, reply: ReplyData) {
-        let cred = self.cred(req.uid(), req.gid());
-        match self.read_link(&cred, ino) {
-            Ok(target) => reply.data(&target),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn mknod(
-        &mut self,
-        req: &Request<'_>,
-        parent: u64,
-        name: &OsStr,
-        mode: u32,
-        umask: u32,
-        _rdev: u32,
-        reply: ReplyEntry,
-    ) {
-        let cred = self.cred(req.uid(), req.gid());
-        let perm = mode & !umask & 0o7777;
-        let done = match mode & libc::S_IFMT {
-            libc::S_IFIFO => self.make(&cred, parent, name, Made::Fifo, perm),
-            libc::S_IFSOCK => self.make(&cred, parent, name, Made::Socket, perm),
-            libc::S_IFREG => {
-                let flags = libc::O_WRONLY | libc::O_EXCL;
-                self.create(&cred, parent, name, perm, flags).and_then(|(attr, handle)| {
-                    self.release(handle)?;
-                    Ok(attr)
-                })
-            }
-            // Devices: a mount of a program's opens none (ADR 0226).
-            _ => Err(libc::EPERM),
-        };
-        entry(reply, done);
-    }
-
-    fn mkdir(
-        &mut self,
-        req: &Request<'_>,
-        parent: u64,
-        name: &OsStr,
-        mode: u32,
-        umask: u32,
-        reply: ReplyEntry,
-    ) {
-        let cred = self.cred(req.uid(), req.gid());
-        entry(reply, self.make(&cred, parent, name, Made::Folder, mode & !umask & 0o7777));
-    }
-
-    fn unlink(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let cred = self.cred(req.uid(), req.gid());
-        empty(reply, self.remove(&cred, parent, name));
-    }
-
-    fn rmdir(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEmpty) {
-        let cred = self.cred(req.uid(), req.gid());
-        empty(reply, self.remove(&cred, parent, name));
-    }
-
-    fn symlink(
-        &mut self,
-        req: &Request<'_>,
-        parent: u64,
-        link_name: &OsStr,
-        target: &Path,
-        reply: ReplyEntry,
-    ) {
-        let cred = self.cred(req.uid(), req.gid());
-        let made = Made::Link(target.as_os_str().as_bytes());
-        entry(reply, self.make(&cred, parent, link_name, made, 0o777));
-    }
-
-    fn rename(
-        &mut self,
-        req: &Request<'_>,
-        parent: u64,
-        name: &OsStr,
-        newparent: u64,
-        newname: &OsStr,
-        flags: u32,
-        reply: ReplyEmpty,
-    ) {
-        if flags != 0 {
-            // RENAME_NOREPLACE and RENAME_EXCHANGE: NFS has neither.
-            return reply.error(libc::EINVAL);
-        }
-        let cred = self.cred(req.uid(), req.gid());
-        empty(reply, self.rename(&cred, parent, name, newparent, newname));
-    }
-
-    fn link(
-        &mut self,
-        req: &Request<'_>,
-        ino: u64,
-        newparent: u64,
-        newname: &OsStr,
-        reply: ReplyEntry,
-    ) {
-        let cred = self.cred(req.uid(), req.gid());
-        entry(reply, NfsFs::link(self, &cred, ino, newparent, newname));
-    }
-
-    fn open(&mut self, req: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        let cred = self.cred(req.uid(), req.gid());
-        match NfsFs::open(self, &cred, ino, flags) {
-            Ok(handle) => reply.opened(handle, 0),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn create(
-        &mut self,
-        req: &Request<'_>,
-        parent: u64,
-        name: &OsStr,
-        mode: u32,
-        umask: u32,
-        flags: i32,
-        reply: ReplyCreate,
-    ) {
-        let cred = self.cred(req.uid(), req.gid());
-        match NfsFs::create(self, &cred, parent, name, mode & !umask & 0o7777, flags) {
-            Ok((attr, handle)) => reply.created(&TTL, &attr, 0, handle, 0),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn read(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        offset: i64,
-        size: u32,
-        _flags: i32,
-        _lock_owner: Option<u64>,
-        reply: ReplyData,
-    ) {
-        let Ok(offset) = u64::try_from(offset) else { return reply.error(libc::EINVAL) };
-        match NfsFs::read(self, fh, offset, size) {
-            Ok(data) => reply.data(&data),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn write(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        offset: i64,
-        data: &[u8],
-        _write_flags: u32,
-        _flags: i32,
-        _lock_owner: Option<u64>,
-        reply: ReplyWrite,
-    ) {
-        let Ok(offset) = u64::try_from(offset) else { return reply.error(libc::EINVAL) };
-        match NfsFs::write(self, fh, offset, data) {
-            Ok(n) => reply.written(n),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn flush(&mut self, _req: &Request<'_>, _ino: u64, fh: u64, _owner: u64, reply: ReplyEmpty) {
-        // A close: what was written reaches the server's disk, for the
-        // next to open the file anywhere.
-        empty(reply, self.commit(fh));
-    }
-
-    fn fsync(&mut self, _req: &Request<'_>, _ino: u64, fh: u64, _data: bool, reply: ReplyEmpty) {
-        empty(reply, self.commit(fh));
-    }
-
-    fn release(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        _flags: i32,
-        _lock_owner: Option<u64>,
-        _flush: bool,
-        reply: ReplyEmpty,
-    ) {
-        empty(reply, NfsFs::release(self, fh));
-    }
-
-    fn opendir(&mut self, req: &Request<'_>, ino: u64, _flags: i32, reply: ReplyOpen) {
-        let cred = self.cred(req.uid(), req.gid());
-        match self.list(&cred, ino) {
-            Ok(handle) => reply.opened(handle, 0),
-            Err(err) => reply.error(err),
-        }
-    }
-
-    fn readdir(
-        &mut self,
-        _req: &Request<'_>,
-        ino: u64,
-        fh: u64,
-        offset: i64,
-        mut reply: ReplyDirectory,
-    ) {
-        let from = usize::try_from(offset).unwrap_or(0);
-        let entries = match self.listed(ino, fh, from) {
-            Ok(entries) => entries,
-            Err(err) => return reply.error(err),
-        };
-        for (i, number, kind, name) in entries {
-            if reply.add(number, i as i64 + 1, kind, name) {
-                break;
-            }
-        }
-        reply.ok();
-    }
-
-    fn releasedir(
-        &mut self,
-        _req: &Request<'_>,
-        _ino: u64,
-        fh: u64,
-        _flags: i32,
-        reply: ReplyEmpty,
-    ) {
-        self.listings.remove(&fh);
-        reply.ok();
-    }
-
-    fn statfs(&mut self, req: &Request<'_>, _ino: u64, reply: ReplyStatfs) {
-        let cred = self.cred(req.uid(), req.gid());
-        match self.space(&cred) {
-            Ok(s) => {
-                let block = BLOCK as u32;
-                reply.statfs(
-                    s.blocks,
-                    s.free,
-                    s.avail,
-                    s.files,
-                    s.files_free,
-                    block,
-                    s.max_name,
-                    block,
-                );
-            }
-            Err(err) => reply.error(err),
-        }
     }
 }

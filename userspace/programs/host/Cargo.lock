@@ -4293,7 +4293,7 @@ name = "nfs"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
- "fuser",
+ "folder-server",
  "kerberos",
  "libc",
  "nfsd",

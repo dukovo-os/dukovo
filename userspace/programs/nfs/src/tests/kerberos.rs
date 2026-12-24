@@ -6,19 +6,17 @@
 //! and the refusals of a share that takes another flavor and of a
 //! ticket the server has no key for.
 
-use std::sync::{Arc, Mutex};
-
+use folder_server::{Files, KEEPS, ROOT, Who};
 use kerberos::creds::Credential;
 use kerberos::crypto::Enctype;
 use kerberos::gss::testing;
 use kerberos::keytab;
 use kerberos::messages::Principal;
 
-use super::{name, tempdir};
-use crate::fs::{NfsFs, ROOT};
-use crate::options::{Options, Target};
-use crate::rpc::Cred;
+use super::{me, name, tempdir};
+use crate::connect::connect_with;
 use crate::security::{Kerberos, Tickets};
+use crate::{ConnectError, NfsFs, Options, Target, caller};
 
 /// Tickets as a KDC gave them: the same one for everyone.
 struct Given(Credential);
@@ -37,7 +35,7 @@ fn mount(
     sec: &str,
     options: &str,
     key: impl FnOnce(&keytab::Entry) -> keytab::Entry,
-) -> (Result<(NfsFs, Cred), String>, std::path::PathBuf) {
+) -> (Result<(NfsFs, Who), ConnectError>, std::path::PathBuf) {
     let dir = tempdir(test);
     let (_, keytab) = testing::issue("alice@EXAMPLE.ORG", testing::SERVICE, Enctype::Aes256Sha1);
     let ticket = testing::ticket("alice@EXAMPLE.ORG", &key(&keytab[1]), Enctype::Aes128Sha256);
@@ -50,11 +48,8 @@ fn mount(
         let server = Principal::parse(testing::SERVICE, None).unwrap();
         Kerberos::new(service, server, Box::new(Given(ticket)))
     });
-    let (uid, gid) = (sysapi::process::uid(), sysapi::process::gid());
-    let cred = Cred { uid, gid, gids: Vec::new() };
-    let mounted = crate::connect_with(&target, &given, &cred, kerberos).map(|(client, root)| {
-        (NfsFs::new(Arc::new(Mutex::new(client)), &root, given.read_only), cred)
-    });
+    let mounted = connect_with(&target, &given, &caller(), kerberos)
+        .map(|(client, root)| (NfsFs::new(client, &root, given.read_only, KEEPS), me()));
     (mounted, dir)
 }
 
@@ -62,13 +57,13 @@ fn mount(
 fn each_kerberos_service_writes_and_reads_back() {
     for sec in ["krb5", "krb5i", "krb5p"] {
         let (mounted, dir) = mount(sec, "krb5:krb5i:krb5p", &format!("sec={sec}"), Clone::clone);
-        let (mut fs, cred) = mounted.unwrap();
+        let (mut fs, who) = mounted.unwrap();
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
-        let (_, handle) = fs.create(&cred, ROOT, name("song"), 0o600, libc::O_RDWR).unwrap();
+        let (_, handle) = fs.create(who, ROOT, name("song"), 0o600, libc::O_RDWR).unwrap();
         assert_eq!(fs.write(handle, 0, &data).unwrap(), 100_000);
-        fs.commit(handle).unwrap();
+        fs.sync(handle).unwrap();
         assert_eq!(fs.read(handle, 0, 100_000).unwrap(), data, "{sec}");
-        fs.release(handle).unwrap();
+        fs.close(handle).unwrap();
         assert_eq!(std::fs::read(dir.join("song")).unwrap(), data);
     }
 }
@@ -78,7 +73,8 @@ fn shares_and_servers_that_refuse_say_why() {
     // A share for Kerberos alone, mounted with AUTH_SYS.
     let (mounted, _) = mount("sys-refused", "krb5p", "sec=sys", Clone::clone);
     let err = mounted.err().unwrap();
-    assert!(err.contains("sec="), "{err}");
+    assert!(matches!(err, ConnectError::Refused(_)), "{err:?}");
+    assert!(err.to_string().contains("sec="), "{err}");
     // A ticket under a key the server's keytab does not hold.
     let other = |entry: &keytab::Entry| {
         let key = kerberos::crypto::Key::random(Enctype::Aes256Sha1).unwrap();
@@ -86,5 +82,6 @@ fn shares_and_servers_that_refuse_say_why() {
     };
     let (mounted, _) = mount("no-key", "krb5p", "sec=krb5p", other);
     let err = mounted.err().unwrap();
-    assert!(err.contains("refused alice@EXAMPLE.ORG's ticket"), "{err}");
+    assert!(matches!(err, ConnectError::Refused(_)), "{err:?}");
+    assert!(err.to_string().contains("refused alice@EXAMPLE.ORG's ticket"), "{err}");
 }
