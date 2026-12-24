@@ -279,6 +279,29 @@ its program ends, whatever is here.
 	*"taskbar"*, the menu of an empty part of it: *"desktop"*, *"locked"*,
 	*"hide"*, *"icons"* (*Choose which icons show...*) and *"settings"*.
 
+	The menus about files, in Atlas and wherever else files are shown,
+	are edited in *Settings*(1), on the page *Atlas*, and show again there
+	too. Their row of pictures has *"cut"*, *"copy"*, *"rename"* and
+	*"trash"*.
+
+	*"file"* and *"folder"*: those four, *"open"*, *"open-in-tab"*,
+	*"open-in-window"*, *"open-beside"*, *"open-in-terminal"*,
+	*"show-target"* and *"point-elsewhere"* (of a link), *"paste-into"*,
+	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+
+	*"program"*: those four, *"run"*, *"open-in-terminal"*,
+	*"copy-path"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+
+	*"several-files"*: those four, *"open"*, *"new-folder-with-these"*,
+	*"copy-path"* and *"more"*.
+
+	*"drive"*: *"open"*, *"open-in-tab"*, *"open-in-window"*, *"eject"*,
+	*"rename-drive"* and *"what-uses-space"*.
+
+	*"folder-empty-part"*: *"view"*, *"sort"*, *"group"*, *"new"*,
+	*"paste"*, *"paste-link"*, *"undo"*, *"select-all"* and
+	*"open-in-terminal"*.
+
 # KEYS THE SYSTEM FIXES
 
 *fixed*

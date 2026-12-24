@@ -246,8 +246,7 @@ impl Around<'_> {
             }
             parts.push(self.part(Does::WhatUsesSpace));
         }
-        parts.push(Part::Rule);
-        parts.push(self.part(Does::Properties));
+        parts.extend(self.end(Does::Properties));
         Menu { name: "drive", row: Vec::new(), parts }
     }
 

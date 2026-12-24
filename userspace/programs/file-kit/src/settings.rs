@@ -11,6 +11,10 @@
 //! that the system's file fixes is not changed: [`Settings::is_fixed`] says
 //! so before one offers it.
 //!
+//! The lines that the person took out of the menus are desktop.json(5)'s,
+//! which has those of every menu. They are read and watched here too, and
+//! [`Settings::edited`] leaves them out of a menu.
+//!
 //! What the files hold and which values a key takes is
 //! `settings_file::files`. How each folder was looked at last is
 //! [`crate::views`].
@@ -21,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dukui::{Commands, Subscription};
+use settings_file::desktop::{self, Desktop, Hidden};
 pub use settings_file::files::{
     Favorite, Files, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
 };
@@ -30,6 +35,7 @@ use sysapi::poll::{PollFd, poll};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::bell::Bell;
+use crate::menus::Menu;
 use crate::places::Places;
 
 /// A change of one setting.
@@ -233,13 +239,14 @@ fn parts(key: &'static str) -> (Vec<&'static str>, &'static str) {
 #[derive(Clone, Debug)]
 pub struct News {
     files: Arc<Files>,
+    hidden: Arc<Hidden>,
     /// What is wrong in the files, a line for each thing, for the log.
     pub wrong: Arc<[String]>,
 }
 
 impl PartialEq for News {
     fn eq(&self, other: &News) -> bool {
-        Arc::ptr_eq(&self.files, &other.files)
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.hidden, &other.hidden)
     }
 }
 
@@ -251,6 +258,8 @@ pub struct Settings {
     system: PathBuf,
     person: PathBuf,
     files: Arc<Files>,
+    /// The lines that the person took out of the menus.
+    hidden: Arc<Hidden>,
 }
 
 /// How many were made, by which the subscription of each is known.
@@ -264,13 +273,15 @@ impl Settings {
         Settings::of(SYSTEM.into(), Path::new(places.home()).join(PERSONAL))
     }
 
-    /// The settings that the files `system` and `person` hold.
+    /// The settings that the files `system` and `person` hold, with the
+    /// lines of the menus as the desktop.json beside each has them.
     #[must_use]
     pub fn of(system: PathBuf, person: PathBuf) -> Settings {
         // What is wrong in them comes with the first news.
         let (files, _) = Files::read(&system, Some(&person));
+        let hidden = Arc::new(hidden_in(&beside([&system, &person])));
         let number = MADE.fetch_add(1, Ordering::Relaxed);
-        Settings { number, system, person, files: Arc::new(files) }
+        Settings { number, system, person, files: Arc::new(files), hidden }
     }
 
     /// Tells what the files hold, at first and whenever one changed, for
@@ -287,8 +298,9 @@ impl Settings {
     /// Takes what the files hold by now, and says whether it is something
     /// else than was held.
     pub fn hear(&mut self, news: News) -> bool {
-        let is_new = self.files != news.files;
+        let is_new = self.files != news.files || self.hidden != news.hidden;
         self.files = news.files;
+        self.hidden = news.hidden;
         is_new
     }
 
@@ -296,6 +308,13 @@ impl Settings {
     #[must_use]
     pub fn get(&self) -> &Files {
         &self.files
+    }
+
+    /// `menu` as it is to be shown: without the lines that the person took
+    /// out of it.
+    #[must_use]
+    pub fn edited(&self, menu: Menu) -> Menu {
+        menu.without(&self.hidden)
     }
 
     /// Whether an administrator fixed the key that `change` is of, so that
@@ -333,7 +352,20 @@ impl Settings {
     }
 }
 
-/// What the thread that watches the two files told.
+/// The two files of the desktop's settings, the system's and the person's,
+/// which are in the folders of these two.
+fn beside(files: [&Path; 2]) -> [PathBuf; 2] {
+    let name = Path::new(desktop::SYSTEM).file_name().unwrap_or_default();
+    files.map(|file| file.with_file_name(name))
+}
+
+/// The lines that the person took out of the menus, as the desktop's files
+/// have them. What is wrong in those is the desktop's to say.
+fn hidden_in([system, person]: &[PathBuf; 2]) -> Hidden {
+    Desktop::read(system, Some(person)).0.hidden_lines
+}
+
+/// What the thread that watches the files told.
 struct Followed {
     news: UnboundedReceiver<News>,
     bell: Option<Arc<Bell>>,
@@ -376,15 +408,16 @@ impl Drop for Followed {
     }
 }
 
-/// Reads the two files at first and whenever one changed, until nobody
-/// listens.
+/// Reads the files at first and whenever one changed, until nobody listens.
 fn follow(system: &Path, person: &Path, bell: &Bell, to: &UnboundedSender<News>) {
-    let mut watched = Watched::new([system, person], []);
+    let desktop = beside([system, person]);
+    let mut watched = Watched::new([system, person, &desktop[0], &desktop[1]], []);
     let began = Instant::now();
     let now = || u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
     loop {
         let (files, wrong) = Files::read(system, Some(person));
-        if to.send(News { files: Arc::new(files), wrong: wrong.into() }).is_err() {
+        let hidden = Arc::new(hidden_in(&desktop));
+        if to.send(News { files: Arc::new(files), hidden, wrong: wrong.into() }).is_err() {
             return;
         }
         loop {
@@ -407,7 +440,10 @@ fn follow(system: &Path, person: &Path, bell: &Bell, to: &UnboundedSender<News>)
 
 #[cfg(test)]
 mod tests {
+    use dukui::Text;
+
     use super::*;
+    use crate::menus::{Does, Line, Part};
     use crate::scratch::{Scratch, next};
 
     fn settings(scratch: &Scratch) -> Settings {
@@ -490,6 +526,34 @@ mod tests {
         assert!(settings.change(Change::Hidden(false)).is_none());
         assert!(settings.get().hidden);
         assert!(!settings.is_fixed(&Change::Endings(false)));
+    }
+
+    #[test]
+    fn the_lines_that_were_taken_out_of_a_menu_are_the_desktops_file_to_say() {
+        let scratch = Scratch::new();
+        let file = |whose: &str| PathBuf::from(scratch.path(whose)).join("files.json");
+        let mut settings = Settings::of(file("system"), file("person"));
+        let lines = |settings: &Settings| {
+            let does = Does::PLAIN.iter().filter(|does| matches!(does, Does::Open | Does::Eject));
+            let line = |does: &Does| Line {
+                does: does.clone(),
+                words: Text::data(does.id()),
+                icon: None,
+                ticked: None,
+                refusal: None,
+            };
+            let parts = does.map(|does| Part::Line(line(does))).collect();
+            let menu = Menu { name: "drive", row: Vec::new(), parts };
+            settings.edited(menu).lines().map(|line| line.does.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&settings), [Does::Open, Does::Eject]);
+        let mut followed = Followed::start(settings.system.clone(), settings.person.clone());
+        assert!(!settings.hear(next(&mut followed)));
+        scratch.folder("person");
+        scratch.write("person/desktop.json", r#"{"menus": {"hidden": {"drive": ["open"]}}}"#);
+        assert!(settings.hear(next(&mut followed)));
+        assert_eq!(lines(&settings), [Does::Eject]);
+        assert_eq!(lines(&Settings::of(file("system"), file("person"))), [Does::Eject]);
     }
 
     #[test]

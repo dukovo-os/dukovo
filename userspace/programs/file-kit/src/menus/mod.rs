@@ -15,13 +15,15 @@
 //!   [`Line::refusal`] says why.
 //! - [`Does::keys`] is the one table of keys. A program that has them as
 //!   attributes of its commands compares the two in a test.
-//! - Which lines the person took out of a menu is asked by the menu's name
-//!   and the line's, [`Menu::name`] and [`Does::id`], in [`Menu::keep`].
+//! - The lines that the person took out of a menu go in [`Menu::without`],
+//!   which the program calls before it shows one. [`edited`] has the menus
+//!   and lines that can be edited so.
 //!
 //! A line that is missing or dimmed for no reason is explained here, by
 //! `Around::refusal`.
 
 mod around;
+pub mod edited;
 pub mod made;
 mod templates;
 #[cfg(test)]
@@ -553,22 +555,6 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// The same with only those lines whose name `shows` allows, for the
-    /// ones the person took out. "Edit this menu" always stays, or nobody
-    /// could have a line back. A rule at an end or beside another goes with
-    /// the lines it stood between.
-    #[must_use]
-    pub fn keep(mut self, shows: impl Fn(&str) -> bool) -> Menu {
-        self.row.retain(|line| shows(line.does.id()));
-        self.parts.retain(|part| match part {
-            Part::Line(line) => line.does == Does::EditMenu || shows(line.does.id()),
-            Part::Rule => true,
-            Part::More { id, .. } => shows(id),
-        });
-        tidy(&mut self.parts);
-        self
-    }
-
     /// Every line with what it does, those in menus of their own too.
     pub fn lines(&self) -> impl Iterator<Item = &Line> {
         self.row.iter().chain(lines_of(&self.parts))

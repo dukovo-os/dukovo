@@ -10,11 +10,13 @@ use std::sync::Arc;
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
 use file_work::plan::Act;
+use settings_file::desktop::Hidden;
 use settings_file::files::Look;
 
+use super::edited::EDITED;
 use super::{Around, Does, Goal, Line, Menu, Part, Template};
 use crate::drives::Drive;
-use crate::list::{Item, Leads, There, What};
+use crate::list::{Facts, Item, Leads, There, What};
 use crate::order::{Column, Groups};
 use crate::places::{Places, Where};
 use crate::scratch::{facts, item, said};
@@ -331,17 +333,91 @@ fn the_view_that_is_shown_has_its_dot() {
     assert_eq!(on, expected);
 }
 
+/// The menus that can be edited, each as it is on one thing and another.
+fn menus_to_edit() -> Vec<Menu> {
+    let chosen = |chosen: Vec<Item>| Window::in_folder("/users/dana", chosen).around().menu();
+    let link = |there| {
+        let leads = Some(Leads { to: "b".into(), there });
+        item("a", What::Link).with_facts(Facts { leads, ..facts(0, 0) })
+    };
+    let program = item("tool", What::File).with_facts(Facts { mode: 0o100_755, ..facts(5, 0) });
+    let computer = Window::at(Where::Computer, []);
+    let on = |drive: &Drive| Around { drive: Some(drive), ..computer.around() }.menu();
+    vec![
+        chosen(vec![file("a.txt")]),
+        chosen(vec![link(There::Is(What::File))]),
+        chosen(vec![link(There::Nothing)]),
+        chosen(vec![folder("work")]),
+        chosen(vec![link(There::Is(What::Folder))]),
+        chosen(vec![program]),
+        chosen(vec![file("a.txt"), folder("work")]),
+        chosen(vec![]),
+        on(&drive("SANDISK", Kind::Usb, State::Open)),
+        on(&drive("SANDISK", Kind::Usb, State::Locked)),
+    ]
+}
+
+/// The names of the lines of `menu`, but those in menus of their own.
+fn ids(menu: &Menu) -> Vec<&'static str> {
+    let parts = menu.parts.iter().filter_map(|part| match part {
+        Part::Line(line) => Some(line.does.id()),
+        Part::More { id, .. } => Some(*id),
+        Part::Rule => None,
+    });
+    menu.row.iter().map(|line| line.does.id()).chain(parts).collect()
+}
+
 #[test]
-fn a_menu_without_the_lines_somebody_took_out_has_no_loose_rules() {
+fn every_line_can_be_taken_out_but_the_few_that_a_menu_needs() {
+    let menus = menus_to_edit();
+    for edited in &EDITED {
+        let choices: Vec<_> = edited.choices().collect();
+        let mut listed: HashSet<_> = choices.iter().flat_map(|choice| choice.ids.clone()).collect();
+        assert!(choices.iter().all(|choice| !said(&choice.words).is_empty()));
+        assert!(!said(&edited.words()).is_empty());
+        let its: Vec<_> = menus.iter().filter(|menu| menu.name == edited.name).collect();
+        let all: HashSet<_> = its.iter().flat_map(|menu| ids(menu)).collect();
+        for id in all.iter().filter(|id| !listed.remove(**id)) {
+            let needed = ["properties", "folder-properties", "edit-menu", "unlock"];
+            assert!(needed.contains(id), "{id} of {} is not listed", edited.name);
+        }
+        // A favorite has this one in place of "Add to Favorites".
+        listed.remove("remove-favorite");
+        assert!(listed.is_empty(), "{} never has {listed:?}", edited.name);
+        assert!(all.contains("edit-menu"), "{} says nothing of the list", edited.name);
+    }
+}
+
+#[test]
+fn the_manual_names_the_lines_that_can_be_taken_out() {
+    let manual = include_str!("../../../../../docs/man/desktop.json.5.scd");
+    for menu in &EDITED {
+        assert!(manual.contains(&format!("*\"{}\"*", menu.name)), "{}", menu.name);
+        for id in menu.choices().flat_map(|choice| choice.ids) {
+            assert!(manual.contains(&format!("*\"{id}\"*")), "{id}");
+        }
+    }
+}
+
+#[test]
+fn a_menu_has_no_line_that_was_taken_out_and_no_loose_rules() {
     let window = Window::in_folder("/users/dana", [file("a.txt")]);
     let menu = window.around().menu();
-    let few = menu.clone().keep(|name| name == "open" || name == "copy");
-    let does: Vec<_> = few.lines().map(|line| line.does.clone()).collect();
-    assert_eq!(does, [Does::Copy, Does::Open, Does::EditMenu], "the way back stays");
-    let rules = few.parts.iter().filter(|part| **part == Part::Rule).count();
-    assert_eq!(rules, 1);
-    let none = menu.keep(|_| false);
-    assert_eq!(none.parts.len(), 1, "{:?}", none.parts);
+    let hidden = |lines: &[&str]| {
+        let lines = lines.iter().map(|&line| line.to_owned()).collect();
+        Hidden::from([("file".to_owned(), lines), ("folder".to_owned(), vec!["open".to_owned()])])
+    };
+    let few = menu.clone().without(&hidden(&["cut", "more", "copy-path", "later-one"]));
+    assert_eq!(
+        ids(&few),
+        ["copy", "rename", "trash", "open", "add-favorite", "properties", "edit-menu"]
+    );
+    let every = EDITED[0].choices().flat_map(|choice| choice.ids);
+    let every: Vec<_> = every.chain(["properties", "edit-menu"]).collect();
+    let least = menu.clone().without(&hidden(&every));
+    assert_eq!(ids(&least), ["properties", "edit-menu"], "the way back stays");
+    assert_eq!(least.parts.len(), 2, "{:?}", least.parts);
+    assert_eq!(menu.clone().without(&Hidden::new()), menu);
 }
 
 #[test]
