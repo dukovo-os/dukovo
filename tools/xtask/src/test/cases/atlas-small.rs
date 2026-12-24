@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Atlas on a small machine with a folder of 100,000 files. The first boot
-//! is desktop-start's.
+//! is desktop-start's, and its root then grows over the room of the disk.
 //!
 //! In the second boot alice goes to the folder in Atlas, and three seconds
 //! later the letters she types find a file far down in it, which she gives
@@ -14,14 +14,18 @@
 
 use super::super::*;
 use super::atlas_files::{SHOWS, between, goes_to, held_to, keys, on_the_disk, opens_atlas, timed};
-use super::desktop_start::{alice_has_a_desktop, boot_untouched};
+use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::session_prompts::terminal;
 use super::session_sign_in::powers_off;
 
-/// The items of 140,000 files take 90 MB, and each is kept twice.
-const DISKS: &[Disk] =
-    &[Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 1024, ROOT, root_checked) }];
+/// The items of 140,000 files take 90 MB, and each is kept twice: the root
+/// of an image has no room for them, so 512 MiB are after it.
+const DISKS: &[Disk] = &[Disk {
+    label: image::ROOT_LABEL,
+    kib: 512 * 1024,
+    ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+}];
 
 /// The test.
 pub const CASE: Case = Case {
@@ -36,7 +40,7 @@ pub const CASE: Case = Case {
     image: TestImage::Plain,
     cpu_model: None,
     qemu: CARD_AND_TABLET,
-    script: boot_untouched,
+    script: grows,
     disks: DISKS,
     second: Some(SecondBoot { cmdline: "", before: nothing_between, script: works }),
 };
@@ -51,6 +55,18 @@ const TRASHED: Duration = Duration::from_secs(1);
 
 /// The most memory docd may have at rest.
 const SERVICE_KIB: u32 = 6 * 1024;
+
+/// The first boot: the root's partition and then its Btrfs grow to the end of
+/// the disk.
+fn grows(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    prepare_untouched(vm, case)?;
+    unlock(vm)?;
+    answer_prompt(vm, "$", "clear; elevate rdisk --grow /devices/vda")?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", "clear; elevate device resize max /system/settings")?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
+    powers_off(vm)
+}
 
 fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
