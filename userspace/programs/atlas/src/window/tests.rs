@@ -405,7 +405,7 @@ mod by_the_keys {
             thread::sleep(Duration::from_millis(10));
             app.settle();
         }
-        while !app.focused().is_some_and(|found| found.value() == "New folder") {
+        while app.focused().is_none_or(|found| found.value() != "New folder") {
             assert!(begun.elapsed() < PATIENCE, "it is given no name");
             thread::sleep(Duration::from_millis(10));
             app.settle();
