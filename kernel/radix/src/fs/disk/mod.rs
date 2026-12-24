@@ -52,6 +52,7 @@ pub use self::failures::{Failure, failure, set_failure};
 pub use self::floppy::find as find_floppy_drives;
 use self::removable::Drive;
 use crate::Arch;
+use crate::user::power::came_on;
 
 pub mod account;
 pub mod ahci;
@@ -1058,6 +1059,7 @@ pub fn shutdown() {
         if let Err(err) = entry.device.flush() {
             warn!("Disk: {}: its write cache could not be emptied: {err}", entry.name);
         }
+        came_on();
     });
     nvme::shutdown();
     megaraid::shutdown();

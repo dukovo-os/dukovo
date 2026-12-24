@@ -824,5 +824,6 @@ pub fn shutdown() {
         if !bound.host.nvme.lock().shutdown(&mut queue::delay) {
             warn!("Disk: {}: the controller did not finish shutting down", bound.host.name);
         }
+        crate::user::power::came_on();
     }
 }

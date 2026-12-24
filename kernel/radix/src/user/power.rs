@@ -29,6 +29,12 @@
 //! UPS whose battery is low ([`battery_low`], ADR 0741) does the same,
 //! with [`BATTERY_GRACE_NS`].
 //!
+//! While the machine ends, the thread watches that it comes on ([`watch`],
+//! ADR 0939): one that hangs, as when a wait is never ended, says where
+//! each thread waits and is ended all the same. A server's NMI button has
+//! it say so at any time ([`answer_nmi`]). The `stuck-end` boot test covers
+//! both.
+//!
 //! `sleep` puts the machine to sleep ([`crate::sleep`], ADR 1180). A press
 //! of the button then wakes it, and does nothing else.
 
@@ -52,6 +58,7 @@ use super::methods::{Answer, answer};
 use super::notify::NotificationRef;
 use super::objects;
 use super::{Result, UserRef, cap_error, error};
+use crate::fs::disk;
 use crate::sched::{self, Options, Policy, ThreadRef};
 use crate::sleep::{self, Refused, Slept};
 use crate::{Arch, console, crashlog, watchdog};
@@ -65,6 +72,17 @@ pub const OVERHEAT_GRACE_NS: u64 = 30_000_000_000;
 /// services of a server may take a while to stop, and within the minutes
 /// a UPS's low battery still leaves.
 pub const BATTERY_GRACE_NS: u64 = 60_000_000_000;
+/// How long the end of the machine may go without a step done
+/// ([`came_on`]) or a read or write of a disk finished, before the kernel
+/// takes it to hang: as long as systemd gives a service to stop, and longer
+/// than any step takes that goes well. The longest is a MegaRAID
+/// controller's, which has 60 s to write out its cache.
+const STUCK_NS: u64 = 90_000_000_000;
+/// How often the thread looks whether the end came on.
+const LOOK_NS: u64 = 1_000_000_000;
+/// How long after its answer to an NMI the thread answers no other, as
+/// failing hardware may send them without end.
+const NMI_PAUSE_NS: u64 = 60_000_000_000;
 
 /// Whether the platform hears the power button.
 static HEARD: AtomicBool = AtomicBool::new(false);
@@ -86,6 +104,29 @@ static RESTARTS_PASSED: AtomicU64 = AtomicU64::new(0);
 /// The notification `notify_restart` set, and the bits to set.
 static RESTART: SpinLock<Option<(NotificationRef, u64)>> = SpinLock::new(None);
 static THREAD: Once<ThreadRef> = Once::new();
+/// The end the machine is coming to, for the thread to watch.
+static UNDER_WAY: SpinLock<Option<UnderWay>> = SpinLock::new(None);
+/// The steps of an end done so far.
+static STEPS: AtomicU64 = AtomicU64::new(0);
+/// An NMI nothing expected waits for its answer.
+static NMI_CAME: AtomicBool = AtomicBool::new(false);
+
+/// What ends the machine: a method of the power capability.
+#[derive(Clone, Copy)]
+enum End {
+    PowerOff,
+    Restart,
+    Halt,
+}
+
+/// An end that a thread is bringing about.
+#[derive(Clone)]
+struct UnderWay {
+    end: End,
+    thread: ThreadRef,
+    /// How long it may go without coming on.
+    patience_ns: u64,
+}
 
 /// Starts the thread, then the power button.
 pub fn start() {
@@ -96,6 +137,7 @@ pub fn start() {
         Ok(thread) => {
             let _ = THREAD.set(thread.clone());
             sched::release(&thread);
+            Arch::set_unexpected_nmi_handler(nmi_came);
         }
         Err(err) => {
             log_error!("Power: could not start the thread that passes the power button on: {err}");
@@ -147,6 +189,34 @@ fn pressed() {
     if let Some(thread) = THREAD.get() {
         sched::wake(thread);
     }
+}
+
+/// The platform's interrupt after an NMI nothing expected: once on each CPU
+/// it came to.
+fn nmi_came() {
+    if !NMI_CAME.swap(true, Ordering::AcqRel)
+        && let Some(thread) = THREAD.get()
+    {
+        sched::wake(thread);
+    }
+}
+
+/// Says where each thread waits if an NMI asks for it, as a person or a test
+/// sends one to a machine that seems to hang.
+fn answer_nmi() {
+    static NEXT_NS: AtomicU64 = AtomicU64::new(0);
+    if !NMI_CAME.load(Ordering::Acquire) {
+        return;
+    }
+    if Arch::now_ns() >= NEXT_NS.load(Ordering::Relaxed) {
+        warn!("Power: an NMI came that nothing expected; this log says where each thread waits:");
+        sched::write_waits(None, &mut |line| warn!("Power: {line}"));
+        sched::write_queues(&mut |line| warn!("Power: {line}"));
+        warn!("Power: the answer to the NMI ends here");
+        NEXT_NS.store(Arch::now_ns().saturating_add(NMI_PAUSE_NS), Ordering::Relaxed);
+    }
+    // Only now, so that it has answered every CPU's.
+    NMI_CAME.store(false, Ordering::Release);
 }
 
 /// A thermal zone, `zone`, is past its critical trip point: Spark is asked
@@ -202,6 +272,11 @@ fn signal(listener: &SpinLock<Option<(NotificationRef, u64)>>) -> bool {
 fn run(_: usize) {
     let mut end_told = false;
     loop {
+        answer_nmi();
+        let under_way = UNDER_WAY.lock().clone();
+        if let Some(under_way) = under_way {
+            watch(&under_way);
+        }
         let presses = PRESSES.load(Ordering::Acquire);
         if PASSED.swap(presses, Ordering::AcqRel) != presses {
             // A press that wakes the machine does only that; a host that
@@ -259,13 +334,85 @@ fn run(_: usize) {
 fn forced_power_off() -> ! {
     watchdog::ending(false);
     wind_down();
-    crate::acpi::power_off();
-    Arch::power_off();
-    log_error!("Power: this machine cannot be powered off by the kernel; halting it");
-    crate::display::draw_log();
-    crate::serial::flush();
-    Arch::stop_other_cpus();
-    Arch::halt()
+    power_off_or_halt()
+}
+
+/// Watches the end `under_way` until its thread gives it up, as when the
+/// firmware cannot power the machine off. If it hangs, says where each
+/// thread waits, for whoever looks for the cause, and ends the machine
+/// without the steps left. A filesystem not written back by then is as a
+/// power cut would leave it. The deadline of a machine that is too hot does
+/// not count meanwhile, as this end does what the thread would do for it.
+fn watch(under_way: &UnderWay) {
+    let mut progress = progress_of_the_end();
+    let mut came_on_ns = Arch::now_ns();
+    while UNDER_WAY.lock().is_some() {
+        sched::block_until(Arch::now_ns().saturating_add(LOOK_NS), "power");
+        answer_nmi();
+        let (progress_now, now) = (progress_of_the_end(), Arch::now_ns());
+        if progress_now != progress {
+            (progress, came_on_ns) = (progress_now, now);
+        } else if now.saturating_sub(came_on_ns) >= under_way.patience_ns {
+            end_stuck_machine(under_way);
+        }
+    }
+}
+
+/// A number that changes whenever the end of the machine comes on.
+fn progress_of_the_end() -> u64 {
+    [&STEPS, &disk::READS, &disk::WRITES].iter().map(|count| count.load(Ordering::Relaxed)).sum()
+}
+
+/// A step of the machine's end is done.
+pub fn came_on() {
+    STEPS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Ends a machine whose end hangs, once the log says where.
+fn end_stuck_machine(under_way: &UnderWay) -> ! {
+    let what = match under_way.end {
+        End::PowerOff => "power-off",
+        End::Restart => "restart",
+        End::Halt => "halt",
+    };
+    log_error!(
+        "Power: the {what} has come no further for {} s; the machine ends without the rest of it, \
+         once this log says where each thread waits",
+        under_way.patience_ns / 1_000_000_000
+    );
+    // The thread that hangs comes last: the next boot's log has only the
+    // last lines of this one's.
+    sched::write_waits(Some(&under_way.thread), &mut |line| warn!("Power: {line}"));
+    sched::write_queues(&mut |line| warn!("Power: {line}"));
+    sched::write_wait(&under_way.thread, &mut |line| warn!("Power: {line}"));
+    match under_way.end {
+        End::PowerOff => power_off_or_halt(),
+        // The crash log is not told of a restart, so the next boot's log
+        // has this one's last lines.
+        End::Restart => restart(),
+        End::Halt => halt(),
+    }
+}
+
+/// Brings the machine to `end`: writes the filesystems back, quiets the
+/// devices and ends it, while the `power` thread watches that it comes on.
+/// Returns only if the machine cannot be powered off.
+fn bring_about(end: End, patience_ns: u64) {
+    if let (Some(thread), Some(watcher)) = (sched::current(), THREAD.get()) {
+        *UNDER_WAY.lock() = Some(UnderWay { end, thread, patience_ns });
+        sched::wake(watcher);
+    }
+    watchdog::ending(matches!(end, End::Halt));
+    wind_down();
+    match end {
+        End::PowerOff => power_off(),
+        End::Restart => {
+            crashlog::set_ending(Ending::Restarted);
+            restart()
+        }
+        End::Halt => halt(),
+    }
+    *UNDER_WAY.lock() = None;
 }
 
 /// Writes the filesystems back and quiets the disks and USB, before the
@@ -276,7 +423,8 @@ fn wind_down() {
     {
         warn!("Power: a filesystem could not write back its changes: {err}");
     }
-    crate::fs::disk::shutdown();
+    came_on();
+    disk::shutdown();
     crate::usb::shutdown();
     crate::input::shutdown_mouse();
     // The screens are the log's again, whatever program held them, so the
@@ -285,6 +433,71 @@ fn wind_down() {
     console::give_back();
     // As do the serial ports besides COM1, which a thread sends to.
     crate::serial::flush();
+    came_on();
+}
+
+/// Powers the machine off, through the firmware or else the platform.
+/// Returns only if neither can.
+fn power_off() {
+    crate::acpi::power_off();
+    Arch::power_off();
+}
+
+fn power_off_or_halt() -> ! {
+    power_off();
+    log_error!("Power: this machine cannot be powered off by the kernel; halting it");
+    halt()
+}
+
+fn restart() -> ! {
+    info!("Power: restarting");
+    // The serial thread sends no more, and a reset drops what a port has
+    // not sent.
+    crate::serial::flush();
+    Arch::reset()
+}
+
+fn halt() -> ! {
+    info!("Power: the system is halted; it is safe to turn the machine off");
+    // No thread runs from here on, so a screen that is sent the log is
+    // sent this line now.
+    crate::display::draw_log();
+    crate::serial::flush();
+    Arch::stop_other_cpus();
+    Arch::halt()
+}
+
+/// `selftest=stuck-end`: powers the machine off while a thread keeps the
+/// list of disks for good, as one does whose wake-up is lost.
+pub fn selftest() {
+    /// How long the test's end may go without coming on.
+    const PATIENCE_NS: u64 = 3_000_000_000;
+    static KEPT: AtomicBool = AtomicBool::new(false);
+
+    fn keep_the_disks(_: usize) {
+        disk::for_each(|_| {
+            KEPT.store(true, Ordering::Release);
+            loop {
+                sched::block("stuck-end");
+            }
+        });
+    }
+
+    if let Err(err) = sched::spawn("stuck-end", keep_the_disks, 0, Options::new()) {
+        log_error!("selftest stuck-end: failed; its thread did not start: {err}");
+        return;
+    }
+    let deadline = Arch::now_ns().saturating_add(PATIENCE_NS);
+    while !KEPT.load(Ordering::Acquire) {
+        if Arch::now_ns() >= deadline {
+            log_error!("selftest stuck-end: failed; there is no disk to keep");
+            return;
+        }
+        sched::sleep_ns(1_000_000);
+    }
+    info!("selftest stuck-end: powering off while a thread keeps the list of disks for good");
+    bring_about(End::PowerOff, PATIENCE_NS);
+    log_error!("selftest stuck-end: failed; the machine is still on");
 }
 
 /// `sleep`: puts the machine to sleep for `user`'s program (ADR 1180).
@@ -304,14 +517,6 @@ fn put_to_sleep(user: &UserRef, a: SleepArgs) -> Result<Answer> {
     })?;
     let Slept { reason, slept_ns, stood_ns } = slept;
     answer(abi::SLEEP, SleepResults::WORDS, SleepResults { reason, slept_ns, stood_ns }.encode())
-}
-
-/// What a method does to the machine.
-#[derive(Clone, Copy)]
-enum End {
-    PowerOff,
-    Restart,
-    Halt,
 }
 
 /// A method of the power capability `cap`, called by `user`'s thread,
@@ -396,32 +601,8 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
         End::Halt => "halt",
     };
     info!("Power: `{}` asked to {verb} the machine; syncing the filesystems", user.process.name());
-    watchdog::ending(matches!(end, End::Halt));
-    wind_down();
-    match end {
-        End::PowerOff => {
-            crate::acpi::power_off();
-            Arch::power_off();
-            // The firmware gave no way to: the caller restarts or halts.
-            warn!("Power: this machine cannot be powered off by the kernel");
-            Err(error(Kernel::NotSupported))
-        }
-        End::Restart => {
-            info!("Power: restarting");
-            crashlog::set_ending(Ending::Restarted);
-            // The serial thread sends no more, and a reset drops what a
-            // port has not sent.
-            crate::serial::flush();
-            Arch::reset()
-        }
-        End::Halt => {
-            info!("Power: the system is halted; it is safe to turn the machine off");
-            // No thread runs from here on, so a screen that is sent the
-            // log is sent this line now.
-            crate::display::draw_log();
-            crate::serial::flush();
-            Arch::stop_other_cpus();
-            Arch::halt()
-        }
-    }
+    bring_about(end, STUCK_NS);
+    // The firmware gave no way to: the caller restarts or halts.
+    warn!("Power: this machine cannot be powered off by the kernel");
+    Err(error(Kernel::NotSupported))
 }

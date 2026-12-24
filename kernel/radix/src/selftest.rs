@@ -51,6 +51,9 @@
 //!   `/kernel/test/ps2-pad`, which puts a simulated touchpad behind the
 //!   second PS/2 port, for the `input-ps2-pads` boot test
 //!   (`input::ps2hook`).
+//! - `stuck-end` powers the machine off while a thread keeps the list of
+//!   disks for good, which must be told of and must not keep the machine on
+//!   (`user::power`).
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -109,6 +112,7 @@ pub fn run(name: &str) {
                 "selftest ps2-pad: /kernel/test/ps2-pad puts a simulated touchpad behind the port"
             );
         }
+        "stuck-end" => crate::user::power::selftest(),
         _ => warn!("selftest: no test called `{name}`; the tests are {SELFTESTS:?}"),
     }
 }

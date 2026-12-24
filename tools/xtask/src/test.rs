@@ -171,6 +171,19 @@ const PANIC_BANNER: &str = "==================== RADIX KERNEL PANIC";
 /// (kernel/radix/src/oom.rs).
 const OUT_OF_MEMORY_STOP: &str = "Out of memory: stopped domain `";
 
+/// What the kernel's log says as it ends a machine whose power-off, restart
+/// or halt hangs (kernel/radix/src/user/power.rs), before it says where each
+/// thread waits.
+const STUCK_END: &str = " has come no further for ";
+
+/// What the kernel's log says before and after it answers an NMI with where
+/// each thread waits (kernel/radix/src/user/power.rs).
+const NMI_ANSWER: &str = "Power: an NMI came that nothing expected; ";
+const NMI_ANSWER_END: &str = "Power: the answer to the NMI ends here";
+
+/// How the failure of a test begins whose machine should have gone off.
+const STILL_RUNNING: &str = "QEMU still running after ";
+
 /// What a test program and the runner of a suite say of a check or a test
 /// that failed (userspace/posix/check.h and run.c, ports/mlibc-tests/run.c).
 const TEST_FAILED: &str = " FAILED: ";
@@ -5476,9 +5489,19 @@ fn print_failure(ctx: &Ctx, log: &Path, case: &Case, reason: &str, secs: f32) {
     eprintln!("          {reason}");
     eprintln!("          serial log: {}", ctx.display(log));
     let text = clean_log(&std::fs::read_to_string(log).unwrap_or_default());
-    for line in failure_lines(&text) {
+    // Where each thread waited is hundreds of lines, for a machine that hung;
+    // any other failure is in what came before.
+    let hung = reason.contains(STILL_RUNNING);
+    for line in failure_lines(if hung { &text } else { before_the_nmi(&text) }) {
         eprintln!("          | {line}");
     }
+}
+
+/// The lines of `log` before the kernel's answer to the harness's NMI
+/// ([`stall::write`]).
+fn before_the_nmi(log: &str) -> &str {
+    let end = log.find(NMI_ANSWER).map(|at| log[..at].rfind('\n').map_or(0, |line| line + 1));
+    &log[..end.unwrap_or(log.len())]
 }
 
 /// The socket of case `name`'s braille display's line ([`BRAILLE_LINE`])
@@ -8092,7 +8115,7 @@ impl Vm {
                 return Err(if late {
                     format!("QEMU still running: {}", self.ran_out())
                 } else {
-                    format!("QEMU still running after {} s", self.timeout.as_secs())
+                    format!("{STILL_RUNNING}{} s", self.timeout.as_secs())
                 });
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -8364,9 +8387,10 @@ fn key_combo(c: char) -> Result<String, String> {
 }
 
 /// The lines of a failed case's serial log worth printing: its last 15,
-/// or, when the kernel panicked, the whole panic report and the lines
-/// that led to it, so that a failure on CI says what panicked without
-/// the log, which only the job's artifacts keep. Before them come, from
+/// or, when the kernel panicked or the machine hung, the whole report of
+/// that and the lines that led to it, so that a failure on CI says what
+/// panicked, or what each thread waited for, without the log, which only
+/// the job's artifacts keep. Before them come, from
 /// earlier in the log, the out-of-memory policy's stops, as a service it
 /// stopped early in the boot shows only as a wait that runs out minutes
 /// later, and each failure a suite's tests told of with the lines that led
@@ -8375,14 +8399,18 @@ fn failure_lines(log: &str) -> Vec<&str> {
     const TAIL: usize = 15;
     const BEFORE: usize = 10;
     const MOST: usize = 100;
+    /// Some six lines for each of a hundred threads.
+    const MOST_OF_THREADS: usize = 600;
     const MOST_EARLIER: usize = 60;
     let lines: Vec<&str> = log.lines().collect();
     // The first report: the replay of one kept from the boot before has
     // the log's prefix in front of each line.
     let banner = lines.iter().position(|line| line.starts_with(PANIC_BANNER));
-    let from = match banner {
-        Some(banner) => banner.saturating_sub(BEFORE),
-        None => lines.len().saturating_sub(TAIL),
+    let stuck = lines.iter().position(|line| line.contains(STUCK_END) || line.contains(NMI_ANSWER));
+    let (from, most) = match (banner, stuck) {
+        (Some(banner), _) => (banner.saturating_sub(BEFORE), MOST),
+        (None, Some(stuck)) => (stuck.saturating_sub(BEFORE), MOST_OF_THREADS),
+        (None, None) => (lines.len().saturating_sub(TAIL), MOST),
     };
     let mut worth: Vec<&str> = Vec::new();
     let mut shown = 0;
@@ -8400,7 +8428,7 @@ fn failure_lines(log: &str) -> Vec<&str> {
             break;
         }
     }
-    worth.extend(&lines[from..lines.len().min(from + MOST)]);
+    worth.extend(&lines[from..lines.len().min(from + most)]);
     worth
 }
 
@@ -8567,33 +8595,44 @@ fn boot_report(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// Fails if the kernel logged a problem no case looks for: a lock-checker
-/// report (but in the case that seeds them), a thread that slept where
-/// it must not, a kernel stack nearly used up, a thread freed in an
-/// interrupt handler, or an error of uACPI's.
+/// report, a thread that slept where it must not, a kernel stack nearly
+/// used up, a thread freed in an interrupt handler, an error of uACPI's, or
+/// a machine whose end hung, which the kernel ends all the same. A case may
+/// seed one kind itself.
 fn kernel_complaints(vm: &Vm, case: &Case) -> Result<(), String> {
-    match complaint(&vm.log(), case.name != "lockdep") {
+    let seeded = match case.name {
+        "lockdep" => Some(LOCK_CHECKER),
+        "stuck-end" => Some(STUCK_END),
+        _ => None,
+    };
+    match complaint(&vm.log(), seeded) {
         Some(said) => Err(format!("the kernel complained: {said}")),
         None => Ok(()),
     }
 }
 
+/// How a line of the lock checker's begins.
+const LOCK_CHECKER: &str = "Lock checker: ";
+
 /// The first problem in a serial log, with the lines of a lock-checker
-/// report that tell which locks and where (`lock_reports` false skips the
-/// reports).
-fn complaint(log: &str, lock_reports: bool) -> Option<String> {
+/// report that tell which locks and where. Lines with `seeded` in them are
+/// the case's own doing.
+fn complaint(log: &str, seeded: Option<&str>) -> Option<String> {
     let lines: Vec<&str> = log.lines().collect();
     let at = lines.iter().position(|line| {
-        let checker = line.contains("Lock checker: ")
+        let checker = line.contains(LOCK_CHECKER)
             && !line.contains("Lock checker: on; ")
             && !line.contains("Lock checker: off");
-        (checker && lock_reports)
+        let problem = checker
             || line.contains("with preemption held off")
             || line.contains("KiB kernel stack left")
             || line.contains("freed in an interrupt handler")
             || line.contains("ACPI: error: ")
+            || line.contains(STUCK_END);
+        problem && !seeded.is_some_and(|seeded| line.contains(seeded))
     })?;
     let mut said = vec![lines[at].trim()];
-    if lines[at].contains("Lock checker: ") {
+    if lines[at].contains(LOCK_CHECKER) {
         // The report's own lines follow its headline, perhaps between
         // lines of other CPUs; the next headline is another report's.
         let detail = lines[at + 1..]
@@ -13499,18 +13538,26 @@ mod tests {
 [    6.0] Lock checker: possible deadlock: two locks are taken in both orders (CPU 1)
 [    6.0] Lock checker:   taking class 9 (other), taken at kernel/c.rs:3:3
 ";
-        let said = complaint(log, true).unwrap();
+        let said = complaint(log, None).unwrap();
         let lines: Vec<&str> = said.lines().map(str::trim).collect();
         assert_eq!(lines.len(), 3, "{said}");
         assert!(lines[0].ends_with("with interrupts on (CPU 0)"));
         assert!(lines[1].starts_with("[    5.1] Lock checker:   taking class 7"));
         assert!(lines[2].contains("with interrupts on at kernel/b.rs:2:2"));
-        assert_eq!(complaint(log, false), None, "the lockdep case seeds reports");
+        assert_eq!(complaint(log, Some(LOCK_CHECKER)), None, "the lockdep case seeds reports");
         let stack = "[ 1.0] Lock checker: on; every lock\n[ 2.0] radix: 3 KiB kernel stack left\n";
         assert_eq!(
-            complaint(stack, true).as_deref(),
+            complaint(stack, None).as_deref(),
             Some("[ 2.0] radix: 3 KiB kernel stack left")
         );
+        assert_eq!(
+            complaint(stack, Some(LOCK_CHECKER)).as_deref(),
+            Some("[ 2.0] radix: 3 KiB kernel stack left"),
+            "a case that seeds one problem still has the others told"
+        );
+        let stuck = "[ 90.0] Power: the power-off has come no further for 90 s; the machine ends\n";
+        assert_eq!(complaint(stuck, None).as_deref(), Some(stuck.trim()));
+        assert_eq!(complaint(stuck, Some(STUCK_END)), None, "the stuck-end case seeds one");
     }
 
     #[test]
@@ -13850,6 +13897,20 @@ mod tests {
         let lines = failure_lines(&log);
         assert_eq!((lines.len(), lines[0]), (100, "line 20"));
         assert!(lines[10].starts_with(PANIC_BANNER));
+        // An end that hung: from 10 lines before the report of where each
+        // thread waits to its end, unless a panic came of it.
+        let hung = format!("[ 95.0] Power: the power-off{STUCK_END}90 s; the machine ends\n");
+        let log = format!("{}{hung}{}", numbered(40), numbered(300));
+        let lines = failure_lines(&log);
+        assert_eq!((lines.len(), lines[0]), (311, "line 30"));
+        assert!(lines[10].contains(STUCK_END));
+        assert_eq!(failure_lines(&format!("{log}{report}")).len(), 42);
+        // The answer to an NMI likewise, and the log without it.
+        let asked = format!("{}[ 300.0] {NMI_ANSWER}this log says\n", numbered(40));
+        let lines_asked = format!("{asked}{}", numbered(300));
+        assert_eq!(failure_lines(&lines_asked).len(), 311);
+        assert_eq!(before_the_nmi(&lines_asked), numbered(40));
+        assert_eq!(before_the_nmi(&log), log);
         // A stop of the out-of-memory policy long before the end comes
         // first, and one among the last lines only there.
         let stop = |name: &str| format!("{OUT_OF_MEMORY_STOP}{name}` (service class)\n");

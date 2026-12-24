@@ -1073,6 +1073,7 @@ pub fn shutdown() {
                 }
                 Err(why) => warn!("Disk: MegaRAID controller at {}: {what}: {why}", adapter.place),
             }
+            crate::user::power::came_on();
         }
     }
 }

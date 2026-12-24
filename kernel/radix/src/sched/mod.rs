@@ -2964,6 +2964,40 @@ pub fn write_threads(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
     }
 }
 
+/// Writes where each thread waits but `except`: its state, and the
+/// functions down its stack unless it is on a CPU. For the report of a
+/// machine that hangs (`user::power`). The thread table is unlocked between
+/// threads, as a hundred stacks take a slow serial port seconds.
+pub fn write_waits(except: Option<&Thread>, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut last = 0;
+    while let Some(thread) = thread_after(last) {
+        last = thread.id();
+        if except.is_none_or(|except| except.id() != last) {
+            write_wait(&thread, line);
+        }
+    }
+}
+
+/// Writes where `thread` waits, as [`write_waits`] does.
+pub fn write_wait(thread: &Thread, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut state = radix_klog::TextBuf::<40>::new();
+    let _ = match thread.info() {
+        Some(info) => fmt::Write::write_fmt(&mut state, format_args!("{}", info.run)),
+        None => fmt::Write::write_str(&mut state, "its lock is held"),
+    };
+    let (id, name, cpu) = (thread.id(), thread.name(), thread.cpu());
+    line(format_args!("thread {id} `{name}`, cpu{cpu}, {state}"));
+    if let Some(trace) = crate::symbols::Backtrace::of_context(&thread.context) {
+        trace.write(line);
+    }
+}
+
+/// The thread with the lowest number above `id`.
+fn thread_after(id: u64) -> Option<ThreadRef> {
+    let registry = REGISTRY.lock_irq();
+    registry.as_ref()?.iter().filter(|thread| thread.id() > id).min_by_key(|t| t.id()).cloned()
+}
+
 /// Writes every CPU's run queue and the threads asleep on its timer, for
 /// `kdb` and the self-tests' reports.
 pub fn write_queues(line: &mut dyn FnMut(fmt::Arguments<'_>)) {

@@ -484,6 +484,44 @@ kdb> continue
 kdb: continuing
 ```
 
+# A MACHINE THAT HANGS
+
+A machine that seems to hang while its CPUs are at rest has a thread that
+waits for something that does not come. An NMI has the kernel log where
+each thread waits, its state and the functions down its stack, and every
+CPU's run queue as *kdb*'s *sched* prints it (ADR 0939). A server's NMI
+button sends one, as does its BMC (*ipmitool chassis power diag*) and a
+hypervisor (*nmi* in QEMU's monitor, *virsh inject-nmi*). The kernel needs
+no flag for it. It answers one a minute, between these lines:
+
+```
+Power: an NMI came that nothing expected; this log says where each thread waits:
+...
+Power: the answer to the NMI ends here
+```
+
+The kernel does the same by itself as the machine powers off, restarts or
+halts. It then writes the filesystems back and quiets the devices, and if
+that comes no further for 90 seconds, no disk finishing a read or a write
+and no step done, it logs where each thread waits and ends the machine
+without the rest:
+
+```
+Power: the power-off has come no further for 90 s; the machine ends without the rest of it, once this log says where each thread waits
+...
+Power: thread 31 `spark`, cpu0, blocked (mutex)
+Power:   #0  0xffffffff8c2b22a0  radix::sched::reschedule+0x26e0
+Power:   #1  0xffffffff8c56dd48  <radix::sched::hooks::KernelHooks as radix_sync::hooks::Hooks>::mutex_wait+0x448
+Power:   #2  0xffffffff8c40eac1  radix::user::power::wind_down+0x181
+```
+
+The last thread is the one that ends the machine. What it waits for is in
+the word in parentheses and the functions under it; the thread that should
+have ended the wait is among those before it. After a restart the last lines are in the
+next boot's log too, with the crash log's (see *CRASH LOG*); a machine that
+powers off leaves them only on a serial console. A filesystem that was not
+written back is as a power cut would leave it.
+
 # DEBUG CAPABILITY CONSOLE
 
 Most xHCI USB controllers of the last decade, Intel's and AMD's, have a
@@ -864,6 +902,12 @@ boots.
 	port in place of the device there, for the *input-ps2-pads* case of
 	*ob test*. Logs *selftest ps2-pad*.
 
+*stuck-end*
+	Powers the machine off while a thread keeps the list of disks locked
+	for good. The kernel must log where each thread waits after 3 seconds,
+	in place of 90, and then power the machine off (see *A MACHINE THAT
+	HANGS*). Logs *selftest stuck-end*.
+
 # TRACE POINTS
 
 A trace point is a named place in the kernel code that records an event
@@ -916,7 +960,7 @@ points:
 :  Interrupt on a vector with no handler
 |  nmi.unexpected
 :  instruction address
-:  NMI outside the panic path
+:  NMI that nothing expected (see *A MACHINE THAT HANGS*)
 |  selftest.fault
 :  -
 :  The *page-fault* self-test is about to fault
