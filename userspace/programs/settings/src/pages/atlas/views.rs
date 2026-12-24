@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The button that forgets how each folder was looked at, and the way to the
+//! folder with the person's own templates, which Atlas offers under New.
+//!
+//! The views are no setting but the state of Atlas's windows, in a file of
+//! their own (`file_kit::views`). A window that is open hears that they are
+//! gone.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dukui::Attributes;
+use dukui::prelude::*;
+use file_kit::menus::templates;
+use file_kit::places::Places;
+use file_kit::views::Views;
+
+use crate::look::{Face, press};
+use crate::rows::labeled;
+use crate::start::{self, Shows};
+use crate::store::Store;
+
+/// What is done here.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ViewsCommand {
+    /// Every folder loses the view of its own.
+    Forget,
+    /// They did, or why not.
+    Forgot(Result<(), String>),
+    /// The folder with the templates opens.
+    Templates,
+    /// It did, or why not.
+    Opened(Result<(), String>),
+}
+
+impl Commands for ViewsCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            ViewsCommand::Forget => "views.forget",
+            ViewsCommand::Forgot(_) => "views.forgot",
+            ViewsCommand::Templates => "views.templates",
+            ViewsCommand::Opened(_) => "views.opened",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            ViewsCommand::Forgot(_) | ViewsCommand::Opened(_) => Attributes::new().internal(),
+            _ => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        match self {
+            ViewsCommand::Forget => Some(t!("views-forget")),
+            ViewsCommand::Templates => Some(t!("templates-open")),
+            _ => None,
+        }
+    }
+}
+
+/// The button and the link.
+pub(super) struct Forgets {
+    store: Shared<Store>,
+}
+
+impl Forgets {
+    pub(super) fn new(store: Shared<Store>) -> Forgets {
+        Forgets { store }
+    }
+
+    fn places(&self) -> Places {
+        Places::new(self.store.get().home().to_string_lossy())
+    }
+}
+
+/// Opens the folder `folder` in Atlas, which makes it first if the person
+/// has no templates yet.
+fn open(launchers: &Path, folder: &Path) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|why| why.to_string())?;
+    start::atlas(launchers, Shows::Files, folder)
+}
+
+impl Component for Forgets {
+    type Command = ViewsCommand;
+
+    fn view(&self) -> Element<ViewsCommand> {
+        let templates = press(Face::Link, t!("templates-open"), ViewsCommand::Templates);
+        let both = wrap![button(ViewsCommand::Forget), templates];
+        labeled(None, both.spacing(Space::Related).align(Align::Center))
+    }
+
+    fn run(&mut self, command: ViewsCommand, cx: &mut Cx<Forgets>) {
+        match command {
+            ViewsCommand::Forget => {
+                let places = self.places();
+                let forget = move || Views::read(&places).forget().write();
+                cx.spawn_blocking(forget, ViewsCommand::Forgot);
+            }
+            ViewsCommand::Forgot(done) => {
+                cx.show_note(match done {
+                    Ok(()) => t!("views-forgotten"),
+                    Err(why) => t!("views-not-forgotten", why = why),
+                });
+            }
+            ViewsCommand::Templates => {
+                let folder = PathBuf::from(templates::folder(&self.places()));
+                let launchers = self.store.get().launchers().to_owned();
+                cx.spawn_blocking(move || open(&launchers, &folder), ViewsCommand::Opened);
+            }
+            ViewsCommand::Opened(Ok(())) => {}
+            ViewsCommand::Opened(Err(why)) => {
+                cx.show_note(t!("atlas-not-opened", why = why));
+            }
+        }
+    }
+}

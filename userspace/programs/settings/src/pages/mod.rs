@@ -23,6 +23,7 @@ use crate::rows::Row;
 
 pub(crate) mod accessibility;
 mod added;
+mod atlas;
 mod clipboard;
 mod colors;
 mod date_time;
@@ -54,6 +55,7 @@ pub const PAGES: &[Page] = &[
     mouse::PAGE,
     keyboard::PAGE,
     shortcuts::PAGE,
+    atlas::PAGE,
     startup::PAGE,
     added::PAGE,
     date_time::PAGE,
