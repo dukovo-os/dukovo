@@ -126,6 +126,35 @@ fn a_kind_is_a_kind_of_what_the_list_has() {
 }
 
 #[test]
+fn a_type_that_an_app_brings_opens_as_its_parents_do() {
+    let list = read();
+    let parent = |name: &str| match name {
+        "application/x-own" => Some("text/x-python"),
+        "image/x-own" => Some("application/x-own"),
+        "model/x-own" => Some(ANYTHING),
+        "video/x-a" => Some("video/x-b"),
+        "video/x-b" => Some("video/x-a"),
+        _ => None,
+    };
+    let opened = |name| list.opened_as_brought(name, parent);
+    assert_eq!(
+        opened("image/x-own"),
+        [
+            "image/x-own",
+            "application/x-own",
+            "text/x-python",
+            "text/plain",
+            "image/*",
+            "text/*",
+            ANYTHING
+        ]
+    );
+    assert_eq!(opened("model/x-own"), ["model/x-own", "model/*", ANYTHING]);
+    assert_eq!(opened("video/x-a"), ["video/x-a", "video/x-b", "video/*", ANYTHING]);
+    assert_eq!(opened("image/jpg"), list.opened_as("image/jpeg"));
+}
+
+#[test]
 fn files_are_known_by_name_and_by_first_bytes() {
     let list = read();
     let (mut files, mut wrong) = (0, Vec::new());

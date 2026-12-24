@@ -130,7 +130,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	and none would run as Linux (ADR 1062), and that its icon is there.
 	What the bundle offers AI clients, its *actions*, is held to the
 	rules of *manifest.json*(5), with a line for each of the first 20
-	problems. It prints _file_*: ok:* _id_ _version_ when all is well,
+	problems. What its apps open is compared with the system's list of
+	kinds of files (*types*(5)): it brings none that the list has, and
+	opens none that runs. It prints _file_*: ok:* _id_ _version_ when all is well,
 	and exits with 1 when anything is wrong.
 
 *schema*

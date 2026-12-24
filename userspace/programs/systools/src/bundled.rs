@@ -83,6 +83,7 @@ use crate::bundles::{
 };
 use crate::util::{self, Fail};
 use crate::{proc, signin, sys};
+use sysapi::lineage;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal;
 
@@ -140,6 +141,7 @@ macro_rules! audit {
 mod app_data;
 mod asks;
 mod menus;
+mod openers;
 mod runs;
 
 use self::app_data::{Store, Tree};
@@ -210,6 +212,8 @@ struct Shared {
     in_force: bool,
     /// Where people's apps' data is (ADR 1099).
     data: Store,
+    /// What people chose to open their files (ADR 0760).
+    openers: openers::Kept,
     /// The runs that wait for the person's answer before they reach it.
     asks: Asks,
 }
@@ -337,6 +341,8 @@ fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String
     let mut grants = shared.grants();
     let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
     save_grants(&grants, uid)?;
+    drop(grants);
+    shared.openers.forget_person(uid)?;
     audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
     Ok(format!("forgot the {forgotten} grants of user {uid}"))
 }
@@ -388,7 +394,12 @@ fn asker(stream: &UnixStream) -> Option<u32> {
 fn asked_at(stream: &UnixStream, uid: u32) -> Option<(String, u64)> {
     let slot = sys::slot_of(stream.as_raw_fd());
     let state = radix_abi::file::socket_state(&sys::SYS, slot).ok()?;
-    let process = proc::process(state.peer).ok()?;
+    asked_of_process(state.peer, uid)
+}
+
+/// Where the person of the process `process` is asked ([`asked_at`]).
+fn asked_of_process(process: u64, uid: u32) -> Option<(String, u64)> {
+    let process = proc::process(process).ok()?;
     if process.user != uid {
         return None;
     }
@@ -697,6 +708,11 @@ fn rebind_grants(
             Place::User(uid) => Some(uid),
             Place::Everyone => None,
         };
+        let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
+        shared.openers.change(theirs, uid.is_none(), |choices| match trust {
+            Trust::Takes { .. } => choices.forget_key(id, &old.key),
+            _ => choices.move_key(id, &old.key, key),
+        })?;
         let changed = match trust {
             Trust::Takes { catalog, .. } => {
                 audit!(
@@ -2442,7 +2458,7 @@ fn installed_manifest(
 /// What people call the app `id` that the account `uid` runs, its own
 /// before everyone's, for root's programs that read the registry.
 pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
-    let mut texts: [String; 10] = Default::default();
+    let mut texts: [String; 11] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).ok()?;
     }
@@ -2800,6 +2816,8 @@ fn remove(
         if grants.forget(uid, id) {
             save_grants(&grants, uid)?;
         }
+        drop(grants);
+        shared.openers.change(|who| who == uid, false, |choices| choices.forget(id))?;
     }
     audit!(
         "{} removed {id} {} for {}{data}",
@@ -3154,7 +3172,10 @@ fn move_grants(
             save_grants(&grants, uid)?;
         }
     }
-    Ok(())
+    drop(grants);
+    let everyone = place == Place::Everyone;
+    let moves = |uid| (everyone || place == Place::User(uid)) && !still_has(kept, uid);
+    shared.openers.change(moves, everyone, |choices| choices.move_app(old, new))
 }
 
 /// Moves the data and the version copies of the app `old` to those of its
@@ -5380,6 +5401,8 @@ fn forget(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<Strin
         save_grants(&grants, uid)?;
     }
     drop(grants);
+    let theirs = |who: u32| uid.is_none_or(|uid| uid == who);
+    shared.openers.change(theirs, uid.is_none(), |choices| choices.forget_key(id, &key.key))?;
     let since = util::time_text(i64::try_from(key.since).unwrap_or(i64::MAX), "%Y-%m-%d", true);
     let from = catalog.map_or_else(String::new, |c| format!(" and catalog {}", c.catalog));
     audit!("{id} unbound for {} from key {}{from}", whom(place), key.key.encoded());
@@ -5871,6 +5894,17 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
                 Err(why) => Err(why),
             }
         }
+        Ok(Request::Openers { of, at }) => match openers::list(shared, asker, of.as_ref(), at) {
+            Ok(lines) => {
+                let _ = connection.stream.write_all(&lines);
+                return None;
+            }
+            Err(why) => Err(why),
+        },
+        Ok(Request::Choose { kind, launcher, everyone }) => {
+            let what = (kind.as_str(), launcher.as_deref());
+            openers::choose(shared, &connection.stream, asker, what, everyone)
+        }
         Ok(Request::Home { uid }) if asker == 0 => {
             // authd waits for no answer.
             bring_home(shared, uid);
@@ -5888,6 +5922,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             | Request::RunOf { .. }
             | Request::Reach { .. }
             | Request::Apps
+            | Request::Wish { .. }
             | Request::Asked { .. }
             | Request::Allow { .. },
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
@@ -6113,7 +6148,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .mode(0o700)
         .create(registry::STATE)
         .map_err(|e| util::failed(&registry::STATE, e))?;
-    let mut texts: [String; 10] = Default::default();
+    let mut texts: [String; 11] = Default::default();
     for (text, name) in texts.iter_mut().zip(registry::FILES) {
         *text = read_state(name).map_err(|e| util::failed(&state(name), e))?;
     }
@@ -6132,6 +6167,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         move_to_names(&registry);
     }
     let grants = read_grants()?;
+    let openers = openers::Kept::read()?;
     if let Ok(dir) = Dir::open(EVERYONE) {
         tidy(&dir);
     }
@@ -6164,6 +6200,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         app_data::out_of_homes(Path::new(socket), || names::in_force(app_data::MARK));
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| util::failed(&socket, e))?;
+    // Who started each client, by which a choice of the person's own is
+    // told from a program's.
+    if let Err(e) = lineage::keep(&listener) {
+        eprintln!("bundled: every choice of an app is asked about: {}", util::strip_os_error(&e));
+    }
     // Anyone may ask: it tells who asks by the connection.
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
         .map_err(|e| util::failed(&socket, e))?;
@@ -6196,6 +6237,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         in_force,
         data: Store::new(out_of_homes),
         asks: Asks::default(),
+        openers,
     });
     // Beside the answers: a home on a disk of its own may take long, and an
     // app that starts meanwhile has its own data moved first.
@@ -6868,6 +6910,7 @@ mod tests {
             in_force: true,
             data: Store::new(true),
             asks: Asks::default(),
+            openers: openers::Kept::default(),
         };
         // The runner's ends, kept open: a run whose end closed has ended.
         let mut runners = Vec::new();
@@ -6916,6 +6959,7 @@ mod tests {
             in_force: true,
             data: Store::new(true),
             asks: Asks::default(),
+            openers: openers::Kept::default(),
         };
         shared.grants().0.insert(59_001, Vec::new());
         let refused = forget_person(&shared, 59_001, 59_001);

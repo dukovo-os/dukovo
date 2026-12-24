@@ -429,19 +429,38 @@ impl Kinds {
     /// it. A type that the list has not is a kind of its group.
     #[must_use]
     pub fn opened_as(&self, name: &str) -> Vec<String> {
-        let mut types = Vec::new();
+        self.opened_as_brought(name, |_| None)
+    }
+
+    /// [`opened_as`](Kinds::opened_as) where apps bring types of their own:
+    /// `parent` gives what a type that the list has not is a kind of.
+    #[must_use]
+    pub fn opened_as_brought<'a>(
+        &'a self,
+        name: &'a str,
+        parent: impl Fn(&str) -> Option<&'a str>,
+    ) -> Vec<String> {
+        let mut types: Vec<String> = Vec::new();
         let mut next = Some(name);
         while let Some(name) = next.filter(|_| types.len() < PARENTS_MAX) {
             let kind = self.by_type(name);
-            types.push(kind.map_or(name, Kind::name).to_owned());
-            next = kind.and_then(|kind| kind.row.parent.as_deref());
+            let name = kind.map_or(name, Kind::name);
+            if types.iter().any(|before| before == name) {
+                break;
+            }
+            types.push(name.to_owned());
+            next = match kind {
+                Some(kind) => kind.row.parent.as_deref(),
+                None => parent(name),
+            };
         }
         for i in 0..types.len() {
             let group = types[i].split('/').next().filter(|group| *group != "application");
             let group = group.map(|group| format!("{group}/*"));
             types.extend(group.filter(|group| !types.contains(group)));
         }
-        if name != ANYTHING {
+        if types[0] != ANYTHING {
+            types.retain(|name| name != ANYTHING);
             types.push(ANYTHING.to_owned());
         }
         types

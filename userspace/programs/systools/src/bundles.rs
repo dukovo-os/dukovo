@@ -54,6 +54,7 @@ pub(crate) mod health;
 pub(crate) mod history;
 pub(crate) mod keyring;
 pub(crate) mod names;
+pub(crate) mod openers;
 pub(crate) mod protocol;
 pub(crate) mod python_index;
 pub(crate) mod registry;
@@ -484,7 +485,8 @@ fn new(
 /// `bundle check [FOLDER | FILE]`: what is wrong with a manifest, each on
 /// a line of its own as `FILE:LINE: why`; in a folder, also each program
 /// or icon it names that the folder lacks, and each program of a Linux
-/// bundle that is Dukovo's (ADR 0625).
+/// bundle that is Dukovo's (ADR 0625). What its apps open is compared with
+/// the system's list of types ([`openers::flaws`]).
 fn check(what: &str) -> Result<i32, Fail> {
     let (path, folder) = manifest_path(what);
     let text = read(&path)?;
@@ -501,13 +503,14 @@ fn check(what: &str) -> Result<i32, Fail> {
         }
     };
     let missing = folder.as_deref().map_or_default(|folder| missing_files(&manifest, folder));
-    for why in &missing {
+    let (wrong, odd) = openers::flaws(&manifest, file_types::system());
+    for why in missing.iter().chain(&wrong) {
         eprintln!("{}: {why}", path.display());
     }
-    for note in manifest.notes() {
+    for note in manifest.notes().into_iter().chain(odd) {
         println!("{}: note: {note}", path.display());
     }
-    if !missing.is_empty() {
+    if !missing.is_empty() || !wrong.is_empty() {
         return Ok(1);
     }
     println!(

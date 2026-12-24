@@ -18,6 +18,7 @@
 //! catalog an ID is bound to bind all its lines, so bindings are kept by
 //! the ID alone.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use super::catalogs::Kind;
@@ -47,8 +48,10 @@ pub const DEFAULTS: &str = "defaults";
 pub const WITHDRAWN: &str = "withdrawn";
 /// The name of each ID's folders, on the whole machine, kept for good.
 pub const NAMES: &str = "names";
+/// Since when each bundle has been installed, whichever version of it.
+pub const FIRST: &str = "first";
 /// The files, in the order [`Registry::read`] takes them.
-pub const FILES: [&str; 10] = [
+pub const FILES: [&str; 11] = [
     INSTALLED,
     BOUND,
     DEVELOPER_KEYS,
@@ -59,6 +62,7 @@ pub const FILES: [&str; 10] = [
     DEFAULTS,
     WITHDRAWN,
     NAMES,
+    FIRST,
 ];
 /// The most lines [`WITHDRAWN`] keeps, unless more are of versions
 /// installed or kept.
@@ -273,6 +277,11 @@ pub struct Registry {
     pub defaults: Vec<LineDefault>,
     pub withdrawn: Vec<Withdrawn>,
     pub names: Vec<Named>,
+    /// Since when each installed bundle has been there, by its place and
+    /// ID, whichever versions followed. What a release before this file
+    /// installed is here from its next update on
+    /// ([`Registry::first_installed`]).
+    first: BTreeMap<(Place, String), u64>,
 }
 
 /// Splits `line` into exactly `N` tab-separated fields.
@@ -355,7 +364,7 @@ fn installed_text(all: &[Installed]) -> String {
 
 impl Registry {
     /// Reads the files' texts, in the order of [`FILES`].
-    pub fn read(texts: &[String; 10]) -> Result<Registry, String> {
+    pub fn read(texts: &[String; 11]) -> Result<Registry, String> {
         let [
             installed,
             bound,
@@ -367,6 +376,7 @@ impl Registry {
             defaults,
             withdrawn,
             names,
+            first,
         ] = texts;
         let installed = lines(INSTALLED, installed, read_installed)?;
         let previous = lines(PREVIOUS, previous, read_installed)?;
@@ -427,6 +437,14 @@ impl Registry {
             names::check_name(name)?;
             Ok(Named { id: checked_id(id)?, name: name.into(), since: number(since)? })
         })?;
+        let mut first: BTreeMap<_, _> = lines(FIRST, first, |line| {
+            let [place, id, since] = fields(line)?;
+            Ok(((Place::parse(place)?, checked_full_id(id)?), number(since)?))
+        })?
+        .into_iter()
+        .collect();
+        // A release before this file leaves the lines of what it removes.
+        first.retain(|(place, id), _| installed.iter().any(|i| i.place == *place && i.id == *id));
         let registry = Registry {
             installed,
             bound,
@@ -438,6 +456,7 @@ impl Registry {
             defaults,
             withdrawn,
             names,
+            first,
         };
         registry.check()?;
         Ok(registry)
@@ -509,7 +528,7 @@ impl Registry {
     }
 
     /// The files' texts, in the order of [`FILES`], sorted.
-    pub fn texts(&self) -> [String; 10] {
+    pub fn texts(&self) -> [String; 11] {
         let mut bound: Vec<String> = self
             .bound
             .iter()
@@ -557,6 +576,11 @@ impl Registry {
         let mut names: Vec<String> =
             self.names.iter().map(|n| format!("{}\t{}\t{}\n", n.id, n.name, n.since)).collect();
         names.sort();
+        let first: Vec<String> = self
+            .first
+            .iter()
+            .map(|((place, id), since)| format!("{place}\t{id}\t{since}\n"))
+            .collect();
         [
             installed_text(&self.installed),
             bound.concat(),
@@ -568,12 +592,20 @@ impl Registry {
             defaults.concat(),
             withdrawn.concat(),
             names.concat(),
+            first.concat(),
         ]
     }
 
     /// The bundle `id` installed in `place`.
     pub fn installed(&self, place: Place, id: &str) -> Option<&Installed> {
         self.installed.iter().find(|i| i.place == place && i.id == id)
+    }
+
+    /// Since when a bundle of the ID of `installed` has been in its place,
+    /// with no time between when it was not.
+    pub fn first_installed(&self, installed: &Installed) -> u64 {
+        let first = self.first.get(&(installed.place, installed.id.clone()));
+        first.copied().unwrap_or(installed.when)
     }
 
     /// The key `id`, or the ID of its line, is bound to in `place`.
@@ -683,9 +715,12 @@ impl Registry {
                 since: installed.when,
             });
         }
+        let old = self.installed(installed.place, &installed.id);
+        let first = self.first_installed(old.unwrap_or(&installed));
         if let Some(old) = self.forget(installed.place, &installed.id) {
             self.previous.push(old);
         }
+        self.first.insert((installed.place, installed.id.clone()), first);
         self.installed.push(installed);
     }
 
@@ -699,8 +734,13 @@ impl Registry {
         installed: Installed,
         catalog: Option<&str>,
     ) -> Option<Installed> {
-        let old =
-            installed.id.split_once('@').and_then(|(base, _)| self.forget(installed.place, base));
+        let base = installed.id.split_once('@').map(|(base, _)| base);
+        let old = base.and_then(|base| self.installed(installed.place, base));
+        let first = old.map(|old| self.first_installed(old));
+        let old = base.and_then(|base| self.forget(installed.place, base));
+        if let Some(first) = first {
+            self.first.insert((installed.place, installed.id.clone()), first);
+        }
         self.record(installed, catalog);
         old
     }
@@ -743,6 +783,7 @@ impl Registry {
     /// replaced; its binding stays.
     pub fn forget(&mut self, place: Place, id: &str) -> Option<Installed> {
         self.forget_previous(place, id);
+        self.first.remove(&(place, id.into()));
         let at = self.installed.iter().position(|i| i.place == place && i.id == id)?;
         Some(self.installed.remove(at))
     }
@@ -1123,6 +1164,36 @@ mod tests {
         assert!(b.contains("everyone\torg.example.tea\tRW"));
         assert_eq!(again.developer_key(1000), Some(key(1)));
         assert_eq!(Registry::read(&Default::default()).unwrap(), Registry::default());
+    }
+
+    #[test]
+    fn a_bundle_is_there_since_its_first_version_and_until_it_is_removed() {
+        const NOTES: &str = "org.example.notes";
+        let since = |registry: &Registry, id: &str| {
+            registry.first_installed(registry.installed(Place::Everyone, id).unwrap())
+        };
+        let at = |id: &str, when: u64| Installed { when, ..installed(Place::Everyone, id, 1) };
+        let mut registry = Registry::default();
+        registry.record(at(NOTES, 10), None);
+        registry.record(at(NOTES, 20), None);
+        registry.roll_back(Place::Everyone, NOTES).unwrap();
+        registry.record(at(NOTES, 30), None);
+        assert_eq!(since(&registry, NOTES), 10);
+        assert_eq!(Registry::read(&registry.texts()).unwrap(), registry);
+        // Its line takes its place, and its time.
+        registry.move_to_line(at("org.example.notes@2", 40), None).unwrap();
+        assert_eq!(since(&registry, "org.example.notes@2"), 10);
+        registry.forget(Place::Everyone, "org.example.notes@2");
+        registry.record(at("org.example.notes@2", 50), None);
+        assert_eq!(since(&registry, "org.example.notes@2"), 50);
+
+        // What a release before the file installed, updated or removed.
+        let mut texts = registry.texts();
+        texts[10] = "everyone\torg.example.gone\t5\n".into();
+        let mut registry = Registry::read(&texts).unwrap();
+        assert!(registry.first.is_empty());
+        registry.record(at("org.example.notes@2", 60), None);
+        assert_eq!(since(&registry, "org.example.notes@2"), 50);
     }
 
     #[test]

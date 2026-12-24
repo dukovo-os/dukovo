@@ -172,6 +172,7 @@ impl Ask {
                     Question::Permission => ("Permission", "O: once. A: always. D: don't allow."),
                     Question::Warning => ("Warning", "O: once. A: always. D: don't allow."),
                     Question::Grant => ("Permission", "Y: yes. N: no."),
+                    Question::Opener => ("Opening files", "Y: yes. N: no."),
                 };
                 format!("{label}. {text}. {keys}")
             }
@@ -199,6 +200,7 @@ fn question_cells(cols: usize, question: Question, text: &str) -> Vec<Cell> {
             (WARNING_FG, WARNING_BG, "[warning] ", "      O: once    A: always    D: don't allow")
         }
         Question::Grant => (FG, BG, "[permission] ", "?      Y: yes    N: no"),
+        Question::Opener => (FG, BG, "[opening files] ", "?      Y: yes    N: no"),
     };
     let blank = Cell { c: ' ', fg, bg, flags: BOLD };
     let mut words = widths(label);
@@ -466,9 +468,11 @@ impl Prompts {
         if let Asking::Choose { question, .. } = self.asks[at].what {
             let chose = match (question, bytes) {
                 (_, b"\x1b" | b"\x03") => Some(Prompted::Cancelled),
-                (Question::Grant, b"y" | b"Y") => Some(Prompted::Chose(Choice::Always)),
-                (Question::Grant, b"n" | b"N") => Some(Prompted::Chose(Choice::Never)),
-                (Question::Grant, _) => None,
+                (Question::Grant | Question::Opener, _) => match bytes {
+                    b"y" | b"Y" => Some(Prompted::Chose(Choice::Always)),
+                    b"n" | b"N" => Some(Prompted::Chose(Choice::Never)),
+                    _ => None,
+                },
                 (_, b"o" | b"O") => Some(Prompted::Chose(Choice::Once)),
                 (_, b"a" | b"A") => Some(Prompted::Chose(Choice::Always)),
                 (_, b"d" | b"D") => Some(Prompted::Chose(Choice::Never)),
@@ -630,22 +634,26 @@ mod tests {
         assert_eq!((cells[1].fg, cells[1].bg), (WARNING_FG, WARNING_BG));
         let grant = text(&question(0, Question::Grant, "Give Notes: x").cells(80));
         assert!(grant.contains("Give Notes: x?      Y: yes    N: no"), "{grant}");
+        let opener = text(&question(0, Question::Opener, "Always open with Notes: x").cells(80));
+        assert!(opener.starts_with(" [opening files] Always open with Notes: x?      Y: yes"));
     }
 
     #[test]
     fn a_question_takes_only_its_keys() {
         let mut prompts = Prompts::new(Instant::now());
-        prompts.asks.push(question(1, Question::Grant, "Give Notes: x"));
         // Keys that answer nothing stay with the prompt, which stays.
-        for key in [&b"o"[..], b"a", b"d", b"\r", b"x", b"\x1b[A"] {
-            assert_eq!(prompts.key(1, key), Typed::Taken);
-            assert!(prompts.shown(1).is_some());
+        for yes_or_no in [Question::Opener, Question::Grant] {
+            prompts.asks.push(question(1, yes_or_no, "Give Notes: x"));
+            for key in [&b"o"[..], b"a", b"d", b"\r", b"x", b"\x1b[A"] {
+                assert_eq!(prompts.key(1, key), Typed::Taken);
+                assert!(prompts.shown(1).is_some());
+            }
+            assert!(prompts.clear(1));
+            assert_eq!(prompts.key(0, b"y"), Typed::NotTaken);
+            // Esc closes it (its answer goes to authd, which is not there).
+            assert_eq!(prompts.key(1, b"\x1b"), Typed::Taken);
+            assert!(prompts.shown(1).is_none());
         }
-        assert!(prompts.clear(1));
-        assert_eq!(prompts.key(0, b"y"), Typed::NotTaken);
-        // Esc closes it (its answer goes to authd, which is not there).
-        assert_eq!(prompts.key(1, b"\x1b"), Typed::Taken);
-        assert!(prompts.shown(1).is_none());
         prompts.asks.push(question(2, Question::Permission, "x"));
         assert_eq!(prompts.key(2, b"y"), Typed::Taken);
         assert!(prompts.shown(2).is_some());

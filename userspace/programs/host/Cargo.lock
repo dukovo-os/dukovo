@@ -7198,6 +7198,7 @@ dependencies = [
  "display",
  "dkv",
  "file-job",
+ "file-types",
  "file-work",
  "getrandom 0.4.3",
  "gimli",

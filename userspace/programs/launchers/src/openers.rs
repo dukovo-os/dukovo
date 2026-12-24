@@ -29,6 +29,12 @@ const KINDS_MAX: usize = 1 << 13;
 /// The most apps for one kind.
 const OPENERS_MAX: usize = 1 << 10;
 
+/// The most characters of a key.
+const KEY_MAX: usize = 100;
+
+/// The most characters of a file's name.
+const FILE_NAME_MAX: usize = 255;
+
 /// Where a file is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
@@ -86,8 +92,9 @@ pub struct Opener {
     /// Its launcher, `BUNDLE/LAUNCHER`, and a bare word for a program of
     /// the system's, which alone runs outside a sandbox.
     pub launcher: String,
-    /// Its publisher's key, as `run-of` says it; none for a program of the
-    /// system's.
+    /// The key that signed its bundle, as `run-of` says it: another
+    /// publisher's app of the same ID is another app. None for a program of
+    /// the system's.
     pub key: Option<String>,
     /// What people call it.
     pub name: String,
@@ -109,7 +116,8 @@ pub struct Openers {
     /// The kind, a media type or the scheme of a link. It is another than
     /// was asked for if an app brings the kind that a name's ending tells.
     pub kind: String,
-    /// What a person calls such a file; empty for links.
+    /// What a person calls such a file; empty for links and for a kind that
+    /// nobody knows.
     pub words: String,
     /// The apps: the one that opens it by itself, then those that name the
     /// kind, then those that name one it is a kind of.
@@ -125,12 +133,12 @@ impl Openers {
 }
 
 /// The request for the apps that open `kind`, a media type or the scheme
-/// of a link, with its newline. `ending` is that of the file's name if the
-/// system's list does not have it, for a kind that an app brings.
+/// of a link, with its newline. `name` is the file's name, by which it may
+/// be of a kind that an app brings and the system's list has not.
 #[must_use]
-pub fn request(kind: &str, ending: Option<&str>, at: At) -> String {
-    let ending = ending.map_or_else(String::new, |ending| field(ending, WORDS_MAX));
-    format!("openers\t{}\t{kind}\t{ending}\n", at.word())
+pub fn request(kind: &str, name: Option<&str>, at: At) -> String {
+    let name = name.map_or_else(String::new, |name| field(name, FILE_NAME_MAX));
+    format!("openers\t{}\t{kind}\t{name}\n", at.word())
 }
 
 /// The request for every kind that some app opens, with its newline.
@@ -170,10 +178,10 @@ pub fn write(kinds: &[Openers]) -> Vec<u8> {
             let fields = [
                 "opener",
                 &app.launcher,
+                app.key.as_deref().unwrap_or("-"),
                 if app.change { "edit" } else { "view" },
                 if app.terminal { "terminal" } else { "window" },
                 app.step.map_or("-", Step::word),
-                app.key.as_deref().unwrap_or("-"),
                 &field(&app.name, NAME_MAX),
             ];
             out += &fields.join("\t");
@@ -225,10 +233,14 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
 
 /// The app that the fields after `opener` say.
 fn opener(fields: &[&str]) -> io::Result<Opener> {
-    let [launcher, role, place, step, key, name, related @ ..] = fields else {
+    let [launcher, key, role, place, step, name, related @ ..] = fields else {
         return Err(bad("an opener line with too few fields"));
     };
     check_id(launcher).map_err(bad)?;
+    let key = if *key == "-" { None } else { Some(text(key, KEY_MAX)?) };
+    if key.is_some() != launcher.contains('/') || key.as_deref() == Some("") {
+        return Err(bad("a bundle's app has a key, and no other"));
+    }
     if related.len() > RELATED_MAX {
         return Err(bad("an app with too many related files"));
     }
@@ -246,7 +258,7 @@ fn opener(fields: &[&str]) -> io::Result<Opener> {
     };
     Ok(Opener {
         launcher: (*launcher).into(),
-        key: (*key != "-").then(|| (*key).to_owned()),
+        key,
         name: text(name, NAME_MAX)?,
         change: either(role, "edit", "view")?,
         terminal: either(place, "terminal", "window")?,
@@ -262,7 +274,7 @@ mod tests {
     fn player() -> Opener {
         Opener {
             launcher: "org.example.player/main".into(),
-            key: None,
+            key: Some("RWQkey".into()),
             name: "Player".into(),
             change: false,
             terminal: false,
@@ -318,6 +330,9 @@ mod tests {
             good.replace("\twindow\t", "\tscreen\t"),
             good.replace("\tfirst\t", "\tlast\t"),
             good.replace("org.example.player/main", "Player"),
+            good.replace("RWQkey", "-"),
+            good.replace("RWQkey", ""),
+            good.replace("org.example.player/main", "player"),
             good.replace("NAME.srt", "../secret"),
             good.replace("NAME.srt", &["."; RELATED_MAX + 1].join("\t")),
             good.replace("Player", "Play\u{1b}er"),
@@ -337,14 +352,14 @@ mod tests {
     #[test]
     fn each_request_is_one_line() {
         let asked = [
-            request("text/plain", Some("odd\nkind"), At::Desktop),
+            request("text/plain", Some("sea\n.odd"), At::Desktop),
             request("mailto", None, At::Console),
             all_request(At::Desktop),
             choose_request("text/plain", Some("nano"), false),
             choose_request("https", None, true),
         ];
         let lines = [
-            "openers\tdesktop\ttext/plain\toddkind\n",
+            "openers\tdesktop\ttext/plain\tsea.odd\n",
             "openers\tconsole\tmailto\t\n",
             "openers\tdesktop\n",
             "choose\tme\ttext/plain\tnano\n",
