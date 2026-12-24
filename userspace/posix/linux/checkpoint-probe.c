@@ -23,7 +23,10 @@
 //     checkpoint-probe write MIB
 //
 // takes MIB MiB of memory and writes one of its pages every 2 ms, which a
-// pre-dump's pages and the pages written since it show apart.
+// pre-dump's pages and the pages written since it show apart. Every 200 ms
+// it moves 256 KiB of other memory, which it never writes again, to a place
+// where nothing of it was, and says `writer: moved memory is not whole` if it
+// is not what it was.
 //
 //     checkpoint-probe hold lock|tcp|ping DIR
 //
@@ -1853,20 +1856,55 @@ static int run(int argc, char **argv) {
 	return failed != 0;
 }
 
+// Memory that moves with mremap: a part of a range of addresses that only
+// the moves use, from one part to the next, so that a place is used again
+// only after minutes.
+#define MOVED_BYTES (64 * 4096ul)
+#define MOVED_PLACES 1024ul
+static char *move_range;
+static size_t moved_to;
+
+// Takes the range, and makes the memory in its first part.
+static int start_moving(void) {
+	move_range = mmap(NULL, MOVED_BYTES * MOVED_PLACES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if(move_range == MAP_FAILED || mprotect(move_range, MOVED_BYTES, PROT_READ | PROT_WRITE) != 0)
+		return -1;
+	fill(move_range, MOVED_BYTES);
+	return 0;
+}
+
+// Checks the memory and moves it on. Says once that it is not whole, and
+// then lets it be.
+static void move_memory(void) {
+	if(moved_to == MOVED_PLACES)
+		return;
+	size_t next = (moved_to + 1) % MOVED_PLACES;
+	char *from = move_range + moved_to * MOVED_BYTES, *to = move_range + next * MOVED_BYTES;
+	long wrong = differs((const uint32_t *)from, MOVED_BYTES / 4, 0);
+	if(wrong >= 0 || mremap(from, MOVED_BYTES, MOVED_BYTES, MREMAP_MAYMOVE | MREMAP_FIXED, to) != to) {
+		say("writer: moved memory is not whole: %s, word %ld", wrong < 0 ? strerror(errno) : "changed", wrong);
+		moved_to = MOVED_PLACES;
+		return;
+	}
+	moved_to = next;
+}
+
 // Takes `mib` MiB, touches every page and goes on writing: one page every 2
-// ms, each a different one.
+// ms, each a different one, with other memory moved now and then.
 static int write_memory(const char *mib) {
 	size_t pages = (size_t)atol(mib) * 256;
 	char *memory = mmap(NULL, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if(pages == 0 || memory == MAP_FAILED) {
+	if(pages == 0 || memory == MAP_FAILED || start_moving() != 0) {
 		fprintf(stderr, "checkpoint-probe: no %s MiB of memory\n", mib);
 		return 1;
 	}
 	for(size_t page = 0; page < pages; page++)
 		memory[page * 4096] = (char)page;
 	say("writer: ready %s MiB", mib);
-	for(size_t page = 0, step = 7919 % pages;; page = (page + step) % pages) {
+	for(size_t page = 0, step = 7919 % pages, turn = 1;; page = (page + step) % pages, turn++) {
 		memory[page * 4096 + 1]++;
+		if(turn % 100 == 0)
+			move_memory();
 		sleep_ms(2);
 	}
 }

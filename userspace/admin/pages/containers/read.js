@@ -13,18 +13,21 @@ const KEPT_MS = 30_000;
 
 /**
  * `[{owner, containers}]` for each owner this session may read now. An owner
- * with no Podman has none.
+ * with no Podman has none. An owner that cannot be read has none either and
+ * carries the error as `failed`; when none can be read, the error is thrown.
  */
 export async function containersOf(cx) {
   const owners = [OWNERS.mine, ...(cx.session?.admin === true && isUnlocked() ? [OWNERS.machine] : [])];
-  return Promise.all(owners.map(async (owner) => {
+  const read = await Promise.all(owners.map(async (owner) => {
     try {
       const list = await cx.cache(owner.base, KEPT_MS, () => cx.api.get(owner.base));
       return { owner, containers: Array.isArray(list) ? list : [] };
     } catch (error) {
       // No Podman, or none for this account, is nothing to count; the page says why.
       if (error?.id === 'CTR-101' || error?.id === 'CTR-102') return { owner, containers: [] };
-      throw error;
+      return { owner, containers: [], failed: error };
     }
   }));
+  if (read.every((one) => one.failed)) throw read[0].failed;
+  return read;
 }

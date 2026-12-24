@@ -38,9 +38,10 @@ mod ras;
 pub(crate) mod sample;
 mod settings;
 mod sockets;
-mod store;
+pub(crate) mod store;
 mod warnings;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
@@ -59,6 +60,8 @@ use warnings::{Sent, Warnings};
 
 use crate::alerts::client;
 use crate::alerts::protocol::Alert;
+use crate::hardware::memory_map;
+use crate::hwinfo;
 
 use crate::args::{Arg, Args};
 use crate::util::{self, Fail, usage};
@@ -205,6 +208,22 @@ impl Said {
     }
 }
 
+/// The memory modules of this machine, none where the firmware's tables
+/// cannot be read, which is said.
+fn read_modules() -> BTreeMap<String, String> {
+    match hwinfo::read_tables() {
+        Ok(tables) => memory_map::modules(&tables),
+        Err(status) => {
+            eprintln!(
+                "<4>metricsd: cannot read the firmware's tables: {:#x}; the errors of a memory \
+                 module that was changed stay with its slot",
+                status.0
+            );
+            BTreeMap::new()
+        }
+    }
+}
+
 /// metricsd while it runs.
 struct Daemon {
     places: Places,
@@ -226,6 +245,9 @@ struct Daemon {
     bmc: bmc::Bmc,
     /// The hardware errors by day.
     ledger: ledger::Keeper,
+    /// Which memory module each slot has ([`memory_map::modules`]), once
+    /// the firmware's tables have been read.
+    modules: Option<BTreeMap<String, String>>,
     /// What is kept of the network links, and where they are read.
     links: links::Keeper,
     class_net: PathBuf,
@@ -253,12 +275,13 @@ impl Daemon {
         );
         // The line of a filesystem's filling goes on from the history.
         warnings.backfill(&places.state, unix_seconds());
-        warnings.keep_ras_in(&places.state);
+        warnings.keep_ras_in(&places.state, &places.live);
         let ledger = ledger::Keeper::new(&places.state, &places.live);
         let links = links::Keeper::new(&places.state);
         let class_net = sources.kernel.join("class/net");
         let mut daemon = Daemon {
             ledger,
+            modules: None,
             links,
             class_net,
             places,
@@ -356,8 +379,15 @@ impl Daemon {
         }
         let counts = ledger::counts(&snapshot.ras, &snapshot.topology);
         let today = ledger::days(snapshot.at, 1).pop().unwrap_or_default();
-        let boot = i64::try_from(snapshot.boot_time_ns / 1_000_000_000).unwrap_or(0);
-        match self.ledger.take(&counts, &today, boot) {
+        let boot = i64::try_from(snapshot.boot_time_ns).unwrap_or(0);
+        // The tables stay as they are until the machine starts again.
+        let has_dimms = !snapshot.ras.counts.dimms.is_empty();
+        if has_dimms && self.modules.is_none() {
+            self.modules = Some(read_modules());
+        }
+        let none = BTreeMap::new();
+        let modules = self.modules.as_ref().unwrap_or(&none);
+        match self.ledger.take(&counts, modules, &today, snapshot.at, boot) {
             Ok(()) => {
                 if Said::ends(&mut self.said.ledger) {
                     println!("metricsd: the errors by day are written again");

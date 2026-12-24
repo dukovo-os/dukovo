@@ -28,10 +28,11 @@
 //! or to stop it: a hand-over that leaves it alone shows no blank
 //! screen.
 //!
-//! A monitor's serial number is not here. These words are for everyone
+//! A monitor's serial number is not in them. These words are for everyone
 //! on the machine to read and to put in a report as they are; the
 //! holder of the screens, which tells one monitor from its twin by that
-//! number, reads it with INFO.
+//! number, reads it with INFO. The administrator reads the serial numbers
+//! apart ([`Layer::describe_serials`]).
 
 use core::alloc::Allocator;
 use core::fmt::{self, Write};
@@ -93,6 +94,28 @@ where
             }
         });
         result
+    }
+
+    /// Writes the serial numbers the monitors plugged in give, one a line,
+    /// as a number and as text: what reportd(8) holds the texts of a report
+    /// and a hardware profile against.
+    ///
+    /// # Errors
+    ///
+    /// `out`'s.
+    pub fn describe_serials(&self, out: &mut dyn Write) -> fmt::Result {
+        for (screen, more) in self.screens.iter().zip(self.screen_more.iter()) {
+            if !screen.plugged {
+                continue;
+            }
+            if more.monitor.serial != 0 {
+                writeln!(out, "{}", more.monitor.serial)?;
+            }
+            if more.monitor.serial_text[0] != 0 {
+                writeln!(out, "{}", Name(&more.monitor.serial_text))?;
+            }
+        }
+        Ok(())
     }
 
     fn describe_front(&self, out: &mut dyn Write) -> fmt::Result {

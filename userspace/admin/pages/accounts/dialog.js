@@ -83,6 +83,8 @@ export function openForm(view, {
   });
   dialog.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    // A second press or Enter while the change runs would run it twice.
+    if (working) return;
     fill(errors);
     if (answer && answer.value.trim() !== typed) {
       showError(answerSlot, { title: `Type ${typed} exactly as it is written`, detail: 'The name is typed so that this is not done by a slip.' }, answer);

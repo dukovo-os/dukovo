@@ -20,7 +20,9 @@
 //!
 //! An MTU tried for 10 seconds must be 9000 again after them, a card's
 //! light blinks when asked, and once the bond is removed its ports are
-//! cards of their own, each with its own MAC address.
+//! cards of their own, each with its own MAC address. A bond made and taken
+//! away twenty times over, more than there are places for interfaces, finds
+//! its place again each time, with nothing counted yet.
 
 use super::super::*;
 
@@ -29,7 +31,7 @@ const CMDLINE: &str = "console-sign-in=off";
 
 pub const CASE: Case = Case {
     name: "network-bond",
-    about: "two machines joined by two cables, a with virtio cards and b with igb ones: network(8) bonds them with LACP, jumbo frames, a VLAN and LLDP; both ports agree, each machine hears the other's cards, 9000-byte packets pass unsplit, iperf3 goes on while one cable is out and b leaves its port by LACP alone, files arrive whole, a tried MTU is undone, a light blinks and the bond's ports are cards again once it is removed (ADRs 0675-0678)",
+    about: "two machines joined by two cables, a with virtio cards and b with igb ones: network(8) bonds them with LACP, jumbo frames, a VLAN and LLDP; both ports agree, each machine hears the other's cards, 9000-byte packets pass unsplit, iperf3 goes on while one cable is out and b leaves its port by LACP alone, files arrive whole, a tried MTU is undone, a light blinks, the bond's ports are cards again once it is removed, and a bond made and removed twenty times finds a place each time (ADRs 0675-0678)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: CMDLINE,
@@ -114,6 +116,13 @@ const TRIED: &str = "clear; mtu() { cat /kernel/class/net/bond0/mtu; }; \
     echo \"left $(ls /kernel/class/net | grep -c bond)\"; \
     echo \"cards $(cat /kernel/class/net/net[01]/address | tr '\\n' ' ')\"";
 
+/// A bond made and taken away twenty times, then what the last one counted.
+const AGAIN: &str = "clear; n=0; for i in $(seq 1 20); do \
+    ip link add bond9 type bond && ip link delete bond9 && n=$((n+1)); done; \
+    echo \"again $n\"; ip link add bond9 type bond; \
+    echo \"counted $(cat /kernel/class/net/bond9/statistics/rx_packets)\"; \
+    ip link delete bond9";
+
 /// Waits up to `seconds` until the screen shows `needles`.
 fn shows_within(vm: &mut Vm, needles: &[&str], seconds: u64) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
@@ -180,6 +189,8 @@ fn network_bond(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &["tried 4000", "back 9000", "left 0", "cards 52:54:00:12:34:c0 52:54:00:12:34:c1"],
         90,
     )?;
+    answer_prompt(b, "#", AGAIN)?;
+    shows_within(b, &["again 20", "counted 0"], 60)?;
     if [vm.log(), vm.peer()?.log()].iter().any(|log| log.contains("Radix panic")) {
         return Err("a kernel panicked".into());
     }

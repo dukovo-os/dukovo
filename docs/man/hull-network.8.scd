@@ -82,11 +82,17 @@ neighbours are, and not through the machine. See LAN NETWORKS.
 	  names carries the traffic. The network's routes are then set on the
 	  place.
 	- Each port of *port_mappings* is published once: one publication for
-	  each port of a range and each protocol, on the address in *host_ip*
-	  or, for none or all zeros, on all the machine's. Where every network
+	  each port of a range and each protocol, on the address in *host_ip*,
+	  on all the machine's for none, and on all of one family for *0.0.0.0*
+	  or *::*. One port may be published on several addresses, each
+	  counting as one publication. Where every network
 	  is a LAN network, nothing is published and nothing is said, as
 	  netavark publishes through a bridge network alone: the container is
-	  reached at its own address.
+	  reached at its own address. Where every network inside the machine is
+	  *internal*, nothing is published either, as such a network has no way
+	  in from outside, and the standard error says so; the container runs.
+	  *setup* for a network that is not internal, as *podman network
+	  connect* asks, publishes them then.
 	- For each network with DNS enabled, the container's line is put in
 	  the name server's file, and *hull-dns*(8) is told to read it, or
 	  started if it is not running.
@@ -100,7 +106,8 @@ neighbours are, and not through the machine. See LAN NETWORKS.
 	for a space publishes 64 and each port of a range counts.
 
 *teardown* _netns_
-	Unpublishes the container's ports, takes it off its segments, and
+	Unpublishes the container's ports, unless it stays on a network inside
+	the machine that is not internal, takes it off its segments, and
 	removes its lines from the name servers' files, which are read again. The
 	places are taken off only for the places that *setup* made: the same
 	segment and interface name, and an address Podman gives, so that a space
@@ -113,7 +120,8 @@ neighbours are, and not through the machine. See LAN NETWORKS.
 	Makes the comma separated _list_ the servers the network's name server
 	asks about names it does not hold, in the file of _network_, and has
 	the name server read it. A network with no container on it has no file
-	and keeps nothing.
+	and keeps nothing. A server inside one of the network's own subnets
+	is refused.
 
 *--version*
 	Writes the program's name and version on one line, which *podman info*
@@ -158,7 +166,9 @@ The options of a bridge network, given with *-o* as netavark takes them:
 	The only mode.
 
 *internal* (Podman's *--internal*) is given to the segment: its members
-reach no network beyond it.
+reach no network beyond it, and no published port comes in through it. For
+a container on internal networks alone, their name servers answer for no
+name the networks do not hold (*hull-dns*(8)).
 
 The routes of *podman network create --route* _DEST_,_GATEWAY_[,_METRIC_]
 are set on each place of the network, at most 16. Each is a unicast route
@@ -258,6 +268,11 @@ The modes *passthru* and *l3s*
 
 *internal* on a LAN network
 	A LAN network is reached on the LAN.
+
+A DNS server inside one of the container's own networks inside the
+machine, on a network with DNS
+	The name server asks from the machine's network, where that address is
+	not the container's network's. Without DNS the container asks it itself.
 
 The *dhcp* address assignment on a bridge or ipvlan network or with a subnet, and *none*
 	Only a macvlan network has a MAC address of its own for a server to

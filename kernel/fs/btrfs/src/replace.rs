@@ -93,7 +93,7 @@ pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<S
 }
 
 /// The size the device item of disk `devid` gives it.
-fn total_bytes(volume: &Volume, devid: u64) -> Result<u64> {
+pub(crate) fn total_bytes(volume: &Volume, devid: u64) -> Result<u64> {
     let key = Key::new(DEV_ITEMS, item::DEV_ITEM, devid);
     let cursor = Cursor::seek(volume, &volume.chunk_root(), &key)?;
     match cursor.get() {

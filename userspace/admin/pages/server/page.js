@@ -13,8 +13,9 @@
 
 import { fill, h } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
+import { stable } from '../../lib/redraw.js';
 import { askToUnlock, isUnlocked } from '../../unlock.js';
-import { headButtons, makeFacts } from './header.js';
+import { factsOf, headButtons, makeFacts } from './header.js';
 import {
   energyPath, fanSeries, powerPath, rangeOf, sparksPath, supplySeries, temperaturePath,
 } from './metrics-model.js';
@@ -75,8 +76,11 @@ export async function show(view) {
   };
 
   view.head({ title: 'Server', commands: true });
+  // A read that fails says so here, apart from what an action says.
+  const unread = h('div', {});
+  let failed = false;
   const host = h('div', { class: 'sv' });
-  view.main.append(host, say);
+  view.main.append(unread, host, say);
 
   let cards = null;
   let power = null;
@@ -85,6 +89,7 @@ export async function show(view) {
   let controller = null;
   let events = null;
   let headKey = null;
+  let setFacts = null;
 
   function head() {
     const pill = healthOf(data.server);
@@ -117,12 +122,16 @@ export async function show(view) {
     const inventory = make.inventory(ctx);
     cards = [chassis, power, cooling, events, controller, accounts, inventory].filter(Boolean);
     const wide = (card) => { card.element.classList.add('sv-wide'); return card.element; };
+    const facts = h('div', { class: 'sv-facts' });
+    setFacts = stable(facts);
     fill(host,
-      h('div', { class: 'sv-facts' }),
+      facts,
       wide(chassis), wide(power), wide(cooling), wide(events), controller.element, accounts?.element, wide(inventory));
   }
 
   function drawAll() {
+    // Nothing is said of the machine before it has been read once.
+    if (data.server === null) return;
     if (!hasBmc(data.server)) {
       fill(host, h('div', { class: 'card' }, h('h2', {}, 'No BMC'), h('p', {}, 'This machine has no baseboard management controller that Dukovo reaches, so there is nothing to show here.')));
       cards = null;
@@ -135,7 +144,8 @@ export async function show(view) {
       }
       build();
     }
-    host.querySelector('.sv-facts').replaceChildren(makeFacts(ctx));
+    const rows = factsOf(ctx);
+    setFacts([rows], () => makeFacts(ctx, rows));
     head();
     for (const card of cards) card.draw();
   }
@@ -146,8 +156,16 @@ export async function show(view) {
     const [server, firmware] = await Promise.allSettled([view.api.get(READS.server), view.api.get(READS.firmware)]);
     if (mine !== latest.server || view.signal.aborted) return;
     if (server.status === 'rejected') {
-      if (data.server === null) view.problem(server.reason, {});
+      // What is drawn stays; only a machine that was never read has nothing to show, and that is said once.
+      if (data.server === null && !failed) {
+        failed = true;
+        view.problem(server.reason, { slot: unread, retry: refresh, buttons: [h('button', { class: 'btn small', type: 'button', onclick: again }, 'Try again')] });
+      }
       return;
+    }
+    if (failed) {
+      failed = false;
+      fill(unread);
     }
     data.server = server.value;
     if (firmware.status === 'fulfilled') data.firmware = firmware.value;
@@ -229,31 +247,36 @@ export async function show(view) {
   }
 
   ctx.restartInto = restartInto;
-  await readServer();
-  if (data.server !== null) {
-    if (admin && isUnlocked()) await readAdmin(false);
-    if (hasBmc(data.server)) await loadCards();
-    drawAll();
-    if (hasBmc(data.server)) {
-      await readSeries(['power', 'temps', 'sparks']);
-      if (!view.signal.aborted) drawAll();
+
+  /** Reads the machine and draws it; the first answer brings the cards, the BMC's own reads and the series with it. */
+  async function refresh() {
+    const first = data.server === null;
+    await readServer();
+    if (data.server === null || view.signal.aborted) return;
+    if (first) {
+      if (admin && isUnlocked()) await readAdmin(false);
+      if (hasBmc(data.server)) await loadCards();
+      drawAll();
+    } else if (admin && !isUnlocked() && data.users !== null) {
+      await readAdmin(false);
     }
+    await readSeries(['power', 'temps', 'sparks']);
+    if (!view.signal.aborted) drawAll();
   }
+
+  function again() {
+    failed = false;
+    fill(unread);
+    return refresh();
+  }
+
+  await refresh();
 
   view.on('unlock', async () => {
     if (await readAdmin(false)) drawAll();
   });
-  view.on('online', async () => {
-    await readServer();
-    await readSeries(['power', 'temps', 'sparks']);
-    drawAll();
-  });
-  view.every(MINUTE_MS, async () => {
-    await readServer();
-    if (admin && !isUnlocked() && data.users !== null) await readAdmin(false);
-    await readSeries(['power', 'temps', 'sparks']);
-    if (!view.signal.aborted) drawAll();
-  });
+  view.on('online', refresh);
+  view.every(MINUTE_MS, refresh);
   view.on('power', async (event) => {
     if (event?.shutdown) (await ctx.pending()).set(event.shutdown);
   });

@@ -53,11 +53,12 @@ through the process's own system calls.
   personality, scheduling, IO priority, affinity, `memory.jit` and oom
   score adjustment; close-on-exec bits; the seccomp filters its threads
   use, each once; and SysV semaphore undo entries. A **thread record** has
-  its number and name, registers, extended state in XSAVE's standard form
-  with its component mask, which kind of frame it parked with, the call it
-  runs again and the end that call keeps, signal mask and pending signals,
-  alternate stack, robust list, child-thread addresses and its seccomp
-  chain by index.
+  its number and name, the CPUs it asked for (on a machine that has none of
+  them it runs on any its domain has), registers, extended state in XSAVE's
+  standard form with its component mask, which kind of frame it parked with,
+  the call it runs again and the end that call keeps, signal mask and
+  pending signals, alternate stack, robust list, child-thread addresses and
+  its seccomp chain by index.
 - **Every state type is saved by destructuring all of its fields**, so a
   field added later breaks the build until it is saved or named as left
   out. Left out, with the reason: `LinuxProcess::installing`, a lock and not

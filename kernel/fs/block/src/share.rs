@@ -61,11 +61,22 @@ impl Rate {
     }
 }
 
-/// The most domains a disk keeps shares for at once, each at one rank of
-/// urgency; requests beyond them go as if no weight were set.
-pub const SHARES: usize = 32;
+/// The most shares a disk keeps at once, one for each domain at one rank
+/// of urgency; a request of a domain past them counts as one of the domain
+/// above it that has one.
+pub const SHARES: usize = 64;
 
-/// The weight a domain has by default.
+/// How deep a service's or a person's own domain is: `services/NAME`,
+/// `people/NAME`.
+const OWN_LEVEL: usize = 2;
+
+/// How many of [`SHARES`] the domains deeper than [`OWN_LEVEL`] leave
+/// alone, so that whoever divides a domain into many takes no other's
+/// place.
+const OWN_KEPT: usize = 32;
+
+/// The weight a domain has by default, and that of a domain's own requests
+/// against those of the domains below it.
 pub const WEIGHT_DEFAULT: u64 = 100;
 
 /// The virtual time a cost of 1 takes at a weight of 1, and at any other
@@ -81,39 +92,55 @@ const REBASE: u64 = 1 << 62;
 /// One domain's share of a disk, at one rank.
 #[derive(Clone, Copy, Debug, Default)]
 struct Share {
-    /// Whether it is a domain's.
-    used: bool,
     /// The domain's number.
     domain: u32,
     /// The rank of urgency of its requests: lower goes first.
     rank: u8,
-    /// Its weight, flattened along the domain tree.
+    /// How deep it is below the root, 0.
+    level: usize,
+    /// The place of the share of the domain above it: none for the root.
+    above: Option<usize>,
+    /// Its weight among the domains beside it.
     weight: u64,
-    /// Its virtual time: where its next request starts, as what it has
-    /// had of the disk over its weight.
+    /// Its virtual time: where the next request of it or of a domain below
+    /// it starts, as what they have had of the disk over its weight.
     vtime: u64,
-    /// Its requests waiting to go.
+    /// The virtual time its own requests and the domains right below it
+    /// share by: that of the last of them to go.
+    clock: u64,
+    /// The virtual time of its own requests, on its `clock`.
+    own_vtime: u64,
+    /// Its own requests waiting to go.
+    own_waiting: u32,
+    /// The requests waiting to go of it and the domains below it.
     waiting: u32,
-    /// Its requests gone and not yet done.
+    /// The requests gone and not yet done of it and the domains below it.
     in_flight: u32,
 }
 
 impl Share {
-    /// Whether none of its requests waits or is on the disk.
+    /// Whether no request of it or of a domain below it waits or is on the
+    /// disk.
     const fn idle(&self) -> bool {
         self.waiting == 0 && self.in_flight == 0
     }
 }
 
 /// A disk's shares between the domains whose requests wait for it or are
-/// on it: start-time fair queuing over virtual time. While more requests
-/// wait than the disk has room for (`depth`), the next to go is that of
-/// the most urgent rank and, among those, of the domain whose virtual
-/// time is least; each request moves its domain's virtual time on by its
-/// cost over its weight. So domains that keep the disk busy share it in
-/// proportion to their weights.
+/// on it: start-time fair queuing over virtual time, level by level down
+/// the domains' tree. While more requests wait than the disk has room for
+/// (`depth`), the next to go is of the most urgent rank and, among those,
+/// is found from the root down: of the domains below one parent, and the
+/// parent's own requests, which together count as one child of the default
+/// weight, the one whose virtual time is least. The request moves the
+/// virtual time of its domain, and of each above it, on by its cost over
+/// that domain's weight. So domains that keep the disk busy share it with
+/// those beside them in proportion to their weights, as they share the
+/// CPUs, and what the domains below one have between them is that one's
+/// share, however many they are and whatever they weigh: whoever may
+/// divide a domain gains nothing by it over anyone else (ADR 0630).
 ///
-/// The disk's own virtual time is that of the last request to go. A
+/// Each level's virtual time is that of the last request to go there. A
 /// domain none of whose requests waited starts its next from there, or
 /// from its own if that is later: a pause earns it no credit, and a
 /// domain that has had more than its share is not let off. Shares stay
@@ -122,16 +149,14 @@ impl Share {
 /// as no domain then waits for any other.
 #[derive(Debug)]
 pub struct Shares {
-    /// [`SHARES`] of them, on the heap: a disk's queue holds its shares,
-    /// and kept in place they made every driver's frame that builds a
-    /// queue a kilobyte larger (ADR 0058).
+    /// At most [`SHARES`] of them, on the heap: a disk's queue holds its
+    /// shares, and kept in place they made every driver's frame that
+    /// builds a queue a kilobyte larger (ADR 0058).
     shares: KVec<Share>,
     /// Requests gone and not yet done.
     in_flight: u32,
     /// The most requests on the disk at once while domains share it.
     depth: u32,
-    /// The disk's virtual time.
-    clock: u64,
 }
 
 /// A request's place in a disk's [`Shares`], from [`Shares::arrive`]: it
@@ -146,10 +171,7 @@ impl Shares {
     pub fn new(depth: u32) -> Option<Shares> {
         let mut shares = KVec::new_in(mem::alloc());
         shares.try_reserve_exact(SHARES).ok()?;
-        for _ in 0..SHARES {
-            shares.push_within_capacity(Share::default()).ok()?;
-        }
-        Some(Shares { shares, in_flight: 0, depth: depth.max(1), clock: 0 })
+        Some(Shares { shares, in_flight: 0, depth: depth.max(1) })
     }
 
     /// The cost of a request of `pages` pages: its pages, and a charge for
@@ -160,44 +182,115 @@ impl Shares {
         pages + if seeks { 16 } else { 2 }
     }
 
-    /// A request of `domain` at `rank`, with its domain's
-    /// flattened `weight`, comes to wait: its ticket, or `None` when
-    /// [`SHARES`] domains' shares are in use, and it goes as if no weight
+    /// A request at `rank` of the domain at the end of `path`, the number
+    /// and the weight of each domain from the root down to it, comes to
+    /// wait: its ticket. Without a share for that domain, as [`SHARES`]
+    /// are in use, it counts as a request of the last on the way that has
+    /// one; `None` when not even the root has, and it goes as if no weight
     /// were set.
-    pub fn arrive(&mut self, domain: u32, rank: u8, weight: u64) -> Option<Ticket> {
-        let index =
-            match self.shares.iter().position(|s| s.used && s.domain == domain && s.rank == rank) {
-                Some(index) => index,
-                None => {
-                    // A free share, or one idle whose domain has had no more
-                    // than its share, which forgetting changes nothing for.
-                    let clock = self.clock;
-                    let index = self.shares.iter().position(|s| !s.used).or_else(|| {
-                        self.shares.iter().position(|s| s.idle() && s.vtime <= clock)
-                    })?;
-                    self.shares[index] =
-                        Share { used: true, domain, rank, vtime: clock, ..Share::default() };
-                    index
-                }
-            };
-        let share = &mut self.shares[index];
-        if share.waiting == 0 {
-            share.vtime = share.vtime.max(self.clock);
+    pub fn arrive(
+        &mut self,
+        path: impl IntoIterator<Item = (u32, u64)>,
+        rank: u8,
+    ) -> Option<Ticket> {
+        let mut at = None;
+        for (level, (domain, weight)) in path.into_iter().enumerate() {
+            let Some(index) = self.share_of(domain, rank, level, at) else { break };
+            self.shares[index].weight = weight.max(1);
+            at = Some(index);
         }
-        share.waiting += 1;
-        share.weight = weight.max(1);
+        let index = at?;
+        let share = &mut self.shares[index];
+        if share.own_waiting == 0 {
+            share.own_vtime = share.own_vtime.max(share.clock);
+        }
+        share.own_waiting += 1;
+        self.each_up(index, |share, clock| {
+            if share.waiting == 0 {
+                share.vtime = share.vtime.max(clock);
+            }
+            share.waiting += 1;
+        });
         Some(Ticket(index))
     }
 
-    /// The share whose request goes next: of the most urgent rank that
-    /// waits, the least virtual time, the first in the table on a tie.
+    /// The place of the share of `domain` at `rank`, made if it has none:
+    /// `level` deep, below the one at `above`.
+    fn share_of(
+        &mut self,
+        domain: u32,
+        rank: u8,
+        level: usize,
+        above: Option<usize>,
+    ) -> Option<usize> {
+        if let Some(index) = self.shares.iter().position(|s| s.domain == domain && s.rank == rank) {
+            return Some(index);
+        }
+        let vtime = above.map_or(0, |above| self.shares[above].clock);
+        let share = Share { domain, rank, level, above, vtime, ..Share::default() };
+        let deep = self.shares.iter().filter(|s| s.level > OWN_LEVEL).count();
+        let kept_out = level > OWN_LEVEL && deep >= SHARES - OWN_KEPT;
+        if !kept_out
+            && self.shares.len() < SHARES
+            && self.shares.push_within_capacity(share).is_ok()
+        {
+            return Some(self.shares.len() - 1);
+        }
+        let index = (0..self.shares.len()).find(|&index| {
+            Some(index) != above
+                && !(kept_out && self.shares[index].level <= OWN_LEVEL)
+                && self.forgettable(index)
+        })?;
+        self.shares[index] = share;
+        Some(index)
+    }
+
+    /// Whether forgetting the share at `index` changes nothing: it is
+    /// idle, no share is below it, and neither it nor its own requests
+    /// have had more than their part.
+    fn forgettable(&self, index: usize) -> bool {
+        let share = &self.shares[index];
+        let clock = share.above.map_or(u64::MAX, |above| self.shares[above].clock);
+        share.idle()
+            && share.vtime <= clock
+            && share.own_vtime <= share.clock
+            && self.shares.iter().all(|other| other.above != Some(index))
+    }
+
+    /// Runs `f` on the share at `index` and each above it, nearest first,
+    /// with the virtual time of the level it is on.
+    fn each_up(&mut self, index: usize, mut f: impl FnMut(&mut Share, u64)) {
+        let mut at = Some(index);
+        while let Some(index) = at {
+            at = self.shares[index].above;
+            let clock = at.map_or(0, |above| self.shares[above].clock);
+            f(&mut self.shares[index], clock);
+        }
+    }
+
+    /// The share whose own request goes next: from the root's share at the
+    /// most urgent rank that waits, down to the least virtual time at each
+    /// level, a domain's own requests before those below it on a tie, and
+    /// the first in the table before the others.
     fn next(&self) -> Option<usize> {
-        self.shares
-            .iter()
-            .enumerate()
-            .filter(|(_, share)| share.waiting > 0)
-            .min_by_key(|(index, share)| (share.rank, share.vtime, *index))
-            .map(|(index, _)| index)
+        let waits = |share: &&Share| share.waiting > 0;
+        let rank = self.shares.iter().filter(waits).map(|share| share.rank).min()?;
+        let mut at = self.shares.iter().position(|s| s.rank == rank && s.above.is_none())?;
+        loop {
+            let below = (0..self.shares.len())
+                .filter(|&index| {
+                    let share = &self.shares[index];
+                    share.above == Some(at) && share.waiting > 0
+                })
+                .min_by_key(|&index| (self.shares[index].vtime, index));
+            let own = &self.shares[at];
+            match below {
+                Some(below) if own.own_waiting == 0 || self.shares[below].vtime < own.own_vtime => {
+                    at = below;
+                }
+                _ => return Some(at),
+            }
+        }
     }
 
     /// Whether the request of `ticket` goes now: the disk has room for it
@@ -210,61 +303,79 @@ impl Shares {
     /// Whether the next request that waits, whichever it is, may go now.
     #[must_use]
     pub fn next_may_go(&self) -> bool {
-        self.in_flight < self.depth && self.next().is_some()
+        self.in_flight < self.depth && self.waiting()
     }
 
     /// The request of `ticket` goes, at `cost` ([`Shares::cost`]).
     pub fn go(&mut self, ticket: Ticket, cost: u64) {
+        let time = cost.saturating_mul(TIME_PER_COST);
         let share = &mut self.shares[ticket.0];
-        debug_assert!(share.waiting > 0);
-        share.waiting -= 1;
-        share.in_flight += 1;
-        self.clock = self.clock.max(share.vtime);
-        share.vtime = share.vtime.saturating_add(cost.saturating_mul(TIME_PER_COST) / share.weight);
-        self.in_flight += 1;
-        if self.clock > REBASE {
-            self.rebase();
+        debug_assert!(share.own_waiting > 0);
+        share.own_waiting -= 1;
+        let mut started = share.own_vtime;
+        share.own_vtime = share.own_vtime.saturating_add(time / WEIGHT_DEFAULT);
+        let mut at = Some(ticket.0);
+        while let Some(index) = at {
+            let share = &mut self.shares[index];
+            share.clock = share.clock.max(started);
+            share.waiting -= 1;
+            share.in_flight += 1;
+            started = share.vtime;
+            share.vtime = share.vtime.saturating_add(time / share.weight);
+            at = share.above;
+            if share.clock > REBASE {
+                self.rebase(index);
+            }
         }
+        self.in_flight += 1;
     }
 
-    /// Moves every virtual time back by the same amount, the least of
-    /// them, which keeps their order. A share none of whose requests wait
-    /// starts its next from the disk's time at the earliest, so it is
-    /// moved there first.
-    fn rebase(&mut self) {
-        let clock = self.clock;
-        for share in self.shares.iter_mut().filter(|s| s.used && s.waiting == 0) {
-            share.vtime = share.vtime.max(clock);
+    /// Moves every virtual time of the level below the share at `index`
+    /// back by the same amount, the least of them, which keeps their
+    /// order. A share none of whose requests wait starts its next from the
+    /// level's time at the earliest, so it is moved there first.
+    fn rebase(&mut self, index: usize) {
+        let own = &mut self.shares[index];
+        let clock = own.clock;
+        if own.own_waiting == 0 {
+            own.own_vtime = own.own_vtime.max(clock);
         }
-        let least = self.shares.iter().filter(|s| s.used).map(|s| s.vtime).fold(clock, u64::min);
-        for share in self.shares.iter_mut().filter(|s| s.used) {
+        let mut least = clock.min(own.own_vtime);
+        for share in self.shares.iter_mut().filter(|s| s.above == Some(index)) {
+            if share.waiting == 0 {
+                share.vtime = share.vtime.max(clock);
+            }
+            least = least.min(share.vtime);
+        }
+        for share in self.shares.iter_mut().filter(|s| s.above == Some(index)) {
             share.vtime -= least;
         }
-        self.clock -= least;
+        let own = &mut self.shares[index];
+        own.own_vtime -= least;
+        own.clock -= least;
     }
 
     /// The request of `ticket` gave up waiting before it went.
     pub fn leave(&mut self, ticket: Ticket) {
         let share = &mut self.shares[ticket.0];
-        debug_assert!(share.waiting > 0);
-        share.waiting -= 1;
+        debug_assert!(share.own_waiting > 0);
+        share.own_waiting -= 1;
+        self.each_up(ticket.0, |share, _| share.waiting -= 1);
         self.forget_if_idle();
     }
 
     /// The request of `ticket`, gone, is done.
     pub fn done(&mut self, ticket: Ticket) {
-        let share = &mut self.shares[ticket.0];
-        debug_assert!(share.in_flight > 0);
-        share.in_flight -= 1;
+        debug_assert!(self.shares[ticket.0].in_flight > 0);
+        self.each_up(ticket.0, |share, _| share.in_flight -= 1);
         self.in_flight -= 1;
         self.forget_if_idle();
     }
 
     /// Forgets every share once the disk is idle.
     fn forget_if_idle(&mut self) {
-        if self.in_flight == 0 && self.shares.iter().all(Share::idle) {
-            self.shares.fill(Share::default());
-            self.clock = 0;
+        if self.in_flight == 0 && !self.waiting() {
+            self.shares.clear();
         }
     }
 
@@ -343,31 +454,37 @@ mod tests {
         assert!(taken[0].abs_diff(taken[1]) <= 2 * 65_536, "{taken:?}");
     }
 
-    /// Runs domains that each keep four requests waiting on a disk of
-    /// `depth`, which finishes its oldest request whenever it is full,
-    /// for `requests` requests in all: how many went for each.
-    fn share_out(weights: &[u64], depth: u32, requests: usize) -> Vec<usize> {
+    /// The path of `domain` right below the root.
+    fn below_root(domain: u32, weight: u64) -> [(u32, u64); 2] {
+        [(0, WEIGHT_DEFAULT), (domain, weight)]
+    }
+
+    /// Runs domains, each named by its path, that each keep four requests
+    /// waiting on a disk of `depth`, which finishes its oldest request
+    /// whenever it is full, for `requests` requests in all: how many went
+    /// for each.
+    fn share_out(paths: &[&[(u32, u64)]], depth: u32, requests: usize) -> Vec<usize> {
         let mut shares = Shares::new(depth).unwrap();
-        let domain = |who: usize| u32::try_from(who).unwrap() + 1;
         // A domain's requests share its ticket.
-        let tickets: Vec<Ticket> = (0..weights.len())
-            .map(|who| {
-                let ticket = shares.arrive(domain(who), 4, weights[who]).unwrap();
+        let tickets: Vec<Ticket> = paths
+            .iter()
+            .map(|path| {
+                let ticket = shares.arrive(path.iter().copied(), 4).unwrap();
                 for _ in 1..4 {
-                    assert_eq!(shares.arrive(domain(who), 4, weights[who]), Some(ticket));
+                    assert_eq!(shares.arrive(path.iter().copied(), 4), Some(ticket));
                 }
                 ticket
             })
             .collect();
-        let mut went = vec![0; weights.len()];
+        let mut went = vec![0; paths.len()];
         let mut on_disk = std::collections::VecDeque::new();
         for _ in 0..requests {
             if on_disk.len() == depth as usize {
                 let who: usize = on_disk.pop_front().unwrap();
                 shares.done(tickets[who]);
-                assert_eq!(shares.arrive(domain(who), 4, weights[who]), Some(tickets[who]));
+                assert_eq!(shares.arrive(paths[who].iter().copied(), 4), Some(tickets[who]));
             }
-            let who = (0..weights.len())
+            let who = (0..paths.len())
                 .find(|&who| shares.may_go(tickets[who]))
                 .expect("one request may always go");
             shares.go(tickets[who], Shares::cost(16, false));
@@ -377,29 +494,64 @@ mod tests {
         went
     }
 
+    /// Whether `went`, of `requests`, is near the parts of a hundred
+    /// `parts`.
+    fn near(went: &[usize], requests: usize, parts: &[usize]) -> bool {
+        went.iter().zip(parts).all(|(&went, &part)| (went * 100 / requests).abs_diff(part) <= 1)
+    }
+
     #[test]
     fn busy_domains_share_the_disk_by_weight() {
-        let went = share_out(&[100, 400], 4, 10_000);
-        let ratio = went[1] as f64 / went[0] as f64;
-        assert!((3.8..4.2).contains(&ratio), "{went:?}");
-        let went = share_out(&[100, 100, 200], 8, 12_000);
-        assert!(went[0].abs_diff(went[1]) < 100, "{went:?}");
-        let ratio = went[2] as f64 / went[0] as f64;
-        assert!((1.9..2.1).contains(&ratio), "{went:?}");
+        let went = share_out(&[&below_root(1, 100), &below_root(2, 400)], 4, 10_000);
+        assert!(near(&went, 10_000, &[20, 80]), "{went:?}");
+        let three = [&below_root(1, 100)[..], &below_root(2, 100), &below_root(3, 200)];
+        let went = share_out(&three, 8, 12_000);
+        assert!(near(&went, 12_000, &[25, 25, 50]), "{went:?}");
         // One domain alone has the whole disk.
-        assert_eq!(share_out(&[1], 4, 1000), vec![1000]);
+        assert_eq!(share_out(&[&below_root(1, 1)], 4, 1000), vec![1000]);
+    }
+
+    /// What is below one domain has that one's share between it, whatever
+    /// weights it gives itself and however deep.
+    #[test]
+    fn dividing_a_domain_takes_nothing_from_those_beside_it() {
+        let (services, people) = ((1, 100), (2, 100));
+        let web = [(0, 100), services, (10, 100)];
+        let alice = [(0, 100), people, (20, 100)];
+        let bob = [(0, 100), people, (21, 100)];
+        let went = share_out(&[&web, &alice, &bob], 4, 10_000);
+        assert!(near(&went, 10_000, &[50, 25, 25]), "{went:?}");
+        // The same with alice's requests from below, at the most a weight
+        // may be, two levels of it and two domains at once.
+        let heavy = [(0, 100), people, (20, 100), (30, 10_000), (31, 10_000)];
+        let beside = [(0, 100), people, (20, 100), (32, 10_000)];
+        let went = share_out(&[&web, &heavy, &beside, &bob], 4, 10_000);
+        assert!(near(&went, 10_000, &[50, 12, 12, 25]), "{went:?}");
+        // Her own requests are one child of hers, of the default weight.
+        let below = [(0, 100), people, (20, 100), (32, 300)];
+        let went = share_out(&[&alice, &below], 4, 10_000);
+        assert!(near(&went, 10_000, &[25, 75]), "{went:?}");
+    }
+
+    #[test]
+    fn a_heavy_service_keeps_its_weight_against_the_others() {
+        let service = |domain, weight| [(0, 100), (1, 100), (domain, weight)];
+        // A container of a light one's does not lift it either.
+        let within = [(0, 100), (1, 100), (11, 100), (12, 10_000)];
+        let went = share_out(&[&service(10, 1000), &within], 4, 11_000);
+        assert!(near(&went, 11_000, &[90, 9]), "{went:?}");
     }
 
     #[test]
     fn a_more_urgent_rank_goes_first_and_room_is_kept_to_the_depth() {
         let mut shares = Shares::new(2).unwrap();
-        let low = shares.arrive(1, 5, 10_000).unwrap();
-        let urgent = shares.arrive(2, 1, 1).unwrap();
+        let low = shares.arrive(below_root(1, 10_000), 5).unwrap();
+        let urgent = shares.arrive(below_root(2, 1), 1).unwrap();
         assert!(!shares.may_go(low) && shares.may_go(urgent));
         shares.go(urgent, Shares::cost(1, true));
         assert!(shares.may_go(low));
         shares.go(low, Shares::cost(1, true));
-        let again = shares.arrive(1, 5, 10_000).unwrap();
+        let again = shares.arrive(below_root(1, 10_000), 5).unwrap();
         assert_eq!(again, low);
         assert!(!shares.may_go(again), "two on a disk of depth 2");
         assert!(!shares.next_may_go());
@@ -412,32 +564,30 @@ mod tests {
     fn a_domain_back_from_a_pause_has_no_credit() {
         let mut shares = Shares::new(1).unwrap();
         // Domains 1 and 2 take turns while both wait.
-        let one = shares.arrive(1, 4, 100).unwrap();
-        let two = shares.arrive(2, 4, 100).unwrap();
-        let turn = |shares: &mut Shares, ticket: Ticket, domain: u32, again: bool| {
+        let one = shares.arrive(below_root(1, 100), 4).unwrap();
+        let two = shares.arrive(below_root(2, 100), 4).unwrap();
+        let turn = |shares: &mut Shares, ticket: Ticket, domain: u32| {
             assert!(shares.may_go(ticket), "domain {domain} goes");
             shares.go(ticket, 10);
             shares.done(ticket);
-            if again {
-                assert_eq!(shares.arrive(domain, 4, 100), Some(ticket));
-            }
+            assert_eq!(shares.arrive(below_root(domain, 100), 4), Some(ticket));
         };
         for _ in 0..3 {
-            turn(&mut shares, one, 1, true);
-            turn(&mut shares, two, 2, true);
+            turn(&mut shares, one, 1);
+            turn(&mut shares, two, 2);
         }
         // Domain 2 pauses while domain 1 has the disk 100 times.
-        let _ = shares.arrive(1, 4, 100);
+        let _ = shares.arrive(below_root(1, 100), 4);
         shares.leave(two);
         for _ in 0..100 {
-            turn(&mut shares, one, 1, true);
+            turn(&mut shares, one, 1);
         }
         // Back, it takes turns again rather than going 100 times first.
-        assert_eq!(shares.arrive(2, 4, 100), Some(two));
+        assert_eq!(shares.arrive(below_root(2, 100), 4), Some(two));
         let mut order = Vec::new();
         for _ in 0..6 {
             let (ticket, domain) = if shares.may_go(one) { (one, 1) } else { (two, 2) };
-            turn(&mut shares, ticket, domain, true);
+            turn(&mut shares, ticket, domain);
             order.push(domain);
         }
         assert_eq!(order.iter().filter(|&&d| d == 2).count(), 3, "{order:?}");
@@ -446,36 +596,52 @@ mod tests {
         shares.leave(one);
         shares.leave(two);
         assert!(!shares.waiting());
-        assert_eq!(shares.clock, 0);
+        assert!(shares.shares.is_empty());
     }
 
     #[test]
-    fn a_full_table_turns_requests_away_and_idle_shares_come_free() {
+    fn a_domain_without_a_share_counts_with_the_one_above_it() {
         let mut shares = Shares::new(64).unwrap();
-        let tickets: Vec<Ticket> =
-            (1..=SHARES as u32).map(|domain| shares.arrive(domain, 4, 100).unwrap()).collect();
-        assert_eq!(shares.arrive(SHARES as u32 + 1, 4, 100), None);
-        // The same domain at another rank needs a share of its own too.
-        assert_eq!(shares.arrive(1, 3, 100), None);
-        shares.leave(tickets[0]);
-        assert!(shares.arrive(SHARES as u32 + 1, 4, 100).is_some());
-        assert!(shares.waiting());
+        let person = |domain| [(0, 100), (1, 100), (domain, 100)];
+        let below = |domain| [(0, 100), (1, 100), (2, 100), (domain, 10_000)];
+        let own = shares.arrive(person(2), 4).unwrap();
+        let first = shares.arrive(below(100), 4).unwrap();
+        for domain in 101..100 + (SHARES - OWN_KEPT) as u32 {
+            assert_ne!(shares.arrive(below(domain), 4), Some(own));
+        }
+        // One of many below alice's waits as alice, and others find room.
+        assert_eq!(shares.arrive(below(999), 4), Some(own));
+        let others = (SHARES - shares.shares.len()) as u32;
+        for domain in 1000..1000 + others {
+            let ticket = shares.arrive(person(domain), 4).unwrap();
+            assert_eq!(shares.shares[ticket.0].domain, domain);
+        }
+        assert_eq!(shares.shares.len(), SHARES);
+        let ticket = shares.arrive(person(2000), 4).unwrap();
+        assert_eq!(shares.shares[ticket.0].domain, 1);
+        // One that comes free is the next domain's, a person's or one
+        // below hers.
+        shares.leave(first);
+        let next = shares.arrive(person(2001), 4).unwrap();
+        assert_eq!((next, shares.shares[next.0].domain), (first, 2001));
+        assert_eq!(shares.arrive(below(998), 4).map(|t| shares.shares[t.0].domain), Some(2));
     }
 
     #[test]
     fn virtual_times_move_back_before_they_run_out() {
         let mut shares = Shares::new(1).unwrap();
-        let one = shares.arrive(1, 4, 100).unwrap();
-        let two = shares.arrive(2, 4, 100).unwrap();
-        let idle = shares.arrive(3, 4, 100).unwrap();
+        let one = shares.arrive(below_root(1, 100), 4).unwrap();
+        let two = shares.arrive(below_root(2, 100), 4).unwrap();
+        let idle = shares.arrive(below_root(3, 100), 4).unwrap();
         shares.leave(idle);
-        shares.clock = REBASE;
+        let root = shares.shares[one.0].above.unwrap();
+        shares.shares[root].clock = REBASE;
         shares.shares[one.0].vtime = REBASE + 1;
         shares.shares[two.0].vtime = REBASE + 7;
         shares.go(one, 1);
         // Moved back by the least, domain 1's start: the order and the gap
-        // stay, and the idle share is where the disk's time was.
-        assert_eq!(shares.clock, 0);
+        // stay, and the idle share is where the level's time was.
+        assert_eq!(shares.shares[root].clock, 0);
         assert_eq!(shares.shares[one.0].vtime, TIME_PER_COST / WEIGHT_DEFAULT);
         assert_eq!(shares.shares[two.0].vtime, 6);
         assert_eq!(shares.shares[idle.0].vtime, 0);

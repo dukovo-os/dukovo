@@ -495,8 +495,10 @@ interface network = 0x000f version 10 {
     /// if an interface has the name or the parent has a VLAN with that
     /// number, invalid_argument for a name or number not allowed,
     /// no_device for a parent that is not there, not_supported for `lo`,
-    /// a tunnel or a bond's port as a parent, and no_room once there are sixteen
-    /// interfaces besides `lo`. Needs the control right. (Since version
+    /// a tunnel or a bond's port as a parent, and no_room once there have
+    /// been interfaces of sixteen names besides `lo`: one that is taken away
+    /// leaves its number to the next of its name, a tunnel's to a tunnel,
+    /// until the machine restarts. Needs the control right. (Since version
     /// 4.)
     method add_link = 6 (kind: LinkKind, parent: u32, vlan: u32, name: in bytes)
                         -> (interface: u32)
@@ -507,8 +509,9 @@ interface network = 0x000f version 10 {
     /// port's addresses are taken away, and its frames go through the
     /// bridge or bond, which has its first port's MAC address. Fails with
     /// no_device for an interface, bridge or bond that is not there;
-    /// not_supported for `lo`, a bridge or a tunnel as a port, and for a
-    /// bond's anything but a card whose driver takes the frames of several
+    /// not_supported for `lo`, a bridge or a tunnel as a port, a VLAN on
+    /// the bridge itself, or on one of which such a VLAN is a port, and for
+    /// a bond's anything but a card whose driver takes the frames of several
     /// MAC addresses; occupied for an interface on which there are members
     /// of a macvlan or ipvlan segment, or for a bond's port VLANs; and
     /// no_room for a bond's ninth port. Needs the control right. (Since

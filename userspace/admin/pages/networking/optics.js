@@ -6,7 +6,8 @@
 // (the first with trouble, or the one a person picks). The judgments and the
 // drawings' numbers are optics-model.js's.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { sparkWords } from '../../lib/spark-model.js';
 import { makeSpark } from '../../lib/spark.js';
 import {
@@ -104,19 +105,19 @@ function detail(module, history, ports, time) {
 export function makeOptics(view) {
   const pill = h('span', { class: 'pill warn', hidden: true });
   const content = h('div', { class: 'net-optics' });
-  const errors = h('div', {});
+  const errors = h('div', { class: 'net-errors' });
   const element = h('section', { class: 'card', 'aria-labelledby': 'optics-h', hidden: true },
     h('h2', { id: 'optics-h' }, 'Optics', pill), errors, content);
   let data = null;
   let picked = null;
-  let last = null;
+  const set = stable(content);
 
   function rowOf(module, shown) {
     const light = lightOf(data.history, module.port);
     const receive = worstLane(module, 'receive');
     const state = receiveState(module, light);
     const name = module.label || module.port;
-    const pick = h('button', { class: 'btn link net-pick', type: 'button', 'data-pick': module.port, 'aria-pressed': String(module === shown) }, name);
+    const pick = h('button', { class: 'btn link net-pick', type: 'button', 'data-pick': module.port, 'data-focus': `pick:${module.port}`, 'aria-pressed': String(module === shown) }, name);
     pick.addEventListener('click', () => {
       picked = module.port;
       draw();
@@ -134,20 +135,17 @@ export function makeOptics(view) {
 
   function draw() {
     const { modules, history, ports } = data;
-    const key = JSON.stringify([picked, data]);
-    if (key === last) return;
-    last = key;
     element.hidden = modules.length === 0;
     const words = opticsPill(modules, history);
     pill.hidden = words === null;
     pill.textContent = words ?? '';
     const shown = detailOf(modules, history, picked);
-    fill(content,
+    set([picked, data], () => [
       h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack net-modules' },
         h('caption', { class: 'sr-only' }, 'Optical modules, with their light levels'),
         h('thead', {}, h('tr', {}, COLUMNS.map((name, at) => h('th', { scope: 'col', class: at >= 2 && at <= 4 ? 'num' : '' }, name)))),
         h('tbody', {}, modules.map((module) => rowOf(module, shown))))),
-      shown && shown.lanes.length > 0 && detail(shown, history, ports, view.time));
+      shown && shown.lanes.length > 0 && detail(shown, history, ports, view.time)]);
   }
 
   return {
@@ -161,8 +159,8 @@ export function makeOptics(view) {
     locked(button) {
       element.hidden = false;
       pill.hidden = true;
-      last = null;
-      fill(content, h('p', {}, 'The modules are read with an administrator\'s rights.'), h('div', { class: 'btns' }, button));
+      button.setAttribute('data-focus', 'unlock');
+      set(['locked'], () => [h('p', {}, 'The modules are read with an administrator\'s rights.'), h('div', { class: 'btns' }, button)]);
     },
   };
 }

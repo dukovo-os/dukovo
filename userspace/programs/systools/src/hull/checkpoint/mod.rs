@@ -57,6 +57,7 @@ use std::time::Duration;
 
 use radix_abi::checkpoint::PageRun;
 use radix_checkpoint::file::QueueWatch;
+use sysapi::dir::Dir;
 
 use crate::hull::assemble::{Failed, System};
 use image::{Clocks, NameAccess};
@@ -186,6 +187,9 @@ pub trait Calls {
     fn settle(&mut self, wait: Duration) -> Result<(bool, u32), Failed>;
     /// Quiets the container's network space, or lets it speak.
     fn set_quiet(&mut self, quiet: bool) -> Result<(), Failed>;
+    /// Writes what the file system of the folder `image` holds in memory
+    /// to its disk.
+    fn sync(&mut self, image: &Dir) -> Result<(), Failed>;
     /// Stops the domain: every process of it ends.
     fn stop(&mut self);
 
@@ -252,7 +256,8 @@ pub trait Calls {
     fn regions(&mut self, space: u32) -> Result<Vec<Area>, Failed>;
     /// Writes the space's own pages in `range`, its start and size in
     /// bytes, to `file` from `offset`: the runs, in order. With
-    /// `written_only`, only the pages written since the last save.
+    /// `written_only`, only the pages written since the last save, and
+    /// none if the space does not note them, nothing being saved then.
     fn save_pages(
         &mut self,
         space: u32,
@@ -260,7 +265,7 @@ pub trait Calls {
         file: BorrowedFd<'_>,
         offset: u64,
         written_only: bool,
-    ) -> Result<Vec<PageRun>, Failed>;
+    ) -> Result<Option<Vec<PageRun>>, Failed>;
     /// Has the space note the pages written from now on.
     fn track_writes(&mut self, space: u32) -> Result<(), Failed>;
 

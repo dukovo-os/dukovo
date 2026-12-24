@@ -84,19 +84,28 @@ and unmounts is one that a decade of programs already expect.
   never holds a killed process: its request is taken back if the
   program has not read it, and abandoned if it has; an answer that
   names a node the kernel never took gets a `FORGET` at once, and a
-  `RELEASE` for a handle `CREATE` made. When the program's last
-  description goes, every call fails with ENOTCONN until the mount is
-  unmounted. When the mount goes, the program reads the requests left
+  `RELEASE` for a handle `CREATE` made. A program that ends while
+  another process holds a description of its connection leaves the
+  requests it had read without an answer: the one that takes its place
+  writes Linux's `FUSE_NOTIFY_RESEND` first, and is sent again those that
+  change nothing when they are answered twice, while the calls of the
+  others fail with EIO, as nobody can say whether they were done. (Linux
+  sends all of them again and marks them so.) An `OPEN` holds the calls
+  that asked for it alone, and no other opener of the file. When the
+  program's last description goes, every call fails with ENOTCONN until
+  the mount is unmounted. When the mount goes, the program reads the requests left
   (the `FORGET`s) and then fails with ENODEV, which tells it to end: a
   new error of files, `unmounted` (26), maps to it.
-- **Extended attributes** go to the program; one that answers ENOSYS is
-  not asked again.
+- **Extended attributes** go to the program; one that answers an operation
+  on them with ENOSYS is not asked that one again. Any other refusal is of
+  the name or the file asked for.
 - **The crate.** `radix-fuse` (kernel/fs/fuse) holds the protocol, the
   connection and the filesystem, with no `unsafe` code, and builds for
   the host, where its tests serve a filesystem from a thread: written
   data split as INIT says, an old program refused, a lost program,
   `INTERRUPT` for a signalled call, sent again or no more as the program
-  answers it, and a node forgotten after a killed call.
+  answers it, a program that takes over from one that ended with requests
+  unanswered, and a node forgotten after a killed call.
 - **fuser** 0.16.0 (MIT), from crates.io, is patched for Radix in the
   rust-crates port (ADR 0080): on nix 0.30, which the port has, Radix's
   errnos as Linux's, each answer gathered into one write, and no mount
@@ -104,7 +113,9 @@ and unmounts is one that a decade of programs already expect.
   descriptor it was handed with `Session::from_fd`. The device takes an
   answer in one write, as Linux's does, and Radix's `writev` writes its
   buffers one at a time once they pass PIPE_BUF, so fuser's `writev` of
-  a header and a read's data had to become one buffer. Its dependencies
+  a header and a read's data had to become one buffer. A request gives
+  the number of the thread that made it, where the kernel sends one
+  (`Request::thread`, ADR 0619). Its dependencies
   are permissive: page_size, smallvec and log (MIT OR Apache-2.0),
   zerocopy (BSD-2-Clause OR Apache-2.0 OR MIT) and memchr (Unlicense OR
   MIT).
@@ -125,7 +136,7 @@ and unmounts is one that a decade of programs already expect.
 - Every call to a mount waits on a program: a program that never answers
   holds its callers until they are killed or it is, as on Linux.
 - **Not yet:** a page cache for these files, with writeback and `mmap`
-  of shared writable mappings; `READDIRPLUS`; the program's notices to
+  of shared writable mappings; `READDIRPLUS`; the program's other notices to
   the kernel (invalidations, poll); file locks, `ioctl` and `FLUSH` on
   each close; `fallocate` and `copy_file_range`; mounts by users who are
   not administrators, with `allow_other`; remounting; and a `writev`

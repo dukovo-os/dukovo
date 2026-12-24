@@ -5,12 +5,12 @@
 // timer starts says so, links to the Scheduled tasks and, to an unlocked
 // administrator, says when it runs. The schedule is read once when the card
 // first shows and again when the console is unlocked or locked, never with
-// the page's own reads, which come every few seconds (design 3.4).
+// the page's own reads, which come every few seconds (design 3.4). The words
+// of a schedule are loaded with it, as few services have a timer.
 
 import { fill, h } from '../../dom.js';
 import { makeReads } from '../overview/admin-reads.js';
 import { rowsList } from './cards.js';
-import { timerCardRows, timerRows } from './timer-model.js';
 
 /** The card of the timer of the service `name`: `{element, set(service)}`. `set` shows the card when the service has a timer. */
 export function makeTimer(view, name) {
@@ -24,7 +24,7 @@ export function makeTimer(view, name) {
   async function load() {
     latest += 1;
     const mine = latest;
-    const result = await reads.read('/api/1/timers', { admin: true });
+    const [result, { timerCardRows, timerRows }] = await Promise.all([reads.read('/api/1/timers', { admin: true }), import('./timer-model.js')]);
     if (view.signal.aborted || mine !== latest) return;
     const own = result.state === 'ok' && Array.isArray(result.value) ? result.value.filter((timer) => timer.service === name) : [];
     const [row] = timerRows(own, { time: view.time, nowMs: Date.now() });
