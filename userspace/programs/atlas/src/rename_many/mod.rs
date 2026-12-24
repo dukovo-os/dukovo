@@ -292,7 +292,7 @@ impl Atlas {
         let pane = self.used();
         let Some(folder) = pane.path().map(str::to_owned) else { return };
         let drive = names::rules(&folder, &self.common.get());
-        let listed = pane.keys().iter().map(|key| key.to_string()).collect();
+        let listed = pane.keys().iter().map(ToString::to_string).collect();
         let sheet = RenameMany::new(chosen, self.now).of_folder(&folder, listed, drive);
         let number = sheet.sheet;
         let chosen: HashSet<String> = chosen.iter().map(|item| item.name.to_string()).collect();

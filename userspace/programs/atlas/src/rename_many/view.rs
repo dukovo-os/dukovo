@@ -117,8 +117,8 @@ impl RenameMany {
     fn list(&self) -> Element<AtlasCommand> {
         let rows = self.order.len().min(SHOWN);
         let height = ROW * rows as f64;
-        list(Atlas::name_rows, Atlas::name_row)
-            .row_name(Atlas::name_row_words)
+        list(Atlas::name_rows, |atlas: &Atlas, &at| atlas.name_row(at))
+            .row_name(|atlas, &at| atlas.name_row_words(at))
             .version(self.shown)
             .into_element()
             .accessible_name(t!("atlas-names-list"))
@@ -139,8 +139,8 @@ impl Atlas {
     }
 
     /// What a reader says of a row, and why the name cannot be given.
-    fn name_row_words(&self, at: &usize) -> Text {
-        let Some((sheet, item, given)) = self.name_at(*at) else { return Text::verbatim("") };
+    fn name_row_words(&self, at: usize) -> Text {
+        let Some((sheet, item, given)) = self.name_at(at) else { return Text::verbatim("") };
         let from = names::shown(&item.name).into_owned();
         let to = names::shown(&given.name).into_owned();
         match why(given, sheet) {
@@ -154,8 +154,8 @@ impl Atlas {
         Some((sheet, sheet.items.get(at)?, sheet.preview.given.get(at)?))
     }
 
-    fn name_row(&self, at: &usize) -> Element<AtlasCommand> {
-        let Some((sheet, item, given)) = self.name_at(*at) else { return row![] };
+    fn name_row(&self, at: usize) -> Element<AtlasCommand> {
+        let Some((sheet, item, given)) = self.name_at(at) else { return row![] };
         let picture = sized(icon::decorative(kinds::icon(item)), ICON);
         let old = text(Text::data(&names::shown(&item.name))).caption().single_line();
         let new = Text::data(&names::shown(&given.name));
