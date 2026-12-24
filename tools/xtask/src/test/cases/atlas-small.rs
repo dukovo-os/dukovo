@@ -19,8 +19,9 @@ use super::desktop_windows::CARD_AND_TABLET;
 use super::session_prompts::terminal;
 use super::session_sign_in::powers_off;
 
+/// The items of 140,000 files take 90 MB, and each is kept twice.
 const DISKS: &[Disk] =
-    &[Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) }];
+    &[Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 1024, ROOT, root_checked) }];
 
 /// The test.
 pub const CASE: Case = Case {

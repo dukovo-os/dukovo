@@ -900,6 +900,69 @@ fn a_full_mixed_filesystem_keeps_room_for_its_metadata() {
     full(&["--mixed"]);
 }
 
+#[test]
+fn what_a_write_took_is_written_back_though_small_files_filled_the_metadata() {
+    let disk = writable(&mkfs_empty(&[]));
+    let fs = mount_rw(&disk);
+    let root = fs.root();
+    let mut model = Model::new();
+    let mut logs = Vec::new();
+    for n in 0..400 {
+        let name = format!("log-{n}");
+        logs.push((root.create(&name, Kind::File, FILE).unwrap(), format!("/{name}"), Vec::new()));
+    }
+    // Every other page: each is an extent of its own.
+    let mut log_more = |model: &mut Model, first: u64| {
+        let mut taken = 0;
+        for (n, (log, path, data)) in logs.iter_mut().enumerate() {
+            for page in (first..first + 32).step_by(2) {
+                let written = noise(n as u64 * 1000 + page, 4096);
+                match log.write(page * 4096, &Slice(&written)) {
+                    Ok(len) => {
+                        assert_eq!(len, 4096);
+                        data.resize(page as usize * 4096, 0);
+                        data.extend(written);
+                        taken += 1;
+                    }
+                    Err(Error::NoSpace) => break,
+                    Err(e) => panic!("write {path}: {e:?}"),
+                }
+            }
+            model.insert(path.clone(), Thing::File(data.clone()));
+        }
+        taken
+    };
+    let make = |model: &mut Model, first: usize| {
+        for n in first.. {
+            let name = format!("small-{n:06}-{}", "x".repeat(200));
+            match root.create(&name, Kind::File, FILE) {
+                Ok(_) => model.insert(format!("/{name}"), Thing::File(Vec::new())),
+                Err(Error::NoSpace) => return n - first,
+                Err(e) => panic!("create {name}: {e:?}"),
+            };
+        }
+        unreachable!()
+    };
+    assert_eq!(log_more(&mut model, 0), 6400);
+    let made = make(&mut model, 0);
+    assert!(made > 10_000, "{made} files");
+    synced(&fs, &disk, &model, "metadata full");
+    // Whatever the logs still take is written back too.
+    log_more(&mut model, 40);
+    synced(&fs, &disk, &model, "metadata full, and more in the logs");
+    let small = |path: &String| path.contains("small");
+    let half: Vec<String> =
+        model.keys().filter(|path| small(path)).take(made / 2).cloned().collect();
+    for path in half {
+        root.remove(&path[1..]).unwrap();
+        model.remove(&path);
+    }
+    synced(&fs, &disk, &model, "half of the files removed");
+    let again = make(&mut model, 100_000);
+    assert!(again > made / 3, "{again} files after {made}");
+    synced(&fs, &disk, &model, "metadata full again");
+}
+
 /// `len` bytes of text, the `n`th: words a xorshift generator picks, which
 /// zstd compresses about as much as prose.
 fn text(n: u64, len: usize) -> Vec<u8> {

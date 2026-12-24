@@ -55,6 +55,7 @@ use crate::cow::Writer;
 use crate::dir::Entries;
 use crate::files::Files;
 use crate::format::{Key, item, name_hash, tree};
+use crate::grow::Wants;
 use crate::node::BtrfsNode;
 use crate::pack::{PACKERS, Packer};
 use crate::superblock::incompat;
@@ -69,6 +70,10 @@ pub const COMMIT_NS: u64 = 30_000_000_000;
 /// How many pages of files, or as many bytes of what is kept beside them,
 /// may wait to be written before the writeback thread commits early: 64 MiB.
 pub const DIRTY_PAGES_MAX: usize = 16_384;
+
+/// The most bytes of waiting data that a metadata chunk is made ahead for:
+/// with more, writing them back is no slower than the disk.
+const AHEAD_MAX: u64 = 64 << 20;
 
 /// The running transaction of a writable mount, and what changing files
 /// keeps beside it.
@@ -185,6 +190,9 @@ pub(crate) struct Inner {
     data_reserved: AtomicU64,
     /// The bytes data could take, as last counted under the transaction.
     data_room: AtomicU64,
+    /// The bytes of dirty pages that metadata has room for the items of, as
+    /// last counted under the transaction.
+    may_wait: AtomicU64,
 }
 
 /// A mounted Btrfs filesystem.
@@ -461,6 +469,7 @@ impl Inner {
             since: AtomicU64::new(0),
             data_reserved: AtomicU64::new(0),
             data_room: AtomicU64::new(0),
+            may_wait: AtomicU64::new(0),
         })?)
     }
 
@@ -476,24 +485,37 @@ impl Inner {
     }
 
     /// Runs the change `f` in the running transaction, once metadata has
-    /// room for it (ADR 0131); fails with [`Error::ReadOnly`] on a
-    /// read-only mount, and with [`Error::NoSpace`] before it starts when
-    /// there is no room.
+    /// room for it (ADR 0131) beside what the data that waits needs; fails
+    /// with [`Error::ReadOnly`] on a read-only mount, and with
+    /// [`Error::NoSpace`] before it starts when there is no room.
     pub(crate) fn change<R>(&self, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
-        self.change_with(false, f)
+        self.change_with(Wants::Change, f)
+    }
+
+    /// Runs the change `f`, which writes back what was accepted before: it
+    /// may use the room that every other change left for it (ADR 1262).
+    pub(crate) fn write_back<R>(&self, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
+        self.change_with(Wants::WriteBack, f)
     }
 
     /// Runs the change `f`, which frees more than it takes (removing,
     /// cutting): it may use the room kept for commits, so a full
     /// filesystem can be made less full.
     pub(crate) fn freeing<R>(&self, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
-        self.change_with(true, f)
+        self.change_with(Wants::Free, f)
     }
 
-    fn change_with<R>(&self, freeing: bool, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
+    /// Has metadata make room for what is wanted, beside what the data that
+    /// waits now needs.
+    fn make_room(&self, txn: &mut Txn, wants: Wants) -> Result<()> {
+        txn.writer.waiting = self.data_reserved.load(Ordering::Acquire);
+        txn.writer.make_room(&self.volume, wants)
+    }
+
+    fn change_with<R>(&self, wants: Wants, f: impl FnOnce(&mut Txn) -> Result<R>) -> Result<R> {
         let tx = self.tx.as_ref().ok_or(Error::ReadOnly)?;
         let mut txn = tx.lock();
-        txn.writer.make_room(&self.volume, freeing)?;
+        self.make_room(&mut txn, wants)?;
         self.touch();
         let result = f(&mut txn);
         self.count_data_room(&mut txn);
@@ -512,7 +534,7 @@ impl Inner {
         let tx = self.tx.as_ref().ok_or(Error::ReadOnly)?;
         let mut txn = tx.lock();
         self.commit_locked(&mut txn)?;
-        txn.writer.make_room(&self.volume, freeing)?;
+        self.make_room(&mut txn, if freeing { Wants::Free } else { Wants::Change })?;
         self.touch();
         let result = f(&mut txn);
         self.count_data_room(&mut txn);
@@ -528,29 +550,70 @@ impl Inner {
         self.nodes.lock().iter().any(|((s, _), weak)| *s == subvol && weak.strong_count() > 0)
     }
 
-    /// Counts again the bytes data could take.
+    /// Counts again the bytes data could take, and those that may wait.
     fn count_data_room(&self, txn: &mut Txn) {
         if let Ok(room) = txn.writer.room(&self.volume, kind::DATA) {
             self.data_room.store(room, Ordering::Release);
         }
+        self.may_wait.store(txn.writer.may_wait(&self.volume), Ordering::Release);
+    }
+
+    /// Writes back the data that waits when it is half of what may, so that
+    /// the room it holds in metadata, which is more than it will take, does
+    /// not have the change that comes next fail (ADR 1262). It makes a
+    /// metadata chunk instead where the device has room for one. The caller
+    /// holds no lock.
+    pub(crate) fn make_way(&self) {
+        let Some(tx) = &self.tx else { return };
+        let is_much = || {
+            let waits = self.data_reserved.load(Ordering::Acquire);
+            waits > self.may_wait.load(Ordering::Acquire) / 2
+        };
+        if !is_much() {
+            return;
+        }
+        {
+            let mut txn = tx.lock();
+            let waits = self.data_reserved.load(Ordering::Acquire).min(AHEAD_MAX);
+            // Without a chunk the count says so.
+            let _ = self.make_room(&mut txn, Wants::Wait(2 * waits));
+            self.count_data_room(&mut txn);
+        }
+        if is_much() {
+            // What cannot be written now is tried again, and told, at the
+            // next sync.
+            let _ = self.sync();
+        }
+    }
+
+    /// Whether `total` bytes of data have room, and their items.
+    fn has_room(&self, total: u64) -> bool {
+        total <= self.data_room.load(Ordering::Acquire)
+            && total <= self.may_wait.load(Ordering::Acquire)
     }
 
     /// Takes room for `bytes` of data that dirty pages of subvolume
     /// `subvol` will need when they are written back; fails with
-    /// [`Error::NoSpace`] when data has no room for them, as Linux's
-    /// `write` does, and with [`Error::QuotaExceeded`] when they would
-    /// take the subvolume's quota group past a limit (ADR 0170).
+    /// [`Error::NoSpace`] when data has no room for them or metadata none
+    /// for their items, as Linux's `write` does, and with
+    /// [`Error::QuotaExceeded`] when they would take the subvolume's quota
+    /// group past a limit (ADR 0170).
     /// Read-only mounts write nothing back.
     pub(crate) fn reserve_data(&self, subvol: u64, bytes: u64) -> Result<()> {
         let Some(tx) = &self.tx else { return Ok(()) };
         crate::quota::reserve(&self.volume, subvol, bytes)?;
         let total = self.data_reserved.fetch_add(bytes, Ordering::AcqRel) + bytes;
-        if total <= self.data_room.load(Ordering::Acquire) {
+        if self.has_room(total) {
             return Ok(());
         }
-        // The room counted may be old: count it again.
-        self.count_data_room(&mut tx.lock());
-        if total <= self.data_room.load(Ordering::Acquire) {
+        // The room counted may be old: count it again, once metadata has
+        // the chunk that it may lack.
+        {
+            let mut txn = tx.lock();
+            let _ = self.make_room(&mut txn, Wants::Wait(total));
+            self.count_data_room(&mut txn);
+        }
+        if self.has_room(total) {
             return Ok(());
         }
         self.data_reserved.fetch_sub(bytes, Ordering::AcqRel);

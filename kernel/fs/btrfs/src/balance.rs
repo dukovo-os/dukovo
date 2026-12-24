@@ -29,7 +29,7 @@ use crate::extent;
 use crate::files::{disk_extent, put_u64, write_pages};
 use crate::format::{Key, item, tree, u64_at};
 use crate::fs::{Inner, Txn};
-use crate::grow::{Grown, disks_needed};
+use crate::grow::{Grown, Wants, disks_needed};
 use crate::refs::{Backref, backrefs};
 use crate::scrub::{SECTORS, read_pages};
 use crate::superblock::incompat;
@@ -435,7 +435,7 @@ fn move_batch(txn: &mut Txn, volume: &Volume, start: u64) -> Result<bool> {
         // Room for the extent's first change, or none starts: a change
         // that runs out of room half made would leave the filesystem
         // read-only.
-        txn.writer.make_room(volume, false)?;
+        txn.writer.make_room(volume, Wants::WriteBack)?;
         match extent {
             Extent::Block(bytenr, level) => move_block(&mut txn.writer, volume, bytenr, level)?,
             Extent::Data(bytenr, len) => move_data(txn, volume, bytenr, len)?,
@@ -518,7 +518,7 @@ fn move_block(w: &mut Writer, volume: &Volume, bytenr: u64, level: u8) -> Result
         };
         let mut copied = false;
         for tree in trees_reaching(volume, bytenr, level)? {
-            w.make_room(volume, false)?;
+            w.make_room(volume, Wants::WriteBack)?;
             if tree == tree::CHUNK {
                 w.make_system_room(volume)?;
             }
@@ -569,7 +569,7 @@ fn move_data(txn: &mut Txn, volume: &Volume, bytenr: u64, len: u64) -> Result<()
             // The first change has the room its extent took; the copy is
             // the disk's once it has a reference.
             if made {
-                txn.writer.make_room(volume, false)?;
+                txn.writer.make_room(volume, Wants::WriteBack)?;
             }
             switch(txn, volume, tree, &item, (bytenr, len), new, &sums, &mut made)?;
         }

@@ -743,6 +743,12 @@ disk missing while the others hold a copy of all of it (ADR 0153).
   commit's half. Data takes its room when a page becomes dirty
   (`Backing::reserve_pages`), so a full disk fails the `write`, never a
   sync; `statfs` reports data's room less what dirty pages hold.
+- Metadata keeps room for what was accepted (ADR 1262): an eighth of the
+  bytes of dirty pages for their items, and the paths of one write-back
+  beside those of the change that asks. Before a metadata chunk is made,
+  data gets the chunks that the dirty pages will need. When half of what
+  may wait does, the next call that changes something writes it back
+  first, so what is kept for it is no reason to refuse the call.
 - A hard link adds an `INODE_REF` (or a name to one) and raises the
   inode's `nlink`, at most 65,535, Linux's limit (ADR 0135). FIFO,
   character device, block device and socket inodes keep `rdev` as
