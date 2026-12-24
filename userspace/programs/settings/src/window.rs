@@ -20,9 +20,10 @@ use crate::rows::{Owns, Row};
 use crate::search::{Found, found};
 use crate::store::{Store, StoreCommand};
 
-/// The window's size as it opens, and the least it is made: low enough in
-/// the largest text for a screen of 600 points, since each page scrolls.
-const SIZE: (f64, f64) = (1026.0, 648.0);
+/// The window's size as it opens, high enough that the tree of the pages
+/// has every group open, and the least it is made: low enough in the
+/// largest text for a screen of 600 points, since each page scrolls.
+const SIZE: (f64, f64) = (1026.0, 674.0);
 const LEAST: (f64, f64) = (640.0, 320.0);
 
 /// The width below which the tree is behind a button.

@@ -96,7 +96,10 @@ fn a_search_shows_it_with_the_wrench_and_its_folder_beside_the_installed_one() {
         || stage(None).0,
         |stage| {
             stage.menu();
-            stage.app.type_text("journal d");
+            // Both icons have come before the last key, from which the text
+            // cursor blinks.
+            stage.app.type_text("journal");
+            stage.app.type_text(" d");
             stage.app.press("Backspace Backspace");
         },
     );

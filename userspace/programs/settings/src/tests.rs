@@ -3034,3 +3034,13 @@ fn a_person_who_may_not_change_the_power_mode_sees_it_dimmed_with_why() {
     assert!(!saver.is_enabled());
     assert_eq!(saver.reason(), "Only an administrator may change the power mode");
 }
+
+#[test]
+fn the_window_opens_high_enough_for_every_page_in_its_tree() {
+    let folder = Folder::with("", "");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.settle();
+    for page in ["For developers", "Window layouts", "Shortcuts", "Added by you"] {
+        app.expect(Role::TreeItem, page);
+    }
+}

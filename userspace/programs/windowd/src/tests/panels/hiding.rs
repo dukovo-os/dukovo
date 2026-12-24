@@ -25,19 +25,6 @@ fn passes(world: &mut World, ms: u64) {
     }
 }
 
-/// Lets time pass until the world is as `wanted`, for a second at the
-/// most. Returns whether it came to be.
-fn turns_until(world: &mut World, wanted: impl Fn(&mut World) -> bool) -> bool {
-    let until = world.now() + 1_000_000_000;
-    while !wanted(world) {
-        if world.now() >= until {
-            return false;
-        }
-        world.turn();
-    }
-    true
-}
-
 /// Shows a taskbar that hides, with the pointer in the middle of the
 /// screen, and waits until it is away.
 fn hides(world: &mut World, desk: &Desk) -> usize {
