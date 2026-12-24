@@ -264,7 +264,7 @@ fn against_the_clock(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// How long it is from the line `first` to the line `then`.
-fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
+pub(super) fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
     vm.expect(first)?;
     let from = Instant::now();
     vm.expect(then)?;
@@ -273,7 +273,7 @@ fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, String> {
 
 /// Presses `keys` in Atlas, and how long after the last of them `test` is
 /// true in the terminal's shell, which says `mark` then.
-fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration, String> {
+pub(super) fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration, String> {
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
     vm.type_text(&format!("(until {test}; do sleep 0.1; done; logger {mark}) &\n"))?;
@@ -285,7 +285,7 @@ fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration,
     Ok(from.elapsed())
 }
 
-fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
+pub(super) fn held_to(took: Duration, limit: Duration, what: &str) -> Result<(), String> {
     println!("    {what} took {took:.1?} of {limit:.1?}");
     if took > limit {
         return Err(format!("{what} took {took:.1?}, more than {limit:.1?}"));

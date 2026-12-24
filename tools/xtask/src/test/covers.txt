@@ -67,6 +67,8 @@ atlas-files userspace/programs/systools/src/authd/file_service/
 atlas-files userspace/programs/desktopd/src/files.rs userspace/programs/desktopd/src/files/
 atlas-files userspace/launchers/atlas.toml userspace/templates/
 atlas-files userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
+atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
+atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/
 atlas-troubles userspace/programs/file-kit/src/list/
 atlas-troubles userspace/programs/systools/src/authd/file_service.rs
