@@ -10,6 +10,10 @@ use file_work::inside::{Holds, Kind, Nothing};
 use super::{Failed, Sink, Thing, What, open, preview};
 use crate::given::tests::given;
 
+mod discs;
+mod limits;
+mod locked;
+
 /// A member of a ZIP file as the tests write it.
 pub(crate) struct Member<'a> {
     pub name: &'a [u8],
@@ -17,11 +21,23 @@ pub(crate) struct Member<'a> {
     pub method: u16,
     pub flags: u16,
     pub mode: u32,
+    /// The extra fields in the table.
+    pub extra: &'a [u8],
+    /// What `bytes` are once unpacked, where they are packed already.
+    pub unpacked: Option<&'a [u8]>,
 }
 
 impl<'a> Member<'a> {
     pub(crate) fn new(name: &'a str, bytes: &'a [u8]) -> Member<'a> {
-        Member { name: name.as_bytes(), bytes, method: 8, flags: 0x800, mode: 0o100_644 }
+        Member {
+            name: name.as_bytes(),
+            bytes,
+            method: 8,
+            flags: 0x800,
+            mode: 0o100_644,
+            extra: b"",
+            unpacked: None,
+        }
     }
 }
 
@@ -45,8 +61,8 @@ pub(crate) fn zip(members: &[Member]) -> Vec<u8> {
         for two in [20, member.flags, member.method, 0, 0x5c21] {
             common.extend(two.to_le_bytes());
         }
-        for four in [crc32fast::hash(member.bytes), packed.len() as u32, member.bytes.len() as u32]
-        {
+        let unpacked = member.unpacked.unwrap_or(member.bytes);
+        for four in [crc32fast::hash(unpacked), packed.len() as u32, unpacked.len() as u32] {
             common.extend(four.to_le_bytes());
         }
         common.extend((member.name.len() as u16).to_le_bytes());
@@ -57,10 +73,14 @@ pub(crate) fn zip(members: &[Member]) -> Vec<u8> {
         out.extend(&packed);
         table.extend(b"PK\x01\x02\x14\x03");
         table.extend(&common);
+        // The lengths of the extra fields and the comment.
+        let last = table.len() - 2;
+        table[last..].copy_from_slice(&(member.extra.len() as u16).to_le_bytes());
         table.extend([0; 6]);
         table.extend((member.mode << 16).to_le_bytes());
         table.extend(at.to_le_bytes());
         table.extend(member.name);
+        table.extend(member.extra);
     }
     let start = out.len() as u32;
     out.extend(&table);

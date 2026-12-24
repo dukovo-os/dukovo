@@ -127,11 +127,11 @@ fn table(file: &File, length: u64) -> Result<(u64, u64, u64, u64), Failed> {
     } else if [count, size, offset].contains(&0xffff_ffff) {
         return Err(Failed::Damaged);
     }
-    let start = table_end.checked_sub(size).ok_or(Failed::Damaged)?;
-    let before = start.checked_sub(offset).ok_or(Failed::Damaged)?;
     if size > TABLE_MOST || count > ENTRIES_MOST {
         return Err(Failed::TooLarge);
     }
+    let start = table_end.checked_sub(size).ok_or(Failed::Damaged)?;
+    let before = start.checked_sub(offset).ok_or(Failed::Damaged)?;
     Ok((start, size, count, before))
 }
 

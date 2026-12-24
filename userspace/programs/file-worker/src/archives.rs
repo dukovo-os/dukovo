@@ -463,9 +463,14 @@ fn name(thing: Thing, format: Format) -> Option<Name> {
 /// # Errors
 ///
 /// Why there is nothing.
-pub fn preview(mut given: Given) -> Result<Look, Nothing> {
+pub fn preview(given: Given) -> Result<Look, Nothing> {
+    preview_within(given, READING)
+}
+
+/// As [`preview`], reading through for `reading` at the most.
+fn preview_within(mut given: Given, reading: Duration) -> Result<Look, Nothing> {
     let format = format(&mut given).ok_or(Nothing::Unknown)?;
-    let end = Instant::now() + READING;
+    let end = Instant::now() + reading;
     let mut reader = reader(given, format, None, Some(end))?;
     let mut holds = Holds::default();
     let mut names = Vec::new();
