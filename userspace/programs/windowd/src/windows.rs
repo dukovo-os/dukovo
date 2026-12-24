@@ -45,6 +45,7 @@ pub mod work;
 pub mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
@@ -894,8 +895,8 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 /// The windows.
 #[derive(Debug, Default)]
 pub struct Windows {
-    /// What the frames are drawn with.
-    dress: Dress,
+    /// What the frames are drawn with, which every turn borrows.
+    dress: Rc<Dress>,
     /// Whether what changes on the desktop changes at once, with
     /// nothing fading on the way (windowd.json(5), `look.motion`).
     pub still: bool,
@@ -933,8 +934,9 @@ impl Windows {
         &self.dress.theme
     }
 
-    /// What windowd's own things are drawn with.
-    pub fn dress(&self) -> &Dress {
+    /// What windowd's own things are drawn with. A clone shares it, so each
+    /// turn may take one.
+    pub fn dress(&self) -> &Rc<Dress> {
         &self.dress
     }
 
@@ -944,7 +946,7 @@ impl Windows {
     /// program of a window that fills a screen or a zone is asked to
     /// draw it at the size that fills it inside the new frame.
     pub fn dress_in(&mut self, dress: Dress) {
-        self.dress = dress;
+        self.dress = Rc::new(dress);
         let theme = self.dress.theme;
         for index in 0..self.framed.len() {
             let framed = &mut self.framed[index];
