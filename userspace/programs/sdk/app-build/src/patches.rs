@@ -131,7 +131,7 @@ pub struct Settled {
 /// patch's, and gives the patches the app reaches. `cargo` gives Cargo on
 /// the app's manifest for a subcommand, with no patch but `given`, those
 /// the app is always given; a build is given `changed` besides. `say` is
-/// told each move.
+/// told each move, `rustix from 1.1.6 to 1.1.5 in Cargo.lock` and why.
 ///
 /// # Errors
 ///
@@ -176,11 +176,8 @@ pub fn settle(
             }
             moved = true;
             say(&format!(
-                "Took {} {} in {} in place of {}: the version Dukovo changes",
-                package.name,
-                patch.version,
-                file.display(),
-                package.version
+                "{} from {} to {} in Cargo.lock: the version Dukovo changes",
+                package.name, package.version, patch.version
             ));
         }
         if !moved {

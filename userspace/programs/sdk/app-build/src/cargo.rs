@@ -224,12 +224,27 @@ impl Cargo<'_> {
             cmd.args(&arguments);
             cmd
         })?;
-        let folder = self.folder();
-        make_folder(&folder)?;
+        make_folder(&self.folder())?;
         self.forget_another_kits()?;
-        let own_lock = folder.join(kit::LOCK);
-        std::fs::copy(&lock, &own_lock).context(|| format!("writing {}", own_lock.display()))?;
+        let own_lock = self.lock_of_builds(&lock)?;
         Ok((settled, own_lock))
+    }
+
+    /// The lock of the builds for Dukovo, which begins as the app's own,
+    /// `lock`. Cargo puts the changed crates into it at the first build and
+    /// says each of them, so it stays until the app's lock or the SDK's
+    /// package is another.
+    fn lock_of_builds(&self, lock: &Path) -> Result<PathBuf> {
+        let ours = self.folder().join(kit::LOCK);
+        let note = self.folder().join("Cargo.lock.from");
+        let from = self.kit.archive().map(|archive| Ok(format!("# {archive}\n{}", read(lock)?)));
+        let from = from.transpose()?;
+        let kept = from.is_some() && ours.exists() && std::fs::read_to_string(&note).ok() == from;
+        if !kept {
+            std::fs::copy(lock, &ours).context(|| format!("writing {}", ours.display()))?;
+            write(&note, &from.unwrap_or_default())?;
+        }
+        Ok(ours)
     }
 
     /// Writes the lock the app begins with, the one the SDK was tried with:
@@ -572,6 +587,31 @@ mod tests {
         let later = lock();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!((first.as_str(), later.as_str()), ("version = 4\n", "# the app's\n"));
+    }
+
+    #[test]
+    fn the_lock_of_the_builds_stays_until_what_it_came_from_changes() {
+        let scratch = Scratch::new("builds-lock");
+        let lock = scratch.package.workspace.join(kit::LOCK);
+        write(&lock, "one").unwrap();
+        let of_builds = || read(&scratch.cargo().lock_of_builds(&lock).unwrap()).unwrap();
+        let ours = scratch.cargo().folder().join(kit::LOCK);
+        make_folder(&scratch.cargo().folder()).unwrap();
+        assert_eq!(of_builds(), "one");
+        write(&ours, "one, with the changed crates").unwrap();
+        assert_eq!(of_builds(), "one", "a package put there by hand may have changed");
+        let whole = scratch.kit.folder.join(kit::WHOLE);
+        write(&whole, "first").unwrap();
+        assert_eq!(of_builds(), "one");
+        write(&ours, "one, with the changed crates").unwrap();
+        assert_eq!(of_builds(), "one, with the changed crates");
+        write(&whole, "second").unwrap();
+        assert_eq!(of_builds(), "one");
+        write(&ours, "one, with the changed crates").unwrap();
+        write(&lock, "two").unwrap();
+        assert_eq!(of_builds(), "two");
+        std::fs::remove_file(&ours).unwrap();
+        assert_eq!(of_builds(), "two", "it was taken away");
     }
 
     #[test]

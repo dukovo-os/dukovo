@@ -59,6 +59,9 @@ pub struct ImageSpec<'a> {
     /// time ([`Ids`], ADR 0535), so that two builds of one kind agree and
     /// two kinds do not.
     pub kind: &'a str,
+    /// The version of the system the image starts, which its startup image
+    /// names: Spark refuses to start a slot of another.
+    pub version: &'a str,
     /// Kernel to boot.
     pub kernel: &'a Path,
     /// GRUB menu timeout in seconds.
@@ -331,10 +334,12 @@ pub fn build_release(
     // The features' flags go on whichever command line the image boots.
     let cmdline = overrides.cmdline.as_deref().unwrap_or(&ctx.config.boot.cmdline);
     let cmdline = ctx.config.features.cmdline(cmdline);
+    let version = if kind == Kind::Machine { machine::version() } else { VERSION.into() };
     let built = build(
         ctx,
         &ImageSpec {
             kind: kind.name(),
+            version: &version,
             kernel: &kernel,
             timeout: ctx.config.boot.timeout,
             cmdline: &cmdline,

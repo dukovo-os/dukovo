@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
-use crate::say::Tone;
+use crate::say::{Tone, shown_path};
 use crate::times;
 
 /// The longest password typed, far longer than any passphrase.
@@ -91,12 +91,12 @@ pub fn get(env: &Env) -> Result<Key> {
         return Ok(key);
     }
     let key = Key::make(&folder, &*random()?, &*random()?).map_err(Error::new)?;
+    let path = shown_path(&key.path, std::env::home_dir().as_deref());
     env.say.news(
         Tone::Good,
         "made",
         &format!(
-            "your developer key, which signs your apps: {}\nKeep a copy: dukovo key copy FILE",
-            key.path.display()
+            "your developer key, which signs your apps: {path}\n  Keep a copy: dukovo key copy FILE"
         ),
         &fields(&key),
     );

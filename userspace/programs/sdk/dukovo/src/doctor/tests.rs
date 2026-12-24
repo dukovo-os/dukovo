@@ -393,3 +393,18 @@ fn the_key_s_row_shows_the_start_of_its_public_half_and_when_it_was_copied() {
     let copied = developer_key(&env).unwrap().unwrap().copied;
     assert_eq!(copied, Some(times::day(times::now())));
 }
+
+#[test]
+fn an_sdk_that_is_only_partly_there_is_not_called_good() {
+    let scratch = Scratch::new("doctor-part");
+    let folder = scratch.0.join("1.0");
+    assert!(matches!(sdk_in(&folder, None), Sdk::Missing));
+    scratch.write("1.0/rust/lib/a", "");
+    assert!(matches!(sdk_in(&folder, None), Sdk::Broken(_)), "it does not say what it is");
+    let about = "sdk = \"1.0\"\nrust = \"nightly-2026-10-15\"\ngiven = []\nchanged = []\n";
+    scratch.write("1.0/rust/kit.toml", about);
+    let Sdk::Broken(why) = sdk_in(&folder, None) else { panic!("its mark is not there") };
+    assert_eq!(why, "only a part of it is here");
+    scratch.write(&format!("1.0/rust/{}", app_build::kit::WHOLE), &"0".repeat(64));
+    assert!(matches!(sdk_in(&folder, None), Sdk::Here { .. }));
+}

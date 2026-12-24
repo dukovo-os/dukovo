@@ -4456,6 +4456,7 @@ pub fn build_test_image(
         ctx,
         &ImageSpec {
             kind: name,
+            version: VERSION,
             kernel: &built.kernel,
             timeout: if kind == TestImage::LiveMenu { STICK_MENU_SECONDS } else { 0 },
             cmdline: &cmdline_slot(),
@@ -4493,6 +4494,7 @@ fn build_installed_test_image(
         ctx,
         &ImageSpec {
             kind: "dukovo-test-installed",
+            version: VERSION,
             kernel: &built.kernel,
             timeout: 0,
             cmdline: &cmdline_slot(),

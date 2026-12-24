@@ -115,7 +115,9 @@ DOES(listens) {
 
 // Whether the kernel traces this program, as /processes says.
 static bool traced(void) {
-	FILE *status = fopen("/processes/self/status", "r");
+	char path[64];
+	snprintf(path, sizeof(path), "/processes/%d/status", (int)getpid());
+	FILE *status = fopen(path, "r");
 	CHECK(status != NULL);
 	char line[128];
 	int said = -1;
