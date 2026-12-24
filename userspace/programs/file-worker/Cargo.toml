@@ -11,6 +11,27 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Locked members of ZIP files: WinZip's AES, its counter, its check and the
+# key made from a password.
+aes = "0.9"
+ctr = "0.10"
+hmac = "0.13"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha1 = "0.11"
+# What archives are packed with: deflate and gzip, bzip2 (in Rust), LZMA
+# and xz, Zstandard, LZ4.
+bzip2 = "0.6.1"
+crc32fast = "1.5"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame", "safe-decode", "checked-decode"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+# The archives with their own formats: 7Z, CAB and RAR.
+cab = "0.6"
+rar-reader = "0.1.0"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2"] }
+# Office documents and books are XML in a ZIP file.
+quick-xml = "0.41"
 # DukUI's readers of pictures (ADR 1054).
 dukui-render = { path = "../dukui/dukui-render" }
 file-inside = { path = "../file-inside" }

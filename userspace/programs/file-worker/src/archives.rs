@@ -1,20 +1,420 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Its reader follows.
+//! Archives, one member after the other: the same readers list one for a
+//! preview and unpack it, so a member's bytes are handed out as they are
+//! read. Each format is in a module of its own; `packed` has what a single
+//! stream is packed with.
+//!
+//! A format with a table of its members (ZIP, 7Z, ISO, CAB, RAR) is listed
+//! without unpacking anything. The others are read through, a preview only
+//! for [`READING`].
 
-#![allow(missing_docs, reason = "its reader follows")]
+use std::fs::File;
+use std::io::{self, Cursor, Read};
+use std::os::unix::fs::FileExt;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use file_inside::Look;
-use file_work::inside::Nothing;
+use file_inside::check;
+use file_work::inside::{Holds, Kind, NAMES_MAX, Name, Nothing, Preview};
+use file_work::said::Group;
 
 use crate::given::Given;
 
-pub fn is_one(given: &mut Given) -> bool {
-    let _ = given;
-    false
+mod ar;
+mod cabinet;
+mod cpio;
+mod iso;
+mod packed;
+mod rar;
+mod rpm;
+mod sevenz;
+mod tar;
+#[cfg(test)]
+mod tests;
+pub mod zip;
+
+/// How long an archive without a table of its members is read through for a
+/// preview, of which the members not yet reached are not listed.
+const READING: Duration = Duration::from_millis(2500);
+
+/// The most memory a decoder's window or dictionary may have, in bytes.
+const WINDOW_MOST: u64 = 128 << 20;
+
+/// The largest member that is unpacked into memory, of the formats whose
+/// reader cannot hand it out piece by piece (7Z, CAB, RAR).
+const HELD_MOST: u64 = 128 << 20;
+
+/// The longest name or link target that is taken from an archive, in bytes.
+const NAME_MOST: u64 = 64 << 10;
+
+/// One thing in an archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Thing {
+    /// Its name with its folders, as the archive has it: any bytes.
+    pub path: Vec<u8>,
+    /// Whether `path` is UTF-8 by the archive's own word.
+    pub unicode: bool,
+    /// What it is.
+    pub what: What,
+    /// What it says it has once unpacked; not to be believed.
+    pub size: Option<u64>,
+    /// When it was changed, in seconds since 1970.
+    pub changed: Option<i64>,
+    /// Whether it is a file with a bit that says it may be run.
+    pub runs: bool,
+    /// Whether it needs a password.
+    pub locked: bool,
 }
 
-pub fn preview(_given: Given) -> Result<Look, Nothing> {
-    Err(Nothing::Unknown)
+/// What a thing in an archive is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum What {
+    /// A file.
+    #[default]
+    File,
+    /// A folder.
+    Folder,
+    /// A link, and where it leads.
+    Link(Vec<u8>),
+    /// A hard link: the path of an earlier thing that it is.
+    Same(Vec<u8>),
+    /// A device, a pipe or a socket.
+    Special,
+}
+
+/// Why an archive, or a member of it, is not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// It is broken or cut short.
+    Damaged,
+    /// It needs a password, and none was given.
+    Locked,
+    /// The password is not the one it was locked with.
+    WrongPassword,
+    /// It takes more memory or time than is given to it.
+    TooLarge,
+    /// The file cannot be read.
+    Unread,
+    /// It uses a method that is not read here.
+    Unknown,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Failed::Damaged => "the archive is damaged",
+            Failed::Locked => "a password is needed",
+            Failed::WrongPassword => "the password is wrong",
+            Failed::TooLarge => "too large to be read",
+            Failed::Unread => "the file cannot be read",
+            Failed::Unknown => "packed by a method that is not read",
+        })
+    }
+}
+
+impl std::error::Error for Failed {}
+
+impl From<Failed> for io::Error {
+    fn from(why: Failed) -> io::Error {
+        io::Error::other(why)
+    }
+}
+
+/// What an error of a decoder or of the file means. A [`Failed`] that was
+/// passed through a [`Read`] comes out as it went in.
+impl From<io::Error> for Failed {
+    fn from(error: io::Error) -> Failed {
+        if let Some(&why) = error.get_ref().and_then(|inner| inner.downcast_ref::<Failed>()) {
+            return why;
+        }
+        match error.kind() {
+            io::ErrorKind::OutOfMemory => Failed::TooLarge,
+            io::ErrorKind::PermissionDenied => Failed::Unread,
+            _ => Failed::Damaged,
+        }
+    }
+}
+
+impl From<Failed> for Nothing {
+    fn from(why: Failed) -> Nothing {
+        match why {
+            Failed::Damaged => Nothing::Damaged,
+            Failed::Locked | Failed::WrongPassword => Nothing::Locked,
+            Failed::TooLarge => Nothing::TooLarge,
+            Failed::Unread => Nothing::Unread,
+            Failed::Unknown => Nothing::Unknown,
+        }
+    }
+}
+
+/// The members of an archive, in one pass.
+pub trait Reader {
+    /// The next thing, whatever was left unread of the last one.
+    ///
+    /// # Errors
+    ///
+    /// Why the archive cannot be read further.
+    fn next(&mut self) -> Result<Option<Thing>, Failed>;
+
+    /// More bytes of the thing [`next`] gave: 0 at its end. Checks the
+    /// checksum there where the format has one.
+    ///
+    /// # Errors
+    ///
+    /// Why the member cannot be unpacked.
+    ///
+    /// [`next`]: Reader::next
+    fn read(&mut self, into: &mut [u8]) -> Result<usize, Failed>;
+}
+
+/// A stretch of the file, read where it is.
+#[derive(Debug)]
+struct Section {
+    file: Rc<File>,
+    at: u64,
+    left: u64,
+}
+
+impl Section {
+    fn new(file: &Rc<File>, at: u64, length: u64) -> Section {
+        Section { file: Rc::clone(file), at, left: length }
+    }
+}
+
+impl Read for Section {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let most = usize::try_from(self.left).unwrap_or(usize::MAX).min(into.len());
+        let Some(into) = into.get_mut(..most) else { return Ok(0) };
+        let count = self.file.read_at(into, self.at)?;
+        self.at = self.at.saturating_add(count as u64);
+        self.left = self.left.saturating_sub(count as u64);
+        Ok(count)
+    }
+}
+
+/// `length` bytes of the file from `at`, all of them.
+fn bytes_at(file: &File, at: u64, length: usize) -> Result<Vec<u8>, Failed> {
+    let mut bytes = vec![0; length];
+    file.read_exact_at(&mut bytes, at)?;
+    Ok(bytes)
+}
+
+/// A number of `N` bytes, the small one first, at `at` of `bytes`.
+fn little<const N: usize>(bytes: &[u8], at: usize) -> Result<u64, Failed> {
+    let part = at.checked_add(N).and_then(|end| bytes.get(at..end)).ok_or(Failed::Damaged)?;
+    Ok(part.iter().rev().fold(0, |number, &byte| number << 8 | u64::from(byte)))
+}
+
+/// Reads until `into` is full or the stream ends, and says how far it got.
+fn fill(from: &mut dyn Read, into: &mut [u8]) -> Result<usize, Failed> {
+    let mut filled = 0;
+    while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+        match from.read(rest) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(filled)
+}
+
+/// Passes over `length` bytes of a stream, which must have them.
+fn pass(from: &mut dyn Read, length: u64) -> Result<(), Failed> {
+    let passed = io::copy(&mut from.take(length), &mut io::sink())?;
+    if passed == length { Ok(()) } else { Err(Failed::Damaged) }
+}
+
+/// A stream that fails with [`Failed::TooLarge`] once its time is over.
+struct Until<R> {
+    inner: R,
+    end: Instant,
+}
+
+impl<R: Read> Read for Until<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if Instant::now() > self.end {
+            return Err(Failed::TooLarge.into());
+        }
+        self.inner.read(into)
+    }
+}
+
+/// The formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Zip,
+    /// A tar file, or one packed stream that may hold one.
+    Tar(Option<packed::Method>),
+    Cpio,
+    Ar,
+    Rpm,
+    Iso,
+    SevenZ,
+    Rar,
+    Cab,
+}
+
+/// The format of `given`, by its first bytes; none for what is no archive.
+fn format(given: &mut Given) -> Option<Format> {
+    let start = given.start.clone();
+    let magic: &[(&[u8], Format)] = &[
+        (b"PK\x03\x04", Format::Zip),
+        (b"PK\x05\x06", Format::Zip),
+        (b"7z\xbc\xaf\x27\x1c", Format::SevenZ),
+        (b"Rar!\x1a\x07", Format::Rar),
+        (b"MSCF\0\0\0\0", Format::Cab),
+        (b"!<arch>\n", Format::Ar),
+        (b"\xed\xab\xee\xdb", Format::Rpm),
+        (b"070701", Format::Cpio),
+        (b"070702", Format::Cpio),
+        (b"070707", Format::Cpio),
+    ];
+    if let Some(&(_, format)) = magic.iter().find(|(magic, _)| start.starts_with(magic)) {
+        return Some(format);
+    }
+    if let Some(method) = packed::Method::of(&start) {
+        return Some(Format::Tar(Some(method)));
+    }
+    if tar::is_header(&start) {
+        return Some(Format::Tar(None));
+    }
+    // LZMA has no magic bytes: its name says it.
+    if given.ending() == "lzma" && start.first().is_some_and(|&byte| byte < 225) {
+        return Some(Format::Tar(Some(packed::Method::Lzma)));
+    }
+    let file = Rc::new(given.from_the_start().ok()?.try_clone().ok()?);
+    if iso::is_one(&file) {
+        return Some(Format::Iso);
+    }
+    // A program that unpacks itself has a ZIP file at its end.
+    let is_program = [&b"MZ"[..], b"\x7fELF", b"#!"].iter().any(|magic| start.starts_with(magic));
+    (is_program && zip::Zip::open(file, given.length).is_ok()).then_some(Format::Zip)
+}
+
+/// Whether the file is an archive, though maybe a broken one.
+#[must_use]
+pub fn is_one(given: &mut Given) -> bool {
+    format(given).is_some()
+}
+
+/// The readers of the archive in `given`, locked members opened with
+/// `password`.
+///
+/// # Errors
+///
+/// Why it cannot be read.
+pub fn open(mut given: Given, password: Option<&str>) -> Result<Box<dyn Reader>, Failed> {
+    let format = format(&mut given).ok_or(Failed::Unknown)?;
+    reader(given, format, password, None)
+}
+
+/// As [`open`]; a stream that is read through ends at `end`.
+fn reader(
+    mut given: Given,
+    format: Format,
+    password: Option<&str>,
+    end: Option<Instant>,
+) -> Result<Box<dyn Reader>, Failed> {
+    let file = given.from_the_start().ok().and_then(|file| file.try_clone().ok());
+    let file = Rc::new(file.ok_or(Failed::Unread)?);
+    let length = given.length;
+    let whole = Section::new(&file, 0, length);
+    let limited = move |stream: Box<dyn Read>| -> Box<dyn Read> {
+        match end {
+            Some(end) => Box::new(Until { inner: stream, end }),
+            None => stream,
+        }
+    };
+    Ok(match format {
+        Format::Zip => Box::new(zip::Members::new(zip::Zip::open(file, length)?, password)),
+        Format::Tar(None) => Box::new(tar::Tar::new(limited(Box::new(whole)))),
+        Format::Tar(Some(method)) => {
+            let mut stream = limited(method.unpack(Box::new(whole))?);
+            let mut start = vec![0; 512];
+            let count = fill(&mut stream, &mut start)?;
+            start.truncate(count);
+            let is_tar = tar::is_header(&start);
+            let stream: Box<dyn Read> = Box::new(Cursor::new(start).chain(stream));
+            if is_tar {
+                Box::new(tar::Tar::new(stream))
+            } else {
+                Box::new(packed::Alone::new(&given.name, &given.start, method, stream))
+            }
+        }
+        Format::Cpio => Box::new(cpio::Cpio::new(limited(Box::new(whole)))),
+        Format::Ar => ar::open(&file, length, end)?,
+        Format::Rpm => Box::new(cpio::Cpio::new(limited(rpm::payload(&file, length)?))),
+        Format::Iso => Box::new(iso::Iso::open(file, length)?),
+        Format::SevenZ => Box::new(sevenz::SevenZ::open(whole, password)?),
+        Format::Rar => Box::new(rar::Rar::open(whole, password)?),
+        Format::Cab => Box::new(cabinet::Cabinet::open(whole)?),
+    })
+}
+
+/// Code page 437, from 0x80, in which ZIP files of old have their names.
+const CODE_PAGE: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
+     └┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+
+/// A thing as a preview lists it; none for one whose name cannot be shown.
+fn name(thing: Thing, format: Format) -> Option<Name> {
+    let mut path = match String::from_utf8(thing.path) {
+        Ok(path) => path,
+        Err(error) if format == Format::Zip && !thing.unicode => {
+            let letter = |&byte: &u8| match byte.checked_sub(0x80) {
+                None => Some(char::from(byte)),
+                Some(high) => CODE_PAGE.chars().nth(high.into()),
+            };
+            error.as_bytes().iter().filter_map(letter).collect()
+        }
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    };
+    while path.len() > 1 && path.ends_with('/') {
+        path.pop();
+    }
+    let kind = match thing.what {
+        What::File | What::Same(_) => Kind::File,
+        What::Folder => Kind::Folder,
+        What::Link(_) => Kind::Link,
+        What::Special => Kind::Special,
+    };
+    let size = thing.size.filter(|_| kind == Kind::File);
+    let name = Name { path, kind, size, changed: thing.changed };
+    check::names(&Group { rows: vec![name.clone()], more: false }, 0).then_some(name)
+}
+
+/// What the archive holds: the names of its things and how much they are.
+///
+/// # Errors
+///
+/// Why there is nothing.
+pub fn preview(mut given: Given) -> Result<Look, Nothing> {
+    let format = format(&mut given).ok_or(Nothing::Unknown)?;
+    let end = Instant::now() + READING;
+    let mut reader = reader(given, format, None, Some(end))?;
+    let mut holds = Holds::default();
+    let mut names = Vec::new();
+    loop {
+        let thing = match reader.next() {
+            Ok(Some(thing)) => thing,
+            Ok(None) => break,
+            // Of a broken or a long one, what was reached is listed.
+            Err(why) if holds.things > 0 || why == Failed::TooLarge => {
+                holds.more = true;
+                break;
+            }
+            Err(why) => return Err(why.into()),
+        };
+        holds.things += 1;
+        holds.bytes = holds.bytes.saturating_add(thing.size.unwrap_or(0));
+        holds.locked |= thing.locked;
+        if names.len() < NAMES_MAX {
+            names.extend(name(thing, format));
+        }
+    }
+    let preview = Preview { holds: Some(holds), ..Preview::default() };
+    Ok(Look { preview, pixels: Vec::new(), names })
 }
