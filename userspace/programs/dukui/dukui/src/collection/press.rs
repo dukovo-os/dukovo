@@ -57,6 +57,10 @@ impl ListWidget {
         if self.settle_pressed(cx, pointer) || self.settle_opening(cx, pointer) {
             return Handled::Yes;
         }
+        if pointer.phase() == PointerPhase::Cancel {
+            // A press that became a drag is no half of a double-click.
+            self.last_press = None;
+        }
         if pointer.phase() != PointerPhase::Down {
             return Handled::No;
         }

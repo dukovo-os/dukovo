@@ -338,11 +338,20 @@ impl PlaceAny {
 
     /// The place as a `Place<K, S>`: `Place::End` for the whole of an
     /// element, and for a place of other types, which is the app's bug
-    /// and is logged as one.
+    /// and is logged as one. A place of a list without sections reads as
+    /// one of any `S`, for an app that shows its list with sections at one
+    /// time and without them at another.
     fn get<K: Clone + 'static, S: Clone + 'static>(&self) -> Place<K, S> {
         let Some((place, held)) = &self.0 else { return Place::End };
         if let Some(place) = place.downcast_ref::<Place<K, S>>() {
             return place.clone();
+        }
+        if let Some(place) = place.downcast_ref::<Place<K>>() {
+            return match place {
+                Place::Before(key) => Place::Before(key.clone()),
+                Place::On(key) => Place::On(key.clone()),
+                Place::EndOf(()) | Place::End => Place::End,
+            };
         }
         crate::log::bug(format_args!(
             "a drop's place is a {held}, but it was read as a {}",
