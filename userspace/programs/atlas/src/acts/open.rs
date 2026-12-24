@@ -116,6 +116,8 @@ impl Atlas {
         if *self.used().place() == Where::Computer {
             if let Some(drive) = self.drive_of(&About::Chosen) {
                 self.open_drive(&drive, cx);
+            } else if let Some(phone) = self.phone_of(&About::Chosen) {
+                self.use_goes(Where::Folder(phone), Left::default(), cx);
             }
             return;
         }

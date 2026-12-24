@@ -9,7 +9,8 @@ use dukui::prelude::*;
 use file_kit::list::{Folder, Phase};
 use file_kit::menus::{Does, Line};
 use file_kit::names;
-use file_kit::places::Where;
+use file_kit::phones;
+use file_kit::places::{Where, phone_of};
 use file_kit::work::words;
 
 use crate::commands::{About, AtlasCommand, Said};
@@ -60,7 +61,12 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
 fn gone(atlas: &Atlas, pane: &Pane) -> StatusPage<AtlasCommand> {
     let common = atlas.common.get();
     let drive = pane.path().and_then(file_kit::places::drive_of);
-    if let Some(drive) = drive.filter(|top| common.top_of_drive(top).is_none()) {
+    if let Some(phone) = drive.filter(|top| !common.is_plugged_in(top)).and_then(phone_of) {
+        let name = common.places().words(phone);
+        return status_page(common.places().icon(phone), t!("atlas-photos-gone", name = name))
+            .description(t!("atlas-photos-gone-why"));
+    }
+    if let Some(drive) = drive.filter(|top| !common.is_plugged_in(top)) {
         let drive = common.places().drive_words(drive);
         return status_page("drive-removable-media-usb", t!("atlas-taken-out", drive = drive))
             .description(t!("atlas-taken-out-why"));
@@ -102,7 +108,12 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let Some(rows) = pane.rows().filter(|rows| *rows.phase() == Phase::Ready) else {
         return Element::empty();
     };
-    let page = if *pane.place() == Where::Trash {
+    let common = atlas.common.get();
+    let phone = pane.path().and_then(|path| common.phone(path)).filter(|phone| !phone.is_open);
+    let page = if let Some((title, below)) = phone.and_then(phones::words::closed) {
+        let icon = pane.path().map_or("phone", |path| common.places().icon(path));
+        status_page(icon, title).description(below)
+    } else if *pane.place() == Where::Trash {
         status_page("user-trash", t!("atlas-trash-empty"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
         let show = named(atlas, pane, Does::ShowHidden, t!("atlas-show-them"));

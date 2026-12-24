@@ -69,7 +69,7 @@ impl Listed {
                 Some(Folder::as_administrator(path, common.docd().clone(), setup))
             }
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
-            Where::Computer => None,
+            Where::Computer | Where::Photos(_) => None,
         };
     }
 
@@ -177,6 +177,6 @@ impl Listed {
 pub fn path(place: &Where) -> Option<&str> {
     match place {
         Where::Folder(path) | Where::Administrator(path) => Some(path),
-        Where::Computer | Where::Trash => None,
+        Where::Computer | Where::Trash | Where::Photos(_) => None,
     }
 }

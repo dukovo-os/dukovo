@@ -41,6 +41,13 @@ value = "value"
 [internal.emptied]
 args = [{ name = "0", type = "string" }, { name = "1", type = "native" }]
 
+[internal.phones]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.phone-room]
+args = [{ name = "0", type = "string" }, { name = "1", type = "native" }]
+
 [internal.jobs]
 args = [{ name = "value", type = "native" }]
 value = "value"

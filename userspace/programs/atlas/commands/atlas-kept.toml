@@ -29,3 +29,7 @@ args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.widths-back]
+
+[internal.photos]
+args = [{ name = "value", type = "native" }]
+value = "value"

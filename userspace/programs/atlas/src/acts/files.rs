@@ -10,7 +10,7 @@ use dukui::prelude::*;
 use file_kit::list::Item;
 use file_kit::menus::templates_folder;
 use file_kit::names::{self, Name};
-use file_kit::places::{Place, Where};
+use file_kit::places::{Place, Where, has_trash};
 use file_work::plan::{Act, Item as Planned};
 use file_work::{join, split};
 
@@ -290,6 +290,8 @@ impl Atlas {
         } else if *self.used().place() == Where::Trash {
             // What is there goes for good.
             self.ask_to_delete(cx);
+        } else if self.used().path().is_some_and(|path| !has_trash(path)) {
+            self.question = self.about_chosen(Reply::Delete);
         } else if self.common.get().files().ask_trash {
             self.question = self.about_chosen(Reply::Trash);
         } else {
@@ -333,7 +335,8 @@ impl Atlas {
     fn about_chosen(&self, reply: Reply) -> Option<Question> {
         let chosen = self.used().chosen_items();
         let first = chosen.first()?.name.clone();
-        Some(Question::Chosen { reply, count: chosen.len() as u64, first })
+        let has_trash = self.used().path().is_none_or(has_trash);
+        Some(Question::Chosen { reply, count: chosen.len() as u64, first, has_trash })
     }
 
     /// Does `act` with the rows that are chosen.

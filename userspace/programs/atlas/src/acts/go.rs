@@ -9,6 +9,7 @@ use file_work::split;
 
 use crate::address::beneath::beneath;
 use crate::address::field::{self, Field, Ground};
+use crate::bring_in::PhotosCommand;
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
 use crate::history::Along;
 use crate::pane::{Left, Pane, PaneId};
@@ -40,10 +41,9 @@ impl Atlas {
         let common = self.common.get();
         match pane.place() {
             Where::Computer | Where::Trash => None,
+            Where::Photos(path) => Some((Where::Folder(path.clone()), "")),
             place @ (Where::Folder(path) | Where::Administrator(path)) => {
-                let Some((above, name)) =
-                    split(path).filter(|_| common.top_of_drive(path).is_none())
-                else {
+                let Some((above, name)) = split(path).filter(|_| !common.is_top(path)) else {
                     return Some((Where::Computer, ""));
                 };
                 let above = above.to_owned();
@@ -71,7 +71,10 @@ impl Atlas {
         self.use_goes(Where::Folder(path), Left::default(), cx);
     }
 
-    pub(super) fn read_again(&mut self) {
+    pub(super) fn read_again(&mut self, cx: &mut Cx<Atlas>) {
+        if self.used().photos.is_some() {
+            self.on_photos(self.used().id(), PhotosCommand::LookAgain, cx);
+        }
         if let Some(rows) = self.halves_mut().used_mut().rows_mut() {
             rows.read_again();
         }

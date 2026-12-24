@@ -9,13 +9,14 @@
 //! computer, the Trash, the Trash with the question whether to empty it, and
 //! the work under way (`atlas://home`, `atlas://computer`, `atlas://trash`,
 //! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
-//! named beside it open with the largest first.
+//! named beside it open with the largest first, and with `atlas://bring-in`
+//! the photos of the phones they are on are brought in.
 
 use std::path::Path;
 
 use dukui::Url;
 use dukui::prelude::*;
-use file_kit::places::{Places, Where};
+use file_kit::places::{Places, Where, phone_of};
 use file_work::split;
 
 use crate::commands::AtlasCommand;
@@ -34,6 +35,8 @@ const ID: &str = "org.dukovo.atlas";
 const SCHEME: &str = "atlas";
 /// The link that has folders open with the largest first.
 const BY_SIZE: &str = "by-size";
+/// The link that brings in photos from the phones that folders are on.
+const BRING_IN: &str = "bring-in";
 
 /// Runs Atlas until its last window is closed, and longer while a drive is
 /// being ejected: what comes of that is still to be told.
@@ -81,9 +84,11 @@ pub struct Asked {
 /// What `opened` asks for. It looks at the disk.
 #[must_use]
 pub fn asked(opened: &Opened) -> Asked {
+    let has = |name| opened.links().iter().any(|link| own(link) == Some(name));
+    let show = if has(BRING_IN) { to_bring_in } else { to_show };
     Asked {
-        places: opened.files().iter().filter_map(paths::of).map(to_show).collect(),
-        by_size: opened.links().iter().any(|link| own(link) == Some(BY_SIZE)),
+        places: opened.files().iter().filter_map(paths::of).map(show).collect(),
+        by_size: has(BY_SIZE),
         is_new: opened.has_new_window(),
     }
 }
@@ -97,6 +102,15 @@ fn to_show(path: String) -> (Where, Left) {
         return (Where::Folder(above.to_owned()), Left::on(name.into()));
     }
     (Where::Folder(path), Left::default())
+}
+
+/// The page that brings in the photos of the phone that `path` is on. What
+/// is on none is shown.
+fn to_bring_in(path: String) -> (Where, Left) {
+    match phone_of(&path) {
+        Some(phone) => (Where::Photos(phone.to_owned()), Left::default()),
+        None => to_show(path),
+    }
 }
 
 /// Somebody asked from outside for `opened`: looks at what it is, apart from
@@ -149,7 +163,7 @@ impl Atlas {
 mod tests {
     use file_kit::places::Where;
 
-    use super::to_show;
+    use super::{to_bring_in, to_show};
     use crate::pane::Left;
     use crate::scratch::Scratch;
 
@@ -161,5 +175,14 @@ mod tests {
         assert_eq!(to_show(scratch.path("notes")), (notes.clone(), Left::default()));
         assert_eq!(to_show(scratch.path("notes/a.txt")), (notes, Left::on("a.txt".into())));
         assert_eq!(to_show("/".into()), (Where::Folder("/".into()), Left::default()));
+    }
+
+    #[test]
+    fn photos_are_brought_in_from_a_phone_and_from_nothing_else() {
+        let photos = Where::Photos("/phones/Pixel 9".into());
+        let from = |path: &str| to_bring_in(path.into()).0;
+        assert_eq!(from("/phones/Pixel 9"), photos);
+        assert_eq!(from("/phones/Pixel 9/Card/DCIM"), photos);
+        assert_eq!(from("/"), Where::Folder("/".into()));
     }
 }

@@ -30,6 +30,7 @@ use self::gone::Gone;
 use self::looking::Looking;
 use crate::address::beneath::Beneath;
 use crate::address::field::Field;
+use crate::bring_in::BringIn;
 use crate::common::Common;
 use crate::history::{Along, History};
 use crate::listed::{self, ListId, Listed};
@@ -117,6 +118,9 @@ pub struct Pane {
     coming: Option<Left>,
     looking: Option<Looking>,
     gone: Option<Gone>,
+    /// The page that brings in photos, while it is at one. It stays while
+    /// the pane rests, with what is chosen on it.
+    pub photos: Option<BringIn>,
 }
 
 impl Pane {
@@ -151,6 +155,7 @@ impl Pane {
             coming: Some(coming),
             looking: None,
             gone: None,
+            photos: None,
         }
     }
 
@@ -258,6 +263,20 @@ impl Pane {
             self.own.read(&self.view, true, with);
             self.lay_columns(with);
         }
+    }
+
+    /// Has the page that brings in photos while it is at one, and lets go of
+    /// it elsewhere. True for one that is new.
+    pub fn lay_photos(&mut self, common: &Common) -> bool {
+        let path = match self.place() {
+            Where::Photos(path) => Some(path),
+            _ => None,
+        };
+        if path.map(String::as_str) == self.photos.as_ref().map(BringIn::path) {
+            return false;
+        }
+        self.photos = path.map(|path| BringIn::new(path, common));
+        self.photos.is_some()
     }
 
     /// The view that it is to have of the place it is at.

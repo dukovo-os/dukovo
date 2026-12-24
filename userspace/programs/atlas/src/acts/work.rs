@@ -57,6 +57,7 @@ impl Atlas {
         }
         let Some(asked) = self.working.ended(number) else { return };
         asked.unmark(&mut self.tabs.shown_mut().holds);
+        self.photos_came(&asked.place, cx);
         match step {
             Step::Ended(end) => self.ended(asked, &end, cx),
             // Somebody who closed the prompt needs no word of it.
@@ -213,7 +214,8 @@ impl Atlas {
                 Some(Where::Folder(folder.path(path)))
             }
             (Where::Folder(path), _) => Some(Where::Folder(path.clone())),
-            (Where::Trash, Place::On(_)) | (Where::Computer | Where::Administrator(_), _) => None,
+            (Where::Trash, Place::On(_))
+            | (Where::Computer | Where::Administrator(_) | Where::Photos(_), _) => None,
             (Where::Trash, _) => Some(Where::Trash),
         }
     }
@@ -234,7 +236,7 @@ impl Atlas {
                 };
                 self.bring(&Paste { into: into.clone(), act, paths }, cx);
             }
-            (Where::Administrator(_) | Where::Computer, _) => {}
+            (Where::Administrator(_) | Where::Computer | Where::Photos(_), _) => {}
         }
     }
 
@@ -284,7 +286,7 @@ fn target_of(at: &Where) -> Option<Target<'_>> {
     match at {
         Where::Folder(path) => Some(Target::Folder(path)),
         Where::Trash => Some(Target::Trash),
-        Where::Administrator(_) | Where::Computer => None,
+        Where::Administrator(_) | Where::Computer | Where::Photos(_) => None,
     }
 }
 

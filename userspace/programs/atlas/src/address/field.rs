@@ -119,6 +119,8 @@ pub fn written(place: &Where, words: impl Fn(&Text) -> String) -> String {
         Where::Folder(path) | Where::Administrator(path) => path.clone(),
         Where::Computer => words(&places::computer()),
         Where::Trash => words(&places::trash()),
+        // The phone's folder is the nearest that has a path.
+        Where::Photos(path) => path.clone(),
     }
 }
 

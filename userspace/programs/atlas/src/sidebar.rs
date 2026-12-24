@@ -15,7 +15,7 @@ use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::list::{Folder, News, Phase};
 use file_kit::order::Order;
-use file_kit::places::Where;
+use file_kit::places::{Where, phone_of};
 use file_kit::views::View;
 use file_work::join;
 
@@ -42,6 +42,8 @@ pub enum Row {
     Folder(Arc<str>),
     /// The drive with this device.
     Drive(Arc<str>),
+    /// The phone or camera with this folder.
+    Phone(Arc<str>),
 }
 
 /// What is said in the sidebar.
@@ -207,6 +209,8 @@ pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => return Some(Row::Computer),
         Where::Trash => return Some(Row::Trash),
+        // A press on the phone leads to its files.
+        Where::Photos(_) => return None,
     };
     if path == common.places().home() {
         return Some(Row::Home);
@@ -214,6 +218,9 @@ pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
     let drive = common.drives().all().iter().find(|drive| drive.path() == Some(path));
     if let Some(drive) = drive {
         return Some(Row::Drive(drive.said.device.as_str().into()));
+    }
+    if phone_of(path) == Some(path) {
+        return Some(Row::Phone(path.as_str().into()));
     }
     let is_favorite = common.files().sidebar.favorites.iter().any(|one| one.path == *path);
     let in_home = file_work::is_in(path, common.places().home());
@@ -233,7 +240,9 @@ pub fn place_of(row: &Row, common: &Common) -> Option<Where> {
         Row::Home => Some(Where::Folder(common.places().home().to_owned())),
         Row::Computer => Some(Where::Computer),
         Row::Trash => Some(Where::Trash),
-        Row::Favorite(path) | Row::Folder(path) => Some(Where::Folder(path.to_string())),
+        Row::Favorite(path) | Row::Folder(path) | Row::Phone(path) => {
+            Some(Where::Folder(path.to_string()))
+        }
         Row::Drive(device) => {
             let path = common.drive(device)?.path()?.to_owned();
             Some(Where::Folder(path))

@@ -22,7 +22,8 @@ pub fn notices(atlas: &Atlas) -> Element<AtlasCommand> {
         info_bar(InfoKind::Warning, t!("atlas-administrator", minutes = looking.minutes()))
             .command(AtlasCommand::Pane(pane.id(), Said::StopLooking))
     });
-    let greeting = (!atlas.kept.get().greeted)
+    // It is of files and their names, which the page with photos has not.
+    let greeting = (!atlas.kept.get().greeted && pane.photos.is_none())
         .then(|| info_bar(InfoKind::Info, t!("atlas-greeting")).command(read(Notice::Greeting)));
     col![trouble, unwritten, as_administrator, greeting].spacing(0.0)
 }

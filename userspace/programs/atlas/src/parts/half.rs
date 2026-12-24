@@ -14,6 +14,7 @@ use file_kit::places::Where;
 use settings_file::files::Look;
 
 use super::{address, drops, name_of, trouble};
+use crate::bring_in;
 use crate::commands::{About, AtlasCommand, MenuOf};
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
 use crate::menu::put;
@@ -26,16 +27,25 @@ use crate::words;
 /// The folder of `pane`, which is one of `two`, or alone.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
-    let content = content(atlas, pane).height(Length::Fill);
-    let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
-    let half = col![address, head(atlas, pane), trash, waiting(pane), content].spacing(0.0);
-    let half = drops::onto(half.into_element(), pane.place());
+    let content = match &pane.photos {
+        Some(photos) => bring_in::page(atlas, pane, photos),
+        None => files(atlas, pane),
+    };
+    let half = col![address, content.height(Length::Fill)].spacing(0.0);
     if two {
         let used = pane.id() == atlas.used().id();
         ground(Ground::Half { used }, half)
     } else {
         half
     }
+}
+
+/// The files of `pane`, under their head.
+fn files(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    let content = content(atlas, pane).height(Length::Fill);
+    let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
+    let files = col![head(atlas, pane), trash, waiting(pane), content].spacing(0.0);
+    drops::onto(files.into_element(), pane.place())
 }
 
 fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
@@ -93,7 +103,7 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let common = atlas.common.get();
     let Some(rows) = pane.rows() else {
-        return t!("atlas-drives-line", count = common.drives().all().len());
+        return special::computer_line(&common);
     };
     if !rows.phase().has_rows() {
         return words::none();

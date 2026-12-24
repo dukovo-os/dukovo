@@ -106,6 +106,10 @@ impl Atlas {
         // its first frame when it is quick.
         atlas.with_sidebar(Sidebar::wake);
         atlas.wake_panes();
+        let common = atlas.common.clone();
+        for pane in atlas.halves_mut().iter_mut() {
+            pane.lay_photos(&common.get());
+        }
         atlas
     }
 
@@ -202,9 +206,14 @@ impl Atlas {
     ) -> Around<'a> {
         let kept = self.kept.get();
         let clipboard = system::clipboard();
+        let phone = common.phone_at(pane);
         Around {
             chosen,
-            rows: pane.keys().len(),
+            // The page with photos has photos in place of files.
+            rows: pane
+                .photos
+                .as_ref()
+                .map_or_else(|| pane.keys().len(), |page| page.photos().keys().len()),
             pasting: usize::from(clipboard.has(DataKind::Files)),
             undo: common.back().undo.as_ref(),
             redo: common.back().redo.as_ref(),
@@ -217,6 +226,8 @@ impl Atlas {
             goals,
             templates: common.templates(),
             drive: common.drive_chosen(pane),
+            phone,
+            phone_works: phone.is_some_and(|phone| common.is_worked_on(&phone.path)),
             alone: self.tabs.count() == 1,
             ..Around::new(common.places(), pane.place(), pane.view())
         }
@@ -227,6 +238,7 @@ impl Atlas {
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
             self.on_pane(id, |pane, with| pane.follow(with, cx));
         }
+        self.follow_phones();
         self.follow_drives(cx);
     }
 
@@ -303,6 +315,7 @@ impl Atlas {
             AtlasCommand::Came(opened) => came(opened, cx),
             AtlasCommand::Show(asked) => self.show_asked(asked, cx),
             AtlasCommand::Pane(pane, said) => self.said(pane, said, cx),
+            AtlasCommand::Photos(pane, said) => self.on_photos(pane, said, cx),
             AtlasCommand::List(list, said) => self.on_list(list, said, cx),
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
@@ -340,6 +353,7 @@ impl Atlas {
             AtlasCommand::Names(said) => self.in_names(said, cx),
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
             AtlasCommand::Shared => self.follow(cx),
+            AtlasCommand::Disconnected(phone, done) => self.disconnected(phone, done, cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
                 self.halves_mut().iter_mut().for_each(|pane| pane.new_day(now, cx));
@@ -363,10 +377,14 @@ impl Component for Atlas {
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
             self.on_pane(id, Pane::lay_columns);
         }
+        self.lay_photos(cx);
     }
 
     fn start(&self, cx: &mut Cx<Atlas>) {
         self.note_opened(self.halves(), cx);
+        for pane in self.halves().iter().filter(|pane| pane.photos.is_some()) {
+            self.read_ledger(pane.id(), cx);
+        }
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
@@ -378,6 +396,10 @@ impl Component for Atlas {
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
+            AtlasCommand::Photos(pane, said) => {
+                let common = self.common.get();
+                self.photos(*pane).and_then(|page| page.refusal(said, &common))
+            }
             AtlasCommand::Sheet(OnSheet::Done) if !self.sheet_is_ready() => {
                 Some(t!("atlas-sheet-not-ready"))
             }
@@ -404,7 +426,10 @@ impl Component for Atlas {
             },
         ];
         let looks = self.halves().iter().filter_map(|pane| Some(pane.looking()?.passes(pane.id())));
-        news.chain(self.sidebar.news()).chain(looks).fold(all, Subscriptions::add)
+        news.chain(self.sidebar.news())
+            .chain(looks)
+            .chain(self.photo_looks())
+            .fold(all, Subscriptions::add)
     }
 }
 

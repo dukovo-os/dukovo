@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use dukui::prelude::*;
 use file_kit::order::Column;
 
+use crate::bring_in::Habits;
+
 /// What is remembered.
 #[derive(Stored, Clone, Debug, PartialEq)]
 #[stored(name = "windows")]
@@ -31,6 +33,8 @@ pub struct Kept {
     /// How wide the columns are that were made wider or narrower, by their
     /// names.
     pub widths: BTreeMap<String, f64>,
+    /// How photos are brought in.
+    pub photos: Habits,
 }
 
 impl Default for Kept {
@@ -43,6 +47,7 @@ impl Default for Kept {
             folded: Vec::new(),
             known: None,
             widths: BTreeMap::new(),
+            photos: Habits::default(),
         }
     }
 }
@@ -75,6 +80,9 @@ pub enum KeptCommand {
     /// The columns have the widths they had at first.
     #[command(internal)]
     WidthsBack,
+    /// Photos are brought in like this.
+    #[command(internal)]
+    Photos(Habits),
 }
 
 impl Kept {
@@ -105,6 +113,7 @@ impl Model for Kept {
                 self.widths.extend(widths.iter().map(|&(column, px)| (name(column).into(), px)));
             }
             KeptCommand::WidthsBack => self.widths.clear(),
+            KeptCommand::Photos(habits) => self.photos = habits,
         }
     }
 }

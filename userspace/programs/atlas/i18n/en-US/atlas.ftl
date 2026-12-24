@@ -48,6 +48,25 @@ atlas-drives-line = { $count ->
     [one] { $count } drive
    *[other] { $count } drives
 }
+# What is plugged in beside them.
+atlas-phones-line = { $kind ->
+    [camera] { $count ->
+        [one] { $count } camera
+       *[other] { $count } cameras
+    }
+    [player] { $count ->
+        [one] { $count } music player
+       *[other] { $count } music players
+    }
+   *[phone] { $count ->
+        [one] { $count } phone
+       *[other] { $count } phones
+    }
+}
+# Those one after the other: "3 drives, 1 phone".
+atlas-computer-line = { $line }, { $more }
+# On the card of a phone.
+atlas-phone-works = Files are being copied now
 atlas-sort = Sort: { $by }
 
 # The details at the bottom.
@@ -185,6 +204,7 @@ atlas-ask-trash = { $count ->
    *[other] Move { $count } items to the Trash?
 }
 atlas-ask-no-undo = This cannot be undone.
+atlas-ask-no-trash = Files from here are deleted for good. There is no Trash for them.
 atlas-ask-empty = Empty the Trash?
 atlas-ask-empty-drive = Empty the Trash on { $drive }?
 # What is in the Trash: "5 items, 1.3 GB, SANDISK’s among them".
@@ -610,3 +630,81 @@ atlas-trash-goes = { $days ->
 }
 atlas-trash-stays = Items stay here until you empty the Trash.
 atlas-trash-change = Change…
+
+## Bringing in photos
+
+atlas-photos-choose-all = Choose all
+atlas-photos-choose-none = Choose none
+atlas-photos-small = Small photos
+atlas-photos-medium = Medium photos
+atlas-photos-large = Large photos
+atlas-photos-photos = Photos
+
+# What is on the phone, over its photos.
+atlas-photos-looking = { $count ->
+    [0] Looking for photos…
+    [one] Looking for photos… { $count } so far
+   *[other] Looking for photos… { $count } so far
+}
+atlas-photos-new-since = { $count } new since { $day }, { $size } · { $before } came in before
+atlas-photos-new = { $before ->
+    [0] { $count } new, { $size }
+   *[other] { $count } new, { $size } · { $before } came in before
+}
+atlas-photos-nothing-new = Nothing new · { $before } came in before
+atlas-photos-show = Show: { $which }
+atlas-photos-new-ones = New ones
+atlas-photos-all = All photos
+atlas-photos-all-here = All photos are here already
+atlas-photos-came-before = { $count ->
+    [one] { $count } came in before.
+   *[other] { $count } came in before.
+}
+atlas-phone-in-use = Files are being copied from { $name } or to it. Disconnect it when that is done.
+atlas-phone-not-let-go = { $name } was not disconnected. { $why }
+atlas-photos-gone = { $name } is not plugged in
+atlas-photos-gone-why = Plug it in and this goes on by itself.
+atlas-photos-no-card = Its storage does not show. If it has a memory card, put that in.
+atlas-photos-unreadable = The photos could not be read
+atlas-photos-not-all = Not all photos were found. { $why }
+atlas-photos-look-again = Look again
+
+# Over the photos of a day.
+atlas-photos-no-day = Without a date
+atlas-photos-weekday = { $weekday }, { $day }
+atlas-photos-count = { $count ->
+    [one] { $count } photo
+   *[other] { $count } photos
+}
+atlas-photos-count-videos = { $count ->
+    [one] { $count } video
+   *[other] { $count } videos
+}
+atlas-photos-count-both = { $photos ->
+    [one] { $photos } photo
+   *[other] { $photos } photos
+}, { $videos ->
+    [one] { $videos } video
+   *[other] { $videos } videos
+}
+atlas-photos-came-in = Came in before
+atlas-photos-spoken-before = { $name }, came in before
+
+# Where they go, at the foot.
+atlas-photos-to = To
+atlas-photos-within = { $above } › { $below }
+atlas-photos-elsewhere = Another folder…
+atlas-photos-choose-folder = Where photos go
+atlas-photos-by-month = A folder for each month
+atlas-photos-by-day = A folder for each day
+atlas-photos-folders = What the folders are for
+atlas-photos-delete-after = Delete from the phone after each is checked
+atlas-photos-cancel = Cancel
+atlas-photos-bring-in = { $count ->
+    [0] Bring in
+   *[other] Bring in { $count }
+}
+atlas-photos-under-way = Files are being copied from it now
+atlas-photos-none-chosen = No photo is chosen
+atlas-photos-open = Open the folder
+atlas-photos-no-folder = The folder for them could not be made. { $why }

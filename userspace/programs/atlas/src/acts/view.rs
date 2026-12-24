@@ -10,6 +10,7 @@ use file_kit::order::{Column, Groups, Order};
 use file_kit::views::{POINTS, View};
 use settings_file::files::Look;
 
+use crate::bring_in::PhotosCommand;
 use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::{Pane, PaneId};
@@ -126,6 +127,9 @@ impl Atlas {
     }
 
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {
+        if self.used().photos.is_some() {
+            self.on_photos(self.used().id(), PhotosCommand::ChooseAll(true), cx);
+        }
         let pane = self.halves_mut().used_mut();
         let all = pane.keys();
         pane.chosen_mut().select_keys(all.iter().cloned());

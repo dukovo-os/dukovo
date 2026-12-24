@@ -10,6 +10,7 @@ use file_kit::menus::{Does, Line, Part};
 use file_kit::places::Where;
 
 use super::address::{choices, first_places};
+use crate::bring_in::{PhotosCommand, Size};
 use crate::commands::{About, AtlasCommand};
 use crate::menu::{entry, put};
 use crate::sidebar::favorite_words;
@@ -23,6 +24,9 @@ const PICTURES: [Does; 5] = [Does::Cut, Does::Copy, Does::Paste, Does::Rename, D
 pub fn bar(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
+    if pane.photos.is_some() {
+        return photos(atlas, sidebar_is_away);
+    }
     let chosen = pane.chosen_items();
     let around = atlas.around(&common, pane, &chosen, &[]);
     let about = About::Chosen;
@@ -40,6 +44,23 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
         .at_end(views(&around).icon("view-list-details").icon_only())
         .at_end(entry(&Part::Line(details), &about).icon_only())
         .at_end(help(&around).icon("help-browser").icon_only())
+        .into_element()
+}
+
+/// The command bar of the page that brings in photos.
+fn photos(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
+    let pane = atlas.used().id();
+    let now = atlas.kept.get().photos.size;
+    let does = |command| AtlasCommand::Photos(pane, command);
+    let places = sidebar_is_away.then(|| places(atlas).icon("sidebar-pane").icon_only());
+    let sizes = menu::submenu_of(t!("atlas-views"), |entries| {
+        for size in Size::ALL.into_iter().rev() {
+            entries.push(menu::radio_item(size == now, does(PhotosCommand::Sized(size))));
+        }
+    });
+    let choose = [true, false].map(|all| item(does(PhotosCommand::ChooseAll(all))));
+    command_bar![places, Vec::from(choose)]
+        .at_end(sizes.icon("view-grid").icon_only())
         .into_element()
 }
 

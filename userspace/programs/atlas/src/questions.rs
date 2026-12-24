@@ -38,6 +38,9 @@ pub enum Question {
         count: u64,
         /// The first one's name.
         first: Name,
+        /// Whether there is a Trash for them, so that who chose to delete
+        /// them knows that they go for good.
+        has_trash: bool,
     },
     /// Whether all in the Trash goes for good, or all there from the drive
     /// attached here.
@@ -301,13 +304,15 @@ impl Question {
         let shown = |name: &str| names::shown(name).into_owned();
         let say = |icon, large, below, replies| Said { icon, large, below, replies };
         match self {
-            Question::Chosen { reply: Reply::Trash, count, first } => {
+            Question::Chosen { reply: Reply::Trash, count, first, .. } => {
                 let large = t!("atlas-ask-trash", count = *count, name = shown(first));
                 say("user-trash", large, None, vec![Reply::Trash])
             }
-            Question::Chosen { count, first, .. } => {
+            Question::Chosen { count, first, has_trash, .. } => {
                 let large = words::delete_question(*count, first);
-                say("edit-delete", large, Some(t!("atlas-ask-no-undo")), vec![Reply::Delete])
+                let below =
+                    if *has_trash { t!("atlas-ask-no-undo") } else { t!("atlas-ask-no-trash") };
+                say("edit-delete", large, Some(below), vec![Reply::Delete])
             }
             Question::Empty { drive, there } => {
                 let large = match drive {

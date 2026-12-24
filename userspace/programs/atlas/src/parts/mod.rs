@@ -14,6 +14,8 @@ mod notices;
 mod sidebar;
 mod trouble;
 
+pub(crate) use sidebar::goes_out;
+
 use dukui::prelude::*;
 use file_kit::menus::Does;
 use file_kit::places::{self, Places, Where};
@@ -69,7 +71,9 @@ fn folders(atlas: &Atlas) -> Element<AtlasCommand> {
         col(shown).into_element()
     };
     let folders = folders.height(Length::Fill);
-    if atlas.kept.get().details { col![folders, foot::foot(atlas)].spacing(0.0) } else { folders }
+    // The page that brings in photos says all there is to say itself.
+    let details = atlas.kept.get().details && atlas.used().photos.is_none();
+    if details { col![folders, foot::foot(atlas)].spacing(0.0) } else { folders }
 }
 
 /// The name of what `pane` shows, and its icon.
@@ -83,6 +87,7 @@ pub(crate) fn name_at(at: &Where, names: &Places) -> (Text, &'static str) {
         Where::Folder(path) | Where::Administrator(path) => (names.words(path), names.icon(path)),
         Where::Computer => (places::computer(), "computer"),
         Where::Trash => (places::trash(), "user-trash"),
+        Where::Photos(path) => (places::photos(), names.icon(path)),
     }
 }
 

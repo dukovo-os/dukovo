@@ -12,27 +12,31 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 
 use dukui::Notification;
 use dukui::prelude::*;
 use file_kit::Language;
 use file_kit::drag::Dragged;
-use file_kit::drives::{self, Drive, Drives};
+use file_kit::drives::{self, Drive, Drives, Room};
 use file_kit::lately::{self, Lately};
 use file_kit::list::Setup;
 use file_kit::menus::{Template, own_templates};
 use file_kit::names::Units;
-use file_kit::places::{Places, Where};
+use file_kit::phones::{self, Phones};
+use file_kit::places::{Places, Where, phone_of};
 use file_kit::settings::{self, Change, Settings};
 use file_kit::views::{View, Views};
 use file_kit::work::{Docd, Jobs, JobsNews, Step};
 use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
+use file_work::phones::Phone;
 use settings_file::files::{Files, Look, When};
 
 use crate::apps::{self, Apps};
 use crate::asking::{self, Asked, Asking, At};
 use crate::pane::Pane;
+use crate::plugged::{self, Plugged};
 
 /// What the windows share.
 pub struct Common {
@@ -46,6 +50,7 @@ pub struct Common {
     drives: Drives,
     /// What the drives are asked for.
     asking: Asking,
+    plugged: Plugged,
     /// The name of this computer.
     computer: String,
     jobs: Jobs,
@@ -116,6 +121,12 @@ pub enum CommonCommand {
     /// name, which is ejected after it.
     #[command(internal)]
     Emptied(String, Step),
+    /// The phones and cameras that are there changed.
+    #[command(internal)]
+    Phones(phones::News),
+    /// The phone whose folder this is said how much room it has.
+    #[command(internal)]
+    PhoneRoom(String, Option<Room>),
     /// The work under way changed.
     #[command(internal)]
     Jobs(JobsNews),
@@ -154,6 +165,7 @@ impl Common {
             apps: Apps::new(places.home()),
             drives: Drives::new(uid),
             asking: Asking::default(),
+            plugged: Plugged::new(uid),
             computer: sysapi::system::host_name().unwrap_or_default(),
             language: Language::of_person(),
             places,
@@ -223,6 +235,12 @@ impl Common {
         self.drives.all().iter().find(|drive| drive.path() == Some(path))
     }
 
+    /// Whether the folder at `path` is the top one of a drive or of a phone.
+    #[must_use]
+    pub fn is_top(&self, path: &str) -> bool {
+        self.top_of_drive(path).is_some() || phone_of(path) == Some(path)
+    }
+
     /// The drive that is chosen in `pane`, if that shows the drives.
     #[must_use]
     pub fn drive_chosen(&self, pane: &Pane) -> Option<&Drive> {
@@ -251,6 +269,54 @@ impl Common {
             })
         });
         ejected.filter_map(Drive::path)
+    }
+
+    /// Who tells of the phones and cameras.
+    #[must_use]
+    pub fn phones(&self) -> &Phones {
+        self.plugged.phones()
+    }
+
+    /// The phones and cameras that are there, once that is known.
+    #[must_use]
+    pub fn phones_there(&self) -> Option<&[Phone]> {
+        self.plugged.there()
+    }
+
+    /// The phone whose folder is `path`, while it is there.
+    #[must_use]
+    pub fn phone(&self, path: &str) -> Option<&Phone> {
+        self.plugged.get(path)
+    }
+
+    /// The phone or camera that is chosen in `pane`, or that its folder is
+    /// on.
+    #[must_use]
+    pub fn phone_at(&self, pane: &Pane) -> Option<&Phone> {
+        match pane.place() {
+            Where::Computer => self.phone(pane.chosen().first()?),
+            Where::Folder(path) | Where::Photos(path) => self.phone(phone_of(path)?),
+            Where::Administrator(_) | Where::Trash => None,
+        }
+    }
+
+    /// The room on the phone whose folder is `path`, if it said that.
+    #[must_use]
+    pub fn room_on_phone(&self, path: &str) -> Option<Room> {
+        self.plugged.room(path)
+    }
+
+    /// Whether files are being copied from the folder `path` or to it.
+    #[must_use]
+    pub fn is_worked_on(&self, path: &str) -> bool {
+        plugged::is_worked_on(path, &self.jobs)
+    }
+
+    /// Whether the folder at `top` is that of a drive or a phone that is
+    /// there.
+    #[must_use]
+    pub fn is_plugged_in(&self, top: &str) -> bool {
+        self.top_of_drive(top).is_some() || self.phone(top).is_some()
     }
 
     /// The name of this computer.
@@ -440,6 +506,15 @@ impl Common {
     }
 }
 
+/// Asks the phones whose folders these are for their room.
+fn ask_for_room(phones: Vec<String>, cx: &mut ModelCx<Common>) {
+    for path in phones {
+        let (of, key) = (path.clone(), ("atlas.phone-room", path.clone()));
+        let ask = move || Room::at(Path::new(&of));
+        cx.spawn_blocking(ask, move |room| CommonCommand::PhoneRoom(path, room)).replacing(key);
+    }
+}
+
 impl Write {
     fn write(self) -> Result<(), String> {
         match self {
@@ -499,8 +574,15 @@ impl Model for Common {
             CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
             CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
             CommonCommand::Emptied(name, step) => self.emptied(&name, &step, cx),
+            CommonCommand::Phones(news) => {
+                self.places.plugged_in(&news.0);
+                let came = self.plugged.hear(news);
+                ask_for_room(came, cx);
+            }
+            CommonCommand::PhoneRoom(path, room) => self.plugged.told(path, room),
             CommonCommand::Jobs(news) => {
                 self.jobs.hear(news);
+                ask_for_room(self.plugged.follow(&self.jobs), cx);
                 for asked in self.asking.whose_work_ended(&self.jobs) {
                     self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
                 }
@@ -520,11 +602,14 @@ impl Model for Common {
     fn subscriptions(&self) -> Subscriptions<CommonCommand> {
         let docd = self.docd.clone();
         let jobs = subscription::stream("atlas.jobs", move || docd.jobs());
+        let phones = self.plugged.phones().clone();
+        let phones = subscription::stream("atlas.phones", move || phones.follow());
         let docd = self.docd.clone();
         let back = subscription::stream("atlas.back", move || docd.back());
         let all = subscriptions![
             self.settings.news(CommonCommand::Settings),
             self.drives.news(CommonCommand::Drives),
+            phones.map(CommonCommand::Phones),
             jobs.map(CommonCommand::Jobs),
             back.map(|back| CommonCommand::Back(Box::new(back))),
         ];

@@ -28,12 +28,14 @@ use file_kit::places::{Places, Where};
 use file_kit::views;
 use file_kit::work::{Failure, Step, Thrown};
 use file_work::plan::Act;
+use file_work::said::Why;
 use settings_file::files::{Files, Look};
 use uninstall::Data;
 
 use crate::acts::Paste;
 use crate::address::beneath::Beneath;
 use crate::app::Asked;
+use crate::bring_in::PhotosCommand;
 use crate::history::Along;
 use crate::listed::ListId;
 use crate::pane::PaneId;
@@ -59,6 +61,8 @@ pub enum AtlasCommand {
     Show(Asked),
     /// Something about where a pane is.
     Pane(PaneId, Said),
+    /// Something on the page of a pane that brings in photos.
+    Photos(PaneId, PhotosCommand),
     /// Something in a list of files.
     List(ListId, OnList),
     /// Something with a tab.
@@ -112,6 +116,8 @@ pub enum AtlasCommand {
     TakeBack(u64),
     /// Something that all windows share changed.
     Shared,
+    /// The phone with this folder was let go of, or why it was not.
+    Disconnected(String, Result<(), Why>),
     /// It is the next day.
     Day(DateTime),
     /// The person has read a line that shows once.
@@ -123,8 +129,8 @@ pub enum AtlasCommand {
 pub struct Choice {
     /// Its words.
     pub words: Text,
-    /// Its icon.
-    pub icon: &'static str,
+    /// Its icon, if it has one.
+    pub icon: Option<&'static str>,
     /// What it does.
     pub then: AtlasCommand,
 }
@@ -152,6 +158,10 @@ pub enum MenuOf {
     Dots(PaneId),
     /// How a pane's folder is sorted.
     Sort(PaneId),
+    /// Which photos of a phone show in a pane.
+    PhotosShown(PaneId),
+    /// What the folders are for that they go into.
+    PhotosFolders(PaneId),
 }
 
 /// What is said of a tab.
@@ -278,8 +288,12 @@ pub struct Arrived {
 impl AtlasCommand {
     /// A line of a menu with the words `words` that does `then`.
     #[must_use]
-    pub fn choice(words: Text, icon: &'static str, then: AtlasCommand) -> AtlasCommand {
-        AtlasCommand::Choice(Box::new(Choice { words, icon, then }))
+    pub fn choice(
+        words: Text,
+        icon: impl Into<Option<&'static str>>,
+        then: AtlasCommand,
+    ) -> AtlasCommand {
+        AtlasCommand::Choice(Box::new(Choice { words, icon: icon.into(), then }))
     }
 
     /// The line `line`, about `about`.
@@ -320,6 +334,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(_) => "atlas.sheet",
             AtlasCommand::Names(_) => "atlas.names",
             AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
+            AtlasCommand::Photos(..) => "atlas.photos",
             AtlasCommand::Pane(..) => "atlas.pane",
             AtlasCommand::List(..) => "atlas.list",
             AtlasCommand::Tab(..) => "atlas.tab",
@@ -336,6 +351,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Work(..) => "atlas.work",
             AtlasCommand::TakeBack(_) => "atlas.take-back",
             AtlasCommand::Shared => "atlas.shared",
+            AtlasCommand::Disconnected(..) => "atlas.disconnected",
             AtlasCommand::Day(_) => "atlas.day",
             AtlasCommand::Read(_) => "atlas.read",
         }
@@ -343,7 +359,11 @@ impl Commands for AtlasCommand {
 
     fn attributes(&self) -> Attributes {
         if let AtlasCommand::Choice(choice) = self {
-            return Attributes::new().icon(choice.icon).internal();
+            let attributes = Attributes::new().internal();
+            return match choice.icon {
+                Some(icon) => attributes.icon(icon),
+                None => attributes,
+            };
         }
         if let AtlasCommand::Reply(reply, _) = self
             && reply.is_for_good()
@@ -354,7 +374,9 @@ impl Commands for AtlasCommand {
         // buttons that wait for something typed are not such.
         if matches!(
             self,
-            AtlasCommand::Sheet(OnSheet::Done) | AtlasCommand::Names(OnNames::Done(_))
+            AtlasCommand::Sheet(OnSheet::Done)
+                | AtlasCommand::Names(OnNames::Done(_))
+                | AtlasCommand::Photos(_, PhotosCommand::BringIn(_))
         ) {
             return Attributes::new();
         }
@@ -392,6 +414,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Done) => Some(t!("atlas-sheet-done")),
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),
+            AtlasCommand::Photos(_, said) => said.words(),
             AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
@@ -423,6 +446,26 @@ impl SetsValue<String> for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Typed(_)) => AtlasCommand::Sheet(OnSheet::Typed(value)),
             AtlasCommand::Names(OnNames::Typed(field, _)) => {
                 AtlasCommand::Names(OnNames::Typed(field, value))
+            }
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<bool> for AtlasCommand {
+    fn with_value(self, value: bool) -> AtlasCommand {
+        match self {
+            AtlasCommand::Photos(pane, said) => AtlasCommand::Photos(pane, said.with_tick(value)),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<Option<String>> for AtlasCommand {
+    fn with_value(self, value: Option<String>) -> AtlasCommand {
+        match self {
+            AtlasCommand::Photos(pane, PhotosCommand::To(_)) => {
+                AtlasCommand::Photos(pane, PhotosCommand::To(value))
             }
             other => other,
         }

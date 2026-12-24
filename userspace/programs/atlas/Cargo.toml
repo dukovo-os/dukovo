@@ -26,6 +26,8 @@ file-work = { path = "../file-work" }
 libc = "0.2.191"
 # The manifest of an app's folder, which its properties say.
 manifest = { path = "../manifest", features = ["bundle"] }
+# What Atlas remembers of the page that brings in photos.
+serde = { version = "1.0.229", features = ["derive"] }
 settings-file = { path = "../settings-file" }
 # RustCrypto's SHA-256 (MIT OR Apache-2.0), the checksum of a file.
 sha2 = { version = "0.10.9", default-features = false }

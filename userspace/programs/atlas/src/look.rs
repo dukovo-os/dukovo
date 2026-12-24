@@ -6,6 +6,7 @@
 //! ([`ground`]) and the icons of apps. Everything else is drawn by DukUI.
 
 mod column;
+mod ends;
 mod ground;
 mod inset;
 mod press;
@@ -20,10 +21,11 @@ use dukui::prelude::{Commands, Element, ImageSource, IntoElement};
 use dukui::style::{Color, Gradient};
 
 pub use column::{Column, column};
+pub use ends::ends;
 pub use ground::{Ground, ground};
 pub use inset::Inset;
 pub use press::{Face, Press, press};
-pub use room::room;
+pub use room::{room, used};
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
 pub use toned::toned;
