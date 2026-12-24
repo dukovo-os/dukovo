@@ -15,7 +15,8 @@ use crate::layout::{Length, Vector};
 use crate::testing::{Ending, TestApp};
 use crate::widget::Direction;
 use crate::{
-    App, Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text,
+    App, Attributes, Commands, Component, Cx, Element, IntoElement, Part, Text, button, col, part,
+    text,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -687,4 +688,66 @@ fn a_handle_moves_from_its_own_splits_widths_not_from_another_of_its_shape() {
     app.drag_by((f64::from(before) - 1.0, 20.0), Vector::new(20.0, 0.0));
     app.settle();
     assert_eq!(handles(&mut app), before + 20, "the upper handle follows the pointer");
+}
+
+/// A pane of its own component, which counts what is done in it.
+struct Counting {
+    count: usize,
+}
+
+impl Component for Counting {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        col![button(Cmd::Notes), text(Text::data(&format!("Opened {}", self.count)))].into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Counting>) {
+        self.count += 1;
+    }
+}
+
+struct PartsInPanes {
+    shown: usize,
+    folders: Part<CompactUntitled>,
+    notes: Part<Counting>,
+}
+
+impl Component for PartsInPanes {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let folders = pane(part!(self.folders)).title(Text::verbatim("Folders"));
+        split([folders, pane(part!(self.notes)).title(Text::verbatim("Notes"))])
+            .compact_pane(self.shown, Cmd::Show)
+            .into_element()
+    }
+
+    fn run(&mut self, command: Cmd, _: &mut Cx<PartsInPanes>) {
+        if let Cmd::Show(pane) = command {
+            self.shown = pane;
+        }
+    }
+}
+
+#[test]
+fn a_part_in_a_pane_shows_and_keeps_its_state_whatever_the_room() {
+    let folders = Part::new(CompactUntitled);
+    let notes = Part::new(Counting { count: 0 });
+    let mut app = TestApp::showing(PartsInPanes { shown: 1, folders, notes });
+    app.resize(1300, 300);
+    app.click(Role::Button, "Open note");
+    app.expect(Role::Label, "Opened 1");
+    // The other pane's part has a split of its own, in a compact room.
+    app.expect(Role::Label, "Two");
+    app.resize(400, 300);
+    app.expect(Role::Label, "Opened 1");
+    app.expect_none(Role::Label, "Two");
+    app.click(Role::Button, "Open note");
+    app.expect(Role::Label, "Opened 2");
+    app.click(Role::Button, "Back to Folders");
+    app.expect(Role::Label, "Two");
+    app.expect_none(Role::Label, "Opened 2");
+    app.resize(1300, 300);
+    app.expect(Role::Label, "Opened 2");
 }

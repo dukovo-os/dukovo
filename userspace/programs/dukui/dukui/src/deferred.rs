@@ -27,7 +27,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use crate::access;
-use crate::element::{ElementKind, Node};
+use crate::element::{ElementKind, Kind, Node};
 use crate::layout::{Point, Size};
 use crate::render::Painter;
 use crate::widget::{
@@ -112,6 +112,19 @@ pub(crate) trait DeferredSource {
 
     /// Whether a layout's room `now` needs another build than `used`.
     fn rebuild(&self, used: &Ask, now: Size) -> bool;
+
+    /// What the view gave the source to show, as a split's panes: part of
+    /// the view that holds the node, though none is among its children, so
+    /// the parts in it have views.
+    fn held(&self) -> Vec<&Rc<Node>> {
+        Vec::new()
+    }
+
+    /// The source with `held` in the place of what [`DeferredSource::held`]
+    /// gives, in the same order. None for one that holds nothing.
+    fn holding(&self, _held: Vec<Rc<Node>>) -> Option<Rc<dyn DeferredSource>> {
+        None
+    }
 }
 
 /// The node whose child its source builds.
@@ -182,16 +195,21 @@ impl AnyWidget for DeferredWidget {
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
 
+/// The kind of `node`, if it is a deferred node.
+pub(crate) fn kind_of(node: &Node) -> Option<&DeferredKind> {
+    match &node.kind {
+        Kind::Widget(kind) => {
+            let kind: &dyn Any = kind.as_ref();
+            kind.downcast_ref()
+        }
+        Kind::Empty | Kind::Part(_) => None,
+    }
+}
+
 /// Whether `node` is a deferred node, whose subtree `reconcile` matches
 /// by `.id` and key across its layouts.
 pub(crate) fn is_deferred(node: &Node) -> bool {
-    match &node.kind {
-        crate::element::Kind::Widget(kind) => {
-            let kind: &dyn Any = kind.as_ref();
-            kind.is::<DeferredKind>()
-        }
-        _ => false,
-    }
+    kind_of(node).is_some()
 }
 
 #[cfg(test)]
