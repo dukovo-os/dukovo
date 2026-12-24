@@ -7,7 +7,7 @@ use std::io::Write;
 
 use file_work::inside::{Holds, Kind, Nothing};
 
-use super::{Failed, Reader, Thing, What, open, preview};
+use super::{Failed, Sink, Thing, What, open, preview};
 use crate::given::tests::given;
 
 /// A member of a ZIP file as the tests write it.
@@ -254,25 +254,38 @@ fn cabinet() -> Vec<u8> {
 /// A thing with its bytes, or why it has none.
 type Unpacked = (Thing, Result<Vec<u8>, Failed>);
 
+/// Takes every thing and its bytes.
+#[derive(Default)]
+struct All {
+    things: Vec<Unpacked>,
+    bytes: Vec<u8>,
+}
+
+impl Sink for All {
+    fn thing(&mut self, thing: Thing) -> Result<bool, Failed> {
+        self.things.push((thing, Ok(Vec::new())));
+        assert!(self.things.len() < 1000, "an archive without an end");
+        Ok(true)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), Failed> {
+        self.bytes.extend(bytes);
+        assert!(self.bytes.len() < 1 << 20, "a member without an end");
+        Ok(())
+    }
+
+    fn end(&mut self, how: Result<(), Failed>) -> Result<(), Failed> {
+        let bytes = std::mem::take(&mut self.bytes);
+        self.things.last_mut().unwrap().1 = how.map(|()| bytes);
+        Ok(())
+    }
+}
+
 /// Every thing of an archive.
 fn all(name: &str, bytes: &[u8], password: Option<&str>) -> Result<Vec<Unpacked>, Failed> {
-    let mut reader: Box<dyn Reader> = open(given(name, bytes), password)?;
-    let mut things = Vec::new();
-    while let Some(thing) = reader.next()? {
-        let mut contents = Vec::new();
-        let mut some = [0; 3];
-        let read = loop {
-            match reader.read(&mut some) {
-                Ok(0) => break Ok(contents),
-                Ok(count) => contents.extend(&some[..count]),
-                Err(why) => break Err(why),
-            }
-            assert!(contents.len() < 1 << 20, "a member without an end");
-        };
-        things.push((thing, read));
-        assert!(things.len() < 1000, "an archive without an end");
-    }
-    Ok(things)
+    let mut all = All::default();
+    open(given(name, bytes), password)?.unpack(&mut all)?;
+    Ok(all.things)
 }
 
 fn paths(things: &[Unpacked]) -> Vec<String> {
@@ -316,6 +329,37 @@ fn a_tar_file_s_long_names_links_and_records_are_taken() {
 }
 
 #[test]
+fn a_cpio_file_s_links_have_the_contents_of_the_last_one() {
+    let member = |name: &str, place: u32, bytes: &[u8]| {
+        let numbers = [place, 0o100_644, 0, 0, 2, 1, bytes.len() as u32, 0, 0, 0, 0];
+        let mut member = b"070701".to_vec();
+        numbers.iter().for_each(|number| member.extend(format!("{number:08x}").bytes()));
+        member.extend(format!("{:08x}{:08x}{name}\0", name.len() + 1, 0).bytes());
+        member.resize(member.len().next_multiple_of(4), 0);
+        member.extend(bytes);
+        member.resize(member.len().next_multiple_of(4), 0);
+        member
+    };
+    let members = [
+        ("a", 1, &b""[..]),
+        ("x", 2, b""),
+        ("b", 1, b"hello"),
+        ("y", 2, b""),
+        ("TRAILER!!!", 0, b""),
+    ];
+    let file: Vec<u8> =
+        members.iter().flat_map(|(name, place, bytes)| member(name, *place, bytes)).collect();
+    let things = all("a.cpio", &file, None).unwrap();
+    let what: Vec<&What> = things.iter().map(|(thing, _)| &thing.what).collect();
+    assert_eq!(paths(&things), ["b", "a", "x", "y"]);
+    assert_eq!(
+        what,
+        [&What::File, &What::Same(b"b".into()), &What::File, &What::Same(b"x".into())]
+    );
+    assert_eq!(things[0].1.as_deref(), Ok(&b"hello"[..]));
+}
+
+#[test]
 fn every_packing_of_a_stream_is_undone() {
     let mut bzip2 = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
     bzip2.write_all(b"hello").unwrap();
@@ -325,9 +369,39 @@ fn every_packing_of_a_stream_is_undone() {
     hello("a.lz4", &lz4.finish().unwrap(), "a");
     // Zstandard with one block that is not packed.
     hello("a.zst", b"\x28\xb5\x2f\xfd\x20\x05\x29\0\0hello", "a");
+    // Two frames, and one of another program between them.
+    let two = b"\x28\xb5\x2f\xfd\x20\x03\x19\0\0hel\x51\x2a\x4d\x18\x02\0\0\0??\x28\xb5\x2f\xfd\x20\x02\x11\0\0lo";
+    hello("a.zst", two, "a");
     // A window of 2 GiB.
     let vast = all("a.zst", b"\x28\xb5\x2f\xfd\0\xa8\x29\0\0hello", None);
     assert_eq!(vast.unwrap_err(), Failed::TooLarge);
+}
+
+#[test]
+fn a_cabinet_s_members_go_over_its_blocks() {
+    // Numbers, so that no block looks like the one before it.
+    let long: Vec<u8> = (0u32..30_000).flat_map(|number| (number * 7).to_le_bytes()).collect();
+    let members = [("a", &long[..70_000]), ("empty", b""), ("b", &long[..]), ("c", b"end")];
+    for method in [cab::CompressionType::MsZip, cab::CompressionType::None] {
+        let mut builder = cab::CabinetBuilder::new();
+        builder.set_reserve_data(vec![1, 2, 3]);
+        for half in members.chunks(3) {
+            let folder = builder.add_folder(method);
+            half.iter().for_each(|(name, _)| _ = folder.add_file(*name));
+        }
+        let mut writer = builder.build(std::io::Cursor::new(Vec::new())).unwrap();
+        for (_, bytes) in members {
+            writer.next_file().unwrap().unwrap().write_all(bytes).unwrap();
+        }
+        let mut file = writer.finish().unwrap().into_inner();
+        let things = all("a.cab", &file, None).unwrap();
+        for ((name, bytes), (thing, read)) in members.iter().zip(&things) {
+            assert_eq!((thing.path.as_slice(), read.as_deref()), (name.as_bytes(), Ok(*bytes)));
+        }
+        // The last block is that of `c`, with its checksum ahead of it.
+        *file.last_mut().unwrap() ^= 1;
+        assert_eq!(all("a.cab", &file, None).unwrap()[3].1, Err(Failed::Damaged));
+    }
 }
 
 #[test]
@@ -337,7 +411,7 @@ fn a_zip_file_is_held_to_what_its_table_says() {
     let mut changed = plain.clone();
     changed[at] = b'j';
     assert_eq!(all("a.zip", &changed, None).unwrap()[0].1, Err(Failed::Damaged));
-    let unread = Member { method: 9, ..Member::new("a", b"hello") };
+    let unread = Member { method: 1, ..Member::new("a", b"hello") };
     assert_eq!(all("a.zip", &zip(&[unread]), None).unwrap()[0].1, Err(Failed::Unknown));
     // Two members in one place.
     let two = zip(&[Member::new("a", b"hello"), Member::new("b", b"hello")]);

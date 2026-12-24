@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::Read;
 use std::rc::Rc;
 
-use super::{Failed, NAME_MOST, Reader, Section, Thing, What, bytes_at, little};
+use super::{Failed, NAME_MOST, Section, Stream, Thing, What, bytes_at, little};
 
 const SECTOR: u64 = 2048;
 /// The first of the descriptors of the volume.
@@ -244,6 +244,9 @@ impl Iso {
         let is_inside = |at: u64, size: u64| at.checked_add(size).is_some_and(|end| end <= length);
         let mut listed = VecDeque::new();
         let mut visited = HashSet::from([root.at]);
+        if !is_inside(root.at, root.length) {
+            return Err(Failed::Damaged);
+        }
         let mut read = 0u64;
         let mut folders = vec![(root.at, root.length, Vec::new(), 0)];
         while let Some((at, size, path, depth)) = folders.pop() {
@@ -251,16 +254,15 @@ impl Iso {
             if size > FOLDER_MOST || read > FOLDERS_MOST {
                 return Err(Failed::TooLarge);
             }
+            // Of an image that was cut short, what it still has is listed; a
+            // file that is not in it any more says so when it is read.
             if !is_inside(at, size) {
-                return Err(Failed::Damaged);
+                continue;
             }
             // A large file has a record for each of its stretches.
             let mut stretches = Vec::new();
             let mut inner = Vec::new();
             for record in records(&file, at, size)? {
-                if !is_inside(record.at, record.length) {
-                    return Err(Failed::Damaged);
-                }
                 stretches.push((record.at, record.length));
                 if record.flags & 0x80 != 0 {
                     continue;
@@ -320,7 +322,7 @@ impl Iso {
     }
 }
 
-impl Reader for Iso {
+impl Stream for Iso {
     fn next(&mut self) -> Result<Option<Thing>, Failed> {
         let next = self.listed.pop_front();
         self.open = next.as_ref().map_or_default(|listed| listed.extents.clone().into());

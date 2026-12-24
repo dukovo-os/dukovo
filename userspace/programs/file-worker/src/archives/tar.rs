@@ -7,7 +7,11 @@
 
 use std::io::Read;
 
-use super::{Failed, NAME_MOST, Reader, Thing, What, fill, pass};
+use super::{Failed, NAME_MOST, Stream, Thing, What, fill, pass};
+
+/// The longest records of one header that are read: attributes that are not
+/// taken may be among them.
+const RECORDS_MOST: u64 = 1 << 20;
 
 /// The length of a header, and of what contents are rounded up to.
 const BLOCK: usize = 512;
@@ -118,7 +122,7 @@ impl Tar {
 
     /// The contents of a header that says something of the next one.
     fn contents(&mut self, length: u64) -> Result<Vec<u8>, Failed> {
-        if length > NAME_MOST {
+        if length > RECORDS_MOST {
             return Err(Failed::TooLarge);
         }
         let mut bytes = vec![0; usize::try_from(length).map_err(|_| Failed::TooLarge)?];
@@ -134,7 +138,7 @@ fn padding(length: u64) -> u64 {
     length.wrapping_neg() % BLOCK as u64
 }
 
-impl Reader for Tar {
+impl Stream for Tar {
     fn next(&mut self) -> Result<Option<Thing>, Failed> {
         pass(&mut self.stream, self.left)?;
         pass(&mut self.stream, self.padding)?;
@@ -199,6 +203,9 @@ impl Tar {
             }
         });
         let link = ahead.link.unwrap_or_else(|| text(field(157, 257)).to_vec());
+        if path.len().max(link.len()) as u64 > NAME_MOST {
+            return Err(Failed::Damaged);
+        }
         let kind = header[156];
         let what = match kind {
             b'1' => What::Same(link),

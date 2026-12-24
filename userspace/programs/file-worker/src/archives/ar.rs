@@ -9,7 +9,9 @@ use std::io::{Cursor, Read};
 use std::rc::Rc;
 use std::time::Instant;
 
-use super::{Failed, NAME_MOST, Reader, Section, Thing, Until, bytes_at, fill, packed, tar};
+use super::{
+    Failed, NAME_MOST, Reader, Section, Stream, Thing, Until, bytes_at, fill, packed, tar,
+};
 
 const MAGIC: u64 = 8;
 const HEADER: u64 = 60;
@@ -35,7 +37,7 @@ impl Ar {
     }
 }
 
-impl Reader for Ar {
+impl Stream for Ar {
     fn next(&mut self) -> Result<Option<Thing>, Failed> {
         // Each turn moves on by a header at the least.
         while self.at < self.length {
@@ -102,11 +104,11 @@ impl Reader for Ar {
 /// The reader of an AR file: of a DEB package, the one of its files.
 pub fn open(file: &Rc<File>, length: u64, end: Option<Instant>) -> Result<Box<dyn Reader>, Failed> {
     let mut ar = Ar::new(file, length);
-    let first = ar.next()?;
+    let first = Stream::next(&mut ar)?;
     if first.is_none_or(|first| first.path != b"debian-binary") {
         return Ok(Box::new(Ar::new(file, length)));
     }
-    while let Some(thing) = ar.next()? {
+    while let Some(thing) = Stream::next(&mut ar)? {
         let Some(ending) = thing.path.strip_prefix(b"data.tar") else { continue };
         let data = Box::new(Section::new(file, ar.open.at, ar.open.left));
         let stream: Box<dyn Read> = match ending {

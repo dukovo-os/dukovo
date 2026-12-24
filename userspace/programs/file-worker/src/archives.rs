@@ -3,8 +3,8 @@
 
 //! Archives, one member after the other: the same readers list one for a
 //! preview and unpack it, so a member's bytes are handed out as they are
-//! read. Each format is in a module of its own; `packed` has what a single
-//! stream is packed with.
+//! read, and none is held whole. Each format is in a module of its own;
+//! `packed` has what a single stream is packed with.
 //!
 //! A format with a table of its members (ZIP, 7Z, ISO, CAB, RAR) is listed
 //! without unpacking anything. The others are read through, a preview only
@@ -43,9 +43,8 @@ const READING: Duration = Duration::from_millis(2500);
 /// The most memory a decoder's window or dictionary may have, in bytes.
 const WINDOW_MOST: u64 = 128 << 20;
 
-/// The largest member that is unpacked into memory, of the formats whose
-/// reader cannot hand it out piece by piece (7Z, CAB, RAR).
-const HELD_MOST: u64 = 128 << 20;
+/// How many bytes of a member are handed on at a time.
+const PIECE: usize = 256 << 10;
 
 /// The longest name or link target that is taken from an archive, in bytes.
 const NAME_MOST: u64 = 64 << 10;
@@ -150,24 +149,97 @@ impl From<Failed> for Nothing {
     }
 }
 
-/// The members of an archive, in one pass.
+/// The things of an archive. One is either listed or unpacked, not both.
 pub trait Reader {
-    /// The next thing, whatever was left unread of the last one.
+    /// The next thing. Where the format has a table nothing is unpacked.
     ///
     /// # Errors
     ///
     /// Why the archive cannot be read further.
     fn next(&mut self) -> Result<Option<Thing>, Failed>;
 
-    /// More bytes of the thing [`next`] gave: 0 at its end. Checks the
-    /// checksum there where the format has one.
+    /// Gives every thing to `sink`, in the order that they are unpacked in,
+    /// with the bytes of the files it wants.
     ///
     /// # Errors
     ///
-    /// Why the member cannot be unpacked.
+    /// Why the archive cannot be read further, or what `sink` said to end
+    /// it.
+    fn unpack(&mut self, sink: &mut dyn Sink) -> Result<(), Failed>;
+}
+
+/// Who an archive is unpacked for. What a method fails with ends it.
+pub trait Sink {
+    /// A thing. If it is a file and the answer is true, its bytes follow,
+    /// and then [`end`](Sink::end).
     ///
-    /// [`next`]: Reader::next
+    /// # Errors
+    ///
+    /// What ends the unpacking.
+    fn thing(&mut self, thing: Thing) -> Result<bool, Failed>;
+
+    /// More bytes of the thing.
+    ///
+    /// # Errors
+    ///
+    /// What ends the unpacking.
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), Failed>;
+
+    /// That was all of the thing, or why there is no more of it.
+    ///
+    /// # Errors
+    ///
+    /// What ends the unpacking.
+    fn end(&mut self, how: Result<(), Failed>) -> Result<(), Failed>;
+}
+
+/// A reader that hands out bytes as it is asked for them.
+trait Stream {
+    /// The next thing, whatever was left unread of the last one.
+    fn next(&mut self) -> Result<Option<Thing>, Failed>;
+
+    /// More bytes of the thing `next` gave: 0 at its end, where its
+    /// checksum was right if the format has one.
     fn read(&mut self, into: &mut [u8]) -> Result<usize, Failed>;
+}
+
+impl<S: Stream> Reader for S {
+    fn next(&mut self) -> Result<Option<Thing>, Failed> {
+        Stream::next(self)
+    }
+
+    fn unpack(&mut self, sink: &mut dyn Sink) -> Result<(), Failed> {
+        let mut piece = vec![0; PIECE];
+        while let Some(thing) = Stream::next(self)? {
+            let is_file = thing.what == What::File;
+            if sink.thing(thing)? && is_file {
+                give(sink, &mut piece, |into| self.read(into))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Gives what `read` reads to `sink`, up to its end.
+fn give(
+    sink: &mut dyn Sink,
+    piece: &mut [u8],
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, Failed>,
+) -> Result<(), Failed> {
+    loop {
+        match read(piece) {
+            Ok(0) => return sink.end(Ok(())),
+            Ok(count) => sink.bytes(piece.get(..count).unwrap_or_default())?,
+            Err(why) => return sink.end(Err(why)),
+        }
+    }
+}
+
+/// Where a link leads, which is what `from` holds.
+fn target(from: &mut dyn Read) -> Result<Vec<u8>, Failed> {
+    let mut target = Vec::new();
+    from.take(NAME_MOST + 1).read_to_end(&mut target)?;
+    if target.len() as u64 > NAME_MOST { Err(Failed::Damaged) } else { Ok(target) }
 }
 
 /// A stretch of the file, read where it is.
@@ -351,7 +423,7 @@ fn reader(
         Format::Iso => Box::new(iso::Iso::open(file, length)?),
         Format::SevenZ => Box::new(sevenz::SevenZ::open(whole, password)?),
         Format::Rar => Box::new(rar::Rar::open(whole, password)?),
-        Format::Cab => Box::new(cabinet::Cabinet::open(whole)?),
+        Format::Cab => Box::new(cabinet::Cabinet::open(&file, length)?),
     })
 }
 

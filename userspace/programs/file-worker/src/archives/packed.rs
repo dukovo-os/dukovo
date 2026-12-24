@@ -4,11 +4,13 @@
 //! Streams that are packed: gzip, bzip2, xz, LZMA, Zstandard and LZ4. A
 //! packed file that holds no tar file is an archive of one thing.
 
-use std::io::{self, Read};
+use std::io::{self, Chain, Cursor, Read};
 
 use lzma_rust2::{LzmaReader, XzReader};
+use ruzstd::decoding::errors::FrameDecoderError;
+use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
-use super::{Failed, Reader, Thing, WINDOW_MOST};
+use super::{Failed, Stream, Thing, WINDOW_MOST, fill, pass};
 
 /// What a stream is packed with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,12 +68,59 @@ impl Method {
 
 /// A Zstandard stream whose window is no larger than [`WINDOW_MOST`].
 pub fn zstd(from: Box<dyn Read>) -> Result<Box<dyn Read>, Failed> {
-    use ruzstd::decoding::StreamingDecoder;
-    use ruzstd::decoding::errors::FrameDecoderError;
+    let (from, magic) = frame(from)?;
+    Ok(Box::new(Zstd { decoder: Some(decoder(magic, from)?) }))
+}
+
+/// A stream of Zstandard's frames: what several programs packed at once,
+/// or files that were joined, have more than one.
+struct Zstd {
+    /// The frame at hand; none after the last.
+    decoder: Option<Frame>,
+}
+
+type Frame = StreamingDecoder<Chain<Cursor<Vec<u8>>, Box<dyn Read>>, FrameDecoder>;
+
+fn decoder(magic: Vec<u8>, from: Box<dyn Read>) -> Result<Frame, Failed> {
+    let from = Cursor::new(magic).chain(from);
     match StreamingDecoder::new_with_max_window_size(from, WINDOW_MOST) {
-        Ok(decoder) => Ok(Box::new(decoder)),
+        Ok(decoder) => Ok(decoder),
         Err(FrameDecoderError::WindowSizeTooBig { .. }) => Err(Failed::TooLarge),
         Err(_) => Err(Failed::Damaged),
+    }
+}
+
+/// Reads the four bytes a frame begins with, none at the end of the stream,
+/// and passes over frames that hold something else (RFC 8878, 3.1.2).
+fn frame(mut from: Box<dyn Read>) -> Result<(Box<dyn Read>, Vec<u8>), Failed> {
+    loop {
+        let mut magic = vec![0; 4];
+        let count = fill(&mut from, &mut magic)?;
+        magic.truncate(count);
+        if magic.get(1..) != Some(b"\x2a\x4d\x18") || magic[0] & 0xf0 != 0x50 {
+            return Ok((from, magic));
+        }
+        let mut length = [0; 4];
+        fill(&mut from, &mut length)?;
+        pass(&mut from, u32::from_le_bytes(length).into())?;
+    }
+}
+
+impl Read for Zstd {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        while let Some(decoder) = &mut self.decoder {
+            let count = decoder.read(into)?;
+            if count > 0 || into.is_empty() {
+                return Ok(count);
+            }
+            let from = self.decoder.take().map(|decoder| decoder.into_inner().into_inner().1);
+            let Some(from) = from else { break };
+            let (from, magic) = frame(from)?;
+            if !magic.is_empty() {
+                self.decoder = Some(self::decoder(magic, from)?);
+            }
+        }
+        Ok(0)
     }
 }
 
@@ -103,7 +152,7 @@ impl Alone {
     }
 }
 
-impl Reader for Alone {
+impl Stream for Alone {
     fn next(&mut self) -> Result<Option<Thing>, Failed> {
         let thing = self.thing.take();
         self.given = thing.is_some();

@@ -18,18 +18,22 @@ ctr = "0.10"
 hmac = "0.13"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = "0.11"
-# What archives are packed with: deflate and gzip, bzip2 (in Rust), LZMA
+# What archives are packed with: deflate (and its form with
+# a larger window) and gzip, bzip2 (in Rust), LZMA
 # and xz, Zstandard, LZ4.
 bzip2 = "0.6.1"
 crc32fast = "1.5"
+deflate64 = "0.1.12"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame", "safe-decode", "checked-decode"] }
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
-# The archives with their own formats: 7Z, CAB and RAR.
-cab = "0.6"
+# The archives with their own formats: LZX and deflate block by block for
+# CAB, and 7Z and RAR.
+lzxd = "0.2"
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 rar-reader = "0.1.0"
-sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
 # Office documents and books are XML in a ZIP file.
 quick-xml = "0.41"
 # DukUI's readers of pictures (ADR 1054).
@@ -43,6 +47,8 @@ serde_json = "1.0.140"
 sysapi = { path = "../sysapi" }
 
 [dev-dependencies]
+# Writes cabinets, which are read without it.
+cab = "0.6"
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 
 [lints]

@@ -15,10 +15,12 @@ use std::rc::Rc;
 use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::{KeyInit, Mac};
 
-use super::{Failed, Reader, Section, Thing, WINDOW_MOST, What, bytes_at, fill, little, packed};
+use super::{
+    Failed, Section, Stream, Thing, WINDOW_MOST, What, bytes_at, fill, little, packed, target,
+};
 
 /// The most members of a file that is read.
-const ENTRIES_MOST: u64 = 200_000;
+const ENTRIES_MOST: u64 = 1_000_000;
 
 /// The largest table of members, in bytes.
 const TABLE_MOST: u64 = 64 << 20;
@@ -70,7 +72,7 @@ pub struct Zip {
 
 /// The date and time of DOS as seconds since 1970, read as universal time:
 /// the file does not say where its clock was.
-fn dos(date: u64, time: u64) -> Option<i64> {
+pub(super) fn dos(date: u64, time: u64) -> Option<i64> {
     let (year, month, day) = (1980 + (date >> 9), date >> 5 & 15, date & 31);
     if !(1..=12).contains(&month) || day == 0 {
         return None;
@@ -331,6 +333,7 @@ fn unpack(method: u16, from: Box<dyn Read>, size: u64) -> Result<Box<dyn Read>, 
     Ok(match method {
         0 => from,
         8 => Box::new(flate2::read::DeflateDecoder::new(from)),
+        9 => Box::new(deflate64::Deflate64Decoder::new(from)),
         12 => Box::new(bzip2::read::BzDecoder::new(from)),
         14 => lzma(from, size)?,
         93 => packed::zstd(from)?,
@@ -509,7 +512,7 @@ impl Read for Aes {
     }
 }
 
-/// The members of a ZIP file, as [`Reader`] gives them.
+/// The members of a ZIP file, one after the other.
 pub struct Members {
     zip: Zip,
     password: Option<String>,
@@ -525,7 +528,7 @@ impl Members {
     }
 }
 
-impl Reader for Members {
+impl Stream for Members {
     fn next(&mut self) -> Result<Option<Thing>, Failed> {
         self.open = None;
         let Some(entry) = self.zip.entries.get(self.next) else { return Ok(None) };
@@ -538,10 +541,7 @@ impl Reader for Members {
             let target = if entry.locked && self.password.is_none() {
                 Vec::new()
             } else {
-                let mut target = Vec::new();
-                let member = self.zip.member(self.next - 1, self.password.as_deref())?;
-                member.take(super::NAME_MOST).read_to_end(&mut target)?;
-                target
+                target(&mut self.zip.member(self.next - 1, self.password.as_deref())?)?
             };
             What::Link(target)
         } else if matches!(kind, 0o010_000 | 0o020_000 | 0o060_000 | 0o140_000) {
