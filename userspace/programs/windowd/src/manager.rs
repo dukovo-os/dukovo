@@ -828,6 +828,7 @@ impl Manager {
         }
         let Some(window) = under.window().cloned() else { return };
         shell.focus(Some(&window));
+        shell.went_to(&window);
         let Under::Part { part, .. } = under else { return };
         match (code, *part) {
             (BTN_LEFT, Part::Title) => {
