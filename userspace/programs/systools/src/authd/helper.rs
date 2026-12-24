@@ -13,7 +13,8 @@ use std::os::unix::net::UnixStream;
 
 use accounts::User;
 
-use crate::{elevate, util};
+use crate::elevate::{self, Tree};
+use crate::util;
 
 /// The program whose children the helpers are: authd itself.
 pub(super) const AUTHD: &str = "/system/commands/authd";
@@ -49,7 +50,7 @@ impl Helper {
         let fds: Vec<BorrowedFd<'_>> = given.iter().copied().chain([childs.as_fd()]).collect();
         let option = format!("--{option}");
         let args = [b"authd".as_slice(), option.as_bytes(), word.as_bytes()];
-        let process = elevate::start_alone(AUTHD, &args, &fds, person, domain)?;
+        let process = elevate::start_alone(AUTHD, &args, &fds, Tree::Of(person), domain)?;
         Ok(Helper { process: i32::try_from(process).ok(), link, said: Vec::new() })
     }
 

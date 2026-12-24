@@ -7,7 +7,7 @@
 use dukui::prelude::*;
 use dukui::shell::ScreenId;
 use dukui::{Attributes, Weight};
-use volumes::{Kind, Volume};
+use file_work::drives::{Drive, Kind};
 
 use super::{ABOVE, EDGE, banners, over, points};
 use crate::desk::{Desk, DeskCommand};
@@ -64,7 +64,7 @@ struct Volumes {
 
 /// The names of the volumes there are.
 fn names(quick: &Quick) -> Vec<String> {
-    quick.volumes().iter().map(|volume| volume.name.clone()).collect()
+    quick.volumes().iter().map(|volume| volume.called().to_owned()).collect()
 }
 
 /// Opens the list of the volumes on `screen`.
@@ -95,8 +95,9 @@ pub(super) fn open<T: Component>(
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) {
-    let place = quick.get().volumes().iter().find(|volume| volume.name == name).map(Volume::place);
-    if let Some(place) = place {
+    let quick = quick.get();
+    let volume = quick.volumes().iter().find(|volume| volume.called() == name);
+    if let Some(place) = volume.and_then(|volume| volume.place.clone()) {
         cx.send(desk, DeskCommand::Do(Opens::Folder(place.into()).into()));
     }
 }
@@ -107,11 +108,12 @@ fn sign(kind: Kind) -> &'static str {
         Kind::Usb => "drive-removable-media-usb",
         Kind::Card => "media-flash-sd",
         Kind::Disc => "media-optical",
+        Kind::System | Kind::Inside => "drive-harddisk",
     }
 }
 
-fn row_of(quick: &Quick, volume: &Volume) -> Element<ListCommand> {
-    let name = volume.name.clone();
+fn row_of(quick: &Quick, volume: &Drive) -> Element<ListCommand> {
+    let name = volume.called().to_owned();
     let title =
         text(Text::data(&name)).style(TextStyle::body().weight(Weight::Semibold)).max_lines(1);
     let room = quick.room(&name).map(|(free, all)| {
@@ -151,9 +153,9 @@ impl Component for Volumes {
         for volume in quick.volumes() {
             if !rows.is_empty() {
                 let line = spacer().width(Length::Fill).height(Length::Fixed(1.0));
-                rows.push(ground(Ground::Divide, line).key(format!("over {}", volume.name)));
+                rows.push(ground(Ground::Divide, line).key(format!("over {}", volume.called())));
             }
-            rows.push(row_of(&quick, volume).key(volume.name.clone()));
+            rows.push(row_of(&quick, volume).key(volume.called().to_owned()));
         }
         let rows = col(rows).spacing(0.0).width(Length::Fill);
         let sheet = ground(Ground::Sheet, rows).width(Length::Fill);

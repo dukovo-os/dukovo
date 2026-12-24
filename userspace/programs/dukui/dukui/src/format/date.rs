@@ -108,8 +108,8 @@ pub fn month_year(day: Day) -> Text {
 /// The month and day of `day` without its year, for a day of this year:
 /// `December 9`.
 #[must_use]
-pub fn month_day(day: Day) -> Text {
-    Text::message("dukui-format-month-day").arg("when", midnight_utc(day))
+pub fn long_month_day(day: Day) -> Text {
+    Text::message("dukui-format-month-day-long").arg("when", midnight_utc(day))
 }
 
 /// What a `DATETIME` call shows of its instant.

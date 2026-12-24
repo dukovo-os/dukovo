@@ -69,11 +69,6 @@ impl<L> History<L> {
         true
     }
 
-    /// The place the view is at has another name now, or was moved: `place`.
-    pub fn renamed(&mut self, place: Where) {
-        self.now = place;
-    }
-
     /// The nearest places `along` the way, the next one first.
     pub fn list(&self, along: Along) -> impl Iterator<Item = &Where> {
         let way = match along {

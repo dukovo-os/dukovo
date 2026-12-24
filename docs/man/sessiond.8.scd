@@ -769,7 +769,7 @@ _/system/live/consoled/display_
 _/system/live/audio/state.json_, _/system/live/audio/socket_
 	What the sound is, and where sessiond asks *audiod*(8) to change it.
 
-_/system/live/disk/volumes.json_
+_/system/live/disk/drives.json_
 	The volumes that may be ejected (*volumed*(8)).
 
 _/system/live/authd/socket_

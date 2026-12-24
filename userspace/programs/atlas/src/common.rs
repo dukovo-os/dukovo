@@ -10,9 +10,10 @@
 //! written to the disk behind it. When the disk does not take it, what the
 //! file holds counts again and [`Common::unwritten`] says so.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
 
+use dukui::Notification;
 use dukui::prelude::*;
 use file_kit::Language;
 use file_kit::drag::Dragged;
@@ -29,6 +30,7 @@ use file_work::ask::Back;
 use file_work::drives::{Ask, Refused};
 use settings_file::files::{Files, Look, When};
 
+use crate::apps::{self, Apps};
 use crate::asking::{self, Asked, Asking, At};
 use crate::pane::Pane;
 
@@ -40,6 +42,7 @@ pub struct Common {
     settings: Settings,
     views: Views,
     lately: Lately,
+    apps: Apps,
     drives: Drives,
     /// What the drives are asked for.
     asking: Asking,
@@ -54,6 +57,10 @@ pub struct Common {
     /// what a drag carries, which is no command: whoever is asked for the
     /// place under the pointer is only told the kinds of things that come.
     dragged: RefCell<Option<Dragged>>,
+    /// Whether the person asked for the window with the work, which then
+    /// stays when the work is done. It is noted as that window is made,
+    /// also where one is open and only comes forward.
+    work_asked_for: Cell<bool>,
     unwritten: Option<Text>,
     /// What is still to be written, one after the other: the first is being
     /// written.
@@ -65,8 +72,10 @@ enum Write {
     Settings(settings::Write),
     Views(file_kit::views::Write),
     Folder(lately::Write),
-    /// It is being written.
-    UnderWay,
+    /// It is being written, and is of the settings or not.
+    UnderWay {
+        of_settings: bool,
+    },
 }
 
 /// What changes for all windows.
@@ -112,10 +121,16 @@ pub enum CommonCommand {
     Jobs(JobsNews),
     /// What Undo and Redo do changed.
     #[command(internal)]
-    Back(Back),
+    Back(Box<Back>),
     /// The person's own templates were read.
     #[command(internal)]
     Templates(Vec<Template>),
+    /// An app came, went or was updated.
+    #[command(internal)]
+    AppsChanged,
+    /// The installed apps were read.
+    #[command(internal)]
+    Apps(apps::News),
     /// These paths were cut, or, for none, are no longer.
     #[command(internal)]
     Cut(Vec<String>),
@@ -136,6 +151,7 @@ impl Common {
             settings: Settings::read(&places),
             views: Views::read(&places),
             lately: Lately::read(&places),
+            apps: Apps::new(places.home()),
             drives: Drives::new(uid),
             asking: Asking::default(),
             computer: sysapi::system::host_name().unwrap_or_default(),
@@ -147,6 +163,7 @@ impl Common {
             templates: Template::of_the_system().into(),
             cut: HashSet::new(),
             dragged: RefCell::new(None),
+            work_asked_for: Cell::new(false),
             unwritten: None,
             writes: VecDeque::new(),
         }
@@ -176,6 +193,12 @@ impl Common {
         &self.language
     }
 
+    /// The installed apps.
+    #[must_use]
+    pub fn apps(&self) -> &Apps {
+        &self.apps
+    }
+
     /// The drives of this computer.
     #[must_use]
     pub fn drives(&self) -> &Drives {
@@ -197,7 +220,7 @@ impl Common {
     /// The drive that is chosen in `pane`, if that shows the drives.
     #[must_use]
     pub fn drive_chosen(&self, pane: &Pane) -> Option<&Drive> {
-        let chosen = pane.chosen.first().filter(|_| *pane.place() == Where::Computer)?;
+        let chosen = pane.chosen().first().filter(|_| *pane.place() == Where::Computer)?;
         self.drive(chosen)
     }
 
@@ -205,6 +228,12 @@ impl Common {
     #[must_use]
     pub fn asking(&self) -> &Asking {
         &self.asking
+    }
+
+    /// What to know of `drive` while it is on its way out.
+    #[must_use]
+    pub fn on_its_way(&self, drive: &Drive) -> Option<Text> {
+        self.asking.on_its_way(drive.said.name.as_deref()?)
     }
 
     /// The paths of the drives that are being ejected now.
@@ -288,6 +317,17 @@ impl Common {
         Ref::filter_map(self.dragged.borrow(), Option::as_ref).ok()
     }
 
+    /// Notes whether the person asked for the window with the work.
+    pub fn note_work_asked_for(&self, asked_for: bool) {
+        self.work_asked_for.set(asked_for);
+    }
+
+    /// Whether the person asked for the window with the work that is open.
+    #[must_use]
+    pub fn is_work_asked_for(&self) -> bool {
+        self.work_asked_for.get()
+    }
+
     /// Why a change of the person's was not written, until they read it.
     #[must_use]
     pub fn unwritten(&self) -> Option<&Text> {
@@ -315,17 +355,26 @@ impl Common {
 
     fn write_next(&mut self, cx: &mut ModelCx<Common>) {
         let Some(first) = self.writes.front_mut() else { return };
-        let write = std::mem::replace(first, Write::UnderWay);
-        cx.spawn_blocking(move || write.write(), CommonCommand::Written);
+        let under_way = Write::UnderWay { of_settings: first.is_of_settings() };
+        let write = std::mem::replace(first, under_way);
+        // Atlas ends only once it is written.
+        cx.spawn_blocking(move || write.write(), CommonCommand::Written).latest("files.json");
     }
 
     fn written(&mut self, done: Result<(), String>, cx: &mut ModelCx<Common>) {
-        self.writes.pop_front();
+        let written = self.writes.pop_front();
         if let Err(why) = done {
             self.unwritten = Some(t!("atlas-not-written", why = why));
-            self.settings.take_back();
+        }
+        // What others changed meanwhile was passed over.
+        if written.is_some_and(|write| write.is_of_settings()) && !self.has_settings_to_write() {
+            self.settings.read_again();
         }
         self.write_next(cx);
+    }
+
+    fn has_settings_to_write(&self) -> bool {
+        self.writes.iter().any(Write::is_of_settings)
     }
 }
 
@@ -339,8 +388,10 @@ impl Common {
                 cx.spawn(drives::ask(ask), move |done| CommonCommand::DriveAnswered(name, done));
             }
             At::AfterEmptying => {
-                let place = self.drives.get(&name).and_then(Drive::path).map(str::to_owned);
-                let told = self.docd.empty_trash(place);
+                // One that was taken out meanwhile has its Trash with it, and
+                // without a drive docd would empty that of every one.
+                let Some(place) = self.drives.get(&name).and_then(Drive::path) else { return };
+                let told = self.docd.empty_trash(Some(place.to_owned()));
                 cx.stream(told, move |step| CommonCommand::Emptied(name.clone(), step));
             }
             At::AfterWork(_) | At::Refused(_) => {}
@@ -348,15 +399,33 @@ impl Common {
         self.asking.note(asked);
     }
 
-    fn refused(&mut self, name: &str, why: Refused) {
-        if let Some(asked) = self.asking.of(name).cloned() {
+    /// The drive `name` did not do what it was asked for, which the window
+    /// says that asked.
+    fn refused(&mut self, name: &str, why: Refused, cx: &mut ModelCx<Common>) {
+        let Some(asked) = self.asking.of(name).cloned() else { return };
+        if asked.by.is_there() {
             self.asking.note(Asked { at: At::Refused(why), ..asked });
+            return;
         }
+        self.asking.let_go(name);
+        // The person is not to pull the drive out in good faith. Of anything
+        // else, what they see in the next window says enough.
+        if matches!(asked.ask, Ask::Eject { .. }) {
+            let title = t!("atlas-not-ejected", drive = self.drive_words(name));
+            let why = drives::refused(&why, self.drive_words(name));
+            cx.notify(Notification::new(title).body(why).id(("eject", name)));
+        }
+    }
+
+    /// What the drive that volumed calls `name` is called here.
+    #[must_use]
+    pub fn drive_words(&self, name: &str) -> Text {
+        self.drives.get(name).map_or_else(|| Text::data(name), Drive::words)
     }
 
     /// Ejects the drive `name` once its Trash is empty. Whatever is left
     /// there takes room and does no other harm.
-    fn emptied(&mut self, name: &str, step: Step, cx: &mut ModelCx<Common>) {
+    fn emptied(&mut self, name: &str, step: &Step, cx: &mut ModelCx<Common>) {
         if let Some(asked) = self.asking.of(name).cloned()
             && !matches!(step, Step::Job(_))
         {
@@ -371,8 +440,12 @@ impl Write {
             Write::Settings(write) => write.write(),
             Write::Views(write) => write.write(),
             Write::Folder(write) => write.write(),
-            Write::UnderWay => Ok(()),
+            Write::UnderWay { .. } => Ok(()),
         }
+    }
+
+    fn is_of_settings(&self) -> bool {
+        matches!(self, Write::Settings(_) | Write::UnderWay { of_settings: true })
     }
 }
 
@@ -383,10 +456,10 @@ impl Model for Common {
         match command {
             // What was changed here since counts more than the file, which
             // does not have it yet.
-            CommonCommand::Settings(news) if self.writes.is_empty() => {
+            CommonCommand::Settings(_) if self.has_settings_to_write() => {}
+            CommonCommand::Settings(news) => {
                 self.settings.hear(news);
             }
-            CommonCommand::Settings(_) => {}
             CommonCommand::Change(change) => {
                 if let Some(write) = self.settings.change(change) {
                     self.write(Write::Settings(write), cx);
@@ -417,19 +490,21 @@ impl Model for Common {
             }
             CommonCommand::Drive(asked) => self.ask_drive(asked, cx),
             CommonCommand::DriveAnswered(name, Ok(())) => self.asking.let_go(&name),
-            CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why),
+            CommonCommand::DriveAnswered(name, Err(why)) => self.refused(&name, why, cx),
             CommonCommand::DriveSaid(name) => self.asking.let_go(&name),
-            CommonCommand::Emptied(name, step) => self.emptied(&name, step, cx),
+            CommonCommand::Emptied(name, step) => self.emptied(&name, &step, cx),
             CommonCommand::Jobs(news) => {
                 self.jobs.hear(news);
                 for asked in self.asking.whose_work_ended(&self.jobs) {
                     self.ask_drive(Asked { at: At::UnderWay, ..asked }, cx);
                 }
             }
-            CommonCommand::Back(back) => self.back = back,
+            CommonCommand::Back(back) => self.back = *back,
             CommonCommand::Templates(own) => {
                 self.templates = Template::of_the_system().into_iter().chain(own).collect();
             }
+            CommonCommand::AppsChanged => self.read_apps(cx),
+            CommonCommand::Apps(news) => self.apps.hear(news),
             CommonCommand::Cut(paths) => self.cut = paths.into_iter().collect(),
             CommonCommand::Written(done) => self.written(done, cx),
             CommonCommand::Read => self.unwritten = None,
@@ -441,16 +516,20 @@ impl Model for Common {
         let jobs = subscription::stream("atlas.jobs", move || docd.jobs());
         let docd = self.docd.clone();
         let back = subscription::stream("atlas.back", move || docd.back());
-        subscriptions![
+        let all = subscriptions![
             self.settings.news(CommonCommand::Settings),
             self.drives.news(CommonCommand::Drives),
             jobs.map(CommonCommand::Jobs),
-            back.map(CommonCommand::Back),
-        ]
+            back.map(|back| CommonCommand::Back(Box::new(back))),
+        ];
+        let apps = self.apps.folders();
+        let apps = apps.map(|folder| watch(folder, |_| CommonCommand::AppsChanged));
+        apps.fold(all, Subscriptions::add)
     }
 
     fn start(&self, cx: &mut ModelCx<Common>) {
         self.read_templates(cx);
+        self.read_apps(cx);
     }
 }
 
@@ -461,5 +540,10 @@ impl Common {
         // Most have none, and no folder for them.
         let read = move || own_templates(&places, &language).unwrap_or_default();
         cx.spawn_blocking(read, CommonCommand::Templates);
+    }
+
+    /// Reads the installed apps again.
+    fn read_apps(&self, cx: &mut ModelCx<Common>) {
+        cx.spawn_blocking(self.apps.look(), CommonCommand::Apps).replacing("apps");
     }
 }

@@ -2,24 +2,37 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! How the parts of the window look that only Atlas has: what is pressed on
-//! its frame and in its address ([`press`]), and the grounds its parts lie
-//! on ([`ground`]). Everything else is drawn by DukUI.
+//! its frame and in its address ([`press`]), the grounds its parts lie on
+//! ([`ground`]) and the icons of apps. Everything else is drawn by DukUI.
 
+mod column;
 mod ground;
 mod inset;
 mod press;
+mod room;
 mod sign;
 mod steps;
+mod toned;
 
+use dukui::FileRef;
 use dukui::layout::{Length, Point, Rect};
-use dukui::prelude::{Commands, Element, IntoElement};
+use dukui::prelude::{Commands, Element, ImageSource, IntoElement};
 use dukui::style::{Color, Gradient};
 
+pub use column::{Column, column};
 pub use ground::{Ground, ground};
 pub use inset::Inset;
 pub use press::{Face, Press, press};
+pub use room::room;
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
+pub use toned::toned;
+
+/// The line at the foot of a window with what is said there and its buttons.
+#[must_use]
+pub fn foot<V: Commands>(content: impl IntoElement<V>) -> Element<V> {
+    ground(Ground::Area, Inset::of(9.0, 14.0).around(content)).width(Length::Fill)
+}
 
 /// White that lets all but `share` of what is under it through.
 fn white(share: f32) -> Color {
@@ -41,4 +54,14 @@ fn down(rect: &Rect, top: Color, bottom: Color) -> Gradient {
 #[must_use]
 pub fn sized<V: Commands>(element: impl IntoElement<V>, points: f64) -> Element<V> {
     element.width(Length::Fixed(points)).height(Length::Fixed(points))
+}
+
+/// The icon of an app, `points` large: the picture in `icon`, or a plain
+/// program's for one that has none.
+#[must_use]
+pub fn app_icon<V: Commands>(icon: Option<&FileRef>, points: f64) -> Element<V> {
+    match icon {
+        Some(file) => sized(dukui::image::decorative(ImageSource::file(file)), points),
+        None => sized(dukui::icon::decorative("application-x-executable"), points),
+    }
 }

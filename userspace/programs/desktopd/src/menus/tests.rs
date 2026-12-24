@@ -260,6 +260,7 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
             apps: &apps,
             windows: &windows,
             history: &history,
+            work: None,
             administrator: true,
         };
         let list = buttons(&inputs, ScreenId(1), 0);
@@ -368,8 +369,14 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
     assert!(ids(&menu).contains(&"run-as-administrator"), "the Super menu keeps its line");
     let history = History::default();
     let pins = vec!["terminal".to_owned()];
-    let inputs =
-        Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
+    let inputs = Inputs {
+        pins: &pins,
+        apps: &apps,
+        windows: &[],
+        history: &history,
+        work: None,
+        administrator: true,
+    };
     let pinned = buttons(&inputs, ScreenId(1), 0);
     let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
     assert!(!ids(&menu).contains(&"run-as-administrator"));
@@ -409,8 +416,14 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
     assert!(!ids(&menu).contains(&"run-as-administrator"));
     let history = History::default();
     let pins = vec![ATLAS.to_owned()];
-    let inputs =
-        Inputs { pins: &pins, apps: &apps, windows: &[], history: &history, administrator: true };
+    let inputs = Inputs {
+        pins: &pins,
+        apps: &apps,
+        windows: &[],
+        history: &history,
+        work: None,
+        administrator: true,
+    };
     let pinned = buttons(&inputs, ScreenId(1), 0);
     let menu = button(&pinned[0], &apps, &desktop, &Folders::default(), rules());
     assert_eq!(ids(&menu), ["work", "empty-trash", "-", "open", "pin-taskbar", "details"]);

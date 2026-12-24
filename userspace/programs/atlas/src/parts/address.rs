@@ -57,7 +57,7 @@ fn written(pane: &Pane, text_now: &str, wrong: Option<&Text>) -> Element<AtlasCo
 
 fn found(atlas: &Atlas, id: crate::pane::PaneId) -> Vec<dukui::Suggestion<AtlasCommand>> {
     let field = atlas.pane(id).and_then(|pane| pane.field.as_ref());
-    let found = field.map(|field| &field.found[..]).unwrap_or_default();
+    let found = field.map_or_default(|field| &field.found[..]);
     found.iter().map(|path| dukui::Suggestion::new(path.as_str()).icon("folder")).collect()
 }
 
@@ -134,7 +134,7 @@ fn arrow(
     };
     press(Face::Step, name, lists)
         .opens(false)
-        .holds(Inset::of(4.0, 3.0).around(sign(Sign::Beneath, ARROW, Token::Muted)))
+        .holds(Inset::of(4.0, 6.0).around(sign(Sign::Beneath, ARROW, Token::Muted)))
         .id(id)
         .context_menu(menu)
 }

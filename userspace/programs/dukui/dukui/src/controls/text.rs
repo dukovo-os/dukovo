@@ -85,6 +85,9 @@ pub(crate) struct WordsKind {
     level: Option<u8>,
     options: Options,
     marks: Vec<(Range<usize>, Mark)>,
+    /// The color of the texts that a message is filled in with, where it is
+    /// not that of the rest.
+    filled_in: Option<Token>,
 }
 
 impl WordsKind {
@@ -109,6 +112,7 @@ pub fn text(words: impl Into<Text>) -> Words {
         level: None,
         options: Options::default(),
         marks: Vec::new(),
+        filled_in: None,
     };
     Words(kind, MadeAt::here())
 }
@@ -226,6 +230,15 @@ impl Words {
         self.0.marks.extend(ranges.into_iter().map(|range| (range, mark)));
         self
     }
+
+    /// Draws the texts that the message is filled in with, such as the names
+    /// of files and places, in the color `token`, wherever a translation puts
+    /// them. Its numbers stay in the color of the rest.
+    #[must_use]
+    pub fn filled_in(mut self, token: Token) -> Words {
+        self.0.filled_in = Some(token);
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Words {
@@ -254,6 +267,8 @@ struct WordsWidget {
     string: String,
     /// The translations `string` was formatted in.
     translations: Rc<Translations>,
+    /// Where in `string` the texts are that have a color of their own.
+    filled_in: Vec<Range<usize>>,
     laid: Option<Arc<Laid>>,
 }
 
@@ -261,7 +276,41 @@ impl WordsWidget {
     fn new(kind: WordsKind, env: &Env) -> WordsWidget {
         let string = env.text(&kind.text);
         check_marks(&string, &kind.marks);
-        WordsWidget { kind, string, translations: Rc::clone(&env.translations), laid: None }
+        let filled_in = filled_in(&kind, &string, env);
+        let translations = Rc::clone(&env.translations);
+        WordsWidget { kind, string, translations, filled_in, laid: None }
+    }
+
+    /// Draws the letters: those that the message is filled in with in their
+    /// own color, if they have one.
+    fn paint_letters(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, laid: &Laid) {
+        let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.tone.token()));
+        let Some(token) = self.kind.filled_in.filter(|_| !self.filled_in.is_empty()) else {
+            laid.paint(painter, origin, ink, Antialias::Gray);
+            return;
+        };
+        let ends = self.filled_in.iter().map(|range| range.end);
+        let starts = self.filled_in.iter().map(|range| range.start);
+        let between = std::iter::once(0).chain(ends).zip(starts.chain([self.string.len()]));
+        let between = between.map(|(from, to)| (from..to, ink));
+        let own = self.filled_in.iter().map(|range| (range.clone(), cx.ink(token)));
+        for (range, color) in between.chain(own) {
+            for rect in laid.range_rects(range) {
+                let at = Point::new(origin.x + rect.left(), origin.y + rect.top());
+                let letters = Rect::new(at, rect.size);
+                painter.clip(&letters, |painter| {
+                    laid.paint(painter, origin, color, Antialias::Gray);
+                });
+            }
+        }
+    }
+}
+
+/// Where in `string` the texts are that `kind` gives a color of their own.
+fn filled_in(kind: &WordsKind, string: &str, env: &Env) -> Vec<Range<usize>> {
+    match kind.filled_in {
+        Some(_) => env.translations.filled_in(&kind.text, string),
+        None => Vec::new(),
     }
 }
 
@@ -286,6 +335,7 @@ impl AnyWidget for WordsWidget {
         self.string = cx.env.text(&kind.text);
         self.translations = Rc::clone(&cx.env.translations);
         check_marks(&self.string, &kind.marks);
+        self.filled_in = filled_in(kind, &self.string, cx.env);
         self.kind = kind.clone();
         cx.relayout();
     }
@@ -327,7 +377,7 @@ impl AnyWidget for WordsWidget {
         for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
             underline(painter, laid, origin, range.clone(), ink);
         }
-        laid.paint(painter, origin, ink, Antialias::Gray);
+        self.paint_letters(cx, painter, laid);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use accounts::request::{FILE_WORK_FILES, FILE_WORK_MAX, FileWork};
 use file_job::files::Kind;
-use file_work::places::HOME_FOLDERS;
+use file_work::places::{self, HOME_FOLDERS};
 use file_work::plan::{Act, May, Plan, Rights, Whom};
 use file_work::{is_in, split};
 use manifest::unseen::shown_as_is;
@@ -89,6 +89,20 @@ impl Thing {
         let goes =
             matches!(*self.act, Act::Copy | Act::Move | Act::MakeFile | Act::Trash | Act::PutBack);
         self.closed && goes
+    }
+
+    /// Whether it is a folder that goes elsewhere: what is in it is not
+    /// looked at before the person says yes.
+    fn takes_more_out(&self) -> bool {
+        self.kind == Some(Kind::Folder)
+            && matches!(*self.act, Act::Copy | Act::Move | Act::Trash | Act::PutBack)
+    }
+
+    /// Whether it is a link in the system's settings, or becomes one.
+    fn leads_away(&self) -> bool {
+        let comes = !places::is_of_settings(&self.path)
+            && self.to.as_deref().is_some_and(places::is_of_settings);
+        comes && (self.kind == Some(Kind::Link) || *self.act == Act::Link)
     }
 
     /// Whether everyone may change it afterwards.
@@ -183,10 +197,16 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
 fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
     let listed = if things.len() > FILE_WORK_FILES { FILE_WORK_FILES - 1 } else { things.len() };
     let line = |thing: &&Thing| {
-        let mut line = clean(thing.name(), NAME_MAX);
+        let mut line = listed_name(thing.name());
         if let Some(new) = thing.new_name() {
             let to = if matches!(*thing.act, Act::Rename) { "to" } else { "as" };
-            line = format!("{line} {to} {}", clean(new, NAME_MAX));
+            line = format!("{line} {to} {}", listed_name(new));
+        }
+        // A new file that has what is in another one.
+        if thing.is_made()
+            && let Some((_, of)) = split(&thing.path)
+        {
+            line = format!("{line}, a copy of {}", listed_name(of));
         }
         let kind = match thing.kind {
             Some(Kind::File) => Some(size(thing.size)),
@@ -204,6 +224,15 @@ fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
         lines.push(format!("and {} more", things.len() - listed));
     }
     lines
+}
+
+/// `name` in a line of the list, in quotation marks if it holds what could be
+/// taken for a word of the line's own.
+fn listed_name(name: &str) -> String {
+    if [",", " as ", " to "].iter().any(|word| name.contains(word)) || name.trim() != name {
+        return quoted(name);
+    }
+    clean(name, NAME_MAX)
 }
 
 /// What an undo does that also does others things: with one file, by the
@@ -276,6 +305,26 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     if out > 0 {
         let which = if out == things.len() { "This is" } else { "Some of this is" };
         lines.push(format!("{which} closed to you, and may be open to others where it goes."));
+    } else {
+        let folders = match count(Thing::takes_more_out) {
+            0 => None,
+            1 if one => Some("it"),
+            1 => Some("the folder"),
+            _ => Some("the folders"),
+        };
+        if let Some(folders) = folders {
+            lines.push(format!(
+                "What is in {folders} may be closed to you, and open to others where it goes."
+            ));
+        }
+    }
+    if count(Thing::leads_away) > 0 {
+        let (is, leads) = if one {
+            ("It is a link", "it leads")
+        } else {
+            ("Some of these are links", "they lead")
+        };
+        lines.push(format!("{is}: whoever can change what {leads} to changes the settings."));
     }
     let undo = plan.act == Act::Undo;
     let same = if plan.going_on { " stays if it is the same, and otherwise" } else { "" };

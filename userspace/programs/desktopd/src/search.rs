@@ -21,6 +21,7 @@ use std::cmp::Ordering;
 use std::ops::Range;
 
 use crate::apps::Apps;
+use crate::files::{self, ATLAS};
 use crate::text::Language;
 use crate::usage::{Score, Usage};
 
@@ -405,7 +406,8 @@ pub struct Index {
 }
 
 impl Index {
-    /// The listed apps of `apps`, their tasks and the session's actions.
+    /// The listed apps of `apps`, their tasks that need no folder and the
+    /// session's actions.
     /// The index is made again when the list of apps changes.
     #[must_use]
     pub fn new(apps: &Apps, language: &Language) -> Index {
@@ -415,7 +417,8 @@ impl Index {
             let keywords = || l.keywords.iter().map(String::as_str);
             let target = Target::App(l.id.clone());
             entries.push(Entry::new(target, &l.id, &l.name, keywords(), language));
-            for task in &l.tasks {
+            let is_whole = |task: &str| l.id != ATLAS || !files::is_about_a_folder(task);
+            for task in l.tasks.iter().filter(|task| is_whole(&task.id)) {
                 let target = Target::Task { app: l.id.clone(), task: task.id.clone() };
                 let more = [l.name.as_str()].into_iter().chain(keywords());
                 entries.push(Entry::new(target, &l.id, &task.name, more, language));

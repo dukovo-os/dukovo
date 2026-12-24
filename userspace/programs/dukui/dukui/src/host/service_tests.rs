@@ -512,6 +512,7 @@ fn own() -> OwnWindows {
         about: OwnWindow::new(page),
         opens: Opens::default(),
         restorers: Vec::new(),
+        stays: None,
     }
 }
 

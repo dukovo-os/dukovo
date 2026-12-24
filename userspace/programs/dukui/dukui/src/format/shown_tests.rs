@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use super::{
-    DateStyle, NameStyle, PersonName, Width, bytes, date, list, month_day, month_year, number,
+    DateStyle, NameStyle, PersonName, Width, bytes, date, list, long_month_day, month_year, number,
     percent, person_name, relative, time, weekday,
 };
 use crate::Text;
@@ -208,7 +208,7 @@ fn a_date_with_words_in_it_is_as_the_language_has_it_whatever_the_order() {
     assert_eq!(shown("en-US", &date(day(), DateStyle::Full)), "Wednesday, December 9, 2026");
     assert_eq!(shown("ja-JP", &date(day(), DateStyle::Long)), "2026年12月9日");
     assert_eq!(shown("en-US", &month_year(day())), "December 2026");
-    assert_eq!(shown("en-US", &month_day(day())), "December 9");
+    assert_eq!(shown("en-US", &long_month_day(day())), "December 9");
     assert_eq!(shown("en-US", &time(Time::new(15, 30))), "15:30");
 }
 
@@ -287,7 +287,7 @@ fn a_month_and_year_are_written_as_the_language_writes_them() {
 #[test]
 fn a_month_and_day_are_written_as_the_language_writes_them() {
     assert_eq!(
-        in_each(&month_day(day())),
+        in_each(&long_month_day(day())),
         ["December 9", "9. Dezember", "9 décembre", "٩ ديسمبر", "9 दिस\u{902}बर", "12月9日"]
     );
 }

@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use file_work::names::is_part_of;
+use file_work::names::{self, is_part_of};
 use file_work::plan::{Act, Item, Step};
 use file_work::split;
 
@@ -52,7 +52,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     /// Clears the folder `new` in `into`, to which the folder `name` in
-    /// `from` goes, and those in it likewise.
+    /// `from` goes, and those in it likewise: with the ones that have its
+    /// name with a number, since it may have got such a one.
     fn clear_beneath(
         &mut self,
         (from, name): (&At<F>, &str),
@@ -62,16 +63,19 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.listen()?;
         // What the drive calls it.
         let instead = self.drive(into).names.instead(new);
-        let new = self.known_name(into, instead.as_deref().unwrap_or(new));
-        let (Some(from), Some(into)) = (self.inside(from, name), self.inside(into, &new)) else {
-            return Ok(());
-        };
-        self.clear_in(&into)?;
-        let names = self.files.kinds(&from.folder).unwrap_or_default();
-        for (name, kind) in names {
-            if depth < DEPTH_MAX && kind.is_none_or(|kind| kind == Kind::Folder) {
-                self.clear_beneath((&from, &name), (&into, &name), depth + 1)?;
+        let mut new = self.known_name(into, instead.as_deref().unwrap_or(new));
+        let Some(from) = self.inside(from, name) else { return Ok(()) };
+        let mut inner = self.files.kinds(&from.folder).unwrap_or_default();
+        inner.retain(|(_, kind)| kind.is_none_or(|kind| kind == Kind::Folder));
+        while let Ok(Some(_)) = self.files.facts(&into.folder, &new) {
+            // It has a number since a file, or another folder, has the name.
+            if let Some(into) = self.inside(into, &new) {
+                self.clear_in(&into)?;
+                for (name, _) in inner.iter().filter(|_| depth < DEPTH_MAX) {
+                    self.clear_beneath((&from, name), (&into, name), depth + 1)?;
+                }
             }
+            new = names::next(&new, true);
         }
         Ok(())
     }

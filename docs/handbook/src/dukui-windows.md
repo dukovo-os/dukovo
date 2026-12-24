@@ -15,6 +15,12 @@ opens the app, or behind the one in front when a client calls a command or
 a query of the window's component. So set up in a model, not in a window,
 what a model's commands need.
 
+An app ends when its last window closes, after its last writes. One that
+has to see something through that the person asked for, such as a
+transfer, stays with `.stays_while(|transfers: &Transfers| transfers.run())`
+until its model says it need not, and tells how it ended with a
+notification.
+
 ## Windows
 
 `App::window` names the kind of window the app opens, `.preferences` the

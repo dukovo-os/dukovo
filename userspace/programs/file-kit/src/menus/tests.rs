@@ -201,10 +201,15 @@ fn what_dukovo_or_an_app_keeps_is_copied_but_not_moved() {
     assert_eq!(line(&menu, &Does::Copy).refusal, None);
     assert_eq!(line(&menu, &Does::Rename).refusal, None, "after a question");
     assert_eq!(line(&menu, &Does::Open).refusal, None);
-    let window = Window::in_folder("/applications", [folder("org.dukovo.notes")]);
+    let window = Window::in_folder("/applications", [folder("notes")]);
     let menu = window.around().menu();
     assert_eq!(menu.name, "app-folder");
     assert!(has(&menu, &Does::Uninstall) && has(&menu, &Does::LookInside));
+    // Its key asks whether to uninstall it.
+    assert_eq!(window.around().refusal(&Does::Trash), None);
+    assert!(window.around().refusal(&Does::Cut).is_some());
+    let menu = Window::in_folder("/applications", [folder("commands")]).around().menu();
+    assert_eq!(menu.name, "folder", "it is bundled's own");
 }
 
 #[test]
@@ -396,5 +401,19 @@ fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
                 assert_eq!(refusal.is_some(), kept, "{does:?} of {pair:?} in {folder}");
             }
         }
+    }
+}
+
+/// A standard line keeps the keys that it has here where a program names
+/// the standard command, whose keys the desktop's style gives.
+#[test]
+fn a_standard_line_has_the_keys_of_the_standard_command() {
+    let style = include_str!("../../../dukui/interface/keymap.toml");
+    for does in Does::PLAIN {
+        let Some(standard) = does.standard() else { continue };
+        let named = format!("\"{}\" = ", dukui::Commands::id(&standard));
+        let keys = style.lines().find_map(|line| line.strip_prefix(&named));
+        let ours = does.keys().first().map(|key| format!("\"{key}\""));
+        assert_eq!(keys, ours.as_deref(), "{does:?}");
     }
 }

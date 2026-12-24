@@ -5,8 +5,11 @@
 //! files as they were at that moment, and what is made belongs to whoever
 //! has the folder it is in.
 
+use file_work::split;
+
 use super::chance::{COUNT, Case, case, contents, folders_of, many};
 use super::*;
+use crate::files::{Files, Lists, reach};
 
 /// The plan with the yes given now, and the clock two seconds on: FAT keeps
 /// its times no finer.
@@ -44,6 +47,107 @@ fn what_is_made_belongs_to_whoever_has_the_folder() {
         let facts = computer.facts_of(&format!("/users/erin/in/{name}")).unwrap();
         assert_eq!(facts.owner, ERIN, "{name}");
         assert_eq!(facts.mode & 0o7000, 0, "{name} runs as nobody else");
+    }
+}
+
+/// A program that knows what will be copied can give anyone the right to
+/// write to it first.
+#[test]
+fn nobody_else_writes_to_what_root_copied() {
+    let mut computer = computer(1);
+    let lists = Lists { access: Some(b"access".to_vec()), inherited: Some(b"below".to_vec()) };
+    let text = file("anyone's to write");
+    for (path, what) in [
+        ("/users/dana/open.toml", text.clone()),
+        ("/users/dana/open.d", folder()),
+        ("/users/dana/open.d/a.toml", text),
+    ] {
+        computer.put(path, what);
+        computer.give(path, (1000, 1000), 0o777);
+        computer.give_lists(path, lists.clone());
+    }
+    computer.put("/system/settings/app", folder());
+    let model = Model::new(computer);
+    for act in [Act::Copy, Act::Move] {
+        let into = format!("/system/settings/app/{act:?}");
+        model.now().put(&into, folder());
+        model.now().give(&into, (0, 0), 0o755);
+        let items = ["open.toml", "open.d"]
+            .map(|name| Item::going(format!("/users/dana/{name}"), format!("{into}/{name}")));
+        let came = run(&model, &as_root(&model, act), &items, Choice::LeaveOut);
+        assert_eq!(came.left, []);
+        for name in ["open.toml", "open.d", "open.d/a.toml"] {
+            let path = format!("{into}/{name}");
+            let facts = model.now().facts_of(&path).unwrap();
+            assert_eq!((facts.owner, facts.mode & 0o777), ((0, 0), 0o755), "{path}");
+            assert_eq!(model.now().lists_of(&path), Some(Lists::default()), "{path}");
+        }
+    }
+}
+
+/// Whoever has a file open can write to it whatever its rights become, and
+/// so can whoever has another name of it. So what goes to the settings is
+/// always another file.
+#[test]
+fn what_root_moves_to_the_settings_is_a_new_file() {
+    let settings = "/system/settings/app.toml";
+    for from in ["/users/dana/app.toml", "/shared/team/app.toml"] {
+        let mut computer = computer(1);
+        computer.put(from, file("one"));
+        computer.give(from, (1000, 1000), 0o666);
+        computer.put("/system/settings", folder());
+        computer.give("/system/settings", (0, 0), 0o755);
+        let model = Model::new(computer);
+        let (above, name) = split(from).unwrap();
+        let held = model.open(&reach(&model, above).unwrap(), name).unwrap();
+        let plan = as_root(&model, Act::Move);
+        let came = run(&model, &plan, &[Item::going(from, settings)], Choice::LeaveOut);
+        assert_eq!(came.left, []);
+        // Its old owner still has it open.
+        let _ = model.write(&held, 0, b"two");
+        assert_eq!(
+            list(&model, "/system"),
+            ["/system/settings/", "/system/settings/app.toml = one"]
+        );
+        let computer = model.now();
+        assert!(computer.look(from).is_none(), "{from}");
+        let facts = computer.facts_of(settings).unwrap();
+        assert_eq!((facts.owner, facts.mode & 0o777), ((0, 0), 0o644), "{from}");
+        assert!(matches!(&came.steps[..], [Step::Moved { .. }]), "{:?}", came.steps);
+    }
+}
+
+/// A move takes no time where it gives nobody a right that they had not.
+#[test]
+fn what_root_moves_among_one_owners_folders_stays_as_it_is() {
+    const BEN: (u32, u32) = (1002, 1002);
+    for (from, into, mode, stays) in [
+        // Within one home.
+        (("/users/erin/a", ERIN, 0o755), ("/users/erin/b", ERIN), 0o755, true),
+        // Between folders of root's, and to one that everyone writes in.
+        (("/shared/a", (0, 0), 0o755), ("/shared/b", (0, 0)), 0o755, true),
+        (("/users/erin/a", ERIN, 0o777), ("/shared/b", (0, 0)), 0o1777, true),
+        // From where others put things to where they do not.
+        (("/shared/a", (0, 0), 0o1777), ("/shared/b", (0, 0)), 0o755, false),
+        (("/shared/a", (0, 0), 0o775), ("/shared/b", (0, 0)), 0o755, false),
+        (("/users/erin/a", ERIN, 0o755), ("/shared/b", (0, 0)), 0o755, false),
+    ] {
+        let mut computer = computer(1);
+        for (path, owner, mode) in [from, (into.0, into.1, mode)] {
+            computer.put(path, folder());
+            computer.give(path, owner, mode);
+        }
+        let (old, new) = (format!("{}/file", from.0), format!("{}/file", into.0));
+        computer.put(&old, file("ben's"));
+        computer.give(&old, BEN, 0o664);
+        let model = Model::new(computer);
+        let plan = as_root(&model, Act::Move);
+        let came = run(&model, &plan, &[Item::going(&*old, &*new)], Choice::LeaveOut);
+        assert_eq!(came.left, []);
+        let facts = model.now().facts_of(&new).unwrap();
+        let (whose, rights) = if stays { (BEN, 0o664) } else { (into.1, 0o644) };
+        assert_eq!((facts.owner, facts.mode & 0o777), (whose, rights), "{old} to {new}");
+        assert!(model.now().look(&old).is_none(), "{old}");
     }
 }
 

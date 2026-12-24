@@ -130,7 +130,7 @@ impl NamedColor {
 }
 
 /// The place of `label.1` in [`SPECS`].
-const FIRST_LABEL: usize = 64;
+const FIRST_LABEL: usize = 67;
 
 impl Token {
     /// Every public token, in the order of [`SPECS`], which begins with
@@ -219,7 +219,7 @@ const fn time(name: &'static str) -> Spec {
 }
 
 /// Every token, in the fixed order of the compact form.
-pub const SPECS: [Spec; 101] = [
+pub const SPECS: [Spec; 104] = [
     color("text"),
     color("muted"),
     color("instruction"),
@@ -274,6 +274,9 @@ pub const SPECS: [Spec; 101] = [
     color("progress.1"),
     color("progress.2"),
     color("progress.3"),
+    color("progress.paused.1"),
+    color("progress.paused.2"),
+    color("progress.paused.3"),
     color("progress.track"),
     color("slider.fill.1"),
     color("slider.fill.2"),

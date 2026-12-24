@@ -5,21 +5,17 @@
 //! that tell more.
 
 use dukui::prelude::*;
-use file_kit::names;
-use file_kit::order::{Column, Groups, Order};
+use file_kit::names::{self, Name};
 use file_kit::places::Where;
 use file_kit::settings::Change;
-use file_kit::views::View;
 use file_work::names::stem_and_ending;
 use file_work::plan::{Act, Item as Planned};
 use file_work::split;
-use settings_file::files::Look;
 
 use crate::commands::{About, AtlasCommand};
 use crate::common::CommonCommand;
-use crate::every_key::EveryKey;
 use crate::name_sheet::{NameSheet, Names};
-use crate::pane::Left;
+use crate::pane::{Left, Pane};
 use crate::properties::{Of, Properties};
 use crate::questions::Question;
 use crate::window::{Atlas, Sheet};
@@ -40,7 +36,7 @@ impl Atlas {
     /// Puts the folders that `about` is about at the end of the favorites.
     pub(super) fn add_favorites(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         let paths = match about {
-            About::Chosen if self.used().chosen.is_empty() => {
+            About::Chosen if self.used().chosen().is_empty() => {
                 self.used().path().map(str::to_owned).into_iter().collect()
             }
             _ => self.paths_of(about),
@@ -80,7 +76,7 @@ impl Atlas {
 
     /// Asks for a name, and chooses what fits as it is typed.
     pub(super) fn ask_for_name(&mut self, cx: &mut Cx<Atlas>) {
-        let before = self.used().chosen.keys().to_vec();
+        let before = self.used().chosen().keys().to_vec();
         self.sheet = Some(Sheet::Name(NameSheet::new(Names::Choose(before), String::new())));
         cx.focus(NameSheet::FIELD);
     }
@@ -94,10 +90,7 @@ impl Atlas {
             self.use_goes(place, Left::default(), cx);
         }
         let id = self.used().id();
-        self.on_pane(id, |pane, _| {
-            let view = pane.view().clone().looking(Look::Details);
-            pane.show_once_as(by_size(view), cx);
-        });
+        self.on_pane(id, |pane, _| pane.show_by_size(cx));
     }
 
     pub(crate) fn properties(&mut self, about: &About, cx: &mut Cx<Atlas>) {
@@ -147,15 +140,7 @@ impl Atlas {
 
     /// Opens the window with the work under way, or brings it forward.
     pub(super) fn show_work(&mut self, cx: &mut Cx<Atlas>) {
-        cx.open_window(WorkWindow::window(self.common.clone()));
-    }
-
-    pub(super) fn every_key(&mut self, cx: &mut Cx<Atlas>) {
-        cx.open_window(EveryKey::window());
-    }
-
-    pub(super) fn find_command(&mut self, cx: &mut Cx<Atlas>) {
-        cx.show_palette();
+        cx.open_window(WorkWindow::by_hand(self.common.clone()));
     }
 
     pub(super) fn handbook(&mut self, _cx: &mut Cx<Atlas>) {
@@ -176,16 +161,25 @@ impl Atlas {
     /// Empties the Trash, or all of it that is on the drive attached at
     /// `drive`.
     pub(crate) fn empty_now(&mut self, drive: Option<String>, cx: &mut Cx<Atlas>) {
-        let asked = Asked::new(&Act::Empty, &[], Where::Trash);
-        let asked = Asked { rows: self.rows_of_trash(), ..asked };
+        let rows = self.rows_of_trash(drive.as_deref());
+        let asked = Asked::new(&Act::Empty, &[], Where::Trash).of_rows(rows);
         let told = self.common.get().docd().empty_trash(drive);
         self.follow_work(asked, told, cx);
     }
 
-    /// The rows of the Trash, if it is on the screen.
-    fn rows_of_trash(&self) -> Vec<file_kit::names::Name> {
+    /// The rows of the Trash that lie on the drive attached at `drive`, or
+    /// all of them, if the Trash is on the screen.
+    fn rows_of_trash(&self, drive: Option<&str>) -> Vec<Name> {
         let pane = self.halves().iter().find(|pane| *pane.place() == Where::Trash);
-        pane.map(|pane| pane.keys().to_vec()).unwrap_or_default()
+        let Some(rows) = pane.and_then(Pane::rows) else { return Vec::new() };
+        // What says no drive is on the main disk.
+        let goes = |key: &&Name| {
+            let trashed = rows.get(key).and_then(|item| item.trashed.as_ref());
+            drive.is_none_or(|drive| {
+                trashed.is_some_and(|its| its.drive.as_deref().unwrap_or("/") == drive)
+            })
+        };
+        rows.keys().iter().filter(goes).cloned().collect()
     }
 
     /// Asks which file or folder the link that is chosen is to lead to: a
@@ -212,18 +206,7 @@ impl Atlas {
     /// The link at `path` is to lead to `to`.
     pub(crate) fn point_link(&mut self, path: String, to: Option<String>, cx: &mut Cx<Atlas>) {
         if let Some(to) = to {
-            self.ask(Act::Point(to), vec![Planned::new(path)], cx);
+            self.ask(&Act::Point(to), vec![Planned::new(path)], cx);
         }
     }
-
-    /// Asks authd to uninstall the app that is chosen.
-    pub(super) fn uninstall(&mut self, _cx: &mut Cx<Atlas>) {
-        // The question comes with the app's own sheet.
-    }
-}
-
-/// `view` with the largest first and what each takes of the whole.
-fn by_size(view: View) -> View {
-    let order = Order { down: true, groups: Groups::No, ..view.order.sorted_by(Column::Size) };
-    View { order, ..view }
 }

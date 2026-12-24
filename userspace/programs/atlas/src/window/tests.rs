@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The window, driven without a window server over files in a folder of its
+//! own, which is the home of the person who looks. No docd answers, so that
+//! nothing here changes a file.
+
+use std::time::{Duration, Instant};
+use std::{fs, thread};
+
+use dukui::access::Role;
+use dukui::prelude::*;
+use dukui::testing::{Modifiers, TestApp};
+use file_kit::places::Where;
+
+use super::Atlas;
+use crate::kept::Kept;
+use crate::pane::Left;
+use crate::scratch::Scratch;
+
+/// How long a test waits for what is to come, however busy the machine is.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A home with a few folders and files.
+fn home() -> Scratch {
+    let home = Scratch::new();
+    home.write("documents/letters/anna.txt", "Dear Anna");
+    home.write("documents/letters/ben.txt", "Dear Ben");
+    home.write("documents/letters/old/1999.txt", "Dear all");
+    home.write("documents/plan.txt", "First");
+    home.write("documents/work/budget.txt", "0");
+    home.folder("music");
+    home
+}
+
+/// Atlas at the folder `at` in `home`.
+fn atlas(home: &Scratch, at: &str) -> TestApp {
+    let (common, at) = (home.common(), Where::Folder(home.path(at)));
+    let app = App::new("org.dukovo.atlas.test")
+        .model_with(move || common)
+        .model_with(Kept::default)
+        .window(move || Atlas::at(at.clone(), Left::default()).window());
+    let mut app = TestApp::new(app);
+    app.resize(1280, 760);
+    app.settle();
+    app
+}
+
+fn title(app: &mut TestApp) -> String {
+    app.window(0).title().replace(['\u{2068}', '\u{2069}'], "")
+}
+
+/// Whether the row `name` of the column `column` is chosen.
+fn is_chosen(app: &mut TestApp, column: &str, name: &str) -> bool {
+    app.within(Role::Group, column).find(Role::ListItem, name).is_selected()
+}
+
+mod columns {
+    use super::*;
+
+    /// Atlas at the letters, in Columns.
+    fn letters(home: &Scratch) -> TestApp {
+        let mut app = atlas(home, "documents/letters");
+        app.expect(Role::Row, "anna.txt");
+        app.press("ctrl+9");
+        app.settle();
+        app
+    }
+
+    #[test]
+    fn each_folder_on_the_way_has_one_with_the_next_folder_chosen() {
+        let home = home();
+        let mut app = letters(&home);
+        assert!(is_chosen(&mut app, "Documents", "letters"));
+        app.within(Role::Group, "Documents").expect(Role::ListItem, "plan.txt");
+        app.within(Role::Group, "letters").expect(Role::ListItem, "anna.txt");
+        assert_eq!(title(&mut app), "letters");
+        app.check_accessibility();
+    }
+
+    #[test]
+    fn a_folder_that_is_chosen_shows_what_is_in_it_and_the_place_stays() {
+        let home = home();
+        let mut app = letters(&home);
+        app.click(Role::ListItem, "old");
+        app.settle();
+        app.within(Role::Group, "old").expect(Role::ListItem, "1999.txt");
+        assert_eq!(title(&mut app), "letters");
+        app.click(Role::ListItem, "ben.txt");
+        app.settle();
+        app.expect_none(Role::Group, "old");
+        app.within(Role::Group, "ben.txt").find_containing(Role::Label, "Text document");
+    }
+
+    #[test]
+    fn what_is_pressed_in_another_one_is_chosen_there_and_its_folder_is_the_place() {
+        let home = home();
+        let mut app = letters(&home);
+        app.click(Role::ListItem, "work");
+        app.settle();
+        assert_eq!(title(&mut app), "Documents");
+        assert!(is_chosen(&mut app, "Documents", "work"));
+        app.within(Role::Group, "work").expect(Role::ListItem, "budget.txt");
+        app.expect_none(Role::Group, "letters");
+        // Back is at the letters, in Columns still.
+        app.press("alt+left");
+        app.settle();
+        assert_eq!(title(&mut app), "letters");
+        assert!(is_chosen(&mut app, "Documents", "letters"));
+    }
+
+    #[test]
+    fn the_arrow_keys_go_into_the_chosen_folder_and_out_again() {
+        let home = home();
+        let mut app = letters(&home);
+        app.press("left");
+        app.settle();
+        assert_eq!(title(&mut app), "Documents");
+        assert!(is_chosen(&mut app, "Documents", "letters"));
+        app.press("down");
+        app.settle();
+        assert!(is_chosen(&mut app, "Documents", "work"));
+        app.press("right");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+        assert!(is_chosen(&mut app, "work", "budget.txt"));
+        // There is nothing in a file.
+        app.press("right");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+    }
+
+    #[test]
+    fn a_press_on_the_folder_that_is_chosen_there_already_turns_to_it_too() {
+        let home = home();
+        let mut app = letters(&home);
+        app.click(Role::ListItem, "anna.txt");
+        app.click(Role::ListItem, "letters");
+        app.settle();
+        assert_eq!(title(&mut app), "Documents");
+        assert!(is_chosen(&mut app, "Documents", "letters"));
+        app.within(Role::Group, "letters").expect(Role::ListItem, "anna.txt");
+        assert!(!is_chosen(&mut app, "letters", "anna.txt"));
+        // And so does the menu, which is about that folder.
+        app.press("right");
+        app.right_click(Role::ListItem, "letters");
+        app.settle();
+        assert_eq!(title(&mut app), "Documents");
+    }
+
+    #[test]
+    fn a_press_beside_the_rows_of_another_one_turns_to_it_with_nothing_chosen() {
+        let home = home();
+        let mut app = letters(&home);
+        let [left, top, width, height] =
+            app.find(Role::Group, "Documents").place().expect("the column shows");
+        let at = (f64::from(left + width / 2), f64::from(top + height - 20));
+        app.press_at(at);
+        app.release_at(at);
+        app.settle();
+        assert_eq!(title(&mut app), "Documents");
+        app.expect_none(Role::Group, "letters");
+    }
+
+    #[test]
+    fn several_can_be_chosen_in_one_and_then_none_goes_on() {
+        let home = home();
+        let mut app = letters(&home);
+        app.click(Role::ListItem, "old");
+        app.click_with(Role::ListItem, "ben.txt", Modifiers::CTRL);
+        app.settle();
+        assert!(is_chosen(&mut app, "letters", "old"));
+        assert!(is_chosen(&mut app, "letters", "ben.txt"));
+        app.expect_none(Role::Group, "old");
+    }
+
+    #[test]
+    fn a_folder_elsewhere_has_the_view_that_is_its_own() {
+        let home = home();
+        let mut app = letters(&home);
+        app.click(Role::TreeItem, "Music");
+        app.settle();
+        assert_eq!(title(&mut app), "Music");
+        app.expect_none(Role::Group, "Documents");
+    }
+
+    #[test]
+    fn a_folder_that_goes_takes_its_column_along() {
+        let home = home();
+        let mut app = letters(&home);
+        app.click(Role::ListItem, "old");
+        app.settle();
+        app.expect(Role::Group, "old");
+        fs::remove_dir_all(home.path("documents/letters/old")).unwrap();
+        // The folder tells of it in its own time.
+        let begun = Instant::now();
+        while app.within(Role::Group, "letters").items().iter().any(|row| row == "old") {
+            assert!(begun.elapsed() < PATIENCE, "the row of a folder that is gone stays");
+            thread::sleep(Duration::from_millis(10));
+            app.settle();
+        }
+        app.expect_none(Role::Group, "old");
+    }
+}

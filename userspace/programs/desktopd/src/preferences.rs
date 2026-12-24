@@ -507,10 +507,10 @@ mod tests {
     #[test]
     fn each_change_of_the_icons_writes_one_key_and_a_fixed_one_none() {
         let (mut set, _) = files("icons", "{}", "{\"later\": 1}\n");
-        set.change_icons(IconChange::Remove(vec!["terminal".into()])).unwrap();
+        set.change_icons(IconChange::Remove(vec!["terminal".into()], Vec::new())).unwrap();
         set.set_icons("size", Value::from(64)).unwrap();
         write(&mut set);
-        set.change_icons(IconChange::Remove(vec!["terminal".into()])).unwrap();
+        set.change_icons(IconChange::Remove(vec!["terminal".into()], Vec::new())).unwrap();
         assert!(set.next_write().is_none(), "nothing changes");
         let file: Value = serde_json::from_str(&fs::read_to_string(set.file()).unwrap()).unwrap();
         assert_eq!(
@@ -518,7 +518,7 @@ mod tests {
             json!({"later": 1, "icons": {"items": [{"launcher": "settings"}], "size": 64}})
         );
         let (mut set, _) = files("fixed-icons", r#"{"fixed": ["icons.items"]}"#, "");
-        assert!(set.change_icons(IconChange::Remove(vec!["terminal".into()])).is_err());
+        assert!(set.change_icons(IconChange::Remove(vec!["terminal".into()], Vec::new())).is_err());
         assert!(set.next_write().is_none());
         set.set_icons("show", Value::from(false)).unwrap();
         write(&mut set);

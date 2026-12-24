@@ -15,7 +15,7 @@
 //! again, and types the right one; the stick is mounted as hers, and its file
 //! reads back. *label*, without elevate too, calls it something else, which
 //! another child of authd's does, and it comes back at the place of its new
-//! name.
+//! name. *eject* unmounts it in the same way.
 //!
 //! Her keyring kept the password. The stick is pulled out and plugged in
 //! again, and *unlock* opens it with no prompt. Last, at console 1, the same
@@ -35,7 +35,7 @@ use super::session_switching::alice_at_console;
 /// The test.
 pub const CASE: Case = Case {
     name: "atlas-unlock",
-    about: "a BitLocker stick opened by the person at the screen (ADRs 1222, 1223): alice's unlock in a terminal of her screen session, without elevate, opens the trusted prompt over it; closed, it leaves the stick locked; a wrong password asks again, and the right one opens the stick, mounted as hers; label calls it something else without elevate; plugged in again, it opens with the key her keyring kept and no prompt; at a console the same command is refused",
+    about: "a BitLocker stick opened by the person at the screen (ADRs 1222, 1223): alice's unlock in a terminal of her screen session, without elevate, opens the trusted prompt over it; closed, it leaves the stick locked; a wrong password asks again, and the right one opens the stick, mounted as hers; label calls it something else and eject unmounts it, both without elevate; plugged in again, it opens with the key her keyring kept and no prompt; at a console the same command is refused",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -64,13 +64,14 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_anywhere("volumed: watching for volumes; ")?;
     let alice = alice_in_front(vm)?;
     terminal(vm, alice)?;
-    plug(vm, &stick)?;
+    vm.add_disk_file("stick-disk", &stick)?;
+    plug(vm)?;
 
     // She closes the prompt.
     vm.type_text(&unlock_typed(1))?;
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     vm.press(&["esc"])?;
-    vm.expect("alice: unlock 1 ended 1")?;
+    vm.expect_ahead("alice: unlock 1 ended 1")?;
     vm.expect(&format!("sessiond: session {alice} is in front"))?;
 
     // The second time she mistypes, and then does not.
@@ -95,10 +96,12 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text("logger \"kept $(keyring list | grep -c '^bitlocker ')\"\n")?;
     vm.expect("alice: kept 1")?;
 
-    // Pulled out and plugged in again, it needs no prompt.
+    // Ejected and plugged in again, it needs no prompt.
+    vm.type_text(&format!("eject {new}; logger \"eject ended $?\"\n"))?;
+    vm.expect("alice: eject ended 0")?;
     vm.monitor("device_del stick")?;
     vm.expect("Disk: sdb is gone with its USB device")?;
-    plug(vm, &stick)?;
+    plug(vm)?;
     let before = vm.log().matches("show the prompt of session").count();
     vm.type_text(&unlock_typed(3))?;
     opened(vm, "with the key in their keyring")?;
@@ -118,9 +121,8 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
-/// Plugs the stick in, whose file is `path`. It is locked.
-fn plug(vm: &mut Vm, path: &Path) -> Result<(), String> {
-    vm.add_disk_file("stick-disk", path)?;
+/// Plugs the stick in. It is locked.
+fn plug(vm: &mut Vm) -> Result<(), String> {
     vm.monitor("device_add usb-storage,drive=stick-disk,bus=xhci.0,port=3,id=stick")?;
     vm.expect("volumed: sdb is a locked BitLocker volume; ")
 }

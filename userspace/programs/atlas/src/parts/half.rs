@@ -11,6 +11,7 @@ use file_kit::list::Count;
 use file_kit::menus::Part;
 use file_kit::names;
 use file_kit::places::Where;
+use settings_file::files::Look;
 
 use super::{address, drops, name_of, trouble};
 use crate::commands::{About, AtlasCommand, MenuOf};
@@ -25,7 +26,8 @@ use crate::window::Atlas;
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
     let content = content(atlas, pane).height(Length::Fill);
-    let half = col![address, head(atlas, pane), waiting(pane), content].spacing(0.0);
+    let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
+    let half = col![address, head(atlas, pane), trash, waiting(pane), content].spacing(0.0);
     let half = drops::onto(half.into_element(), pane.place());
     if two {
         let used = pane.id() == atlas.used().id();
@@ -40,7 +42,9 @@ fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         return special::computer(atlas, pane);
     }
     let Some(rows) = pane.rows() else { return Element::empty() };
-    trouble::instead(atlas, pane, rows).unwrap_or_else(|| views::shown(atlas, pane))
+    // In Columns only the folder's own column has what is the matter.
+    let instead = trouble::instead(atlas, pane, rows).filter(|_| pane.view().look != Look::Columns);
+    instead.unwrap_or_else(|| views::shown(atlas, pane))
 }
 
 /// The thin bar while the order waits for what is not known yet.
@@ -91,9 +95,9 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     };
     let count = rows.count();
     let units = common.units();
-    let chosen = pane.chosen.len();
+    let chosen = pane.chosen().len();
     if chosen > 0 {
-        let of = rows.count_of(pane.chosen.keys().iter());
+        let of = rows.count_of(pane.chosen().keys().iter());
         let size = of.whole.then(|| names::size(of.bytes, units));
         return match size {
             Some(size) => {

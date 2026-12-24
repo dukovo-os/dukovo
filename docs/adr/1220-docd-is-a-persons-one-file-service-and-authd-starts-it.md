@@ -27,7 +27,8 @@ real one, and who has it end.
 - **authd makes its socket and starts it at the first connection**, at
   `/system/live/authd/files/NUMBER/files`, in a folder of root's and with the
   mode 0600: no program of the person's can take docd's place, and no other
-  person reaches it. A person who never touches a file has no docd.
+  person reaches it. The desktop follows the work and so has docd run from the
+  sign-in on; at a console, a person who never touches a file has none.
 - **docd ends with the person's last session.** authd tells it, it has its
   jobs stop between two files, writes down how far each is, and is gone within
   10 seconds. Before that the sign-out names what runs, so that the
@@ -50,6 +51,10 @@ real one, and who has it end.
 - **A job that runs for more than 5 seconds has a record** in
   `~/.local/state/files/jobs`. After a crash or a power cut the person is
   offered to go on with it.
+- **The desktop tells of the work**, not docd: that a long job ended, waits for
+  the person or was cut off, and how far the work is, on Atlas's button. Only
+  the desktop knows whether Atlas is in front and shows it already, and
+  notifyd(8) takes from a desktop what is said to its own person alone.
 - **Files leave the Trash 30 days after docd first saw them there**, or as
   files.json(5) says, and both days are by a clock that timed(8) had set. A
   computer whose battery is empty starts in another year, and deletes nothing.

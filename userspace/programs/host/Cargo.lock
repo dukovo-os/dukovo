@@ -389,11 +389,18 @@ dependencies = [
 name = "atlas"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
+ "acl",
  "dukui",
  "file-kit",
  "file-work",
+ "libc",
+ "manifest",
+ "serde_json",
  "settings-file",
+ "sha2 0.10.9",
  "sysapi",
+ "uninstall",
 ]
 
 [[package]]
@@ -1616,6 +1623,8 @@ dependencies = [
  "dukui",
  "dukui-render",
  "file-kit",
+ "file-work",
+ "futures-core",
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
@@ -1630,7 +1639,6 @@ dependencies = [
  "supplies",
  "sysapi",
  "uninstall",
- "volumes",
  "window-protocols",
 ]
 
@@ -6468,7 +6476,6 @@ dependencies = [
  "supplies",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",
- "volumes",
  "window-frame",
  "window-pointers",
 ]
@@ -7205,7 +7212,6 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tuf",
- "volumes",
  "x509-cert",
  "zstd",
 ]
@@ -7793,14 +7799,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "volumes"
-version = "1.0.0-alpha.1"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "vte"

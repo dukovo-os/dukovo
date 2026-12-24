@@ -66,7 +66,9 @@ old one's name: a card put in is mounted as a stick plugged in, never
 taken as partitioned again, and one taken out has its volumes unmounted.
 volumed reads the counts before and after it lists _/kernel/block_, and
 lists again if they moved between, so that a medium swapped while it
-looked is not missed.
+looked is not missed. A disk that is pulled out and plugged in again before
+volumed has looked, as one with a loose plug, goes the same way: it has the
+name it had and another number (_/kernel/block/_*disk*_/diskseq_).
 
 ```
 volumed: a medium went in sdc
@@ -110,10 +112,12 @@ volumed: cd0 has no disc in it now
 volumed: the eject button of cd0 was pressed, but /volumes/HOLIDAY_2026 cannot be unmounted: Device or resource busy; the disc stays in
 ```
 
-For the desktop (ADR 1209) volumed keeps the list of the volumes a person
-can pull out, those on USB disks, memory cards and optical discs, in
-_/system/live/disk/volumes.json_, and tells of them in notifications
-(*notifyd*(8)) that go by the name *USB*. One that comes after volumed
+For Atlas and the desktop volumed keeps the list of the drives in
+_/system/live/disk/drives.json_ (ADR 1223): the one Dukovo is on, those
+inside the machine that are mounted for people, and what is plugged in, with
+what each is, how large, and whose. Of those a person can pull out, USB
+disks, memory cards and optical discs, it tells in notifications
+(*notifyd*(8)) that go by the name *USB* (ADR 1209). One that comes after volumed
 started is announced as _NAME_ *is ready*, with the room free on it and
 the buttons *Open* and *Eject*. One that cannot be read is announced
 with why. The notification goes when the volume does. Those there at the

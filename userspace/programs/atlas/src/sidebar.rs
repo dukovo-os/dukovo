@@ -15,7 +15,7 @@ use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::list::{Folder, News, Phase};
 use file_kit::order::Order;
-use file_kit::places::{Place, Where};
+use file_kit::places::Where;
 use file_kit::views::View;
 use file_work::join;
 
@@ -184,39 +184,6 @@ fn setup(with: With<'_>) -> file_kit::list::Setup {
     let mut setup = with.common.setup(&view, false, with.now);
     setup.sizes = false;
     setup
-}
-
-/// The folders that every home is made with, in their order here.
-const MADE: [Place; 7] = [
-    Place::Desktop,
-    Place::Documents,
-    Place::Downloads,
-    Place::Music,
-    Place::Pictures,
-    Place::Videos,
-    Place::Development,
-];
-
-/// The home's folders in the order of the sidebar: as the person put them,
-/// then those every home is made with, then the others by name. Those that
-/// were hidden from it are left out.
-#[must_use]
-pub fn of_home(folders: Vec<String>, common: &Common, kept: &Kept) -> Vec<String> {
-    let sidebar = &common.files().sidebar;
-    let place = |path: &String| {
-        let own = sidebar.order.iter().position(|one| one == path);
-        let place = common.places().place(path);
-        let made = MADE.iter().position(|one| Some(*one) == place);
-        // Sorted by name already, which stands among those that are equal.
-        (own.unwrap_or(usize::MAX), made.unwrap_or(usize::MAX))
-    };
-    let mut shown: Vec<String> = folders
-        .into_iter()
-        .filter(|path| !sidebar.hidden.contains(path))
-        .filter(|path| sidebar.join || !is_new(path, common, kept))
-        .collect();
-    shown.sort_by_key(place);
-    shown
 }
 
 /// Whether the folder at `path` came to the home since the person looked

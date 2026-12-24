@@ -304,6 +304,8 @@ error that starts with the tool's name.
 :  the processes, refreshed
 |  *traceroute*(8), *traceroute6*(8)
 :  the routers on the way to a machine, one hop at a time
+|  *trash*(1)
+:  put files in the Trash, list what is there, and put it back
 |  *tree*(1)
 :  directories as a tree
 |  *unlock*(8)

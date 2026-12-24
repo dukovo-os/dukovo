@@ -594,6 +594,25 @@ whose sender the kernel says acted for the person's account or for
 root's. Another person's program puts no words on this person's
 screens. Those sent before the desktop started do not show.
 
+# FILES BEING WORKED ON
+
+*docd*(8) copies, moves and deletes for the person, whether or not a window
+of Atlas is open. While it does, Atlas has a button on the taskbar, which
+shows how far all of the work is. The desktop sends the person a
+notification, unless a window of Atlas is in front and says it already,
+when
+
+- work that took 10 seconds or longer has ended, with *Open*, and with *Eject*
+  for a drive that nothing uses any more;
+- work has waited for 5 seconds for the person, as a drive is gone or a
+  name is taken, until it goes on;
+- work was cut off by a crash or a power cut, with *Go on* and *Leave it*.
+
+Once a day for as long as the main disk is almost full, a notification says
+how much room it has left and how much the Trash would give back, with *See
+what uses space* and *Empty the Trash...*. The desktop deletes nothing by
+itself.
+
 # THE CENTER
 
 The center stands beside the screen's edge over the taskbar, as high as the

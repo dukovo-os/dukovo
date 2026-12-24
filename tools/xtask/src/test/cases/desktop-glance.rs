@@ -86,10 +86,10 @@ const BEFORE_THE_STOP: u32 = 20;
 const UNANSWERED: Duration = Duration::from_secs(8);
 
 /// How many rows up from no choice "Keep on top" is in the window's menu:
-/// Close, Full title bar for this app, Hide contents in previews, Keep on
-/// top. It is counted from the end, as the lines above it vary with the
-/// screens and the desktops.
-const UP_TO_KEEP_ON_TOP: usize = 4;
+/// Close, Take a picture of it, Full title bar for this app, Hide contents
+/// in previews, Show on all desktops, Keep on top. It is counted from the
+/// end, as the lines above it vary with the screens and the desktops.
+const UP_TO_KEEP_ON_TOP: usize = 6;
 
 /// Places of the 1024 by 768 screen: one in the left half that no window
 /// of the usual size reaches, one in the right half, and one in the left
@@ -194,7 +194,7 @@ fn finds_by_title(vm: &mut Vm) -> Result<(), String> {
 
 /// The share of the pixels in the middle of the screen that differ between
 /// `before` and `after`, in percent.
-fn changed(before: &Image, after: &Image) -> usize {
+pub(super) fn changed(before: &Image, after: &Image) -> usize {
     let across = before.width / 4..before.width * 3 / 4;
     let down = before.height / 4..before.height * 3 / 4;
     let all = across.len() * down.len();

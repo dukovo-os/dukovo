@@ -162,6 +162,65 @@ fn what_matters_most_is_listed_first_and_the_rest_is_counted() {
 }
 
 #[test]
+fn a_name_does_not_say_more_than_a_name_in_a_line() {
+    let line =
+        |act: &Act, path: &str, to: Option<&str>| words_of(&[thing(act, path, to)]).files.remove(0);
+    for (name, listed) in [
+        ("notes.txt", "notes.txt, 3 KB"),
+        ("Old laptop", "Old laptop, 3 KB"),
+        ("a, 1 KB", "“a, 1 KB”, 3 KB"),
+        ("a as b", "“a as b”, 3 KB"),
+        ("a to b", "“a to b”, 3 KB"),
+        ("a ", "“a ”, 3 KB"),
+    ] {
+        assert_eq!(line(&Act::Delete, &format!("/shared/{name}"), None), listed);
+    }
+    let renamed = line(&Act::Rename, "/shared/a", Some("/shared/b, 3 KB"));
+    assert_eq!(renamed, "a to “b, 3 KB”, 3 KB");
+    // A new file with what another one holds says so.
+    let made = Thing {
+        kind: Some(Kind::File),
+        ..thing(&Act::MakeFile, "/users/dana/key", Some("/shared/new.txt"))
+    };
+    assert_eq!(words_of(&[made]).files, ["new.txt, a copy of key, 3 KB"]);
+}
+
+#[test]
+fn what_nobody_looked_into_is_said_to_be_unknown() {
+    let folder = |name: &str| Thing {
+        kind: Some(Kind::Folder),
+        ..thing(&Act::Copy, &format!("/shared/{name}"), Some(&format!("/users/ben/{name}")))
+    };
+    let file = || thing(&Act::Copy, "/shared/f", Some("/users/ben/f"));
+    let end = "may be closed to you, and open to others where it goes.";
+    let warned = |things: &[Thing]| words_of(things).warnings;
+    assert_eq!(warned(&[folder("a")]), [format!("What is in it {end}")]);
+    assert_eq!(warned(&[folder("a"), file()]), [format!("What is in the folder {end}")]);
+    assert_eq!(warned(&[folder("a"), folder("b")]), [format!("What is in the folders {end}")]);
+    assert_eq!(warned(&[file()]), [""; 0]);
+    let deleted = Thing { act: Rc::new(Act::Delete), to: None, ..folder("a") };
+    assert_eq!(warned(&[deleted]), ["Nobody can bring it back."]);
+}
+
+#[test]
+fn a_link_among_the_settings_is_said_to_leave_them_open() {
+    let to = "/system/settings/app.toml";
+    let link =
+        |act: &Act, path: &str| Thing { kind: Some(Kind::Link), ..thing(act, path, Some(to)) };
+    let leads = "It is a link: whoever can change what it leads to changes the settings.";
+    let says = |things: &[Thing]| words_of(things).warnings.iter().any(|line| line == leads);
+    assert!(says(&[link(&Act::Copy, "/users/dana/app.toml")]));
+    assert!(says(&[link(&Act::Move, "/users/dana/app.toml")]));
+    assert!(says(&[thing(&Act::Link, "/users/dana/app.toml", Some(to))]));
+    assert!(!says(&[thing(&Act::Copy, "/users/dana/app.toml", Some(to))]));
+    assert!(!says(&[link(&Act::Rename, "/system/settings/old.toml")]));
+    let two = [link(&Act::Copy, "/users/dana/a"), thing(&Act::Copy, "/users/dana/b", Some(to))];
+    let some =
+        "Some of these are links: whoever can change what they lead to changes the settings.";
+    assert!(words_of(&two).warnings.iter().any(|line| line == some));
+}
+
+#[test]
 fn a_job_that_goes_on_is_told_as_such_without_what_is_done() {
     let moved =
         |name: &str| thing(&Act::Move, &format!("{HOME}/{name}"), Some(&format!("/shared/{name}")));
@@ -314,7 +373,11 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
         let warned = |words: &str| said.warnings.iter().any(|line| line.contains(words));
         assert_eq!(warned("how Dukovo works"), touches, "{why}");
         let goes = matches!(act, Act::Copy | Act::Move | Act::Trash | Act::PutBack | Act::MakeFile);
-        assert_eq!(warned("closed to you"), goes && things.iter().any(|t| t.closed), "{why}");
+        let closed = goes && things.iter().any(|t| t.closed);
+        assert_eq!(warned("is closed to you"), closed, "{why}");
+        let folder = things.iter().any(|t| t.kind == Some(Kind::Folder));
+        let opens = goes && act != Act::MakeFile && folder;
+        assert_eq!(warned("may be closed to you"), opens && !closed, "{why}");
         assert_eq!(warned("in use there"), things.iter().any(|t| t.taken), "{why}");
         assert_eq!(warned("bring"), act == Act::Delete, "{why}");
         assert_eq!(warned("Everyone here"), matches!(act, Act::Rights(_)), "{why}");
@@ -460,6 +523,14 @@ fn nobody_gets_the_systems_places_or_an_apps_touched() {
     ] {
         assert_eq!(kept(plan), (path.to_owned(), keeper));
     }
+    // A home elsewhere, and the folder it is in.
+    let person = Person { homes: vec!["/volumes/BIG/homes/cy".into()], ..ana() };
+    let fit = |path: &str| check::is_fit(&at(Act::Delete, path), &person);
+    for path in ["/volumes/BIG/homes/cy", "/volumes/BIG/homes"] {
+        let refused = Err(Refused::Kept { path: path.into(), keeper: Keeper::Home });
+        assert_eq!(fit(path), refused);
+    }
+    assert_eq!(fit("/volumes/BIG/other"), Ok(()));
 }
 
 /// A folder of a test's own, gone after it.
@@ -679,9 +750,11 @@ fn work_is_told_once_a_second_however_often_docd_says_it() {
 fn a_docd_that_keeps_ending_is_started_less_and_less_often() {
     let place = Scratch::new("rest");
     let socket = place.0.join("files");
-    let listener = UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let mut service = Service::new("ana", Some(listener));
+    let bind = || {
+        let _ = std::fs::remove_file(&socket);
+        Some(UnixListener::bind(&socket).unwrap())
+    };
+    let mut service = Service::new("ana", bind());
     let mut now = Instant::now();
     assert!(service.waits(now));
     for rest in [1, 2, 4, 8, 16, 30, 30] {
@@ -689,11 +762,13 @@ fn a_docd_that_keeps_ending_is_started_less_and_less_often() {
         service.docd = Some(Docd::new(412, true, now));
         assert!(!service.waits(now));
         service.ended(Duration::from_millis(5), now);
-        // Whoever waited hears that nobody comes.
-        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        // Whoever waited hears that nobody comes, and so does who asks now.
+        assert_eq!(client.read(&mut [0; 1]).unwrap_or(0), 0);
+        assert!(UnixStream::connect(&socket).is_err());
         assert!(!service.waits(now + Duration::from_secs(rest) - Duration::from_millis(1)));
         now += Duration::from_secs(rest);
         assert!(service.waits(now));
+        service.listener = bind();
     }
     // One that worked for a while, then was killed, is started at the next
     // connection, which stays.

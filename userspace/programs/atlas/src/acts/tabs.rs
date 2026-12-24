@@ -8,6 +8,7 @@ use file_kit::places::Where;
 use settings_file::files::NewIn;
 
 use crate::commands::{About, OnTab};
+use crate::common::CommonCommand;
 use crate::halves::Halves;
 use crate::pane::{Left, Pane};
 use crate::tabs::{Beside, TabId, Tabs};
@@ -59,7 +60,12 @@ impl Atlas {
         cx: &mut Cx<Atlas>,
     ) {
         let pane = Pane::at(place, coming, &self.common.get());
-        self.tabs.open(Halves::of(pane), beside);
+        self.open_tab_with(Halves::of(pane), beside, cx);
+    }
+
+    fn open_tab_with(&mut self, halves: Halves, beside: Beside, cx: &mut Cx<Atlas>) {
+        self.note_opened(&halves, cx);
+        self.tabs.open(halves, beside);
         self.wake(cx);
     }
 
@@ -69,28 +75,30 @@ impl Atlas {
         cx.open_window(self.beside(Halves::of(pane)));
     }
 
-    /// Has the window begin again with a single tab at `place`.
-    pub(crate) fn start_at(&mut self, place: Where, coming: Left, cx: &mut Cx<Atlas>) {
-        let pane = Pane::at(place, coming, &self.common.get());
-        self.tabs = Tabs::of(Halves::of(pane));
+    /// Has the window begin again with a single tab that holds `halves`.
+    pub(crate) fn begin_with(&mut self, halves: Halves, cx: &mut Cx<Atlas>) {
+        self.note_opened(&halves, cx);
+        self.tabs = Tabs::of(halves);
         self.wake(cx);
     }
 
-    /// Opens `places` as the settings say, for what another program or the
-    /// command line asked for: in tabs, or in windows.
-    pub(crate) fn open_places(
-        &mut self,
-        places: impl Iterator<Item = (Where, Left)>,
-        cx: &mut Cx<Atlas>,
-    ) {
+    /// Opens what another program or the command line asked for as the
+    /// settings say: each of `all` in a tab, or in a window.
+    pub(crate) fn open_as_set(&mut self, all: impl Iterator<Item = Halves>, cx: &mut Cx<Atlas>) {
         let in_tabs = self.common.get().files().new_in == NewIn::Tab;
-        for (place, coming) in places {
+        for halves in all {
             if in_tabs {
-                self.open_tab(place, coming, Beside::Shown, cx);
+                self.open_tab_with(halves, Beside::Shown, cx);
             } else {
-                self.open_window(place, coming, cx);
+                cx.open_window(self.beside(halves));
             }
         }
+    }
+
+    /// Has the place in use of `halves` among those that were opened last.
+    pub(crate) fn note_opened(&self, halves: &Halves, cx: &mut Cx<Atlas>) {
+        let place = halves.used().place().clone();
+        cx.send(&self.common, CommonCommand::Opened(place));
     }
 
     /// Closes the tab, and the window with the last one.

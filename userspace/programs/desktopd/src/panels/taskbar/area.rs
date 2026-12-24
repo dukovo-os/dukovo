@@ -11,6 +11,7 @@ use dukui::menu::{Entry, Menu};
 use dukui::prelude::*;
 use dukui::render::{Painter, StrokeStyle};
 use dukui::time::Weekday;
+use file_work::drives::Drive;
 use supplies::mode::{Mode, Now};
 
 use super::super::center::week;
@@ -138,13 +139,13 @@ fn battery_menu(power: Option<&Now>) -> Menu<TaskbarCommand> {
 }
 
 /// The menu of the volumes' sign: each with what its row in the list has.
-fn volumes_menu(volumes: &[volumes::Volume]) -> Menu<TaskbarCommand> {
+fn volumes_menu(volumes: &[Drive]) -> Menu<TaskbarCommand> {
     let rows = volumes.iter().take(VOLUMES_MOST).enumerate().flat_map(|(at, volume)| {
-        let name = &volume.name;
+        let name = volume.called().to_owned();
         [
             (at > 0).then(separator),
             Some(item(TaskbarCommand::OpenVolume(name.clone()))),
-            Some(item(TaskbarCommand::Eject(name.clone()))),
+            Some(item(TaskbarCommand::Eject(name))),
         ]
     });
     let rows: Vec<_> = rows.flatten().collect();

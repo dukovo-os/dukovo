@@ -544,7 +544,7 @@ file-kit-left-hours = { $count ->
 
 ## How work stands
 
-file-kit-state-waiting = Waits for the work above
+file-kit-state-waiting = Waits for the one above
 file-kit-state-running = Working
 file-kit-state-stopping = Stopping
 file-kit-state-paused = Paused
@@ -564,6 +564,7 @@ file-kit-held-other = It cannot go on: { $why }
 
 ## How work ended. $left is a sentence of its own
 
+file-kit-ended-back = Undone: { $what }
 file-kit-ended-stopped = Stopped after { $done } of { $of }
 file-kit-ended-checked = { $done } and checked
 file-kit-ended-some-checked = { $done }, { $count } of them checked

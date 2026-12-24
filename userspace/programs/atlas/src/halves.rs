@@ -4,6 +4,10 @@
 //! What a tab holds: a view of one place, or of two side by side, of which
 //! one is in use.
 
+use file_kit::list::Folder;
+use file_kit::places::Where;
+
+use crate::listed::Listed;
 use crate::pane::{Pane, PaneId};
 
 /// One pane, or two.
@@ -59,6 +63,16 @@ impl Halves {
     /// Each pane, the left one first.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
         std::iter::once(&mut self.left).chain(&mut self.right)
+    }
+
+    /// The lists that show `place`, those of the columns among them.
+    pub fn lists_of<'a>(&'a mut self, place: &'a Where) -> impl Iterator<Item = &'a mut Listed> {
+        self.iter_mut().flat_map(Pane::lists_mut).filter(move |list| list.place() == place)
+    }
+
+    /// The rows of these.
+    pub fn rows_of<'a>(&'a mut self, place: &'a Where) -> impl Iterator<Item = &'a mut Folder> {
+        self.lists_of(place).filter_map(Listed::rows_mut)
     }
 
     /// Uses the pane `id`, if it is one of these.
@@ -118,9 +132,7 @@ impl Halves {
 
 #[cfg(test)]
 mod tests {
-    use file_kit::places::Where;
-
-    use super::Halves;
+    use super::{Halves, Where};
     use crate::pane::{Left, Pane};
     use crate::scratch::Scratch;
 

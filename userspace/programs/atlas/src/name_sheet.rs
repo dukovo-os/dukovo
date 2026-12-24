@@ -86,7 +86,7 @@ impl Atlas {
                 self.sheet = Some(crate::window::Sheet::Name(NameSheet { names, text }));
             }
             (OnSheet::Leave, Names::Choose(before)) => {
-                self.halves_mut().used_mut().chosen.select_keys(before);
+                self.halves_mut().used_mut().chosen_mut().select_keys(before);
             }
             (OnSheet::Leave, _) | (OnSheet::Done, Names::Choose(_)) => {}
             (OnSheet::Done, Names::Favorite(path)) => {
@@ -106,8 +106,8 @@ impl Atlas {
     /// Chooses the rows whose names fit `pattern`, and no others.
     fn choose_fitting(&mut self, pattern: &str) {
         let pane = self.halves_mut().used_mut();
-        let fitting = pane.rows().map(|rows| rows.fitting(pattern)).unwrap_or_default();
-        pane.chosen.select_keys(fitting);
+        let fitting = pane.rows().map_or_default(|rows| rows.fitting(pattern));
+        pane.chosen_mut().select_keys(fitting);
     }
 
     /// Whether the sheet that is open takes Enter.
@@ -115,7 +115,7 @@ impl Atlas {
         match &self.sheet {
             Some(crate::window::Sheet::Name(sheet)) => sheet.is_ready(),
             Some(crate::window::Sheet::Rename(sheet)) => sheet.is_ready(),
-            None => true,
+            Some(crate::window::Sheet::Uninstall(_)) | None => true,
         }
     }
 }

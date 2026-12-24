@@ -8,11 +8,13 @@ use std::collections::HashMap;
 
 use file_work::lines::grouped;
 use file_work::names::Names;
+use file_work::places;
 use file_work::plan::{Act, Item, Word};
 use file_work::said::{Answer, Choice, Clash, Report, Side, Why};
 use file_work::{join, split};
 
 use super::copy::{To, is_like};
+use super::moves::LOOKS;
 use super::{At, Done, Halt, Job, Next};
 use crate::files::{Facts, Files, Kind};
 use crate::talk::Talk;
@@ -138,13 +140,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let answer = self.wait_for_answer()?;
         self.pace.rested();
         self.talk.say(Report::Going);
-        let rows: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
+        let by_hand: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
+        let unchosen: HashMap<u32, Choice> = answer.unchosen.iter().copied().collect();
         let open = self.clashes.iter_mut().filter(|met| met.choice.is_none());
         for ((id, met), told) in open.enumerate().zip(met) {
             met.trash = told.trash;
-            let single = rows.get(&(id as u32)).copied();
-            let unless_same = answer.leave_same && single.is_none();
-            let choice = single.unwrap_or(answer.others);
+            let id = id as u32;
+            let chosen = by_hand.get(&id).copied();
+            let unless_same = answer.leave_same && chosen.is_none();
+            let choice = chosen.or_else(|| unchosen.get(&id).copied()).unwrap_or(answer.others);
             met.choice = Some(Chosen { choice, unless_same });
         }
         Ok(())
@@ -228,6 +232,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         over: Over,
     ) -> Done<Result<Option<PutAway>, Why>> {
         let path = join(&into.path, name);
+        if let Some(keeper) = places::keeper(&path, &self.plan.person.home) {
+            return Ok(Err(Why::Kept(keeper)));
+        }
         let there = loop {
             match self.files.facts(&into.folder, name) {
                 Ok(there) => break there,
@@ -269,7 +276,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// and its like `A` and `a` are one.
     pub(super) fn known_name(&mut self, into: &At<F>, name: &str) -> String {
         if self.drive(into).names == Names::Windows {
-            let names = self.files.names(&into.folder).unwrap_or_default();
+            // Undone, it is to have its own name again, and not one like it.
+            let mut looks = (0..LOOKS).map(|_| self.files.names(&into.folder));
+            let names = looks.find_map(Result::ok).unwrap_or_default();
             let like = name.to_lowercase();
             if !names.iter().any(|known| known == name)
                 && let Some(known) = names.into_iter().find(|known| known.to_lowercase() == like)

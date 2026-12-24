@@ -19,8 +19,7 @@ use crate::common::CommonCommand;
 use crate::pane::Pane;
 use crate::paths;
 use crate::questions::{Question, Reply};
-use crate::rename_many::RenameMany;
-use crate::window::{Atlas, Sheet};
+use crate::window::Atlas;
 use crate::working::{Asked, Then};
 
 /// Files that were pasted, or dropped, into a folder.
@@ -49,8 +48,8 @@ impl Paste {
 
 impl Atlas {
     /// Asks docd for `act` with `items`, from the pane in use.
-    pub(super) fn ask(&mut self, act: Act, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
-        let asked = Asked::new(&act, &items, self.used().place().clone());
+    pub(crate) fn ask(&mut self, act: &Act, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
+        let asked = Asked::new(act, &items, self.used().place().clone());
         self.ask_for(asked, items, cx);
     }
 
@@ -140,26 +139,26 @@ impl Atlas {
             items.retain(|item| item.to.as_ref() != Some(&item.path));
         }
         if !items.is_empty() {
-            self.ask(paste.act.clone(), items, cx);
+            self.ask(&paste.act, items, cx);
         }
     }
 
     /// Copies or moves what is chosen into the folder `into`.
-    pub(super) fn send_to(&mut self, act: Act, into: &str, cx: &mut Cx<Atlas>) {
+    pub(super) fn send_to(&mut self, act: &Act, into: &str, cx: &mut Cx<Atlas>) {
         let to = |item: &Item| Some(join(into, &item.name));
         let items = self.planned(to);
         self.ask(act, items, cx);
     }
 
     /// The same into the folder at the other side.
-    pub(super) fn send_beside(&mut self, act: Act, cx: &mut Cx<Atlas>) {
+    pub(super) fn send_beside(&mut self, act: &Act, cx: &mut Cx<Atlas>) {
         if let Some(into) = self.halves().other().and_then(Pane::path).map(str::to_owned) {
             self.send_to(act, &into, cx);
         }
     }
 
     /// Asks for the folder that what is chosen is copied or moved to.
-    pub(super) fn ask_where(&mut self, act: Act, cx: &mut Cx<Atlas>) {
+    pub(super) fn ask_where(act: Act, cx: &mut Cx<Atlas>) {
         let title = match act {
             Act::Copy => t!("atlas-choose-copy"),
             Act::Move => t!("atlas-choose-move"),
@@ -172,17 +171,17 @@ impl Atlas {
 
     /// Copies of what is chosen beside it, with the next free name.
     pub(super) fn duplicate(&mut self, cx: &mut Cx<Atlas>) {
-        self.make_beside(Act::Copy, |item, _| item.name.to_string(), cx);
+        self.make_beside(&Act::Copy, |item, _| item.name.to_string(), cx);
     }
 
     /// Links to what is chosen beside it.
     pub(super) fn make_links(&mut self, cx: &mut Cx<Atlas>) {
-        self.make_beside(Act::Link, |item, cx| cx.words(&names::link_to(&item.name)), cx);
+        self.make_beside(&Act::Link, |item, cx| cx.words(&names::link_to(&item.name)), cx);
     }
 
     fn make_beside(
         &mut self,
-        act: Act,
+        act: &Act,
         name: impl Fn(&Item, &Cx<Atlas>) -> String,
         cx: &mut Cx<Atlas>,
     ) {
@@ -194,30 +193,30 @@ impl Atlas {
 
     /// Makes a folder with a name that is free, to be named by the person.
     pub(super) fn new_folder(&mut self, cx: &mut Cx<Atlas>) {
-        self.make_named(Act::MakeFolder, "", &names::new_folder(), Then::Name, cx);
+        self.make_named(&Act::MakeFolder, "", &names::new_folder(), Then::Name, cx);
     }
 
     /// Makes a file as the template at `template` is, likewise.
     pub(super) fn new_from(&mut self, template: &str, cx: &mut Cx<Atlas>) {
         let found = self.common.get().templates().iter().find(|own| own.path == template).cloned();
         let Some(found) = found else { return };
-        self.make_named(Act::MakeFile, &found.path, &found.new_name(), Then::Name, cx);
+        self.make_named(&Act::MakeFile, &found.path, &found.new_name(), Then::Name, cx);
     }
 
     /// Makes a folder and moves what is chosen into it.
     pub(super) fn new_folder_with_these(&mut self, cx: &mut Cx<Atlas>) {
         let these = Then::Fill(self.chosen_paths());
-        self.make_named(Act::MakeFolder, "", &names::new_folder(), these, cx);
+        self.make_named(&Act::MakeFolder, "", &names::new_folder(), these, cx);
     }
 
     /// Makes something in the folder in use, as what is at `from` is, with
     /// the first free name after `name`.
-    fn make_named(&mut self, act: Act, from: &str, name: &Text, then: Then, cx: &mut Cx<Atlas>) {
+    fn make_named(&mut self, act: &Act, from: &str, name: &Text, then: Then, cx: &mut Cx<Atlas>) {
         let Some(folder) = self.folder() else { return };
         let to = join(&folder, &cx.words(name));
         let items = vec![Planned { free: true, ..Planned::going(from, to) }];
-        let asked = Asked::new(&act, &items, self.used().place().clone());
-        self.ask_for(Asked { then, ..asked }, items, cx);
+        let asked = Asked::new(act, &items, self.used().place().clone());
+        self.ask_for(asked.followed_by(then), items, cx);
     }
 
     /// Puts a copy of the file among the person's templates.
@@ -269,7 +268,7 @@ impl Atlas {
                     cx.edit_row(self.used().list(), item.key.clone());
                 }
             }
-            _ => self.sheet = Some(Sheet::Rename(RenameMany::new(&chosen, self.now))),
+            _ => self.rename_several(&chosen, cx),
         }
     }
 
@@ -279,14 +278,16 @@ impl Atlas {
         let (Some(folder), Some(item)) = (pane.path(), pane.get(key)) else { return };
         if *name != *item.name {
             let item = item.planned(folder, Some(join(folder, name)));
-            self.ask(Act::Rename, vec![item], cx);
+            self.ask(&Act::Rename, vec![item], cx);
         }
     }
 
     /// Moves what is chosen to the Trash, after a question if the person
     /// wants one.
     pub(super) fn trash(&mut self, cx: &mut Cx<Atlas>) {
-        if *self.used().place() == Where::Trash {
+        if self.chosen_app().is_some() {
+            self.uninstall(cx);
+        } else if *self.used().place() == Where::Trash {
             // What is there goes for good.
             self.ask_to_delete(cx);
         } else if self.common.get().files().ask_trash {
@@ -297,21 +298,25 @@ impl Atlas {
     }
 
     pub(crate) fn trash_now(&mut self, cx: &mut Cx<Atlas>) {
-        self.on_rows(Act::Trash, cx);
+        self.on_rows(&Act::Trash, cx);
     }
 
     /// Asks whether what is chosen is to go for good.
-    pub(super) fn ask_to_delete(&mut self, _cx: &mut Cx<Atlas>) {
-        self.question = self.about_chosen(Reply::Delete);
+    pub(super) fn ask_to_delete(&mut self, cx: &mut Cx<Atlas>) {
+        if self.chosen_app().is_some() {
+            self.uninstall(cx);
+        } else {
+            self.question = self.about_chosen(Reply::Delete);
+        }
     }
 
     pub(crate) fn delete_now(&mut self, cx: &mut Cx<Atlas>) {
-        self.on_rows(Act::Delete, cx);
+        self.on_rows(&Act::Delete, cx);
     }
 
     /// Puts back what is chosen in the Trash.
     pub(super) fn put_back(&mut self, cx: &mut Cx<Atlas>) {
-        self.on_rows(Act::PutBack, cx);
+        self.on_rows(&Act::PutBack, cx);
     }
 
     fn about_chosen(&self, reply: Reply) -> Option<Question> {
@@ -321,17 +326,17 @@ impl Atlas {
     }
 
     /// Does `act` with the rows that are chosen.
-    fn on_rows(&mut self, act: Act, cx: &mut Cx<Atlas>) {
-        let rows = self.used().chosen.keys().to_vec();
+    fn on_rows(&mut self, act: &Act, cx: &mut Cx<Atlas>) {
+        let rows = self.used().chosen().keys().to_vec();
         let items = self.planned(|_| None);
         if !items.is_empty() {
-            let asked = Asked::new(&act, &items, self.used().place().clone());
-            self.ask_for(Asked { rows, ..asked }, items, cx);
+            let asked = Asked::new(act, &items, self.used().place().clone());
+            self.ask_for(asked.of_rows(rows), items, cx);
         }
     }
 
     /// The folder was chosen that what is chosen goes to.
-    pub(crate) fn send_there(&mut self, act: Act, folder: Option<String>, cx: &mut Cx<Atlas>) {
+    pub(crate) fn send_there(&mut self, act: &Act, folder: Option<String>, cx: &mut Cx<Atlas>) {
         if let Some(folder) = folder {
             self.send_to(act, &folder, cx);
         }

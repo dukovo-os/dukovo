@@ -133,5 +133,10 @@ fn over_ssh(vm: &mut Vm) -> Result<(), String> {
         "logger ssh \"$(ssh -o StrictHostKeyChecking=no localhost \"echo volume 10% | nc -U \
          /system/live/sessiond/socket\")\"\n",
     )?;
-    vm.expect("alice: ssh no only the person in front may ask that")
+    vm.expect("alice: ssh ")?;
+    let answer = rest_of_line(vm)?;
+    if answer != "no only the person in front may ask that" {
+        return Err(format!("over SSH the volume was answered `{answer}`"));
+    }
+    Ok(())
 }

@@ -220,7 +220,8 @@ fn is_step(step: &Step) -> Result<(), Refused> {
 /// anyone's home.
 fn is_free(act: &Act, item: &Item, person: &Person) -> Result<(), Refused> {
     let near = |home: &&String| {
-        is_in(&item.path, home) || item.to.as_deref().is_some_and(|to| is_in(to, home))
+        let is_near = |path: &str| is_in(path, home) || is_in(home, path);
+        is_near(&item.path) || item.to.as_deref().is_some_and(is_near)
     };
     let homes = person.homes.iter().filter(near);
     for home in std::iter::once(&person.home).chain(homes) {

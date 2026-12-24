@@ -213,7 +213,7 @@ pub fn day(day: Date, today: Date) -> Text {
     match day.days_until(today) {
         0 => t!("file-kit-today"),
         1 => t!("file-kit-yesterday"),
-        _ if day.year() == today.year() => format::month_day(day),
+        _ if day.year() == today.year() => format::long_month_day(day),
         _ => format::date(day, DateStyle::Long),
     }
 }

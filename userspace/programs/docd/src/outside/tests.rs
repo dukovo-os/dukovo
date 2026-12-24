@@ -360,6 +360,10 @@ fn a_large_job_is_offered_again_after_a_sign_out() {
     };
     let jobs = program.asks(Ask::Jobs);
     program.asks(Ask::Do(work));
+    // Else the end may be heard before the work is asked for.
+    while !fs::exists(&b).unwrap() {
+        thread::sleep(Duration::from_millis(1));
+    }
     computer.ends();
     assert!(fs::metadata(join(&b, "large")).is_err(), "it was done too soon for this test");
 

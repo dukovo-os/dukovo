@@ -29,16 +29,19 @@ use file_kit::views;
 use file_kit::work::{Failure, Step};
 use file_work::plan::Act;
 use settings_file::files::{Files, Look};
+use uninstall::Data;
 
-use crate::acts::{Paste, TrashOn};
+use crate::acts::Paste;
 use crate::address::beneath::Beneath;
 use crate::app::Asked;
 use crate::history::Along;
+use crate::listed::ListId;
 use crate::pane::PaneId;
-use crate::questions::Reply;
+use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
 use crate::sidebar::OnSidebar;
 use crate::tabs::TabId;
+use crate::uninstalling::OnUninstall;
 
 /// What reaches a window.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,15 +56,25 @@ pub enum AtlasCommand {
     /// Atlas was opened with this from outside.
     Came(Opened),
     /// That is this.
-    Show(Vec<Asked>),
-    /// Something in a folder, or about where it is.
+    Show(Asked),
+    /// Something about where a pane is.
     Pane(PaneId, Said),
+    /// Something in a list of files.
+    List(ListId, OnList),
     /// Something with a tab.
     Tab(TabId, OnTab),
     /// Something in the sidebar.
     Sidebar(OnSidebar),
-    /// The place of a favorite that was pressed, and whether it is gone.
-    ToFavorite(Where, bool),
+    /// A favorite was looked for that was pressed.
+    ToFavorite {
+        /// Its place.
+        place: Where,
+        /// The list that the person looked at then: at another one they
+        /// have gone elsewhere meanwhile.
+        from: ListId,
+        /// Whether it is not there.
+        is_gone: bool,
+    },
     /// Files were dropped for this place.
     Dropped(Where, DropData),
     /// A tab is to open at this place, behind the one in front.
@@ -88,8 +101,13 @@ pub enum AtlasCommand {
     Sheet(OnSheet),
     /// Something with the names of several files.
     Names(OnNames),
-    /// What the Trash of a drive takes there that is to be ejected.
-    EjectWithTrash(TrashOn),
+    /// Something in the sheet that uninstalls an app.
+    Uninstalling(OnUninstall),
+    /// The program with this number, which uses a drive that is to be
+    /// ejected, has a window, or has none.
+    HasWindow(u32, bool),
+    /// This is to be asked, now that what it says is known.
+    Ask(Question),
     /// Undo in the bar at the bottom, for the act with this number.
     TakeBack(u64),
     /// Something that all windows share changed.
@@ -171,19 +189,39 @@ pub enum Notice {
     Trouble,
 }
 
-/// What is said in a folder.
+/// What is said of a pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
+    /// The icons are to have this size, in points.
+    Sized(f64),
+    /// It is to go there.
+    Go(Where),
+    /// It is to go so many places along its history.
+    Walk(Along, usize),
+    /// The folder does not answer, and the person waits no longer.
+    Stop,
+    /// Its address is to be written, or was.
+    Address(OnAddress),
+}
+
+/// What is said in a list of files.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnList {
     /// Its reader found something.
     News(News),
+    /// These rows are on the screen.
+    Seen(Visible<Name>),
+    /// The person turned to it.
+    Turned,
+    /// The arrow key toward the column before it was pressed, or toward the
+    /// one behind it.
+    Across(bool),
     /// Other rows were chosen.
     Select(SelectionChange<Name>),
     /// A row was opened.
     Open(Name),
     /// A row was pressed with the middle button.
     OpenBehind(Name),
-    /// These rows are on the screen.
-    Seen(Visible<Name>),
     /// The order was changed with a header.
     Sorted(Sorts<Column>),
     /// The columns were moved, taken away or made wider.
@@ -196,16 +234,6 @@ pub enum Said {
     Dropped(DropData),
     /// The wheel was turned with Ctrl held, by so many steps.
     Zoomed(i32),
-    /// The icons are to have this size, in points.
-    Sized(f64),
-    /// It is to go there.
-    Go(Where),
-    /// It is to go so many places along its history.
-    Walk(Along, usize),
-    /// The folder does not answer, and the person waits no longer.
-    Stop,
-    /// Its address is to be written, or was.
-    Address(OnAddress),
 }
 
 /// What is said in the field of the address.
@@ -283,17 +311,20 @@ impl Commands for AtlasCommand {
             AtlasCommand::Reply(..) => "atlas.reply",
             AtlasCommand::Sheet(_) => "atlas.sheet",
             AtlasCommand::Names(_) => "atlas.names",
+            AtlasCommand::Uninstalling(_) => "atlas.uninstalling",
             AtlasCommand::Pane(..) => "atlas.pane",
+            AtlasCommand::List(..) => "atlas.list",
             AtlasCommand::Tab(..) => "atlas.tab",
             AtlasCommand::Sidebar(_) => "atlas.sidebar",
-            AtlasCommand::ToFavorite(..) => "atlas.to-favorite",
+            AtlasCommand::ToFavorite { .. } => "atlas.to-favorite",
             AtlasCommand::Dropped(..) => "atlas.dropped",
             AtlasCommand::OpenTab(_) => "atlas.open-tab",
             AtlasCommand::StopWork(_) => "atlas.stop-work",
             AtlasCommand::Told(_) => "atlas.told",
             AtlasCommand::Opens(_) => "atlas.opens",
             AtlasCommand::Nothing => "atlas.nothing",
-            AtlasCommand::EjectWithTrash(_) => "atlas.eject-with-trash",
+            AtlasCommand::HasWindow(..) => "atlas.has-window",
+            AtlasCommand::Ask(_) => "atlas.ask",
             AtlasCommand::Work(..) => "atlas.work",
             AtlasCommand::TakeBack(_) => "atlas.take-back",
             AtlasCommand::Shared => "atlas.shared",
@@ -311,10 +342,31 @@ impl Commands for AtlasCommand {
         {
             return Attributes::new().internal().destructive();
         }
+        // A command of DukUI's own is never asked whether it can run: the
+        // buttons that wait for something typed are not such.
+        if matches!(
+            self,
+            AtlasCommand::Sheet(OnSheet::Done) | AtlasCommand::Names(OnNames::Done(_))
+        ) {
+            return Attributes::new();
+        }
+        match self {
+            AtlasCommand::Uninstalling(OnUninstall::Go { everyones: true }) => {
+                return Attributes::new().icon("shield");
+            }
+            AtlasCommand::Uninstalling(OnUninstall::Go { .. } | OnUninstall::Leave) => {
+                return Attributes::new();
+            }
+            _ => {}
+        }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
-        match does.icon() {
+        let attributes = match does.icon() {
             Some(icon) => attributes.icon(icon),
+            None => attributes,
+        };
+        match does.standard() {
+            Some(standard) => attributes.standard(standard.id()),
             None => attributes,
         }
     }
@@ -328,6 +380,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Sheet(OnSheet::Done) => Some(t!("atlas-sheet-done")),
             AtlasCommand::Sheet(OnSheet::Leave) => Some(t!("atlas-reply-cancel")),
             AtlasCommand::Names(said) => said.words(),
+            AtlasCommand::Uninstalling(said) => said.words(),
             AtlasCommand::StopWork(_) => Some(t!("atlas-stop")),
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
@@ -355,8 +408,17 @@ impl SetsValue<String> for AtlasCommand {
                 AtlasCommand::Pane(pane, Said::Address(OnAddress::Typed(value)))
             }
             AtlasCommand::Sheet(OnSheet::Typed(_)) => AtlasCommand::Sheet(OnSheet::Typed(value)),
+            AtlasCommand::Names(OnNames::Typed(field, _)) => {
+                AtlasCommand::Names(OnNames::Typed(field, value))
+            }
             other => other,
         }
+    }
+}
+
+impl SetsValue<Data> for AtlasCommand {
+    fn with_value(self, value: Data) -> AtlasCommand {
+        AtlasCommand::Uninstalling(OnUninstall::Data(value))
     }
 }
 

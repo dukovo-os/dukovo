@@ -24,6 +24,7 @@ use radix_abi::errors::{File as FileError, Kernel};
 use crate::args::{Arg, Args};
 use crate::blockdev;
 use crate::df;
+use crate::drives;
 use crate::drives::ask::{asks_for, have_done};
 use crate::probe;
 use crate::proc::{self, Mount};
@@ -208,17 +209,11 @@ impl Unpulled {
 /// Ejects the volume `name` of volumed's list, for the desktop (ADR
 /// 1209). `app` gives a process's app's name, if it is one's.
 pub(crate) fn for_desktop(name: &str, app: impl Fn(u64) -> Option<String>) -> Result<(), Unpulled> {
-    let listed = std::fs::read_to_string(volumes::PATH)
-        .ok()
-        .and_then(|text| volumes::read(&text).ok())
-        .unwrap_or_default();
-    let volume = listed.iter().find(|volume| volume.name == name).map(|v| PathBuf::from(v.place()));
-    let mounts = volumed::volume_mounts().map_err(|e| Unpulled::Other(util::strip_os_error(&e)))?;
-    let is_it = |mount: &&Mount| volume.as_ref() == Some(&df::mount_path(mount));
-    let Some(mount) = mounts.iter().find(is_it) else {
+    let listed = drives::listed().unwrap_or_default();
+    let Some(drive) = listed.carried().find(|drive| drive.called() == name) else {
         return Err(Unpulled::Other("there is no such volume to pull out".to_string()));
     };
-    whole(&mount.source, app)
+    whole(&drive.device, app)
 }
 
 /// Makes the disk that the disk, partition or unlocked volume `device` is on

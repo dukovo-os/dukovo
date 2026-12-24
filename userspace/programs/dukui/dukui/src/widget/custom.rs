@@ -202,11 +202,12 @@ pub trait Widget<C: Commands>: Send + Sized + 'static {
     }
 
     /// Whether [`Widget::event`] is told that the pointer is over the
-    /// widget also where one within it takes the event, and that the
-    /// keyboard's focus is in it (`Event::Focus`) wherever in it that is,
-    /// or in a menu or a dialog that is open over the window: what waits
-    /// while the person is in it, as a banner does that would go. What it
-    /// answers to these is not looked at. The default is not.
+    /// widget, or was pressed on it, also where one within it takes the
+    /// event, which that one has first; and that the keyboard's focus is in
+    /// it (`Event::Focus`) wherever in it that is, or in a menu or a dialog
+    /// that is open over the window: what waits while the person is in it,
+    /// as a banner does that would go, or which of several lists they use.
+    /// What it answers to these is not looked at. The default is not.
     fn overhears(&self) -> bool {
         false
     }
@@ -323,7 +324,7 @@ mod tests {
     enum Pick {
         Typed(String),
         Arrow(KeyPhase),
-        Heard(bool, bool),
+        Heard(bool, bool, usize),
     }
 
     impl Commands for Pick {
@@ -354,6 +355,7 @@ mod tests {
         said: String,
         over: bool,
         within: bool,
+        presses: usize,
     }
 
     impl Widget<Pick> for ResultsWidget {
@@ -395,12 +397,13 @@ mod tests {
                 Event::Pointer(pointer) => match pointer.phase() {
                     PointerPhase::Enter | PointerPhase::Move => self.over = true,
                     PointerPhase::Leave => self.over = false,
+                    PointerPhase::Down => self.presses += 1,
                     _ => return Handled::No,
                 },
                 Event::Focus(within) => self.within = *within,
                 _ => return Handled::No,
             }
-            cx.send(Pick::Heard(self.over, self.within));
+            cx.send(Pick::Heard(self.over, self.within, self.presses));
             Handled::No
         }
 
@@ -414,7 +417,7 @@ mod tests {
     struct Page {
         typed: String,
         arrows: Vec<KeyPhase>,
-        heard: (bool, bool),
+        heard: (bool, bool, usize),
     }
 
     impl Component for Page {
@@ -427,7 +430,7 @@ mod tests {
             crate::col![
                 ResultsWidget::element_with(Results, [field]),
                 crate::text(format!("{:?}", self.arrows)),
-                crate::text(format!("over and within: {:?}", self.heard)),
+                crate::text(format!("over, within and presses: {:?}", self.heard)),
                 crate::button(Pick::Typed(String::new()))
                     .content(crate::text(Text::from("Clear".to_owned()))),
             ]
@@ -437,7 +440,7 @@ mod tests {
             match command {
                 Pick::Typed(typed) => self.typed = typed,
                 Pick::Arrow(phase) => self.arrows.push(phase),
-                Pick::Heard(over, within) => self.heard = (over, within),
+                Pick::Heard(over, within, presses) => self.heard = (over, within, presses),
             }
         }
     }
@@ -460,15 +463,17 @@ mod tests {
     fn a_widget_that_overhears_hears_the_pointer_and_the_focus_that_one_in_it_takes() {
         let mut app = TestApp::showing(Page::default());
         let heard = |app: &mut TestApp, want| {
-            app.expect(Role::Label, &format!("over and within: {want:?}"));
+            app.expect(Role::Label, &format!("over, within and presses: {want:?}"));
         };
         // The field has the focus from the start.
         app.hover(Role::TextField, "Search");
-        heard(&mut app, (true, true));
+        heard(&mut app, (true, true, 0));
         app.hover(Role::Label, "[]");
-        heard(&mut app, (false, true));
+        heard(&mut app, (false, true, 0));
+        app.click(Role::TextField, "Search");
+        heard(&mut app, (true, true, 1));
         app.press("Tab");
-        heard(&mut app, (false, false));
+        heard(&mut app, (true, false, 1));
     }
 
     #[test]

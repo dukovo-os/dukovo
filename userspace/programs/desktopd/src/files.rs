@@ -19,11 +19,17 @@ use settings_file::files::{self, Files};
 
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod room;
+pub mod work;
+
 /// Atlas's launcher.
 pub const ATLAS: &str = "atlas";
 
 /// The task that opens the folder it is started in.
 const HERE: &str = "here";
+
+/// The task that shows what takes the most room in it.
+const BY_SIZE: &str = "by-size";
 
 /// How many favorites the list has, which are more than a person picks from
 /// at a glance.
@@ -37,6 +43,8 @@ const RECENT_MOST: usize = 5;
 pub enum Opens {
     /// A window of this folder.
     Folder(PathBuf),
+    /// One with what takes the most room in it first.
+    BySize(PathBuf),
     /// The window of the work that runs.
     Work,
     /// The question whether to empty the Trash.
@@ -49,6 +57,7 @@ impl Opens {
     pub fn start(self) -> (Option<String>, Option<PathBuf>) {
         let (task, folder) = match self {
             Opens::Folder(folder) => (Some(HERE), Some(folder)),
+            Opens::BySize(folder) => (Some(BY_SIZE), Some(folder)),
             Opens::Work => (Some("work"), None),
             Opens::EmptyTrash => (Some("empty-trash"), None),
         };
@@ -59,7 +68,7 @@ impl Opens {
     #[must_use]
     pub fn icon(&self) -> &'static str {
         match self {
-            Opens::Folder(_) => "folder",
+            Opens::Folder(_) | Opens::BySize(_) => "folder",
             Opens::Work => "folder-copy",
             Opens::EmptyTrash => "user-trash-full",
         }
@@ -72,6 +81,13 @@ impl Opens {
 #[must_use]
 pub fn is_in_menus(task: &str) -> bool {
     matches!(task, "work" | "empty-trash")
+}
+
+/// Whether the task `task` of Atlas's launcher is about the folder that it is
+/// started in. The search has none to give, so it leaves these out.
+#[must_use]
+pub fn is_about_a_folder(task: &str) -> bool {
+    matches!(task, HERE | BY_SIZE)
 }
 
 /// A folder as the list shows it.

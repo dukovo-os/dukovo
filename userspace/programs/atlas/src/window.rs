@@ -10,15 +10,20 @@
 //! [`Atlas::run`] to the files in `acts`, one for each kind of thing; what
 //! they see is put together by the files in `parts` and `views`.
 
+#[cfg(test)]
+mod tests;
+
 use dukui::prelude::*;
 use dukui::subscription;
-use file_kit::list::{Item, News};
+use file_kit::list::Item;
 use file_kit::menus::{Around, Does, Goal};
 use file_kit::names;
 use file_kit::places::Where;
 use file_kit::work::words;
 
-use crate::commands::{About, AtlasCommand, Notice, OnSheet, Said};
+use crate::app::came;
+use crate::asking::Asker;
+use crate::commands::{About, AtlasCommand, Notice, OnList, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
 use crate::halves::Halves;
 use crate::kept::{Kept, KeptCommand};
@@ -26,9 +31,10 @@ use crate::name_sheet::NameSheet;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::questions::Question;
-use crate::rename_many::RenameMany;
+use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
+use crate::uninstalling::Uninstalling;
 use crate::working::Working;
 
 /// How large a window opens, in points.
@@ -43,6 +49,8 @@ pub enum Sheet {
     Name(NameSheet),
     /// The names of several files.
     Rename(RenameMany),
+    /// Whether an app is to be uninstalled.
+    Uninstall(Uninstalling),
 }
 
 /// One window.
@@ -55,6 +63,8 @@ pub struct Atlas {
     pub(crate) hidden: Option<bool>,
     /// The work that was asked for from here and goes on.
     pub(crate) working: Working,
+    /// By what the drives tell this window from the others.
+    pub(crate) asker: Asker,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
     /// The names that are being typed for files, a favorite or a drive.
@@ -64,8 +74,6 @@ pub struct Atlas {
     /// The instant that dates are said beside: this day's.
     pub(crate) now: DateTime,
     pub(crate) full_screen: bool,
-    /// Whether it was opened for something that is still to be told.
-    pub(crate) awaits: bool,
 }
 
 impl Atlas {
@@ -87,12 +95,12 @@ impl Atlas {
             sidebar: Sidebar::new(),
             hidden: None,
             working: Working::default(),
+            asker: Asker::default(),
             question: None,
             sheet: None,
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
-            awaits: false,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
@@ -214,40 +222,20 @@ impl Atlas {
         }
     }
 
-    fn hear(&mut self, id: PaneId, news: News, cx: &mut Cx<Atlas>) {
-        let Some(pane) = self.pane_mut(id) else { return };
-        if pane.hear(news, cx) {
-            let halves = &mut self.tabs.shown_mut().holds;
-            self.working.mark(halves);
-        }
-    }
-
     /// Something that all windows share changed.
     fn follow(&mut self, cx: &mut Cx<Atlas>) {
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
             self.on_pane(id, |pane, with| pane.follow(with, cx));
         }
         self.follow_drives(cx);
+        self.open_for_work(cx);
     }
 
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
         // Whatever a person does in a pane is done in the one they use from
-        // then on. What a reader found, or what scrolled by, is not theirs.
-        if !matches!(said, Said::News(_) | Said::Seen(_)) {
-            self.halves_mut().turn_to(id);
-        }
+        // then on.
+        self.halves_mut().turn_to(id);
         match said {
-            Said::News(news) => self.hear(id, news, cx),
-            Said::Seen(seen) => self.on_pane(id, |pane, _| pane.sees(seen)),
-            Said::Select(change) => self.on_pane(id, |pane, _| pane.chosen.apply(change)),
-            Said::Open(name) => self.open_row(id, &name, cx),
-            Said::OpenBehind(name) => self.open_behind(id, &name, cx),
-            Said::Sorted(sorts) => self.sorted(id, &sorts, cx),
-            Said::Columns(layout) => self.laid_out(id, &layout, cx),
-            Said::Renamed(key, name) => self.renamed(&key, &name, cx),
-            Said::KeptName(key) => self.kept_name(&key, cx),
-            Said::Dropped(data) => self.dropped(id, &data, cx),
-            Said::Zoomed(steps) => self.zoomed(id, steps, cx),
             Said::Sized(points) => self.sized(id, points, cx),
             Said::Go(to) => self.go(id, to, Left::default(), cx),
             Said::Walk(along, steps) => {
@@ -295,31 +283,33 @@ impl Atlas {
             crate::history::Along::Forward => t!("atlas-cannot-forward"),
         })
     }
-}
 
-impl Component for Atlas {
-    type Command = AtlasCommand;
-
-    fn view(&self) -> Element<AtlasCommand> {
-        parts::window(self)
-    }
-
-    fn run(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
+    fn obey(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
         match command {
             AtlasCommand::Key(does) => self.act(does, &About::Chosen, cx),
             AtlasCommand::Line(line, about) => self.act(line.does, &about, cx),
-            AtlasCommand::Came(opened) => self.came(opened, cx),
+            AtlasCommand::Came(opened) => came(opened, cx),
             AtlasCommand::Show(asked) => self.show_asked(asked, cx),
             AtlasCommand::Pane(pane, said) => self.said(pane, said, cx),
+            AtlasCommand::List(list, said) => self.on_list(list, said, cx),
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
-            AtlasCommand::EjectWithTrash(trash) => self.ask_about_trash(trash),
+            AtlasCommand::HasWindow(process, has) => {
+                if let Some(question) = self.question.as_mut().filter(|_| has) {
+                    question.can_show(process);
+                }
+            }
+            AtlasCommand::Ask(question) => self.question = Some(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
             AtlasCommand::Pasted(paste) => self.pasted(paste, cx),
             AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),
-            AtlasCommand::Choice(choice) => self.run(choice.then, cx),
+            AtlasCommand::Choice(choice) => self.obey(choice.then, cx),
             AtlasCommand::Sidebar(said) => self.in_sidebar(said, cx),
-            AtlasCommand::ToFavorite(place, is_gone) => self.to_favorite(place, is_gone, cx),
+            AtlasCommand::ToFavorite { place, from, is_gone } => {
+                if self.used().list() == from {
+                    self.go_to_favorite(place, is_gone, cx);
+                }
+            }
             AtlasCommand::Dropped(place, data) => self.drop_on(&place, &data, cx),
             AtlasCommand::OpenTab(place) => {
                 self.open_tab(place, Left::default(), Beside::Behind, cx);
@@ -332,10 +322,11 @@ impl Component for Atlas {
             }
             AtlasCommand::Opens(menu) => cx.show_menu(menu),
             AtlasCommand::Nothing => {}
-            AtlasCommand::SendTo(act, folder) => self.send_there(act, folder, cx),
+            AtlasCommand::SendTo(act, folder) => self.send_there(&act, folder, cx),
             AtlasCommand::PointLink(path, to) => self.point_link(path, to, cx),
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
+            AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
@@ -344,13 +335,42 @@ impl Component for Atlas {
             AtlasCommand::Read(notice) => self.read(notice, cx),
         }
     }
+}
+
+impl Component for Atlas {
+    type Command = AtlasCommand;
+
+    fn view(&self) -> Element<AtlasCommand> {
+        parts::window(self)
+    }
+
+    fn run(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
+        self.obey(command, cx);
+        // Whatever it was, the columns go by where each pane is now and by
+        // what is chosen there.
+        for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
+            self.on_pane(id, Pane::lay_columns);
+        }
+    }
+
+    fn start(&self, cx: &mut Cx<Atlas>) {
+        self.note_opened(self.halves(), cx);
+    }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
+        if let (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) =
+            (command, &self.sheet)
+        {
+            return sheet.state();
+        }
         let refusal = match command {
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
             AtlasCommand::Sheet(OnSheet::Done) if !self.sheet_is_ready() => {
                 Some(t!("atlas-sheet-not-ready"))
+            }
+            AtlasCommand::Names(OnNames::Done(_)) if !self.sheet_is_ready() => {
+                Some(t!("atlas-names-not-ready"))
             }
             _ => None,
         };
@@ -358,14 +378,18 @@ impl Component for Atlas {
     }
 
     fn subscriptions(&self) -> Subscriptions<AtlasCommand> {
-        let news = self.halves().iter().filter_map(|pane| {
-            let id = pane.id();
-            Some(pane.rows()?.news(move |news| AtlasCommand::Pane(id, Said::News(news))))
+        let news = self.halves().iter().flat_map(Pane::columns).filter_map(|list| {
+            let id = list.id();
+            Some(list.rows()?.news(move |news| AtlasCommand::List(id, OnList::News(news))))
         });
         let all = subscriptions![
             subscription::changes(&self.common, AtlasCommand::Shared),
             subscription::changes(&self.kept, AtlasCommand::Shared),
             subscription::at(names::next_day(self.now), AtlasCommand::Day),
+            match &self.sheet {
+                Some(Sheet::Uninstall(sheet)) => sheet.looks(),
+                _ => None,
+            },
         ];
         news.chain(self.sidebar.news()).fold(all, Subscriptions::add)
     }
@@ -375,11 +399,13 @@ impl Atlas {
     /// What stands in front of the window: a question, or a sheet.
     pub(crate) fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         let common = self.common.get();
-        let question = self.question.as_ref().map(|question| question.dialog(&common));
+        let question =
+            self.question.as_ref().map(|question| question.dialog(&common, AtlasCommand::Reply));
         question.or_else(|| {
             self.sheet.as_ref().map(|sheet| match sheet {
                 Sheet::Name(sheet) => sheet.dialog(),
                 Sheet::Rename(sheet) => sheet.dialog(),
+                Sheet::Uninstall(sheet) => sheet.dialog(),
             })
         })
     }

@@ -74,7 +74,7 @@ struct Starter<'a> {
 
 impl<'a> Starter<'a> {
     fn new(model: &'a Model, others: Choice) -> Starter<'a> {
-        let answer = Answer { rows: Vec::new(), others, leave_same: false };
+        let answer = Answer { rows: Vec::new(), unchosen: Vec::new(), others, leave_same: false };
         Starter { model, said: Vec::new(), answered: 0, says: None, answer, named: Vec::new() }
     }
 }
@@ -162,8 +162,15 @@ fn run(model: &Model, plan: &Plan, items: &[Item], choice: Choice) -> Came {
 }
 
 fn undo(model: &Model, steps: Vec<Step>) -> Came {
+    undo_with(model, &plan(Act::Undo), steps)
+}
+
+/// Undoes `steps` as the job with the plan `done` ran: as the person or as
+/// root.
+fn undo_with(model: &Model, done: &Plan, steps: Vec<Step>) -> Came {
     let mut starter = Starter::new(model, Choice::LeaveOut);
-    Job::new(model, &mut starter, &plan(Act::Undo)).run(&[], steps);
+    let plan = Plan { as_of: done.as_of, ..plan(Act::Undo) };
+    Job::new(model, &mut starter, &plan).run(&[], steps);
     Came::of(starter.said)
 }
 

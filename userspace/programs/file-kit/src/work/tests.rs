@@ -333,6 +333,12 @@ fn what_is_done_and_what_was_left_out_is_said_in_words() {
     let held = State::Held { why: Why::Full, path: "/volumes/SANDISK/a".into(), by_itself: true };
     let held = Row { doing: copied, ..row(1, held) };
     assert!(said(&words::state(&held, &places)).starts_with("SANDISK is full"));
+    // An undo says what is undone, and what it could not undo.
+    let undone = |end| Row { back: true, state: State::Ended(end), ..held.clone() };
+    let words = |end| said(&words::state(&undone(end), &places));
+    assert_eq!(words(end(14)), "Undone: copying 14 items");
+    let left = some(vec![left(Why::Denied), left(Why::Denied)]);
+    assert_eq!(words(Box::new(left)), "212 of 214 done. 2 are not yours to change");
 }
 
 #[test]

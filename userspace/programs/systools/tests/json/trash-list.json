@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "items": [
+    {
+      "path": "/users/alice/.local/share/Trash/files/letters",
+      "was": "/users/alice/Documents/letters",
+      "deleted": "2026-12-23T17:04:09Z",
+      "goes": "2027-01-22T17:04:09Z",
+      "folder": true,
+      "size": null,
+      "drive": "/"
+    },
+    {
+      "path": "/volumes/HOLIDAY/.Trash-1000/files/sea.jpg",
+      "was": null,
+      "deleted": null,
+      "goes": null,
+      "folder": false,
+      "size": 2048,
+      "drive": "/volumes/HOLIDAY"
+    }
+  ]
+}

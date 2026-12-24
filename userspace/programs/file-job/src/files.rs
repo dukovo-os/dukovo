@@ -80,6 +80,9 @@ pub struct Drive {
     pub names: Names,
     /// The size of the largest file it holds, if it has a limit of its own.
     pub file_max: Option<u64>,
+    /// Its own number, the same wherever it is plugged in, if it can be
+    /// taken out and has one.
+    pub number: Option<String>,
 }
 
 impl Drive {
@@ -88,6 +91,22 @@ impl Drive {
     #[must_use]
     pub fn is_fleeting(&self) -> bool {
         self.removable || self.remote
+    }
+
+    /// Whether `now`, the drive of the same folder, is one that is there. A
+    /// stick that was pulled out can stay attached for a moment, but its
+    /// disk is no longer known.
+    #[must_use]
+    pub fn is_there(&self, now: &Drive) -> bool {
+        (&self.top, self.removable) == (&now.top, now.removable)
+    }
+
+    /// Whether `now` is certainly this very drive, and not another one that
+    /// has its name.
+    #[must_use]
+    pub fn is_same(&self, now: &Drive) -> bool {
+        let known = !self.removable || self.number.is_some() && self.number == now.number;
+        known && self.is_there(now)
     }
 }
 
@@ -98,6 +117,8 @@ pub struct Dress {
     pub mode: u32,
     /// Its owner and group, for a job that runs as root.
     pub owner: Option<(u32, u32)>,
+    /// Whether it gets the access lists of what it is a copy of.
+    pub lists: bool,
     /// When it was read last.
     pub accessed: Moment,
     /// When it was changed last.

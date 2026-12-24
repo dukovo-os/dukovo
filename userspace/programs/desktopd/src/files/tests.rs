@@ -70,4 +70,5 @@ fn atlas_is_started_with_a_task_and_in_the_folder() {
     assert_eq!(Opens::Folder(stick.clone()).start(), (here, Some(stick)));
     assert_eq!(Opens::Work.start(), (Some("work".to_owned()), None));
     assert!(is_in_menus("work") && !is_in_menus(HERE));
+    assert!(is_about_a_folder(HERE) && !is_about_a_folder("work"));
 }

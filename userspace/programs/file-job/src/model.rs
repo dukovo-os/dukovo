@@ -85,6 +85,8 @@ pub struct Disk {
     pub path: String,
     source: &'static str,
     kind: DiskKind,
+    /// Its own number.
+    pub number: String,
     /// Whether it is there.
     present: bool,
     nodes: Nodes,
@@ -176,6 +178,7 @@ impl Computer {
             path: path.to_owned(),
             source,
             kind,
+            number: format!("number-{dev}"),
             present: true,
             nodes,
             next: 3,
@@ -432,6 +435,13 @@ impl Computer {
         self.save(at.dev).expect("the drive is there");
     }
 
+    /// Gives what is at `path` these access lists.
+    pub fn give_lists(&mut self, path: &str, lists: Lists) {
+        let at = self.look(path).expect("it is there");
+        self.change(at, |node| node.lists = lists).expect("it is there");
+        self.save(at.dev).expect("the drive is there");
+    }
+
     /// Gives the file at `path` a second name.
     pub fn add(&mut self, path: &str, second: &str) {
         let at = self.look(path).expect("it is there");
@@ -669,6 +679,7 @@ impl Files for Model {
             spins: !quick,
             names: if fat { Names::Windows } else { Names::Any },
             file_max: fat.then_some(1000),
+            number: removable.then(|| disk.number.clone()),
         }
     }
 
@@ -897,8 +908,8 @@ impl Files for Model {
         let to = of(to);
         self.changing(to.dev, |computer| {
             let lists = match from {
-                Some(from) => computer.get(of(from))?.lists.clone(),
-                None => computer.get(to)?.lists.clone(),
+                Some(from) if dress.lists => computer.get(of(from))?.lists.clone(),
+                _ => computer.get(to)?.lists.clone(),
             };
             computer.wear(to, dress, lists)
         })

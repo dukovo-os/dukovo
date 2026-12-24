@@ -8,24 +8,25 @@ use file_kit::names::Name;
 use file_kit::order::{Column, Group};
 
 use super::{cells, files, grouped, says};
-use crate::commands::{AtlasCommand, Said};
+use crate::commands::{AtlasCommand, OnList};
+use crate::listed::ListId;
 use crate::look::Inset;
-use crate::pane::{Pane, PaneId};
+use crate::pane::Pane;
 use crate::parts;
 use crate::window::Atlas;
 use crate::words;
 
 /// The rows of `pane`, wide, with a line between them.
 pub fn content(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
-    let id = pane.id();
+    let id = pane.list();
     let size = f64::from(pane.view().icon_points());
     let row = move |atlas: &Atlas, key: &Name| wide(atlas, id, key, size);
     let list = list(move |atlas: &Atlas| atlas.keys(id), row).ruled();
     let list = files!(list, atlas, pane).inset(Gap::from(4.0));
-    grouped!(list, pane)
+    grouped!(list, pane.own())
 }
 
-fn wide(atlas: &Atlas, id: PaneId, key: &Name, size: f64) -> Element<AtlasCommand> {
+fn wide(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasCommand> {
     let Some(item) = atlas.row(id, key) else { return Element::empty() };
     let common = atlas.common.get();
     let fact = |column| {
@@ -33,13 +34,13 @@ fn wide(atlas: &Atlas, id: PaneId, key: &Name, size: f64) -> Element<AtlasComman
         text(words).caption().single_line()
     };
     let start = col![
-        text(cells::name_of(atlas, item)).single_line(),
-        text(words::kind(item, &common)).caption().single_line(),
+        text(cells::name_of(atlas, id, item)).single_line(),
+        text(cells::kind_of(atlas, id, item)).caption().single_line(),
     ];
     let when = if item.trashed.is_some() { Column::Deleted } else { Column::Changed };
     let end = col![fact(when), fact(Column::Size)].align(Align::End);
     let line = row![
-        cells::icon_of(item, size),
+        cells::icon_of(atlas, id, item, size),
         start.spacing(0.0).width(Length::Fill).shrink_priority(1),
         end.spacing(0.0),
     ];

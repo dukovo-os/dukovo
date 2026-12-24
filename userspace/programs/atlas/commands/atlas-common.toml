@@ -53,6 +53,12 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.apps-changed]
+
+[internal.apps]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.cut]
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"

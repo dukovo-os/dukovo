@@ -219,10 +219,16 @@ pub fn dropped(
         taken.push(at);
         places.push((icon.launcher.clone(), at));
     }
-    // One with no place of its own would move into a cell that was left.
-    let drifting = placed.iter().filter(|icon| icon.drifts && !is_moved(icon));
-    places.extend(drifting.map(|icon| (icon.launcher.clone(), icon.at)));
+    places.extend(kept(placed, moved));
     Some(Change::Place(places))
+}
+
+/// Where the icons with no place of their own stand once those of `leaving`
+/// have left their cells: where they are, and not in a cell that is left.
+#[must_use]
+pub fn kept(placed: &[Placed], leaving: &[String]) -> Vec<(String, At)> {
+    let stay = placed.iter().filter(|icon| icon.drifts && !leaving.contains(&icon.launcher));
+    stay.map(|icon| (icon.launcher.clone(), icon.at)).collect()
 }
 
 /// What brings the icon of `launcher` to the desktop at `point` of the

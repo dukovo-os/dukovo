@@ -16,6 +16,8 @@ use crate::{FileRef, Url};
 pub struct Opened {
     pub(crate) files: Vec<FileRef>,
     pub(crate) links: Vec<Url>,
+    /// Whether the app's first window was opened to hear of it.
+    pub(crate) has_new_window: bool,
 }
 
 impl Opened {
@@ -29,6 +31,14 @@ impl Opened {
     #[must_use]
     pub fn links(&self) -> &[Url] {
         &self.links
+    }
+
+    /// Whether the window this comes to was opened for it: the app's first
+    /// window, which the person has done nothing in yet. Show what is opened
+    /// in it then, and not beside what it began with.
+    #[must_use]
+    pub fn has_new_window(&self) -> bool {
+        self.has_new_window
     }
 
     pub(crate) fn is_empty(&self) -> bool {

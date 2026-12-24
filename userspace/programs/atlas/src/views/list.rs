@@ -9,9 +9,10 @@ use file_kit::names::Name;
 use file_kit::order::Group;
 
 use super::{cells, files, grouped, says};
-use crate::commands::{AtlasCommand, Said};
+use crate::commands::{AtlasCommand, OnList};
+use crate::listed::ListId;
 use crate::look::Inset;
-use crate::pane::{Pane, PaneId};
+use crate::pane::Pane;
 use crate::parts;
 use crate::window::Atlas;
 
@@ -21,18 +22,18 @@ const COLUMN: f64 = 180.0;
 
 /// The rows of `pane` in columns that are read downward.
 pub fn list(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
-    let id = pane.id();
+    let id = pane.list();
     let cells = move |atlas: &Atlas, key: &Name| cell(atlas, id, key);
     let grid = grid_list(move |atlas: &Atlas| atlas.keys(id), cells)
         .columns(GridColumns::Fill(COLUMN))
         .flow(GridFlow::Down);
     let grid = files!(grid, atlas, pane).inset(Space::Related);
-    grouped!(grid, pane)
+    grouped!(grid, pane.own())
 }
 
-fn cell(atlas: &Atlas, id: PaneId, key: &Name) -> Element<AtlasCommand> {
+fn cell(atlas: &Atlas, id: ListId, key: &Name) -> Element<AtlasCommand> {
     let Some(item) = atlas.row(id, key) else { return Element::empty() };
-    let name = text(cells::name_of(atlas, item)).single_line();
-    let line = row![cells::icon_of(item, ICON), name].spacing(6.0).align(Align::Center);
+    let name = text(cells::name_of(atlas, id, item)).single_line();
+    let line = row![cells::icon_of(atlas, id, item, ICON), name].spacing(6.0).align(Align::Center);
     Inset::of(1.0, 6.0).around(line)
 }

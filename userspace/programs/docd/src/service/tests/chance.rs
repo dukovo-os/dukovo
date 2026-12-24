@@ -132,7 +132,12 @@ impl Play {
             15 => say(Saying::First),
             16 => {
                 let others = Choice::KeepBoth;
-                say(Saying::Answer(Choices { rows: Vec::new(), others, leave_same: false }))
+                say(Saying::Answer(Choices {
+                    rows: Vec::new(),
+                    unchosen: Vec::new(),
+                    others,
+                    leave_same: false,
+                }))
             }
             17 => say(Saying::Again { administrator: self.chance.of(2) == 0 }),
             18 => say(Saying::Seen),
@@ -273,7 +278,7 @@ impl Play {
 
     fn wishes(&self) -> Vec<(u64, Saying)> {
         let others = Choice::KeepBoth;
-        let answer = Choices { rows: Vec::new(), others, leave_same: false };
+        let answer = Choices { rows: Vec::new(), unchosen: Vec::new(), others, leave_same: false };
         let jobs = self.world.service.jobs.iter().filter(|job| job.halted.is_some() || job.paused);
         let wish = |job: &crate::jobs::Job| match job.halted {
             Some(crate::jobs::Halted::Clashes) => Saying::Answer(answer.clone()),

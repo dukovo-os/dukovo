@@ -3,8 +3,10 @@
 
 //! The list of the volumes, which the sign of the notification area opens.
 
+use file_work::drives::Kind;
+
 use super::notes::{came, note};
-use super::quick::{lines, sessiond, stage};
+use super::quick::{drives, lines, sessiond, stage};
 use super::*;
 use crate::quick::QuickCommand;
 
@@ -20,9 +22,9 @@ fn open(stage: &mut Stage) {
     stage.app.window(2);
 }
 
-/// Has the volumes be those of `list`, as volumed writes them.
-fn volumes(stage: &mut Stage, list: &str) {
-    fs::write(stage.home.join("volumes.json"), list).unwrap();
+/// Has the volumes be those of `list`.
+fn volumes(stage: &mut Stage, list: &[(&str, Kind)]) {
+    fs::write(stage.home.join("drives.json"), drives(list)).unwrap();
     stage.app.run(QuickCommand::ReadRooms);
     stage.app.settle();
 }
@@ -63,12 +65,12 @@ fn an_eject_that_never_reached_the_disk_is_refused_in_a_notice() {
 fn the_list_goes_with_the_last_volume() {
     let mut stage = stage();
     open(&mut stage);
-    volumes(&mut stage, r#"[{"name":"CAMERA","kind":"card"}]"#);
+    volumes(&mut stage, &[("CAMERA", Kind::Card)]);
     assert_eq!(stage.open(), 3);
     stage.app.window(2);
     stage.app.expect_none(Role::Button, "Eject HOLIDAY");
     stage.app.expect(Role::Button, "Eject CAMERA");
-    volumes(&mut stage, "[]");
+    volumes(&mut stage, &[]);
     assert_eq!(stage.open(), 2);
 }
 

@@ -2058,6 +2058,7 @@ mod tests {
         password.key = Some(DriveKey { keep: Some(true), instead: Some(Button::UseRecoveryKey) });
         let mut key = password.clone();
         key.heading = "Unlock a-drive-with-as-long-a-name-as-any-gets-1234".into();
+        key.words = "465 GB, locked with BitLocker. Everyone here can read it then.".into();
         key.password = Some(hidden(Field::RecoveryKey, 40));
         key.key = Some(DriveKey { keep: Some(false), instead: Some(Button::UsePassword) });
         key.lines = vec![Words { mark: Mark::Wrong, words: "Group 3 is not right.".into() }];
@@ -2076,20 +2077,22 @@ mod tests {
             "This changes how Dukovo works for everyone here.",
             "Everyone here may change 9999 of them from then on.",
             "Some of this is closed to you, and may be open to others where it goes.",
-            "9999 names are in use there. What has them may be replaced.",
+            "9999 names are in use there. What has them stays if it is the same, and otherwise \
+             may be replaced.",
+            "Some of these are links: whoever can change what they lead to changes the settings.",
         ];
         let all = [
             files(
                 &format!("Copy “{name}” into {name}'s folder “{name}”?"),
                 &[&renamed],
                 &[&from],
-                &[warnings[0], warnings[2], warnings[3]],
+                &[warnings[0], warnings[2], warnings[4], warnings[3]],
             ),
             files(
                 "Undo what was done with 10000 items?",
                 &[&renamed, &renamed, &renamed, "and 9997 more"],
                 &[&from, "to undo what was done before", rights.trim_end()],
-                &warnings,
+                &warnings[..4],
             ),
         ];
         let warning = |words: &str| Words { mark: Mark::Warning, words: words.into() };

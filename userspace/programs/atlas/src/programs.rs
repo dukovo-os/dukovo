@@ -14,6 +14,11 @@ use std::process::{Command, Stdio};
 
 use dukui::{Text, t};
 
+use crate::apps::{Installed, Starts};
+
+/// The command that runs an app's programs, bundle(1).
+const BUNDLE: &str = "/system/commands/bundle";
+
 /// Opens a terminal in `folder` that runs `program` with `arguments`, or a
 /// shell without one.
 pub fn terminal(folder: &str, program: &[&str]) -> Result<(), Text> {
@@ -43,11 +48,23 @@ pub fn manual(name: &str) -> Result<(), Text> {
     terminal("/", &["man", name])
 }
 
-/// Starts the app whose bundle has the name `id`.
-pub fn app(id: &str) -> Result<(), Text> {
-    let mut bundle = Command::new("/system/commands/bundle");
-    bundle.args(["run", id]);
-    start(bundle, |why| t!("atlas-no-app", why = why))
+/// Starts `app`, or says how it is used if it has nothing to show.
+pub fn app(app: &Installed) -> Result<(), Text> {
+    let name = Text::data(&app.name);
+    match &app.starts {
+        Starts::Launcher { id, terminal: false } => {
+            let mut bundle = Command::new(BUNDLE);
+            bundle.args(["run", "--launcher", id, &app.id]);
+            start(bundle, |why| t!("atlas-no-app", why = why))
+        }
+        Starts::Launcher { id, terminal: true } => {
+            terminal("/", &[BUNDLE, "run", "--launcher", id, &app.id])
+        }
+        Starts::Command(command) => {
+            Err(t!("atlas-app-of-terminal", app = name, command = Text::data(command)))
+        }
+        Starts::Nothing => Err(t!("atlas-app-without-window", app = name)),
+    }
 }
 
 /// Opens the page `page` of the settings.

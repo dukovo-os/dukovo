@@ -81,6 +81,7 @@ fn launcher((id, name, keywords): (&str, &str, &str)) -> Launcher {
         "web/main" => vec![task("private", "New private window")],
         "editor/main" => vec![task("new", "New document")],
         "clock/main" => vec![task("timer", "Start a timer")],
+        ATLAS => vec![task("trash", "Trash"), task("here", "Files of this folder")],
         _ => Vec::new(),
     };
     Launcher {
@@ -309,6 +310,19 @@ fn an_app_no_menu_lists_is_not_found() {
     hidden.listed = false;
     let results = index(&[hidden]).search("hidden", &[], &usage("unlisted"), NOW, '.');
     assert_eq!(results, Results::default());
+}
+
+#[test]
+fn what_atlas_does_with_a_folder_is_not_found_without_one() {
+    let index = index(&[launcher((ATLAS, "Atlas", "files"))]);
+    let found = |query: &str| {
+        let results = index.search(query, &[], &usage("folder"), NOW, '.');
+        let hits = results.best.iter().chain(&results.apps);
+        hits.map(|hit| key(&hit.target)).collect::<Vec<_>>()
+    };
+    assert_eq!(found("trash"), ["atlas#trash"]);
+    assert_eq!(found("files"), ["atlas"]);
+    assert_eq!(found("folder"), [""; 0]);
 }
 
 #[test]

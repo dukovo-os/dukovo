@@ -6,15 +6,17 @@
 use dukui::icon;
 use dukui::prelude::*;
 use dukui::{TextStyle, Weight};
-use file_kit::kinds;
 use file_kit::list::Item;
 use file_kit::names;
 use file_kit::order::Column;
 
 use super::name_of;
 use crate::commands::AtlasCommand;
+use crate::listed::ListId;
 use crate::look::{Ground, Inset, ground, sized};
 use crate::pane::Pane;
+use crate::places;
+use crate::views::cells;
 use crate::window::Atlas;
 use crate::words;
 
@@ -28,7 +30,7 @@ pub fn foot(atlas: &Atlas) -> Element<AtlasCommand> {
     let chosen = pane.chosen_items();
     let content = match &chosen[..] {
         [] => of_folder(atlas, pane),
-        [item] => of_item(atlas, item),
+        [item] => of_item(atlas, pane.list(), item),
         several => of_several(atlas, pane, several.len()),
     };
     let inside = Inset::of(6.0, 14.0).around(content);
@@ -44,7 +46,17 @@ fn strong() -> TextStyle {
 }
 
 /// An icon, a name with a line under it, and facts in pairs.
-fn put(icon: &str, name: Text, below: Text, facts: Vec<(Text, Text)>) -> Element<AtlasCommand> {
+fn put(icon: &str, name: Text, below: Text, facts: &[(Text, Text)]) -> Element<AtlasCommand> {
+    beside(sized(icon::decorative(icon), ICON), name, below, facts)
+}
+
+/// The same beside the picture `icon`.
+fn beside(
+    icon: Element<AtlasCommand>,
+    name: Text,
+    below: Text,
+    facts: &[(Text, Text)],
+) -> Element<AtlasCommand> {
     let title = col![text(name).style(strong()).single_line(), text(below).caption().single_line()];
     let pairs = facts.chunks(2).enumerate().map(|(at, pair)| {
         let labels = pair.iter().map(|(label, _)| text(label.clone()).caption().single_line());
@@ -52,9 +64,7 @@ fn put(icon: &str, name: Text, below: Text, facts: Vec<(Text, Text)>) -> Element
         row![keyed(labels), keyed(values)].spacing(Space::Related).key(at)
     });
     let title = title.spacing(Space::Tight).shrink_priority(1);
-    row![sized(icon::decorative(icon), ICON), title, row(pairs).spacing(12.0)]
-        .spacing(12.0)
-        .align(Align::Center)
+    row![icon, title, row(pairs).spacing(12.0)].spacing(12.0).align(Align::Center)
 }
 
 /// `lines` under each other.
@@ -62,34 +72,39 @@ fn keyed(lines: impl Iterator<Item = dukui::Words>) -> Element<AtlasCommand> {
     col(lines.enumerate().map(|(at, line)| line.key(at))).spacing(Space::Tight)
 }
 
-fn of_item(atlas: &Atlas, item: &Item) -> Element<AtlasCommand> {
+fn of_item(atlas: &Atlas, list: ListId, item: &Item) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let name = Text::data(&names::shown(&item.name));
     let facts = [Column::Changed, Column::Size, Column::Made, Column::Rights];
     let facts = facts.into_iter().filter_map(|column| {
         let value = words::cell(item, column, &common, atlas.now)?;
         Some((words::label(column), value))
     });
-    put(kinds::icon(item), name, words::kind(item, &common), facts.collect())
+    let picture = cells::icon_of(atlas, list, item, ICON);
+    let kind = cells::kind_of(atlas, list, item);
+    beside(picture, cells::spoken(atlas, list, &item.key), kind, &facts.collect::<Vec<_>>())
 }
 
 fn of_several(atlas: &Atlas, pane: &Pane, count: usize) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let of = pane.rows().map(|rows| rows.count_of(pane.chosen.keys().iter())).unwrap_or_default();
+    let of = pane.rows().map_or_default(|rows| rows.count_of(pane.chosen().keys().iter()));
     let size = if of.whole {
         t!("atlas-together", size = names::size(of.bytes, common.units()))
     } else {
         t!("atlas-at-least", size = names::size(of.bytes, common.units()))
     };
-    put("edit-copy", t!("atlas-chosen", count = count), size, Vec::new())
+    put("edit-copy", t!("atlas-chosen", count = count), size, &[])
 }
 
 fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let (name, icon) = name_of(pane, common.places());
+    if let Some(drive) = common.drive_chosen(pane) {
+        let below = drive.note().unwrap_or_else(|| drive.kind());
+        return put(drive.icon(), drive.words(), below, &places::facts(drive, &common));
+    }
     let Some(rows) = pane.rows() else {
         let count = common.drives().all().len();
-        return put(icon, name, t!("atlas-drives-line", count = count), Vec::new());
+        return put(icon, name, t!("atlas-drives-line", count = count), &[]);
     };
     let count = rows.count();
     let below = t!("atlas-line", count = count.folders + count.files);
@@ -100,7 +115,9 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             t!("atlas-free", free = free, all = names::size(room.total, common.units())),
         )
     });
-    let plain =
-        pane.path().and_then(|path| common.places().place(path)).and_then(|place| place.line());
-    put(icon, name, plain.unwrap_or(below), free.into_iter().collect())
+    let plain = pane
+        .path()
+        .and_then(|path| common.places().place(path))
+        .and_then(file_kit::places::Place::line);
+    put(icon, name, plain.unwrap_or(below), free.as_slice())
 }

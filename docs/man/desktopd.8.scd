@@ -90,7 +90,7 @@ _/kernel/class/power_supply_, _/kernel/class/net_, _/processes/net/route_
 _/system/live/audio/state.json_
 	The sound and its outputs (*audiod*(8)).
 
-_/system/live/disk/volumes.json_, _/volumes_
+_/system/live/disk/drives.json_, _/volumes_
 	The volumes that can be ejected (*volumed*(8)), and their free room.
 
 _/kernel/class/backlight_, _/processes_
