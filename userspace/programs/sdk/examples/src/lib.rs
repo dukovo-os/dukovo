@@ -20,6 +20,7 @@ use std::thread::{self, Thread};
 
 use dukui::prelude::*;
 
+mod guides;
 mod reference;
 
 /// An app that is one window of `component`, `width` by `height` points, for

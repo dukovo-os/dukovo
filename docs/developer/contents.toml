@@ -27,3 +27,32 @@ title = "Your first app"
 at = "start/your-first-app"
 from = "docs/handbook/src/first-dukui-app.md"
 tab = "Start"
+
+[[tree.group]]
+title = "Coming from"
+kind = "Guide"
+tab = "Learn"
+
+[[tree.group.page]]
+title = "SwiftUI"
+at = "coming-from/swiftui"
+
+[[tree.group.page]]
+title = "WinUI"
+at = "coming-from/winui"
+
+[[tree.group.page]]
+title = "Qt"
+at = "coming-from/qt"
+
+[[tree.group.page]]
+title = "GTK"
+at = "coming-from/gtk"
+
+[[tree.group.page]]
+title = "React"
+at = "coming-from/react"
+
+[[tree.group.page]]
+title = "Electron"
+at = "coming-from/electron"
