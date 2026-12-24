@@ -184,8 +184,10 @@ fn count(stage: &mut Stage, pace: Pace, mut step: Step, report: &mut Report) -> 
 /// line comes once the window server says that it showed.
 const REST: Duration = Duration::from_secs(2);
 
-/// The steps before those that are timed.
-const FIRST: u32 = 10;
+/// The steps before those that are timed: an edge dragged out and back, so
+/// that a row that drags one leaves the window as large as it was. The window
+/// server opens the app's next window as large as its last one.
+const FIRST: u32 = 2 * notes::DRAGS;
 
 /// Times the frames of each step.
 fn time(stage: &mut Stage, pace: Pace, step: Step, report: &mut Report) -> Result<(), String> {
