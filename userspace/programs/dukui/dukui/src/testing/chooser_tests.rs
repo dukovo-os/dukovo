@@ -200,6 +200,27 @@ fn the_keyboard_alone_opens_a_folder_goes_up_and_chooses() {
 }
 
 #[test]
+#[cfg(feature = "preview")]
+fn a_preview_s_chooser_shows_nothing_outside_of_its_home() {
+    let (mut app, home) = editor();
+    let kept = home.path().join("Documents");
+    app.engine_mut().host.runtime_mut().keep_choosers_within(kept.clone());
+    open(&mut app, "Open one");
+    assert_eq!(rows(&mut app), ["inside.md"]);
+    app.press("Backspace");
+    app.settle();
+    assert_eq!(rows(&mut app), ["inside.md"], "there is nothing above it");
+    app.press("Ctrl+L");
+    app.type_text(home.path().to_str().unwrap());
+    app.press("Enter");
+    app.settle();
+    assert_eq!(rows(&mut app), ["inside.md"], "nor by its path");
+    app.double_click(Role::Row, "inside.md");
+    app.settle();
+    assert_eq!(answers(), [Some(vec![kept.join("inside.md")])]);
+}
+
+#[test]
 fn escape_cancels_and_the_app_hears_none() {
     let (mut app, _home) = editor();
     open(&mut app, "Open one");

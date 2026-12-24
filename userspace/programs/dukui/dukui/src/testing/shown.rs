@@ -43,7 +43,7 @@ impl TestApp {
         });
         let with = shown.clone();
         test.ready = Some(Box::new(move |host| {
-            host.runtime_mut().set_chooser_home(home);
+            host.runtime_mut().keep_choosers_within(home);
             crate::preview::allow(host, &with);
         }));
         test.direction = shown.right_to_left.map(|right_to_left| {

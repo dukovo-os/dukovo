@@ -390,7 +390,6 @@ name = "dukui-platform"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accesskit",
- "dukui-platform",
  "keymap",
  "libc",
  "reading",

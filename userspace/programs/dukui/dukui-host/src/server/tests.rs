@@ -488,7 +488,7 @@ fn the_desk_hears_of_the_first_window_what_shows_and_the_field_that_is_typed_in(
     };
     assert!(news.contains(&main("Notes", false)), "{news:?}");
     let area = place::area(rig.0.surface(window));
-    let placed = Placed { window, parent: None, title: "Notes".into(), area };
+    let placed = Placed { window, parent: None, title: "Notes".into(), area, keyboard: true };
     assert!(news.contains(&News::Windows(vec![placed])));
 
     rig.0.set_title(window, "Shopping").unwrap();
@@ -503,6 +503,63 @@ fn the_desk_hears_of_the_first_window_what_shows_and_the_field_that_is_typed_in(
     rig.0.close(window);
     let news = rig.news();
     assert!(news.contains(&News::Field(None)) && news.contains(&News::Empty), "{news:?}");
+}
+
+/// The size the news says the first window asks for.
+fn asks_for(news: &[News]) -> Option<Size> {
+    news.iter().rev().find_map(|news| match news {
+        News::Main { size, .. } => Some(*size),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_desk_hears_the_size_the_app_asks_for_and_not_what_was_made_of_it() {
+    let size = |width, height| Size { width, height };
+    let mut rig = Rig::new(Dress::Bare, 2.0);
+    let window = rig.window();
+    assert_eq!(asks_for(&rig.news()), Some(size(400, 300)), "the room is 1000 by 700");
+    rig.0.input(Input::Room(Room { width: 1200, height: 800, scale: 2.0 }));
+    assert_eq!(asks_for(&rig.news()), None);
+    rig.0.input(Input::Size(Some(size(500, 350))));
+    assert_eq!(asks_for(&rig.news()), Some(size(500, 350)));
+    rig.0.input(Input::Size(None));
+    assert_eq!(asks_for(&rig.news()), Some(size(400, 300)), "as the app opened it");
+    rig.0.input(Input::Size(Some(size(500, 350))));
+    assert_eq!(asks_for(&rig.news()), Some(size(500, 350)));
+    let limits = Limits { max: Some(size(450, 0)), ..Limits::default() };
+    rig.0.set_limits(window, limits).unwrap();
+    assert_eq!(asks_for(&rig.news()), Some(size(450, 350)));
+
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    let asked = asks_for(&rig.news());
+    let edge = rig.0.surface(window);
+    rig.drag((edge.right() + 2, edge.y + 100), (80, 0));
+    assert!(configured(&rig.told(), window).unwrap().0.width > 400);
+    rig.0.set_title(window, "Shopping").unwrap();
+    assert_eq!(asks_for(&rig.news()), asked, "the person made it larger");
+}
+
+#[test]
+fn the_desk_hears_which_window_has_the_keyboard() {
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    let menu = rig.menu(window, true);
+    let keyboard = |rig: &mut Rig| -> Vec<WindowId> {
+        let news = rig.news();
+        let placed = news.iter().rev().find_map(|news| match news {
+            News::Windows(windows) => Some(windows.clone()),
+            _ => None,
+        });
+        let windows = placed.unwrap().into_iter();
+        windows.filter(|placed| placed.keyboard).map(|placed| placed.window).collect()
+    };
+    assert_eq!(keyboard(&mut rig), [menu]);
+    rig.0.close(menu);
+    assert_eq!(keyboard(&mut rig), [window]);
+    rig.0.input(Input::Focus(false));
+    assert_eq!(keyboard(&mut rig), []);
 }
 
 #[test]

@@ -120,7 +120,7 @@ fn start(
         ));
     };
     runtime.use_test_permissions();
-    runtime.set_chooser_home(stay.home());
+    runtime.keep_choosers_within(stay.home());
     let options = WindowOptions { title, app_id: id.clone(), ..WindowOptions::default() };
     let failed = |error| crate::Error::new(format!("{id} could not start"), error);
     let mut host = AppHost::start(stage, runtime, shared, options, sysapi::time::monotonic_ns)

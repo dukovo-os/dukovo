@@ -94,15 +94,16 @@ pub(super) struct Choosers {
     open: HashMap<InstanceId, Shown>,
     /// The folder the person last chose from.
     last_folder: Option<PathBuf>,
-    /// The person's home, when a test gives one.
+    /// The person's home, when a test or a preview gives one.
     home: Option<PathBuf>,
+    /// The choosers show no folder outside of that home.
+    stay_home: bool,
 }
 
 impl Choosers {
-    /// What the chooser shows no folder outside of: everything, unless the
-    /// home is one that was made for the app.
+    /// The folder a chooser shows none outside of.
     fn within(&self, home: &Path) -> PathBuf {
-        if self.home.is_some() { home.to_path_buf() } else { PathBuf::from("/") }
+        if self.stay_home { home.to_path_buf() } else { PathBuf::from("/") }
     }
 
     fn home(&self) -> PathBuf {
@@ -232,6 +233,14 @@ impl Runtime {
     #[cfg(feature = "testing")]
     pub(crate) fn set_chooser_home(&mut self, home: PathBuf) {
         self.choosers.home = Some(home);
+    }
+
+    /// Takes `home` for the person's home, and has the choosers show nothing
+    /// outside of it: a preview's is made for it.
+    #[cfg(feature = "preview")]
+    pub(crate) fn keep_choosers_within(&mut self, home: PathBuf) {
+        self.choosers.stay_home = true;
+        self.set_chooser_home(home);
     }
 
     /// Answers the chooser over `window` as a test does. Returns false
