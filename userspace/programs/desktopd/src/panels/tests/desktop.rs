@@ -189,6 +189,26 @@ fn super_d_gives_the_desktop_the_keyboard_and_the_keys_go_by_the_grid() {
 }
 
 #[test]
+fn super_d_twice_leaves_no_icon_chosen() {
+    let mut stage = shown(SIX);
+    let working = |stage: &mut Stage, state| {
+        stage.windows(vec![with(window(1, "terminal"), state)]);
+        stage.app.settle();
+    };
+    working(&mut stage, state::ACTIVE);
+    keyboard(&mut stage);
+    working(&mut stage, state::MINIMIZED);
+    assert!(selected(&mut stage, "Calculator"));
+    working(&mut stage, state::ACTIVE);
+    assert!(!selected(&mut stage, "Calculator"));
+    // What the person chose stays.
+    stage.app.click(Role::ListItem, "Camera");
+    working(&mut stage, state::MINIMIZED);
+    working(&mut stage, state::ACTIVE);
+    assert!(selected(&mut stage, "Camera"));
+}
+
+#[test]
 fn the_arrows_to_the_sides_are_mirrored_where_reading_starts_at_the_right() {
     let mut stage = Stage::with(SIX);
     stage.look((Scheme::Dark, 100, Direction::RightToLeft));

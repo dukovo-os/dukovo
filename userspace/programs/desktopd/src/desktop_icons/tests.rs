@@ -147,6 +147,23 @@ fn the_arrows_go_by_the_grid_and_home_and_end_to_its_ends() {
 }
 
 #[test]
+fn only_what_the_keyboard_chose_as_it_came_is_let_go_of_with_the_desktop() {
+    let mut surface = Surface::default();
+    surface.enter(&icons());
+    surface.leave();
+    assert_eq!((surface.focus(), chosen(&surface)), (None, vec![]));
+    surface.enter(&icons());
+    key(&mut surface, &Key::Arrow(Arrow::Down), 0);
+    surface.leave();
+    assert_eq!((surface.focus(), chosen(&surface)), (Some("terminal"), vec!["terminal".into()]));
+    let mut surface = Surface::default();
+    surface.enter(&icons());
+    key(&mut surface, &Key::All, 0);
+    surface.leave();
+    assert_eq!(chosen(&surface).len(), 6);
+}
+
+#[test]
 fn letters_jump_to_a_name_and_space_and_ctrl_a_choose() {
     let mut surface = Surface::default();
     surface.enter(&icons());

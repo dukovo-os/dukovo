@@ -23,7 +23,8 @@ use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::shell;
 use dukui::shell::{
-    Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId, ShellEvent, ShellKeyKind, edge,
+    Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId, ShellEvent, ShellKeyKind,
+    ShellWindow, edge,
 };
 use dukui::{Attributes, Commands};
 use settings_file::desktop::ICON_NAME_MOST;
@@ -155,6 +156,8 @@ pub(super) struct Desktop {
     from: Point,
     /// The icons the keys are moving.
     moving: Option<Moving>,
+    /// Whether the person works in a window.
+    in_window: bool,
 }
 
 /// The desktop of `screen`.
@@ -166,6 +169,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         mirrored: Arc::default(),
         from: Point::new(0.0, 0.0),
         moving: None,
+        in_window: false,
     };
     let place = PanelPlace {
         size: (0, 0),
@@ -410,6 +414,13 @@ impl Desktop {
     }
 
     fn told(&mut self, event: &ShellEvent, cx: &mut Cx<Desktop>) {
+        if let ShellEvent::Windows(list) = event {
+            let in_window = list.windows.iter().any(ShellWindow::active);
+            if in_window && !self.in_window {
+                self.surface.leave();
+            }
+            self.in_window = in_window;
+        }
         let ShellEvent::Key(key) = event else { return };
         if key.kind != ShellKeyKind::Desk
             || self.desk.get().keyboard_desktop(key.screen) != self.screen

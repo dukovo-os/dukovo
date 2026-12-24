@@ -90,6 +90,9 @@ pub struct Removed {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Surface {
     chosen: BTreeSet<String>,
+    /// Whether that is the icon the keyboard came to, and the person chose
+    /// nothing.
+    came: bool,
     /// The icon the keyboard is on.
     focus: Option<String>,
     /// Where a run that Shift takes starts.
@@ -155,6 +158,7 @@ impl Surface {
     /// Chooses the icon of `launcher` alone and puts the keyboard on it.
     pub fn only(&mut self, launcher: &str) {
         self.chosen = BTreeSet::from([launcher.to_owned()]);
+        self.came = false;
         self.focus = Some(launcher.to_owned());
         self.anchor.clone_from(&self.focus);
     }
@@ -174,9 +178,19 @@ impl Surface {
                 None => {
                     if let Some(first) = keys::first(icons) {
                         self.only(&first);
+                        self.came = true;
                     }
                 }
             }
+        }
+    }
+
+    /// The person works in a window again. The icon that was chosen only as
+    /// the keyboard came is not any more, and what they chose is.
+    pub fn leave(&mut self) {
+        if std::mem::take(&mut self.came) && self.chosen.len() == 1 {
+            self.chosen.clear();
+            (self.focus, self.anchor) = (None, None);
         }
     }
 
