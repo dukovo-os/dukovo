@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use vello_common::color::{AlphaColor, Srgb};
 use vello_common::fearless_simd::Level;
-use vello_common::kurbo::{BezPath, Circle, Point, Rect, Shape as _};
+use vello_common::kurbo::{BezPath, Circle, Point, Rect, RoundedRect, Shape as _};
 use vello_common::peniko::{self, Fill as FillRule};
 
 use super::{PixelRect, Pixels, Renderer, TileWorkers, parts_of};
@@ -109,6 +109,20 @@ fn any_number_of_workers_draws_the_same_bytes() {
     for count in [2, 8] {
         assert!(draw(&scene, &Threads(count), None, 0) == one, "{count} workers");
     }
+}
+
+#[test]
+fn a_clip_whose_round_corner_a_tiles_edge_cuts_is_drawn() {
+    let mut scene = Scene::new(1.0);
+    let corners = RoundedRect::new(72.5, -22.0, 264.0, 225.0, 8.0);
+    scene.begin(GroupKind::Clip(Geometry::Path(Arc::new(corners.to_path(0.1)))));
+    scene.fill(solid(Geometry::Rect(Rect::new(118.0, 190.0, 409.5, 257.5)), RED));
+    scene.end();
+    let drawn = draw(&scene, &Threads(1), None, 0);
+    let covered = |x: usize, y: usize| drawn[y * STRIDE + x * 4 + 3];
+    // On both sides of the edge, and beyond the corner.
+    assert_eq!([covered(255, 200), covered(256, 200), covered(265, 200)], [255, 255, 0]);
+    assert_eq!([covered(255, 224), covered(263, 224)], [255, 0]);
 }
 
 #[test]

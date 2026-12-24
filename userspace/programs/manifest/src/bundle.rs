@@ -1430,6 +1430,22 @@ pub fn check_full_id(full: &str) -> Result<(), String> {
     split_full_id(full).map(|_| ())
 }
 
+/// What the ID of an app that runs from its developer's folder ends in,
+/// behind the ID in its manifest (ADR 1244). No bundle that is installed has
+/// such an ID.
+pub const DEVELOPED: &str = ".dev";
+
+/// What stands behind the name of an app that runs from its developer's
+/// folder, wherever a person meets it, so that nobody takes it for the
+/// installed one.
+pub const DEVELOPING: &str = " (developing)";
+
+/// Whether the full ID `full` is of an app that runs from its developer's
+/// folder.
+pub fn is_developed(full: &str) -> bool {
+    full.split_once('@').map_or(full, |(id, _)| id).ends_with(DEVELOPED)
+}
+
 /// What a project's file asks for of the lines `lines`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {

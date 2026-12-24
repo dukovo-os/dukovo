@@ -76,6 +76,13 @@ impl TestApp {
         self.settle_work();
     }
 
+    /// Has the app hear that a screen was plugged in or pulled out.
+    pub fn change_screens(&mut self) {
+        self.start();
+        self.engine_mut().host.platform_mut().push(Event::ScreensChanged);
+        self.settle_work();
+    }
+
     /// Has the system ask for memory back, as `level` says: DukUI's caches
     /// go, then each model's and component's `trim` runs.
     pub fn trim(&mut self, level: TrimLevel) {

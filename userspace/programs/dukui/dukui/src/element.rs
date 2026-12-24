@@ -22,7 +22,7 @@ use std::panic::Location;
 use std::rc::Rc;
 
 #[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::PanelPlace;
+use dukui_platform::shell::{PanelManner, PanelPlace};
 use dukui_text::edit::Changes;
 
 use crate::command::{AnyCommand, Route};
@@ -807,8 +807,8 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.hover_card = Some(card))
     }
 
-    /// Has the element's ground be the window's glass: translucent, and
-    /// solid when the person reduces transparency.
+    /// Has the element's ground go on from the window's frame over it: in
+    /// the window color, and plain when the person reduces transparency.
     #[track_caller]
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)
@@ -876,6 +876,15 @@ pub trait IntoElement<C>: Sized {
     #[track_caller]
     fn panel_place(self, place: PanelPlace) -> Element<C> {
         self.into_element().modified(|m| m.panel_place = Some(place))
+    }
+
+    /// How the panel of the desktop's that shows this is: how much of the
+    /// blur there is behind it, and whether it slides away while nobody
+    /// needs it. A window modifier, as `.window_title` is (section 7.3).
+    #[cfg(any(test, feature = "shell"))]
+    #[track_caller]
+    fn panel_manner(self, manner: PanelManner) -> Element<C> {
+        self.into_element().modified(|m| m.panel_manner = Some(manner))
     }
 
     /// Draws no focus ring around the element, which shows by itself that
@@ -978,6 +987,23 @@ pub trait IntoElement<C>: Sized {
         crate::drag::drag(self.into_element(), method)
     }
 
+    /// Starts the element's drag only once the press has moved more to a
+    /// side than up or down, so that a drag up or down reaches the element
+    /// itself.
+    #[track_caller]
+    fn drag_sideways(self) -> Element<C> {
+        let across = Some(crate::layout::Axis::Across);
+        crate::drag::dragging(self.into_element(), |dragging| dragging.only = across)
+    }
+
+    /// As [`IntoElement::drag_sideways`], for a drag that has moved more up
+    /// or down than to a side.
+    #[track_caller]
+    fn drag_up_or_down(self) -> Element<C> {
+        let down = Some(crate::layout::Axis::Down);
+        crate::drag::dragging(self.into_element(), |dragging| dragging.only = down)
+    }
+
     /// Takes drops of `kinds`: a drop that lands on the element sends
     /// `make` with the data, served once, after the drop.
     #[track_caller]
@@ -988,6 +1014,13 @@ pub trait IntoElement<C>: Sized {
         F: Fn(crate::drag::DropData) -> G + 'static,
     {
         crate::drag::drop_target(self.into_element(), kinds, make)
+    }
+
+    /// Outlines nothing while a drop would go to the element: for a ground
+    /// that fills its window, where the outline would say nothing.
+    #[track_caller]
+    fn drop_unmarked(self) -> Element<C> {
+        crate::drag::dragging(self.into_element(), |dragging| dragging.unmarked = true)
     }
 
     /// The operations a drop on the element supports; all three when not

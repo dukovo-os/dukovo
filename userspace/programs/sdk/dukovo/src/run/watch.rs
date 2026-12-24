@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use app_build::bundle::{Bundle, Kind};
 use app_build::{Context, Result};
 use app_watch::{Level, News, Problem, Wanted, Watch};
+use dkv::developer::Key;
 use serde_json::json;
 
 use super::log::Log;
@@ -77,7 +78,7 @@ pub fn run(
     folder: &Path,
     bundle: &Bundle,
     options: &Options<'_>,
-    key: &key::Key,
+    key: &Key,
 ) -> Result<Option<u8>> {
     let (events, heard) = sync_channel(EVENTS);
     // Signing in to a computer may ask for a passphrase, which must not be

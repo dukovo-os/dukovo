@@ -29,7 +29,7 @@ keymap = { path = "../../keymap" }
 # Version 2 of the screen reader's format, which the tree is written in
 # (dukovo-accessibility(7)).
 reading = { path = "../../reading" }
-serde = { version = "1.0.229", default-features = false, features = ["derive", "std"], optional = true }
+serde = { version = "1.0.229", default-features = false, features = ["derive", "rc", "std"], optional = true }
 sysapi = { path = "../../sysapi" }
 # The protocols of Dukovo's own: the look and the frame clock.
 window-protocols = { path = "../../window-protocols" }

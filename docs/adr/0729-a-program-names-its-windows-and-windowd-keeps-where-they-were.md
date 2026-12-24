@@ -68,8 +68,11 @@ and windowd keeps a table of where each named window was.
   programs that connect again after windowd was started again, whose
   windows are to be exactly as they were: that is the session's, in
   step 5.
-- **Rows of desktops and the splits are not kept.** A snapped window
-  fills its zone up to the middle when it shows again.
+- **Rows of desktops and the splits are kept** (amended 2026-12-24;
+  before that a snapped window filled its zone up to the middle when it
+  showed again). A window of a program that the sign-in started shows on
+  the desktop it was on, until the person has used a window of that
+  program or asked for it. `windows.keep_desktops` turns this off.
 
 ## Alternatives
 

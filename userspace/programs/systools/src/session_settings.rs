@@ -5,11 +5,11 @@
 //! session.toml(5) holds for the web console's Accounts page: whether the
 //! screen shows the people, who may shut down from it, which account signs
 //! in at start and the longest a session may idle before it locks; and for
-//! its Hardware page, when the machine sleeps and what the lid, the power
-//! button and an almost empty battery do ([`KEYS`]). The file's other keys
-//! (`screen-off`, `sign-in-screen-off` and the rest) are the
-//! administrator's to write with an editor, and stay as they are, with
-//! every comment, as [`settings_edit`] keeps them.
+//! its Hardware page and Settings, when the screens turn off and the
+//! machine sleeps and what the lid, the power button and an almost empty
+//! battery do ([`KEYS`]). The file's other keys (`sign-in-screen-off` and
+//! the rest) are the administrator's to write with an editor, and stay as
+//! they are, with every comment, as [`settings_edit`] keeps them.
 //!
 //! sessiond(8) reads the file when it starts, and again when this command
 //! changed it: `show-people` counts from its next start on, `auto-sign-in`
@@ -42,6 +42,7 @@ const SECONDS_MOST: i64 = 86_400;
 /// What the usage line says.
 const USAGE: &str = "usage: session settings [--json] [--show-people on|off] [--power-at-sign-in \
                      anyone|administrators] [--auto-sign-in off|NAME] [--lock-after-most \
+                     off|SECONDS] [--screen-off off|SECONDS] [--screen-off-on-battery \
                      off|SECONDS] [--sleep off|SECONDS] [--sleep-on-battery off|SECONDS] \
                      [--lid-close sleep|lock|nothing] [--lid-close-on-battery \
                      sleep|lock|nothing] [--power-button shut-down|sleep|nothing] \
@@ -79,8 +80,10 @@ struct Key {
 const LID: Takes = Takes::Words(&["sleep", "lock", "nothing"]);
 const SECONDS: Takes = Takes::Number(SECONDS_MOST, "seconds");
 
-/// The keys of the machine's sleep and power (ADR 1183).
-const KEYS: [Key; 7] = [
+/// The keys of the screens, sleep and power (ADR 1183).
+const KEYS: [Key; 9] = [
+    Key { name: "screen-off", takes: SECONDS, built_in: Value::Number(600) },
+    Key { name: "screen-off-on-battery", takes: SECONDS, built_in: Value::Number(300) },
     Key { name: "sleep", takes: SECONDS, built_in: Value::Number(0) },
     Key { name: "sleep-on-battery", takes: SECONDS, built_in: Value::Number(900) },
     Key { name: "lid-close", takes: LID, built_in: Value::Word("sleep") },
@@ -514,10 +517,12 @@ mod tests {
         let built = report("", true);
         assert_eq!(built.keys["sleep_on_battery"], Value::Number(900));
         assert_eq!(built.keys["lid_close"], Value::Word("sleep"));
-        let text = "sleep = 3600\nlid-close = \"lock\"\npower-button = \"off\"\n\
+        let text = "screen-off = 120\nsleep = 3600\nlid-close = \"lock\"\npower-button = \"off\"\n\
                     battery-critical = 50\nbattery-critical-does = \"sleep\"\n";
         let set = report(text, false);
         assert_eq!(set.keys["sleep"], Value::Number(3600));
+        assert_eq!(set.keys["screen_off"], Value::Number(120));
+        assert_eq!(built.keys["screen_off_on_battery"], Value::Number(300));
         assert_eq!(set.keys["lid_close"], Value::Word("lock"));
         assert_eq!(set.keys["battery_critical_does"], Value::Word("sleep"));
         // What sessiond does not take is as built.
@@ -537,11 +542,11 @@ mod tests {
             let words = words.iter().map(std::ffi::OsString::from).collect();
             super::asked(&mut Args::new("session", words)).map(|(asked, _)| asked)
         };
-        let wanted = ["--sleep", "off", "--lid-close", "nothing", "--battery-critical", "5"];
+        let wanted = ["--sleep", "off", "--lid-close", "nothing", "--screen-off-on-battery", "60"];
         let asks = asked(&wanted).unwrap_or_default();
         assert_eq!(
             edited("sleep = 60\n", &asks).unwrap(),
-            "sleep = 0\nbattery-critical = 5\nlid-close = \"nothing\"\n"
+            "sleep = 0\nlid-close = \"nothing\"\nscreen-off-on-battery = 60\n"
         );
         for wrong in [
             &["--sleep", "soon"][..],
@@ -551,6 +556,7 @@ mod tests {
             &["--power-button", "restart"],
             &["--battery-critical", "21"],
             &["--sleep", "1", "--sleep", "2"],
+            &["--screen-off", "86401"],
         ] {
             assert!(asked(wrong).is_err(), "{wrong:?}");
         }

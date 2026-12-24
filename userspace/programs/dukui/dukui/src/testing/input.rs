@@ -399,8 +399,7 @@ impl TestApp {
     /// # Panics
     ///
     /// When `keys` names no one chord.
-    #[cfg(test)]
-    pub(crate) fn hold(&mut self, keys: &str, repeats: usize) {
+    pub fn hold(&mut self, keys: &str, repeats: usize) {
         let Some(chord) = chord(keys) else { panic!("{keys:?} names no chord") };
         self.send_held(chord, repeats);
         self.show();
@@ -481,8 +480,7 @@ impl TestApp {
     /// Presses the primary button at `at`, in points, and holds it down,
     /// for a drag a test follows with [`TestApp::drag_to`] and
     /// [`TestApp::release_at`].
-    #[cfg(test)]
-    pub(crate) fn press_at(&mut self, at: (f64, f64)) {
+    pub fn press_at(&mut self, at: (f64, f64)) {
         self.pointer(PointerKind::Move, at, Modifiers::NONE);
         self.pointer(
             PointerKind::Button { button: Button::Primary, pressed: true },
@@ -493,15 +491,14 @@ impl TestApp {
     }
 
     /// Moves the pointer to `at`, in points, with the button held.
-    #[cfg(test)]
-    pub(crate) fn drag_to(&mut self, at: (f64, f64)) {
+    pub fn drag_to(&mut self, at: (f64, f64)) {
         self.pointer(PointerKind::Move, at, Modifiers::NONE);
         self.show();
     }
 
-    /// Presses the secondary button at `at`, in points, and lets it go.
-    #[cfg(test)]
-    pub(crate) fn right_click_at(&mut self, at: (f64, f64)) {
+    /// Presses the secondary button at `at`, in points, and lets it go, for
+    /// the menu of a part that has no name.
+    pub fn right_click_at(&mut self, at: (f64, f64)) {
         self.press_button(at, Button::Secondary, Modifiers::NONE);
     }
 
@@ -514,8 +511,7 @@ impl TestApp {
     }
 
     /// Lets the primary button go at `at`, in points.
-    #[cfg(test)]
-    pub(crate) fn release_at(&mut self, at: (f64, f64)) {
+    pub fn release_at(&mut self, at: (f64, f64)) {
         self.pointer(
             PointerKind::Button { button: Button::Primary, pressed: false },
             at,

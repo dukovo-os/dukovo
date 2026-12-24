@@ -42,12 +42,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     scrolls as two fingers on one do, by distances and not by clicks,
     and lifts them.
 
+    Version 6 adds the screens' frames: a test that measures the desktop
+    asks with the request frames how many the window server drew, how
+    many of them were late and how long the longest took.
+
     Each window is known by a number the window server gives it for as
     long as it lives. The numbers are the test input's own: they say
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="5">
+  <interface name="dukovo_test_input_v1" version="6">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -144,7 +148,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         is asked for its tree and has yet to send it, as it is just
         after a test binds, the answer waits until the tree comes, or
         is none if the window goes or its program stops describing it
-        first.
+        first. It is none too, and does not wait, for a window that
+        nobody can see, as one behind another, whose program sends
+        nothing until it shows.
       </description>
       <arg name="number" type="uint"/>
     </request>
@@ -222,6 +228,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         again. Another number is the invalid error.
       </description>
       <arg name="wanted" type="uint"/>
+    </request>
+
+    <request name="frames" since="6">
+      <description summary="ask how the screens' frames came">
+        Asks for the event frames, which tells of the frames of all
+        screens since any test last asked, or since the window server
+        began.
+      </description>
     </request>
 
     <event name="window">
@@ -311,6 +325,20 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="hints" type="uint"/>
       <arg name="surrounding" type="string"/>
       <arg name="cursor" type="int"/>
+    </event>
+
+    <event name="frames" since="6">
+      <description summary="how the screens' frames came">
+        Answers a request frames. The drawn is how many frames the window
+        server drew. The late is how many of them showed a refresh or more
+        after they could have: what they show had changed, or was on its
+        way, half a refresh or more before the last moment at which they
+        could have been drawn for the refresh before. The longest is the
+        time that the longest of them took to draw, in microseconds.
+      </description>
+      <arg name="drawn" type="uint"/>
+      <arg name="late" type="uint"/>
+      <arg name="longest" type="uint"/>
     </event>
   </interface>
 </protocol>

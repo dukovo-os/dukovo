@@ -35,11 +35,11 @@ once, in blocks the two share until either changes them (ADR 0138).
 
 *create* makes each _path_ a new, empty subvolume.
 
-*snapshot* makes _dest_ a snapshot of the subvolume that holds
-_source_; if _dest_ is a directory, the snapshot goes in it, with
-_source_'s name. What was written to _source_'s files but not yet
-synced is in it. A subvolume inside _source_ is an empty directory in
-the snapshot, as on Linux.
+*snapshot* makes _dest_ a snapshot of the subvolume _source_; if
+_dest_ is a directory, the snapshot goes in it, with _source_'s name.
+What was written to _source_'s files but not yet synced is in it. A
+subvolume inside _source_ is an empty directory in the snapshot, as on
+Linux.
 
 *delete* removes each _path_, a subvolume, with everything in it, and
 frees what no snapshot shares. *rmdir*(1) and *rm*(1) remove an empty

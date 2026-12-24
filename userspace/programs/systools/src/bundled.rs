@@ -144,7 +144,7 @@ macro_rules! audit {
 // After `audit`, which app_data says its moves with.
 mod app_data;
 mod asks;
-mod develop;
+pub(crate) mod develop;
 mod menus;
 mod runs;
 
@@ -2372,7 +2372,7 @@ fn find(
     find: &Find,
 ) -> Result<String, String> {
     if let Find::Id(id) = find
-        && let Some(one) = develop::again(shared, asker, id, develop::Files::Listed)?
+        && let Some((one, _)) = develop::again(shared, asker, id, develop::Files::Listed)?
     {
         let found = from_folder(shared, &shared.lock(), &one);
         return send_found(shared, connection, asker, found, &one.app);
@@ -2563,6 +2563,20 @@ fn installed_manifest(
     let bytes = fs::read(format!("{path}/{entry}/{MANIFEST}"))
         .map_err(|e| format!("{path}/{entry}: {e}"))?;
     signed::parse_manifest(&bytes)
+}
+
+/// What people call the app `id` that the account `uid` runs, its own
+/// before everyone's, for root's programs that read the registry.
+pub(crate) fn app_name(uid: u32, id: &str) -> Option<String> {
+    let mut texts: [String; 10] = Default::default();
+    for (text, name) in texts.iter_mut().zip(registry::FILES) {
+        *text = read_state(name).ok()?;
+    }
+    let registry = Registry::read(&texts).ok()?;
+    [Place::User(uid), Place::Everyone]
+        .into_iter()
+        .find_map(|place| installed_manifest(&registry, place, id).ok())
+        .map(|manifest| manifest.name.0)
 }
 
 fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<String, String> {
@@ -3466,10 +3480,11 @@ fn shown_words(words: &[String]) -> String {
 }
 
 /// The question an app's permission is asked with: a question's words
-/// begin with the app's name and ID, as the manifest says them, and say of
-/// one that runs from a folder that it does (ADR 1244).
+/// begin with the app's name and ID, as the manifest says them, with the
+/// word behind the name of one that runs from a folder (ADR 1244).
 fn named(manifest: &Manifest) -> String {
-    let developing = if dkv::develop::is_developed(&manifest.id.0) { " (developing)" } else { "" };
+    let developed = dkv::develop::is_developed(&manifest.id.0);
+    let developing = if developed { dkv::develop::DEVELOPING } else { "" };
     format!("{}{developing} ({})", sheet::shown(&manifest.name.0, NAME_SHOWN), manifest.id)
 }
 
@@ -3514,6 +3529,7 @@ fn ask(
         if found.tier == Tier::Warning { Question::Warning } else { Question::Permission };
     let text =
         format!("{} asks to: {}", named(&manifest), grants::phrase(found, Some(&request), &asked));
+    let text = develop::with_folder(&shared.lock(), &user, id, permission, text);
     let word = ask_person(&at, &user.name, question, &text)?;
     let Some(choice) = Choice::from_word(&word) else { return Ok(word) };
     let words = shown_words(&asked);
@@ -5981,6 +5997,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             develop::add_key(shared, &connection, asker, key, &from)
         }
         Ok(Request::DevelopKeyRemove { key }) => develop::remove_key(shared, asker, &key),
+        Ok(Request::DevelopAllow { on }) => develop::allow(shared, asker, on),
         Ok(Request::Get { id, catalog, everyone, yes, sha256 }) => {
             let ask = (everyone, yes);
             get(shared, &mut connection, asker, &id, catalog.as_deref(), ask, sha256.as_deref())

@@ -150,6 +150,9 @@ pub(super) fn unseen(permission: &Permission) -> Option<&'static str> {
              another's is only not there"
         }
         "display" => "without it the environment names no desktop, so a program asks for none",
+        "notifications.critical" => {
+            "without it an urgent notification shows as a normal one, and nothing is refused"
+        }
         "clipboard.read" => {
             "without it the window server does not offer to watch the clipboard, so a program \
              has nothing to ask"
@@ -187,8 +190,10 @@ pub(super) fn counted(permission: &Permission) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundles::guarded::Guarded;
 
-    const HOME: Home<'static> = Home { uid: 1000, path: "/users/alex", names: &[] };
+    const HOME: Home<'static> =
+        Home { uid: 1000, path: "/users/alex", names: &[], guarded: &Guarded::NONE };
 
     fn row(name: &str) -> Row {
         table(&HOME).into_iter().find(|row| row.permission == name).unwrap()

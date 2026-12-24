@@ -764,9 +764,10 @@ _target/userspace/_).
 	*actionsd*(8) read from each other), *actions-arguments* (a tool
 	call's arguments against an action's schema), *consent-card* (the
 	file of a card that asks the person), *desktop-json* (the desktop's
-	settings file, read and changed one key at a time) and *launchers* (the
+	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
-	*bundled*(8) lists them).
+	*bundled*(8) lists them) and *own-launcher* (a person's own launcher,
+	as its file and as the command it starts).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -1853,9 +1854,10 @@ _target/userspace/_).
 		and run share _part_: *--shard 2/5* runs the second of five. The
 		times come from _tools/xtask/src/test/times.txt_, how long each
 		test takes on CI; a test it does not name counts as 40 seconds.
-		Tests that install the catalog's bundles tend to land together,
-		as the first of them in a run packs the bundles, and so do those
-		of DukUI's windows, whose programs the first of them builds. CI
+		Tests that install the catalog's bundles are in one share, as the
+		first of them in a run packs the bundles, and so are those of
+		DukUI's windows, whose programs the first of them builds; tests
+		that together take longer than a share are split. CI
 		runs the boot tests in up to twenty-four jobs this way. It needs
 		*boot*.
 

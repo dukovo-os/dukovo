@@ -54,7 +54,7 @@ fn what_the_person_does_comes_out_as_it_went_in() {
             time: std::time::Duration::from_millis(7),
         })),
         Tell::Input(Input::Clipboard(Offer {
-            contents: vec![Content { mime: "image/png".into(), bytes: vec![0, 255, 10] }],
+            contents: vec![Content { mime: "image/png".into(), bytes: [0, 255, 10].into() }],
             sensitive: false,
         })),
         Tell::Shown(Box::default()),

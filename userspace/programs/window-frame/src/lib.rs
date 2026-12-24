@@ -23,18 +23,24 @@
 //! - [`letters`] writes the words: in the desktop's fonts, or in the
 //!   consoles' letters where those are not installed.
 //! - [`draw`] is the frame itself.
+//! - [`developed`] is what marks the windows of an app in the making.
+//! - [`menu`] is the look of a window's menu.
 //! - [`panel`] is the boxes windowd shows over the windows: its menu
 //!   and its list.
 //! - [`banner`] is a notification as windowd shows it, and the notice
 //!   that a password is asked for.
-//! - [`picker`] is the picker of layouts a window snaps to.
+//! - [`picker`] is the pictures of the layouts a window snaps to.
+//! - [`tiles`] is the windows offered for a place that is free.
 //! - [`consent`] is the card that asks the person yes or no: before an
 //!   AI client uses an app, or a program gets a shortcut that works from
 //!   anywhere.
+//! - [`stuck`] is the box over a window whose program does not answer.
 //! - [`tip`] is the name of a button, shown under it.
 //! - [`level`] is the box shown for a moment when the brightness
 //!   changes, the touchpad is switched or the charger is plugged in or
 //!   pulled.
+//! - [`number`] is the large number a screen shows for a moment, so that
+//!   the person can tell the screens apart.
 //!
 //! Places are in pixels from the top left corner of the frame's box,
 //! which is what the frame's fill covers: a line and a shadow lie
@@ -47,14 +53,19 @@ pub mod banner;
 pub mod canvas;
 pub mod colour;
 pub mod consent;
+pub mod developed;
 pub mod draw;
 pub mod layout;
 pub mod letters;
 pub mod level;
+pub mod menu;
+pub mod number;
 pub mod panel;
 pub mod picker;
 pub mod pill;
+pub mod stuck;
 pub mod theme;
+pub mod tiles;
 pub mod tip;
 pub mod veil;
 pub mod zoom;

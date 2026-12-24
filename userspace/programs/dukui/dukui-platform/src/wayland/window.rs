@@ -27,7 +27,8 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel};
-use window_protocols::client::{self, FrameClock, ShellSurface, TitleBar};
+use window_protocols::client::{self, FrameClock, ShellSurface, Taskbar, TitleBar};
+use window_protocols::shell::{Progress, WHOLE};
 use window_protocols::title_bar::{self, bar};
 
 use super::Told;
@@ -399,6 +400,14 @@ impl Told {
         None
     }
 
+    /// The window that the popup `id` was opened from.
+    pub(super) fn popup_parent(&self, id: WindowId) -> Option<WindowId> {
+        match self.windows.get(&id)?.shell {
+            Shell::Popup { parent, .. } => Some(parent),
+            Shell::Toplevel(..) | Shell::Panel => None,
+        }
+    }
+
     /// Ends the window `id`: the presenter finds it no more.
     pub(super) fn close_window(&mut self, id: WindowId) {
         self.doors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
@@ -525,6 +534,39 @@ impl Told {
             window.surface.commit();
         }
         Ok(())
+    }
+
+    /// The window server's taskbar, where it offers one.
+    fn taskbar(&self) -> Result<&Taskbar, PlatformError> {
+        self.taskbar.as_ref().ok_or(PlatformError::Lacks("dukovo_taskbar_v1"))
+    }
+
+    /// Says how far something in the window `id` is, or that nothing is.
+    pub(super) fn show_progress(
+        &self,
+        id: WindowId,
+        done: Option<f64>,
+    ) -> Result<(), PlatformError> {
+        let taskbar = self.taskbar()?;
+        let (_, toplevel) = self.toplevel_window(id)?;
+        let (kind, done) = match done {
+            // From 0 to 1, as the caller was held to.
+            Some(done) => (Progress::Normal, (done * f64::from(WHOLE)).round() as u32),
+            None => (Progress::None, 0),
+        };
+        taskbar.set_progress(&toplevel.id(), kind, done).map_err(|_| PlatformError::Gone)
+    }
+
+    /// Puts `count` on the button of the app.
+    pub(super) fn count_on_button(&self, count: u32) -> Result<(), PlatformError> {
+        self.taskbar()?.set_badge(count).map_err(|_| PlatformError::Gone)
+    }
+
+    /// Has the button of the window `id` ask for the person.
+    pub(super) fn ask_for_person(&self, id: WindowId) -> Result<(), PlatformError> {
+        let taskbar = self.taskbar()?;
+        let (_, toplevel) = self.toplevel_window(id)?;
+        taskbar.request_attention(&toplevel.id()).map_err(|_| PlatformError::Gone)
     }
 
     /// Asks for the window `id` to fill its screen, or to be as it was.
@@ -697,6 +739,16 @@ impl Dispatch<xdg_toplevel::XdgToplevel, WindowId> for Told {
                 let size = size.filter(|(width, height)| *width > 0 && *height > 0);
                 shown.wish =
                     (size.map(|(width, height)| Size { width, height }), state_of(&states));
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                let size = u32::try_from(width).ok().zip(u32::try_from(height).ok());
+                // A side of zero is one the window server does not know.
+                if let Some((width, height)) =
+                    size.filter(|(width, height)| *width > 0 && *height > 0)
+                {
+                    let size = Size { width, height };
+                    told.events.push_back(Event::Room { window: *window, size });
+                }
             }
             xdg_toplevel::Event::Close => told.events.push_back(Event::Close(*window)),
             _ => {}

@@ -713,6 +713,8 @@ pub struct EventCx<'a, C = ()> {
     pub(crate) now: Duration,
     /// Whether the person reduces motion.
     pub(crate) reduce_motion: bool,
+    /// Whether the focus ring shows as the event comes.
+    pub(crate) ring_shown: bool,
     /// The path, from this widget's children down, of the widget the
     /// event was meant for, when the event comes up to this widget from
     /// inside it.
@@ -742,6 +744,7 @@ impl EventCx<'_> {
             cursor: &mut *self.cursor,
             now: self.now,
             reduce_motion: self.reduce_motion,
+            ring_shown: self.ring_shown,
             below: self.below,
             target: self.target,
             part: self.part,

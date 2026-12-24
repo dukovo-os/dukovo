@@ -50,8 +50,8 @@ use sysapi::poll::{self, PollFd};
 use super::app_data::{Given, Runs, Tree};
 use super::develop::{self, Files};
 use super::{
-    Shared, account, bundle_folder, data_name, from_folder, is_named, menus, new_name, readable,
-    runnable, with_manifest,
+    Shared, account, bundle_folder, data_name, from_folder, installed_manifest, is_named, menus,
+    new_name, readable, runnable, with_manifest,
 };
 use crate::bundles::catalogs;
 use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
@@ -133,6 +133,8 @@ struct App {
     how: Started,
     key: PublicKey,
     version: String,
+    /// Its manifest asks to send urgent notifications (ADR 1205).
+    critical: bool,
     /// Set once the run has its data, or will ask for none: until then the
     /// thread that answers that reads the connection, and nothing else does.
     handed: Arc<AtomicBool>,
@@ -385,7 +387,7 @@ fn follow(
     let mut registry = shared.lock();
     let mut another = false;
     let (installed, found) = match &developed {
-        Some(one) => {
+        Some((one, _)) => {
             another = develop::starts(&mut registry, one)?;
             (one.app.clone(), from_folder(shared, &registry, one))
         }
@@ -405,11 +407,16 @@ fn follow(
     // A new connection takes far more at once than the longest answer.
     (&stream).write_all(&answers).map_err(|e| format!("{e}"))?;
     let handed = Arc::new(AtomicBool::new(false));
+    let manifest = match developed {
+        Some((_, manifest)) => Ok(manifest),
+        None => installed_manifest(&registry, installed.place, id),
+    };
     let app = App {
         process: None,
         how,
         key: installed.key,
         version: installed.version.clone(),
+        critical: manifest.is_ok_and(|m| m.permissions.get("notifications.critical").is_some()),
         handed: Arc::clone(&handed),
     };
     keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
@@ -773,7 +780,8 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     watchers.retain_mut(Watcher::goes_on);
     let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
         let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
-        Some(RunOf { id: w.id.clone(), key: app.key, how: app.how, version: app.version.clone() })
+        let (id, version) = (w.id.clone(), app.version.clone());
+        Some(RunOf { id, key: app.key, how: app.how, version, critical: app.critical })
     });
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
@@ -798,6 +806,7 @@ pub(super) mod tests {
     use super::super::serve;
     use super::*;
     use crate::bundles::app_data::{self, Wanted};
+    use crate::bundles::developed::testing::{self, App as Folder, key, own_uid};
     use crate::bundles::grants::Said;
     use crate::bundles::minisign::SecretKey;
     use crate::bundles::protocol::{Found, started_line};
@@ -813,7 +822,7 @@ pub(super) mod tests {
         ours.set_nonblocking(true).unwrap();
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
         let handed = Arc::new(AtomicBool::new(true));
-        let app = App { process: None, how, key, version: "1.2".into(), handed };
+        let app = App { process: None, how, key, version: "1.2".into(), critical: false, handed };
         keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });
         runner
     }
@@ -823,6 +832,28 @@ pub(super) mod tests {
     fn of(id: &str) -> Of<'_> {
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
         Of { uid: 1000, id, key, by: Some(310), early: &[] }
+    }
+
+    /// Whether the app of a folder whose manifest has `asks` in it may send
+    /// critical notifications while it runs.
+    fn critical_from_a_folder(asks: &str) -> bool {
+        let shared = shared();
+        shared.lock().set_developer_key(own_uid(), key(1).public());
+        let folder = Folder::with("critical", &key(1), &testing::manifest(asks));
+        let app = develop::tests::runs_from(&shared, &folder).unwrap();
+        let (ours, mut runner) = UnixStream::pair().unwrap();
+        let run = follow(&shared, (own_uid(), &app.id, Started::Launched), &ours).unwrap();
+        run.handed.store(true, Ordering::SeqCst);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        run_of(&shared, own_uid(), 71).unwrap().critical
+    }
+
+    #[test]
+    fn an_app_that_runs_from_a_folder_sends_critical_notifications_if_its_manifest_asks_to() {
+        let asks = ",\n  \"permissions\": { \"notifications.critical\": { \"need\": \
+                    \"optional\", \"why\": \"Wakes you.\" } }";
+        assert!(critical_from_a_folder(asks));
+        assert!(!critical_from_a_folder(""));
     }
 
     #[test]

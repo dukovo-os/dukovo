@@ -28,6 +28,11 @@
 //! and its access keys do not show. The palette and the shortcuts window
 //! still open, and list what the keys reach there.
 //!
+//! A widget that waits for the keys something is to have
+//! (`AnyWidget::holds_keys`) is before all of this: while it has the focus
+//! each key goes to it alone, whatever it does elsewhere, and the window
+//! server gives the window its own keys too.
+//!
 //! Escape first hides the tooltip that shows, and is taken by that. Else
 //! it takes back a composition the focused control shows, then goes to
 //! the focus path like any key, and only when no widget took it closes
@@ -40,8 +45,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform};
+use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform, WindowId};
 
+use super::input::Lent;
 use super::windows::AppAsk;
 use super::{Common, WindowHost};
 use crate::access::{Action, Politeness};
@@ -78,6 +84,9 @@ pub(super) struct Keys {
     /// When the last key went, which a key canceled when the window lost
     /// the keyboard, or the widget the focus, is stamped with.
     pub(super) last: Duration,
+    /// Whether the last press was a key's, and not a pointer's or a
+    /// finger's.
+    pub(super) used: bool,
     /// Alt was pressed with no other key held, and nothing else since, so
     /// letting go opens the menu bar.
     pub(super) alt_alone: bool,
@@ -87,6 +96,9 @@ pub(super) struct Keys {
     /// The view or the languages changed, so the access keys are given
     /// again once the view is laid out.
     pub(super) access_due: bool,
+    /// The window or surface whose focused widget has the desktop's keys
+    /// too, as the platform was last told.
+    pub(super) held_in: Option<WindowId>,
 }
 
 /// What a key reaches.
@@ -146,6 +158,28 @@ pub(super) struct Reachable {
     pub(super) reached: Reached,
 }
 
+impl Keys {
+    /// Whether the press of `key` was used before, so that this event of it
+    /// goes nowhere. A key a sequence took is its own until it comes up, the
+    /// palette it may have opened notwithstanding.
+    fn is_spent(&mut self, key: &PlatformKey, code: KeyCode) -> bool {
+        if let Some(at) = self.taken.iter().position(|taken| *taken == code) {
+            if !key.pressed {
+                self.taken.swap_remove(at);
+            }
+            return true;
+        }
+        let canceled = self.canceled.iter().position(|canceled| *canceled == code);
+        if !key.pressed
+            && let Some(at) = canceled
+        {
+            self.canceled.swap_remove(at);
+            return true;
+        }
+        false
+    }
+}
+
 impl WindowHost {
     /// Sends `key` where section 16.2 says, and runs what it reaches.
     pub(super) fn key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
@@ -159,11 +193,16 @@ impl WindowHost {
             self.drag_modifiers(app, key.modifiers);
         }
         self.keys.last = key.time;
+        self.keys.used |= key.pressed;
         let code = KeyCode::from_evdev(key.code);
         if key.pressed {
             self.keys.down.press(code);
         } else {
             self.keys.down.release(code);
+        }
+        if self.tree.focus_holds_keys() {
+            self.held_key(app, key, code);
+            return;
         }
         let alt =
             self.keys.down.contains(KeyCode::AltLeft) || self.keys.down.contains(KeyCode::AltRight);
@@ -182,19 +221,7 @@ impl WindowHost {
         if self.menu_bar_key(app, key, code) {
             return;
         }
-        // A key a sequence took is its own until it comes up, the palette
-        // it may have opened notwithstanding: its repeats and its release
-        // go nowhere.
-        if let Some(at) = self.keys.taken.iter().position(|taken| *taken == code) {
-            if !key.pressed {
-                self.keys.taken.swap_remove(at);
-            }
-            return;
-        }
-        if !key.pressed
-            && let Some(at) = self.keys.canceled.iter().position(|canceled| *canceled == code)
-        {
-            self.keys.canceled.swap_remove(at);
+        if self.keys.is_spent(key, code) {
             return;
         }
         if self.palette_key(app, key) || self.emoji_key(app, key) {
@@ -293,6 +320,42 @@ impl WindowHost {
         if !taken {
             self.window_key(app, key);
         }
+    }
+
+    /// Sends `key` to the focused widget alone, which holds every key. The
+    /// key it waited for is its own until it comes up, though the widget
+    /// waits no longer by then.
+    fn held_key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey, code: KeyCode) {
+        self.keys.alt_alone = false;
+        if self.keys.is_spent(key, code) {
+            return;
+        }
+        if key.pressed && !key.repeat && !is_modifier(&key.key) {
+            self.keys.taken.push(code);
+        }
+        let event = Event::from_platform_key(key, self.keys.down.clone());
+        let dispatched = self.tree.deliver_focused(&event);
+        self.send(app, &dispatched.sent);
+    }
+
+    /// Tells the platform whether the widget with the focus holds every key,
+    /// when that changed.
+    pub(super) fn tell_held_keys<P: Platform>(&mut self, app: &mut Common<P>) {
+        if !self.open {
+            return;
+        }
+        let holds = self.tree.focus_holds_keys().then(|| self.focus_surface().0);
+        if holds == self.keys.held_in {
+            return;
+        }
+        let tell = [(self.keys.held_in.take(), false), (holds, true)];
+        for (window, holds) in tell {
+            let Some(window) = window else { continue };
+            if let Err(error) = app.platform.hold_keys(window, holds) {
+                crate::log::info(format_args!("the desktop's keys were not asked for: {error}"));
+            }
+        }
+        self.keys.held_in = holds;
     }
 
     /// F10, and Alt pressed and let go alone, open the menu bar's first
@@ -448,6 +511,9 @@ impl WindowHost {
     pub(super) fn keyboard_left<P: Platform>(&mut self, app: &mut Common<P>) {
         self.keys.pending = None;
         self.keys.alt_alone = false;
+        if matches!(self.pointer.lent, Lent::Used(_)) {
+            self.pointer.lent = Lent::No;
+        }
         let mut paths: Vec<Vec<usize>> =
             self.keys.access.iter().map(|(_, path)| path.clone()).collect();
         paths.extend(self.surfaces.roots().into_iter().map(|root| vec![root]));
@@ -518,6 +584,11 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return false };
         let reachable = self.reachable(app, &view);
         let Some(begun) = self.keys.pending.take() else {
+            // The Paste key is every key that pastes, whatever the person
+            // bound to that.
+            let paste = Standard::Paste.id();
+            let pasting =
+                if key.pastes() { self.tree.env().keymap.style_keys(paste) } else { Vec::new() };
             // The nearest command the key runs, or whose sequence it
             // begins, has it.
             let nearest = reachable.into_iter().find_map(|found| {
@@ -525,6 +596,7 @@ impl WindowHost {
                     .keys
                     .iter()
                     .find_map(|sequence| match sequence.as_slice() {
+                        _ if pasting.contains(sequence) => Some(Ok(())),
                         [only] if keymap::matches(only, key) => Some(Ok(())),
                         [first, _] if keymap::matches(first, key) => Some(Err(*first)),
                         _ => None,
@@ -924,7 +996,6 @@ fn edit_key(kind: EditKind) -> &'static str {
     }
 }
 
-/// Whether `key` only modifies others.
 /// Whether `key` moves the keyboard's place within a widget: an arrow,
 /// Home, End or a page key.
 fn moves_the_place(key: &Key) -> bool {
@@ -943,7 +1014,7 @@ fn moves_the_place(key: &Key) -> bool {
     )
 }
 
-pub(super) fn is_modifier(key: &Key) -> bool {
+pub(crate) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
         Key::Named(

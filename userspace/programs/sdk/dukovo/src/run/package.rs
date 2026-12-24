@@ -14,13 +14,14 @@ use std::path::{Path, PathBuf};
 
 use app_build::bundle::Kind;
 use app_build::{Context, Error, Result};
+use dkv::developer::Key;
 use dkv::signed::{self, Checked};
 use manifest::bundle::Manifest;
 use serde_json::json;
 
 use crate::Env;
 use crate::cli::Given;
-use crate::key::{self, Key};
+use crate::key;
 use crate::packages;
 use crate::run::{App, Options, Where, develop, making};
 use crate::say::{Tone, printable};

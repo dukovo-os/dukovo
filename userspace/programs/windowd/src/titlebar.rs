@@ -24,7 +24,7 @@
 //! Every window also has what its program says of it from version 3
 //! (ADR 1055): its [`Hints`], its aspect ratio and whether it stays
 //! above the others, each the window's from its next commit. The
-//! person's choice of Keep Above is kept here too, so a window with no
+//! person's choice of Keep on top is kept here too, so a window with no
 //! object has it as well.
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
@@ -190,6 +190,11 @@ impl TitleBar {
     /// Whether the window is kept above the others.
     pub fn above(&self) -> bool {
         self.above
+    }
+
+    /// Whether it is because the person keeps it there, and not its program.
+    pub fn above_by_person(&self) -> bool {
+        self.above && !self.above_by_program
     }
 
     /// Keeps the window above the others, or not, as the person asks,

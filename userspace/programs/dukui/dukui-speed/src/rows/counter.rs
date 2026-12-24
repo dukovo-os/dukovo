@@ -31,8 +31,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "hover",
         about: "the pointer moves from one button to another, whose glow comes and goes",
         play: Play::Steps {
-            counted: Some(Pace::counted(MOVES)),
-            timed: Some(Pace::timed(200)),
+            counted: Some(Pace::slow(MOVES)),
+            timed: Some(Pace::slow(200)),
             wire: Some(Asks::Input(Input::Motion)),
             set: hover,
         },
@@ -40,12 +40,7 @@ pub(super) const ROWS: &[Row] = &[
     Row {
         name: "tips",
         about: "the pointer moves from one button to another, whose tips follow at once",
-        play: Play::Steps {
-            counted: Some(Pace::counted(MOVES)),
-            timed: None,
-            wire: None,
-            set: tips,
-        },
+        play: Play::Steps { counted: Some(Pace::slow(MOVES)), timed: None, wire: None, set: tips },
     },
     Row {
         name: "memory_counter",

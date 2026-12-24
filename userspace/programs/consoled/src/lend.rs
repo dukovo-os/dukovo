@@ -240,6 +240,9 @@ pub struct Heard {
     pub show: bool,
     /// It asked for the machine to power off or restart ([`Ask::Power`]).
     pub power: Option<Power>,
+    /// It asked for the screen reader's service to run, or not
+    /// ([`Ask::Reader`]).
+    pub reader: Option<bool>,
     /// It closed the connection, or wrote what is no line of its: it is
     /// heard no more.
     pub left: bool,
@@ -440,6 +443,7 @@ impl Lender {
                                     Ask::Speech(speech) => self.speech.push(speech),
                                     Ask::Show => heard.show = true,
                                     Ask::Power(power) => heard.power = Some(power),
+                                    Ask::Reader(on) => heard.reader = Some(on),
                                     Ask::Braille(shape) => loan.rows.start(shape),
                                     Ask::Row(text) => match loan.rows.row(&text) {
                                         Ok(Some(screen)) => loan.braille = Some(screen),
@@ -831,8 +835,9 @@ mod tests {
         borrower.write_all(b"sole 12\n").unwrap();
         assert_eq!(lender.hear(), Heard { console: Some(11), ..Heard::default() });
         assert_eq!(lender.stands_in(), Some(1));
-        borrower.write_all(b"show\npower restart\n").unwrap();
-        let asked = Heard { show: true, power: Some(Power::Restart), ..Heard::default() };
+        borrower.write_all(b"show\npower restart\nreader off\nreader on\n").unwrap();
+        let (power, reader) = (Some(Power::Restart), Some(true));
+        let asked = Heard { show: true, power, reader, ..Heard::default() };
         assert_eq!(lender.hear(), asked);
         // What is no line of a borrower's: it is heard no more.
         borrower.write_all(b"prompt none\n").unwrap();

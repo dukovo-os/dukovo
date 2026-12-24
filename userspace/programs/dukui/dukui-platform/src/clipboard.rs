@@ -18,8 +18,19 @@
 //! read and fill. The window server's is in `wayland::clipboard`.
 
 use std::fmt;
-use std::io::{self, PipeReader, PipeWriter};
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use std::fs::File;
+use std::io::{self, PipeReader, PipeWriter, Write};
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use sysapi::fd::set_nonblocking;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use sysapi::poll::{PollFd, poll};
 
 use crate::PlatformError;
 
@@ -37,8 +48,8 @@ const SENSITIVE_VALUE: &[u8] = b"secret";
 pub struct Content {
     /// The kind, as a MIME type: `text/plain;charset=utf-8`.
     pub mime: String,
-    /// The bytes of that kind.
-    pub bytes: Vec<u8>,
+    /// The bytes of that kind, which the kinds that say the same share.
+    pub bytes: Arc<[u8]>,
 }
 
 /// What a program puts on the clipboard: the same thing in each kind it
@@ -64,11 +75,12 @@ impl Offer {
 
     /// The bytes of the kind `mime`, if the offer holds it.
     #[must_use]
-    pub fn bytes(&self, mime: &str) -> Option<&[u8]> {
+    pub fn bytes(&self, mime: &str) -> Option<Arc<[u8]>> {
         if self.sensitive && mime == SENSITIVE_HINT {
-            return Some(SENSITIVE_VALUE);
+            return Some(SENSITIVE_VALUE.into());
         }
-        self.contents.iter().find(|content| content.mime == mime).map(|content| &content.bytes[..])
+        let content = self.contents.iter().find(|content| content.mime == mime)?;
+        Some(Arc::clone(&content.bytes))
     }
 }
 
@@ -148,18 +160,105 @@ pub(crate) fn pipe_with(bytes: Arc<[u8]>) -> io::Result<PipeReader> {
     Ok(reader)
 }
 
+/// How long a reader has to take the whole of what it asked for: as long as
+/// the desktop gives a program that writes out a copy. One that holds its
+/// pipe open and reads nothing would keep the thread, and the bytes with
+/// it, for as long as it runs.
+const TAKEN_WITHIN: Duration = Duration::from_secs(10);
+
+/// The most readers that are served at once. A paste is one, and the
+/// desktop's history reads each kind of a copy in turn: this many are more
+/// than there are programs that read at one time, and each holds a thread.
+const SERVED_MOST: usize = 32;
+
+/// The readers that this program serves.
+static SERVED: Readers = Readers(AtomicUsize::new(0));
+
+/// How many readers are served now.
+struct Readers(AtomicUsize);
+
+/// One of the readers that are served, until it is dropped.
+struct Reader(&'static Readers);
+
+impl Readers {
+    /// Takes one more in, unless there are [`SERVED_MOST`].
+    fn one_more(&'static self) -> Option<Reader> {
+        let more = |now| (now < SERVED_MOST).then_some(now + 1);
+        let before = self.0.try_update(Ordering::Relaxed, Ordering::Relaxed, more);
+        before.is_ok().then_some(Reader(self))
+    }
+
+    /// As [`serve`], one of these.
+    fn serve(&'static self, writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
+        let reader = self.one_more().ok_or_else(|| {
+            let why = format!("{SERVED_MOST} readers of the clipboard are served already");
+            io::Error::new(io::ErrorKind::ResourceBusy, why)
+        })?;
+        std::thread::Builder::new().name("clipboard-serve".into()).spawn(move || {
+            // A reader that closed its end before the last byte, or took
+            // too long, wanted no more of them.
+            let _ = write_within(writer, &bytes, TAKEN_WITHIN);
+            drop(reader);
+        })?;
+        Ok(())
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Writes `bytes` into `writer` on a thread of its own and closes it. A
-/// reader that goes away early ends the write, which is its own doing.
+/// reader that goes away early ends the write, which is its own doing, and
+/// so does one that has not taken them all after [`TAKEN_WITHIN`]: it finds
+/// the end of the pipe early. Where [`SERVED_MOST`] readers are served the
+/// pipe is closed at once.
 ///
 /// # Errors
 ///
-/// When the thread cannot be made.
-pub(crate) fn serve(mut writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
-    std::thread::Builder::new().name("clipboard-serve".into()).spawn(move || {
-        // A reader that closed its end before the last byte wanted no
-        // more of them.
-        let _ = io::Write::write_all(&mut writer, &bytes);
-    })?;
+/// When the thread cannot be made, or that many are served.
+pub(crate) fn serve(writer: PipeWriter, bytes: Arc<[u8]>) -> io::Result<()> {
+    SERVED.serve(writer, bytes)
+}
+
+/// Writes `bytes` into the pipe `writer`, whose reader has `within` for
+/// them all, and closes it.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+fn write_within(writer: PipeWriter, mut bytes: &[u8], within: Duration) -> io::Result<()> {
+    let until = Instant::now() + within;
+    let writer = OwnedFd::from(writer);
+    set_nonblocking(&writer, true)?;
+    let mut pipe = File::from(writer);
+    while !bytes.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let done = match pipe.write(bytes) {
+            Ok(written) => {
+                bytes = &bytes[written..];
+                Ok(())
+            }
+            Err(full) if full.kind() == io::ErrorKind::WouldBlock => {
+                poll(&mut [PollFd::new(pipe.as_fd(), libc::POLLOUT)], Some(left)).map(drop)
+            }
+            Err(error) => Err(error),
+        };
+        done.or_else(|error| match error.kind() {
+            io::ErrorKind::Interrupted => Ok(()),
+            _ => Err(error),
+        })?;
+    }
+    Ok(())
+}
+
+/// Writes `bytes` into the pipe `writer` and closes it. On a developer's
+/// system the reader is the app itself, which takes as long as it needs.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+fn write_within(mut writer: PipeWriter, bytes: &[u8], _within: Duration) -> io::Result<()> {
+    writer.write_all(bytes)?;
     Ok(())
 }
 
@@ -224,7 +323,7 @@ impl Memory {
         let mut inner = self.inner();
         for (pipe, mime, generation) in std::mem::take(&mut inner.asked) {
             let held = inner.offer.as_ref().filter(|_| generation == inner.generation);
-            let bytes = held.and_then(|offer| offer.bytes(&mime)).map(Arc::<[u8]>::from);
+            let bytes = held.and_then(|offer| offer.bytes(&mime));
             if let Some(bytes) = bytes {
                 // A pipe that cannot be served is closed with it.
                 let _ = serve(pipe, bytes);
@@ -300,7 +399,7 @@ impl Clipboard for Memory {
     fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let mut inner = self.inner();
         let bytes = inner.offer.as_ref().and_then(|offer| offer.bytes(mime));
-        let bytes = bytes.map(Arc::<[u8]>::from).ok_or_else(|| {
+        let bytes = bytes.ok_or_else(|| {
             PlatformError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("the clipboard holds no {mime}"),
@@ -324,7 +423,7 @@ mod tests {
     use super::*;
 
     fn text(words: &str) -> Offer {
-        let content = Content { mime: "text/plain".into(), bytes: words.as_bytes().to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: words.as_bytes().into() };
         Offer { contents: vec![content], sensitive: false }
     }
 
@@ -339,11 +438,56 @@ mod tests {
         let memory = Memory::default();
         let big = vec![7_u8; 300_000];
         let offer = Offer {
-            contents: vec![Content { mime: "image/png".into(), bytes: big.clone() }],
+            contents: vec![Content { mime: "image/png".into(), bytes: big.clone().into() }],
             sensitive: false,
         };
         memory.set(offer).unwrap();
         assert_eq!(read(memory.receive("image/png").unwrap()), big);
+    }
+
+    #[test]
+    fn a_reader_that_reads_nothing_is_given_up_after_its_time_and_one_that_is_gone_at_once() {
+        let more_than_a_pipe_holds = vec![7_u8; 1 << 20];
+        let write = |writer: io::PipeWriter, within| {
+            let done = write_within(writer, &more_than_a_pipe_holds, within);
+            done.unwrap_err().kind()
+        };
+        let (mut reader, writer) = io::pipe().unwrap();
+        assert_eq!(write(writer, Duration::from_millis(30)), io::ErrorKind::TimedOut);
+        // What it was given is there yet, and then the end.
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert!(!bytes.is_empty() && bytes.len() < more_than_a_pipe_holds.len());
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        assert_eq!(write(writer, Duration::from_secs(60)), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn a_reader_beyond_the_most_finds_its_pipe_closed_and_has_its_turn_when_another_is_done() {
+        static READERS: Readers = Readers(AtomicUsize::new(0));
+        let big: Arc<[u8]> = vec![7_u8; 1 << 20].into();
+        let asks = || {
+            let (reader, writer) = io::pipe().unwrap();
+            let served = READERS.serve(writer, Arc::clone(&big)).is_ok();
+            (reader, served)
+        };
+        let mut held: Vec<PipeReader> = Vec::new();
+        for _ in 0..SERVED_MOST {
+            let (reader, served) = asks();
+            assert!(served);
+            held.push(reader);
+        }
+        let (reader, served) = asks();
+        assert!(!served);
+        assert_eq!(read(reader), b"");
+        assert_eq!(read(held.pop().unwrap()).len(), big.len());
+        // The thread closes the pipe a moment before it counts itself out.
+        let until = Instant::now() + Duration::from_secs(10);
+        while !asks().1 {
+            assert!(Instant::now() < until, "the reader that is done is still counted");
+            std::thread::yield_now();
+        }
     }
 
     #[test]
@@ -357,7 +501,7 @@ mod tests {
     fn a_sensitive_offer_tells_the_hint_last_and_serves_it() {
         let offer = Offer { sensitive: true, ..text("hunter2") };
         assert_eq!(offer.kinds(), ["text/plain", SENSITIVE_HINT]);
-        assert_eq!(offer.bytes(SENSITIVE_HINT), Some(&b"secret"[..]));
+        assert_eq!(offer.bytes(SENSITIVE_HINT).as_deref(), Some(&b"secret"[..]));
         assert_eq!(text("plain").bytes(SENSITIVE_HINT), None);
     }
 

@@ -227,7 +227,7 @@ fn with_window() -> (World, App, WindowId) {
 
 /// What the app selects: `text`, in the kinds a test program reads.
 fn selected(text: &str) -> Offer {
-    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec() };
+    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().into() };
     Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
 }
 
@@ -388,6 +388,11 @@ fn a_key_is_told_as_the_layout_reads_it_with_its_text_and_the_modifiers_held() {
     let shortcut = keys.iter().find(|key| key.pressed && key.code == 30).unwrap();
     assert_eq!((&shortcut.key, shortcut.text.as_deref()), (&Key::Character("a".into()), None));
     assert!(shortcut.modifiers.control);
+    // The Paste key, which the desktop presses for a copy the person picks.
+    world.tap(135);
+    let keys = keys_until_release(&mut world, &app, 135);
+    let paste = keys.iter().find(|key| key.pressed).unwrap();
+    assert!(paste.pastes() && paste.code == 135, "{paste:?}");
 }
 
 #[test]
@@ -717,6 +722,45 @@ fn a_selection_the_desktop_refuses_leaves_the_one_it_took_selected() {
 }
 
 #[test]
+fn a_copy_the_desktop_refuses_leaves_the_one_it_took_on_the_clipboard() {
+    let (mut world, app, _) = with_window();
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    let copy = |world: &mut World, text: &'static str| {
+        ask(world, &app, move |pump| {
+            pump.platform.clipboard().set(selected(text)).unwrap();
+            pump.send();
+        });
+        world.settle();
+        // The app hears what became of it.
+        ask(world, &app, |pump| pump.turn(Duration::ZERO));
+    };
+    copy(&mut world, "first");
+    // The person's key is too long ago for the next copies.
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
+    copy(&mut world, "second");
+    copy(&mut world, "third");
+    let reader = world.window_of(reader_kind(false), 8);
+    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(&app);
+    assert_eq!(world.pastes_own(&reader).as_deref(), Some("first"));
+    done.store(true, Ordering::Relaxed);
+    ask(&mut world, &app, |_| ());
+    // The next that it takes is the one that is read.
+    drop(reader);
+    world.settle();
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    copy(&mut world, "fourth");
+    let reader = world.window_of(reader_kind(false), 8);
+    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(&app);
+    assert_eq!(world.pastes_own(&reader).as_deref(), Some("fourth"));
+    done.store(true, Ordering::Relaxed);
+    ask(&mut world, &app, |_| ());
+}
+
+#[test]
 fn a_selection_made_while_a_key_is_held_is_taken_as_it_comes_up_however_long_after() {
     let (mut world, app, _) = with_window();
     world.middle_click_paste(true);
@@ -834,28 +878,102 @@ fn a_popup_flips_at_the_screen_s_edge_takes_a_press_and_a_press_elsewhere_dismis
     assert_eq!(told.last(), Some(&Event::Dismissed { window: popup }));
 }
 
-/// Opens a menu of `app` at the last press, 100 by 30 under the point
-/// (40, 60) of `window`, which has the keyboard and the pointer.
-fn open_menu(world: &mut World, app: &App, window: WindowId) -> WindowId {
-    let size = Size { width: 100, height: 30 };
-    let placement = Placement {
-        anchor: Area { x: 40, y: 50, width: 20, height: 10 },
-        size,
-        anchor_edge: Edge::BottomLeft,
-        gravity: Edge::BottomRight,
-        ..Placement::default()
-    };
+/// Opens a menu of `parent`, a window of the app's or another menu, 16 points
+/// right and down of its corner, and waits until it has the keyboard.
+fn open_menu(world: &mut World, app: &App, parent: WindowId, seed: u32) -> WindowId {
     let menu = ask(world, app, move |pump| {
-        let role = Role::Popup { parent: window, placement, grab: true, pointer: true };
+        let size = Size { width: 100, height: 80 };
+        let anchor = Area { x: 16, y: 16, width: 1, height: 1 };
+        let gravity = Edge::BottomRight;
+        let placement = Placement { anchor, size, gravity, ..Placement::default() };
+        let role = Role::Popup { parent, placement, grab: true, pointer: true };
         let menu = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
         let menu = menu.expect("the desktop takes the menu");
-        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == menu));
-        assert!(pump.platform.present(menu, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        let has_keyboard = Event::Focus { window: menu, focused: true };
+        let told =
+            pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == menu));
+        assert!(pump.platform.present(menu, &whole(1, size, &pattern_of(size, seed))).unwrap());
         pump.send();
+        if !told.contains(&has_keyboard) {
+            pump.until(|event| *event == has_keyboard);
+        }
         menu
     });
     world.settle();
     menu
+}
+
+/// Has the app close `menus`, and returns what it is told until `next` has
+/// the keyboard and hears a key.
+fn closes(world: &mut World, app: &App, menus: Vec<WindowId>, next: WindowId) -> Vec<Event> {
+    let mut told = ask(world, app, move |pump| {
+        menus.iter().for_each(|menu| pump.platform.close(*menu));
+        pump.until(|event| *event == Event::Focus { window: next, focused: true })
+    });
+    world.tap(KEY_A);
+    told.extend(ask(world, app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.window == next && !key.pressed))
+    }));
+    told
+}
+
+/// Whether the app is told that a window lost the keyboard.
+fn loses_keyboard(told: &[Event]) -> bool {
+    told.iter().any(|event| matches!(event, Event::Focus { focused: false, .. }))
+}
+
+#[test]
+fn a_menu_that_the_app_closes_leaves_the_keyboard_to_what_is_under_it_and_none_loses_it() {
+    let (mut world, app, window) = with_window();
+    world.tap(KEY_A);
+    ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Key(_))));
+    // The menu of a line of another is closed by itself, and then that one.
+    let menu = open_menu(&mut world, &app, window, 21);
+    let beside = open_menu(&mut world, &app, menu, 22);
+    let told = closes(&mut world, &app, vec![beside], menu);
+    assert!(!loses_keyboard(&told), "{told:?}");
+    let told = closes(&mut world, &app, vec![menu], window);
+    assert!(!loses_keyboard(&told), "{told:?}");
+    // Both at once, as when a line is chosen.
+    let menu = open_menu(&mut world, &app, window, 21);
+    let beside = open_menu(&mut world, &app, menu, 22);
+    let told = closes(&mut world, &app, vec![beside, menu], window);
+    assert!(!loses_keyboard(&told), "{told:?}");
+    // By the pointer.
+    let menu = open_menu(&mut world, &app, window, 21);
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.click(left as i32 + 16 + 30, top as i32 + 16 + 30);
+    ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, menu)));
+    let told = closes(&mut world, &app, vec![menu], window);
+    assert!(!loses_keyboard(&told), "{told:?}");
+}
+
+#[test]
+fn an_app_that_closes_a_menu_as_another_window_takes_the_keyboard_is_told_that_it_lost_it() {
+    let (mut world, app, window) = with_window();
+    let other = world.program();
+    world.show(&other, (SIZE.width, SIZE.height), 9);
+    let opened = world.desktop.shell_mut().windows.opened();
+    let other_window = opened.last().unwrap().window.clone();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.click(left as i32 + 10, top as i32 + 20);
+    ask(&mut world, &app, move |pump| pump.until(|event| pressed_on(event, window)));
+    let menu = open_menu(&mut world, &app, window, 21);
+    world.desktop.shell_mut().focus(Some(&other_window));
+    world.settle();
+    let told = ask(&mut world, &app, move |pump| {
+        pump.platform.close(menu);
+        pump.until(|event| *event == Event::Focus { window, focused: false })
+    });
+    assert!(loses_keyboard(&told));
+    world.tap(KEY_A);
+    world.settle();
+    let told = ask(&mut world, &app, |pump| {
+        pump.send();
+        pump.told.drain(..).collect::<Vec<_>>()
+    });
+    let gets = |event: &Event| matches!(event, Event::Key(_) | Event::Focus { focused: true, .. });
+    assert!(!told.iter().any(gets), "{told:?}");
 }
 
 #[test]
@@ -870,7 +988,7 @@ fn a_press_after_an_app_closed_its_menu_is_where_the_pointer_went_and_the_next_m
         (press.x as i32, press.y as i32)
     };
     assert_eq!(press(&mut world, 10, 20), (10, 20));
-    let menu = open_menu(&mut world, &app, window);
+    let menu = open_menu(&mut world, &app, window, 21);
     world.tap(KEY_ESC);
     ask(&mut world, &app, move |pump| {
         pump.until(|event| matches!(event, Event::Key(key) if key.window == menu && key.pressed));
@@ -879,7 +997,7 @@ fn a_press_after_an_app_closed_its_menu_is_where_the_pointer_went_and_the_next_m
     });
     world.settle();
     assert_eq!(press(&mut world, 200, 120), (200, 120));
-    let menu = open_menu(&mut world, &app, window);
+    let menu = open_menu(&mut world, &app, window, 21);
     world.tap(KEY_ESC);
     let told = ask(&mut world, &app, |pump| {
         pump.until(|event| matches!(event, Event::Key(key) if key.pressed))

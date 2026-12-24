@@ -99,15 +99,12 @@ impl Copied {
 
     /// What of an app's offer the system can be given.
     pub fn of(offer: &Offer) -> Copied {
-        let text = |mime: &str| {
-            let text = std::str::from_utf8(offer.bytes(mime)?).ok()?;
-            Some(text.to_owned())
-        };
+        let text = |mime: &str| String::from_utf8(offer.bytes(mime)?.to_vec()).ok();
         Copied {
             files: text(FILES).map_or_else(Vec::new, |list| files::files_of(&list)),
             html: text(HTML),
             text: PLAIN.iter().find_map(|mime| text(mime)),
-            picture: offer.bytes(PNG).and_then(Picture::from_png),
+            picture: offer.bytes(PNG).and_then(|bytes| Picture::from_png(&bytes)),
         }
     }
 
@@ -115,7 +112,7 @@ impl Copied {
     pub fn offer(&self) -> Offer {
         let mut contents = Vec::new();
         let mut add = |mime: &str, bytes: Vec<u8>| {
-            contents.push(Content { mime: mime.to_owned(), bytes });
+            contents.push(Content { mime: mime.to_owned(), bytes: bytes.into() });
         };
         if !self.files.is_empty() {
             add(FILES, files::listed(&self.files).into_bytes());
@@ -169,8 +166,10 @@ mod tests {
     use super::*;
 
     fn offer(contents: &[(&str, &[u8])]) -> Offer {
-        let content =
-            |(mime, bytes): &(&str, &[u8])| Content { mime: (*mime).into(), bytes: bytes.to_vec() };
+        let content = |(mime, bytes): &(&str, &[u8])| Content {
+            mime: (*mime).into(),
+            bytes: (*bytes).into(),
+        };
         Offer { contents: contents.iter().map(content).collect(), sensitive: false }
     }
 
@@ -208,7 +207,7 @@ mod tests {
         let told = copied.offer();
         let kinds = ["text/uri-list", "text/html", "text/plain;charset=utf-8", "text/plain"];
         assert_eq!(told.kinds(), kinds);
-        assert_eq!(told.bytes(FILES), Some(&b"file:///tmp/a%20b\r\n"[..]));
+        assert_eq!(told.bytes(FILES).as_deref(), Some(&b"file:///tmp/a%20b\r\n"[..]));
         assert_eq!(Copied::of(&told), copied, "and is the same on its way back");
         assert_eq!(Copied::default().offer(), Offer::default());
     }

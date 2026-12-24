@@ -123,6 +123,12 @@ pub enum PopupEvent {
     /// when the screen's edge flipped it. The popup's content is told,
     /// so a bubble's arrow points at its element from where it is.
     Placed(Edge),
+    /// The middle of what the popup is placed against is this many logical
+    /// pixels along the side that faces it, from the popup's left edge
+    /// above or below it and from its top edge beside it. The window
+    /// server slides a popup to keep it on the screen, so a bubble's arrow
+    /// does not point from its own middle.
+    Aimed(i32),
 }
 
 impl Event {
@@ -201,6 +207,12 @@ impl Event {
     /// Whether the pointer left the window.
     pub(crate) fn is_leave(&self) -> bool {
         matches!(self, Event::Pointer(pointer) if pointer.phase() == PointerPhase::Leave)
+    }
+
+    /// Whether the pointer came over what the event is for, or moved there.
+    pub(crate) fn is_over(&self) -> bool {
+        let over = |phase| matches!(phase, PointerPhase::Enter | PointerPhase::Move);
+        matches!(self, Event::Pointer(pointer) if over(pointer.phase()))
     }
 
     /// The same event with its position made `position`.

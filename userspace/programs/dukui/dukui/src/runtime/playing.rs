@@ -235,7 +235,7 @@ impl Runtime {
         self.fell_short = None;
         // What was posted was shown then.
         self.show_due_notifications();
-        self.take_due_notifications();
+        self.take_outgoing_notifications();
     }
 
     /// Takes in `input`, which came from outside, as it was then.

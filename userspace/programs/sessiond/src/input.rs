@@ -30,6 +30,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use ::display::loan::reader::{Named, Typed};
 use ::display::screen_link::Step;
 use aids::{Modifier, Sticky};
 use input::abi::{
@@ -308,6 +309,24 @@ impl Keys {
             Sym::None => None,
         }
     }
+}
+
+/// The key of sessiond's screens that a braille display's key `typed` is,
+/// if it is one of theirs. A character with Ctrl or Alt is none.
+pub fn of_braille(typed: Typed) -> Option<Press> {
+    Some(match typed.key {
+        Named::Character(c) if !typed.ctrl && !typed.alt => Press::Char(c),
+        Named::Enter => Press::Enter,
+        Named::Tab if typed.shift => Press::BackTab,
+        Named::Tab => Press::Tab,
+        Named::Backspace => Press::Backspace,
+        Named::Escape => Press::Escape,
+        Named::Left => Press::Left,
+        Named::Right => Press::Right,
+        Named::Up => Press::Up,
+        Named::Down => Press::Down,
+        _ => return None,
+    })
 }
 
 /// What the key `code` asks of sessiond while `held` is in effect, if
@@ -940,6 +959,22 @@ mod tests {
         assert_eq!(hear(&mut keys, &[(KEY_F7, Edge::Down)]), [Heard::Woke]);
         // A console is asked for once, not for each repeat.
         assert_eq!(hear(&mut keys, &[(KEY_F6, Edge::Repeat)]), [Heard::Console(6)]);
+    }
+
+    #[test]
+    fn a_braille_display_types_what_the_screens_take_and_no_chord() {
+        let typed = |key| Typed { key, shift: false, ctrl: false, alt: false };
+        let of = |key| of_braille(typed(key));
+        assert_eq!(of(Named::Character('é')), Some(Press::Char('é')));
+        assert_eq!(of(Named::Enter), Some(Press::Enter));
+        assert_eq!(of(Named::Tab), Some(Press::Tab));
+        let back = of_braille(Typed { shift: true, ..typed(Named::Tab) });
+        assert_eq!(back, Some(Press::BackTab));
+        let ctrl = Typed { ctrl: true, ..typed(Named::Character('c')) };
+        assert_eq!(of_braille(ctrl), None);
+        let alt = Typed { alt: true, ..typed(Named::Character('c')) };
+        assert_eq!(of_braille(alt), None);
+        assert_eq!((of(Named::Function(4)), of(Named::PageUp)), (None, None));
     }
 
     #[test]

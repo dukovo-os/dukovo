@@ -322,6 +322,14 @@ impl KeyEvent {
         self.text.as_deref()
     }
 
+    /// The letter or digit the key types on the US layout, if it types one
+    /// there: what a shortcut is called by where the person's layout types
+    /// no Latin letters.
+    #[must_use]
+    pub fn latin(&self) -> Option<char> {
+        self.latin
+    }
+
     /// Where in its life the key is.
     #[must_use]
     pub fn phase(&self) -> KeyPhase {

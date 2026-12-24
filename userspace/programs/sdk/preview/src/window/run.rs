@@ -389,7 +389,7 @@ fn edit<S: Starts + 'static>(spot: &Spot, cx: &mut Cx<Window<S>>) {
 
 /// What the app copied, in the kinds that can be put on the clipboard.
 fn copied(offer: Offer) -> Option<ClipboardData> {
-    let of = |one: Content| ClipboardData::from_mime(&one.mime, one.bytes).ok();
+    let of = |one: Content| ClipboardData::from_mime(&one.mime, one.bytes.to_vec()).ok();
     let data = offer.contents.into_iter().filter_map(of).reduce(ClipboardData::and)?;
     Some(if offer.sensitive { data.sensitive() } else { data })
 }

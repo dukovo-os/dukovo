@@ -25,8 +25,8 @@ pub use crate::layout::{
     grid, grid_auto, layout, scroll, spacer,
 };
 pub use crate::menu::{
-    ContextMenu, Menu, MenuBar, check_item, item, menu_button, radio_items, separator,
-    split_button, submenu,
+    ContextMenu, Menu, MenuBar, check_item, heading, item, menu_button, radio_item, radio_items,
+    separator, split_button, submenu,
 };
 pub use crate::motion::{Motion, Transition};
 pub use crate::render::Painter;
@@ -49,9 +49,10 @@ pub use crate::{
     avatar_stack, breadcrumb, button, button_row, calendar, canvas, card, changed_keys, changes,
     choice, choices, col, collate, combo_field, command_bar, context_menu, dialog, disclosure,
     double_tap_at, every, form, format, frames, grid_list, icon, image, info_bar, keys_label, link,
-    list, menu, menu_bar, meter, nav_item, nav_pane, nav_section, number_field, pages, pane, part,
-    password_field, pen_gesture, popover_button, progress, prompts, queries, render, responsive,
-    row, search_field, section, service, slider, split, stack, status_bar, status_page, stepper,
-    submenu, subscription, subscriptions, swatch, system, t, tab, table, table_column, tabs,
-    task_dialog, text, text_area, text_editor, text_field, toggle, token_field, tree, watch, wrap,
+    list, menu, menu_bar, meter, nav_group, nav_item, nav_pane, nav_pane_within, nav_section,
+    next_keys, number_field, pages, pane, part, password_field, pen_gesture, popover_button,
+    progress, prompts, queries, render, responsive, row, search_field, section, service, slider,
+    split, stack, status_bar, status_page, stepper, submenu, subscription, subscriptions, swatch,
+    system, t, tab, table, table_column, tabs, task_dialog, text, text_area, text_editor,
+    text_field, toggle, token_field, tree, watch, wrap,
 };

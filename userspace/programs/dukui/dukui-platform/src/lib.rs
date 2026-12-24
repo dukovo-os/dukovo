@@ -74,7 +74,7 @@ pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
 pub use present::{Canvas, Commit, Held, Presenter};
-use shell::{Panel, PanelPlace, ShellEvent, ShellRequest};
+use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -323,7 +323,7 @@ pub struct WindowState {
     /// it is drawn with no layers (section 35.5).
     pub resizing: bool,
     /// The window server keeps it above the person's other windows: the
-    /// app asked, or the person chose Keep Above.
+    /// app asked, or the person chose Keep on top.
     pub above: bool,
 }
 
@@ -605,6 +605,16 @@ pub enum Event {
         /// [`Platform::present`] takes every configure as it comes.
         serial: Option<u32>,
     },
+    /// The window server has room for a window of `size`, which the bars
+    /// at the screen's edges leave: an app that chooses the window's size
+    /// makes it no larger. It comes before the window's first configure,
+    /// and again when the room changes.
+    Room {
+        /// The window.
+        window: WindowId,
+        /// How large it is at the most, in points.
+        size: Size,
+    },
     /// The person asked to close the window.
     Close(WindowId),
     /// The window server placed the popup at `rect`, in its parent's
@@ -624,6 +634,10 @@ pub enum Event {
         /// The popup or the panel.
         window: WindowId,
     },
+    /// A screen was plugged in or pulled out. Every program hears of it;
+    /// which screens there are is told to the desktop alone
+    /// ([`ShellEvent::Screens`]).
+    ScreensChanged,
     /// What the desktop alone is told.
     Shell(ShellEvent),
     /// A key, for the window with the keyboard.
@@ -946,7 +960,9 @@ pub trait Platform {
     /// When the window server lacks what a window needs.
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError>;
 
-    /// Closes the window. Closing one that is not open does nothing.
+    /// Closes the window. Closing one that is not open does nothing. The
+    /// window a popup was opened from is told next where the keyboard went
+    /// that the popup had ([`Event::Focus`]).
     fn close(&mut self, window: WindowId);
 
     /// Gives the window another title.
@@ -1096,6 +1112,19 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Has the window server send the desktop's keys to `window` too while
+    /// it has the keyboard, if it `holds` them, for a person who presses the
+    /// keys that something is to have, or gives them back. Where no window
+    /// server has keys of its own, or keeps them, it does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        let _ = (window, holds);
+        Ok(())
+    }
+
     /// Tells the window server where the control with the keyboard and
     /// the text cursor of `window` are, for a magnifier that follows them.
     /// The platform sends them only while the window server asks for
@@ -1108,6 +1137,21 @@ pub trait Platform {
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         let _ = (window, spots);
         Ok(())
+    }
+
+    /// Has the panel `window` show `pictures` of windows and desktops in
+    /// place of those it showed, over what it draws there. The window
+    /// server draws them; the app is never given what they show.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not an open panel of the desktop's.
+    fn set_pictures(
+        &mut self,
+        _window: WindowId,
+        _pictures: &[shell::Pictured],
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("pictures of windows"))
     }
 
     /// Proposes `key` as the global shortcut of the command `command`,
@@ -1161,6 +1205,35 @@ pub trait Platform {
         Err(PlatformError::Lacks("a window's hints"))
     }
 
+    /// Shows how far something in the window is on its taskbar button, from
+    /// 0 to 1; none takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_progress(&mut self, _window: WindowId, _done: Option<f64>) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Puts `count` on the app's taskbar button; 0 takes it away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn set_badge(&mut self, _count: u32) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
+    /// Has the window's taskbar button ask for the person, until the
+    /// window has the keyboard.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::set_limits`].
+    fn request_attention(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("a taskbar"))
+    }
+
     /// Asks for the window to fill its screen with no frame, or to be as
     /// it was before. The window server answers with a configure.
     ///
@@ -1211,6 +1284,15 @@ pub trait Platform {
     ///
     /// When the window is not open, or is no panel.
     fn place_panel(&mut self, _window: WindowId, _place: PanelPlace) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
+    }
+
+    /// Has the panel `window` be as `manner` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::place_panel`].
+    fn set_manner(&mut self, _window: WindowId, _manner: PanelManner) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
     }
 

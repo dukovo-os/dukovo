@@ -10,12 +10,13 @@ use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{from_start, two_stops};
 use crate::render::Painter;
 use crate::widget::{LayoutCx, PaintCx};
+use crate::window_tree::env::Direction;
 
 /// Room between the box's edge and its text, across.
 pub(super) const PAD_X: f64 = 6.0;
@@ -124,6 +125,20 @@ impl Notes {
 /// The color the text of a field is drawn in.
 pub(super) fn ink(cx: &PaintCx<'_>, available: bool) -> Color {
     cx.color(if available { Token::Text } else { Token::Muted })
+}
+
+/// The share of a box's free room that is left of a line narrower than
+/// the box, which lies in it as `align` says, read in `direction`.
+pub(super) fn free_before(align: TextAlign, direction: Direction) -> f64 {
+    let before = match align {
+        TextAlign::Start => 0.0,
+        TextAlign::Center => 0.5,
+        TextAlign::End => 1.0,
+    };
+    match direction {
+        Direction::LeftToRight => before,
+        Direction::RightToLeft => 1.0 - before,
+    }
 }
 
 /// The box of a field of `size` and the text's box in it, inset by the

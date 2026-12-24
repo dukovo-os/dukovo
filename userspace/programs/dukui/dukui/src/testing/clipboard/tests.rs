@@ -223,6 +223,17 @@ fn the_persons_copy_and_paste_shortcuts_go_through_the_clipboard() {
 }
 
 #[test]
+fn the_paste_key_pastes_as_the_shortcut_does() {
+    let mut app = app("kept");
+    app.set_clipboard(&ClipboardData::text("picked"));
+    // As xkbcommon names it, at its place on a keyboard that has one.
+    app.press_key(&dukui_platform::Key::Other(0x1008_ff6d), 135);
+    app.settle();
+    app.expect(Role::Heading, "Note: picked");
+    app.expect(Role::Heading, "Pastes: 1");
+}
+
+#[test]
 fn a_paste_that_the_clipboard_cannot_fill_sends_the_error_not_the_data() {
     let mut app = app("same");
     app.set_clipboard(&ClipboardData::image(vec![1, 2, 3]));

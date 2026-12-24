@@ -161,7 +161,7 @@ fn slot_of(spec: Spec, keep: bool) -> Option<Slot> {
             ));
             None
         }
-        Spec::Group { .. } | Spec::Details { .. } => {
+        Spec::Group { .. } | Spec::Heading(_) | Spec::Details { .. } => {
             log::bug(format_args!(
                 "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)`, \
                  `submenu(..)` and separators"
@@ -334,7 +334,7 @@ impl<C> IntoElement<C> for CommandBar<C> {
                         ItemKind { act: act.clone(), label: label.clone(), check: check.clone() };
                     Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
                 }
-                Spec::Submenu { label, items } => {
+                Spec::Submenu { label, items, .. } => {
                     entry.spec.acts(&mut acts);
                     flat_menu_button(label.clone(), MenuArg::of(Rc::clone(items))).into_element()
                 }

@@ -72,9 +72,11 @@ serial = "authd: lab signed out on pts/"
 [[step]]
 run = "cat speed.timed"
 expect = "SPEED-DONE"
+expect_not = "SPEED-FAILED"
 [[step]]
 run = "cat speed.counted"
 expect = "SPEED-DONE"
+expect_not = "SPEED-FAILED"
 [[step]]
 run = "sh -c 'rm -rf dukui-speed speed.timed speed.counted'"
 [[step]]

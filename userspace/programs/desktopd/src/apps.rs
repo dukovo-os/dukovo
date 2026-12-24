@@ -5,37 +5,27 @@
 //! bundled(8) lists, and the system's own files (launchers(5)), in one list
 //! in the order of "All apps".
 //!
-//! [`Follow`] hands on bundled's list each time it changes, [`changes`]
-//! says what differs between two joined lists, and [`fetch_icon`] and
-//! [`read_icon`] give an icon's bytes. When apps are missing from a menu,
-//! `log` shows why bundled passed over a bundle, and `log` of the desktop
-//! why it lost bundled.
+//! [`Follow`] hands on bundled's list each time it changes, and
+//! [`changes`] says what differs between two joined lists. When apps are
+//! missing from a menu, `log` shows why bundled passed over a bundle, and
+//! `log` of the desktop why it lost bundled.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
-use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use launchers::{Launcher, System};
-use sysapi::deadline::Deadline;
+use launchers::own::Own;
+use launchers::{DEVELOPING, Launcher, System};
 
-use crate::store;
 use crate::text::Language;
 
 /// Where bundled answers.
 pub const SOCKET: &str = "/system/live/bundled/socket";
-
-/// The most bytes of an icon: an SVG of a few hundred shapes has a tenth.
-pub const ICON_MOST: u64 = 1024 * 1024;
-
-/// How long bundled has to answer a request for an icon.
-const ICON_WAIT: Duration = Duration::from_secs(5);
 
 /// The longest wait before the follower connects again, in seconds.
 const WAIT_MOST_S: u64 = 30;
@@ -48,6 +38,24 @@ pub struct App {
     pub launcher: Launcher,
     /// Whether it is one of the system's own and not a bundle's.
     pub systems: bool,
+    /// What it starts, if it is one of the person's own launchers.
+    pub own: Option<Own>,
+}
+
+impl App {
+    /// Whether an administrator may start it as one, which nothing of a
+    /// bundle's is.
+    #[must_use]
+    pub fn elevates(&self) -> bool {
+        self.systems || self.own.is_some()
+    }
+
+    /// Whether it runs from its developer's folder, which its ID says and
+    /// not the app.
+    #[must_use]
+    pub fn is_developed(&self) -> bool {
+        !self.elevates() && launchers::is_developed(&self.launcher.id)
+    }
 }
 
 /// The apps, in the order of "All apps".
@@ -58,27 +66,31 @@ pub struct Apps {
 }
 
 impl Apps {
-    /// Joins bundled's list and the system's files, sorted by name in
-    /// `language` and then by ID. A bundle's launcher has its bundle in its
+    /// Joins bundled's list, the system's files and the person's `own`
+    /// launchers, sorted by name in `language` and then by ID. A bundle's launcher has its bundle in its
     /// ID, so one without is passed over: it cannot take the place of an app
     /// of the system's. Of two launchers with one ID the first counts. A
     /// bundle's that is called as another app is shows with its publisher,
+    /// and one that runs from its developer's folder with [`DEVELOPING`],
     /// so that nobody takes it for the other.
     #[must_use]
-    pub fn join(bundles: &[Launcher], system: &[System], language: &Language) -> Apps {
-        let system = system.iter().map(|s| App { launcher: s.launcher.clone(), systems: true });
-        let bundles = bundles
-            .iter()
-            .filter(|l| l.id.contains('/'))
-            .map(|l| App { launcher: l.clone(), systems: false });
+    pub fn join(bundles: &[Launcher], system: &[System], own: &[Own], language: &Language) -> Apps {
+        let app = |launcher: Launcher, systems| App { launcher, systems, own: None };
+        let system = system.iter().map(|s| app(s.launcher.clone(), true));
+        let bundles = bundles.iter().filter(|l| l.id.contains('/')).map(|l| app(l.clone(), false));
+        let own = own.iter().map(|o| App { own: Some(o.clone()), ..app(o.launcher(), false) });
         let mut seen = HashSet::new();
-        let mut apps: Vec<App> =
-            system.chain(bundles).filter(|app| seen.insert(app.launcher.id.clone())).collect();
+        // The person's own come before a bundle that takes the ID of one.
+        let all = system.chain(own).chain(bundles);
+        let mut apps: Vec<App> = all.filter(|app| seen.insert(app.launcher.id.clone())).collect();
+        for app in apps.iter_mut().filter(|app| app.is_developed()) {
+            app.launcher.name += DEVELOPING;
+        }
         let mut called: HashMap<String, u32> = HashMap::new();
         for app in &apps {
             *called.entry(language.plain(&app.launcher.name)).or_default() += 1;
         }
-        for app in apps.iter_mut().filter(|app| !app.systems) {
+        for app in apps.iter_mut().filter(|app| !app.elevates()) {
             let launcher = &mut app.launcher;
             if called.get(&language.plain(&launcher.name)).is_some_and(|&n| n > 1) {
                 launcher.name = format!("{} ({})", launcher.name, launcher.publisher);
@@ -117,7 +129,8 @@ pub struct Changes {
     pub came: Vec<String>,
     /// The apps only the old list has.
     pub went: Vec<String>,
-    /// The apps of another version than before.
+    /// The apps of another version than before, or of another build in
+    /// their developer's folder.
     pub updated: Vec<String>,
 }
 
@@ -135,8 +148,10 @@ pub fn changes(old: &Apps, new: &Apps) -> Changes {
     let updated = new
         .all()
         .filter(|app| {
-            old.get(&app.launcher.id)
-                .is_some_and(|before| before.launcher.version != app.launcher.version)
+            let now = &app.launcher;
+            old.get(&now.id).map(|before| &before.launcher).is_some_and(|before| {
+                before.version != now.version || before.developed != now.developed
+            })
         })
         .map(|app| app.launcher.id.clone())
         .collect();
@@ -260,54 +275,10 @@ impl Drop for Follow {
     }
 }
 
-/// The bytes of the icon `file` of the bundle's launcher `id`, both as the
-/// list has them, asked of bundled at `socket`.
-///
-/// # Errors
-///
-/// When bundled cannot be reached or refuses, and when what it gives is no
-/// file of at most [`ICON_MOST`] bytes.
-pub fn fetch_icon(socket: &Path, id: &str, file: &str) -> io::Result<Vec<u8>> {
-    let stream = UnixStream::connect(socket)?;
-    let mut asked = Deadline::new(&stream, ICON_WAIT)?;
-    asked.write_all(launchers::icon_request(id, file).as_bytes())?;
-    let mut answer = Vec::new();
-    let mut descriptors: Vec<OwnedFd> = Vec::new();
-    while !answer.ends_with(b"\n") && answer.len() < launchers::LINE_MAX {
-        let mut buffer = [0; 512];
-        let read = asked.receive_with_fds(&mut buffer, &mut descriptors, 1)?;
-        if read == 0 {
-            break;
-        }
-        answer.extend_from_slice(&buffer[..read]);
-    }
-    match descriptors.pop() {
-        Some(icon) if answer.starts_with(b"ok ") => store::read_file(File::from(icon), ICON_MOST),
-        _ => {
-            let said: String = String::from_utf8_lossy(&answer)
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(200)
-                .collect();
-            Err(io::Error::other(format!("bundled gave no icon: {said}")))
-        }
-    }
-}
-
-/// The bytes of the icon at `path`, of a launcher of the system's.
-///
-/// # Errors
-///
-/// When it is no file of at most [`ICON_MOST`] bytes.
-pub fn read_icon(path: &Path) -> io::Result<Vec<u8>> {
-    store::read(path, ICON_MOST)
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::io::BufRead;
-    use std::os::fd::AsFd;
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
 
@@ -329,15 +300,62 @@ mod tests {
             program: "/system/commands/log".into(),
             arguments: vec!["-f".into()],
             task_arguments: std::collections::BTreeMap::new(),
+            pages: Vec::new(),
         }
     }
 
     fn joined(bundles: &[Launcher], system: &[System]) -> Apps {
-        Apps::join(bundles, system, &Language::new("de"))
+        Apps::join(bundles, system, &[], &Language::new("de"))
+    }
+
+    #[test]
+    fn the_persons_own_launchers_keep_the_names_and_the_ids_they_have() {
+        let command =
+            launchers::run::Command { words: vec!["./b.sh".into()], ..Default::default() };
+        let mut own = Own { file: "b".into(), name: "Zed".into(), command, ..Own::default() };
+        own.icon = "backup".into();
+        // A bundle cannot take the ID of one, and is the one of two with a
+        // name that says whose it is.
+        let bundles = [
+            Launcher { publisher: "Eve".into(), ..launcher("own/b", "Other", "1") },
+            Launcher { publisher: "Zed Industries".into(), ..launcher("a.b/zed", "Zed", "1") },
+        ];
+        let system = [system("logs", "Logs")];
+        let apps = Apps::join(&bundles, &system, &[own.clone()], &Language::new("en"));
+        assert_eq!(ids(&apps), ["logs", "own/b", "a.b/zed"]);
+        let of = |id: &str| apps.get(id).unwrap();
+        assert_eq!(of("own/b").own.as_ref(), Some(&own));
+        assert_eq!(of("own/b").launcher.name, "Zed");
+        assert_eq!(of("a.b/zed").launcher.name, "Zed (Zed Industries)");
+        assert_eq!(["logs", "own/b", "a.b/zed"].map(|id| of(id).elevates()), [true, true, false]);
     }
 
     fn ids(apps: &Apps) -> Vec<&str> {
         apps.all().map(|app| app.launcher.id.as_str()).collect()
+    }
+
+    #[test]
+    fn an_app_that_runs_from_a_folder_says_so_behind_its_name() {
+        let of = |id: &str, name: &str| Launcher {
+            publisher: "Dana's folder".into(),
+            ..launcher(id, name, "1")
+        };
+        let bundles = [
+            of("org.a.notes/main", "Notes"),
+            of("org.a.notes.dev/main", "Notes"),
+            of("org.b.board.dev/main", "Board"),
+            of("org.c.board.dev/main", "Board"),
+        ];
+        let apps = joined(&bundles, &[system("x.dev", "Logs")]);
+        for (id, name, developed) in [
+            ("org.a.notes/main", "Notes", false),
+            ("org.a.notes.dev/main", "Notes (developing)", true),
+            ("org.b.board.dev/main", "Board (developing) (Dana's folder)", true),
+            ("x.dev", "Logs", false),
+        ] {
+            let app = apps.get(id).unwrap();
+            assert_eq!((app.launcher.name.as_str(), app.is_developed()), (name, developed));
+        }
     }
 
     #[test]
@@ -451,44 +469,6 @@ mod tests {
         let held = server.join().unwrap();
         drop(follow);
         drop(held);
-        fs::remove_dir_all(folder).unwrap();
-    }
-
-    /// Answers one request with `answer` and the descriptor of `file`.
-    fn serve(socket: &Path, answer: &'static [u8], file: Option<PathBuf>) -> Vec<u8> {
-        let listener = UnixListener::bind(socket).unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(&stream).read_line(&mut request).unwrap();
-            assert_eq!(request, "launcher-icon\ta/x\ticon.svg\n");
-            let file = file.map(|path| File::open(path).unwrap());
-            let descriptors: Vec<_> = file.iter().map(File::as_fd).collect();
-            sysapi::net::send_with_fds(&stream, answer, &descriptors).unwrap();
-        });
-        let got = fetch_icon(socket, "a/x", "icon.svg");
-        server.join().unwrap();
-        fs::remove_file(socket).unwrap();
-        got.unwrap_or_else(|why| why.to_string().into_bytes())
-    }
-
-    #[test]
-    fn an_icon_comes_by_its_descriptor_and_only_as_a_file_within_the_bound() {
-        let folder = crate::scratch::folder("icon");
-        let socket = folder.join("socket");
-        let icon = folder.join("icon.svg");
-        fs::write(&icon, "<svg/>").unwrap();
-        let ok = b"ok the icon of a/x\n";
-        assert_eq!(serve(&socket, ok, Some(icon.clone())), b"<svg/>");
-        assert_eq!(read_icon(&icon).unwrap(), b"<svg/>");
-        let refused = serve(&socket, b"error no such launcher\n", None);
-        assert!(String::from_utf8_lossy(&refused).contains("no such launcher"));
-        let not_a_file = serve(&socket, ok, Some(folder.clone()));
-        assert!(String::from_utf8_lossy(&not_a_file).contains("not a file"));
-        fs::write(&icon, vec![b' '; usize::try_from(ICON_MOST).unwrap() + 1]).unwrap();
-        let long = serve(&socket, ok, Some(icon.clone()));
-        assert!(String::from_utf8_lossy(&long).contains("longer than"));
-        assert!(read_icon(&icon).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 }

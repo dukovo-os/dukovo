@@ -46,7 +46,10 @@ impl Face {
             acting: None,
             active: self.active,
             elevated: false,
+            developed: false,
             edited: self.bar.edited,
+            // The person's system keeps a window above others, or does not.
+            kept: false,
             lit: Lit::on(self.bar.lit),
             pressed: self.bar.pressed,
         }

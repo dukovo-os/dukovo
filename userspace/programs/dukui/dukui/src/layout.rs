@@ -60,7 +60,7 @@ use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
-use linear::Axis;
+pub(crate) use linear::Axis;
 
 /// How a layout node of the macros arranges its children.
 #[doc(hidden)]

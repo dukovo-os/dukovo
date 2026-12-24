@@ -205,7 +205,7 @@ struct Hands {
     ended: Mutex<mpsc::Receiver<()>>,
     desk: Arc<Desk>,
     folder: PathBuf,
-    key: key::Key,
+    key: Key,
     /// Whether the bundle's folder cannot be made.
     unfit: AtomicBool,
 }

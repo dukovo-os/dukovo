@@ -85,6 +85,12 @@ impl Kind {
     pub fn elevated(&self) -> bool {
         *self == Kind::Elevated
     }
+
+    /// Whether the program is of an app that runs from its developer's
+    /// folder, and not of an installed one (ADR 1244).
+    pub fn developed(&self) -> bool {
+        matches!(self, Kind::App(app) if manifest::bundle::is_developed(&app.id))
+    }
 }
 
 /// Who a program is.
@@ -156,6 +162,9 @@ pub struct Peer {
     /// Whether it is gone: it closed its connection, or broke a
     /// protocol's rule.
     gone: AtomicBool,
+    /// Whether the person has used a window of its, which may be closed by
+    /// now.
+    used: AtomicBool,
 }
 
 impl Peer {
@@ -172,6 +181,17 @@ impl Peer {
     /// What the program does for the desktop, if windowd started it.
     pub fn serves(&self) -> Option<Serves> {
         self.serves
+    }
+
+    /// The person uses a window of the program's.
+    pub fn note_use(&self) {
+        self.used.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the person has used a window of the program's since it
+    /// connected.
+    pub fn was_used(&self) -> bool {
+        self.used.load(Ordering::Relaxed)
     }
 
     /// The ID of the bundle the program is in its sandbox, which no
@@ -258,6 +278,7 @@ impl Clients {
             compositor: CompositorClientState::default(),
             serves,
             gone: AtomicBool::new(false),
+            used: AtomicBool::new(false),
         });
         let client = display.handle().insert_client(stream, peer.clone())?;
         self.connections.push(Connection { waited_on, client, peer });

@@ -3927,7 +3927,7 @@ mod held_tests;
 mod looking;
 #[cfg(test)]
 mod marks_tests;
-mod notifications;
+pub(crate) mod notifications;
 mod noting;
 mod playing;
 #[cfg(test)]

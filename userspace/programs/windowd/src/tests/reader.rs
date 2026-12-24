@@ -19,9 +19,10 @@ use std::sync::mpsc;
 use display::loan::reader::{Named, Speech, Typed as BrailleKey};
 use display_pattern::pattern;
 use input::abi::{
-    KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_KP0,
-    KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_SPACE, KEY_T, KEY_TAB, KEY_UP,
+    KEY_2, KEY_A, KEY_C, KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_EQUAL, KEY_ESC, KEY_INSERT, KEY_K,
+    KEY_KP0, KEY_KP6, KEY_KPDOT, KEY_KPMINUS, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_SPACE, KEY_T, KEY_TAB,
+    KEY_UP, KEY_Z,
 };
 use reading::says;
 use reading::tree::{Node, Role, Tree, Update};
@@ -492,6 +493,23 @@ fn with_no_reader_the_reader_key_is_a_key_like_any_other() {
 }
 
 #[test]
+fn the_windows_offered_after_a_snap_are_read_as_a_list_named_for_their_zone() {
+    let mut world = World::one_screen();
+    let (first, second) = (world.program(), world.program());
+    world.show(&first, SIZE, 7);
+    world.show(&second, SIZE, 8);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    world.chord(KEY_LEFTMETA, KEY_LEFT);
+    let told = world.reader_told(&reader);
+    assert_eq!(says_of_own(&mut own, told), ["left half", "window-test, 1 of 1"]);
+    // The list is the desktop's second node, after the desktop.
+    let list = own.node(2).map(|list| list.name.as_str());
+    assert_eq!(list, Some("Windows for the right half"));
+}
+
+#[test]
 fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     let mut world = World::one_screen();
     let first = world.program();
@@ -528,7 +546,77 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     // Down chooses the first line that can be chosen: a window that is
     // neither maximized nor minimized has nothing to restore.
     world.tap(KEY_DOWN);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 7"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 12"]);
+    // The menu a line opens is read as one of its own, and so is the way
+    // back.
+    for _ in 0..5 {
+        world.tap(KEY_DOWN);
+    }
+    says_of_own(&mut own, world.reader_told(&reader));
+    world.tap(KEY_RIGHT);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Desktop 1, 1 of 2, checked"]);
+    world.tap(KEY_LEFT);
+    assert_eq!(
+        says_of_own(&mut own, world.reader_told(&reader)),
+        ["Move to desktop, 7 of 12, collapsed"]
+    );
+    world.tap(KEY_K);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 12"]);
+}
+
+/// Takes what the reader was told of the desktop's own things into `own`,
+/// and returns what it says of them.
+fn says(world: &mut World, reader: &Program, own: &mut Tree) -> Vec<String> {
+    let told = world.reader_told(reader);
+    says_of_own(own, told)
+}
+
+#[test]
+fn the_zones_of_the_layouts_are_read_each_with_its_layout_and_its_digit() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says(&mut world, &reader, &mut own);
+    world.chord(KEY_LEFTMETA, KEY_Z);
+    let told = world.reader_told(&reader);
+    assert!(told.contains(&Told::Keyboard(0)), "{told:?}");
+    assert_eq!(says_of_own(&mut own, told), ["two halves, left, 1 of 11, 1"]);
+    assert_eq!(own.node(2).map(|list| list.name.as_str()), Some("Put it in a layout"));
+    world.tap(KEY_RIGHT);
+    assert_eq!(says(&mut world, &reader, &mut own), ["two halves, right, 2 of 11, 1"]);
+    // The digit of a layout, and then that of one of its zones.
+    world.tap(KEY_2);
+    let left = "two thirds and one third, left, 3 of 11, 1";
+    assert_eq!(says(&mut world, &reader, &mut own), [left]);
+    world.tap(KEY_ESC);
+    assert_eq!(says(&mut world, &reader, &mut own), Vec::<String>::new());
+    assert_eq!(own.focus(), None);
+}
+
+#[test]
+fn the_layouts_beside_a_window_s_menu_are_read_while_the_keys_are_among_them() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says(&mut world, &reader, &mut own);
+    world.chord(KEY_LEFTALT, KEY_SPACE);
+    for _ in 0..4 {
+        world.tap(KEY_DOWN);
+    }
+    says(&mut world, &reader, &mut own);
+    world.tap(KEY_DOWN);
+    let line = "Put it in a layout, 6 of 12";
+    assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
+    world.tap(KEY_RIGHT);
+    assert_eq!(says(&mut world, &reader, &mut own), ["two halves, left, 1 of 11, 1"]);
+    world.tap(KEY_RIGHT);
+    assert_eq!(says(&mut world, &reader, &mut own), ["two halves, right, 2 of 11, 1"]);
+    world.tap(KEY_ESC);
+    assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
 }
 
 #[test]
@@ -556,7 +644,10 @@ fn what_the_color_filter_s_key_did_is_said() {
     let settings = |text: &str| {
         let look = Looks { still: true, ..Looks::default() };
         let mut settings = Settings { look, ..Settings::default() };
-        assert_eq!(settings.lay("windowd.json", text), Vec::<String>::new());
+        assert_eq!(
+            settings.lay("windowd.json", text, settings_file::desktop::Whose::Person),
+            Vec::<String>::new()
+        );
         settings
     };
     let mut turn_colors = |world: &mut World| {
@@ -669,7 +760,7 @@ fn what_sticky_keys_and_mouse_keys_do_is_said() {
 }
 
 #[test]
-fn super_and_n_asks_the_reader_for_the_notifications_and_with_shift_closes_them() {
+fn super_shift_and_n_closes_the_notifications_and_the_reader_says_how_many() {
     let mut world = World::one_screen();
     let reader = world.reads();
     let mut own = Tree::default();
@@ -677,10 +768,6 @@ fn super_and_n_asks_the_reader_for_the_notifications_and_with_shift_closes_them(
     notify(&mut world, notice("Backup done"));
     notify(&mut world, notice("Backup started"));
     world.reader_told(&reader);
-    // The reader's own key for them, as if its key were held.
-    world.chord(KEY_LEFTMETA, KEY_N);
-    let told = world.reader_told(&reader);
-    assert!(told.contains(&Told::Key(KEY_N, false)), "{told:?}");
     let mut close = |world: &mut World| {
         world.key(KEY_LEFTMETA, true);
         world.chord(KEY_LEFTSHIFT, KEY_N);
@@ -957,6 +1044,22 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
 }
 
 #[test]
+fn a_card_is_said_with_the_keys_that_the_person_chose_for_it() {
+    for (keys, end) in [("Super+Alt+J", " Press Super Alt J to answer."), ("", " Do it.")] {
+        let mut world = World::one_screen();
+        let reader = world.reads();
+        let changed = format!(r#"{{"keys": {{"changed": {{"card": "{keys}"}}}}}}"#);
+        world.desktop.set(&super::laid::settings(&changed)).unwrap();
+        let mut own = Tree::default();
+        says_of_own(&mut own, world.reader_told(&reader));
+        let actionsd = Actionsd::on(&mut world);
+        actionsd.asks(&mut world, 1, false, change("Notes"));
+        let said = says_of_own(&mut own, world.reader_told(&reader));
+        assert!(said.len() == 1 && said[0].ends_with(end), "{said:?}");
+    }
+}
+
+#[test]
 fn a_card_is_said_as_it_appears_and_the_keys_on_it_are_read() {
     let mut world = World::one_screen();
     let reader = world.reads();
@@ -1026,6 +1129,21 @@ fn opening_the_details_of_a_card_does_not_say_it_again() {
     world.answers(Spot::Details);
     let said = says_of_own(&mut own, world.reader_told(&reader));
     assert!(said.iter().all(|said| !said.starts_with("AI client:")), "{said:?}");
+}
+
+#[test]
+fn an_ai_client_is_said_too_while_its_mark_is_on_desktopd_s_taskbar() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    let actionsd = Actionsd::on(&mut world);
+    let _desktopd = super::area::marked_taskbar(&mut world);
+    says_of_own(&mut own, world.reader_told(&reader));
+    actionsd.consent.client(1, "Assistant", "reading Notes").unwrap();
+    actionsd.catches_up(&mut world);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert_eq!(said, ["Assistant, an AI client, is acting."]);
+    assert!(world.desktop.status().is_empty());
 }
 
 #[test]

@@ -35,7 +35,9 @@ one of those is closed.
   moves the pointer to a place of the desktop, presses and releases
   buttons, turns a wheel and scrolls by distances as two fingers on a
   touchpad do. It also says what powers the machine and whether it
-  saves power, which the programs then hear. It is told of
+  saves power, which the programs then hear. It may ask how the screens'
+  frames came: how many were drawn, how many came late and how long the
+  longest took. It is told of
   each toplevel window by a number, with its app ID and title, of each
   window that closes and of the window that has the keyboard, each batch
   ending in `done`. The window server does the input through the calls a
@@ -53,7 +55,9 @@ one of those is closed.
   given, and not the windowd of the image. With `WINDOWD_TEST_DESKTOPD`
   in its environment it has desktopd too (ADR 1201), as only a screen
   session's window server has otherwise: no signal reaches a program of
-  a screen session, so a test ends desktopd at a console.
+  a screen session, so a test ends desktopd at a console. The variable is
+  `1` for the installed desktopd or holds the path of another, which the
+  speed gate brings (ADR 1050).
 - **Only the person's own programs are offered it.** A program in a
   bundle's sandbox is offered what any app is, and no way to press keys
   for the person.

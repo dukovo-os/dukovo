@@ -67,6 +67,7 @@ enum Prefs {
     Shade(Shade),
     Zone(String),
     Faces(Vec<Face>),
+    Ink(u32),
 }
 
 impl Commands for Prefs {
@@ -79,6 +80,7 @@ impl Commands for Prefs {
             Prefs::Shade(_) => "prefs.shade",
             Prefs::Zone(_) => "prefs.zone",
             Prefs::Faces(_) => "prefs.faces",
+            Prefs::Ink(_) => "prefs.ink",
         }
     }
 
@@ -97,6 +99,7 @@ impl Commands for Prefs {
             Prefs::Shade(_) => Text::message_in("prefs-shade", "prefs-shade = Color\n"),
             Prefs::Zone(_) => Text::message_in("prefs-zone", "prefs-zone = Time zone\n"),
             Prefs::Faces(_) => Text::message_in("prefs-faces", "prefs-faces = Text style\n"),
+            Prefs::Ink(_) => Text::message_in("prefs-ink", "prefs-ink = Ink\n"),
         })
     }
 }
@@ -155,6 +158,7 @@ enum Show {
     Frozen,
     Shade,
     ShadeRadios,
+    ShadeRow,
     Zone,
     ZoneLow,
     Faces,
@@ -190,6 +194,7 @@ impl Form {
             Show::Frozen => choice(self.lid, Prefs::Frozen).into_element(),
             Show::Shade => choice(self.shade, Prefs::Shade).into_element(),
             Show::ShadeRadios => choice(self.shade, Prefs::Shade).radio().into_element(),
+            Show::ShadeRow => choice(self.shade, Prefs::Shade).radio_row().into_element(),
             Show::Zone | Show::ZoneLow => choice(self.zone.clone(), Prefs::Zone)
                 .of(zones())
                 .label(|zone| Text::data(zone))
@@ -223,7 +228,7 @@ impl Component for Form {
             Prefs::Shade(shade) => self.shade = shade,
             Prefs::Zone(zone) => self.zone = zone,
             Prefs::Faces(faces) => self.faces = faces,
-            Prefs::Before | Prefs::After => {}
+            Prefs::Before | Prefs::After | Prefs::Ink(_) => {}
         }
     }
 
@@ -339,6 +344,27 @@ fn six_variants_are_a_combo_box_unless_radio_buttons_are_asked_for() {
     let mut app = showing(Show::ShadeRadios);
     app.expect(Role::RadioGroup, "Color");
     app.expect(Role::RadioButton, "Violet");
+}
+
+#[test]
+fn radio_buttons_side_by_side_go_on_in_a_row_below_and_the_arrows_go_through_them() {
+    let mut app = showing(Show::ShadeRow);
+    let place = |app: &mut TestApp, name| {
+        app.find(Role::RadioButton, name).place().expect("the radio button shows")
+    };
+    let (red, violet) = (place(&mut app, "Red"), place(&mut app, "Violet"));
+    assert_eq!(red[1], violet[1], "one row");
+    assert!(violet[0] > red[0]);
+
+    app.resize(170, 480);
+    let (red, violet) = (place(&mut app, "Red"), place(&mut app, "Violet"));
+    assert!(violet[1] >= red[1] + red[3], "{violet:?} is under {red:?}");
+    assert!(violet[0] + violet[2] <= 170);
+
+    tab_to_control(&mut app);
+    assert_eq!(focused(&mut app), "Green");
+    app.press("Right");
+    assert_eq!(ran().len(), 1);
 }
 
 #[test]
@@ -903,4 +929,49 @@ fn a_choice_knows_the_line_that_made_it() {
     for element in made {
         assert!(element.node.made.place().is_none_or(|made| made.line() == line), "{line}");
     }
+}
+
+impl SetsValue<u32> for Prefs {
+    fn with_value(self, value: u32) -> Prefs {
+        match self {
+            Prefs::Ink(_) => Prefs::Ink(value),
+            other => panic!("{other:?} has no ink"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inks(u32);
+
+impl Component for Inks {
+    type Command = Prefs;
+
+    fn view(&self) -> Element<Prefs> {
+        let inks = choice(self.0, Prefs::Ink)
+            .of([0, 1, 2])
+            .label(|ink| Text::verbatim(["Black", "Red", "Blue"][*ink as usize]))
+            .drawn(|_| crate::text(Text::verbatim("drawn words")).into_element());
+        col![button(Prefs::Before), inks, button(Prefs::After)].into_element()
+    }
+
+    fn run(&mut self, command: Prefs, _: &mut Cx<Inks>) {
+        if let Prefs::Ink(ink) = command {
+            self.0 = ink;
+        }
+    }
+}
+
+#[test]
+fn drawn_items_are_one_radio_group_and_one_stop_whose_arrows_choose() {
+    let mut app = TestApp::showing(Inks(1));
+    app.expect(Role::RadioGroup, "Ink");
+    assert!(app.find(Role::RadioButton, "Red").is_checked());
+    app.expect_none(Role::Label, "drawn words");
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "Red", "Tab lands on the chosen item");
+    app.press("Right");
+    assert_eq!(focused(&mut app), "Blue");
+    assert!(app.find(Role::RadioButton, "Blue").is_checked());
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
 }

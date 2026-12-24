@@ -312,7 +312,7 @@ mod tests {
         let mut stage = Stage::new(Dress::Bare, Look::default());
         let desk = stage.desk();
         let offer = |mime: &str| Offer {
-            contents: vec![Content { mime: mime.into(), bytes: vec![1] }],
+            contents: vec![Content { mime: mime.into(), bytes: [1].into() }],
             sensitive: false,
         };
         let before = desk.copies();

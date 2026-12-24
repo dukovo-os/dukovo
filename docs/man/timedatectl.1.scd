@@ -19,6 +19,8 @@ timedatectl - the clock, the time zone, and how timed keeps the time
 
 *timedatectl set-time* _time_
 
+*timedatectl set-ntp* _true_|_false_
+
 # DESCRIPTION
 
 timedatectl shows the clock and the time zone and sets them, with the
@@ -67,6 +69,10 @@ program.
 capability, and refuses while timed runs, which keeps the clock from
 the network: *service timed stop* first (*service*(8)). The clock takes
 no time before 1980 or from 2500.
+
+*set-ntp* _true_|_false_ has the clock set over the network or not: it
+enables or disables the service _timed_, which starts or stops now and
+at each boot (*service*(8)). It needs root.
 
 # EXIT STATUS
 

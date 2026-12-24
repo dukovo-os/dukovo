@@ -112,7 +112,7 @@ fn notifications(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "socket",
         "an app in a sandbox sends notifications and does not read them",
         "read 1",
-        "  notify-send: Copied",
+        "  org.example.nosy: Copied",
     ])?;
 
     vm.press_power_button()?;

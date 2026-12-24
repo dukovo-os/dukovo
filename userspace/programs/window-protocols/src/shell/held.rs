@@ -5,7 +5,7 @@
 //! the window server last said it. It is plain data, so a program that
 //! speaks to no window server has it too.
 
-use super::{ScreenId, state};
+use super::{CopyState, Layout, Progress, ScreenId, state};
 
 /// How the session is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,6 +17,32 @@ pub struct Session {
     /// The person signed in, and the window server did not start again
     /// in a session that went on.
     pub new: bool,
+    /// The session signs out: told before any window is asked to close,
+    /// whoever asked for it, and taken back when the sign-out is canceled.
+    pub signing_out: bool,
+}
+
+/// What a program copied last, as the desktop is told of it: never what
+/// is in it, and of a secret not even what it could be read as.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copy {
+    /// How it is.
+    pub state: CopyState,
+    /// Its number, which a request to read it names it by, or 0.
+    pub number: u32,
+    /// The ID of the launcher of the app that made it, or empty.
+    pub app: String,
+    /// What it can be read as, the bits of [`copied`](super::copied).
+    pub kinds: u32,
+}
+
+/// The place of the text cursor on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    /// Its corner.
+    pub at: (i32, i32),
+    /// Its size.
+    pub size: (u32, u32),
 }
 
 /// Where a surface lies, as its next commit has it.
@@ -57,6 +83,12 @@ pub struct Window {
     pub place: (i32, i32, u32, u32),
     /// A number that is larger the later it had the keyboard.
     pub used: u32,
+    /// The number of the windows laid side by side with it, or 0.
+    pub group: u32,
+    /// How far something of the window's is, of [`WHOLE`](super::WHOLE).
+    pub progress: (Progress, u32),
+    /// How much waits in its app, or 0.
+    pub badge: u32,
 }
 
 impl Window {
@@ -74,14 +106,26 @@ impl Window {
 }
 
 /// The desktops of a screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Desktops {
     /// The screen.
     pub screen: ScreenId,
-    /// How many it has.
-    pub count: u32,
-    /// The number of the one that shows, from 0.
+    /// The desktops in their order, each by the number that stays its own.
+    pub row: Vec<u32>,
+    /// The place in the row of the one that shows, from 0.
     pub shown: u32,
+    /// Whether the screen's windows lie as the desktop last arranged them.
+    pub arranged: bool,
+    /// The layouts that suit the screen.
+    pub layouts: Vec<Layout>,
+}
+
+impl Desktops {
+    /// How many there are.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        u32::try_from(self.row.len()).unwrap_or(u32::MAX)
+    }
 }
 
 /// The windows and the desktops, as of the last `done`.
@@ -91,4 +135,47 @@ pub struct List {
     pub windows: Vec<Window>,
     /// Each screen's desktops.
     pub desktops: Vec<Desktops>,
+}
+
+/// What a small picture on a surface is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureOf {
+    /// A window, by its number ([`Window::id`]).
+    Window(u64),
+    /// A desktop of the surface's screen, by its place in the row.
+    Desktop(u32),
+}
+
+/// A small picture that the window server draws on a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pictured {
+    /// What it is of.
+    pub of: PictureOf,
+    /// The box it is fitted into, on the surface: x, y, width, height.
+    pub place: (i32, i32, u32, u32),
+    /// How much of it covers what is under it, of [`WHOLE`](super::WHOLE).
+    pub strength: u32,
+}
+
+/// Where a window goes in a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The window's number.
+    pub window: u64,
+    /// The box it is fitted into, on the screen: x, y, width, height.
+    pub place: (i32, i32, u32, u32),
+    /// How much of it shows, of [`WHOLE`](super::WHOLE).
+    pub strength: u32,
+}
+
+/// What the window server told of a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneTold {
+    /// The windows are where the last commit had them.
+    Arrived,
+    /// The windows are back in their places.
+    Left,
+    /// The scene is over: its screen is gone, or the window server had to
+    /// show the windows themselves.
+    Closed,
 }

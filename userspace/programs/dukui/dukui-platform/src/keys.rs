@@ -142,7 +142,17 @@ impl KeyEvent {
         let Key::Other(keysym) = self.key else { return None };
         dead_of(keysym)
     }
+
+    /// Whether it is the Paste key, which some keyboards have and which the
+    /// desktop presses where the person picks one of their copies.
+    #[must_use]
+    pub fn pastes(&self) -> bool {
+        self.key == Key::Other(PASTE)
+    }
 }
+
+/// The keysym of the Paste key (`XF86XK_Paste` of XF86keysym.h).
+const PASTE: u32 = 0x1008_ff6d;
 
 /// The keysyms of the dead keys, as X11 numbers them (`XK_dead_grave` and
 /// the rest of keysymdef.h).
@@ -249,6 +259,13 @@ mod tests {
         assert_eq!(key(Key::Other(sym::KEY_dead_greek)).dead(), None);
         assert_eq!(key(Key::Character("´".into())).dead(), None);
         assert_eq!(key(Key::Named(Named::Space)).dead(), None);
+    }
+
+    #[test]
+    fn the_paste_key_is_none_of_the_others() {
+        assert!(key(Key::Other(PASTE)).pastes());
+        assert!(!key(Key::Other(PASTE - 1)).pastes());
+        assert!(!key(Key::Character("v".into())).pastes());
     }
 
     #[test]

@@ -948,13 +948,16 @@ fn a_reader_is_told_of_every_part_and_of_what_the_person_made_of_it() {
         ]),
     );
     rig.pass(SECOND);
-    let said = |rig: &Rig| rig.cards.reads().unwrap().said();
+    let said = |rig: &Rig| rig.cards.reads().unwrap().said(Some("Super+A"));
     assert_eq!(
         said(&rig),
         "AI client: Terminal (Remote). Use an app? Warning: You can't undo this. \
          Notes says: “Hello” End of quote. To: Bo. https://a.org/x. Notes. Mail. None of these. \
          Press Super A to answer."
     );
+    let end = |keys| rig.cards.reads().unwrap().said(keys);
+    assert!(end(Some("Super++")).ends_with(" None of these. Press Super Plus to answer."));
+    assert!(end(None).ends_with(" Mail. None of these."));
     let of = |rig: &Rig, what: fn(&What) -> bool| -> Vec<(String, What, Option<&str>)> {
         let pieces = rig.cards.reads().unwrap().pieces.into_iter();
         let pieces = pieces.filter(|piece| what(&piece.what));
@@ -997,4 +1000,25 @@ fn a_reader_is_told_why_a_card_that_was_not_read_cannot_be_allowed() {
     rig.key(KEY_HOME);
     rig.reads();
     assert_eq!(yes(&rig), None);
+}
+
+#[test]
+fn a_card_for_every_screen_comes_first_and_is_answered_on_whichever_the_pointer_is() {
+    let mut rig = Rig::new();
+    let other = (Rectangle::new((1380, 50).into(), (800, 600).into()), Zoom::ONE);
+    rig.cards.set_every(vec![rig.on, other]);
+    let waiting = rig.ask(1, simple());
+    let id = rig.cards.ask_at_once(rig.now, simple());
+    rig.pass(0);
+    assert_eq!(rig.told(), [(waiting, Told::Shown), (id, Told::Shown)]);
+    assert_eq!(rig.cards.over_elsewhere().count(), 1);
+    let at = rig.cards.over_elsewhere().next().unwrap().at;
+    // The same button, on the other screen's card.
+    let first = rig.cards.area().unwrap().loc;
+    let within = rig.middle(Spot::Button(NO)) - first.to_f64();
+    rig.beside();
+    rig.cards.point(&rig.dress, at.to_f64() + within);
+    rig.presses();
+    assert_eq!(rig.told(), [(id, answered(NO)), (waiting, Told::Shown)]);
+    assert_eq!(rig.cards.over_elsewhere().count(), 0);
 }

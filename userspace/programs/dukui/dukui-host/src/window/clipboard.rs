@@ -309,7 +309,7 @@ mod tests {
     }
 
     fn text(text: &str) -> Offer {
-        let content = Content { mime: "text/plain".into(), bytes: text.into() };
+        let content = Content { mime: "text/plain".into(), bytes: text.as_bytes().into() };
         Offer { contents: vec![content], sensitive: false }
     }
 

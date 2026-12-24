@@ -772,6 +772,22 @@ impl TestApp {
     /// its `range`, and when `command_state` refuses the command, naming
     /// the reason: no sender's command is run then.
     pub fn run<C: Commands>(&mut self, command: C) {
+        self.run_from(crate::Origin::Person, command);
+    }
+
+    /// As [`TestApp::run`], for a command that the app sends by itself, as
+    /// when another program told it something: a panel that opens from it is
+    /// not given the keyboard.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestApp::run`].
+    #[cfg(any(test, feature = "shell"))]
+    pub fn run_unasked<C: Commands>(&mut self, command: C) {
+        self.run_from(crate::Origin::App, command);
+    }
+
+    fn run_from<C: Commands>(&mut self, origin: crate::Origin, command: C) {
         self.start();
         let engine = self.engine_mut();
         let root = engine.host.shown().root();
@@ -799,7 +815,7 @@ impl TestApp {
                 );
             }
         }
-        engine.host.runtime_mut().send(to, Box::new(command), crate::Origin::Person);
+        engine.host.runtime_mut().send(to, Box::new(command), origin);
         self.show();
     }
 
@@ -1241,6 +1257,15 @@ impl TestWindow<'_> {
         self.app.settle();
     }
 
+    /// Gives it the keyboard, or takes the keyboard from it, as the person
+    /// does by going to another program's window and back.
+    pub fn set_focused(&mut self, focused: bool) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().push(Event::Focus { window, focused });
+        self.app.settle_work();
+    }
+
     fn set_hidden(&mut self, suspended: bool) {
         let scale = self.app.scale;
         let engine = self.app.engine_mut();
@@ -1266,7 +1291,7 @@ impl TestWindow<'_> {
     }
 
     /// Whether it stays above the other windows (`.keep_above`, or the
-    /// window menu's Keep Above).
+    /// window menu's Keep on top).
     #[must_use]
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();
@@ -1285,7 +1310,8 @@ impl TestWindow<'_> {
     /// to 1, if any.
     #[must_use]
     pub fn taskbar_progress(&self) -> Option<f64> {
-        self.app.engine().host.shown().taskbar_progress()
+        let engine = self.app.engine();
+        engine.host.platform().on_taskbar(engine.window()).0
     }
 
     /// The size limits and the shape it keeps, as the window server was

@@ -162,6 +162,18 @@ pub fn decimal_point() -> char {
     after.find(|sign| !sign.is_numeric()).unwrap_or('.')
 }
 
+/// `text` in the person's language, for what takes words and no [`Text`]: a
+/// copy of a time for the clipboard, or a part of one that shows on a line
+/// of its own. Words on a window are its [`Text`], which follows the
+/// language when that changes.
+#[must_use]
+pub fn in_words(text: &Text) -> String {
+    use crate::i18n::pieces;
+
+    let (translations, _) = pieces::current();
+    pieces::without_isolates(&translations.format(text))
+}
+
 /// `fraction` as a percentage, whole: `0.256` reads `26%`, with the sign
 /// where the person's language puts it.
 #[must_use]

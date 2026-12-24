@@ -44,7 +44,7 @@ pub(super) fn world_on(file: &Path, screens: &[Option<(u32, u32)>]) -> World {
 pub(super) fn world_under(file: &Path, screens: &[Option<(u32, u32)>], again: bool) -> World {
     let mut world = World::new(screens, false);
     let now = world.now();
-    world.desktop.keep_places(file.to_owned(), again.then_some(now));
+    world.desktop.keep_places(file.to_owned(), again.then_some(now), true);
     assert_eq!(world.desktop.said(), Vec::<String>::new());
     world
 }

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0727. A window snaps to a side of its screen or a part of one
 
-- Status: Accepted
+- Status: Accepted; thirds, six layouts and groups since [1216](1216-windows-snapped-side-by-side-are-a-group-in-six-layouts.md)
 - Date: 2026-11-28
 
 ## Context

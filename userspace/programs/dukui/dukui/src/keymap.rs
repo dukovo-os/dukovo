@@ -188,6 +188,11 @@ fn platform(named: written::Named) -> Named {
     }
 }
 
+/// The keys that `written` names, as `Super+E` does: none if it names none.
+pub(crate) fn read(written: &str) -> Option<Vec<Shortcut>> {
+    written::parse_sequence(written).ok()
+}
+
 /// How a shortcut reads in a menu, a tooltip and the palette: `Ctrl+Shift+S`.
 pub(crate) fn spelled(sequence: &[Shortcut]) -> String {
     sequence.iter().map(|chord| spell_chord(chord, "Ctrl")).collect::<Vec<_>>().join(" ")

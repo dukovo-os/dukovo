@@ -6,9 +6,9 @@
 //! A window with a key ([`crate::places`]) has its place kept, and one
 //! that shows with a key the table has a place for shows there: on the
 //! screen it was on, at the corner and size its frame had, filling what
-//! it filled. Its program is asked for that size and shape in the
-//! window's first configure, so that the first frame it draws is the
-//! one that shows.
+//! it filled, kept on top and on all desktops if it was. Its program is
+//! asked for that size and shape in the window's first configure, so that
+//! the first frame it draws is the one that shows.
 //!
 //! It shows on the desktop that shows, and never minimized: the person
 //! who starts a program looks for its window where they are. A screen
@@ -21,7 +21,9 @@
 //! under the one started in its place, is put back as it was: on the
 //! desktop it was on, whichever shows, and minimized if it was
 //! (ADR 0848). The person did not start its program again; the program
-//! found the desktop again.
+//! found the desktop again. Nor did they start what a sign-in does, their
+//! startup apps and what was open: where the desktops stayed as they were,
+//! a window of these is on its own desktop too ([`PutBack`]).
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::utils::{Logical, Point, Rectangle, Size};
@@ -32,15 +34,28 @@ use super::zones::Fills;
 use super::{Home, Restore, Screen, Windows, inside, tiled};
 use crate::places::{self, Key, Place};
 use crate::screens::layout;
+use crate::titlebar::TitleBar;
+
+/// How much of how it was a window that is known again is put back to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutBack {
+    /// To its place on the screen, on the desktop the person is on.
+    ToPlace,
+    /// To its desktop too, and it shows there: a sign-in started its
+    /// program.
+    ToDesk,
+    /// To its desktop, and minimized if it was: a window server was started
+    /// again under it.
+    Whole,
+}
 
 /// How a window that is known again shows.
 #[derive(Clone, Copy, Debug)]
 pub struct Known<'a> {
     /// Where it was.
     pub place: &'a Place,
-    /// Whether it is put back as it was, on its desktop and minimized
-    /// if it was, and not where the person is.
-    pub back: bool,
+    /// How much of that it is put back to.
+    pub back: PutBack,
 }
 
 impl Windows {
@@ -70,12 +85,14 @@ impl Windows {
 
     /// The desktop a window that is known again as `known` says is on,
     /// on the screen named `on`: the one it was on for a window that is
-    /// put back on its own screen, or the nearest the screen has, and
-    /// the one that shows for any other.
+    /// put back to that on its own screen, or the nearest the screen has,
+    /// and the one that shows for any other.
     pub(super) fn desk_for(&self, known: Option<Known<'_>>, on: &str) -> usize {
         let row = self.row(on);
         match known {
-            Some(Known { place, back: true }) if place.screen == on => row.nearest(place.desk),
+            Some(Known { place, back }) if back != PutBack::ToPlace && place.screen == on => {
+                row.nearest(place.desk)
+            }
             _ => row.shown(),
         }
     }
@@ -145,6 +162,7 @@ impl Windows {
             Fills::Zone(zone) if shape == Shape::Normal => {
                 self.snap_on(index, screen, zone);
                 self.framed[index].restore = before;
+                self.restore_group(index, place.group);
             }
             Fills::Zone(_) | Fills::Nothing | Fills::Screen => {}
         }
@@ -201,6 +219,9 @@ impl Windows {
                 frame: frame.map(Into::into),
                 fills,
                 minimized: framed.minimized,
+                group: self.kept_group(&framed.window),
+                above: TitleBar::of(&framed.window).above_by_person(),
+                everywhere: framed.everywhere(),
             };
             placed.push((key, Some(place)));
         }

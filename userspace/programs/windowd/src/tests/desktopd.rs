@@ -8,7 +8,8 @@
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use input::abi::{KEY_A, KEY_LEFTMETA, KEY_X};
+use display::screen_link::Says;
+use input::abi::{KEY_A, KEY_ENTER, KEY_ESC, KEY_LEFTMETA, KEY_UP, KEY_X};
 use window_protocols::client::{
     Shell, ShellKeys, ShellList, ShellPressed, ShellSession, ShellTold as Told, ShellWindow,
     ShellWindows,
@@ -29,7 +30,7 @@ const GLOBAL: &str = "dukovo_shell_manager_v1";
 /// desktopd, as a test program speaks for it.
 pub(super) struct Desktopd {
     pub(super) program: Program,
-    pub(super) shell: Shell,
+    pub(super) shell: Arc<Shell>,
     pub(super) windows: ShellWindows,
     pub(super) keys: ShellKeys,
 }
@@ -98,8 +99,10 @@ impl Desktopd {
         self.keys.pressed()
     }
 
-    /// The serial of a key of its own that the person presses.
+    /// The serial of a key of its own that the person presses. The keys it
+    /// was sent before are passed over.
     pub(super) fn serial(&self, world: &mut World) -> u32 {
+        self.pressed(world);
         chord(world, &[KEY_LEFTMETA], KEY_X);
         let pressed = self.pressed(world);
         assert_eq!(pressed.iter().map(|pressed| pressed.key).collect::<Vec<_>>(), [Key::OrbMenu]);
@@ -189,7 +192,8 @@ fn the_session_is_told_at_once_and_when_it_changes() {
     let mut world = World::one_screen();
     world.desktop.session_is_new(true);
     let desktopd = Desktopd::on(&mut world);
-    let session = |locked, new| Told::Session(ShellSession { locked, front: true, new });
+    let session =
+        |locked, new| Told::Session(ShellSession { locked, front: true, new, signing_out: false });
     assert_eq!(desktopd.told(&mut world), [session(false, true)]);
     let now = world.now();
     world.desktop.lock(true, now);
@@ -201,6 +205,56 @@ fn the_session_is_told_at_once_and_when_it_changes() {
     world.settle();
     let desktopd = Desktopd::on(&mut world);
     assert_eq!(desktopd.told(&mut world), [session(false, false)]);
+}
+
+/// Whether desktopd was last told that the session signs out, if it was
+/// told of the session.
+fn signs_out(desktopd: &Desktopd, world: &mut World) -> Option<bool> {
+    let told = desktopd.told(world).into_iter().rev();
+    let mut told = told.filter_map(|told| match told {
+        Told::Session(session) => Some(session.signing_out),
+        _ => None,
+    });
+    told.next()
+}
+
+#[test]
+fn a_sign_out_is_told_whoever_asked_for_it_and_taken_back_when_it_is_canceled() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(false));
+    // The person cancels it on the sheet.
+    let now = world.now();
+    world.desktop.sign_out(now, false);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(true));
+    world.desktop.sign_out_step(now + MINUTE_NS);
+    assert_eq!(signs_out(&desktopd, &mut world), None, "the sheet shows and it goes on");
+    world.tap(KEY_ESC);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(false));
+    // The lock ends it, and one that is forced ends with the session.
+    let now = world.now();
+    world.desktop.sign_out(now, false);
+    world.desktop.lock(true, now);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(false));
+    world.desktop.sign_out(now, true);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(true));
+}
+
+#[test]
+fn a_sign_out_goes_on_once_the_person_signs_out_all_the_same() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    let now = world.now();
+    world.desktop.sign_out(now, false);
+    world.desktop.sign_out_step(now + MINUTE_NS);
+    world.tap(KEY_UP);
+    world.tap(KEY_ENTER);
+    assert_eq!(world.desktop.take_says(), [Says::SignOutHeld, Says::SignOutReady]);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(true));
+    world.desktop.lock(true, now);
+    assert_eq!(signs_out(&desktopd, &mut world), Some(true));
 }
 
 #[test]
@@ -258,7 +312,10 @@ fn a_desktopd_that_was_started_owes_its_first_word_until_it_binds_its_manager() 
     assert_eq!(world.desktop.desktopd_owes_since(), None);
     // One that lets its manager go and stays is as good as one that hangs.
     drop(shell);
-    world.ask(&program, |client| client.caught_up().unwrap());
+    world.ask(&program, |client| {
+        client.is_the_desktop_no_more();
+        client.caught_up().unwrap();
+    });
     assert!(world.desktop.desktopd_owes_since().is_some());
 }
 

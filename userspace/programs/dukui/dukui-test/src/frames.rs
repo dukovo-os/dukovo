@@ -372,6 +372,8 @@ impl FramesWindow {
                 }
                 Vec::new()
             }
+            // The window of this mode copies nothing.
+            Told::Secret => Vec::new(),
             Told::Timeline => self.timeline(),
             Told::Quit => {
                 let mut said = self.timeline();

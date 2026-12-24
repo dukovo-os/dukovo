@@ -17,7 +17,11 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle upgrade-manifest* [_folder_ | _file_]
 
-*bundle key*
+*bundle key* [*--json*]
+
+*bundle key copy* _file_
+
+*bundle key use* _file_ [*--replace*]
 
 *bundle key rollover* *--id* _id_ *--from* _old-secret-key-file_ *--to* _new-public-key_ [*--add-to* _file_]
 
@@ -79,9 +83,11 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle develop --add-key* [*--from* _name_]
 
-*bundle develop --keys*
+*bundle develop --keys* [*--json*]
 
 *bundle develop --remove-key* _key_
+
+*bundle develop --allow* *on* | *off*
 
 *bundle data* _app_ [*--change* | *--snapshot* _name_] *--* _command_ [_argument_...]
 
@@ -159,7 +165,20 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 *key*
 	Prints your developer key, a minisign public key (*RW* and 54 more
 	characters), making the key first if you have none. The developer
-	key signs your own builds; *bundle new* makes it the first time.
+	key signs your own builds; *bundle new* makes it the first time. An app
+	you published is updated only with the key that signed it, so keep a
+	copy of it somewhere else.
+
+*key copy* _file_
+	Writes a copy of your developer key to _file_, which must not be there,
+	locked with a password. It asks for the password twice at a terminal,
+	and otherwise reads it as a line from standard input.
+
+*key use* _file_ [*--replace*]
+	Takes the key in _file_, a minisign secret key or a copy that *key copy*
+	or *dukovo key copy* wrote, as your developer key, and asks for its
+	password if it has one. In place of another key you have it is taken
+	only with *--replace*, which keeps the other beside it.
 
 *key rollover* *--id* _id_ *--from* _old-secret-key-file_ *--to* _new-public-key_ [*--add-to* _file_]
 	Writes a link of the file _rollover_, with which a bundle moves its
@@ -649,8 +668,13 @@ removes one, which ends the running apps it signed, though not a command
 that runs with your access. You may add 16 keys, and run 64 apps from
 folders.
 
-An administrator turns all of this off for everyone (*bundled*(8), APPS IN
-FOLDERS), and a managed account may do it where it may install.
+An administrator turns all of this off for everyone with *elevate bundle
+develop --allow off* (*bundled*(8), APPS IN FOLDERS), and on again with
+*on*. What runs goes on until it ends. A managed account may run apps from
+folders where it may install.
+
+*System*, *For developers* in *settings*(1) shows your key, the other
+computers and the apps, and does what these commands do.
 
 # FOLDERS
 
@@ -878,7 +902,23 @@ real path:
   _~/documents_, read-only or not as given, each made if it is not
   there;
 - *files.home*: all of your home, which holds the data of no other app
-  (APPS' DATA);
+  (APPS' DATA). What the desktop starts commands from and goes by is there
+  to read alone: _~/.config/desktop.json_, _~/.config/windowd.json_,
+  _~/.local/share/launchers_, _~/.local/state/desktopd_ and
+  _~/.local/state/windowd_, by any path the program has to them (ADR 1214).
+  The two files are those of the program's start, whatever *settings*(1)
+  writes since. A name there that has nothing yet is an empty device, as
+  are the names beside the two files that their writers use: the lock's,
+  such as _.windowd.json.lock_, and the new version's. A link on the way
+  that leads to a folder the program is not given, as from _~/.config_ to
+  one in _/shared_, is an empty device too.
+  One of these files that has a second name elsewhere in your home (*ln*(1))
+  gets a file of its own before the program starts, with the same text, so
+  that the program does not write it by the other name; if it cannot, as on
+  a full disk, *bundle* says so. The folders on the way to them, such as
+  _~/.config_, cannot be renamed or removed. Your shell's start-up files
+  are as any other of yours, so the program can change what starts with
+  your terminal;
 - *files.volumes*: _/volumes_, the drives you plug in;
 - *files.shared*: the folders of _/shared_ it names;
 - *files.app-data*: the data folders of the other apps it names, to
@@ -1332,6 +1372,33 @@ bundle you can run, by ID and then yours before everyone's:
 	*null* for a bundle that is installed, or, for an app that runs from
 	its developer's folder (DEVELOPING), an object: *folder*, its path, and
 	*there*, *false* when that folder is gone.
+
+*bundle key --json* is your developer key, and makes none. Of a person who
+has none each member is *null*:
+
+*key*
+	Its public half.
+
+*path*
+	Where its secret half is.
+
+*since*
+	When it came to this computer.
+
+*copied*
+	When a copy of it was last written, or *null* when none was. A copy
+	made in another way is not known.
+
+*bundle develop --keys --json* has *allowed*, whether apps run from folders
+on this computer, and *keys*, a list with an object for each key that may
+sign such apps of yours, this computer's own first:
+
+*key*
+	The public key.
+
+*from*, *added*
+	What the computer it is of was called, and when it was added, or *null*
+	for this computer's own.
 
 *bundle info* _id_ *--json* is one bundle's facts, as the sheet shows them:
 

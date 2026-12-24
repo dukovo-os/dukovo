@@ -1213,6 +1213,8 @@ fn a_mount_whose_disk_is_gone_unmounts_though_its_sync_fails() {
     assert_eq!(vfs.unmount(&K, &root, "stick"), Err(Error::Io));
     assert_eq!(vfs.lose(|source| source == "sdb"), 0);
     assert_eq!(vfs.lose(|source| source == "sdb1"), 1);
+    // It held nothing that the disk had not seen.
+    vfs.mounts(|mount| assert!(!mount.is_cut_short()));
     vfs.unmount(&K, &root, "stick").unwrap();
     assert_eq!(vfs.lose(|source| source == "sdb1"), 0);
     vfs.remove(&K, &root, "stick").unwrap();
@@ -1267,6 +1269,18 @@ fn powering_off_syncs_changes_the_writeback_thread_leaves_for_later() {
     vfs.sync_all().unwrap();
     assert_eq!(waiting.syncs.load(Ordering::Relaxed), 1);
     vfs.unmount(&K, &root, "data").unwrap();
+}
+
+#[test]
+fn a_mount_is_cut_short_once_its_disk_is_gone_with_changes_it_never_saw() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "stick", DIR).unwrap();
+    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let mount = vfs.mount(&K, &root, "stick", waiting, "sdb1", false).unwrap();
+    assert!(!mount.is_cut_short());
+    vfs.lose(|source| source == "sdb1");
+    assert!(mount.is_cut_short());
 }
 
 #[test]
@@ -3424,6 +3438,43 @@ fn a_file_read_only_in_a_view_gets_no_name_where_the_view_writes() {
     // Its owner links it where nothing holds it to reading.
     vfs.link(&ALICE, &root, "settings/desktop", &ALICE, &root, "scratch/mine", false).unwrap();
     assert_eq!(vfs.stat(&K, &root, "settings/desktop").unwrap().links, 2);
+}
+
+/// Nothing is moved into, out of or over what a view shows for reading
+/// alone, though one filesystem holds both sides.
+#[test]
+fn a_rename_needs_both_places_of_a_view_to_take_writes() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for folder in ["launchers", "launchers/kept", "scratch", "scratch/folder"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    write(&vfs, &root, "launchers/editor", b"hers").unwrap();
+    write(&vfs, &root, "scratch/mine", b"new").unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach(&view, "launchers", &place("launchers"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "scratch", &place("scratch"), &ALICE, RW).unwrap();
+    for (from, to) in [
+        ("scratch/mine", "launchers/new"),
+        ("scratch/mine", "launchers/editor"),
+        ("scratch/mine", "launchers/kept/new"),
+        ("scratch/folder", "launchers/folder"),
+        ("scratch/folder", "launchers/kept"),
+        ("launchers/editor", "scratch/theirs"),
+        ("launchers/editor", "launchers/other"),
+    ] {
+        assert_eq!(
+            vfs.rename(&ALICE, &view, from, &ALICE, &view, to),
+            Err(Error::ReadOnly),
+            "{from} to {to}"
+        );
+    }
+    assert_eq!(read_all(&vfs.resolve(&K, &root, "launchers/editor").unwrap().node), b"hers");
+    assert!(vfs.resolve(&K, &root, "launchers/new").is_err());
+    // Where the view writes, and outside of it, a rename goes on as before.
+    vfs.rename(&ALICE, &view, "scratch/mine", &ALICE, &view, "scratch/folder/mine").unwrap();
+    vfs.rename(&ALICE, &root, "scratch/folder/mine", &ALICE, &root, "launchers/new").unwrap();
 }
 
 /// An access list's attribute value, from (tag, perm, id) entries.
@@ -5591,6 +5642,73 @@ mod view_stack {
         assert_eq!(vfs.remount(&view, "again", true), Ok(()));
         vfs.remount(&view, "kept", false).unwrap();
         assert_eq!(writable(&vfs, &view, "kept/note"), Ok(()));
+    }
+
+    /// The folders made on the way to an attachment show directories of the
+    /// place above them, and a remount of that place is theirs too.
+    #[test]
+    fn a_remount_holds_for_the_folders_on_the_way_to_an_attachment() {
+        let vfs = world();
+        let view = container(&vfs);
+        let (rootfs, hosts) = (place(&vfs, "rootfs"), place(&vfs, "hosts"));
+        vfs.attach(&view, "etc/hosts", &hosts, &ALICE, RW).unwrap();
+        vfs.attach(&view, "again", &rootfs, &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "again/u/l/hosts", &hosts, &ALICE, RW).unwrap();
+        let makes = |view: &Location, path: &str| {
+            vfs.make_directory(&ALICE, view, path, super::DIR)?;
+            vfs.remove(&ALICE, view, path)
+        };
+        let places = [
+            (".", ["new", "etc/new", "etc/../new"], "again/u/l/new", "etc/hosts"),
+            ("again", ["again/new", "again/u/new", "again/u/l/new"], "etc/new", "again/u/l/hosts"),
+        ];
+        for (at, inside, beside, attached) in places {
+            vfs.remount(&view, at, true).unwrap();
+            let copy = vfs.copy_view(&view, false, 2, 0).unwrap();
+            for view in [&view, &copy] {
+                for path in inside {
+                    assert_eq!(makes(view, path), Err(Error::ReadOnly), "{path}");
+                }
+                // What is attached there, or elsewhere, has its own.
+                assert_eq!(makes(view, beside), Ok(()), "{beside}");
+                assert_eq!(writable(&vfs, view, attached), Ok(()), "{attached}");
+            }
+            vfs.remount(&view, at, false).unwrap();
+            for path in inside {
+                assert_eq!(makes(&view, path), Ok(()), "{path}");
+            }
+        }
+        // One attached for reading alone starts so, and a remount lifts it.
+        vfs.attach(&view, "sealed", &rootfs, &ALICE, RO).unwrap();
+        vfs.attach_over(&view, "sealed/u/l/hosts", &hosts, &ALICE, RW).unwrap();
+        for (read_only, expected) in [(true, Err(Error::ReadOnly)), (false, Ok(()))] {
+            for path in ["sealed/new", "sealed/u/new", "sealed/u/l/new"] {
+                assert_eq!(makes(&view, path), expected, "{path}");
+            }
+            assert_eq!(writable(&vfs, &view, "sealed/u/l/hosts"), Ok(()));
+            if read_only {
+                vfs.remount(&view, "sealed", false).unwrap();
+            }
+        }
+    }
+
+    /// A view attached for reading alone shows the directories under its
+    /// folders so too, to a change of their owner, mode or times.
+    #[test]
+    fn a_folder_reached_for_reading_alone_shows_its_directory_so() {
+        let vfs = world();
+        let view = container(&vfs);
+        vfs.attach(&view, "etc/hosts", &place(&vfs, "hosts"), &ALICE, RW).unwrap();
+        vfs.attach_under(&view, "newroot", &place(&vfs, "newroot"), &ALICE, RW).unwrap();
+        let new = place_in(&vfs, &view, "newroot");
+        let pivoted = vfs.pivot_root(&view, &new, "old", false, 7, 3).unwrap();
+        let shown = |path| place_in(&vfs, &pivoted, path).under().unwrap().writable();
+        for (read_only, expected) in [(false, Ok(())), (true, Err(Error::ReadOnly))] {
+            vfs.remount(&pivoted, "old", read_only).unwrap();
+            assert_eq!(shown("old"), expected);
+            assert_eq!(shown("old/etc"), expected);
+            assert_eq!(shown("."), Ok(()));
+        }
     }
 
     #[test]
