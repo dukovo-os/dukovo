@@ -49,6 +49,7 @@ pub(super) fn of(row: &Row, note: &Note, common: &Common) -> Element<WorkCommand
         };
         lines.push(text(count).caption().into_element());
     }
+    let lines = lines.into_iter().enumerate().map(|(at, line)| line.key(at));
     let lines = col(lines).spacing(Space::Tight);
     let lines = col![lines, check(row)].spacing(Space::Label).min_width(LINES);
     let graph = (!note.speed.shares().is_empty()).then(|| graph(&note.speed));

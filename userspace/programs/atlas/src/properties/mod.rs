@@ -93,13 +93,8 @@ enum Sum {
     Idle,
     /// It is counted, this share of it so far.
     Counting(f64),
-    /// It is this, and whether the clipboard holds the same.
-    Done {
-        /// The SHA-256.
-        sum: String,
-        /// Whether what was copied before is this sum.
-        copied: bool,
-    },
+    /// The SHA-256 is this.
+    Done(String),
     /// The file could not be read.
     Failed(Text),
 }
@@ -148,6 +143,8 @@ pub struct Properties {
     /// The folders that [`Properties::inside`] was counted for.
     counted: Vec<file_work::plan::Seen>,
     sum: Sum,
+    /// The sum that was on the clipboard as this one was asked for.
+    copied: Option<String>,
     detailed: bool,
     /// Whether changes to a folder's rights go to all in it too.
     everything_inside: bool,
@@ -324,6 +321,7 @@ impl Properties {
             inside: None,
             counted: Vec::new(),
             sum: Sum::Idle,
+            copied: None,
             detailed: false,
             everything_inside: false,
             work: work::Work::default(),
@@ -572,13 +570,13 @@ impl Component for Properties {
                     self.sum = Sum::Counting(share as f64 / 1000.0);
                 }
             }
-            PropertiesCommand::Summed(done) => self.summed(done, cx),
+            PropertiesCommand::Summed(done) => self.summed(done),
             PropertiesCommand::CopySum => {
-                if let Sum::Done { sum, .. } = &self.sum {
+                if let Sum::Done(sum) = &self.sum {
                     cx.copy(ClipboardData::text(sum.clone()));
                 }
             }
-            PropertiesCommand::Pasted(pasted) => self.compare(pasted),
+            PropertiesCommand::Pasted(pasted) => self.was_copied(pasted),
             PropertiesCommand::Counted(inside) => self.inside = Some(inside),
             PropertiesCommand::Forget => self.forget(cx),
             PropertiesCommand::Forgot(done) => {

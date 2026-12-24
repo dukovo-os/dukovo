@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use dukui::access::Role;
+use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use file_kit::work::Docd;
@@ -312,6 +313,20 @@ fn the_checksum_is_counted_when_asked() {
     app.settle();
     said_somewhere(&mut app, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     app.expect(Role::Button, "Copy");
+    app.expect_none(Role::Label, "The same as the one you copied");
+}
+
+#[test]
+fn a_checksum_that_was_copied_before_is_compared() {
+    let scratch = Scratch::new();
+    scratch.write("docs/abc", "abc");
+    let of = Of::Folder(scratch.path("docs/abc"));
+    let mut app = window(&scratch, of, &no_docd(&scratch));
+    let sum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  abc";
+    app.set_clipboard(&ClipboardData::text(sum));
+    app.click(Role::Button, "Count it");
+    app.settle();
+    app.expect(Role::Label, "The same as the one you copied");
 }
 
 #[test]

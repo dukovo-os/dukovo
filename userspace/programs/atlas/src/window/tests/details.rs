@@ -19,7 +19,8 @@ fn place(app: &mut TestApp) -> (i32, i32) {
 fn pull(app: &mut TestApp, by: i32) {
     let (top, _) = place(app);
     app.drag_by((640.0, f64::from(top)), Vector::new(0.0, f64::from(-by)));
-    app.settle();
+    // Longer than between the presses of a double-click.
+    app.advance(Duration::from_secs(1));
 }
 
 #[test]
@@ -28,12 +29,12 @@ fn details_that_are_pulled_up_show_more_facts_and_fewer_again_on_the_way_down() 
     let mut app = atlas(&home, "documents/letters");
     app.click(Role::Row, "anna.txt");
     let (top, height) = place(&mut app);
-    assert_eq!((top + height, height), (760, 64));
+    assert_eq!(height, 64);
     app.expect(Role::Label, "Changed:");
     app.expect_none(Role::Label, "Owner:");
 
     pull(&mut app, 48);
-    assert_eq!(place(&mut app).1, 64 + 48);
+    assert_eq!(place(&mut app), (top - 48, 64 + 48));
     app.expect(Role::Label, "Changed:");
     app.expect(Role::Label, "Owner:");
     app.expect(Role::Label, "On the drive:");

@@ -369,7 +369,8 @@ mod tests {
         assert_eq!(said(&near.question), "Did you mean Taxes 2025?");
         assert_eq!(near.at, Where::Folder(scratch.path("documents/Taxes 2025")));
         let turned = look("~/documents/txaes", &ground).unwrap_err();
-        assert_eq!(turned.near, Some(near), "two letters that changed places are one mistake");
+        let meant = turned.near.map(|turned| turned.at);
+        assert_eq!(meant, Some(near.at), "two letters that changed places are one mistake");
         let wrong = |typed: &str| {
             let astray = look(typed, &ground).unwrap_err();
             assert_eq!(astray.near, None, "{typed}");

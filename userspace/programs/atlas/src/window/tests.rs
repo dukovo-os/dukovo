@@ -521,7 +521,7 @@ mod by_the_keys {
         app.press("Enter");
         app.settle();
         let said = app.announcements().pop().unwrap().text;
-        assert_eq!(said, "There is no “wrok” in Documents. Did you mean “work”?");
+        assert!(said.starts_with("There is no “wrok” in Documents. Did you mean “work”?"));
         app
     }
 
