@@ -300,16 +300,40 @@ fn scrolled(before: &Rows, after: &Rows, old_row: usize) -> usize {
     (0..=old_row).find(|by| kept(*by)).unwrap_or(0)
 }
 
+/// The places of the first and the last character in which the row `new` is
+/// not as the row `old` in its place was.
+fn changed(old: &str, new: &[char]) -> Option<(usize, usize)> {
+    let old: Vec<char> = old.chars().collect();
+    let differs = |at: &usize| old.get(*at).unwrap_or(&' ') != new.get(*at).unwrap_or(&' ');
+    let first = (0..new.len()).find(differs)?;
+    Some((first, (first..new.len()).rev().find(differs).unwrap_or(first)))
+}
+
+/// The characters `text` without the blanks they end in, if any is left.
+fn seen(text: &[char]) -> Option<String> {
+    let text: String = text.iter().collect();
+    Some(text.trim_end().to_owned()).filter(|text| !text.trim().is_empty())
+}
+
 /// What of the row `new` is not as the row `old` in its place was, and
 /// the place of its first character in the row: from the first
 /// character that differs to the last, or nothing when that is blank.
 fn new_text(old: &str, new: &str) -> Option<(usize, String)> {
-    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
-    let differs = |at: &usize| old.get(*at).unwrap_or(&' ') != new.get(*at).unwrap_or(&' ');
-    let first = (0..new.len()).find(differs)?;
-    let last = (first..new.len()).rev().find(differs).unwrap_or(first);
-    let text: String = new[first..=last].iter().collect();
-    Some((first, text.trim_end().to_owned())).filter(|(_, text)| !text.trim().is_empty())
+    let new: Vec<char> = new.chars().collect();
+    let (first, last) = changed(old, &new)?;
+    Some((first, seen(&new[first..=last])?))
+}
+
+/// What of the row `new` is not as the row `old` in its place was, in
+/// whole words: of two lines that have nothing to do with each other, some
+/// characters are the same by chance.
+fn new_words(old: &str, new: &str) -> Option<String> {
+    let new: Vec<char> = new.chars().collect();
+    let (first, last) = changed(old, &new)?;
+    seen(&new[first..=last])?;
+    let from = new[..first].iter().rposition(|c| *c == ' ').map_or(0, |blank| blank + 1);
+    let to = new[last..].iter().position(|c| *c == ' ').map_or(new.len(), |blank| last + blank);
+    seen(&new[from..to])
 }
 
 /// How many characters the row `line` has, without the blanks it ends
@@ -371,6 +395,12 @@ fn line_ends(after: &Rows, down: usize) -> String {
 /// last line has no end when it is on the cursor's row, where the
 /// program may go on writing.
 ///
+/// What was written on the cursor's row before ends first, too, when
+/// what is new begins above that row, or the cursor left the row and
+/// its text is gone: the screen was cleared, or the program draws
+/// where it likes. No other text goes on with that line, and so the
+/// words of the other rows are told whole ([`new_words`]).
+///
 /// Rows that moved up as the screen scrolled are not new
 /// ([`scrolled`]). A screen of another size shows what it held laid
 /// out anew, of which nothing is new. The blanks of the cursor's row
@@ -385,25 +415,34 @@ pub fn wrote(before: &Rows, after: &Rows) -> String {
     let by = scrolled(before, after, old_row);
     // The row of `after` that the cursor was on.
     let was_on = old_row - by;
+    // Whether the line that was on it goes on, or stands there as it ended.
+    let line = before.lines.get(old_row).map_or("", String::as_str);
+    let goes_on =
+        after.caret.0 == was_on || after.lines.get(was_on).is_some_and(|now| now.starts_with(line));
     let news = after.lines.iter().enumerate().map(|(row, new)| {
-        let text = new_text(before.lines.get(row + by).map_or("", String::as_str), new);
-        if row == was_on {
-            return with_blanks(before, after, old_row, was_on, text);
+        let old = before.lines.get(row + by).map_or("", String::as_str);
+        if goes_on && row == was_on {
+            return with_blanks(before, after, old_row, was_on, new_text(old, new));
         }
         // On another row the cursor stands past what was just written
         // there by the blanks written after it, as a prompt's.
         let past = if row == after.caret.0 { after.caret.1.saturating_sub(length(new)) } else { 0 };
-        text.map(|(_, text)| format!("{text}{}", " ".repeat(past)))
+        new_words(old, new).map(|text| format!("{text}{}", " ".repeat(past)))
     });
     let news: Vec<Option<String>> = news.collect();
     let Some(first) = news.iter().position(Option::is_some) else {
+        if !goes_on {
+            return "\n".to_owned();
+        }
         return line_ends(after, (after.caret.0 + by).saturating_sub(old_row));
     };
     let last = news.iter().rposition(Option::is_some).unwrap_or(first);
-    let from = first.min(was_on);
+    let continues = goes_on && first >= was_on;
+    let from = if continues { was_on } else { first };
     let rows: Vec<&str> =
         news[from..=last].iter().map(|new| new.as_deref().unwrap_or("")).collect();
-    let mut text = rows.join("\n");
+    let mut text = if continues { String::new() } else { "\n".to_owned() };
+    text += &rows.join("\n");
     if last != after.caret.0 {
         text.push('\n');
     }
@@ -642,11 +681,11 @@ mod tests {
         // More was written than the screen holds: what shows is new,
         // but for a prompt where one stood.
         let after = sheet(&["x", "y", "$ "], (2, 2));
-        assert_eq!(wrote(&before, &after), "x\ny\n");
+        assert_eq!(wrote(&before, &after), "\nx\ny\n");
         // An empty row under the cursor tells nothing of a scroll.
         let before = sheet(&["one", "two", ""], (2, 0));
         assert_eq!(wrote(&before, &sheet(&["one", "two", "x"], (2, 1))), "x");
-        assert_eq!(wrote(&before, &sheet(&["tick", "two", ""], (2, 0))), "tick\n");
+        assert_eq!(wrote(&before, &sheet(&["tick", "two", ""], (2, 0))), "\ntick\n");
     }
 
     #[test]
@@ -655,7 +694,7 @@ mod tests {
         // status in its last, with the cursor between them.
         let before = sheet(&["12:00 notes", "one", "", "saved"], (1, 3));
         let after = sheet(&["12:01 notes", "one", "", "saved"], (1, 3));
-        assert_eq!(wrote(&before, &after), "1\n");
+        assert_eq!(wrote(&before, &after), "\n12:01\n");
         let after = sheet(&["12:00 notes", "one", "", "3 lines"], (1, 3));
         assert_eq!(wrote(&before, &after), "\n\n3 lines\n");
         // A cursor that moved down, with nothing written.
@@ -676,9 +715,34 @@ mod tests {
     fn a_screen_that_was_cleared_says_what_is_on_it_now() {
         let before = sheet(&["one", "two", "$ clear"], (2, 7));
         let after = sheet(&["$ ", "", ""], (0, 2));
-        assert_eq!(wrote(&before, &after), "$ ");
+        assert_eq!(wrote(&before, &after), "\n$ ");
         let after = sheet(&["Files", "> a.txt", "  b.txt"], (1, 0));
-        assert_eq!(wrote(&before, &after), "Files\n> a.txt\n  b.txt\n");
+        assert_eq!(wrote(&before, &after), "\nFiles\n> a.txt\n  b.txt\n");
+    }
+
+    #[test]
+    fn what_a_cleared_screen_shows_goes_on_with_no_line_that_was_there() {
+        // "clear; x" was typed and answered before the reader was told.
+        let after = sheet(&["again-42", "a$ ", ""], (1, 3));
+        for before in [
+            sheet(&["a$ ls", "notes", "a$ clear; x"], (2, 11)),
+            // In the row that the answer is in now, and that begins as it does.
+            sheet(&["a$ clear; x", "", ""], (0, 11)),
+        ] {
+            assert_eq!(wrote(&before, &after), "\nagain-42\na$ ", "{before:?}");
+        }
+        // The same words show again, and what was typed has ended.
+        let typed = sheet(&["a$ ", "a$ clear", ""], (1, 8));
+        assert_eq!(wrote(&typed, &sheet(&["a$ ", "", ""], (0, 3))), "\n");
+    }
+
+    #[test]
+    fn a_row_that_another_line_took_is_told_in_whole_words() {
+        let before = sheet(&["alice-42 in", "", "$ "], (2, 2));
+        let after = |row: &str| sheet(&[row, "", "$ "], (2, 2));
+        assert_eq!(wrote(&before, &after("again-42 in")), "\nagain-42\n");
+        assert_eq!(wrote(&before, &after("alice-42 on")), "\non\n");
+        assert_eq!(wrote(&before, &after("alice 42 in")), "");
     }
 
     /// A screen of 3 rows by 12 columns that took in `bytes`.
