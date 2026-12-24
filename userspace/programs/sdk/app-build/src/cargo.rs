@@ -315,6 +315,9 @@ impl Cargo<'_> {
         let compiler = self.toolchain.join("bin").join(compiler_name());
         let variable = TARGET.replace('-', "_");
         cmd.env(format!("CC_{variable}"), compiler);
+        // The linker writes its own version into a program with where it was
+        // built from, which is not the same for the one Rust has on Linux.
+        cmd.env("LLD_VERSION", "Linker: LLD");
         cmd
     }
 
