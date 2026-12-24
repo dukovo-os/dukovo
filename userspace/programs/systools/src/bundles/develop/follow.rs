@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn a_run_that_is_stopped_ends_whoever_holds_its_news() {
         let started = Instant::now();
-        let script = "sleep 30 & echo $!; trap 'exit 5' TERM; while :; do sleep 0.05; done";
+        let script = "trap 'exit 5' TERM; sleep 30 & echo $!; while :; do sleep 0.05; done";
         let (news, code) = news_of(script, |asks, from| {
             let mut from = std::io::BufReader::new(from);
             let mut first = String::new();
