@@ -450,7 +450,7 @@ fn trashed(at: &str, from: Option<&str>) -> Trashed {
         when: Some("2026-12-23T17:04:09".into()),
         until: Some(2_000_000_000),
         folder: false,
-        size: 5,
+        size: 7,
         drive: "/".into(),
     }
 }
@@ -477,6 +477,7 @@ fn the_trash_is_what_docd_says_with_the_names_things_had() {
     assert_eq!(trashed_row.from.as_deref(), Some("/users/dana/a.txt"));
     assert!(trashed_row.deleted.is_some() && trashed_row.goes.is_some());
     assert_eq!(&*window.rows["/nowhere/files/b"].name, "b", "its folder does not open");
+    assert_eq!(window.rows["/nowhere/files/b"].size(), Some(7), "and docd says how large it is");
     // Something was put back: docd says that another act is the last, and
     // is asked again.
     let doing =
