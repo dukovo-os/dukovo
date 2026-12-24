@@ -132,6 +132,19 @@ impl Watch {
         self.add(path, OF_FOLDER | OF_ITS_FILES | IN_ONLYDIR)
     }
 
+    /// Watches the names in the folder at `path` as [`Watch::folder`] does,
+    /// and tells of a file in it once a program that wrote to it is done,
+    /// and of new times and rights: for one who reads the files again. A
+    /// file that a program keeps open, as a log, tells nothing of what is
+    /// written to it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Watch::folder`].
+    pub fn folder_and_written_files(&self, path: &Path) -> io::Result<Watched> {
+        self.add(path, OF_FOLDER | IN_CLOSE_WRITE | IN_ATTRIB | IN_ONLYDIR)
+    }
+
     /// Watches what is at `path` itself, a symbolic link and not what it
     /// names.
     ///
@@ -323,6 +336,19 @@ mod tests {
         assert_eq!(watch.changes().unwrap(), [of(watched, "plans"), of(watched, "notes")]);
         fs::remove_file(folder.0.join("notes")).unwrap();
         assert_eq!(watch.changes().unwrap(), [of(watched, "notes")]);
+    }
+
+    #[test]
+    fn a_file_that_is_written_to_is_told_of_once_it_is_closed() {
+        let folder = Folder::new("written");
+        let path = folder.0.join("log");
+        let mut log = fs::File::create(&path).unwrap();
+        let watch = Watch::new().unwrap();
+        let watched = watch.folder_and_written_files(&folder.0).unwrap();
+        log.write_all(b"one").unwrap();
+        assert_eq!(watch.changes().unwrap(), []);
+        drop(log);
+        assert_eq!(watch.changes().unwrap(), [of(watched, "log")]);
     }
 
     #[test]

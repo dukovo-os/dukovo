@@ -20,7 +20,7 @@ use file_work::plan::Moment;
 
 use crate::Language;
 use crate::kinds::Kind;
-use crate::list::{Facts, Item};
+use crate::list::{Facts, FoundIn, Item};
 use crate::names::{self, Name};
 
 /// A column of the view "Details", and what a list can be sorted by.
@@ -48,6 +48,10 @@ pub enum Column {
     From,
     /// When it goes for good, in the Trash.
     Goes,
+    /// How well it fits what is looked for, in a search.
+    Best,
+    /// The folder it is in, in a search.
+    Folder,
 }
 
 impl Column {
@@ -66,6 +70,8 @@ impl Column {
             Column::Deleted => t!("file-kit-column-deleted"),
             Column::From => t!("file-kit-column-from"),
             Column::Goes => t!("file-kit-column-goes"),
+            Column::Best => t!("file-kit-column-best"),
+            Column::Folder => t!("file-kit-column-folder"),
         }
     }
 
@@ -99,6 +105,8 @@ pub enum Groups {
     Day,
     /// The size.
     Size,
+    /// Why a search found it: by its name or by what is inside.
+    Found,
 }
 
 /// How a list is sorted and grouped.
@@ -122,6 +130,10 @@ impl Default for Order {
 }
 
 impl Order {
+    /// What fits best first, as a search lists what it finds.
+    pub const BEST: Order =
+        Order { by: Column::Best, down: false, groups: Groups::Found, folders_first: false };
+
     /// The same by `column`, the way around that one mostly wants: names
     /// from A, dates from the newest, sizes from the largest.
     #[must_use]
@@ -177,14 +189,23 @@ pub enum Band {
 }
 
 impl Band {
+    const ALL: [Band; 6] =
+        [Band::Empty, Band::Tiny, Band::Small, Band::Medium, Band::Large, Band::Huge];
+
     fn of(bytes: u64) -> Band {
-        match bytes {
-            0 => Band::Empty,
-            1..=100_000 => Band::Tiny,
-            100_001..=1_000_000 => Band::Small,
-            1_000_001..=100_000_000 => Band::Medium,
-            100_000_001..=1_000_000_000 => Band::Large,
-            _ => Band::Huge,
+        let holds = |band: &Band| bytes <= band.sizes().1;
+        Band::ALL.into_iter().find(holds).unwrap_or(Band::Huge)
+    }
+
+    /// The least and the most bytes that a file of the group has.
+    pub(crate) fn sizes(self) -> (u64, u64) {
+        match self {
+            Band::Empty => (0, 0),
+            Band::Tiny => (1, 100_000),
+            Band::Small => (100_001, 1_000_000),
+            Band::Medium => (1_000_001, 100_000_000),
+            Band::Large => (100_000_001, 1_000_000_000),
+            Band::Huge => (1_000_000_001, u64::MAX),
         }
     }
 }
@@ -215,6 +236,8 @@ pub enum Group {
     Size(Band),
     /// Folders, among sizes.
     Folders,
+    /// What a search found in this way.
+    Found(FoundIn),
     /// What the list is grouped by is not known of them.
     Unknown,
 }
@@ -242,6 +265,11 @@ impl Group {
             Group::Size(Band::Large) => t!("file-kit-group-size-large"),
             Group::Size(Band::Huge) => t!("file-kit-group-size-huge"),
             Group::Folders => t!("file-kit-group-folders"),
+            Group::Found(FoundIn::Here) => t!("file-kit-group-here"),
+            Group::Found(FoundIn::Below) => t!("file-kit-group-below"),
+            Group::Found(FoundIn::Names) => t!("file-kit-group-names"),
+            Group::Found(FoundIn::Inside) => t!("file-kit-group-inside"),
+            Group::Found(FoundIn::Near) => t!("file-kit-group-near"),
             Group::Unknown => t!("file-kit-group-unknown"),
         }
     }
@@ -270,6 +298,8 @@ enum Value {
     Time(Moment),
     Kind(Kind),
     Words(Arc<str>),
+    /// How well it fits, the best first.
+    Fits(finding::order::Rank),
     /// Nothing is known.
     Missing,
 }
@@ -387,6 +417,7 @@ impl Ranking {
             Groups::Kind => by == Column::Kind && down,
             Groups::Day => !is_time(by) || down,
             Groups::Size => by != Column::Size || down,
+            Groups::Found => false,
         }
     }
 
@@ -419,6 +450,10 @@ impl Ranking {
                 let Some(size) = item.size() else { return unknown };
                 let band = Band::of(size);
                 (Group::Size(band), GroupAt::Number(band as i64))
+            }
+            Groups::Found => {
+                let Some(found) = &item.found else { return unknown };
+                (Group::Found(found.at), GroupAt::Number(found.at as i64))
             }
         }
     }
@@ -476,6 +511,11 @@ fn value(item: &Item, column: Column) -> Value {
             let from = item.trashed.as_ref().and_then(|trashed| trashed.from.as_deref());
             from.map(|from| Value::Words(from.into()))
         }
+        Column::Folder => {
+            let folder = item.found.as_ref().and_then(|_| file_work::split(&item.key));
+            folder.map(|(folder, _)| Value::Words(folder.into()))
+        }
+        Column::Best => item.found.as_ref().map(|found| Value::Fits(found.rank)),
         column => time(item, column).map(Value::Time),
     };
     known.unwrap_or(Value::Missing)

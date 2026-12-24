@@ -38,7 +38,7 @@ use super::line::{Errand, Line, Over};
 use super::looking::{self, At, Eye, HIDDEN, identity, may};
 use super::news::{Change, Told};
 use super::watching::{Changes, Watching};
-use super::{Phase, Source, by_docd};
+use super::{Phase, Source, by_docd, by_findd};
 use crate::drives::Room;
 use crate::names::Name;
 
@@ -77,6 +77,7 @@ pub(super) fn run(line: &Line, errand: &Arc<Errand>, source: Source, first: bool
         Source::Folder(path) => Reader::new(line, errand, path, first).run(),
         Source::Administrator(path, docd) => by_docd::folder(line, errand, &path, &docd, first),
         Source::Trash(docd) => by_docd::trash(line, errand, &docd, first),
+        Source::Search(finder) => by_findd::run(line, errand, &finder, first),
     };
 }
 

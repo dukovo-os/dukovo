@@ -1,0 +1,266 @@
+# What Dana types on Wednesday, December 23, 2026 at noon, and what is found,
+# in this order. `@` stands before the folder that is looked in, and `*`
+# before a question for what is inside files too. A last `...` says that
+# more is found.
+
+tax
+  documents/Tax 2026.ods
+  documents/Tax 2025.ods
+  documents/tax-return-2024.pdf
+  pictures/IMG2026TaxReport.png
+  documents/Syntax notes.md
+Tax 2026
+  documents/Tax 2026.ods
+  pictures/IMG2026TaxReport.png
+2026 tax
+  documents/Tax 2026.ods
+  pictures/IMG2026TaxReport.png
+tax return
+  documents/tax-return-2024.pdf
+tax-return
+  documents/tax-return-2024.pdf
+tax kind:picture
+  pictures/IMG2026TaxReport.png
+* tax
+  documents/Tax 2026.ods
+  documents/Tax 2025.ods
+  documents/tax-return-2024.pdf
+  pictures/IMG2026TaxReport.png
+  documents/Syntax notes.md
+  desktop/to do.txt
+  ...
+* tax -kind:text
+  documents/Tax 2026.ods
+  documents/Tax 2025.ods
+  documents/tax-return-2024.pdf
+  pictures/IMG2026TaxReport.png
+* taxes april
+  documents/letters/Letter to Müller.txt
+* "due in april"
+  documents/letters/Letter to Müller.txt
+* "due on april"
+  documents/meeting notes.txt
+syntax
+  documents/Syntax notes.md
+ta
+  documents/Tax 2026.ods
+  documents/Tax 2025.ods
+  documents/tax-return-2024.pdf
+  pictures/IMG2026TaxReport.png
+  documents/Syntax notes.md
+  development/notes/getInvoiceTotal.js
+t
+  desktop
+  development
+  documents
+  pictures
+  desktop/to do.txt
+  documents/Tax 2026.ods
+  ...
+invoice
+  downloads/invoice.pdf
+  documents/invoices/invoice-0042.pdf
+  documents/invoices/invoice-0041.pdf
+  documents/invoices/Invoice template.odt
+  documents/invoices
+  development/notes/getInvoiceTotal.js
+@documents invoice
+  documents/invoices
+  documents/invoices/invoice-0042.pdf
+  documents/invoices/invoice-0041.pdf
+  documents/invoices/Invoice template.odt
+invoice pdf
+  downloads/invoice.pdf
+  documents/invoices/invoice-0042.pdf
+  documents/invoices/invoice-0041.pdf
+invoice .pdf
+  documents/invoices/invoice-0042.pdf
+  downloads/invoice.pdf
+  documents/invoices/invoice-0041.pdf
+invoice kind:document changed:month
+  downloads/invoice.pdf
+  documents/invoices/invoice-0042.pdf
+invoice -template
+  downloads/invoice.pdf
+  documents/invoices/invoice-0042.pdf
+  documents/invoices/invoice-0041.pdf
+  documents/invoices
+  development/notes/getInvoiceTotal.js
+invioce
+  documents/invoices/invoice-0042.pdf
+  downloads/invoice.pdf
+  documents/invoices/invoice-0041.pdf
+  development/notes/getInvoiceTotal.js
+  documents/invoices/Invoice template.odt
+  documents/invoices
+* invoice
+  downloads/invoice.pdf
+  documents/invoices/invoice-0042.pdf
+  documents/invoices/invoice-0041.pdf
+  documents/invoices/Invoice template.odt
+  documents/invoices
+  development/notes/getInvoiceTotal.js
+  documents/garden plan.txt
+  development/site/src/main.rs
+invoice 42
+  documents/invoices/invoice-0042.pdf
+0042
+  documents/invoices/invoice-0042.pdf
+letter
+  documents/letters/Letter to Müller.txt
+  documents/letters/letter to mueller (old).txt
+  documents/letters
+letter muller
+  documents/letters/Letter to Müller.txt
+* müller
+  documents/letters/Letter to Müller.txt
+  documents/letters/letter to mueller (old).txt
+* muller roses
+  documents/letters/letter to mueller (old).txt
+cafe
+  documents/letters/Café menu.txt
+* creme brulee
+  documents/letters/Café menu.txt
+resume
+  documents/Résumé.docx
+  documents/resume old.docx
+strasse
+  documents/Straße nach Köln.txt
+koln
+  documents/Straße nach Köln.txt
+* baume
+  documents/Straße nach Köln.txt
+東京都
+  documents/東京都の地図.pdf
+* 東京都
+  documents/東京都の地図.pdf
+  documents/報告書.txt
+税金
+* 税金
+  documents/報告書.txt
+елка
+  documents/ЁЛКА.txt
+* подарки
+  documents/ЁЛКА.txt
+λογος
+  documents/Λόγος.txt
+c++
+  documents/C++ primer.pdf
+r&d
+  documents/R&D plan.md
+  documents/Résumé.docx
+  documents/resume old.docx
+R & D
+  documents/R&D plan.md
+  documents/Résumé.docx
+  documents/resume old.docx
+  documents/garden plan.txt
+  development/site/README.md
+  videos/Birthday beach party.mp4
+  ...
+* rust
+  documents/R&D plan.md
+budget
+  documents/budget.xlsx
+  documents/Budget 2026 draft.xlsx
+budget -draft
+  documents/budget.xlsx
+* budget
+  documents/budget.xlsx
+  documents/Budget 2026 draft.xlsx
+  documents/garden plan.txt
+  documents/meeting notes.txt
+* budget garden
+  documents/garden plan.txt
+  documents/meeting notes.txt
+beach
+  pictures/holiday/beach.png
+  pictures/holiday/beach house.jpg
+  pictures/holiday/Beach (2).png
+  videos/Birthday beach party.mp4
+  music/The Beach Boys
+@pictures beach
+  pictures/holiday/beach.png
+  pictures/holiday/beach house.jpg
+  pictures/holiday/Beach (2).png
+beach kind:video
+  videos/Birthday beach party.mp4
+beach kind:song
+holiday
+  videos/holiday.mkv
+  pictures/holiday
+  downloads/holiday-photos.zip
+  music/Holiday mix.m3u
+holiday kind:archive
+  downloads/holiday-photos.zip
+hol
+  videos/holiday.mkv
+  downloads/holiday-photos.zip
+  music/Holiday mix.m3u
+  pictures/holiday
+photo
+  downloads/holiday-photos.zip
+kind:picture changed:2026-08
+  pictures/holiday/beach house.jpg
+  pictures/holiday/beach.png
+  pictures/holiday/Beach (2).png
+kind:video
+  videos/holiday.mkv
+  videos/Birthday beach party.mp4
+kind:folder beach
+  music/The Beach Boys
+kind:svg,iso
+  downloads/dukovo-1.0.0.iso
+  pictures/logo.svg
+changed:today
+  desktop/to do.txt
+changed:yesterday kind:document
+  documents/invoices/invoice-0042.pdf
+changed:week -invoice -kind:text
+  desktop/screenshot 2026-12-22 14-03-11.png
+  documents/Tax 2026.ods
+size:empty
+readme
+  development/site/README.md
+  downloads/readme.txt
+* build make
+  development/site/README.md
+invoice total
+  development/notes/getInvoiceTotal.js
+.png
+  desktop/screenshot 2026-12-22 14-03-11.png
+  pictures/holiday/beach.png
+  pictures/holiday/Beach (2).png
+  pictures/IMG2026TaxReport.png
+screenshot
+  desktop/screenshot 2026-12-22 14-03-11.png
+bodget
+  documents/budget.xlsx
+  documents/Budget 2026 draft.xlsx
+beech
+  pictures/holiday/beach house.jpg
+  pictures/holiday/beach.png
+  pictures/holiday/Beach (2).png
+  videos/Birthday beach party.mp4
+  music/The Beach Boys
+nothing at all
+note
+  development/notes
+  documents/meeting notes.txt
+  documents/Syntax notes.md
+"beach house"
+  pictures/holiday/beach house.jpg
+* "beach house"
+  pictures/holiday/beach house.jpg
+  development/site/index.html
+re:plan
+main
+  development/site/src/main.rs
+to do
+  desktop/to do.txt
+do
+  documents
+  downloads
+  desktop/to do.txt
+  documents/Résumé.docx
+  documents/resume old.docx

@@ -29,6 +29,9 @@ one asked for first goes first; another begins at once all the same and is
 paused after a second, so that a small job never waits for a large one. 32
 run at once at the most.
 
+docd starts *findd*(8) too, which finds files for the person's programs, and
+starts it again when it ended.
+
 # FILES IN THE HANDS OF APPS
 
 An app in a sandbox comes to docd by a socket of its own,
@@ -106,5 +109,5 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*atlas*(1), *open*(1), *file-job*(8), *files.json*(5), *authd*(8), *bundled*(8),
-*timed*(8)
+*atlas*(1), *open*(1), *file-job*(8), *findd*(8), *files.json*(5), *authd*(8),
+*bundled*(8), *timed*(8)

@@ -123,5 +123,7 @@ fn name(column: Column) -> &'static str {
         Column::Deleted => "deleted",
         Column::From => "from",
         Column::Goes => "goes",
+        Column::Best => "best",
+        Column::Folder => "folder",
     }
 }

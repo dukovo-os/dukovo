@@ -78,6 +78,7 @@ ADR 0690, ADR 0691, ADR 0692, ADR 1150 and ADR 1151.
 | See which files have a snapshot, and a copy off the machine | **Snapshots and backups**; see "Snapshots and backups" |
 | Bring back a file from a snapshot | **Browse** on a snapshot, tick the file, **Restore N chosen**; see "Bringing back a file" |
 | Take a snapshot now | **Take a snapshot now** on the Snapshots and backups page, or `elevate snap create PLACE` |
+| Change how long snapshots are kept | **Change…** under the snapshots, or `elevate snap set --hourly 48` |
 | Copy the machine's data somewhere else | **Add a backup place…**, or `elevate backup add NAME DESTINATION`; see "Backup places and the recovery key" |
 | Back up now, or check a backup by restoring it | **Back up now** and **Check now** on the backup place, or `elevate backup run NAME` and `elevate backup verify NAME` |
 | See the recovery key of a backup place again | **Show it again** on the backup place, or `elevate backup key NAME` |
@@ -2744,9 +2745,9 @@ snapshot and a copy off the machine, lists the snapshots by day, and lists the
 places the backups go to. Anyone who signs in to the console sees it, except
 what a backup place holds, which is for administrators, and anyone can bring
 back a file of their own from a snapshot. Looking after the backups is for
-administrators, who unlock the console first: taking a snapshot now, adding a
-backup place, backing up and checking now, restoring from a backup, and
-removing a place. The page is at `/snapshots`; `/snapshots/backups` is the page
+administrators, who unlock the console first: taking a snapshot now, changing
+how long snapshots are kept, adding a backup place, backing up and checking
+now, restoring from a backup, and removing a place. The page is at `/snapshots`; `/snapshots/backups` is the page
 scrolled to the backup places, `/snapshots/backups/nas` opens the place `nas`
 beside the list, and `/snapshots/browse` is a snapshot's folder. It reads `snap
 list` and `backup list` and runs `snap` and `backup` (snap(1) and backup(8)).
@@ -2765,7 +2766,7 @@ place holds them. Each row says three things in one look:
 
 | The column | What it says |
 | --- | --- |
-| **Snapshots on this server** | **Daily · 3:02 AM**, the rule that made the newest snapshot and its time; **None yet: the first is made within the hour** for a place that waits for its first; **Not made** for a place that the snapshot service does not see |
+| **Snapshots on this server** | **Hourly · 3:02 PM**, the rule that made the newest snapshot and its time; **None yet: the first is made within the hour** for a place that waits for its first; **Not made** for a place that the snapshot service does not see |
 | **Copy off this server** | Each backup place that holds the data, with the day of its last good backup, **nas · Nov 10**, in red when it failed and warm when it is overdue; **Not copied off this server** when none does |
 | **Last restore check** | The newest check that restored the backups and compared them, **Nov 11, passed**; **Never**, with **Check now**; or **failed** |
 
@@ -2782,9 +2783,13 @@ the schedule leaves out `/users` or `/shared`.
 
 **Snapshots** lists them newest first by day, under **Today**, **Yesterday**
 and **Earlier**. A row is a time, why it is kept, and a **Browse** for each
-place the snapshot covers. **Earlier** is a line that says how many, **14 daily
-and 4 weekly**, until you press **Show all**. The heading says the rule, **kept
-daily for 7 days and weekly for 4 weeks**. A snapshot with a name is kept until
+place the snapshot covers. A day shows the newest three that are kept for
+their hour alone, and a line for the rest, **9 more, one an hour**, until you
+press **Show all**. **Earlier** is such a line too, **6 daily and 4 weekly**.
+The heading says the rule, **kept hourly for 24 hours, daily for 7 days and
+weekly for 4 weeks**: a snapshot is made in each hour in which something in
+the place changed, and the older ones are thinned out. An administrator
+changes the rule with **Change…** under the list. A snapshot with a name is kept until
 someone deletes it. One that came from a backup says so, **Restored from nas:
 its backup of Nov 10**, and the one made before an update says **Before the
 last update: the settings as they were.**

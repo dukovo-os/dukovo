@@ -14,6 +14,7 @@ pub mod desk;
 pub mod documents;
 pub mod handing;
 pub mod hands;
+pub mod finder;
 pub mod history;
 pub mod jobs;
 pub mod kept;

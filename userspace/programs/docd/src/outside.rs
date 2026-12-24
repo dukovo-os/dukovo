@@ -41,6 +41,7 @@ use crate::authd::{AsRoot, Authd, Line};
 use crate::bundled::Bundled;
 use crate::desk::Conn;
 use crate::documents::{COPIES, Common, RUNS, remove_copy, tidy};
+use crate::finder::{self, Starts, findd};
 use crate::handing::Handing;
 use crate::hands::Hands;
 use crate::jobs::Order;
@@ -103,6 +104,8 @@ pub struct Given {
     pub bundled: Arc<Bundled>,
     /// The system's settings of the desktop and the person's own.
     pub desktop: (PathBuf, PathBuf),
+    /// Starts the process that finds files.
+    pub finds: Starts,
 }
 
 /// Finds out which app is at the other end of a connection.
@@ -156,6 +159,7 @@ impl Given {
             apps: Apps { keep: lineage::keep, name: Box::new(name) },
             bundled,
             desktop,
+            finds: findd,
         }
     }
 }
@@ -214,6 +218,7 @@ pub struct Outside {
     keeper: Keeper,
     /// The descriptors that came with the line that the service hears now.
     beside: Vec<OwnedFd>,
+    finds: Starts,
     events: Receiver<Event>,
     /// For the threads.
     to: SyncSender<Event>,
@@ -258,8 +263,19 @@ impl Outside {
     ///
     /// Why it cannot go on.
     pub fn new(given: Given) -> io::Result<Outside> {
-        let Given { person, state, trash, authd, start, looks: insides, peer, apps, bundled, desktop } =
-            given;
+        let Given {
+            person,
+            state,
+            trash,
+            authd,
+            start,
+            looks: insides,
+            peer,
+            apps,
+            bundled,
+            desktop,
+            finds,
+        } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
         let (records, cut_off) = match opened(&state.join("jobs")) {
             Ok((records, cut_off)) => (Some(records), cut_off),
@@ -291,6 +307,7 @@ impl Outside {
             handing: Handing { common, bundled },
             keeper,
             beside: Vec::new(),
+            finds,
             events,
             to,
             heard: VecDeque::new(),
@@ -433,7 +450,7 @@ impl Outside {
         let mut serves = Vec::new();
         for (socket, listener) in listeners {
             let (here, there) = UnixStream::pair()?;
-            let (to, apps) = (self.to.clone(), self.apps.clone());
+            let (to, apps, finds) = (self.to.clone(), self.apps.clone(), self.finds);
             thread("socket", move || match socket {
                 Socket::Files => accept(&listener, &there, &to, |_| None),
                 Socket::Apps => {
@@ -441,6 +458,11 @@ impl Outside {
                         report(&format!("no app can be told from another: {why}"));
                     }
                     accept(&listener, &there, &to, |stream| Some(named(&apps, stream)));
+                }
+                Socket::Find => {
+                    if let Err(why) = finder::keep(&listener, &there, finds) {
+                        report(&format!("files are found without an index: {why}"));
+                    }
                 }
             })?;
             serves.push(here);

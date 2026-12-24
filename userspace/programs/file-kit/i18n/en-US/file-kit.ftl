@@ -161,6 +161,7 @@ file-kit-groups-name = By name
 file-kit-groups-kind = By kind
 file-kit-groups-day = By day
 file-kit-groups-size = By size
+file-kit-groups-found = By where it was found
 
 ## Why a line cannot be used now.
 file-kit-cannot-undo = There is nothing to undo
@@ -317,6 +318,8 @@ file-kit-column-ending = Ending
 file-kit-column-deleted = Deleted
 file-kit-column-from = From
 file-kit-column-goes = Goes on
+file-kit-column-best = Best match
+file-kit-column-folder = Folder
 
 ## The headings of groups.
 file-kit-group-all = All
@@ -332,6 +335,13 @@ file-kit-group-size-large = 100 MB to 1 GB
 file-kit-group-size-huge = More than 1 GB
 file-kit-group-folders = Folders
 file-kit-group-unknown = Not known
+# What a search found: in the folder itself, below it, by name, by what is
+# inside the files, and names with one other letter.
+file-kit-group-here = Here
+file-kit-group-below = Below
+file-kit-group-names = Names
+file-kit-group-inside = Inside files
+file-kit-group-near = Names that come near
 
 ## What runs, as the window of running work says it
 
@@ -691,3 +701,66 @@ file-kit-path-copied = { $count ->
 }
 file-kit-nothing-to-paste = There is nothing to paste
 file-kit-paste-not-kept = This could not be pasted: { $why }
+
+## Search. What can be typed as well, such as kind:picture, is not
+## translated.
+
+file-kit-search-this-folder = This folder
+file-kit-search-home = Home
+file-kit-search-everywhere = Everywhere
+file-kit-search-kinds-typed = Kinds as typed
+# The last days with today, 7, 30 or 365 of them.
+file-kit-search-last-days = Last { $days } days
+file-kit-search-this-year = This year
+file-kit-search-last-year = Last year
+# Two days, months, years or sizes.
+file-kit-search-from-to = { $first } to { $last }
+file-kit-search-since = Since { $day }
+file-kit-search-until = Until { $day }
+file-kit-search-after = After { $day }
+file-kit-search-before = Before { $day }
+file-kit-search-over = Over { $size }
+file-kit-search-up-to = Up to { $size }
+file-kit-search-begins = Looking…
+# A folder or a drive that is in no index, and how many files were looked at.
+file-kit-search-looking = Looking through { $place }, { $seen } so far
+file-kit-search-nothing = Nothing found
+file-kit-search-found = { $found } found in { $took } ms
+file-kit-search-found-seconds = { $found } found in { NUMBER($took, maximumFractionDigits: 1) } s
+file-kit-search-first = The first { $listed } of { $found }. More words find fewer
+file-kit-search-stopped = Stopped. { $found } found so far
+file-kit-search-half = The names of your files are still being collected, so this may not be all
+file-kit-search-unread = { $count ->
+    [one] { $count } file is not read yet and was looked at by name alone
+   *[other] { $count } files are not read yet and were looked at by name alone
+}
+
+## Files and folders as they were.
+
+# A folder and when: Documents, December 20.
+file-kit-earlier-title = { $name }, { $when }
+file-kit-earlier-address = { $name } as it was on { $date }, { $time }
+file-kit-earlier-address-today = { $name } as it was today, { $time }
+file-kit-earlier-address-yesterday = { $name } as it was yesterday, { $time }
+# The first of a file's versions, which is there now, and when it changed.
+file-kit-earlier-now = Now, { $date }
+file-kit-earlier-now-today = Now, today { $time }
+file-kit-earlier-now-yesterday = Now, yesterday { $time }
+file-kit-earlier-hourly = A copy is made every hour. These are the ones that differ.
+file-kit-earlier-daily = A copy is made every day. These are the ones that differ.
+file-kit-earlier-no-more = These copies differ. No new ones are made here.
+file-kit-earlier-none-hourly = No earlier versions yet. Copies are made every hour.
+file-kit-earlier-none-daily = No earlier versions yet. Copies are made every day.
+file-kit-earlier-none-off = No earlier versions. No copies are made of what is here.
+file-kit-earlier-none-cannot = No earlier versions. This drive cannot keep copies.
+
+## Files of one kind, as a search is for them.
+file-kit-class-folders = Folders
+file-kit-class-text = Text
+file-kit-class-documents = Documents
+file-kit-class-pictures = Pictures
+file-kit-class-music = Music
+file-kit-class-videos = Videos
+file-kit-class-archives = Archives
+file-kit-class-programs = Apps
+file-kit-class-other = Other files

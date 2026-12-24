@@ -19,6 +19,8 @@
 //!   words for work that runs, waits, met trouble or ended.
 //! - [`opening`]: which apps open a file, and how one is started with it;
 //!   [`asked`]: what the desktop has Atlas do with files.
+//! - [`search`]: what a window looks for, where, and how far that is.
+//! - [`earlier`]: files and folders as they were.
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
@@ -37,6 +39,7 @@ mod bell;
 pub mod content;
 pub mod drag;
 pub mod drives;
+pub mod earlier;
 mod following;
 pub mod kinds;
 pub mod language;
@@ -52,6 +55,7 @@ pub mod paste;
 pub mod places;
 #[cfg(test)]
 mod scratch;
+pub mod search;
 pub mod settings;
 pub mod sidebar;
 pub mod trash;

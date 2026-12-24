@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "path": "/volumes/a/tax.txt",
+      "kind": "text",
+      "size": 5,
+      "changed": "1970-01-02T00:00:00Z",
+      "found_by": "begins"
+    }
+  ],
+  "found": 1,
+  "not_indexed": ["/volumes/a"],
+  "unread": 3,
+  "names_missing": false
+}

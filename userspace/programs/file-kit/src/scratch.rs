@@ -30,6 +30,7 @@ pub(crate) fn item(name: &str, what: What) -> Item {
         facts: None,
         inside: None,
         trashed: None,
+        found: None,
         sort_key: Language::new("en-US").sort_key(name).into(),
     }
 }

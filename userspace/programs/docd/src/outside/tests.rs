@@ -101,6 +101,7 @@ impl Computer {
             apps: Apps { keep: |_| Ok(()), name: Box::new(|_| Ok(Some(app()))) },
             bundled: Arc::new(Bundled::by(|| Err(io::ErrorKind::NotFound.into()))),
             desktop: (self.folder.join("none"), self.folder.join("none")),
+            finds: |_| Err(io::ErrorKind::NotFound.into()),
         };
         self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
     }
@@ -203,7 +204,7 @@ fn play_authd(
         let Ok(Request::Files { ref asked, .. }) = Request::decode(&bytes[..len]) else { panic!() };
         match serde_json::from_str(asked).unwrap() {
             AskedOfAuthd::Serve => {
-                let listeners = ["files", "apps"].map(|name| {
+                let listeners = ["files", "apps", "find"].map(|name| {
                     let _ = fs::remove_file(folder.join(name));
                     UnixListener::bind(folder.join(name)).unwrap()
                 });

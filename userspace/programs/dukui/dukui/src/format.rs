@@ -24,7 +24,8 @@ use crate::Text;
 
 pub(crate) use date::DATETIME;
 pub use date::{
-    DateStyle, Width, date, long_month_day, month_day, month_year, time, time_with_seconds, weekday,
+    DateStyle, Width, date, long_month_day, month, month_day, month_year, time, time_with_seconds,
+    weekday,
 };
 pub(crate) use list::LIST;
 pub use list::list;

@@ -112,6 +112,7 @@ impl Window {
             Told::Phase(phase) => self.phases.push(phase.clone()),
             Told::Facts(there, of) => self.facts.push((*there, *of)),
             Told::About(may, room) => self.about = Some((*may, *room)),
+            Told::Search(_) => {}
         }
     }
 

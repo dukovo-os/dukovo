@@ -37,6 +37,9 @@ file-work = { path = "../file-work" }
 # The system's list of kinds of files (types(5)), by which bundled(8) says
 # which app opens one (ADR 0760).
 file-types = { path = "../file-types" }
+# The snapshots of a place, and snap.toml(5), as Atlas reads them too.
+file-versions = { path = "../file-versions" }
+finding = { path = "../finding" }
 # kinit(1), klist(1) and kdestroy(1): Kerberos's exchanges, krb5.conf,
 # keytabs and tickets in the keyring (ADR 0397).
 kerberos = { path = "../kerberos" }

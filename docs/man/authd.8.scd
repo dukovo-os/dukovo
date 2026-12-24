@@ -841,11 +841,15 @@ Each person who is signed in has one file service, *docd*, which copies,
 moves and deletes files for their programs (ADR 1220). authd makes the
 socket their programs reach it by, _/system/live/authd/files/_*uid*_/files_,
 at their first session: in a folder of root's, so that no program of theirs
-can sit in docd's place, and of mode 0600, so that nobody else connects. One
-beside it, _apps_, is for the person's apps in their sandboxes: it is the only
-one in an app's view, and docd takes whoever comes by it for an app (ADR 1221).
-authd waits on both itself, starts docd as the person at the first
-connection, in their own domain and in no session, and hands it the sockets.
+can sit in docd's place, and of mode 0600, so that nobody else connects. Beside
+it are two more. _apps_ is for the person's apps in their sandboxes: it is the
+only one in an app's view, and docd takes whoever comes by it for an app
+(ADR 1221). At _find_, *findd*(8) finds files for the person's programs. authd
+waits on all three itself, starts docd as the person at the first connection,
+in their own domain and in no session, and hands it the sockets; docd starts
+findd. In _/system/state/files_ each person has a folder of their own, mode
+0700, for what these services can make again, such as the index of their files.
+authd makes it at their sign-in and takes it away with the account.
 When docd ends, the next connection starts it again; one that ends within 10
 seconds of its start rests first, for a second, and longer each time in a
 row, up to 30.
@@ -2299,8 +2303,11 @@ _/system/live/authd/socket_
 
 _/system/live/authd/files/_*uid*
 	The folder of a person's file service (FILE SERVICES), root's: the
-	socket *files*, theirs, mode 0600, and *docd*, the number of its
-	process.
+	sockets *files* and *find*, theirs, mode 0600, and *docd*, the number
+	of its process.
+
+_/system/state/files/_*uid*
+	What the person's file services can make again, theirs, mode 0700.
 
 _/system/live/disk/drives.json_
 	The drives that *volumed*(8) lists, which authd reads (DRIVES).
