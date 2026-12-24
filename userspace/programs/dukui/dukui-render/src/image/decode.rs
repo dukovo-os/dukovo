@@ -249,6 +249,36 @@ impl Image {
         decode(bytes, Some((width.max(1), height.max(1))))
     }
 
+    /// The picture of `width` by `height` pixels that `rgba` holds, straight
+    /// alpha and row after row, at the size [`Image::decode_within`] would
+    /// give it: what another crate decoded, shrunk without being copied
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// [`ImageError::Empty`] where a side is 0, and [`ImageError::Length`]
+    /// where `rgba` is not 4 bytes a pixel.
+    pub fn from_rgba_within(
+        width: u16,
+        height: u16,
+        rgba: Vec<u8>,
+        within: (u16, u16),
+    ) -> Result<Image, ImageError> {
+        if width == 0 || height == 0 {
+            return Err(ImageError::Empty);
+        }
+        let (width, height) = (usize::from(width), usize::from(height));
+        let expected = width * height * 4;
+        if rgba.len() != expected {
+            return Err(ImageError::Length { expected, actual: rgba.len() });
+        }
+        let pixels = Pixels { width, height, bytes: rgba };
+        let orientation = Orientation::Upright;
+        let decoded =
+            Decoded { pixels, alpha: Alpha::Straight, orientation, profile: Profile::Srgb };
+        decoded.into_image(Some((within.0.max(1), within.1.max(1))))
+    }
+
     /// Decodes the TIFF file `file` as [`Image::decode_within`] does, a strip
     /// or tile at a time, so that a file larger than memory can be shown. No
     /// more than `room` bytes are taken for the pixels at their own size and

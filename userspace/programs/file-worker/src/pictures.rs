@@ -32,11 +32,11 @@ const BESIDE: u64 = 48 << 20;
 const TIFF_ROOM: u64 = MEMORY - BESIDE - PIXELS_MAX as u64;
 
 /// How many frames of an animation are shown.
-const FRAMES_MAX: usize = 2000;
+pub(crate) const FRAMES_MAX: usize = 2000;
 
 /// How long an animation's frames are read for, of the processor's time
 /// that this process has: what is not read by then is not shown.
-const READING: Duration = Duration::from_millis(2500);
+pub(crate) const READING: Duration = Duration::from_millis(2500);
 
 /// Whether a file that begins with `start` is a picture, though maybe a
 /// broken one.
@@ -88,7 +88,9 @@ pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
     let file = given.whole(FILE_MAX)?;
     if jpeg_xl::is_one(&file) {
         let jpeg_xl::Decoded { width, height, pixels } = jpeg_xl::decode(&file, side)?;
-        let facts = vec![Fact::Size { width, height }];
+        let mut facts = vec![Fact::Size { width, height }];
+        facts.extend(Exif::find(&file).map_or_else(Vec::new, |exif| exif.facts()));
+        let pixels = jpeg_xl::animation(&file, side).unwrap_or(pixels);
         let preview = Preview { facts, picture: Some(pixels.picture), ..Preview::default() };
         return Ok(Look { preview, pixels: pixels.bytes, names: Vec::new() });
     }
@@ -206,11 +208,7 @@ fn frames(file: &[u8], header: Header, side: u32) -> Option<Pixels> {
     let began = Instant::now();
     let count = count(file, header.format())?.min(FRAMES_MAX);
     let (width, height) = header.size_within(within(side), within(side));
-    let all = f64::from(width) * f64::from(height) * 4.0 * count as f64;
-    let over = all / PIXELS_MAX as f64;
-    // A pixel less than the root says, for what is rounded up.
-    let fits = f64::from(width.max(height)) / over.max(1.0).sqrt() - f64::from(over > 1.0);
-    let side = (fits as u16).max(1);
+    let side = side_of_frames((width, height), within(side).into(), count) as u16;
     let mut picture = Picture { width: 0, height: 0, frames: Vec::new() };
     let mut bytes = Vec::new();
     for frame in Frames::new(file.into(), Some((side, side))).ok()?.take(count) {
@@ -226,6 +224,21 @@ fn frames(file: &[u8], header: Header, side: u32) -> Option<Pixels> {
     }
     let is_whole = picture.frames.len() > 1 && picture.bytes() == Some(bytes.len());
     is_whole.then_some(Pixels { picture, bytes })
+}
+
+/// The longest side that `count` frames of the shape of `size` may have, at
+/// most `side`, so that all of them fit what an answer may have.
+pub(crate) fn side_of_frames(size: (u16, u16), side: u32, count: usize) -> u32 {
+    let longest = u32::from(size.0.max(size.1)).min(side);
+    let shortest = f64::from(size.0.min(size.1)) / f64::from(size.0.max(size.1));
+    let all = f64::from(longest) * f64::from(longest) * shortest * 4.0 * count as f64;
+    let over = all / PIXELS_MAX as f64;
+    // A pixel less than the root says, for what is rounded up.
+    let fits = f64::from(longest) / over.max(1.0).sqrt() - f64::from(u8::from(over > 1.0));
+    // At least 1, so the cast keeps the whole part of a small number.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "see above")]
+    let fits = fits.max(1.0) as u32;
+    fits
 }
 
 /// How many frames the file says it has, by its parts alone. A cut one has

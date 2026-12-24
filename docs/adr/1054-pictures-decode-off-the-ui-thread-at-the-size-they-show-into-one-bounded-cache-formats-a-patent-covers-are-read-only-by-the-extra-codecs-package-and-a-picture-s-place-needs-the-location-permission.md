@@ -67,7 +67,10 @@ lived for years, so each one is written in safe Rust or sandboxed.
   and a TIFF's from that tag of its page. A decoder is safe Rust or
   sandboxed: `jxl`, which reads JPEG XL, has `unsafe` code in how it holds
   pixels, so no app reads such a file within itself. Only file-worker(8)
-  does, inside its walls. A picture keeps its color profile, an ICC
+  does, inside its walls, and only where its memory holds what a pixel was
+  measured to take (6 bytes, 9 with alpha, 24 of an animation, whose
+  frames it shows). A lossless picture of more than 32 million pixels is
+  refused too, as reading it takes longer than the program has. A picture keeps its color profile, an ICC
   profile or CICP code points, and is converted when it is drawn. A
   profile the converter cannot read is drawn as sRGB. `zune-jpeg` has no
   scaled decoding, so a JPEG is decoded whole and scaled down on the CPU

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a camera wrote into a photo: Exif, which is a TIFF file of its own
-//! inside a JPEG, PNG or WebP file (CIPA DC-008).
+//! inside a JPEG, PNG, WebP or JPEG XL file (CIPA DC-008). In JPEG XL one
+//! that is packed (a `brob` box) is not read.
 
 use file_work::inside::{Fact, Taken, WORD_MAX};
 
@@ -61,6 +62,8 @@ impl<'a> Exif<'a> {
             in_png(file)
         } else if file.starts_with(b"RIFF") {
             in_webp(file)
+        } else if file.starts_with(b"\0\0\0\x0cJXL ") {
+            in_jpeg_xl(file)
         } else {
             Some(file)
         }?;
@@ -259,6 +262,28 @@ fn in_jpeg(file: &[u8]) -> Option<&[u8]> {
             return Some(segment);
         }
         at += 2 + length;
+    }
+}
+
+/// The Exif box of a JPEG XL file's container (ISO/IEC 18181-2), which
+/// begins with where in the rest of it the TIFF header is.
+fn in_jpeg_xl(file: &[u8]) -> Option<&[u8]> {
+    let mut rest = file;
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+        let (length, head) = match length {
+            // To the end of the file.
+            0 => (rest.len(), 8),
+            // The length follows the type, in 8 bytes.
+            1 => (usize::try_from(u64::from_be_bytes(rest.get(8..16)?.try_into().ok()?)).ok()?, 16),
+            length => (usize::try_from(length).ok()?, 8),
+        };
+        let body = rest.get(head..length)?;
+        if rest.get(4..8)? == b"Exif" {
+            let at = u32::from_be_bytes(body.get(..4)?.try_into().ok()?);
+            return body.get(4..)?.get(usize::try_from(at).ok()?..);
+        }
+        rest = rest.get(length..)?;
     }
 }
 
@@ -465,6 +490,29 @@ pub(crate) mod tests {
     fn a_clock_that_was_never_set_is_no_time() {
         for bad in ["0000:00:00 00:00:00", "2026:13:01 00:00:00", "2026:08:03", "", "a b"] {
             assert_eq!(super::time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_exif_box_of_jpeg_xl_is_found() {
+        let block = block(&[(0x0110, 2, 8, b"Pixel 9\0")], &[], &[], b"");
+        let tiff = block.strip_prefix(b"Exif\0\0").unwrap_or(&block);
+        let mut file = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+        file.extend(u32::try_from(tiff.len() + 12).unwrap().to_be_bytes());
+        file.extend(b"Exif\0\0\0\0");
+        file.extend(tiff);
+        let facts = Exif::find(&file).unwrap().facts();
+        assert_eq!(facts, [Fact::Camera("Pixel 9".into())]);
+        for cut in 0..file.len() {
+            let _ = Exif::find(&file[..cut]).map(|exif| exif.facts());
+        }
+        let mut broken = file.clone();
+        for at in 0..file.len() {
+            for byte in [0, 1, 0x7f, 0x80, 0xff] {
+                broken[at] = byte;
+                let _ = Exif::find(&broken).map(|exif| exif.facts());
+            }
+            broken[at] = file[at];
         }
     }
 }
