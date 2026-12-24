@@ -38,7 +38,7 @@ use serde_json::Value;
 use settings_file::desktop::Edge;
 use settings_file::windows::{self, Takes};
 
-use crate::key::Key;
+use crate::key::{Key, word_of};
 use crate::look::{Face, Sample, press, title};
 use crate::store::{Changes, Store, StoreCommand, hundredths, rounded};
 use crate::window::{Frame, WindowCommand};
@@ -182,7 +182,8 @@ pub fn ticks(flags: impl IntoIterator<Item = (Key, Text)>) -> Row {
 }
 
 /// A box that opens a list for a key that is one of several words, each of
-/// which reads as the text beside it.
+/// which reads as the text beside it. For a key that takes numbers or flags,
+/// [`Key::value_of`] says how the words stand for them.
 #[must_use]
 pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
     row(Kind::Choice { key, of: of.into_iter().collect(), look: Choose::Box }).label(label)
@@ -195,7 +196,7 @@ pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str,
 pub fn slider(key: Key, label: Text) -> Row {
     let takes = match key {
         Key::Windows(name) => windows::takes(name),
-        Key::Desktop(_) => None,
+        Key::Desktop(_) | Key::Files(_) => None,
     };
     let takes = match takes {
         Some(Takes::Whole { range: (least, most), step, .. }) => {
@@ -497,7 +498,7 @@ impl Row {
                 flags.iter().flat_map(both).collect()
             }
             Kind::Choice { key, of, .. } => {
-                of.iter().map(|(word, _)| (*key, (*word).into())).collect()
+                of.iter().map(|(word, _)| (*key, key.value_of(word))).collect()
             }
             Kind::Faces { key, of, .. } => {
                 of.iter().map(|(word, ..)| (*key, (*word).into())).collect()
@@ -581,13 +582,13 @@ impl Row {
         why: Option<&Text>,
     ) -> Element<WindowCommand> {
         let label = self.label.clone().unwrap_or_else(|| Text::verbatim(""));
-        let value = store.value(key).as_str().unwrap_or_default().to_owned();
+        let value = word_of(&store.value(key));
         let words = |word: &String| {
             let its = of.iter().find(|(its, _)| its == word);
             its.map_or_else(|| Text::data(word), |(_, words)| words.clone())
         };
         let make = set(key, label, why, false);
-        let choice = dukui::choice(value, move |value: String| make(value.into()))
+        let choice = dukui::choice(value, move |value: String| make(key.value_of(&value)))
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
         match look {

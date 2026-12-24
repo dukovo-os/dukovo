@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The settings as every page shows and changes them: desktop.json(5) and
-//! windowd.json(5), the system's with the person's over them, watched, so
-//! that a change made elsewhere shows at once.
+//! The settings as every page shows and changes them: desktop.json(5),
+//! windowd.json(5) and files.json(5), the system's with the person's over
+//! them, watched, so that a change made elsewhere shows at once.
 //!
 //! A change shows as soon as it is made. It is written on another thread,
 //! one after the other. A slider that is dragged writes its number while it
@@ -234,7 +234,7 @@ impl SetsValue<f64> for StoreCommand {
 
 impl SetsValue<String> for StoreCommand {
     fn with_value(self, value: String) -> StoreCommand {
-        self.valued(|_| json!(value))
+        self.valued(|changes| changes.key.value_of(&value))
     }
 }
 
@@ -251,10 +251,10 @@ type Doing = Arc<Mutex<Option<Write>>>;
 /// What the files hold, as a thread read them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OnDisk {
-    /// The system's desktop.json and windowd.json.
-    system: [Option<String>; 2],
+    /// The system's files, in the order of [`File::ALL`].
+    system: [Option<String>; File::ALL.len()],
     /// The person's.
-    personal: [Option<String>; 2],
+    personal: [Option<String>; File::ALL.len()],
     own: Vec<Own>,
     times: Vec<(String, u64)>,
 }
@@ -294,7 +294,7 @@ pub struct Store {
     /// The settings of the system's files alone.
     built: Arc<Held>,
     /// The person's files as they are once every change is written.
-    texts: [Option<String>; 2],
+    texts: [Option<String>; File::ALL.len()],
     /// The settings of both, as they show.
     held: Held,
     /// The number that a slider was moved to last, until it is its turn to
@@ -352,7 +352,7 @@ impl Store {
         watched.watch_folder(&files.launchers.0);
         let mut store = Store {
             built: Arc::default(),
-            texts: [None, None],
+            texts: File::ALL.map(|_| None),
             held: Held::default(),
             paced: None,
             turn: None,
@@ -434,6 +434,12 @@ impl Store {
     #[must_use]
     pub fn windows(&self) -> &Windows {
         &self.held.windows
+    }
+
+    /// Everything that files.json sets.
+    #[must_use]
+    pub fn files(&self) -> &settings_file::files::Files {
+        &self.held.files
     }
 
     /// The person's own value of `key`, if their file has one.
