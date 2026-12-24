@@ -121,17 +121,14 @@ impl<'a> Around<'a> {
     pub fn folder(&self) -> Option<&'a str> {
         match self.at {
             Where::Folder(path) => Some(path),
-            Where::Administrator(_) | Where::Computer | Where::Trash | Where::Search(_) => None,
+            _ => None,
         }
     }
 
     /// The paths of what is chosen.
     pub(super) fn paths(&self) -> impl Iterator<Item = String> + '_ {
-        let folder = match self.at {
-            Where::Folder(path) | Where::Administrator(path) => path.as_str(),
-            // A row of these is known by its whole path.
-            Where::Computer | Where::Trash | Where::Search(_) => "/",
-        };
+        // A row of what is no folder is known by its whole path.
+        let folder = self.at.path().unwrap_or("/");
         self.chosen.iter().map(move |item| item.path(folder))
     }
 
@@ -250,8 +247,12 @@ impl<'a> Around<'a> {
         if matches!(does, Does::Rename | Does::Compress) && !self.are_in_one_folder() {
             return Some(t!("file-kit-cannot-in-several-folders"));
         }
-        if matches!(self.at, Where::Administrator(_)) && !matches!(act, Act::Look) {
-            return Some(t!("file-kit-cannot-looking"));
+        match self.at {
+            Where::Administrator(_) if act != Act::Look => {
+                return Some(t!("file-kit-cannot-looking"));
+            }
+            Where::Earlier(_) => return self.refusal_in_the_past(does, &act),
+            _ => {}
         }
         // The question whether to uninstall it comes instead.
         if matches!(does, Does::Trash | Does::DeleteForGood) && self.is_app() {
@@ -272,6 +273,15 @@ impl<'a> Around<'a> {
             return Some(why);
         }
         self.keeper_of_chosen(&act).map(words::kept)
+    }
+
+    /// Why `does`, which is `act`, cannot be done with files as they were:
+    /// they can be looked at, and copied to somewhere else.
+    fn refusal_in_the_past(&self, does: &Does, act: &Act) -> Option<Text> {
+        let is_put_beside =
+            matches!(does, Does::Duplicate | Does::MakeLink | Does::ExtractHere | Does::Compress);
+        let may_be = matches!(act, Act::Look | Act::Copy | Act::PutBack) && !is_put_beside;
+        if may_be { None } else { self.shut_here() }
     }
 
     /// Whether what is chosen is in one folder: what was found may not be.
@@ -307,6 +317,7 @@ impl<'a> Around<'a> {
         match self.at {
             Where::Folder(path) => self.shut(path),
             Where::Administrator(_) => Some(t!("file-kit-cannot-looking")),
+            Where::Earlier(_) => Some(t!("file-kit-cannot-in-the-past")),
             Where::Computer | Where::Trash | Where::Search(_) => Some(t!("file-kit-cannot-here")),
         }
     }
@@ -322,6 +333,9 @@ impl<'a> Around<'a> {
         match does {
             Does::Undo => self.undo.map_or_else(|| t!("file-kit-line-undo"), words::undo),
             Does::Redo => self.redo.map_or_else(|| t!("file-kit-line-redo"), words::redo),
+            Does::PutBack if matches!(self.at, Where::Earlier(_)) => {
+                t!("file-kit-line-put-this-back", count = count)
+            }
             Does::PinTab if self.pinned => t!("file-kit-line-unpin-tab"),
             Does::PinTab => t!("file-kit-line-pin-tab"),
             Does::Rename => t!("file-kit-line-rename", count = count),

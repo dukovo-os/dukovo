@@ -13,7 +13,7 @@ use file_kit::names;
 use file_kit::places::Where;
 use settings_file::files::Look;
 
-use super::{address, drops, name_of, search, trouble};
+use super::{address, drops, earlier, name_of, search, trouble};
 use crate::commands::{About, AtlasCommand, MenuOf};
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
 use crate::menu::put;
@@ -34,7 +34,13 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
             folder(atlas, pane),
             search::foot(atlas, pane, search),
         ],
-        None => col![address, head(atlas, pane), trash, folder(atlas, pane)],
+        None => {
+            let head = match pane.was() {
+                Some(was) => earlier::band(atlas, pane, was),
+                None => head(atlas, pane),
+            };
+            col![address, head, trash, folder(atlas, pane)]
+        }
     }
     .spacing(0.0);
     let half = drops::onto(half.into_element(), pane.place());
@@ -70,7 +76,7 @@ fn waiting(pane: &Pane) -> Option<Element<AtlasCommand>> {
 /// The name of the folder, what is in it, and its order.
 fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let (name, _) = name_of(pane, common.places());
+    let (name, _) = name_of(pane, common.places(), atlas.now);
     let name = toned(name, TextStyle::category(), Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
     let has_rows = pane.rows().is_some_and(|rows| rows.phase().has_rows());

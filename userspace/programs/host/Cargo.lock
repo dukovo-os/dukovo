@@ -407,6 +407,7 @@ dependencies = [
  "dukui",
  "file-kit",
  "file-types",
+ "file-versions",
  "file-work",
  "finding",
  "launchers",

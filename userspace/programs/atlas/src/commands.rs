@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 
 use dukui::prelude::*;
 use dukui::{Attributes, ColumnLayout, Edit, Visible};
+use file_kit::earlier::{Back, Past, Was};
 use file_kit::list::News;
 use file_kit::menus::{Around, Does, Line};
 use file_kit::names::Name;
@@ -41,7 +42,7 @@ use crate::opening::OnOpening;
 use crate::opening::install::{InstallFor, OnInstall};
 use crate::opening::with::OnWith;
 use crate::packing::{ArchiveKind, OnPacking};
-use crate::pane::PaneId;
+use crate::pane::{Moments, PaneId};
 use crate::preview::{OnPeek, OnPreview};
 use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
@@ -130,6 +131,19 @@ pub enum AtlasCommand {
     HasWindow(u32, bool),
     /// This is to be asked, now that what it says is known.
     Ask(Question),
+    /// docd was asked for this many names that the work with the number in
+    /// its list needs and that are taken: the person is to say what becomes
+    /// of them, unless they need not.
+    AskNames {
+        /// The number of the work.
+        job: u64,
+        /// How many names.
+        count: u64,
+        /// Whether docd has its answer.
+        is_answered: bool,
+    },
+    /// Versions of files are to go back, by this work.
+    Return(Result<Back, Text>),
     /// Undo in the bar at the bottom, for the act with this number.
     TakeBack(u64),
     /// Something that all windows share changed.
@@ -242,6 +256,14 @@ pub enum Said {
     Address(OnAddress),
     /// It is to look for something.
     Search(OnSearch),
+    /// The folder at this path is to show as it was last.
+    LookBack(String),
+    /// The past of that folder, or why it cannot be read.
+    Past(Result<Past<Was>, Text>),
+    /// The folder that it shows as it was is to show as of this moment.
+    TurnTime(Was),
+    /// The moments that it can show its folder at, if they can be read.
+    Moments(Option<Moments>),
 }
 
 /// What is said in a list of files.
@@ -284,8 +306,8 @@ pub enum OnAddress {
     /// This was typed.
     Typed(String),
     /// The arrow behind the step with this number was pressed, to list the
-    /// folders in the one with this path.
-    Beneath(usize, String),
+    /// folders in this one.
+    Beneath(usize, Where),
     /// What it lists.
     Listed(usize, Vec<Beneath>),
     /// Enter: go there.
@@ -381,6 +403,8 @@ impl Commands for AtlasCommand {
             AtlasCommand::Ask(_) => "atlas.ask",
             AtlasCommand::Work(..) => "atlas.work",
             AtlasCommand::TakeBack(_) => "atlas.take-back",
+            AtlasCommand::AskNames { .. } => "atlas.ask-names",
+            AtlasCommand::Return(_) => "atlas.return",
             AtlasCommand::Shared => "atlas.shared",
             AtlasCommand::Day(_) => "atlas.day",
             AtlasCommand::Read(_) => "atlas.read",

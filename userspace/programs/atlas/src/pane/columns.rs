@@ -8,7 +8,10 @@
 //! person turns to becomes the place the pane is at, and its rows stand
 //! where they stood: nothing is read again on the way along them.
 
+use std::iter;
+
 use dukui::Cx;
+use file_kit::earlier::Was;
 use file_kit::list::News;
 use file_kit::names::Name;
 use file_kit::places::Where;
@@ -17,7 +20,7 @@ use settings_file::files::Look;
 
 use super::{Pane, With};
 use crate::common::Common;
-use crate::listed::{self, ListId, Listed};
+use crate::listed::{ListId, Listed};
 use crate::window::Atlas;
 
 impl Pane {
@@ -48,11 +51,9 @@ impl Pane {
     pub(super) fn turn_column(&mut self) -> bool {
         let to = self.place().clone();
         let at = self.beside.iter().position(|list| *list.place() == to);
-        let beneath = || match (listed::path(&to).and_then(split), self.own.path()) {
-            (Some((above, _)), Some(before)) => {
-                above == before && to == same_look(self.own.place(), &to)
-            }
-            _ => false,
+        let beneath = || {
+            let name = to.path().and_then(split).map(|(_, name)| name);
+            name.and_then(|name| self.own.place().beneath(name)).as_ref() == Some(&to)
         };
         let along = self.view.look == Look::Columns && (at.is_some() || beneath());
         let own = at.map_or_else(|| Listed::unread(to), |at| self.beside.remove(at));
@@ -102,9 +103,15 @@ impl Pane {
     /// The folders on the way to the place, from the first of its address
     /// that is a folder.
     fn on_the_way(&self, common: &Common) -> Vec<Where> {
+        if let Where::Earlier(was) = self.place() {
+            let mut above: Vec<Where> =
+                iter::successors(was.parent(), Was::parent).map(Where::Earlier).collect();
+            above.reverse();
+            return above;
+        }
         let Some(path) = self.path() else { return Vec::new() };
         let steps = common.places().steps(path).into_iter().map(|step| step.to);
-        let above = steps.filter(|to| listed::path(to).is_some_and(|step| step != path));
+        let above = steps.filter(|to| to.path().is_some_and(|step| step != path));
         above.map(|to| same_look(self.place(), &to)).collect()
     }
 
@@ -113,8 +120,7 @@ impl Pane {
         let (path, chosen) = (self.path()?, self.chosen());
         let item = self.get(chosen.first().filter(|_| chosen.len() == 1)?)?;
         let is_app = common.apps().get(path, &item.name).is_some();
-        let to = Where::Folder(item.path(path));
-        (item.is_folder() && !is_app).then(|| same_look(self.place(), &to))
+        self.place().beneath(&item.name).filter(|_| item.is_folder() && !is_app)
     }
 
     /// Takes in what the reader of the column `list` found. True once its
@@ -139,7 +145,7 @@ impl Pane {
 /// The folder `to` as somebody looks at it who looks at `from`: as an
 /// administrator, or as themselves.
 fn same_look(from: &Where, to: &Where) -> Where {
-    match (from, listed::path(to)) {
+    match (from, to.path()) {
         (Where::Administrator(_), Some(path)) => Where::Administrator(path.to_owned()),
         _ => to.clone(),
     }

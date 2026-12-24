@@ -64,6 +64,7 @@ impl Around<'_> {
     pub fn menu(&self) -> Menu {
         match (self.at, self.chosen) {
             (Where::Trash, [_, ..]) => self.in_trash(),
+            (Where::Earlier(_), [_, ..]) => self.in_the_past(),
             (Where::Computer, _) if self.drive.is_some() => self.drive(),
             (Where::Computer, _) => self.computer(),
             (_, []) => self.empty_part(),
@@ -131,6 +132,7 @@ impl Around<'_> {
         } else if self.has_room_for_favorite() {
             parts.push(self.part(Does::AddFavorite));
         }
+        parts.push(self.part(Does::EarlierVersions));
         parts.push(self.more(!item.is_folder()));
         parts.extend(self.end(Does::Properties));
         Menu { name, row: self.row(), parts }
@@ -177,7 +179,8 @@ impl Around<'_> {
     pub fn previewed(&self, is_elsewhere: bool) -> Menu {
         let is_picture = self.chosen.iter().any(|item| wallpaper::can_be(item.kind));
         let mut parts = Vec::new();
-        if *self.at != Where::Trash {
+        let is_past = matches!(self.at, Where::Earlier(_));
+        if *self.at != Where::Trash && !is_past {
             parts.extend(self.unpacking_menu().parts);
             parts.push(Part::Rule);
             parts.push(self.part(Does::Open));
@@ -190,7 +193,7 @@ impl Around<'_> {
         if is_picture {
             parts.push(self.part(Does::Wallpaper));
         }
-        if is_elsewhere {
+        if is_elsewhere && !is_past {
             parts.extend([Part::Rule, self.part(Does::OpenItsFolder)]);
         }
         tidy(&mut parts);
@@ -216,8 +219,8 @@ impl Around<'_> {
     /// "More", with "Use as a template" for a file.
     fn more(&self, is_file: bool) -> Part {
         let mut parts = vec![
-            self.sent("copy-to", t!("file-kit-line-copy-to"), Does::CopyInto, Does::CopyTo),
-            self.sent("move-to", t!("file-kit-line-move-to"), Does::MoveInto, Does::MoveTo),
+            self.sent("copy-to", t!("file-kit-line-copy-to-one"), Does::CopyInto, Does::CopyTo),
+            self.sent("move-to", t!("file-kit-line-move-to-one"), Does::MoveInto, Does::MoveTo),
         ];
         parts.extend(self.parts([Does::Duplicate, Does::MakeLink]));
         if is_file {
@@ -263,10 +266,14 @@ impl Around<'_> {
             parts.extend(self.parts([Does::Undo, Does::SelectAll]));
             return Menu { name: "search-empty-part", row: Vec::new(), parts };
         }
+        if let Where::Earlier(_) = self.at {
+            parts.push(self.part(Does::SelectAll));
+            return Menu { name: "earlier-empty-part", row: Vec::new(), parts };
+        }
         parts.push(self.news());
         parts.extend(self.parts([Does::Paste, Does::PasteLink, Does::Undo]));
         parts.push(Part::Rule);
-        parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal]));
+        parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal, Does::EarlierVersions]));
         parts.extend(self.end(Does::FolderProperties));
         Menu { name: "folder-empty-part", row: Vec::new(), parts }
     }
@@ -279,6 +286,29 @@ impl Around<'_> {
         parts.push(Part::Rule);
         parts.push(self.part(Does::Properties));
         Menu { name: "trashed", row: Vec::new(), parts }
+    }
+
+    /// The menu of what is chosen in a folder as it was.
+    fn in_the_past(&self) -> Menu {
+        let mut parts = Vec::new();
+        if let [folder] = self.chosen
+            && folder.is_folder()
+        {
+            parts.extend(self.opens_folder());
+        }
+        parts.extend(self.parts([Does::Preview, Does::PutBack]));
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Copy));
+        parts.push(self.sent(
+            "copy-to",
+            t!("file-kit-line-copy-to-one"),
+            Does::CopyInto,
+            Does::CopyTo,
+        ));
+        parts.push(self.part(Does::CopyPath));
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Properties));
+        Menu { name: "earlier", row: Vec::new(), parts }
     }
 
     /// "View", with every view.
@@ -458,10 +488,16 @@ impl Around<'_> {
     /// stand at its other end, [`Around::views`] and [`Around::help`].
     #[must_use]
     pub fn bar(&self) -> Vec<Part> {
+        if let Where::Earlier(_) = self.at {
+            // It stands beside no goals here, so its words say what is done.
+            let words = t!("file-kit-line-copy-to-asks");
+            let copies = Part::Line(Line { words, ..self.line(Does::CopyTo) });
+            return vec![self.part(Does::PutBack), copies, self.part(Does::Preview)];
+        }
         let mut parts = vec![self.organize()];
         let has_chosen = !self.chosen.is_empty();
         match self.at {
-            Where::Administrator(_) => {}
+            Where::Administrator(_) | Where::Earlier(_) => {}
             Where::Trash => parts.extend(self.parts([
                 Does::PutBack,
                 Does::PutBackTo,

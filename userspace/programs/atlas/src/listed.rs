@@ -73,6 +73,7 @@ impl Listed {
             Where::Administrator(path) => {
                 Some(Folder::as_administrator(path, common.docd().clone(), setup))
             }
+            Where::Earlier(was) => Some(Folder::new(was.path(), setup)),
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
             Where::Search(search) => {
                 Some(Folder::search(common.finder().clone(), Arc::clone(search), setup))
@@ -100,7 +101,7 @@ impl Listed {
     /// The path of the folder it lists, whoever looks at it.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
-        path(&self.place)
+        self.place.path()
     }
 
     /// The path of the folder that `item`, a row of it, is in: of a search
@@ -240,14 +241,5 @@ impl Listed {
         for key in rows.show_only(only, cx).gone {
             self.chosen.remove(&key);
         }
-    }
-}
-
-/// The path of the folder that `place` is, whoever looks at it.
-#[must_use]
-pub fn path(place: &Where) -> Option<&str> {
-    match place {
-        Where::Folder(path) | Where::Administrator(path) => Some(path),
-        Where::Computer | Where::Trash | Where::Search(_) => None,
     }
 }

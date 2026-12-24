@@ -67,6 +67,10 @@ impl Earlier {
     /// What the system says when the place or its snapshots cannot be read.
     pub fn of(path: &Path) -> io::Result<Option<Earlier>> {
         let real = real(path)?;
+        #[cfg(feature = "testing")]
+        if let Some(earlier) = crate::testing::find(&real) {
+            return Ok(Some(earlier));
+        }
         let Some((top, place)) = place_of(&real)? else { return Ok(None) };
         let Some(folder) = snapshots_of_disk(&real, &top, &mounts()?, is_whole) else {
             return Ok(None);

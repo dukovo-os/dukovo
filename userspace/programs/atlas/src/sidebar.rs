@@ -206,8 +206,13 @@ pub fn is_new(path: &str, common: &Common, kept: &Kept) -> bool {
 /// The row that is the place `at`, among those that show.
 #[must_use]
 pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
+    let past;
     let path = match at {
         Where::Folder(path) | Where::Administrator(path) => path,
+        Where::Earlier(was) => {
+            past = was.now();
+            &past
+        }
         Where::Computer => return Some(Row::Computer),
         Where::Trash => return Some(Row::Trash),
         Where::Search(search) => {

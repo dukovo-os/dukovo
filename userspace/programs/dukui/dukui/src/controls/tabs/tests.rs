@@ -98,6 +98,8 @@ pub(super) struct Settings {
     pub(super) page: SettingsPage,
     pub(super) unread: u32,
     pub(super) locked: bool,
+    /// Whether there is a network to have a page.
+    pub(super) wired: bool,
 }
 
 fn page_of(page: SettingsPage) -> Element<Cmd> {
@@ -116,7 +118,8 @@ impl Component for Settings {
                 Cmd::Page,
                 [
                     tab(Text::verbatim("General"), || page_of(SettingsPage::General)),
-                    tab(Text::verbatim("Network"), || page_of(SettingsPage::Network)),
+                    tab(Text::verbatim("Network"), || page_of(SettingsPage::Network))
+                        .only_if(self.wired),
                     tab(Text::verbatim("Updates"), || page_of(SettingsPage::Updates))
                         .badge(self.unread),
                 ]
@@ -143,9 +146,13 @@ impl Component for Settings {
 }
 
 pub(super) fn app_with(unread: u32, locked: bool) -> TestApp {
+    app_of(Settings { page: SettingsPage::General, unread, locked, wired: true })
+}
+
+fn app_of(settings: Settings) -> TestApp {
     RAN.with_borrow_mut(Vec::clear);
     MADE.with_borrow_mut(Vec::clear);
-    TestApp::showing(Settings { page: SettingsPage::General, unread, locked })
+    TestApp::showing(settings)
 }
 
 fn app() -> TestApp {
@@ -196,6 +203,19 @@ fn the_screen_reader_reads_a_tab_list_of_tabs_over_a_named_panel() {
     app.click(Role::Tab, "Updates");
     app.expect(Role::TabPanel, "Updates");
     app.expect_none(Role::TabPanel, "General");
+}
+
+#[test]
+fn a_tab_that_is_left_out_is_no_place_for_the_mouse_the_keys_or_the_reader() {
+    let page = SettingsPage::General;
+    let mut app = app_of(Settings { page, unread: 0, locked: false, wired: false });
+    app.expect_none(Role::Tab, "Network");
+    assert_eq!(app.find(Role::Tab, "Updates").position(), Some((2, 2)));
+    app.press("Tab");
+    app.press("Tab");
+    app.press("Ctrl+Tab");
+    app.expect(Role::TabPanel, "Updates");
+    assert_eq!(ran(), vec![Cmd::Page(SettingsPage::Updates)]);
 }
 
 #[test]

@@ -12,6 +12,7 @@
 //! In Columns the folders beside its own show too ([`columns`]).
 
 mod columns;
+mod earlier;
 mod gone;
 mod looking;
 
@@ -28,6 +29,7 @@ use file_kit::search::Search;
 use file_kit::views::View;
 use settings_file::files::Look;
 
+use self::earlier::Known;
 use self::gone::Gone;
 use self::looking::Looking;
 use crate::address::beneath::Beneath;
@@ -35,9 +37,11 @@ use crate::address::field::Field;
 use crate::choosing::Chooser;
 use crate::common::Common;
 use crate::history::{Along, History};
-use crate::listed::{self, ListId, Listed};
+use crate::listed::{ListId, Listed};
 use crate::look::Folded;
 use crate::window::Atlas;
+
+pub use self::earlier::Moments;
 
 /// Which pane, in all windows: it keeps its number when its tab goes to
 /// another one.
@@ -140,6 +144,7 @@ pub struct Pane {
     coming: Option<Left>,
     looking: Option<Looking>,
     gone: Option<Gone>,
+    earlier: Known,
     /// What is typed that the rows of the Trash are to fit.
     sifted: String,
 }
@@ -164,6 +169,7 @@ impl Pane {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Pane {
             id: PaneId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            earlier: Known::default().at(history.now()),
             own: Listed::unread(history.now().clone()),
             history,
             beside: Vec::new(),
@@ -207,7 +213,7 @@ impl Pane {
     /// The path of the folder it shows, whoever looks at it.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
-        listed::path(self.place())
+        self.place().path()
     }
 
     /// The places it was at.
@@ -403,6 +409,7 @@ impl Pane {
         self.coming = Some(coming);
         self.looks_elsewhere();
         self.gone = None;
+        self.earlier = std::mem::take(&mut self.earlier).at(self.history.now());
         let along = self.turn_column();
         self.visit = if along { Visit::Along } else { Visit::Own };
         self.view = self.view_here(with);
@@ -423,6 +430,9 @@ impl Pane {
             self.arrived(arrived, cx);
         }
         self.come(cx);
+        if is_read {
+            self.moments_are_old();
+        }
         is_read
     }
 

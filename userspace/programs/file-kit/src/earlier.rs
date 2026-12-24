@@ -20,19 +20,24 @@ use std::sync::Arc;
 
 use dukui::time::{Date, DateTime};
 use dukui::{Text, format, t};
-use file_versions::{Back, Earlier, Often, Settings, Snapshot};
+pub use file_versions::Back;
+use file_versions::{Earlier, Often, Settings, Snapshot};
+use file_work::ask::Saying;
 use file_work::plan::Moment;
+use file_work::{join, split};
 
 use crate::names::{self, Name};
+use crate::work::Docd;
 
 /// Something in a place, as it was when a snapshot of the place was made.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Was {
-    /// The place, and the folder that shows it as it was.
+    /// The place.
     place: Arc<str>,
-    snapshot: Arc<str>,
-    /// The path from there; empty for the place itself.
-    inner: String,
+    /// Where it is read as it was.
+    path: String,
+    /// How much of that leads to the folder that shows the whole place.
+    top: usize,
     /// When that was, in seconds since 1970.
     made: i64,
 }
@@ -40,40 +45,36 @@ pub struct Was {
 impl Was {
     /// Where it is read as it was.
     #[must_use]
-    pub fn path(&self) -> String {
-        self.beneath(&self.snapshot)
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The path from the place; empty for the place itself.
+    fn inner(&self) -> &str {
+        self.path[self.top..].trim_start_matches('/')
     }
 
     /// Where it is now, if it still is.
     #[must_use]
     pub fn now(&self) -> String {
-        self.beneath(&self.place)
-    }
-
-    fn beneath(&self, top: &str) -> String {
-        if self.inner.is_empty() { top.to_owned() } else { file_work::join(top, &self.inner) }
+        match self.inner() {
+            "" => self.place.to_string(),
+            inner => join(&self.place, inner),
+        }
     }
 
     /// What is called `name` in this folder, at the same moment.
     #[must_use]
     pub fn child(&self, name: &str) -> Was {
-        let inner = if self.inner.is_empty() {
-            name.to_owned()
-        } else {
-            file_work::join(&self.inner, name)
-        };
-        Was { inner, ..self.clone() }
+        Was { path: join(&self.path, name), ..self.clone() }
     }
 
     /// The folder it is in; none for the place itself, around which no
     /// snapshot has anything.
     #[must_use]
     pub fn parent(&self) -> Option<Was> {
-        if self.inner.is_empty() {
-            return None;
-        }
-        let folder = self.inner.rsplit_once('/').map_or("", |(folder, _)| folder);
-        Some(Was { inner: folder.to_owned(), ..self.clone() })
+        let (folder, _) = split(&self.path).filter(|_| !self.inner().is_empty())?;
+        Some(Was { path: folder.to_owned(), ..self.clone() })
     }
 
     /// The moment.
@@ -240,9 +241,9 @@ fn moments_of(earlier: &Earlier, settings: Option<&Settings>) -> io::Result<Past
 fn whereabouts(earlier: &Earlier) -> io::Result<impl Fn(&Snapshot) -> io::Result<Was>> {
     let (place, inner) = (Arc::from(text(earlier.top())?), text(earlier.inner())?.to_owned());
     Ok(move |snapshot: &Snapshot| {
-        let folder = Arc::from(text(&snapshot.folder)?);
-        let place = Arc::clone(&place);
-        Ok(Was { place, snapshot: folder, inner: inner.clone(), made: snapshot.made })
+        let folder = text(&snapshot.folder)?;
+        let path = if inner.is_empty() { folder.to_owned() } else { join(folder, &inner) };
+        Ok(Was { place: Arc::clone(&place), path, top: folder.len(), made: snapshot.made })
     })
 }
 
@@ -280,6 +281,17 @@ pub fn names_now(path: &str) -> io::Result<HashSet<Name>> {
 pub fn put_back(things: &[Was]) -> io::Result<Back> {
     let pair = |was: &Was| (PathBuf::from(was.path()), PathBuf::from(was.now()));
     file_versions::put_back(&things.iter().map(pair).collect::<Vec<_>>())
+}
+
+/// Answers docd, whose job `job` puts versions back and waits to hear what
+/// becomes of what is there under their names: it goes to the Trash. False
+/// where the person is to say, since something would be gone for good.
+pub async fn make_room(docd: Docd, job: u64) -> bool {
+    let Ok(clashes) = docd.clashes(job).await else { return false };
+    match file_versions::answer(&clashes) {
+        Some(answer) => docd.say(job, Saying::Answer(answer)).await.is_ok(),
+        None => false,
+    }
 }
 
 /// The months under a line of the moments `rows`, which begins with the
@@ -342,8 +354,8 @@ mod tests {
     }
 
     fn was(inner: &str, made: i64) -> Was {
-        let (place, snapshot) = ("/users".into(), "/snapshots/users/x".into());
-        Was { place, snapshot, inner: inner.into(), made }
+        let top = "/snapshots/users/x";
+        Was { place: "/users".into(), path: join(top, inner), top: top.len(), made }
     }
 
     #[test]
@@ -401,7 +413,7 @@ mod tests {
         assert_eq!(taxes.parent().and_then(|was| was.parent()), Some(home.clone()));
         let users = home.parent().unwrap();
         let paths = (users.path(), users.now());
-        assert_eq!(paths, ("/snapshots/users/x".into(), "/users".into()));
+        assert_eq!(paths, ("/snapshots/users/x", "/users".into()));
         assert_eq!((users.child("dana"), users.parent()), (home, None));
     }
 

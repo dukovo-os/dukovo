@@ -34,6 +34,9 @@ pub struct Asked {
     pub administrator: bool,
     /// The file that it makes another of, which goes once this is done.
     pub draft: Option<Draft>,
+    /// Whether it puts versions from before back, for which what is there
+    /// now makes room with no question.
+    pub makes_room: bool,
 }
 
 /// What follows work that is done.
@@ -48,6 +51,8 @@ pub enum Then {
     /// The files with these paths go into the folder it made, which the
     /// person then gives a name.
     Fill(Vec<String>),
+    /// These versions from before go back into the folders it made.
+    Return(Vec<Planned>),
 }
 
 impl Asked {
@@ -63,7 +68,15 @@ impl Asked {
             job: None,
             administrator: false,
             draft: None,
+            makes_room: false,
         }
+    }
+
+    /// Work that puts `versions` from before back to where they were, asked
+    /// for in `place`. docd copies them.
+    #[must_use]
+    pub fn returning(versions: &[Planned], place: Where) -> Asked {
+        Asked { makes_room: true, ..Asked::new(&Act::PutBack, versions, place) }
     }
 
     /// The same, which is about these rows of the place.
@@ -148,6 +161,13 @@ impl Working {
         let asked = self.all.iter().find(|(other, _)| *other == number).map(|(_, asked)| asked);
         let goes = |act: &Act| matches!(act, Act::Delete | Act::Empty | Act::Trash);
         asked.is_some_and(|asked| !goes(&asked.doing.act))
+    }
+
+    /// Whether what is there under the names that the work with the number
+    /// `number` needs makes room with no question.
+    #[must_use]
+    pub fn makes_room(&self, number: u64) -> bool {
+        self.all.iter().any(|(other, asked)| *other == number && asked.makes_room)
     }
 
     /// The work with the number `number` ended, whichever way.

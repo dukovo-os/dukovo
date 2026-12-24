@@ -309,7 +309,10 @@ impl Atlas {
 
     /// Puts back what is chosen in the Trash.
     pub(super) fn put_back(&mut self, cx: &mut Cx<Atlas>) {
-        self.on_rows(&Act::PutBack, cx);
+        match self.used().was() {
+            Some(was) => self.return_chosen(was, cx),
+            None => self.on_rows(&Act::PutBack, cx),
+        }
     }
 
     /// Puts the folder back that was thrown away while it is shown. It shows

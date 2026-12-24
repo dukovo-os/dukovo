@@ -365,7 +365,8 @@ impl Desktop {
                     note.command(DesktopCommand::TakeBack(act));
                 }
             }
-            Then::Name => {}
+            // Nothing from before is put back here.
+            Then::Name | Then::Return(_) => {}
             Then::Fill(paths) => {
                 let Some(folder) = end.made.first() else { return };
                 let into = |path: &String| {

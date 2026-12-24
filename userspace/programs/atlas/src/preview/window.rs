@@ -17,6 +17,7 @@ use dukui::layout::Size;
 use dukui::menu::{self, ContextMenu};
 use dukui::prelude::*;
 use dukui::task::Sender;
+use file_kit::earlier::Was;
 use file_kit::kinds::{self, Class};
 use file_kit::list::Item;
 use file_kit::menus::{Around, Does, Line, shown};
@@ -84,6 +85,8 @@ pub struct Preview {
     common: Shared<Common>,
     pictured: Shared<Pictured>,
     from: Option<From>,
+    /// The folder that the files were in, for one version of a file.
+    past: Option<Was>,
     /// The files, in the order of the arrows, and which of them shows. There
     /// is one at least.
     files: Vec<Arc<Item>>,
@@ -114,6 +117,7 @@ impl Preview {
             common,
             pictured: Shared::of_app(),
             from,
+            past: None,
             files,
             at,
             peek: Peek::new(SIDE),
@@ -123,6 +127,12 @@ impl Preview {
             now: dukui::system::now(),
             room: Cell::new(Size::new(SIZE.0, SIZE.1)),
         }
+    }
+
+    /// The preview of the file `item` as it was in the folder `past`.
+    #[must_use]
+    pub fn of_version(common: Shared<Common>, item: Arc<Item>, past: Was) -> Preview {
+        Preview { past: Some(past), ..Preview::new(common, None, vec![item], 0) }
     }
 
     /// The window around it, which stays over the one it was asked from.
@@ -141,6 +151,7 @@ impl Preview {
     fn path_of(&self, item: &Item) -> String {
         match self.from.as_ref().map(|from| &from.place) {
             Some(Where::Folder(folder) | Where::Administrator(folder)) => item.path(folder),
+            Some(Where::Earlier(was)) => item.path(was.path()),
             // A row of any other place knows its path.
             _ => item.path("/"),
         }
@@ -155,6 +166,9 @@ impl Preview {
         match &self.from {
             Some(from) => from.place.clone(),
             None => {
+                if let Some(was) = &self.past {
+                    return Where::Earlier(was.clone());
+                }
                 let path = self.path();
                 Where::Folder(split(&path).map_or("/", |(folder, _)| folder).to_owned())
             }
@@ -229,8 +243,10 @@ impl Preview {
     fn refusal(&self, does: &Does) -> Option<Text> {
         let common = self.common.get();
         let (place, chosen) = (self.place(), [Arc::clone(self.item())]);
-        if place == Where::Trash && *does == Does::Open {
-            return Some(t!("atlas-preview-trash"));
+        match place {
+            Where::Trash if *does == Does::Open => return Some(t!("atlas-preview-trash")),
+            Where::Earlier(_) if *does == Does::Open => return Some(t!("atlas-preview-earlier")),
+            _ => {}
         }
         let view = self.view_of(&place);
         Around { chosen: &chosen, ..Around::new(common.places(), &place, &view) }.refusal(does)
@@ -262,7 +278,7 @@ impl Preview {
     fn menu(&self) -> ContextMenu<PreviewCommand> {
         let is_elsewhere = !matches!(
             self.from.as_ref().map(|from| &from.place),
-            Some(Where::Folder(_) | Where::Administrator(_) | Where::Trash)
+            Some(Where::Folder(_) | Where::Administrator(_) | Where::Trash | Where::Earlier(_))
         );
         let lines = self.lines(|around| around.previewed(is_elsewhere));
         let is_picture = self.staged().is_some();
@@ -433,7 +449,8 @@ impl Preview {
             Some(find) => find_row(find),
             None => text(self.line()).caption().single_line().into_element(),
         };
-        let can_open = !self.item().is_folder() && self.place() != Where::Trash;
+        let is_away = matches!(self.place(), Where::Trash | Where::Earlier(_));
+        let can_open = !self.item().is_folder() && !is_away;
         let chooses = self.from.as_ref().is_some_and(|from| from.chooses);
         let ways = if can_open && !chooses { self.ways_out() } else { Vec::new() };
         let line = row![start.width(Length::Fill).shrink_priority(1), row(ways)];

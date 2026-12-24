@@ -45,6 +45,10 @@ impl Atlas {
         let common = self.common.get();
         match pane.place() {
             Where::Computer | Where::Trash | Where::Search(_) => None,
+            Where::Earlier(was) => {
+                let (_, name) = split(was.path())?;
+                Some((Where::Earlier(was.parent()?), name))
+            }
             place @ (Where::Folder(path) | Where::Administrator(path)) => {
                 let Some((above, name)) =
                     split(path).filter(|_| common.top_of_drive(path).is_none())

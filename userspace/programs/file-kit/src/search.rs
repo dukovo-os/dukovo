@@ -152,6 +152,7 @@ impl Search {
                 let within = if path == home { Within::Home } else { Within::Folder };
                 Search { within, ..Search::from(path) }
             }
+            Where::Earlier(was) => Search::from(was.path()),
             Where::Computer | Where::Trash => {
                 Search { within: Within::Everywhere, ..Search::from(home) }
             }

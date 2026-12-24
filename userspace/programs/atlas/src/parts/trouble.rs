@@ -44,7 +44,15 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
             }
             page.command(AtlasCommand::choice(t!("atlas-look-as-administrator"), "shield", look))
         }
-        Phase::Gone => gone(atlas, pane),
+        Phase::Gone => match pane.was() {
+            Some(was) => {
+                let now = AtlasCommand::Pane(pane.id(), Said::Go(Where::Folder(was.now())));
+                status_page("folder", t!("atlas-earlier-cleared"))
+                    .description(t!("atlas-earlier-cleared-why"))
+                    .command(AtlasCommand::choice(t!("atlas-earlier-back"), "folder", now))
+            }
+            None => gone(atlas, pane),
+        },
         Phase::NotAFolder => {
             with_way_out(atlas, pane, status_page("text-x-generic", t!("atlas-not-a-folder")))
         }
@@ -96,7 +104,7 @@ fn with_way_out(
     page: StatusPage<AtlasCommand>,
 ) -> StatusPage<AtlasCommand> {
     let Some((above, _)) = atlas.above_of(pane) else { return page };
-    let (name, _) = name_at(&above, atlas.common.get().places());
+    let (name, _) = name_at(&above, atlas.common.get().places(), atlas.now);
     let words = t!("atlas-go-to", place = name);
     let go = AtlasCommand::Pane(pane.id(), Said::Go(above));
     page.command(AtlasCommand::choice(words, "go-up", go))
@@ -120,7 +128,7 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         status_page("folder", t!("atlas-only-hidden"))
             .description(t!("atlas-only-hidden-count", count = rows.hidden_count()))
             .command(show)
-    } else if rows.may().change {
+    } else if rows.may().change && pane.was().is_none() {
         let page = status_page("folder", t!("atlas-empty"));
         let new = named(atlas, pane, Does::NewFolder, t!("atlas-new-folder"));
         let page = page.command(new);
@@ -150,7 +158,14 @@ fn nothing_found(pane: &Pane, search: &Search, rows: &Folder) -> StatusPage<Atla
         return page;
     }
     let everywhere = says(pane.id(), OnSearch::Within(Within::Everywhere));
-    page.command(AtlasCommand::choice(t!("atlas-search-everywhere"), "computer", everywhere))
+    let back = AtlasCommand::Pane(pane.id(), Said::LookBack(search.folder.clone()));
+    let page =
+        page.command(AtlasCommand::choice(t!("atlas-search-everywhere"), "computer", everywhere));
+    // In the home as a whole there are too many folders to look into.
+    if search.within != Within::Folder {
+        return page;
+    }
+    page.command(AtlasCommand::choice(t!("atlas-search-earlier"), "clock", back))
 }
 
 fn command(atlas: &Atlas, pane: &Pane, does: Does) -> AtlasCommand {

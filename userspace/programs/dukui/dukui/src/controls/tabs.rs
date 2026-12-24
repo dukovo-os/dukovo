@@ -8,7 +8,9 @@
 //! given and keep none of their own. `value` is a variant of an enum
 //! argument ([`Choices`]) and the tabs given follow the enum's variants in
 //! order; `make` gives the command that sets it, and picking a tab sends
-//! that command with the tab's variant. Only the closure of the shown tab
+//! that command with the tab's variant. A page that not everything has,
+//! such as the versions of a file, keeps its place in that order and is
+//! left out by [`Tab::only_if`]. Only the closure of the shown tab
 //! is called, when the view is built, so a view never describes a page
 //! nobody sees.
 //!
@@ -65,13 +67,15 @@ const RISE: f64 = 2.0;
 pub struct Tab<'a, C> {
     label: Text,
     badge: Option<u32>,
+    /// Whether it stands in the strip.
+    offered: bool,
     page: Box<dyn FnOnce() -> Element<C> + 'a>,
 }
 
 /// A tab named `label` whose page is what `page` makes. A component passes
 /// its method as `|| self.general()`.
 pub fn tab<'a, C>(label: impl Into<Text>, page: impl FnOnce() -> Element<C> + 'a) -> Tab<'a, C> {
-    Tab { label: label.into(), badge: None, page: Box::new(page) }
+    Tab { label: label.into(), badge: None, offered: true, page: Box::new(page) }
 }
 
 impl<C> Tab<'_, C> {
@@ -80,6 +84,15 @@ impl<C> Tab<'_, C> {
     #[must_use]
     pub fn badge(mut self, count: u32) -> Self {
         self.badge = Some(count).filter(|count| *count > 0);
+        self
+    }
+
+    /// Leaves the tab out of the strip unless `offered`: what the page is
+    /// about does not have it. A tab whose page is only empty for now
+    /// stays, and its page says so.
+    #[must_use]
+    pub fn only_if(mut self, offered: bool) -> Self {
+        self.offered = offered;
         self
     }
 }
@@ -119,20 +132,22 @@ where
         "the `make` of the tabs for {shown:?} does more than place its argument in the command's \
          value field"
     );
+    let tabs = tabs.into_iter().zip(variants).enumerate();
+    let tabs: Vec<_> = tabs.filter(|(_, (tab, _))| tab.offered).collect();
     let count = tabs.len();
     let gate = Act::new(Rc::new(shown), route);
     let mut strip = Vec::with_capacity(count);
     let mut page = None;
     let mut acts = Vec::with_capacity(count);
     let mut chosen = None;
-    for (index, (tab, variant)) in tabs.into_iter().zip(variants).enumerate() {
+    for (index, (place, (tab, variant))) in tabs.into_iter().enumerate() {
         let act = Act::new(Rc::new(make(variant.clone())), route);
         let on = variant == value;
         if on {
             chosen = Some(index);
             // Keyed by its tab, so the next tab's page keeps none of this
             // page's scroll, selection or focus.
-            page = Some((tab.label.clone(), (tab.page)().key(PageOf(index))));
+            page = Some((tab.label.clone(), (tab.page)().key(PageOf(place))));
         }
         let item = ItemKind {
             label: tab.label,
@@ -159,7 +174,8 @@ where
     Element::new(Kind::Widget(Rc::new(root)), vec![list, panel], false)
 }
 
-/// The key of the page of the tab at a place.
+/// The key of the page of the tab at a place among the variants, which a
+/// tab that is left out does not move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PageOf(usize);
 

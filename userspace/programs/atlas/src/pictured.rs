@@ -121,7 +121,8 @@ fn wanted<'a, R: Iterator<Item = &'a file_kit::names::Name> + 'a>(
     pane.columns().flat_map(move |list| {
         // What only an administrator may read has no picture for others,
         // and what is in the Trash is looked at in its preview.
-        let has_pictures = matches!(list.place(), Where::Folder(_) | Where::Search(_));
+        let has_pictures =
+            matches!(list.place(), Where::Folder(_) | Where::Search(_) | Where::Earlier(_));
         rows(list).filter(move |_| has_pictures).filter_map(move |key| {
             let item = list.get(key)?;
             Wanted::of(item, list.folder_of(item)?, points, with_facts)

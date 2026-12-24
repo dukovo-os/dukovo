@@ -7,6 +7,7 @@
 mod address;
 mod bar;
 mod drops;
+mod earlier;
 mod foot;
 mod half;
 mod header;
@@ -137,18 +138,22 @@ fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {
         .into_element()
 }
 
-/// The name of what `pane` shows, and its icon.
-pub(crate) fn name_of(pane: &Pane, names: &Places) -> (Text, &'static str) {
-    name_at(pane.place(), names)
+/// The name of what `pane` shows, and its icon, as of `now`.
+pub(crate) fn name_of(pane: &Pane, names: &Places, now: DateTime) -> (Text, &'static str) {
+    name_at(pane.place(), names, now)
 }
 
-/// The name of the place `at`, and its icon.
-pub(crate) fn name_at(at: &Where, names: &Places) -> (Text, &'static str) {
+/// The name of the place `at`, and its icon, as of `now`.
+pub(crate) fn name_at(at: &Where, names: &Places, now: DateTime) -> (Text, &'static str) {
     match at {
         Where::Folder(path) | Where::Administrator(path) => (names.words(path), names.icon(path)),
         Where::Computer => (places::computer(), "computer"),
         Where::Trash => (places::trash(), "user-trash"),
         Where::Search(search) => (search.title(names), "edit-find"),
+        Where::Earlier(was) => {
+            let path = was.now();
+            (was.title(names.words(&path), now), names.icon(&path))
+        }
     }
 }
 
@@ -156,7 +161,7 @@ pub(crate) fn name_at(at: &Where, names: &Places) -> (Text, &'static str) {
 fn title(atlas: &Atlas) -> Text {
     let common = atlas.common.get();
     let names = atlas.halves().iter().map(|pane| {
-        let (name, _) = name_of(pane, common.places());
+        let (name, _) = name_of(pane, common.places(), atlas.now);
         match pane.place() {
             Where::Administrator(_) => t!("atlas-title-administrator", name = name),
             _ => name,

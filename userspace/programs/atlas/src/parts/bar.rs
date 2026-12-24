@@ -45,10 +45,12 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
         entry(&Part::Line(line), &about).icon_only()
     });
     let rule = (!pictures.is_empty()).then(separator);
+    // Little can be done in a folder as it was, and its band says what.
+    let help = pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only());
     command_bar![places, lines, rule, pictures]
         .at_end(views(&around).icon("view-list-details").icon_only())
         .at_end(side)
-        .at_end(help(&around).icon("help-browser").icon_only())
+        .at_end(help)
         .into_element()
 }
 

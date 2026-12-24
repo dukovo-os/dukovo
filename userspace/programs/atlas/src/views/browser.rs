@@ -30,7 +30,7 @@ const WIDTH: f64 = 200.0;
 /// The columns of `pane`.
 pub fn browser(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let lists = pane.columns().map(|list| {
-        let (name, _) = parts::name_at(list.place(), atlas.common.get().places());
+        let (name, _) = parts::name_at(list.place(), atlas.common.get().places(), atlas.now);
         browser_column(Some(list.place().clone()), files(atlas, pane, list)).label(name)
     });
     let last = match &pane.chosen_items()[..] {

@@ -13,12 +13,11 @@ use super::{atlas, home, wait_for};
 /// Whether the menu of the row in use has a line to copy its path.
 fn copies_path(app: &mut TestApp) -> bool {
     app.press("shift+f10");
-    // It is the fifth from the end, before the favorites and what every
-    // menu ends with.
-    for _ in 0..5 {
+    // More steps than the menu has lines.
+    let is_there = (0..30).any(|_| {
         app.press("up");
-    }
-    let is_there = app.focused().is_some_and(|line| line.text() == "Copy path");
+        app.focused().is_some_and(|line| line.text() == "Copy path")
+    });
     app.press("escape");
     is_there
 }

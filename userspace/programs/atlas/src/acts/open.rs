@@ -12,7 +12,6 @@
 use std::sync::Arc;
 
 use dukui::prelude::*;
-use file_kit::archives;
 use file_kit::drives::Drive;
 use file_kit::kinds::Kind;
 use file_kit::list::Item;
@@ -20,7 +19,6 @@ use file_kit::names::Name;
 use file_kit::places::Where;
 use file_kit::wallpaper;
 use file_work::split;
-use launchers::openers::Opener;
 
 use crate::commands::{About, AtlasCommand};
 use crate::pane::{Left, Pane, PaneId};
@@ -35,19 +33,28 @@ const AT_ONCE: usize = 15;
 /// What opens something.
 enum Opens {
     /// It is a folder.
-    Folder(Where),
+    Folder,
     /// It is a link that leads nowhere.
     Broken,
     /// It is a file, which docd hands to the app that opens it.
     File,
 }
 
-/// What opens the row `item`, which is at `path`.
-fn opens(item: &Item, path: &str) -> Opens {
+/// What opens the row `item`.
+fn opens(item: &Item) -> Opens {
     match item.kind {
-        _ if item.is_folder() => Opens::Folder(Where::Folder(path.to_owned())),
+        _ if item.is_folder() => Opens::Folder,
         Kind::BrokenLink => Opens::Broken,
         _ => Opens::File,
+    }
+}
+
+/// The folder `item` at `path`, a row of the place `at`, as it opens beside
+/// that: as the person sees it by themselves, and as of the same moment.
+fn folder_at(at: &Where, item: &Item, path: String) -> Where {
+    match at {
+        Where::Earlier(was) => Where::Earlier(was.child(&item.name)),
+        _ => Where::Folder(path),
     }
 }
 
@@ -63,8 +70,7 @@ impl Atlas {
     pub(super) fn paths_of(&self, about: &About) -> Vec<String> {
         match about {
             About::Chosen => self.chosen_paths(),
-            About::Place(Where::Folder(path) | Where::Administrator(path)) => vec![path.clone()],
-            About::Place(_) => Vec::new(),
+            About::Place(place) => place.path().map(str::to_owned).into_iter().collect(),
             About::Drive(device) => {
                 let common = self.common.get();
                 let path = common.drive(device).and_then(Drive::path);
@@ -83,9 +89,10 @@ impl Atlas {
             About::Place(place) => vec![place.clone()],
             About::Chosen if *self.used().place() != Where::Computer => {
                 let chosen = self.chosen_with_paths().into_iter();
+                let at = self.used().place();
                 chosen
                     .filter(|(item, _)| item.is_folder())
-                    .map(|(_, path)| Where::Folder(path))
+                    .map(|(item, path)| folder_at(at, &item, path))
                     .collect()
             }
             _ => self.paths_of(about).into_iter().map(Where::Folder).collect(),
@@ -120,7 +127,8 @@ impl Atlas {
             return;
         }
         let chosen = self.chosen_with_paths();
-        if !chosen.is_empty() && chosen.iter().all(|(item, _)| self.is_looked_into(item)) {
+        let looked_into = |item: &Item| self.common.get().openers().is_looked_into(item.kind);
+        if !chosen.is_empty() && chosen.iter().all(|(item, _)| looked_into(item)) {
             self.preview(cx);
             return;
         }
@@ -144,7 +152,7 @@ impl Atlas {
             self.open_in_chooser(&[Arc::clone(key)], cx);
             return;
         }
-        if pane.get(key).is_some_and(|item| self.is_looked_into(item)) {
+        if pane.get(key).is_some_and(|item| self.common.get().openers().is_looked_into(item.kind)) {
             self.halves_mut().used_mut().point_to(vec![Arc::clone(key)], cx);
             self.preview(cx);
             return;
@@ -157,21 +165,13 @@ impl Atlas {
         }
     }
 
-    /// Whether opening the file `item` shows what is in it: it is an archive,
-    /// and the person has no app that opens those by itself.
-    fn is_looked_into(&self, item: &Item) -> bool {
-        let opens = |app: &Opener| app.step.is_some();
-        archives::unpacks(item.kind)
-            && !self.common.get().openers().of_kind(item.kind).iter().any(opens)
-    }
-
     /// The row `key` of the pane `id` opens behind what shows, if it is a
     /// folder.
     pub(crate) fn open_behind(&mut self, id: PaneId, key: &Name, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane(id) else { return };
         let folder = pane.path().unwrap_or("/");
         if let Some(item) = pane.get(key).filter(|item| item.is_folder()) {
-            let place = Where::Folder(item.path(folder));
+            let place = folder_at(pane.place(), item, item.path(folder));
             self.open_tab(place, Left::default(), Beside::Behind, cx);
         }
     }
@@ -185,8 +185,10 @@ impl Atlas {
         alone: bool,
         cx: &mut Cx<Atlas>,
     ) -> Option<String> {
-        if *self.used().place() == Where::Trash {
-            // What is in the Trash is looked at, and opened once it is back.
+        let is_past = self.used().was().is_some() && !item.is_folder();
+        if is_past || *self.used().place() == Where::Trash {
+            // What is in the Trash or from before is looked at, and opened
+            // once it is back.
             self.preview(cx);
             return None;
         }
@@ -196,12 +198,12 @@ impl Atlas {
             self.trouble = programs::app(&app).err();
             return None;
         }
-        match opens(item, &path) {
-            Opens::Folder(there) => {
+        match opens(item) {
+            Opens::Folder => {
                 let there = match self.used().place() {
                     // An administrator's look goes on in what is beneath.
                     Where::Administrator(_) => Where::Administrator(path),
-                    _ => there,
+                    at => folder_at(at, item, path),
                 };
                 if alone {
                     self.use_goes(there, Left::default(), cx);

@@ -119,7 +119,8 @@ impl Atlas {
         match row {
             Row::Favorites => (t!("atlas-favorites"), "starred"),
             Row::Home => {
-                name_at(&Where::Folder(common.places().home().to_owned()), common.places())
+                let home = Where::Folder(common.places().home().to_owned());
+                name_at(&home, common.places(), self.now)
             }
             Row::Computer => (t!("atlas-this-computer"), "computer"),
             Row::Trash => (places::trash(), "user-trash"),

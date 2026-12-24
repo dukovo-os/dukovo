@@ -56,7 +56,7 @@ pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
 fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = tab.holds.used();
-    let (name, icon) = name_of(pane, common.places());
+    let (name, icon) = name_of(pane, common.places(), atlas.now);
     let icon = if matches!(pane.place(), Where::Administrator(_)) { "shield" } else { icon };
     let shown = tab.id == atlas.tabs.shown().id;
     let id = tab.id;
@@ -114,7 +114,7 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
 
 fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {
     let common = atlas.common.get();
-    let mut names = atlas.halves().iter().map(|pane| name_of(pane, common.places()).0);
+    let mut names = atlas.halves().iter().map(|pane| name_of(pane, common.places(), atlas.now).0);
     let (left, right) = (names.next(), names.next());
     let none = words::none;
     let both = t!(
@@ -146,7 +146,7 @@ fn places_along(atlas: &Atlas, pane: &Pane, along: Along) -> ContextMenu<AtlasCo
     let common = atlas.common.get();
     menu::Menu::untitled(|entries| {
         for (steps, place) in pane.history().list(along).take(PLACES).enumerate() {
-            let (words, icon) = super::name_at(place, common.places());
+            let (words, icon) = super::name_at(place, common.places(), atlas.now);
             let go = AtlasCommand::Pane(pane.id(), Said::Walk(along, steps + 1));
             entries.push(item(AtlasCommand::choice(words, icon, go)));
         }

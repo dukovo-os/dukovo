@@ -163,6 +163,7 @@ pub fn written(place: &Where, words: impl Fn(&Text) -> String) -> String {
         Where::Computer => words(&places::computer()),
         Where::Trash => words(&places::trash()),
         Where::Search(search) => search.folder.clone(),
+        Where::Earlier(was) => was.now(),
     }
 }
 

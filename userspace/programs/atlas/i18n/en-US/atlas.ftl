@@ -241,6 +241,7 @@ atlas-drive-trash-ask = Those files take space on the drive until its Trash is e
 # The answers.
 atlas-reply-cancel = Cancel
 atlas-reply-close = Close
+atlas-reply-storage-settings = Open the settings
 atlas-reply-keep = { $count ->
     [one] Keep it
    *[other] Keep them
@@ -667,6 +668,16 @@ atlas-properties-everyone-here = Everyone here
 # The pages, and what a line of the list may do.
 properties-page-general = General
 properties-page-rights = Who may use it
+properties-page-earlier = Previous versions
+
+atlas-properties-put-version-back = Put this one back
+atlas-properties-preview-version = Preview
+atlas-properties-copy-version = Copy to…
+atlas-properties-take-back = Undo
+atlas-properties-storage-settings = Open the settings
+atlas-properties-is-that-version = This is the file as it is now
+atlas-properties-no-versions = The earlier versions cannot be read
+atlas-properties-versions-undo = What is there now goes to the Trash, so this can be undone.
 properties-level-change = Can change
 properties-level-look = Can look
 properties-level-nothing = Nothing
@@ -824,6 +835,7 @@ atlas-chooser-trouble = That could not be looked at: { $why }.
 atlas-search-hint = Search { $place }
 atlas-search-hint-everywhere = Search this computer
 atlas-search-hint-trash = Search the Trash
+atlas-search-hint-earlier = Search this day
 atlas-search-field = Search
 # The buttons under it, for what the files are to be like.
 atlas-search-kind = Kind
@@ -844,6 +856,7 @@ atlas-search-begins = Looking…
 atlas-search-nothing = Nothing found
 atlas-search-nothing-how = Fewer words, or only their beginnings, find more.
 atlas-search-everywhere = Look everywhere
+atlas-search-earlier = Look in earlier versions
 # The sheets for a search that is kept.
 atlas-keep-search = Keep this search
 atlas-keep-search-where = It stands under Favorites and looks anew each time. One with the same name makes way for it.
@@ -894,6 +907,7 @@ atlas-preview-packed = { $count ->
    *[other] { $count } things
 }, { $size }, { $all } unpacked
 atlas-preview-packed-more = More than { $count } things, { $size }
+atlas-preview-earlier = Put it back or copy it first to open it
 atlas-preview-trash = Put it back first, then it can be opened
 atlas-preview-unknown = No preview for this kind
 atlas-preview-program = This is a program
@@ -904,3 +918,19 @@ atlas-preview-unread = This file cannot be read
 atlas-preview-not-here = Its preview is not made, as the file is not on this computer
 atlas-preview-busy = Too much is going on for a preview now
 atlas-papered = This is the wallpaper now
+
+# A folder as it was at a moment. The band over it says { $when }, such as
+# "December 20, 2:00 PM", and what can be done there.
+atlas-earlier-when = { $when }.
+atlas-earlier-may = You can look, search and copy from here.
+atlas-earlier-may-not = Nothing here can be changed.
+atlas-earlier-back = Back to now
+atlas-earlier-moments = Moment
+# The end of the line of moments.
+atlas-earlier-now = Now
+# Beside the name of a file that was deleted or moved since.
+atlas-earlier-gone = not there now
+atlas-earlier-gone-since = It is not in the folder now
+atlas-earlier-cleared = This copy is no longer kept
+atlas-earlier-cleared-why = The oldest copies go when new ones are made.
+atlas-earlier-unread = The earlier versions cannot be read: { $why }

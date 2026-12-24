@@ -6,6 +6,7 @@
 //! have, and anything else in a window at their folder with them chosen, as
 //! if the person had chosen the line there.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use dukui::prelude::*;
@@ -19,19 +20,31 @@ use crate::commands::About;
 use crate::common::Common;
 use crate::pane::Left;
 use crate::preview::Preview;
-use crate::properties::{Of, Properties};
+use crate::properties::{Of, Properties, PropertiesPage};
 use crate::window::Atlas;
 
 /// The window with the properties that `link` asks for.
 pub(crate) fn properties(link: &Url) -> Option<Window<Properties>> {
     let (does, paths) = asked::of_link(link.as_str())?;
+    let page = page(&does, &paths)?;
     let common = Shared::<Common>::of_app();
     let of = match &paths[..] {
-        _ if does != Does::Properties => return None,
         [path] => Of::at(path.clone(), &common.get()),
         _ => Of::Files(paths),
     };
-    Some(Properties::window(common, of, dukui::system::now()))
+    Some(Properties::window_at(page, common, of, dukui::system::now()))
+}
+
+/// The page of the properties of what is at `paths` that does `does`, if one
+/// does. A folder's earlier versions are in Atlas's window.
+fn page(does: &Does, paths: &[String]) -> Option<PropertiesPage> {
+    match (does, paths) {
+        (Does::Properties, _) => Some(PropertiesPage::General),
+        (Does::EarlierVersions, [path]) if !Path::new(path).is_dir() => {
+            Some(PropertiesPage::Earlier)
+        }
+        _ => None,
+    }
 }
 
 /// The preview that `link` asks for: of its files, one after another.
@@ -46,7 +59,7 @@ impl Atlas {
     /// The window that does anything else that `link` asks for.
     pub(crate) fn asked(link: &Url) -> Option<Atlas> {
         let (does, paths) = asked::of_link(link.as_str())?;
-        let has_own = matches!(does, Does::Properties | Does::Preview);
+        let has_own = does == Does::Preview || page(&does, &paths).is_some();
         if has_own { None } else { Atlas::to_do(does, &paths) }
     }
 

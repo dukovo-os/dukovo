@@ -86,8 +86,12 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         place @ Where::Search(search) => {
             vec![Step { to: place.clone(), words: search.address(common.places()) }]
         }
+        place @ Where::Earlier(was) => {
+            let name = common.places().words(&was.now());
+            vec![Step { to: place.clone(), words: was.address(name, atlas.now) }]
+        }
     };
-    let (_, icon) = name_at(pane.place(), common.places());
+    let (_, icon) = name_at(pane.place(), common.places(), atlas.now);
     let begin = choices(pane, first_places(atlas));
     let begin = menu::Menu::untitled(|entries| entries.push(begin));
     let lead =
@@ -111,7 +115,9 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let drives =
             || menu::Menu::untitled(|entries| entries.push(choices(pane, drives(&common))));
         let behind = match &step.to {
-            Where::Folder(path) => Some(arrow(pane, at + 1, words, beneath, Some(path.clone()))),
+            to @ (Where::Folder(_) | Where::Earlier(_)) => {
+                Some(arrow(pane, at + 1, words, beneath, Some(to.clone())))
+            }
             Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
             Where::Administrator(_) | Where::Trash | Where::Search(_) => None,
         };
@@ -120,7 +126,8 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let empty = said(pane, OnAddress::Edit);
     let steps =
         steps(&pane.folded, row(lead).key("lead"), row(above).key("above"), units.collect(), empty);
-    ground(Ground::Field, Inset::of(0.0, 6.0).around(steps)).height(Length::Fixed(HEIGHT))
+    ground(Ground::Field { past: pane.was().is_some() }, Inset::of(0.0, 6.0).around(steps))
+        .height(Length::Fixed(HEIGHT))
 }
 
 /// A step, which takes files and has a menu.
@@ -145,7 +152,7 @@ fn arrow(
     at: usize,
     name: Text,
     menu: ContextMenu<AtlasCommand>,
-    above: Option<String>,
+    above: Option<Where>,
 ) -> Element<AtlasCommand> {
     let id = MenuOf::Arrow(pane.id(), at);
     let lists = match above {
@@ -182,7 +189,7 @@ pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
     let common = &*atlas.common.get();
     let home = Where::Folder(common.places().home().to_owned());
     let named = |to: Where| {
-        let (words, icon) = name_at(&to, common.places());
+        let (words, icon) = name_at(&to, common.places(), atlas.now);
         (words, icon, to)
     };
     let trash = atlas.chooser.is_none().then(|| named(Where::Trash));
@@ -204,7 +211,7 @@ fn steps_above(pane: &Pane, all: &[Step]) -> impl Fn(&Atlas) -> ContextMenu<Atla
         menu::Menu::untitled(|entries| {
             let Some(pane) = atlas.pane(id) else { return };
             for step in all.iter().take(pane.folded.load(Ordering::Relaxed)).rev() {
-                let (_, icon) = name_at(&step.to, atlas.common.get().places());
+                let (_, icon) = name_at(&step.to, atlas.common.get().places(), atlas.now);
                 let go = AtlasCommand::Pane(id, Said::Go(step.to.clone()));
                 entries.push(item(AtlasCommand::choice(step.words.clone(), icon, go)));
             }

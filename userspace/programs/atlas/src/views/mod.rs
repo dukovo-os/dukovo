@@ -41,7 +41,7 @@ pub fn shown(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Look::Tiles => tiles::tiles(atlas, pane),
         Look::Content => content::content(atlas, pane),
     };
-    let (name, _) = parts::name_of(pane, atlas.common.get().places());
+    let (name, _) = parts::name_of(pane, atlas.common.get().places(), atlas.now);
     named(atlas, pane, pane.own(), files.accessible_name(name))
 }
 
@@ -98,6 +98,13 @@ impl Atlas {
     /// takes, while that is shown.
     fn part_of_whole(&self, list: ListId, item: &Item) -> Option<f64> {
         self.halves().iter().find(|pane| pane.list() == list)?.part_of_whole(item)
+    }
+
+    /// Whether `item` of the list `list`, a folder as it was, is in that
+    /// folder no longer.
+    fn is_gone_since(&self, list: ListId, item: &Item) -> bool {
+        let pane = self.halves().iter().find(|pane| pane.list() == list);
+        pane.and_then(Pane::moments).is_some_and(|moments| moments.is_gone(&item.key))
     }
 }
 

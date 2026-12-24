@@ -22,6 +22,8 @@ mod place;
 #[cfg(test)]
 mod scratch;
 mod settings;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod versions;
 
 pub use back::{Back, answer, put_back};

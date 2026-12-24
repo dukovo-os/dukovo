@@ -9,6 +9,7 @@ use dukui::drag::{DataKind, DropData, DropOffer, DropOperation};
 use dukui::{Cx, Place, Text};
 use file_kit::asking::Asking;
 use file_kit::drag::{self, Target};
+use file_kit::earlier;
 use file_kit::names::Name;
 use file_kit::order::Group;
 use file_kit::paste::{self, Paste};
@@ -19,8 +20,8 @@ use file_work::plan::{Act, Item as Planned};
 use file_work::{join, split};
 
 use crate::commands::{AtlasCommand, MenuOf};
-use crate::listed::{self, ListId};
-use crate::pane::Naming;
+use crate::listed::ListId;
+use crate::pane::{Naming, Pane};
 use crate::questions::Question;
 use crate::window::Atlas;
 use crate::work_window::{WorkWindow, clashes, locked};
@@ -54,8 +55,14 @@ impl Atlas {
                 return;
             }
             Step::Names { job, count } => {
-                let docd = self.common.get().docd().clone();
-                cx.open_window(clashes::window(self.common.clone(), docd, job, count));
+                if self.working.makes_room(number) {
+                    let docd = self.common.get().docd().clone();
+                    cx.spawn(earlier::make_room(docd, job), move |is_answered| {
+                        AtlasCommand::AskNames { job, count, is_answered }
+                    });
+                } else {
+                    self.ask_names(job, count, cx);
+                }
                 return;
             }
             Step::Locked { job } => {
@@ -80,11 +87,20 @@ impl Atlas {
         }
     }
 
+    /// Asks what becomes of `count` names that the work `job` of docd's
+    /// needs and that are taken.
+    pub(crate) fn ask_names(&self, job: u64, count: u64, cx: &mut Cx<Atlas>) {
+        let docd = self.common.get().docd().clone();
+        cx.open_window(clashes::window(self.common.clone(), docd, job, count));
+    }
+
     fn ended(&mut self, asked: Asked, end: &End, cx: &mut Cx<Atlas>) {
         self.take_out(&asked, end, cx);
+        // What was done may be in a folder that shows as it was.
+        self.halves_mut().iter_mut().for_each(Pane::moments_are_old);
         // Files may be on their way into a folder that was made for them.
         let naming = match asked.then {
-            Then::Rest => Naming::No,
+            Then::Rest | Then::Return(_) => Naming::No,
             Then::Name => Naming::OrUndo(end.act),
             Then::Fill(_) => Naming::OrLeave,
         };
@@ -108,6 +124,7 @@ impl Atlas {
         match asked.then {
             Then::Rest => self.offer_undo(&asked.doing, end, cx),
             Then::Name => {}
+            Then::Return(copies) => self.copy_back(copies, cx),
             Then::Fill(paths) => {
                 if let Some(folder) = end.made.first() {
                     let into = |path: String| {
@@ -129,7 +146,7 @@ impl Atlas {
         if asked.rows.is_empty() || end.ended.left > end.left.len() as u64 {
             return;
         }
-        let folder = listed::path(&asked.place).unwrap_or("/");
+        let folder = asked.place.path().unwrap_or("/");
         let stays = |key: &Name| end.left.iter().any(|left| left.path == join(folder, key));
         let gone: Vec<Name> = asked.rows.iter().filter(|key| !stays(key)).cloned().collect();
         for list in self.halves_mut().lists_of(&asked.place) {
@@ -224,7 +241,10 @@ impl Atlas {
                 Some(Where::Folder(folder.key.to_string()))
             }
             (Where::Trash, Place::On(_))
-            | (Where::Computer | Where::Administrator(_) | Where::Search(_), _) => None,
+            | (
+                Where::Computer | Where::Administrator(_) | Where::Search(_) | Where::Earlier(_),
+                _,
+            ) => None,
             (Where::Trash, _) => Some(Where::Trash),
         }
     }
@@ -244,7 +264,7 @@ impl Atlas {
                 cx.show_drop_menu(MenuOf::Dropped, data);
             }
             Where::Folder(into) => self.bring(&Paste::dropped(into.clone(), data), cx),
-            Where::Administrator(_) | Where::Computer | Where::Search(_) => {}
+            Where::Administrator(_) | Where::Computer | Where::Search(_) | Where::Earlier(_) => {}
         }
     }
 

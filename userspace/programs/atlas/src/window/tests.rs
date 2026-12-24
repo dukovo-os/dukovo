@@ -23,6 +23,7 @@ use file_work::testing::{PATIENCE, Played};
 
 mod archives;
 mod details;
+mod earlier;
 mod elsewhere;
 mod free_room;
 mod links;

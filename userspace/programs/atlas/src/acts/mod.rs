@@ -5,6 +5,7 @@
 //! thing in a file of its own.
 
 mod drives;
+mod earlier;
 mod files;
 mod go;
 mod lists;
@@ -143,6 +144,7 @@ impl Atlas {
             Does::RenameDrive => self.rename_drive(about, cx),
             Does::WhatUsesSpace => self.what_uses_space(about, cx),
 
+            Does::EarlierVersions => self.earlier_versions(cx),
             Does::Properties => self.properties(about, cx),
             Does::FolderProperties => self.folder_properties(cx),
             Does::EditMenu => self.edit_menu(cx),

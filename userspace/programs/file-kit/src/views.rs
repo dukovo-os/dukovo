@@ -17,6 +17,7 @@
 //! Settings forgets them all while a window of Atlas is open, which that
 //! window hears by [`Views::news`].
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,6 +123,7 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
     let view = |look, order| View { look, points: None, order, columns: COLUMNS.to_vec() };
     let plain = view(files.view.default, order);
     match at {
+        Where::Earlier(was) => first(&Where::Folder(was.now()), files, places),
         // What went last is what is looked for, be it a folder or a file.
         Where::Trash => {
             let newest = Order { folders_first: false, ..order.sorted_by(Column::Deleted) };
@@ -341,7 +343,7 @@ impl Views {
 
     /// Keeps `view` for the place `at`, and gives what writes it.
     pub fn keep(&mut self, at: &Where, view: &View) -> Write {
-        let kept = Kept::of(name_of(at), view);
+        let kept = Kept::of(&name_of(at), view);
         self.kept.keep(kept.clone());
         self.write(Some(kept))
     }
@@ -386,14 +388,16 @@ fn follow(file: &Path, written: &Written, bell: &Bell, to: &UnboundedSender<News
 }
 
 /// The name of a place in the file. No path is without a slash.
-fn name_of(at: &Where) -> &str {
-    match at {
+fn name_of(at: &Where) -> Cow<'_, str> {
+    Cow::Borrowed(match at {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
         Where::Trash => "trash",
         // Whatever is looked for, it is shown in one way.
         Where::Search(_) => "search",
-    }
+        // A folder looks the same at every moment.
+        Where::Earlier(was) => return Cow::Owned(was.now()),
+    })
 }
 
 /// The words of the orders and the groups in the file.

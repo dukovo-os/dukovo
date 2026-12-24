@@ -10,10 +10,12 @@ mod framed;
 mod ground;
 mod inset;
 mod pairs;
+mod past;
 mod press;
 mod room;
 mod sign;
 mod steps;
+mod stops;
 mod toned;
 
 use dukui::FileRef;
@@ -26,10 +28,12 @@ pub use framed::{framed, print};
 pub use ground::{Ground, ground};
 pub use inset::Inset;
 pub use pairs::pairs;
+pub use past::tag;
 pub use press::{Face, Press, press};
 pub use room::room;
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
+pub use stops::{Stop, Stops, stops};
 pub use toned::toned;
 
 /// The line at the foot of a window with what is said there and its buttons.

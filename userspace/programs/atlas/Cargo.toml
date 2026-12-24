@@ -42,6 +42,7 @@ uninstall = { path = "../uninstall" }
 serde_json = "1.0.140"
 # Windows driven without a window server, with golden pictures.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
+file-versions = { path = "../file-versions", features = ["testing"] }
 file-work = { path = "../file-work", features = ["testing"] }
 finding = { path = "../finding", features = ["testing"] }
 

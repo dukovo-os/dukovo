@@ -7,6 +7,8 @@
 //! What was done is only said once it is, and with its number: "212 of 214
 //! copied. 2 could not be read".
 
+use std::io;
+
 use dukui::{Text, t};
 use file_work::allow::Refused;
 use file_work::apps as hands;
@@ -310,6 +312,12 @@ pub fn not_kept(what: NotKept, to: &str, places: &Places) -> Text {
 pub fn cut_off(row: &Row, places: &Places) -> Text {
     let done = row.progress.as_ref().map_or(0, |progress| progress.done);
     t!("file-kit-cut-off", what = doing(row, places), done = done)
+}
+
+/// What the system said when something could not be read, in words.
+#[must_use]
+pub fn error(error: &io::Error) -> Text {
+    why(&file_job::why::why(error))
 }
 
 /// Why one file was left out, as its row in the list says it.

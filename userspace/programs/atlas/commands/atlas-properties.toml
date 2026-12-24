@@ -55,6 +55,23 @@ description = "Lets everyone here use the drive, or only the person."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
+[commands.put-version-back]
+description = "Puts the version that is chosen in the place of the file."
+
+[commands.preview-version]
+description = "Shows what is in the version that is chosen."
+
+[commands.copy-version]
+description = "Asks for a folder to copy the version to that is chosen."
+
+[commands.take-back]
+description = "Undoes the act with this number."
+args = [{ name = "value", type = "u64" }]
+value = "value"
+
+[commands.storage-settings]
+description = "Opens the settings that say what is copied, and how often."
+
 [internal.read]
 args = [{ name = "value", type = "native" }]
 value = "value"
@@ -137,11 +154,32 @@ args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
 
 [internal.ask-empty]
 
+[internal.versions]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.pick-version]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.return]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.show-version]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.copy-version-to]
+args = [{ name = "0", type = "string" }, { name = "1", type = "option", of = "string" }]
+
+[internal.ask-names]
+args = [{ name = "job", type = "u64" }, { name = "count", type = "u64" }, { name = "is-answered", type = "bool" }]
+
 [types.properties-level]
 variants = ["change", "look", "nothing", "mixed"]
 
 [types.properties-page]
-variants = ["general", "rights"]
+variants = ["general", "rights", "earlier"]
 
 [types.properties-who]
 variants = ["owner", "group", "others", "person", "people"]

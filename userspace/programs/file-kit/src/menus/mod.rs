@@ -209,6 +209,8 @@ does! {
     ExtractTo, "extract-to", None, [];
     /// Packs what is chosen into an archive, after a window asked how.
     Compress, "compress", Some("package-x-generic"), [];
+    /// Shows the file or the folder as it was before.
+    EarlierVersions, "previous-versions", Some("clock"), [];
     /// Opens the folder in a new tab.
     OpenInTab, "open-in-tab", None, ["Ctrl+Enter"];
     /// Opens the folder in a new window.
@@ -474,6 +476,7 @@ fn plain_words(does: &Does) -> Text {
         Does::ExtractHere => t!("file-kit-line-extract-here"),
         Does::ExtractTo => t!("file-kit-line-extract-to"),
         Does::Compress => t!("file-kit-line-compress"),
+        Does::EarlierVersions => t!("file-kit-line-earlier-versions"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
         Does::OpenBeside => t!("file-kit-line-open-beside"),

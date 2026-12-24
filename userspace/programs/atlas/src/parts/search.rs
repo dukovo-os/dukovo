@@ -31,7 +31,8 @@ pub fn field(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let hint = match pane.place() {
         Where::Trash => t!("atlas-search-hint-trash"),
         Where::Computer => t!("atlas-search-hint-everywhere"),
-        _ => t!("atlas-search-hint", place = name_of(pane, common.places()).0),
+        Where::Earlier(_) => t!("atlas-search-hint-earlier"),
+        _ => t!("atlas-search-hint", place = name_of(pane, common.places(), atlas.now).0),
     };
     let typed = pane.search().map_or(pane.sifted(), |search| &search.typed);
     search_field(typed, move |text| says(id, OnSearch::Typed(text)))

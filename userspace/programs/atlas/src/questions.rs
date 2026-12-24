@@ -13,6 +13,7 @@ use dukui::clipboard::ClipboardData;
 use dukui::format;
 use dukui::prelude::*;
 use file_kit::drives::Drive;
+use file_kit::earlier::Copies;
 use file_kit::kinds::Kind;
 use file_kit::list::{Folder, Item};
 use file_kit::names::{self, Name};
@@ -135,6 +136,8 @@ pub enum Question {
         /// The paths of what was made.
         made: Vec<String>,
     },
+    /// There is nothing from before of the folder, and whether there will be.
+    NothingEarlier(Copies),
     /// A folder that programs look for is to get another name.
     RenamePlace {
         /// What that means.
@@ -194,6 +197,8 @@ pub enum Reply {
     StopAndEject,
     /// Empties its Trash, and ejects it then.
     EmptyAndEject,
+    /// Opens the settings that say what is copied, and how often.
+    StorageSettings,
 }
 
 impl Reply {
@@ -210,6 +215,7 @@ impl Reply {
                 | Question::Link(_, None)
                 | Question::NothingOpens { .. }
                 | Question::LeftOutside { .. }
+                | Question::NothingEarlier(_)
                 | Question::Broken { .. } => t!("atlas-reply-close"),
                 _ => t!("atlas-reply-cancel"),
             },
@@ -218,6 +224,7 @@ impl Reply {
             Reply::Delete => t!("atlas-reply-delete"),
             Reply::Empty => t!("atlas-reply-empty"),
             Reply::OpenAll => t!("atlas-reply-open-all"),
+            Reply::StorageSettings => t!("atlas-reply-storage-settings"),
             Reply::Read => t!("atlas-reply-read"),
             Reply::Run => match question {
                 Question::Program(first) if first.asks_first() => t!("atlas-reply-run-asks"),
@@ -470,6 +477,11 @@ impl Question {
                 let replies = if made.is_empty() { vec![] } else { vec![Reply::TrashMade] };
                 Said { leaves: true, ..say("dialog-warning", large, Some(below), replies) }
             }
+            Question::NothingEarlier(copies) => {
+                let replies = copies.may_be_set().then_some(Reply::StorageSettings);
+                let replies = replies.into_iter().collect();
+                Said { leaves: true, ..say("clock", copies.words(false), None, replies) }
+            }
             Question::RenamePlace { warning, .. } => {
                 let large = t!("atlas-ask-rename-place");
                 say("folder", large, Some(warning.clone()), vec![Reply::Rename])
@@ -550,6 +562,7 @@ impl Atlas {
             (Reply::Delete, _) => self.delete_now(cx),
             (Reply::Empty, Question::Empty { drive, .. }) => self.empty_now(drive, cx),
             (Reply::OpenAll, _) => self.open_chosen(cx),
+            (Reply::StorageSettings, _) => self.storage_settings(),
             (Reply::Read, Question::Program(first) | Question::RunsNowhere(first)) => {
                 self.read_text(first.path, cx);
             }

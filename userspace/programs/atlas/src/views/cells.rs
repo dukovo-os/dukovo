@@ -24,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{Inset, app_icon, framed, sized, toned};
+use crate::look::{Inset, app_icon, framed, sized, tag, toned};
 use crate::window::Atlas;
 use crate::words;
 
@@ -58,8 +58,15 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
 /// The place that `item` in the list `list` is, if it is one: a folder that
 /// each home has, or one at the top of the main disk.
 fn place_of(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Place> {
-    let folder = atlas.listed(list)?.folder_of(item)?;
-    common.places().place_in(folder, &item.name).filter(|_| item.kind.class() == Class::Folder)
+    if item.kind.class() != Class::Folder {
+        return None;
+    }
+    let listed = atlas.listed(list)?;
+    match listed.place() {
+        // It is called as it is now.
+        Where::Earlier(was) => common.places().place_in(&was.now(), &item.name),
+        _ => common.places().place_in(listed.folder_of(item)?, &item.name),
+    }
 }
 
 /// What people call `item` in the list `list`, if that is not its name: the
@@ -67,6 +74,12 @@ fn place_of(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option
 pub(super) fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Text> {
     let app = atlas.app(common, list, item).map(|app| Text::data(&app.name));
     app.or_else(|| place_of(atlas, common, list, item).map(Place::words))
+}
+
+/// The word beside the name of `item` that it is in the folder no longer,
+/// where that shows as it was.
+pub fn gone_since(atlas: &Atlas, list: ListId, item: &Item) -> Option<Element<AtlasCommand>> {
+    atlas.is_gone_since(list, item).then(|| tag(t!("atlas-earlier-gone")))
 }
 
 /// The name of `item` in the list `list` as the settings show it, or what
@@ -98,7 +111,8 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     };
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
-    let lines = [what].into_iter().chain(when).chain(marks::of(item).map(Mark::words));
+    let gone = atlas.is_gone_since(list, item).then(|| t!("atlas-earlier-gone-since"));
+    let lines = [what].into_iter().chain(when).chain(gone).chain(marks::of(item).map(Mark::words));
     lines.fold(whole_name(atlas, &common, list, item), |above, below| {
         t!("atlas-tip", above = above, below = below)
     })

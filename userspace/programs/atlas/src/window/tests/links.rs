@@ -32,8 +32,11 @@ fn a_link_opens_the_window_that_it_is_for() {
     let link = |does: &str, path: &str| format!("atlas://do/{does}?{}", home.path(path));
     let properties = link("properties", "documents/plan.txt");
     let rename = link("rename", "documents/letters/anna.txt");
-    let mut app = opened(&home, &["atlas://computer", &properties, &rename]);
-    assert_eq!(titles(&mut app), ["Computer", "Properties of plan.txt", "letters"]);
+    let versions = link("previous-versions", "documents/letters/anna.txt");
+    let mut app = opened(&home, &["atlas://computer", &properties, &rename, &versions]);
+    let titles = titles(&mut app);
+    assert_eq!(titles[..3], ["Computer", "Properties of plan.txt", "letters"]);
+    assert_eq!(titles[3..], ["Properties of anna.txt"]);
     // What is to be done is begun, with the file chosen.
     app.window(3);
     assert!(app.find(Role::Row, "anna.txt").is_selected());

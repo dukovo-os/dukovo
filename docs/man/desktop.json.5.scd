@@ -501,11 +501,12 @@ its program ends, whatever is here.
 	*"open-beside"*, *"open-in-terminal"*, *"preview"*, *"wallpaper"*
 	(*Set as wallpaper*, of a picture), *"show-target"* and
 	*"point-elsewhere"* (of a link), *"paste-into"*, *"copy-path"*,
-	*"compress"*, *"add-favorite"*, *"remove-favorite"* and *"more"*.
+	*"compress"*, *"add-favorite"*, *"remove-favorite"*,
+	*"previous-versions"* and *"more"*.
 
 	*"program"*: those four, *"run"*, *"open-with"*, *"open-in-terminal"*,
 	*"preview"*, *"copy-path"*, *"compress"*, *"add-favorite"*,
-	*"remove-favorite"* and *"more"*.
+	*"remove-favorite"*, *"previous-versions"* and *"more"*.
 
 	*"several-files"*: those four, *"open"*, *"open-with"*,
 	*"preview"*, *"extract-here"*, *"extract-to"*, *"compress"*,
@@ -515,8 +516,8 @@ its program ends, whatever is here.
 	*"rename-drive"* and *"what-uses-space"*.
 
 	*"folder-empty-part"*: *"view"*, *"sort"*, *"group"*, *"new"*,
-	*"paste"*, *"paste-link"*, *"undo"*, *"select-all"* and
-	*"open-in-terminal"*.
+	*"paste"*, *"paste-link"*, *"undo"*, *"select-all"*,
+	*"open-in-terminal"* and *"previous-versions"*.
 
 # KEYS THE SYSTEM FIXES
 

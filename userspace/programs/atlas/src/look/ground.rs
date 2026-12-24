@@ -13,6 +13,7 @@ use dukui::widget::{
 };
 use dukui::{Commands, Element, IntoElement};
 
+use super::past::amber;
 use super::{black, down};
 
 /// How wide the edge is of the half that the keyboard is in.
@@ -41,7 +42,12 @@ pub enum Ground {
     Heads,
     /// The field of the address, on the frame's glass. It cuts what is on
     /// it.
-    Field,
+    Field {
+        /// Whether it is that of a folder as it was.
+        past: bool,
+    },
+    /// The band over a folder as it was.
+    Past,
     /// A card that stands by itself among others, with an edge of its own
     /// until it is chosen: then it lies on the ground of what is chosen.
     Card {
@@ -73,8 +79,9 @@ impl Laid {
             | Ground::Side
             | Ground::Area
             | Ground::Heads
+            | Ground::Past
             | Ground::Card { .. } => 0.0,
-            Ground::Field | Ground::Frame | Ground::Asks => 1.0,
+            Ground::Field { .. } | Ground::Frame | Ground::Asks => 1.0,
             Ground::Half { .. } => HALF_EDGE,
         }
     }
@@ -117,10 +124,20 @@ impl<C: Commands> Widget<C> for Laid {
                     painter.fill(&line(&bounds, top), cx.color(Token::Border));
                 }
             }
-            Ground::Field => {
+            Ground::Field { past } => {
                 field(cx, painter, bounds);
                 painter.clip(&bounds.inset(1.0), |painter| cx.paint_child(0, painter));
+                if past {
+                    let edge = RoundedRect::new(bounds.inset(1.0), 1.5);
+                    painter.stroke(&edge, amber(cx), &StrokeStyle::new(2.0));
+                }
                 return;
+            }
+            Ground::Past => {
+                painter.fill(&bounds, cx.color(Token::Background));
+                painter.fill(&bounds, amber(cx).with_alpha(0.1));
+                let under = line(&bounds, bounds.bottom() - 1.0);
+                painter.fill(&under, amber(cx).with_alpha(0.65));
             }
             Ground::Frame => {
                 edge(cx, painter, bounds, Token::Border);

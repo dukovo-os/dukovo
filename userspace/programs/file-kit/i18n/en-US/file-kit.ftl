@@ -59,6 +59,7 @@ file-kit-line-wallpaper = Set as wallpaper
 file-kit-line-extract-here = Extract here
 file-kit-line-extract-to = Extract to…
 file-kit-line-compress = Compress…
+file-kit-line-earlier-versions = Previous versions
 file-kit-line-open-its-folder = Open its folder
 # The same on the desktop, whose files Atlas has too.
 file-kit-line-show = Show in Atlas
@@ -74,7 +75,11 @@ file-kit-line-copy = Copy
 file-kit-line-paste = Paste
 file-kit-line-paste-into = Paste into it
 file-kit-line-paste-link = Paste as a link
+# Two menus of folders, and the last line of each.
+file-kit-line-copy-to-one = Copy to
+file-kit-line-move-to-one = Move to
 file-kit-line-copy-to = Choose a folder…
+file-kit-line-copy-to-asks = Copy to…
 file-kit-line-move-to = Choose a folder…
 file-kit-line-copy-beside = Copy to the other side
 file-kit-line-move-beside = Move to the other side
@@ -88,6 +93,11 @@ file-kit-line-trash = Move to the Trash
 file-kit-line-delete-for-good = Delete for good…
 file-kit-line-put-back = Put back
 file-kit-line-put-back-to = Put back to…
+# Files as they were, back to where they were.
+file-kit-line-put-this-back = { $count ->
+    [1] Put this one back
+   *[other] Put these back
+}
 file-kit-line-empty-trash = Empty the Trash…
 file-kit-line-select-all = Select all
 file-kit-line-select-others = Choose the others
@@ -186,6 +196,7 @@ file-kit-cannot-with-several = Choose one file alone
 file-kit-cannot-in-several-folders = These are in several folders. Choose those of one
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
+file-kit-cannot-in-the-past = This is how it was. Nothing here can be changed
 
 ## What new files are called.
 file-kit-name-new-folder = New folder

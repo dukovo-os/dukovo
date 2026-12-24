@@ -19,6 +19,7 @@ use file_work::apps::{Start, With};
 use launchers::Launcher;
 use launchers::openers::{Opener, Openers, ask};
 
+use crate::archives;
 use crate::kinds::Kind;
 
 /// The command that runs an app's programs, bundle(1).
@@ -71,6 +72,14 @@ impl Table {
         let names = system().opened_as(kind.name());
         let apps = names.iter().find_map(|name| self.kinds.get(name));
         apps.map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether opening a file of the kind `kind` shows what is in it: it is
+    /// an archive, and the person has no app that opens those by itself.
+    #[must_use]
+    pub fn is_looked_into(&self, kind: Kind) -> bool {
+        let opens = |app: &Opener| app.step.is_some();
+        archives::unpacks(kind) && !self.of_kind(kind).iter().any(opens)
     }
 
     /// Whether the app with this launcher opens files of some kind.

@@ -308,6 +308,14 @@ impl Atlas {
             Said::PutBack => self.put_folder_back(cx),
             Said::Address(said) => self.addressed(id, said, cx),
             Said::Search(said) => self.searched(id, said, cx),
+            Said::LookBack(path) => Atlas::look_back(id, path, cx),
+            Said::Past(found) => self.go_back_in_time(id, found, cx),
+            Said::TurnTime(to) => self.on_pane(id, |pane, with| pane.turn_time(to, with, cx)),
+            Said::Moments(found) => {
+                if let Some((pane, moments)) = self.pane_mut(id).zip(found) {
+                    pane.take_moments(moments);
+                }
+            }
         }
     }
 
@@ -363,6 +371,12 @@ impl Atlas {
             }
             AtlasCommand::Ask(question) => self.question = Some(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
+            AtlasCommand::AskNames { job, count, is_answered } => {
+                if !is_answered {
+                    self.ask_names(job, count, cx);
+                }
+            }
+            AtlasCommand::Return(back) => self.return_versions(back, cx),
             AtlasCommand::Pasted(came) => self.pasted(came, cx),
             AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),
             AtlasCommand::Choice(choice) => self.obey(choice.then, cx),
@@ -431,6 +445,7 @@ impl Component for Atlas {
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
             self.on_pane(id, Pane::lay_columns);
         }
+        self.read_moments(cx);
         self.show_pictures(cx);
         self.follow_chosen(cx);
     }
