@@ -275,7 +275,22 @@ stroke.
 The **Settings** app, in the Super menu, changes them a page at a
 time, and what you change there shows at once (settings(1)). Its pages
 for the desktop's icons and desktops, the window layouts and the
-notifications are under **Personalize** and **System**.
+notifications are under **Personalize** and **System**. **Put this page
+back as it was built**, at the foot of a page, undoes all that you chose
+there.
+
+| To | Do this |
+| --- | --- |
+| Run a command | Press Super+R and type it. **Add to Super menu** in the same box keeps it as an app, whose name, icon and keys are on the page **Added by you**. |
+| Paste something you copied before | Turn the history on under **Clipboard**. From then on Super+V lists what you copied, until you sign out. It is never written to the disk. |
+| Give one desktop a picture of its own | Press Super+Tab, press the desktop with the right button and choose **Change wallpaper...**. |
+| Put the taskbar at another edge, or change its size | Choose both under **Taskbar**, with how much of the wallpaper shows through it. |
+| Change the keys | Choose the row under **Shortcuts** and press the new keys. Keys of your own can open any app or command. |
+| Find out which screen is which | Choose **Show the numbers** under **Display**. |
+
+A new resolution, a turned screen or a screen that is no longer used is
+undone after 15 seconds unless you keep it, so a choice that leaves you
+with no picture mends itself.
 
 How fast the pointer moves, how quick a double click has to be, how a
 held key repeats, which programs may share their title bars and how
