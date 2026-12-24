@@ -82,6 +82,7 @@ use crate::controls::menu;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::element::{ElementKind, Node};
 use crate::keep::Kept;
+use crate::key::ElementKey;
 use crate::layout::{Rect, Size};
 use crate::render::Painter;
 use crate::standard::Standard;
@@ -376,13 +377,50 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
-    /// While a drag has rested at `point`, from the widget's corner, over
-    /// a place its `drop_place` marked `spring`: opens what is there, as
-    /// a tree opens a folder row. Returns whether it did, so the window is
-    /// laid out again.
-    fn spring_open(&mut self, _point: crate::layout::Point) -> bool {
+    /// A drag has rested on `item`, which its `drop_place` gave as the one
+    /// that a rest opens: opens it, as a tree does a folder's row, or, where
+    /// the app was `sent` the command that does, notes it. Returns whether
+    /// there is something to close again.
+    fn spring_open(&mut self, _item: &ElementKey, _sent: bool) -> bool {
         false
     }
+
+    /// The drag that opened what [`AnyWidget::spring_open`] did is over:
+    /// that stays open where something was `dropped` here, and closes
+    /// again where the drag left with nothing dropped. Returns whether
+    /// what it shows or sends changed.
+    fn spring_end(&mut self, _dropped: bool) -> bool {
+        false
+    }
+
+    /// While rows dragged from it are over it, for a widget whose rows the
+    /// person puts in another order: what a drop at `point`, from its
+    /// corner, does with those of `keys`, which `drag_keys` gave. None
+    /// where they may not go.
+    fn reorder_place(
+        &self,
+        _point: crate::layout::Point,
+        _keys: &dyn Any,
+    ) -> Option<crate::drag::OwnDrop> {
+        None
+    }
+
+    /// Its rows of `keys` were dropped at `point`, where
+    /// [`AnyWidget::reorder_place`] said they may go. Returns whether they
+    /// go anywhere, of which it then tells the app.
+    fn reorder_dropped(&mut self, _point: crate::layout::Point, _keys: &dyn Any) -> bool {
+        false
+    }
+
+    /// How fast, in logical pixels a second, a drag held at `point`, from
+    /// its corner, scrolls it: none away from its edges, and at one with
+    /// nothing more past it.
+    fn drag_scrolls(&self, _point: crate::layout::Point) -> Option<crate::layout::Vector> {
+        None
+    }
+
+    /// Scrolls by `by` as such a drag does.
+    fn drag_scroll(&mut self, _by: crate::layout::Vector) {}
 
     /// What the list of suggestions it shows waits for from the window: the
     /// component's method that makes them, and the text to call it with

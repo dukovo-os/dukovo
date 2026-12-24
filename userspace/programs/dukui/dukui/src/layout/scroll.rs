@@ -35,6 +35,7 @@
 mod app_tests;
 mod bar;
 mod coasting;
+mod edge;
 mod follow;
 mod kinetic;
 mod layer;
@@ -64,6 +65,7 @@ use crate::window_tree::env::Direction;
 
 pub(crate) use bar::{Bar, TRACK, paint_bar, paint_thumb};
 pub(crate) use coasting::Coasting;
+pub(crate) use edge::edge_speed;
 pub(crate) use follow::Follow;
 use follow::Glide;
 use kinetic::{Kinetic, Released};
@@ -260,6 +262,31 @@ pub(crate) struct ScrollWidget {
 }
 
 impl AnyWidget for ScrollWidget {
+    fn drag_scrolls(&self, point: Point) -> Option<Vector> {
+        let speed = |along: bool, at: f64, length: f64, reach: (f64, f64)| {
+            along.then(|| edge_speed(at, length, reach)).flatten()
+        };
+        let (room, track) = (self.viewport, self.track);
+        let down = (self.offset.y, self.limit.y);
+        let down = speed(self.axes.down(), point.y, room.height - track.y, down);
+        // The offset across runs from the side reading starts at.
+        let length = room.width - track.x;
+        let from_start = if self.mirrored { length - point.x } else { point.x };
+        let across = (self.offset.x, self.limit.x);
+        let across = speed(self.axes.across(), from_start, length, across);
+        (down.is_some() || across.is_some())
+            .then(|| Vector::new(across.unwrap_or(0.0), down.unwrap_or(0.0)))
+    }
+
+    fn drag_scroll(&mut self, by: Vector) {
+        self.returning = None;
+        self.offset.x = (self.offset.x + by.x).clamp(0.0, self.limit.x);
+        if by.y != 0.0 {
+            self.coasting.rested();
+            self.offset.y = (self.offset.y + by.y).clamp(0.0, self.limit.y);
+        }
+    }
+
     fn inspect(&self) -> Vec<(&'static str, String)> {
         let (at, limit, content) = (self.offset, self.limit, self.content);
         vec![

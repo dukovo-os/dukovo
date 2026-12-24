@@ -8,6 +8,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::controls::menu::IntoMenuSource;
 use crate::drag::DropOffer;
 use crate::layout::Gap;
 use crate::{Component, IntoElement, Keys, Text};
@@ -93,6 +94,37 @@ where
     #[must_use]
     pub fn spring_loaded(mut self, make: impl Fn(&T, &K) -> Option<T::Command> + 'static) -> Self {
         self.source.inner.springs = Some(Rc::new(make));
+        self
+    }
+
+    /// Has a drag that leaves the tree, or ends, with nothing dropped on it
+    /// send `command`, once `.spring_loaded` sent one: what the rests opened
+    /// closes again, as the folder shown before them comes back. The branches
+    /// that opened by themselves fold with or without it.
+    #[must_use]
+    pub fn spring_back(mut self, command: T::Command) -> Self {
+        self.source.inner.spring_back = Some(command);
+        self
+    }
+
+    /// Lets the secondary button drag the rows as well: what it drops
+    /// [asks](crate::drag::DropData::asks) the person what to do, so the
+    /// target opens a menu with "Copy here" and "Move here". The menu that a
+    /// press of that button opens waits for the button to come up. It comes
+    /// with `.drag`.
+    #[must_use]
+    pub fn drag_with_secondary(mut self) -> Self {
+        self.source.inner.drag.with_secondary();
+        self
+    }
+
+    /// Opens `menu` where a press of the secondary button is on no item, as
+    /// in the room below the last one: the folder's own menu in a file manager. It
+    /// is a `menu!` or a method of the component, as `.context_menu` takes,
+    /// and the selection stays. The Menu key asks for `.context_menu`.
+    #[must_use]
+    pub fn empty_menu<M>(mut self, menu: impl IntoMenuSource<T::Command, M>) -> Self {
+        self.source.inner.empty_menu = Some(menu.into_source());
         self
     }
 

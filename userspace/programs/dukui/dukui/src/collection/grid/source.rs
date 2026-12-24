@@ -20,6 +20,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::access::Role;
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
@@ -33,6 +34,7 @@ use super::super::moves::Step;
 use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
+use super::super::state::{Apart, RowLook};
 use super::cells::{CellKind, RowKind};
 use super::rows::Rows;
 use super::{Across, Grid, GridColumns, Shape};
@@ -92,10 +94,6 @@ impl Grid for Cells {
         self.shape
     }
 
-    fn cells(&self, snapshot: &Snapshot) -> usize {
-        Self::grid_of(snapshot).map_or(1, |held| held.rows.cells())
-    }
-
     fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot> {
         let held = Self::grid_of(snapshot).filter(|held| held.rows.cells() != cells)?;
         let items = held.items.clone();
@@ -151,7 +149,16 @@ impl ListSource for Cells {
                 let item = held.rows.item(row, cell)?;
                 let content = self.list.describe(owner, &held.items, Entry::Item(item))?;
                 let selected = self.list.selected(&held.items, item);
-                Some(CellKind { position: item + 1, count: held.items.len, selected }.node(content))
+                let look = self.list.look(owner, &held.items, item);
+                let kind = CellKind {
+                    position: item + 1,
+                    count: held.items.len,
+                    selected,
+                    apart: look.as_ref().map_or(Apart::No, RowLook::apart),
+                    name: None,
+                };
+                let name = self.list.row_name(owner, &held.items, item);
+                Some(kind.node(content, name, look.and_then(|look| look.chip())))
             })
             .collect::<Option<Vec<_>>>()?;
         Some(RowKind { shape: self.shape }.node(cells))
@@ -247,6 +254,10 @@ impl ListSource for Cells {
         self.list.activate(&Self::grid_of(snapshot)?.items, item)
     }
 
+    fn look(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<RowLook> {
+        self.list.look(owner, &Self::grid_of(snapshot)?.items, item)
+    }
+
     fn activations(
         &self,
         owner: &dyn Any,
@@ -285,6 +296,31 @@ impl ListSource for Cells {
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
         self.list.place_of(&Self::grid_of(snapshot)?.items, spot)
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.list.empty_menu()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        self.list.put(&Self::grid_of(snapshot)?.items, moved, spot)
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        Self::grid_of(snapshot)
+            .map_or_else(Vec::new, |grid| self.list.indices_of_keys(&grid.items, keys))
+    }
+
+    fn springs(&self) -> bool {
+        self.list.springs()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.list.spring(owner, &Self::grid_of(snapshot)?.items, item)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.list.spring_back()
     }
 
     fn drops_on_rows(&self) -> bool {

@@ -12,14 +12,13 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Point, RoundedRect, Size};
+use dukui_render::geometry::{Point, Size};
 use dukui_render::glyph::Antialias;
-use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use crate::access;
-use crate::controls::look::two_stops;
+use crate::controls::look::tip_ground;
 use crate::element::{Element, ElementKind, Kind, Node};
 use crate::render::Painter;
 use crate::text::Text;
@@ -77,14 +76,7 @@ impl AnyWidget for TipWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        let fill =
-            two_stops(&bounds, cx.color_named("tooltip.fill.1"), cx.color_named("tooltip.fill.2"));
-        painter.fill(&RoundedRect::new(bounds, RADIUS), fill);
-        painter.stroke(
-            &RoundedRect::new(bounds.inset(0.5), RADIUS),
-            cx.color(Token::Control),
-            &StrokeStyle::new(1.0),
-        );
+        tip_ground(cx, painter, bounds, RADIUS);
         if let Some(laid) = &self.laid {
             let at = Point::new(bounds.left() + ROOM.0, bounds.top() + ROOM.1);
             laid.paint(painter, at, cx.color(Token::Text), Antialias::Gray);

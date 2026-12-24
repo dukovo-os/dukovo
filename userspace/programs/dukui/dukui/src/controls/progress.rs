@@ -118,7 +118,7 @@ impl AnyWidget for Bar {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         match self.0 {
-            Shows::Ring => paint_ring(cx, painter, bounds),
+            Shows::Ring => paint_ring(cx, painter, bounds, 0.0),
             Shows::Fraction(fraction) => {
                 paint_track(cx, painter, bounds);
                 let width = ((bounds.width() - 2.0) * fraction).round();
@@ -243,21 +243,20 @@ fn paint_shine(cx: &PaintCx<'_>, painter: &mut Painter<'_>, sweep: Rect) {
     painter.fill(&sweep, gradient);
 }
 
-/// The ring: a faint circle and a quarter of it in the accent.
-fn paint_ring(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+/// The ring: a faint circle and a quarter of it in the accent, `turned`
+/// that part of a whole turn on.
+pub(crate) fn paint_ring(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, turned: f64) {
     let width = 2.0;
     let center = bounds.center();
     let radius = bounds.width().min(bounds.height()) / 2.0 - width / 2.0;
     let accent = cx.color(Token::Accent);
     painter.stroke(&Circle::new(center, radius), accent.with_alpha(0.25), &StrokeStyle::new(width));
+    let at = |quarters: f64| {
+        let (sin, cos) = (std::f64::consts::TAU * (turned + quarters / 4.0)).sin_cos();
+        Point::new(center.x + radius * sin, center.y - radius * cos)
+    };
     let mut arc = Path::new();
-    arc.move_to(Point::new(center.x, center.y - radius));
-    arc.arc_to(
-        Vector::new(radius, radius),
-        0.0,
-        false,
-        true,
-        Point::new(center.x + radius, center.y),
-    );
+    arc.move_to(at(0.0));
+    arc.arc_to(Vector::new(radius, radius), 0.0, false, true, at(1.0));
     painter.stroke(&arc, accent, &StrokeStyle::new(width).cap(Cap::Round));
 }

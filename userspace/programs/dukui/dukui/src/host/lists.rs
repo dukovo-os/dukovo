@@ -25,7 +25,8 @@ use dukui_platform::Platform;
 use dukui_render::layer::{LayerId, Property};
 
 use crate::collection::{
-    Entry, EntryKey, Filled, Found, ListKind, ListWidget, RowKind, first_texts, with_field,
+    Entry, EntryKey, Filled, Found, ListKind, ListSource, ListWidget, RowKind, Snapshot,
+    first_texts, with_field,
 };
 use crate::controls::{Draft, draft_field};
 use crate::element::{Act, Kind, Node};
@@ -175,6 +176,7 @@ impl WindowHost {
                     entries: Vec::new(),
                     aids: None,
                     activations: Vec::new(),
+                    busy: HashSet::new(),
                     texts: Vec::new(),
                 }),
                 ..list.clone()
@@ -202,7 +204,8 @@ impl WindowHost {
         let source = Rc::clone(&list.source);
         let renamed = widget.renamed_key().cloned();
         let renamed_at = widget.renamed_at();
-        let (described, activations) = app
+        let items = items_of(source.as_ref(), &snapshot, &wanted);
+        let (described, activations, busy) = app
             .runtime
             .with_component(owner, |component| {
                 let described = wanted
@@ -225,13 +228,23 @@ impl WindowHost {
                             .filter(|_| draft.is_none())
                             .cloned()
                             .or_else(|| source.describe(component, &snapshot, *entry));
-                        row.map(|row| (row, name, draft))
+                        // A grid's cells stand apart by themselves.
+                        let look = match entry {
+                            Entry::Item(index) if source.grid().is_none() => {
+                                source.look(component, &snapshot, *index)
+                            }
+                            Entry::Item(_) | Entry::Header(_) => None,
+                        };
+                        row.map(|row| (row, name, draft, look))
                     })
                     .collect::<Vec<_>>();
-                (described, source.activations(component, &snapshot, &wanted))
+                let activations = source.activations(component, &snapshot, &wanted);
+                (described, activations, source.busy(component, &snapshot, &items))
             })
             .unwrap_or_default();
         let activated: HashSet<usize> = activations.iter().map(|(item, _)| *item).collect();
+        let renamed_busy = widget.renamed_item().is_some_and(|item| busy.contains(&item));
+        widget.set_busy(busy.clone());
         // Described first: a tree's rows say what they hold as they are described.
         let kinds: Vec<_> =
             wanted.iter().map(|entry| widget.row_kind(*entry, &activated)).collect();
@@ -241,12 +254,14 @@ impl WindowHost {
         let refusal = widget.rename_refusal().cloned();
         let finds_texts = source.renames().is_some() || source.selecting().draws_frames();
         for (((entry, kind), key), row) in wanted.iter().zip(kinds).zip(keys).zip(described) {
-            let (Some((row, name, draft)), Some(key)) = (row, key) else { continue };
+            let (Some((row, name, draft, look)), Some(key)) = (row, key) else { continue };
+            let kind = look.as_ref().map_or(kind, |look| kind.standing(look.apart()));
+            let chip = look.and_then(|look| look.chip());
             let cells = source.grid().is_some() && matches!(entry, Entry::Item(_));
             let names = if finds_texts { first_texts(&row, cells) } else { Vec::new() };
             let child = rows.len();
             entries.push(*entry);
-            let renaming = draft.and_then(|(cell, held)| {
+            let renaming = draft.filter(|_| !renamed_busy).and_then(|(cell, held)| {
                 let path = names.get(cell)?.as_ref()?;
                 let held_words = translations.format(&held);
                 let renames = source.renames()?;
@@ -264,12 +279,15 @@ impl WindowHost {
             });
             if renaming.is_none() && renamed_at.is_some_and(|(at, _)| at == *entry) {
                 log::debug(format_args!(
-                    "an item of a list of {} shows no text to rename",
+                    "an item of a list of {} is busy, or shows no text to rename",
                     source.owner_type()
                 ));
                 widget.end_rename();
             }
-            rows.push(renaming.unwrap_or_else(|| wrapped(row, kind, key, name, false)));
+            rows.push(renaming.unwrap_or_else(|| {
+                let row = wrapped(row, kind, key, name, false);
+                chip.map_or_else(|| Rc::clone(&row), |chip| with_chip(&row, chip))
+            }));
             let inside = |path: Vec<usize>| [&[0], path.as_slice()].concat();
             texts.push(names.into_iter().map(|path| path.map(inside)).collect());
         }
@@ -281,7 +299,7 @@ impl WindowHost {
         }
         let children = self.fill_children(app, &rows, path, owner, fresh);
         let filled = ListKind {
-            filled: Some(Filled { snapshot, entries, aids, activations, texts }),
+            filled: Some(Filled { snapshot, entries, aids, activations, busy, texts }),
             ..list.clone()
         };
         Rc::new(Node {
@@ -642,6 +660,29 @@ impl WindowHost {
             self.tree.relayout_at(&path);
         }
     }
+}
+
+/// The items that `entries` show, one for each cell of a grid's rows.
+fn items_of(source: &dyn ListSource, snapshot: &Snapshot, entries: &[Entry]) -> Vec<usize> {
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Entry::Item(row) = *entry else { continue };
+        match source.grid() {
+            Some(grid) => {
+                let cells = 0..grid.held(snapshot, row);
+                items.extend(cells.map(|cell| source.item_of(snapshot, row, cell)));
+            }
+            None => items.push(row),
+        }
+    }
+    items
+}
+
+/// `row`, wrapped, with `chip` over its end, which says what is being done
+/// to its item.
+fn with_chip(row: &Rc<Node>, chip: Rc<Node>) -> Rc<Node> {
+    let children = row.children.iter().cloned().chain([chip]).collect();
+    Rc::new(Node { children, ..Node::clone(row) })
 }
 
 /// `row`, the row of an entry, in the wrapper that tells the screen

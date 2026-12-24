@@ -151,10 +151,11 @@ impl Pointer {
     /// The widgets a press went to, and the cancel they are owed, as a
     /// drag takes the pointer from them at the move `moved`.
     pub(super) fn give_up_press(&mut self, moved: &Event) -> Option<(Vec<NodeRef>, Event)> {
+        let held = self.held.first().copied();
         let given_up = self.cancel(moved);
         if given_up.is_some() {
             // The button is still down: its release ends the drag.
-            self.held.push(PointerButton::Primary);
+            self.held.push(held.unwrap_or(PointerButton::Primary));
         }
         given_up
     }
@@ -309,11 +310,19 @@ impl WindowHost {
                 let pressed = self.pointer.pressed.take();
                 let first = pressed.is_none();
                 self.pointer.pressed = pressed.or_else(|| Some(self.tree.node_refs(&chain)));
-                let dispatched = self.tree.deliver(&chain, &widget_event);
                 // A drag starts only in the window, which alone it moves
                 // over.
+                if in_window
+                    && first
+                    && button == Button::Secondary
+                    && let Some(chosen) = self.hold_back_press(&chain, at, &widget_event)
+                {
+                    self.send(app, &chosen);
+                    return;
+                }
+                let dispatched = self.tree.deliver(&chain, &widget_event);
                 if in_window && button == Button::Primary && first {
-                    self.drag_pressed(&chain, at, dispatched.by.as_deref());
+                    self.drag_pressed(&chain, at, dispatched.by.as_deref(), button);
                 }
                 if button == Button::Middle {
                     self.paste_primary(app, &chain);
@@ -330,6 +339,9 @@ impl WindowHost {
                 };
                 let chain =
                     captured.map_or_else(|| self.hit_at(at), |chain| self.tree.find_all(&chain));
+                if let Some(press) = self.take_held_back() {
+                    sent.extend(self.tree.deliver(&chain, &press).sent);
+                }
                 let dispatched = self.tree.deliver(&chain, &widget_event);
                 sent.extend(self.hover(&self.hit_at(at), event));
                 Some(dispatched)

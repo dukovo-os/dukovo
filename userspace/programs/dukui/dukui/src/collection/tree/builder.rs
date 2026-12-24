@@ -96,10 +96,12 @@ where
         on_visible: None,
         on_near_end: None,
         empty: None,
+        empty_menu: None,
         aids: AidsSource::default(),
         edit_row: None,
         row_state: None,
         springs: None,
+        spring_back: None,
         on_zoom: None,
         drag: Dragger::default(),
     };
@@ -239,14 +241,17 @@ where
         self
     }
 
-    /// Lets the person move rows with Alt+Up and Alt+Down; `make` gets
-    /// each [`Move`]. Rows move past the row above or below as the tree
+    /// Lets the person move rows with Alt+Up and Alt+Down, and by dragging
+    /// them between the others, as a list's `.reorder`; `make` gets each
+    /// [`Move`]. By key, rows move past the row above or below as the tree
     /// shows it: `Place::Before` names the row they go in front of, and
     /// `Place::On` an expanded item they move into, as its first
-    /// children.
+    /// children. Dragged past the last row of a folder they go to its end,
+    /// which is `Place::On` it too, and never under themselves.
     #[must_use]
     pub fn reorder(mut self, make: impl Fn(Move<K>) -> T::Command + 'static) -> Self {
         self.source.reorder = Some(Rc::new(make));
+        self.source.inner.drag.reorder::<T, K>();
         self
     }
 
@@ -274,7 +279,7 @@ where
     /// Asks which operation a drop at a place performs, as a list's
     /// `.accepts`; a refused drop onto a row is asked again between rows.
     /// A drag that rests on a collapsed branch for the system's spring
-    /// time (700 ms, longer where the person's accessibility settings
+    /// time (600 ms, longer where the person's accessibility settings
     /// lengthen timeouts) expands it.
     #[must_use]
     pub fn accepts(

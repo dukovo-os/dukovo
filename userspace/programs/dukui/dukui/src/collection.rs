@@ -14,6 +14,7 @@
 
 mod arranging;
 mod browser;
+mod busy;
 mod checks;
 mod choice;
 mod drag;
@@ -32,6 +33,7 @@ mod options;
 mod paint;
 mod press;
 mod rename;
+mod reorder;
 mod reveal;
 mod row;
 mod row_edit;
@@ -45,7 +47,11 @@ mod visible;
 mod widget;
 
 #[cfg(all(test, feature = "testing"))]
+mod arranged_drag_tests;
+#[cfg(all(test, feature = "testing"))]
 mod badge_tests;
+#[cfg(all(test, feature = "testing"))]
+mod busy_tests;
 #[cfg(all(test, feature = "testing"))]
 mod choosing_tests;
 #[cfg(all(test, feature = "testing"))]
@@ -75,6 +81,7 @@ pub use row_edit::{RowEdit, row_edit};
 pub use selecting::Selecting;
 pub use selection::{Selection, SelectionChange};
 pub use source::{Activate, IntoItems, IntoSections, Items, ItemsMethod, SectionsMethod};
+pub(crate) use source::{ListSource, Snapshot};
 pub use state::RowState;
 pub(crate) use table::list_of as table_list;
 pub use table::{

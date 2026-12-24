@@ -547,13 +547,13 @@ fn the_row_outline_shows_where_a_drop_on_a_row_goes() {
 }
 
 #[test]
-fn a_rest_on_a_collapsed_branch_expands_it_after_700_ms_and_not_before() {
+fn a_rest_on_a_collapsed_branch_expands_it_after_600_ms_and_not_before() {
     let mut app = Shelves::showing(Shown::Tree);
     let at = down_row(&mut app, Role::TreeItem, "Alpha", 0.5);
     hold(&mut app, Role::TreeItem, "Bravo", at);
     assert!(!app.find(Role::TreeItem, "Alpha").is_expanded());
-    app.advance(Duration::from_millis(600));
-    assert!(!app.find(Role::TreeItem, "Alpha").is_expanded(), "600 ms is not a rest");
+    app.advance(Duration::from_millis(550));
+    assert!(!app.find(Role::TreeItem, "Alpha").is_expanded(), "550 ms is not a rest");
     app.advance(Duration::from_millis(150));
     assert!(app.find(Role::TreeItem, "Alpha").is_expanded());
     release(&mut app, at);
@@ -596,7 +596,7 @@ impl Component for Springs {
 }
 
 #[test]
-fn a_rest_on_a_spring_loaded_row_sends_its_command_once_after_700_ms() {
+fn a_rest_on_a_spring_loaded_row_sends_its_command_once_after_600_ms() {
     SENT.with_borrow_mut(Vec::clear);
     let mut app = TestApp::showing(Springs);
     app.resize(300, 200);

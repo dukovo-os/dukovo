@@ -99,6 +99,7 @@ impl ListWidget {
         let shows = |item: &usize| {
             let row = self.source.row_of(snapshot, *item);
             row.is_some_and(|row| self.entries.index_of(Entry::Item(row)).is_some())
+                && !self.busy.contains(item)
         };
         if back {
             (0..at).rev().find(shows)
@@ -134,12 +135,17 @@ impl ListWidget {
             return false;
         };
         let several = renames.how().one_only && self.source.selects_several();
-        !several && self.cursor_item().is_some()
+        !several && self.cursor_item().is_some_and(|item| !self.busy.contains(&item))
     }
 
     /// The key of the item being renamed, if one is.
     pub(crate) fn renamed_key(&self) -> Option<&ElementKey> {
         self.renaming.as_ref().map(|renaming| &renaming.key)
+    }
+
+    /// The item being renamed, if one is.
+    pub(crate) fn renamed_item(&self) -> Option<usize> {
+        self.source.item_position(self.snapshot.as_ref()?, self.renamed_key()?)
     }
 
     /// The row, and the cell in it, that shows the item being renamed.
@@ -310,7 +316,7 @@ pub(crate) fn with_field(node: &Rc<Node>, path: &[usize], field: Rc<Node>) -> Rc
 }
 
 /// Where the first text in `node` is, in reading order, from `node` down.
-fn first_text(node: &Node) -> Option<Vec<usize>> {
+pub(super) fn first_text(node: &Node) -> Option<Vec<usize>> {
     if let Kind::Widget(kind) = &node.kind {
         let kind: &dyn Any = kind.as_ref();
         if kind.is::<WordsKind>() {

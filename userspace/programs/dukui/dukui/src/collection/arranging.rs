@@ -13,6 +13,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::controls::menu::IntoMenuSource;
 use crate::drag::DropOffer;
 use crate::layout::Gap;
 use crate::{Component, IntoElement, Keys, Text};
@@ -110,6 +111,27 @@ where
         self
     }
 
+    /// Has a drag that leaves the list, or ends, with nothing dropped on it
+    /// send `command`, once `.spring_loaded` sent one: what the rests opened
+    /// closes again, as the folder shown before them comes back. A tree
+    /// folds the branches that opened by themselves.
+    #[must_use]
+    pub fn spring_back(mut self, command: T::Command) -> Self {
+        self.source.spring_back = Some(command);
+        self
+    }
+
+    /// Lets the secondary button drag the rows as well: what it drops
+    /// [asks](crate::drag::DropData::asks) the person what to do, so the
+    /// target opens a menu with "Copy here" and "Move here". The menu that a
+    /// press of that button opens waits for the button to come up. It comes
+    /// with `.drag`.
+    #[must_use]
+    pub fn drag_with_secondary(mut self) -> Self {
+        self.source.drag.with_secondary();
+        self
+    }
+
     /// Sends the command `make` gives for the steps the wheel turns with
     /// Ctrl held, more than zero away from the person to show the items
     /// larger, less than zero to show them smaller. The list does not
@@ -117,6 +139,16 @@ where
     #[must_use]
     pub fn on_zoom(mut self, make: impl Fn(i32) -> T::Command + 'static) -> Self {
         self.source.on_zoom = Some(Rc::new(make));
+        self
+    }
+
+    /// Opens `menu` where a press of the secondary button is on no row, as
+    /// in the room below them: the folder's own menu in a file manager. It
+    /// is a `menu!` or a method of the component, as `.context_menu` takes,
+    /// and the selection stays. The Menu key asks for `.context_menu`.
+    #[must_use]
+    pub fn empty_menu<M>(mut self, menu: impl IntoMenuSource<T::Command, M>) -> Self {
+        self.source.empty_menu = Some(menu.into_source());
         self
     }
 
