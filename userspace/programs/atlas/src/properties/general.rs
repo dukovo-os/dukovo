@@ -355,7 +355,7 @@ pub(super) fn show_folder(folder: String, name: Option<String>, cx: &mut Cx<Prop
 /// those words would not read right.
 pub(super) fn plain_day(day: Date, today: Date) -> Text {
     if day.year() == today.year() {
-        format::month_day(day)
+        format::long_month_day(day)
     } else {
         format::date(day, DateStyle::Long)
     }

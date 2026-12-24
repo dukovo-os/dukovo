@@ -21,7 +21,8 @@
 //! Last, the power goes in the middle of a copy to a USB stick, whose source
 //! is on a disk that is made slow for it. On the stick is no file with the
 //! name of the copy. When she signs in again the desktop says that it was
-//! cut off, and *Go on* finishes it.
+//! cut off, and in the window with the work, which the launcher's task
+//! opens, Space has it go on to its end.
 
 use super::super::*;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
@@ -183,7 +184,7 @@ fn as_administrator(vm: &mut Vm, alice: u64) -> Result<(), String> {
     keys(vm, &["ctrl-a", "ctrl-c"])?;
     goes_to(vm, ROOTS)?;
     vm.press(&["ctrl-v"])?;
-    // Atlas asks first, and Enter says yes to the administrator's way.
+    // Atlas asks first, and Enter is Continue.
     std::thread::sleep(SHOWS);
     vm.press(&["ret"])?;
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
@@ -292,10 +293,12 @@ fn cut_off(vm: &mut Vm) -> Result<(), String> {
     ))?;
     vm.expect("alice: offered")?;
     vm.type_text(&format!(
-        "until cksum <{place} 2>/dev/null | cmp -s - large.sum; do sleep 1; done; logger whole\n"
+        "(until cksum <{place} 2>/dev/null | cmp -s - large.sum; do sleep 1; done; \
+         logger whole) &\n"
     ))?;
-    vm.press(&["meta_l-e"])?;
-    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
+    vm.type_text("atlas atlas://work\n")?;
     window_shows(vm)?;
+    std::thread::sleep(SHOWS);
+    vm.press(&["spc"])?;
     vm.expect("alice: whole")
 }
