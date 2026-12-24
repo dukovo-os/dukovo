@@ -30,12 +30,12 @@ use file_kit::work::{Failure, Step};
 use file_work::plan::Act;
 use settings_file::files::{Files, Look};
 
-use crate::acts::{Paste, TrashOn};
+use crate::acts::Paste;
 use crate::address::beneath::Beneath;
 use crate::app::Asked;
 use crate::history::Along;
 use crate::pane::PaneId;
-use crate::questions::Reply;
+use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
 use crate::sidebar::OnSidebar;
 use crate::tabs::TabId;
@@ -88,8 +88,11 @@ pub enum AtlasCommand {
     Sheet(OnSheet),
     /// Something with the names of several files.
     Names(OnNames),
-    /// What the Trash of a drive takes there that is to be ejected.
-    EjectWithTrash(TrashOn),
+    /// The program with this number, which uses a drive that is to be
+    /// ejected, has a window, or has none.
+    HasWindow(u32, bool),
+    /// This is to be asked, now that what it says is known.
+    Ask(Question),
     /// Undo in the bar at the bottom, for the act with this number.
     TakeBack(u64),
     /// Something that all windows share changed.
@@ -293,7 +296,8 @@ impl Commands for AtlasCommand {
             AtlasCommand::Told(_) => "atlas.told",
             AtlasCommand::Opens(_) => "atlas.opens",
             AtlasCommand::Nothing => "atlas.nothing",
-            AtlasCommand::EjectWithTrash(_) => "atlas.eject-with-trash",
+            AtlasCommand::HasWindow(..) => "atlas.has-window",
+            AtlasCommand::Ask(_) => "atlas.ask",
             AtlasCommand::Work(..) => "atlas.work",
             AtlasCommand::TakeBack(_) => "atlas.take-back",
             AtlasCommand::Shared => "atlas.shared",

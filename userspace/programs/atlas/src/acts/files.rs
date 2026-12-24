@@ -216,7 +216,7 @@ impl Atlas {
         let to = join(&folder, &cx.words(name));
         let items = vec![Planned { free: true, ..Planned::going(from, to) }];
         let asked = Asked::new(&act, &items, self.used().place().clone());
-        self.ask_for(Asked { then, ..asked }, items, cx);
+        self.ask_for(asked.followed_by(then), items, cx);
     }
 
     /// Puts a copy of the file among the person's templates.
@@ -325,7 +325,7 @@ impl Atlas {
         let items = self.planned(|_| None);
         if !items.is_empty() {
             let asked = Asked::new(&act, &items, self.used().place().clone());
-            self.ask_for(Asked { rows, ..asked }, items, cx);
+            self.ask_for(asked.of_rows(rows), items, cx);
         }
     }
 

@@ -65,6 +65,9 @@ value = "value"
 
 [internal.shared]
 
+[internal.has-window]
+args = [{ name = "0", type = "u32" }, { name = "1", type = "bool" }]
+
 [internal.day]
 args = [{ name = "value", type = "date-time" }]
 value = "value"

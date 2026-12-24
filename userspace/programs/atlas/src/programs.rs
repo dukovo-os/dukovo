@@ -57,16 +57,6 @@ pub fn settings(page: &str) -> Result<(), Text> {
     start(settings, |why| t!("atlas-no-settings", why = why))
 }
 
-/// Whether the program with the number `process` has a window here that can
-/// be brought to the front.
-#[must_use]
-pub fn has_window(_process: u32) -> bool {
-    false
-}
-
-/// Brings the window of the program with the number `process` to the front.
-pub fn bring_forward(_process: u32) {}
-
 fn start(mut program: Command, or: impl FnOnce(String) -> Text) -> Result<(), Text> {
     program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = program.spawn().map_err(|why| or(why.to_string()))?;

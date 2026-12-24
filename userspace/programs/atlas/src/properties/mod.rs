@@ -172,6 +172,10 @@ pub enum PropertiesCommand {
     /// The drives, the work or the settings changed.
     #[command(internal)]
     Shared,
+    /// The program with this number, which uses the drive, has a window, or
+    /// has none.
+    #[command(internal)]
+    HasWindow(u32, bool),
     /// A new day began.
     #[command(internal)]
     Day(DateTime),
@@ -556,6 +560,11 @@ impl Component for Properties {
                 self.read_again(cx);
             }
             PropertiesCommand::Shared => self.shared(cx),
+            PropertiesCommand::HasWindow(process, has) => {
+                if let Some(Front::Asks(question)) = self.front.as_mut().filter(|_| has) {
+                    question.can_show(process);
+                }
+            }
             PropertiesCommand::Day(now) => self.now = now,
             PropertiesCommand::Typed(name) => self.typed = Some(name),
             PropertiesCommand::Named => self.rename(cx),

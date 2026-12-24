@@ -229,6 +229,7 @@ impl Atlas {
             self.on_pane(id, |pane, with| pane.follow(with, cx));
         }
         self.follow_drives(cx);
+        self.open_for_work(cx);
     }
 
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
@@ -314,7 +315,12 @@ impl Component for Atlas {
             AtlasCommand::Pane(pane, said) => self.said(pane, said, cx),
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
-            AtlasCommand::EjectWithTrash(trash) => self.ask_about_trash(trash),
+            AtlasCommand::HasWindow(process, has) => {
+                if let Some(question) = self.question.as_mut().filter(|_| has) {
+                    question.can_show(process);
+                }
+            }
+            AtlasCommand::Ask(question) => self.question = Some(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
             AtlasCommand::Pasted(paste) => self.pasted(paste, cx),
             AtlasCommand::Reply(reply, _) => self.replied(&reply, cx),

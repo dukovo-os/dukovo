@@ -21,7 +21,6 @@ use crate::acts::TrashOn;
 use crate::asking::{self, Asked, At, work_on_drive};
 use crate::common::CommonCommand;
 use crate::look::sized;
-use crate::programs;
 use crate::questions::{Question, Reply};
 
 impl Properties {
@@ -178,7 +177,7 @@ impl Properties {
             }
             Reply::EmptyAndEject => self.eject_at(At::AfterEmptying, cx),
             Reply::Empty => self.empty_now(cx),
-            Reply::ShowProgram(process, _) => programs::bring_forward(*process),
+            Reply::ShowProgram(process, _) => cx.show_window_of(u64::from(*process)),
             _ => {}
         }
     }
@@ -237,8 +236,12 @@ impl Properties {
             Refused::Canceled => {}
             Refused::InUse(users) if matches!(ask, Ask::Eject { .. }) => {
                 let users = users.clone();
+                for process in users.iter().map(|user| user.process) {
+                    let found = move |has| PropertiesCommand::HasWindow(process, has);
+                    cx.find_window_of(u64::from(process), found);
+                }
                 let drive = name.clone();
-                self.front = Some(Front::Asks(Question::DriveInUse { drive, users }));
+                self.front = Some(Front::Asks(Question::DriveInUse { drive, users, seen: None }));
             }
             why => self.trouble = Some(refused(why, words)),
         }

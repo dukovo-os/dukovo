@@ -83,17 +83,12 @@ impl Atlas {
         } else if trash.is_empty() {
             self.eject_now(name, cx);
         } else {
-            let sum = move || TrashOn {
-                drive: name,
-                bytes: trash.iter().map(|path| paths::taken(path)).sum(),
+            let ask = move || {
+                let bytes = trash.iter().map(|path| paths::taken(path)).sum();
+                Question::DriveTrash(TrashOn { drive: name, bytes })
             };
-            cx.spawn_blocking(sum, AtlasCommand::EjectWithTrash);
+            cx.spawn_blocking(ask, AtlasCommand::Ask);
         }
-    }
-
-    /// It is known what the Trash of a drive takes that is to be ejected.
-    pub(crate) fn ask_about_trash(&mut self, trash: TrashOn) {
-        self.question = Some(Question::DriveTrash(trash));
     }
 
     /// Ejects the drive `name` with nothing more asked.
@@ -159,7 +154,12 @@ impl Atlas {
                 Refused::Canceled => {}
                 Refused::InUse(users) if matches!(ask, Ask::Eject { .. }) => {
                     let users = users.clone();
-                    self.question = Some(Question::DriveInUse { drive: name.clone(), users });
+                    for process in users.iter().map(|user| user.process) {
+                        let found = move |has| AtlasCommand::HasWindow(process, has);
+                        cx.find_window_of(u64::from(process), found);
+                    }
+                    let drive = name.clone();
+                    self.question = Some(Question::DriveInUse { drive, users, seen: None });
                 }
                 why => self.trouble = Some(file_kit::drives::refused(why, words)),
             }

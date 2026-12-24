@@ -170,8 +170,7 @@ impl Atlas {
     /// Empties the Trash, or all of it that is on the drive attached at
     /// `drive`.
     pub(crate) fn empty_now(&mut self, drive: Option<String>, cx: &mut Cx<Atlas>) {
-        let asked = Asked::new(&Act::Empty, &[], Where::Trash);
-        let asked = Asked { rows: self.rows_of_trash(), ..asked };
+        let asked = Asked::new(&Act::Empty, &[], Where::Trash).of_rows(self.rows_of_trash());
         let told = self.common.get().docd().empty_trash(drive);
         self.follow_work(asked, told, cx);
     }
