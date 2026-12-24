@@ -479,12 +479,13 @@ impl Frame {
         let heading = title((self.page.title)(), TextStyle::heading().size(18.0), 1);
         let head = std::iter::once(heading.key("title"));
         let page = scroll(col(head.chain(rows)).spacing(APART).padding(AROUND)).id(self.page.id);
+        // A page opens at its top, wherever the one before it was scrolled to.
+        let page = page.height(Length::Fill).into_element().key(self.page.id);
         let trouble = store.trouble().map(|why| {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
-        col![trouble, page.height(Length::Fill), Self::foot(&store, !self.page.keys().is_empty())]
-            .spacing(0.0)
+        col![trouble, page, Self::foot(&store, !self.page.keys().is_empty())].spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {

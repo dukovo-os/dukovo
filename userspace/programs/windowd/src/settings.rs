@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use settings_file::desktop::{Switcher, Whose};
 use settings_file::hours::{self, WallClock};
 use settings_file::keys::DesktopKeys;
-use settings_file::region::{Region, is_tag};
+use settings_file::region::{Region, formats_of_session, is_tag, tag_of_locale};
 use settings_file::windows::{fixed_keys, fixes, takes};
 use settings_file::{Reading, object_of, with};
 use touchpad::{ClickMethod, PalmRule, ThreeFingerTap};
@@ -316,14 +316,6 @@ impl Default for Locale {
 /// otherwise: the one the installer speaks.
 pub const LANGUAGE_BUILT: &str = "en-US";
 
-/// The tag of the POSIX locale name `name` (`en_US.UTF-8@euro` is
-/// `en-US`): none for the C locale, which says nothing of a language.
-fn tag_of_locale(name: &str) -> Option<String> {
-    let base = name.split(['.', '@']).next().unwrap_or_default();
-    let tag = base.replace('_', "-");
-    (!matches!(tag.as_str(), "" | "C" | "POSIX") && is_tag(&tag)).then_some(tag)
-}
-
 impl Locale {
     /// The locale with what the person left out as the session they
     /// signed in to has it: `get` reads its environment. Their
@@ -334,13 +326,11 @@ impl Locale {
     /// no formats, which are then the country's.
     #[must_use]
     pub fn following(mut self, get: &dyn Fn(&str) -> Option<String>) -> Locale {
-        let first_of = |names: &[&str]| {
-            names.iter().filter_map(|name| get(name)).find_map(|value| tag_of_locale(&value))
-        };
         if self.languages.is_empty() {
             let listed = get("LANGUAGE").unwrap_or_default();
             let listed = listed.split(':').filter_map(tag_of_locale);
-            let own = first_of(&["LC_ALL", "LC_MESSAGES", "LANG"]);
+            let mut own = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|name| get(name));
+            let own = own.find_map(|value| tag_of_locale(&value));
             let mut languages: Vec<String> = Vec::new();
             for tag in listed.chain(own) {
                 if !languages.contains(&tag) {
@@ -353,7 +343,7 @@ impl Locale {
             self.languages = languages;
         }
         if self.formats.is_none() {
-            self.formats = first_of(&["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"]);
+            self.formats = formats_of_session(get);
         }
         self
     }

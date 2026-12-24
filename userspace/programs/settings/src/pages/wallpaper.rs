@@ -27,7 +27,7 @@ use crate::change::Edit;
 use crate::host::{self, Screen};
 use crate::key::Key::{self, Desktop};
 use crate::look::{Ground, Sample};
-use crate::rows::{Row, choice, heading, own, said_of, ticks};
+use crate::rows::{Row, choice, heading, own, ticks};
 use crate::store::{Store, StoreCommand};
 use crate::window::LIT;
 
@@ -71,12 +71,6 @@ fn rows() -> Vec<Row> {
         ),
         ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))]).dimmed(one_sided),
         own("screens", [SPAN, SCREENS], Screens::new).words(t!("screens-words")),
-        said_of(|store| {
-            let keys = opens(store).unwrap_or_default();
-            t!("desktop-picture-note", keys = Text::data(&keys))
-        })
-        .only_with(|store| opens(store).is_some())
-        .beside(),
         heading(t!("slide-show")),
         own("slides", [MINUTES, FOLDER], SlideShow::new)
             .words(t!("slide-show"))
@@ -754,14 +748,13 @@ impl Component for Screens {
         // Under one picture for all nothing has its own.
         let own = self.screens.iter().enumerate().filter(|_| !span);
         let own: Vec<_> = own.flat_map(|(at, screen)| self.boxes(screen, at, several)).collect();
-        if tick.is_none() && own.is_empty() {
-            return Element::empty();
-        }
+        let said = |words| labeled(None, text(words).caption().into_element());
         let why = self.asked.is_some() && span;
-        let why = why.then(|| {
-            labeled(None, text(t!("span-desktops")).caption().into_element()).key("why-none")
+        let why = why.then(|| said(t!("span-desktops")).key("why-none"));
+        let how = opens(&self.store.get()).map(|keys| {
+            said(t!("desktop-picture-note", keys = Text::data(&keys))).key("how-a-desktop-has-one")
         });
-        col(tick.into_iter().chain(why).chain(own)).spacing(10.0)
+        col(tick.into_iter().chain(why).chain(own).chain(how)).spacing(10.0)
     }
 
     fn start(&self, cx: &mut Cx<Screens>) {

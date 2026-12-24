@@ -16,6 +16,7 @@ use std::process::{Child, Command, Stdio};
 
 use dukui::{Text, t};
 use settings_file::desktop::AreaIcon;
+use settings_file::region::formats_of_session;
 
 /// The most bytes of a program's answer that are read: the settings and the
 /// clock's state are a few hundred.
@@ -62,6 +63,8 @@ pub struct Computer {
     pub zoneinfo: PathBuf,
     /// The link to the computer's time zone.
     pub localtime: PathBuf,
+    /// The locale whose formats the session has, if it names one.
+    pub formats: Option<String>,
     /// The screen reader's reader.toml(5).
     pub reader_settings: PathBuf,
     /// The system's pictures for the wallpaper.
@@ -93,6 +96,7 @@ impl Computer {
             outputs: "/devices/audio".into(),
             zoneinfo: "/system/resources/zoneinfo".into(),
             localtime: "/system/settings/localtime".into(),
+            formats: formats_of_session(&|name| std::env::var(name).ok()),
             reader_settings: "/system/state/reader/reader.toml".into(),
             wallpapers: "/system/resources/wallpapers".into(),
             sessiond: "/system/live/sessiond/socket".into(),
@@ -119,6 +123,7 @@ impl Computer {
             outputs: at("outputs"),
             zoneinfo: at("zoneinfo"),
             localtime: at("localtime"),
+            formats: None,
             reader_settings: at("reader.toml"),
             wallpapers: at("wallpapers"),
             sessiond: at("sessiond.sock"),

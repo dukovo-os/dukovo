@@ -20,7 +20,7 @@ use dukui::subscription::every;
 use dukui::time::Weekday;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::{Value, json};
-use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region};
+use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region, is_tag};
 
 use super::power::{heading, labeled};
 use super::{Group, Page};
@@ -33,6 +33,9 @@ use crate::store::{Changes, Store, StoreCommand};
 const HOURS: Key = Windows("region.hours");
 const DATE: Key = Windows("region.date");
 const FIRST_DAY: Key = Windows("region.first_day");
+
+/// Where the locale of the person's formats is, the first that has it.
+const FORMATS: [Key; 2] = [Windows("region.formats"), Windows("locale.formats")];
 
 /// The element that says why the last change was not made.
 const REFUSED: &str = "date-refused";
@@ -491,8 +494,9 @@ fn dated(order: &str, today: Date) -> Text {
 }
 
 impl Clock {
-    /// The formats as they are for the person: what they chose, and the
-    /// rest their country's.
+    /// The formats as windowd(8) tells them to every program: what the person
+    /// chose, then the locale they or their session have the formats of, and
+    /// the rest their country's.
     fn formats(&self) -> Formats {
         let store = self.store.get();
         let word = |key| store.value(key).as_str().map(str::to_owned);
@@ -504,6 +508,8 @@ impl Clock {
             .and_then(|is| DateOrder::WORDS.iter().find(|(word, _)| *word == is).map(|w| w.1));
         chosen.first_day = word(FIRST_DAY)
             .and_then(|is| Day::WORDS.iter().find(|(word, _)| *word == is).map(|w| w.1));
+        let named = |key: &Key| word(*key).filter(|tag| is_tag(tag));
+        chosen.formats = FORMATS.iter().find_map(named).or_else(|| self.computer.formats.clone());
         Formats::of(&chosen, "en-US", self.country.as_deref())
     }
 
@@ -517,8 +523,7 @@ impl Clock {
         .of(Hours::WORDS.map(|(word, _)| word.to_owned()))
         .label(|word: &String| if word == "12" { t!("hours-12") } else { t!("hours-24") })
         .radio_row();
-        let order = formats.date.unwrap_or(DateOrder::MonthFirst);
-        let dates = dukui::choice(word_of(&DateOrder::WORDS, &order), |value: String| {
+        let dates = dukui::choice(word_of(&DateOrder::WORDS, &formats.order()), |value: String| {
             ClockCommand::Read(DATE, value)
         })
         .of(DateOrder::WORDS.map(|(word, _)| word.to_owned()))

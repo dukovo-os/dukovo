@@ -54,10 +54,10 @@
 
 use super::super::*;
 use super::desktop_games::{MACHINE, said, shown};
-use super::desktop_start::alice_has_a_desktop;
+use super::desktop_start::{alice_has_a_desktop, has_a_desktop};
 use super::desktop_windows::{point, press_right};
 use super::dukui_window::{LABEL, VOLUME, make_disk_with};
-use super::session_prompts::{rest_of_line, terminal};
+use super::session_prompts::{alice_signs_in, rest_of_line, terminal};
 use super::session_sign_in::{BOB_PASSWORD, GRAPHICAL_LINES, powers_off};
 use crate::screen::Image;
 
@@ -572,11 +572,13 @@ fn pastes_a_copy(vm: &mut Vm) -> Result<(), String> {
     vm.type_text("quit\n")
 }
 
-/// Alice signs in again: what was open has its window, her startup app ran
-/// once more, and nothing is left of what she copied.
+/// Alice signs in again, once the sign-in screen is at rest: what was open
+/// has its window, her startup app ran once more, and nothing is left of
+/// what she copied.
 fn signed_in_again(vm: &mut Vm) -> Result<(), String> {
+    rests(vm)?;
     let from = vm.cursor;
-    let (alice, _) = alice_has_a_desktop(vm)?;
+    let (alice, _) = has_a_desktop(vm, alice_signs_in)?;
     let front = std::mem::replace(&mut vm.cursor, from);
     vm.expect(SETTINGS_OPEN)?;
     vm.cursor = vm.cursor.max(front);

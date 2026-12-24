@@ -348,6 +348,20 @@ fn back_and_forward_go_through_the_pages_that_were_looked_at() {
 }
 
 #[test]
+fn a_page_opens_at_its_top_after_one_that_was_scrolled() {
+    let mut stage = Stage::new();
+    stage.app.resize(1040, 500);
+    stage.go("Desktop");
+    let top = stage.app.find(Role::Heading, "Desktop").place();
+    stage.app.scroll(Role::ComboBox, "Order", Vector::new(0.0, 4_000.0));
+    stage.app.settle();
+    assert_ne!(stage.app.find(Role::Heading, "Desktop").place(), top);
+    stage.go("Accessibility");
+    let place = stage.app.find(Role::Heading, "Accessibility").place();
+    assert_eq!(place.map(|[_, y, ..]| y), top.map(|[_, y, ..]| y));
+}
+
+#[test]
 fn a_search_finds_a_row_and_goes_to_it() {
     let mut stage = Stage::new();
     stage.app.press("Ctrl+F");
@@ -1317,6 +1331,23 @@ fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
     stage.app.click(Role::RadioButton, "24 hours, 21:41");
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
+}
+
+#[test]
+fn the_date_page_has_the_formats_that_every_program_is_told() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    let german = r#"{"region": {"formats": "de-DE"}}"#;
+    fs::write(folder.files().windows.1, german).unwrap();
+    let mut stage = Stage { app: TestApp::new(app(folder.files(), false)), folder };
+    stage.go("Date and time");
+    // The habits of the locale go before those of the country of the zone,
+    // which is the United States.
+    assert!(stage.app.find(Role::RadioButton, "24 hours, 21:41").is_checked());
+    assert_eq!(stage.app.find(Role::ComboBox, "The week starts on").value(), "Monday");
+    let today = dukui::system::today();
+    let day_first = format!("{}/{}/{}", today.day(), today.month(), today.year());
+    assert_eq!(stage.app.find(Role::ComboBox, "Dates").value(), day_first);
 }
 
 /// The page Shortcuts on the settings `windows`, with a terminal and the
