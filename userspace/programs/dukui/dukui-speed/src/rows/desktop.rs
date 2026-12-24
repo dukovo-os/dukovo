@@ -11,31 +11,26 @@
 //! windows on their way into an overview, no program draws: of that it tells
 //! how its own frames came (`screen_late` and `screen_longest`).
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use desktopd::taskbar;
 use dukui::measure::Frame;
-use dukui_speed::motion::ANOTHER_KEYS;
 use dukui_speed::window::RETITLE_KEYS;
-use dukui_speed::{COUNTER, COUNTERS, MOTION, WINDOW};
+use dukui_speed::{COUNTER, COUNTERS, WINDOW};
 use sysapi::time::monotonic_ns;
 
 use super::many::open_counter;
-use super::{Pace, Play, Row, Step, Way, count, list, rest};
+use super::{Pace, Play, Row, Step, Way, count, list};
 use crate::cost::{self, Reading};
 use crate::frames::{Spread, Times};
 use crate::machine;
 use crate::report::{Amount, Report};
-use crate::stage::{Place, Program, Stage};
+use crate::stage::{Program, Stage};
 
 /// The window that has the keyboard.
 const BELOW: Program = Program { file: "speed-window", app_id: WINDOW };
 
 /// The app whose window comes and goes.
 const COMES: Program = Program { file: "speed-counter", app_id: COUNTER };
-
-/// The app whose windows change all the time.
-const MOVES: Program = Program { file: "speed-motion", app_id: MOTION };
 
 /// What a row of steps is measured by: its frames too.
 const STEPS: &[Way] = &[Way::Counted, Way::Timed, Way::Frames];
@@ -66,26 +61,6 @@ const TITLES: u32 = 50;
 
 /// How often a window comes and goes.
 const WINDOWS: u32 = 5;
-
-/// The windows whose previews show, each of which changes all the time.
-const PREVIEWED: usize = 5;
-
-/// How long they are measured with the previews and without.
-const SPAN: Duration = Duration::from_secs(10);
-
-/// How long they are left before that, past the previews' opening and the
-/// buffers that are dropped 2 seconds after a window's last frame.
-const SETTLE: Duration = Duration::from_secs(3);
-
-/// The least the desktop takes to draw a panel.
-const DRAWN: Duration = Duration::from_millis(1);
-
-/// The second of a minute at which the desktop of the row `previews` starts,
-/// and the one at which the measuring begins. What it does once a minute
-/// by its own start or by the clock is then between the two, and not in
-/// what is measured.
-const STARTS_AT: u64 = 2;
-const MEASURED_AT: u64 = 12;
 
 /// The keys of the row `search`: a word that begins the names of 20 apps,
 /// and what takes it back.
@@ -132,11 +107,6 @@ pub(super) const ROWS: &[Row] = &[
         name: "spread",
         about: "Super+W shows ten windows side by side or puts them back",
         play: Play::Own { ways: STEPS, measure: spread },
-    },
-    Row {
-        name: "previews",
-        about: "a second of the previews of an app's five windows, which all change all the time, over what the windows cost without them",
-        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: previews },
     },
     Row {
         name: "desktop_title",
@@ -289,65 +259,6 @@ fn alt_tab(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
     report.say_screen_frames(stage.screen_frames()?);
     report.say_spread("switched", Spread::of(switched));
     Ok(())
-}
-
-fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    wait_for_second(STARTS_AT);
-    stage.start_shell()?;
-    wait_at_rest(stage)?;
-    let mut window = stage.open(MOVES, &[])?;
-    for _ in 1..PREVIEWED {
-        let before = stage.windows(MOVES);
-        stage.press(ANOTHER_KEYS)?;
-        window = stage.new_window(MOVES, &before)?;
-        stage.bring_forward(window)?;
-    }
-    let button = first_button(stage, window)?;
-    stage.put_pointer_away()?;
-    std::thread::sleep(SETTLE);
-    wait_for_second(MEASURED_AT);
-    let without = rest(stage, SPAN)?;
-    stage.screen_frames()?;
-    // It rests there, and the desktop, which has nothing else to do, draws
-    // the previews.
-    stage.point(button)?;
-    let opening = rest(stage, SETTLE)?;
-    if opening.desktop.unwrap_or_default() < DRAWN {
-        return Err(format!("no previews opened for a pointer that rests at {button:?}"));
-    }
-    let with = rest(stage, SPAN)?;
-    let previews = with.beyond(&without);
-    if previews.window.is_zero() {
-        let costs = [&with, &without].map(|cost| (cost.window, cost.desktop, cost.machine));
-        return Err(format!("the previews cost less than nothing: {costs:?} with and without"));
-    }
-    report.say_cost(&previews, SPAN.as_secs() as u32);
-    if way == Way::Timed {
-        report.say_screen_frames(stage.screen_frames()?);
-    }
-    Ok(())
-}
-
-/// The middle of the first app's button on the taskbar, which begins where
-/// `window` ends while it is as large as it can be. The person of the rows
-/// has nothing pinned there that is installed.
-fn first_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
-    stage.press("Super+Up")?;
-    std::thread::sleep(SETTLE);
-    let area = stage.area(window)?;
-    stage.press("Super+Down")?;
-    let buttons = taskbar::Row { size: taskbar::SIZE, shown: vec![0], more: Vec::new() };
-    let y = area.corner.y + area.height + taskbar::HEIGHT / 2.0;
-    Ok(Place { x: area.corner.x + buttons.center(0), y })
-}
-
-/// Waits until the clock is at the second `second` of a minute.
-fn wait_for_second(second: u64) {
-    let minute = Duration::from_mins(1).as_nanos();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % minute;
-    let at = Duration::from_secs(second).as_nanos();
-    // It is less than a minute.
-    std::thread::sleep(Duration::from_nanos(((at + minute - now) % minute) as u64));
 }
 
 fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {

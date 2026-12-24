@@ -60,7 +60,7 @@ the taskbar, the Super menu and the other panels start the real
 desktop(1) over the window server, for a person with 500 apps and 200
 notifications kept, and end it after them: `desktop_start`,
 `desktop_rest`, `super_menu_first`, `super_menu`, `search`, `center`,
-`alt_tab`, `spread`, `previews`, `desktop_title` and `desktop_window`.
+`alt_tab`, `spread`, `desktop_title` and `desktop_window`.
 
 - `window` then has the desktop in it, and `desktop` is its part.
 - The desktop is never done: its clock changes each minute, and it looks

@@ -11,8 +11,4 @@ description = "Closes it."
 description = "Computes on the UI thread."
 shortcut = ["Ctrl+B"]
 
-[commands.another]
-description = "Opens another window with a mark that moves."
-shortcut = ["Ctrl+N"]
-
 [internal.turn]

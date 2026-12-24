@@ -98,20 +98,6 @@ pub struct Passed {
     pub others: Vec<Ran>,
 }
 
-impl Passed {
-    /// What passed more than in `other`, as long a time without what this
-    /// one had.
-    pub fn beyond(&self, other: &Passed) -> Passed {
-        let desktop = self.desktop.zip(other.desktop);
-        Passed {
-            window: self.window.saturating_sub(other.window),
-            desktop: desktop.map(|(this, other)| this.saturating_sub(other)),
-            machine: self.machine.saturating_sub(other.machine),
-            ..Passed::default()
-        }
-    }
-}
-
 impl Reading {
     /// The times now, of the apps open on `stage`, its window server, its
     /// desktop and the machine.
@@ -346,17 +332,6 @@ mod tests {
         let of = |desktop| Reading { desktop, ..Reading::default() };
         assert_eq!(of(Some(ms(9))).since(&of(Some(ms(4)))).desktop, Some(ms(5)));
         assert_eq!(of(Some(ms(9))).since(&of(None)).desktop, None);
-    }
-
-    #[test]
-    fn what_passed_beyond_another_is_never_less_than_nothing() {
-        let of = |window, desktop| Passed {
-            window: ms(window),
-            desktop: Some(ms(desktop)),
-            machine: ms(window + 1),
-            ..Passed::default()
-        };
-        assert_eq!(of(9, 1).beyond(&of(4, 3)), Passed { machine: ms(5), ..of(5, 0) });
     }
 
     #[test]
