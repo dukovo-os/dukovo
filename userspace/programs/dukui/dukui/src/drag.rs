@@ -845,6 +845,14 @@ where
     dragging(element, |dragging| dragging.spring = Some(spec))
 }
 
+/// `element` as `.spring_loaded` makes it, for a control that has its
+/// command made: a drag that rests on it sends `act`.
+pub(crate) fn springs<C>(element: Element<C>, act: &Act) -> Element<C> {
+    let command = Rc::clone(&act.command);
+    let spec = SpringSpec { make: Rc::new(move || Rc::clone(&command)), route: act.route };
+    dragging(element, |dragging| dragging.spring = Some(spec))
+}
+
 /// What `kinds`, `make` and the route of `C` make as a drop target, for a
 /// collection that keeps its drop options until it is an element.
 pub(crate) fn drop_spec<C, G>(

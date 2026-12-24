@@ -594,6 +594,13 @@ path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# Atlas's window as it is expected to look, drawn by its own tests
+# (userspace/programs/atlas/src/work_window/tests/pictures.rs).
+[[annotations]]
+path = "userspace/programs/atlas/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The desktop's panels as they are expected to look, drawn by their own
 # tests (userspace/programs/desktopd/src/panels/tests.rs).
 [[annotations]]

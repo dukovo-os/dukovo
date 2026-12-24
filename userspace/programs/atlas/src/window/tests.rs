@@ -463,3 +463,71 @@ mod gone {
         app.find_containing(Role::Heading, "NOT THERE");
     }
 }
+
+mod by_the_keys {
+    use file_kit::work::Docd;
+    use file_work::ask::{Answer, Ask, End, Work};
+    use file_work::plan::{Act, Item};
+    use file_work::said::{Checked, Ended, How};
+
+    use super::*;
+
+    /// Makes the folder that is asked for, as docd does.
+    fn makes(ask: &Ask) -> Vec<Answer> {
+        let Ask::Do(Work { act: Act::MakeFolder, items, .. }) = ask else { return Vec::new() };
+        let made = items.items[0].to.clone().unwrap();
+        fs::create_dir(&made).unwrap();
+        let ended = Ended {
+            how: How::Done,
+            done: 1,
+            of: 1,
+            bytes: 0,
+            stayed: 0,
+            left: 0,
+            not_kept: Vec::new(),
+            checked: Checked::No,
+        };
+        vec![Answer::Ended(Box::new(End {
+            act: Some(1),
+            ended,
+            left: Vec::new(),
+            made: vec![made],
+        }))]
+    }
+
+    #[test]
+    fn a_folder_is_gone_to_and_one_is_made_there_and_named() {
+        let home = home();
+        let docd = Played::new(&home, makes);
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("music")));
+        app.press("ctrl+l");
+        app.type_text("~/documents/work");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+        app.press("ctrl+shift+n");
+        let made = home.path("documents/work/New folder");
+        let begun = Instant::now();
+        while !fs::exists(&made).unwrap() {
+            assert!(begun.elapsed() < PATIENCE, "no folder is made");
+            thread::sleep(Duration::from_millis(10));
+            app.settle();
+        }
+        while app.focused().is_none_or(|found| found.value() != "New folder") {
+            assert!(begun.elapsed() < PATIENCE, "it is given no name");
+            thread::sleep(Duration::from_millis(10));
+            app.settle();
+        }
+        app.type_text("New one");
+        app.press("Enter");
+        let named = home.path("documents/work/New one");
+        loop {
+            if let Ask::Do(Work { act: Act::Rename, items, .. }) = docd.asked() {
+                let [Item { path, to, .. }] = &items.items[..] else { panic!("{items:?}") };
+                assert_eq!((path, to.as_ref()), (&made, Some(&named)));
+                return;
+            }
+        }
+    }
+}

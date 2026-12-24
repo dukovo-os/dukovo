@@ -72,7 +72,7 @@ impl Shape {
 
     /// Whether what a cell shows is laid out over the whole cell, as a name
     /// beside its icon is, rather than in the middle of it.
-    fn cells_fill(&self) -> bool {
+    pub(super) fn cells_fill(&self) -> bool {
         matches!(self.columns, GridColumns::Fill(_)) || self.flow == GridFlow::Down
     }
 }
@@ -89,6 +89,10 @@ pub(crate) trait Grid {
     /// Whether the rows of `snapshot` are columns side by side, each filled
     /// down as far as the view is tall.
     fn sideways(&self, snapshot: &Snapshot) -> bool;
+
+    /// Has the cells described from now on that what they show fills leave
+    /// room at their start for a check box, or not.
+    fn leave_check_room(&self, leave: bool);
 
     /// How many items the row `row` of `snapshot` holds.
     fn held(&self, snapshot: &Snapshot, row: usize) -> usize;

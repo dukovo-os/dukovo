@@ -75,6 +75,8 @@ mod sizing_tests;
 mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
+#[cfg(all(test, feature = "testing"))]
+mod views_tests;
 
 pub use browser::{BrowserColumn, ColumnBrowser, browser_column, column_browser};
 pub(crate) use entries::Entry;

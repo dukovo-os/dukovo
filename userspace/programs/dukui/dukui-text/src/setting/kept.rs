@@ -9,12 +9,13 @@
 //! once and broken again. And the names of a list of files are cut with
 //! one and the same ellipsis.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use parley::Layout;
 
 use super::{Context, Ellipsis, build};
-use crate::style::{Direction, Options, TextStyle};
+use crate::style::{Direction, Options, TextStyle, Weight};
 
 /// What a text is shaped with: all that changes its glyphs, and nothing of
 /// how they are broken into lines and placed.
@@ -24,6 +25,8 @@ pub(super) struct Shaping<'a> {
     pub(super) families: &'a [Arc<str>],
     pub(super) style: &'a TextStyle,
     pub(super) options: &'a Options,
+    /// The ranges of `text` with a weight of their own.
+    pub(super) weights: &'a [(Range<usize>, Weight)],
     pub(super) scale: f64,
     /// The fonts' generation, as a font of the same name may have come.
     pub(super) generation: u64,
@@ -36,6 +39,7 @@ struct Shaped {
     style: TextStyle,
     direction: Direction,
     language: Option<String>,
+    weights: Vec<(Range<usize>, Weight)>,
     scale: f64,
     generation: u64,
 }
@@ -48,6 +52,7 @@ impl Shaped {
             style: shaping.style.clone(),
             direction: shaping.options.direction,
             language: shaping.options.language.clone(),
+            weights: shaping.weights.to_vec(),
             scale: shaping.scale,
             generation: shaping.generation,
         }
@@ -59,6 +64,7 @@ impl Shaped {
             && self.style == *shaping.style
             && self.direction == shaping.options.direction
             && self.language == shaping.options.language
+            && self.weights == shaping.weights
             && self.scale.to_bits() == shaping.scale.to_bits()
             && self.generation == shaping.generation
     }

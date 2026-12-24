@@ -117,7 +117,7 @@ impl Session {
 impl WindowHost {
     /// What the pointer over the elements of `chain` rests on that
     /// springs: the item that opens under it, at `over`, else the deepest
-    /// element with `.spring_loaded`.
+    /// element with `.spring_loaded`, where its command can run now.
     pub(super) fn rest_on<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -136,10 +136,12 @@ impl WindowHost {
                 return Some(((self.tree.node_ref(&over.path)?, Some(item.clone())), act));
             }
         }
-        chain.iter().find_map(|path| {
+        let (path, spring) = chain.iter().find_map(|path| {
             let spring = dragging_at(view, path)?.spring.as_ref()?;
-            Some(((self.tree.node_ref(path)?, None), Some(spring.act())))
-        })
+            Some((path, spring.act()))
+        })?;
+        let state = app.runtime.act_state(self.root, view, path, &spring);
+        state.is_available().then_some(((self.tree.node_ref(path)?, None), Some(spring)))
     }
 
     /// The deepest element of `chain` that a drag at `at` scrolls, being

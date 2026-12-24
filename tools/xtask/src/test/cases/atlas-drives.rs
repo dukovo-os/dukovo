@@ -11,8 +11,9 @@
 //! Two FAT sticks are in from the start, sdb and sdc, and Spark mounts
 //! them as root's, which all may read, as alice sees at console 1, where a
 //! program of hers then holds sdc open. Bob signs in at the screen: volumed
-//! mounts sdb again, as his, and leaves sdc, which is in use, as it was. A FAT, an exFAT and an NTFS stick plugged in after
-//! that are mounted as his at once.
+//! mounts sdb again, as his and at its label, and leaves sdc, which is in
+//! use, as it was. A FAT, an exFAT and an NTFS stick plugged in after that
+//! are mounted as his at once.
 //!
 //! At console 2 bob writes a file to each of his four and reads it back;
 //! each is his alone (his number and mode 0700), and findmnt gives the
@@ -234,8 +235,8 @@ fn alice_in_sdc(vm: &mut Vm) -> Result<(), String> {
     vm.expect_screen(&["at start 0 755 and 0 755", "it is held"])
 }
 
-/// Bob signs in at the screen: sdb becomes his, and sdc, which alice's
-/// program has open, does not.
+/// Bob signs in at the screen: sdb becomes his and is at its label, and sdc,
+/// which alice's program has open, stays as it is.
 fn bob_at_the_screen(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["alt-f7"])?;
     // What was typed stays on console 1's screen until the graphical
@@ -248,7 +249,7 @@ fn bob_at_the_screen(vm: &mut Vm) -> Result<(), String> {
     let bob = opened(vm, "bob")?;
     // volumed hears of him as his session opens, before or after it is in
     // front.
-    vm.expect_ahead("volumed: mounted /volumes/sdb again, for bob")?;
+    vm.expect_ahead("volumed: mounted /volumes/sdb again at /volumes/ATSTART, for bob")?;
     vm.expect_ahead("volumed: cannot mount /volumes/sdc again for bob: ")?;
     vm.expect(&format!("sessiond: session {bob} is in front"))
 }
@@ -259,13 +260,13 @@ fn bob_writes(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["ctrl-alt-f2"])?;
     answer_prompt(vm, "Name:", "bob")?;
     answer_prompt(vm, "Password:", BOB_PASSWORD)?;
-    let write = "clear; for v in sdb PLUGFAT PLUGEXFAT PLUGNTFS; do \
+    let write = "clear; for v in ATSTART PLUGFAT PLUGEXFAT PLUGNTFS; do \
                  echo \"by $(whoami)\" > /volumes/$v/note; \
                  echo \"$v $(cat /volumes/$v/note) $(stat -c '%u %a' /volumes/$v)\"; done; \
                  findmnt -n -o OPTIONS /volumes/PLUGNTFS";
     run_within(vm, write, 60)?;
     vm.expect_screen(&[
-        "sdb by bob 1001 700",
+        "ATSTART by bob 1001 700",
         "PLUGFAT by bob 1001 700",
         "PLUGEXFAT by bob 1001 700",
         "PLUGNTFS by bob 1001 700",
@@ -278,14 +279,14 @@ fn bob_writes(vm: &mut Vm) -> Result<(), String> {
 /// stick her program has open is as it was.
 fn alice_is_refused(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["alt-f1"])?;
-    let look = "clear; for v in sdb PLUGFAT PLUGEXFAT PLUGNTFS; do \
+    let look = "clear; for v in ATSTART PLUGFAT PLUGEXFAT PLUGNTFS; do \
                 n=$(cat /volumes/$v/note /volumes/$v/none 2>&1 | grep -c 'Permission denied'); \
                 cp /system/settings/passwd /volumes/$v/hers 2> /dev/null; \
                 echo \"$v refused $n $?\"; done; \
                 echo \"kept $(stat -c '%u %a' .)\"";
     run_within(vm, look, 60)?;
     vm.expect_screen(&[
-        "sdb refused 2 1",
+        "ATSTART refused 2 1",
         "PLUGFAT refused 2 1",
         "PLUGEXFAT refused 2 1",
         "PLUGNTFS refused 2 1",

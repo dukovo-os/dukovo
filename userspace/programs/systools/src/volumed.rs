@@ -44,9 +44,11 @@
 //! administrator and no other account reads it (ADR 1223). sessiond(8)
 //! says who is there ([`crate::at_screen`]). With nobody there, as at
 //! boot, it is mounted as root's, which all may read, and becomes the
-//! next person's who comes to the screen, unless something has it open. One
-//! that an administrator made everyone's is mounted for all, whoever plugs
-//! it in.
+//! next person's who comes to the screen, unless something has it open. It
+//! then has the place that it would have had if it had been plugged in, so
+//! that what goes by its path, as a copy that a power cut ended does, finds
+//! it. One that an administrator made everyone's is mounted for all,
+//! whoever plugs it in.
 //!
 //! After each look it writes the list of the drives that Atlas and the
 //! desktop show ([`crate::drives`]). Of what a person can pull out, USB
@@ -622,13 +624,22 @@ pub(crate) fn take_away(path: &Path) -> io::Result<()> {
 /// that refuses writes is mounted read-only, as at its first mount. It
 /// stays its owner's. A mount that fails is tried again as it was.
 pub fn remount(mount: &Mount, flags: MountFlags) -> Result<MountFlags, String> {
-    remount_for(mount, flags, mount.owner)
+    remount_at(mount, &name_at(mount), flags, mount.owner)
 }
 
-/// [`remount`], as `owner`'s from here on.
-fn remount_for(mount: &Mount, flags: MountFlags, owner: Option<u32>) -> Result<MountFlags, String> {
+/// The name in `/volumes` that `mount` is mounted at.
+fn name_at(mount: &Mount) -> String {
     let path = df::mount_path(mount);
-    let at = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("not a volume")?;
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// [`remount`], at `/volumes/<at>` and as `owner`'s from here on.
+fn remount_at(
+    mount: &Mount,
+    at: &str,
+    flags: MountFlags,
+    owner: Option<u32>,
+) -> Result<MountFlags, String> {
     let (device, device_flags) =
         open_device(&mount.source).map_err(|err| util::strip_os_error(&err))?;
     let flags = if device_flags.contains(MountFlags::READ_ONLY) {
@@ -636,16 +647,19 @@ fn remount_for(mount: &Mount, flags: MountFlags, owner: Option<u32>) -> Result<M
     } else {
         flags
     };
-    unmount(&path)?;
-    std::fs::create_dir(&path).map_err(|err| util::strip_os_error(&err))?;
-    let kind = mount.kind.as_bytes();
-    match mount_as(&at, kind, &device, flags, owner) {
-        Ok(flags) => Ok(flags),
-        Err(status) => {
-            let _ = mount_as(&at, kind, &device, access(mount), mount.owner);
-            Err(util::strip_os_error(&sys::io_error(status)))
-        }
-    }
+    let mounted = |at: &str, flags, owner| {
+        let place = Path::new("/volumes").join(at);
+        std::fs::create_dir(&place)?;
+        mount_as(at, mount.kind.as_bytes(), &device, flags, owner).map_err(|status| {
+            let _ = std::fs::remove_dir(&place);
+            sys::io_error(status)
+        })
+    };
+    unmount(&df::mount_path(mount))?;
+    mounted(at, flags, owner).map_err(|err| {
+        let _ = mounted(&name_at(mount), access(mount), mount.owner);
+        util::strip_os_error(&err)
+    })
 }
 
 /// The flags that mount `mount` to be written or only read, as it is.
@@ -663,22 +677,37 @@ fn heir_of(mount: &Mount, person: Option<u32>) -> Option<u32> {
     owner_of(&mount.source, number_of(&mount.source).as_deref(), person)
 }
 
+/// The name in `/volumes` that `mount` has once it is given to a person:
+/// by its label, as if it had been plugged in, if Spark mounted it by the
+/// name of its device, and else the one it has.
+fn name_given(mount: &Mount) -> String {
+    let now = name_at(mount);
+    if now != mount.source {
+        return now;
+    }
+    let found = probe::reader(&mount.source).and_then(|mut read| probe::filesystem(&mut read));
+    let label = found.and_then(|found| found.label);
+    let taken = |at: &str| at != now && Path::new("/volumes").join(at).exists();
+    place_for(label.as_deref(), &mount.source, taken)
+}
+
 /// Gives `person`, who just came to the screen, the volumes that were
-/// plugged in while nobody was there: each is mounted again, in its place,
-/// as theirs. One that Spark mounted at boot and that is everyone's becomes
-/// so, whoever is there. One that something has open stays as it is, for
-/// whoever comes next, as does one that is another person's. A line for
-/// each.
+/// plugged in while nobody was there: each is mounted again as theirs, one
+/// that Spark mounted at boot by its label ([`name_given`]). One of Spark's
+/// that is everyone's becomes so, whoever is there. One that something has
+/// open stays as it is, for whoever comes next, as does one that is another
+/// person's. A line for each.
 fn give(person: Option<u32>) -> Vec<String> {
     let mounts = volume_mounts().unwrap_or_default();
     let line = |mount: &Mount| {
         let owner = heir_of(mount, person)?;
         let who = if owner == EVERYONE { "everyone here".into() } else { account(owner) };
-        let at = df::mount_path(mount);
-        Some(match remount_for(mount, access(mount), Some(owner)) {
-            Ok(_) => format!("mounted {} again, for {who}", at.display()),
+        let (now, given) = (name_at(mount), name_given(mount));
+        Some(match remount_at(mount, &given, access(mount), Some(owner)) {
+            Ok(_) if now == given => format!("mounted /volumes/{now} again, for {who}"),
+            Ok(_) => format!("mounted /volumes/{now} again at /volumes/{given}, for {who}"),
             Err(why) => {
-                format!("cannot mount {} again for {who}: {why}; left as it was", at.display())
+                format!("cannot mount /volumes/{now} again for {who}: {why}; left as it was")
             }
         })
     };

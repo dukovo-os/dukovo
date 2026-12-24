@@ -117,7 +117,8 @@ that a person works with files in:
 - `.drag(method)` and `.drop(kinds, make)` move items. `.drag_preview`
   draws what is dragged, `.drop_words` says what a drop would do, and
   `.spring_loaded` opens a folder that a drag rests on, which
-  `.spring_back` closes again.
+  `.spring_back` closes again. A tab of `tabs` opens by itself under a
+  drag that rests on it.
 - `.empty_menu(menu)` is the menu of a press where no item is.
 - `.on_zoom(make)` gets the wheel's steps while Ctrl is held.
 - `.inset(room)` leaves room around the items, where a frame can begin.
