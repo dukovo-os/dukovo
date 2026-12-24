@@ -442,7 +442,8 @@ that was not writes none:
 	A text screen for the braille display, with its cursor at column
 	_x_ of row _y_, both from 0. It is followed by _rows_ lines of
 	*row* _text_, one for each row, and shows once the last is
-	there.
+	there. Its size stays the same while only the cursor moves:
+	a routing key's way to a letter ends where the size changes.
 
 consoled passes them on while the borrower has the screens: the words
 to readerd as any program's, never after the trusted sound, and the
