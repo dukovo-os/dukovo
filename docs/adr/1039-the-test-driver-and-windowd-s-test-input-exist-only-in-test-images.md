@@ -33,8 +33,9 @@ one of those is closed.
   `dukovo_test_input_v1`.** A test binds it and presses and releases
   keys by their evdev codes, types text with the person's layout,
   moves the pointer to a place of the desktop, presses and releases
-  buttons and turns a wheel. It also says what powers the machine and
-  whether it saves power, which the programs then hear. It is told of
+  buttons, turns a wheel and scrolls by distances as two fingers on a
+  touchpad do. It also says what powers the machine and whether it
+  saves power, which the programs then hear. It is told of
   each toplevel window by a number, with its app ID and title, of each
   window that closes and of the window that has the keyboard, each batch
   ending in `done`. The window server does the input through the calls a

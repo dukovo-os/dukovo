@@ -401,6 +401,7 @@ dukui-dialog-cancel = Cancel
 dukui-dialog-show-details = Show details
 dukui-dialog-hide-details = Hide details
 dukui-bar-undo = Undo
+dukui-bar-close = Dismiss
 
 # What DukUI tells the person of the app itself (section 21.1), in a bar at
 # a window's foot: that writing its files fails, and that a damaged file was

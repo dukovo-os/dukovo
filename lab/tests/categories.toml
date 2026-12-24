@@ -143,4 +143,4 @@ about = "OCI containers that Hull runs from images in a person's Btrfs home, hul
 [[category]]
 name = "dukui"
 title = "DukUI"
-about = "DukUI's own speed on a machine's screen: the nightly report of the rows that report without a budget"
+about = "DukUI's own speed on a machine's screen: the nightly report of its speed rows, and an hour of its apps in use"

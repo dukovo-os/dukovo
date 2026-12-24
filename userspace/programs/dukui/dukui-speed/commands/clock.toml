@@ -1,0 +1,6 @@
+format = 1
+prefix = "clock"
+
+[internal.second]
+args = [{ name = "value", type = "date-time" }]
+value = "value"

@@ -100,10 +100,8 @@ use dukui_platform::{
     WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
-use dukui_render::geometry::{self, Rect};
-#[cfg(feature = "testing")]
+use dukui_render::geometry;
 use dukui_render::scene::Scene;
-use dukui_render::tiles::PixelRect;
 
 use self::guard::{By, Guard};
 use crate::app;
@@ -303,6 +301,8 @@ pub(crate) struct WindowHost {
     guard: Guard,
     /// What the render thread holds of the lists' layers.
     layering: Layering,
+    /// The window's own pixels as last handed over.
+    base: Option<Drawn>,
     /// Whether the window's lists draw into layers of their own, which the
     /// render thread composes.
     layered: bool,
@@ -323,6 +323,11 @@ pub(crate) struct WindowHost {
     drawn: Option<u64>,
     /// The configure the next frame answers.
     configure: Option<u32>,
+    /// When the earliest configure that gave the window another size, and
+    /// that no frame answers yet, came.
+    resized_at: Option<u64>,
+    /// The app's ID, which its dialogs' windows say too.
+    app_id: String,
     /// The window's title, which its tree gives the screen reader too.
     title: String,
     /// The title the window opened with, which it keeps while the app's
@@ -373,7 +378,7 @@ pub(crate) struct WindowHost {
     rate: Option<u32>,
     /// When the next frame starts to be built, once one is wanted.
     due: Option<u64>,
-    /// Whether that frame only goes on with a motion, at `rate`.
+    /// Whether that frame only goes on with a motion, at its beat.
     eased: bool,
     /// When the last frame was to show.
     drawn_for: Option<u64>,
@@ -481,6 +486,7 @@ impl WindowHost {
             asked: app.batches,
             guard: Guard::default(),
             layering: Layering::default(),
+            base: None,
             layered: true,
             found: Vec::new(),
             size,
@@ -490,6 +496,8 @@ impl WindowHost {
             resized: true,
             drawn: None,
             configure: None,
+            resized_at: None,
+            app_id: base.app_id.clone(),
             opened_title: title.clone(),
             title,
             reader: false,
@@ -666,12 +674,15 @@ impl WindowHost {
     /// Plans the next frame, from `now`, if the window wants one and none
     /// is planned.
     ///
-    /// While what moves by itself shows fewer frames, a frame that only
-    /// goes on with a motion waits for its beat, and one that answers the
-    /// person or the window server is built at once in its place.
+    /// A frame that only goes on with a motion waits for its beat: the
+    /// refresh after the last frame's, or a later one while what moves by
+    /// itself shows fewer frames. The last frame may show sooner than it was
+    /// planned for, and a second one for its refresh would draw the same.
+    /// A frame that answers the person or the window server is built at
+    /// once in its place.
     fn plan_frame<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         let answers = self.input.is_some() || self.resized || self.configure.is_some();
-        let eases = self.rate.is_some() && !answers && self.motion_runs();
+        let eases = !answers && self.motion_runs();
         let planned = self.due.is_some() && (eases || !self.eased);
         if planned || !self.wants_frame() {
             return;
@@ -801,6 +812,7 @@ impl WindowHost {
         {
             self.size = size;
             self.resized = true;
+            self.resized_at.get_or_insert((app.clock)());
             self.sync_window_class(app);
         }
         if scale != self.scale {
@@ -820,7 +832,9 @@ impl WindowHost {
         app.render.note(Note::State(self.id, state, serial));
         // A hidden window's configure is answered by the render thread at
         // once, since no frame is drawn for it.
-        if !state.suspended {
+        if state.suspended {
+            self.resized_at = None;
+        } else {
             self.configure = serial.or(self.configure);
         }
     }
@@ -1156,8 +1170,9 @@ impl WindowHost {
         // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
         let marked = self.tree.take_marked();
-        let scale = self.tree.env().device_scale();
-        let damage = damaged.window().map(|rects| device_damage(&rects, scale));
+        let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
+        let last = self.base.replace(drawn.clone()).filter(|_| !damaged.anew());
+        let damage = drawn.changes_from(last.as_ref());
         let changes =
             self.layering.changes(self.tree.take_scroll_layers(), self.tree.take_element_layers());
         let end = (app.clock)();
@@ -1166,10 +1181,12 @@ impl WindowHost {
             self.last_frame = Some((Arc::clone(&scene), (start, end)));
         }
         let mut frame = Frame::new((width, height), self.scale, (start, end));
+        let flashes = self.flashes().then(|| damage.clone());
         frame.base = Some((scene, damage));
         frame.changes = changes;
         frame.configure = self.configure.take();
         frame.input = self.input.take();
+        frame.configured = self.resized_at.take();
         frame.serial = self.layering.frame();
         frame.tells = self.shown.handed(frame.serial);
         #[cfg(test)]
@@ -1182,12 +1199,14 @@ impl WindowHost {
         }
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);
-        self.planner.built((start, end));
+        self.planner.built((start, end), shows);
         if let Some(record) = app.runtime.recorder_mut() {
-            let marks = marked && damaged.window().is_some_and(|rects| rects.is_empty());
+            let marks = marked && !damaged.window();
             record.framed(self.root, (start, end), laid_out, marks);
         }
-        self.flash(&damaged, end);
+        if let Some(damage) = flashes {
+            self.flash(damage.as_ref(), end);
+        }
     }
 
     /// Hands the screen reader what changed of the window's tree, while
@@ -1583,27 +1602,22 @@ fn answers(states: &Rc<Vec<(Act, CommandState)>>) -> CommandStates {
     })
 }
 
-/// `rects`, in logical pixels, as the device pixels they touch at
-/// `scale`.
-fn device_damage(rects: &[Rect], scale: f64) -> Damage {
-    let mut damage = Damage::new();
-    for rect in rects {
-        damage.add(device_pixels(*rect, scale));
-    }
-    damage
+/// What was last drawn of a window or of a surface, which what is drawn next
+/// is compared with.
+#[derive(Clone)]
+struct Drawn {
+    /// Its device pixels.
+    size: (u16, u16),
+    scene: Arc<Scene>,
 }
 
-/// The device pixels `rect`, in logical pixels at `scale` device pixels
-/// each, touches.
-fn device_pixels(rect: Rect, scale: f64) -> PixelRect {
-    // Device pixels of a window fit an i64 many times over.
-    let edge = |logical: f64, round: fn(f64) -> f64| round(logical * scale) as i64;
-    PixelRect::spanning(
-        edge(rect.left(), f64::floor),
-        edge(rect.top(), f64::floor),
-        edge(rect.right(), f64::ceil),
-        edge(rect.bottom(), f64::ceil),
-    )
+impl Drawn {
+    /// The pixels where it looks different from `last`: none when any may,
+    /// as at another size, or where nothing was drawn before.
+    fn changes_from(&self, last: Option<&Drawn>) -> Option<Damage> {
+        let last = last.filter(|last| last.size == self.size)?;
+        self.scene.changes_from(&last.scene)
+    }
 }
 
 /// Nanoseconds of `time`, as many as a `u64` holds.

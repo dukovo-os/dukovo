@@ -39,7 +39,6 @@ mod position;
 mod tests;
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -56,6 +55,7 @@ use crate::widget::{
     PointerButton, PointerPhase, ScrollDelta, UpdateCx,
 };
 use crate::window_tree::env::Direction;
+use crate::window_tree::paint::Scrolls;
 
 pub(crate) use bar::{Bar, TRACK, paint_bar, paint_thumb};
 pub(crate) use coasting::Coasting;
@@ -335,12 +335,14 @@ impl AnyWidget for ScrollWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        match cx.layers() {
-            Some(layers) if self.axes == Axes::Down && self.limit.y > 0.0 => {
-                self.paint_layered(cx, painter, layers);
-            }
-            _ => self.paint_flat(cx, painter),
+        if self.axes != Axes::Down || self.limit.y <= 0.0 {
+            return self.paint_flat(cx, painter);
         }
+        cx.scrolling(
+            painter,
+            |cx, painter, layers| self.paint_layered(cx, painter, layers),
+            |cx, painter| self.paint_flat(cx, painter),
+        );
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -550,21 +552,16 @@ impl ScrollWidget {
     /// Draws the content a screen around the view into a scroll layer, the
     /// thumb into a layer that follows it, and the bar's track into the
     /// window's scene.
-    fn paint_layered(
-        &self,
-        cx: &PaintCx<'_>,
-        painter: &mut Painter<'_>,
-        layers: &RefCell<Vec<ScrollLayer>>,
-    ) {
+    fn paint_layered(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, layers: &Scrolls) {
         let bounds = cx.bounds();
         let scale = cx.scale();
         let (top, bottom) = self.recorded(scale);
         let content = record(scale, bounds, self.shown.y, (top, bottom - top), |layer| {
-            cx.paint_children_in_layer(layer);
+            cx.paint_children(layer);
         });
         let bar = self.bar(bounds, true);
         paint_bar(cx, painter, bounds, &bar, false);
-        layers.borrow_mut().push(ScrollLayer {
+        layers.push(ScrollLayer {
             serial: cx.serial(),
             at: (bounds.left() * scale, bounds.top() * scale),
             size: (pixels(bounds.width() * scale), pixels(bounds.height() * scale)),
