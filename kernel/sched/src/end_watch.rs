@@ -16,7 +16,11 @@
 //! The patience is a number of looks, not a time. A virtual machine may
 //! stand still for minutes, and a busy host or a slow console may keep the
 //! looks apart: whatever the clock says then, each look gave the other
-//! threads a second to run.
+//! threads a second to run. A look that comes sooner after the last, as when
+//! the thread that looks is woken for something else, does not count.
+
+/// How long after a look the next one counts, in nanoseconds.
+pub const LOOK_NS: u64 = 1_000_000_000;
 
 /// What is seen of the end at a look.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +38,9 @@ pub struct Look {
     pub ran_ns: u64,
     /// Nanoseconds the other threads have run, but the one that looks.
     pub others_ns: u64,
+    /// Whether a CPU leaves a thread that is ready alone, as a virtual CPU
+    /// that its host does not run.
+    pub starved: bool,
     /// Whether the filesystems are written back and the disks shut down.
     pub written: bool,
 }
@@ -47,6 +54,7 @@ impl Look {
         self.done != before.done
             || self.in_hand != 0
             || self.ran_ns != before.ran_ns
+            || self.starved
             || self.others_ns.saturating_sub(before.others_ns)
                 > self.at_ns.saturating_sub(before.at_ns) / 2
     }
@@ -57,7 +65,8 @@ impl Look {
 pub enum Going {
     /// It came on since the last look.
     On,
-    /// It did not, and has patience left, or its slowness is told of.
+    /// It did not, and has patience left, or its slowness is told of; or it
+    /// is too soon to say.
     Waits,
     /// It has come no further for all the patience, for the first time, but
     /// something is at work.
@@ -85,9 +94,11 @@ impl EndWatch {
         EndWatch { patience, before: first, no_further: 0, at_rest: 0, told: false }
     }
 
-    /// How the end is getting on by what is seen `now`, a second or more
-    /// after the last look.
+    /// How the end is getting on by what is seen `now`.
     pub fn look(&mut self, now: Look) -> Going {
+        if now.at_ns.saturating_sub(self.before.at_ns) < LOOK_NS {
+            return Going::Waits;
+        }
         let came_on = now.done != self.before.done;
         let at_work = now.at_work_since(&self.before);
         self.before = now;
@@ -118,14 +129,13 @@ mod tests {
     use super::*;
 
     const PATIENCE: u32 = 90;
-    const SECOND: u64 = 1_000_000_000;
 
     /// Looks `count` times a second, changing what is seen with `change`,
     /// and returns what the last look found, after checking that none before
     /// it found anything but `Going::Waits`.
     fn waits(watch: &mut EndWatch, look: &mut Look, count: u32, change: fn(&mut Look)) -> Going {
         let mut next = || {
-            look.at_ns += SECOND;
+            look.at_ns += LOOK_NS;
             change(look);
             watch.look(*look)
         };
@@ -140,17 +150,18 @@ mod tests {
         let mut look = Look { done: 7, ran_ns: 5, others_ns: 9, ..Look::default() };
         let mut watch = EndWatch::new(PATIENCE, look);
         // The threads that wake now and then on a machine at rest.
-        let at_rest = |look: &mut Look| look.others_ns += SECOND / 10;
+        let at_rest = |look: &mut Look| look.others_ns += LOOK_NS / 10;
         assert_eq!(waits(&mut watch, &mut look, PATIENCE, at_rest), Going::Hangs);
         assert_eq!(watch.no_further(), PATIENCE);
     }
 
     #[test]
     fn an_end_that_something_is_at_work_for_is_told_of_once_and_never_hangs() {
-        let at_work: [fn(&mut Look); 4] = [
+        let at_work: [fn(&mut Look); 5] = [
             |look| look.in_hand = 1,
             |look| look.ran_ns += 1,
-            |look| look.others_ns += SECOND / 4 * 3,
+            |look| look.others_ns += LOOK_NS / 4 * 3,
+            |look| look.starved = true,
             // The disk that has requests changes from look to look.
             |look| look.in_hand = look.in_hand % 3 + 1,
         ];
@@ -160,7 +171,7 @@ mod tests {
             assert_eq!(waits(&mut watch, &mut look, PATIENCE, change), Going::Slow, "{n}");
             assert_eq!(waits(&mut watch, &mut look, 10_000, change), Going::Waits, "{n}");
             // Once that ends, the patience starts afresh.
-            look.in_hand = 0;
+            (look.in_hand, look.starved) = (0, false);
             let still = waits(&mut watch, &mut look, PATIENCE, |_| ());
             assert_eq!(still, Going::Hangs, "{n}");
         }
@@ -171,10 +182,26 @@ mod tests {
         let mut look = Look::default();
         let mut watch = EndWatch::new(PATIENCE, look);
         assert_eq!(waits(&mut watch, &mut look, PATIENCE - 1, |_| ()), Going::Waits);
-        look.ran_ns += 1;
-        assert_eq!(watch.look(look), Going::Slow);
+        assert_eq!(waits(&mut watch, &mut look, 1, |look| look.ran_ns += 1), Going::Slow);
+        assert_eq!(waits(&mut watch, &mut look, PATIENCE, |_| ()), Going::Hangs);
+    }
+
+    #[test]
+    fn looks_less_than_a_second_apart_take_no_patience() {
+        let mut look = Look::default();
+        let mut watch = EndWatch::new(PATIENCE, look);
         assert_eq!(waits(&mut watch, &mut look, PATIENCE - 1, |_| ()), Going::Waits);
-        assert_eq!(watch.look(look), Going::Hangs);
+        // NMIs that wake the thread again and again.
+        for _ in 0..1000 {
+            look.at_ns += LOOK_NS / 1001;
+            assert_eq!(watch.look(look), Going::Waits);
+        }
+        assert_eq!(watch.no_further(), PATIENCE - 1);
+        // What happens between two that count is seen at the second.
+        look.done += 1;
+        assert_eq!(watch.look(look), Going::Waits);
+        look.at_ns += LOOK_NS;
+        assert_eq!(watch.look(look), Going::On);
     }
 
     #[test]
@@ -183,8 +210,8 @@ mod tests {
         let mut watch = EndWatch::new(PATIENCE, look);
         // The report goes to a slow console, or the machine's host is busy.
         let minute = |look: &mut Look| {
-            look.at_ns += 60 * SECOND;
-            look.others_ns += SECOND;
+            look.at_ns += 60 * LOOK_NS;
+            look.others_ns += LOOK_NS;
         };
         assert_eq!(waits(&mut watch, &mut look, PATIENCE, minute), Going::Hangs);
     }
@@ -195,8 +222,7 @@ mod tests {
         let mut watch = EndWatch::new(PATIENCE, look);
         for _ in 0..100 {
             assert_eq!(waits(&mut watch, &mut look, PATIENCE - 1, |_| ()), Going::Waits);
-            look.done += 1;
-            assert_eq!(watch.look(look), Going::On);
+            assert_eq!(waits(&mut watch, &mut look, 1, |look| look.done += 1), Going::On);
         }
     }
 
@@ -204,10 +230,9 @@ mod tests {
     fn with_the_disks_shut_down_an_end_that_comes_no_further_hangs_whatever_runs() {
         let mut look = Look::default();
         let mut watch = EndWatch::new(PATIENCE, look);
-        look.done += 1;
         look.written = true;
-        assert_eq!(watch.look(look), Going::On);
-        let firmware = |look: &mut Look| look.ran_ns += SECOND;
+        assert_eq!(waits(&mut watch, &mut look, 1, |look| look.done += 1), Going::On);
+        let firmware = |look: &mut Look| look.ran_ns += LOOK_NS;
         assert_eq!(waits(&mut watch, &mut look, PATIENCE, firmware), Going::Hangs);
     }
 }

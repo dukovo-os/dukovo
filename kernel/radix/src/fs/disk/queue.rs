@@ -105,7 +105,8 @@ use crate::user::posix::priority;
 use crate::{Arch, domains};
 
 /// What each CPU has given the disks to do and taken back from them, on a
-/// cache line of its own.
+/// cache line of its own. A thread moved to another CPU as it counts adds to
+/// the first one's, which the atomic add keeps right.
 struct Traffic {
     given: AtomicU64,
     handed_back: AtomicU64,
@@ -140,14 +141,14 @@ pub(super) struct InHand;
 
 impl InHand {
     pub(super) fn new() -> InHand {
-        TRAFFIC.this().given.fetch_add(1, Ordering::Relaxed);
+        TRAFFIC.get(Arch::current_cpu()).given.fetch_add(1, Ordering::Relaxed);
         InHand
     }
 }
 
 impl Drop for InHand {
     fn drop(&mut self) {
-        TRAFFIC.this().handed_back.fetch_add(1, Ordering::Release);
+        TRAFFIC.get(Arch::current_cpu()).handed_back.fetch_add(1, Ordering::Release);
     }
 }
 

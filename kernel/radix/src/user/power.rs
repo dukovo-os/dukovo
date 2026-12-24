@@ -29,8 +29,8 @@
 //! UPS whose battery is low ([`battery_low`], ADR 0741) does the same,
 //! with [`BATTERY_GRACE_NS`].
 //!
-//! While the machine ends, the thread watches that it comes on ([`watch`],
-//! ADR 0947): one that does not says where each thread waits, and one that
+//! While Spark ends the machine, the thread watches that it comes on
+//! ([`watch`], ADR 0947): one that does not says where each thread waits, and one that
 //! hangs, as when a wait is never ended, is ended all the same. A machine
 //! that is only slow, whose disks still hold requests, is left to finish. A
 //! server's NMI button has the thread say where each waits at any time
@@ -53,7 +53,7 @@ use radix_cap::{Capability, ObjectKind, Rights};
 use radix_hal::{Cpu, Devices, Platform, Smp, Timer};
 use radix_klog::crashlog::Ending;
 use radix_klog::{error as log_error, info, warn};
-use radix_sched::end_watch::{EndWatch, Going, Look};
+use radix_sched::end_watch::{EndWatch, Going, LOOK_NS, Look};
 use radix_sync::{Once, SpinLock};
 
 use super::methods::{Answer, answer};
@@ -79,8 +79,6 @@ pub const BATTERY_GRACE_NS: u64 = 60_000_000_000;
 /// before the kernel takes it to hang ([`EndWatch`]): as many seconds as systemd gives a
 /// service to stop.
 const PATIENCE: u32 = 90;
-/// How long the thread sleeps between two looks at the end.
-const LOOK_NS: u64 = 1_000_000_000;
 /// How long after its answer to an NMI the thread answers no other, as
 /// failing hardware may send them without end.
 const NMI_PAUSE_NS: u64 = 60_000_000_000;
@@ -118,6 +116,9 @@ static WITH_SPARK: AtomicU32 = AtomicU32::new(PATIENCE);
 /// An NMI nothing expected waits for its answer.
 static NMI_CAME: AtomicBool = AtomicBool::new(false);
 
+/// The log's last line before the machine halts.
+const HALTED: &str = "Power: the system is halted; it is safe to turn the machine off";
+
 /// What ends the machine: a method of the power capability.
 #[derive(Clone, Copy)]
 enum End {
@@ -129,6 +130,9 @@ enum End {
 /// An end that a thread is bringing about.
 #[derive(Clone)]
 struct UnderWay {
+    /// Which it is of those since the boot: one the firmware refuses is
+    /// followed by another.
+    number: u64,
     end: End,
     thread: ThreadRef,
     /// For how many looks it may come no further ([`PATIENCE`]).
@@ -352,7 +356,7 @@ fn run(_: usize) {
 fn forced_power_off() -> ! {
     watchdog::ending(false);
     wind_down();
-    power_off_or_halt()
+    power_off_or(halt)
 }
 
 /// Watches the end `under_way` until its thread gives it up, as when the
@@ -365,10 +369,9 @@ fn forced_power_off() -> ! {
 /// do for it.
 fn watch(under_way: &UnderWay) {
     let mut watch = EndWatch::new(under_way.patience, look_at(under_way));
-    while UNDER_WAY.lock().is_some() {
-        sched::block_until(Arch::now_ns().saturating_add(LOOK_NS), "power");
-        answer_nmi();
-        let look = look_at(under_way);
+    let same = |now: &UnderWay| now.number == under_way.number;
+    while UNDER_WAY.lock().as_ref().is_some_and(same) {
+        let look = next_look(under_way);
         match watch.look(look) {
             // The hardware watchdog gives a machine that hangs its longest
             // time, and one that comes on that time again.
@@ -378,22 +381,37 @@ fn watch(under_way: &UnderWay) {
             Going::Waits => {}
             Going::Slow => {
                 say_where_it_waits(under_way, watch.no_further());
-                say_what_works(under_way, look.in_hand);
+                say_what_works(under_way, &look);
             }
             Going::Hangs => {
                 say_where_it_waits(under_way, watch.no_further());
                 // The log may have taken a slow console a minute.
-                if watch.look(look_at(under_way)) == Going::Hangs {
-                    end_stuck_machine(under_way);
+                let look = next_look(under_way);
+                match watch.look(look) {
+                    Going::Hangs => end_stuck_machine(under_way),
+                    Going::On => warn!("Power: the {} comes on again", under_way.name()),
+                    Going::Waits | Going::Slow => say_what_works(under_way, &look),
                 }
-                say_what_works(under_way, disk::in_hand());
             }
         }
     }
 }
 
+/// What the thread sees of the end `under_way` after giving the others
+/// [`LOOK_NS`] to run, whatever wakes it meanwhile.
+fn next_look(under_way: &UnderWay) -> Look {
+    let at_ns = Arch::now_ns().saturating_add(LOOK_NS);
+    while Arch::now_ns() < at_ns {
+        sched::block_until(at_ns, "power");
+        answer_nmi();
+    }
+    look_at(under_way)
+}
+
 /// What the thread sees of the end `under_way`.
 fn look_at(under_way: &UnderWay) -> Look {
+    // Before the rest, as it may take a moment.
+    let starved = sched::deaf_cpu().is_some();
     let own_ns = sched::current().map_or(0, |thread| thread.runtime_ns());
     Look {
         at_ns: Arch::now_ns(),
@@ -401,6 +419,7 @@ fn look_at(under_way: &UnderWay) -> Look {
         in_hand: disk::in_hand(),
         ran_ns: under_way.thread.runtime_ns(),
         others_ns: sched::busy_ns().saturating_sub(own_ns),
+        starved,
         written: WRITTEN.load(Ordering::Acquire),
     }
 }
@@ -425,13 +444,16 @@ fn say_where_it_waits(under_way: &UnderWay, looks: u32) {
 }
 
 /// Has the log say why the end `under_way` goes on though it comes no
-/// further, with `in_hand` requests at the disks.
-fn say_what_works(under_way: &UnderWay, in_hand: u64) {
+/// further, by what was seen at `look`.
+fn say_what_works(under_way: &UnderWay, look: &Look) {
     let name = under_way.name();
-    match in_hand {
+    match look.in_hand {
+        0 if look.starved => {
+            warn!("Power: the {name} goes on, as a CPU has yet to run a thread that is ready");
+        }
         0 => warn!("Power: the {name} goes on, as threads still run"),
         1 => warn!("Power: the {name} goes on, as a disk still has a request"),
-        _ => warn!("Power: the {name} goes on, as the disks still have {in_hand} requests"),
+        _ => warn!("Power: the {name} goes on, as the disks still have {} requests", look.in_hand),
     }
 }
 
@@ -444,11 +466,11 @@ fn end_stuck_machine(under_way: &UnderWay) -> ! {
     };
     log_error!("Power: {why}; the machine ends without the rest of the {}", under_way.name());
     match under_way.end {
-        End::PowerOff => power_off_or_halt(),
+        End::PowerOff => power_off_or(halt_unseen),
         // The crash log is not told of a restart, so the next boot's log
         // has this one's last lines.
         End::Restart => restart(),
-        End::Halt => halt(),
+        End::Halt => halt_unseen(),
     }
 }
 
@@ -456,9 +478,11 @@ fn end_stuck_machine(under_way: &UnderWay) -> ! {
 /// devices and ends it, while the `power` thread watches that it comes on.
 /// Returns only if the machine cannot be powered off.
 fn bring_about(end: End, patience: u32) {
+    static ENDS: AtomicU64 = AtomicU64::new(0);
     WRITTEN.store(false, Ordering::Release);
     if let (Some(thread), Some(watcher)) = (sched::current(), THREAD.get()) {
-        *UNDER_WAY.lock() = Some(UnderWay { end, thread, patience });
+        let number = ENDS.fetch_add(1, Ordering::Relaxed);
+        *UNDER_WAY.lock() = Some(UnderWay { number, end, thread, patience });
         sched::wake(watcher);
     }
     watchdog::ending(matches!(end, End::Halt));
@@ -504,7 +528,8 @@ fn power_off() {
     Arch::power_off();
 }
 
-fn power_off_or_halt() -> ! {
+/// Powers the machine off, or halts it with `halt` if it cannot be.
+fn power_off_or(halt: fn() -> !) -> ! {
     power_off();
     log_error!("Power: this machine cannot be powered off by the kernel; halting it");
     halt()
@@ -519,10 +544,21 @@ fn restart() -> ! {
 }
 
 fn halt() -> ! {
-    info!("Power: the system is halted; it is safe to turn the machine off");
+    info!("{HALTED}");
     // No thread runs from here on, so a screen that is sent the log is
     // sent this line now.
     crate::display::draw_log();
+    halt_now()
+}
+
+/// [`halt`] for a machine whose end hangs, maybe with the screens' lock held:
+/// one that is sent the log does not get the last line.
+fn halt_unseen() -> ! {
+    info!("{HALTED}");
+    halt_now()
+}
+
+fn halt_now() -> ! {
     crate::serial::flush();
     Arch::stop_other_cpus();
     Arch::halt()
