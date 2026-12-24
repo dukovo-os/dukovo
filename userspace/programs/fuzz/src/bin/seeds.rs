@@ -164,6 +164,34 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         ("webp-lossless", still.encode(PictureKind::WebP).expect("the picture is written")),
         ("jpeg", TURNED_JPEG.to_vec()),
     ];
+    // A TIFF page of 2 by 1 pixels of gray, turned a quarter clockwise, and
+    // a BMP, an ICO and a QOI file.
+    let mut tiff = b"II*\0\x0a\0\0\0\x07\x09\x08\0".to_vec();
+    for (tag, value) in
+        [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)]
+    {
+        let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
+        tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
+    }
+    tiff.extend([0; 4]);
+    seeds.push(("tiff", tiff));
+    // An info header for 2 by `height` pixels of 24 bits.
+    let dib = |height: u8| {
+        let mut dib = vec![40, 0, 0, 0, 2, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
+        dib.resize(40, 0);
+        dib
+    };
+    let rows = [0, 0, 255, 255, 0, 0, 0, 0].repeat(2);
+    let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0".to_vec();
+    bmp.extend([dib(2), rows.clone()].concat());
+    seeds.push(("bmp", bmp));
+    // One picture of 2 by 2 with its mask.
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 24, 0, 64, 0, 0, 0, 22, 0, 0, 0];
+    ico.extend([dib(4), rows, vec![0x80, 0, 0, 0, 0, 0, 0, 0]].concat());
+    seeds.push(("ico", ico));
+    let mut qoi = b"qoif\0\0\0\x04\0\0\0\x01\x04\0".to_vec();
+    qoi.extend([0xfe, 10, 20, 30, 0xc0, 0x7f, 0xff, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 1]);
+    seeds.push(("qoi", qoi));
     // An extended WebP with its profile and Exif.
     seeds.push((
         "webp-extended",

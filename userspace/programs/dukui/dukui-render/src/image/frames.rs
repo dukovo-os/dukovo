@@ -443,7 +443,9 @@ fn open(bytes: &Arc<[u8]>, within: Option<(u16, u16)>, pixels: u64) -> Result<Op
             let source = Source::WebP(Box::new(decoder));
             Ok((source, Canvas::new(width, height), orientation, profile, plays))
         }
-        Format::Jpeg | Format::Svg => Err(ImageError::Unknown),
+        Format::Jpeg | Format::Svg | Format::Tiff | Format::Bmp | Format::Ico | Format::Qoi => {
+            Err(ImageError::Unknown)
+        }
     }
 }
 
