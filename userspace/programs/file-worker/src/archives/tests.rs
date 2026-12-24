@@ -110,6 +110,91 @@ fn tar() -> Vec<u8> {
     .concat()
 }
 
+/// PAX records, each with its own length ahead of it.
+fn records(records: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (key, value) in records {
+        let rest = key.len() + value.len() + 3;
+        let mut length = rest + 1;
+        while length != rest + length.to_string().len() {
+            length = rest + length.to_string().len();
+        }
+        out.extend(format!("{length} {key}={value}\n").bytes());
+    }
+    out
+}
+
+/// A member `name` whose `stored` bytes are sparse by `said`.
+fn sparse_pax(said: &[(&str, &str)], stored: &[u8]) -> Vec<u8> {
+    [
+        tar_member("x", b'x', &records(said), ""),
+        tar_member("name", b'0', stored, ""),
+        tar_member("after", b'0', b"after", ""),
+        vec![0; 1024],
+    ]
+    .concat()
+}
+
+/// A file of GNU's old sparse form: `stretches` of `stored`, the fifth and
+/// later ones in a block of their own.
+fn sparse_gnu(stretches: &[(u64, u64)], size: u64, stored: &[u8]) -> Vec<u8> {
+    let entry = |&(offset, length): &(u64, u64)| format!("{offset:011o}\0{length:011o}\0");
+    let mut header = tar_header("name", b'S', stored.len(), "");
+    for (at, stretch) in stretches.iter().take(4).enumerate() {
+        header[386 + at * 24..410 + at * 24].copy_from_slice(entry(stretch).as_bytes());
+    }
+    header[482] = u8::from(stretches.len() > 4);
+    header[483..495].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    header[148..156].fill(b' ');
+    let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+    header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+    let mut out = header;
+    if stretches.len() > 4 {
+        let mut more = vec![0; 512];
+        for (at, stretch) in stretches.iter().skip(4).enumerate() {
+            more[at * 24..24 + at * 24].copy_from_slice(entry(stretch).as_bytes());
+        }
+        out.extend(more);
+    }
+    out.extend(stored);
+    out.resize(out.len().next_multiple_of(512), 0);
+    out.extend(tar_member("after", b'0', b"after", ""));
+    out.extend(vec![0; 1024]);
+    out
+}
+
+/// Every form of a file of 20 bytes with `ab` at 2 and `cd` at 10.
+fn sparse_forms() -> Vec<(&'static str, Vec<u8>)> {
+    let zero = [
+        ("GNU.sparse.size", "20"),
+        ("GNU.sparse.numblocks", "2"),
+        ("GNU.sparse.offset", "2"),
+        ("GNU.sparse.numbytes", "2"),
+        ("GNU.sparse.offset", "10"),
+        ("GNU.sparse.numbytes", "2"),
+    ];
+    let one = [
+        ("GNU.sparse.size", "20"),
+        ("GNU.sparse.name", "name"),
+        ("GNU.sparse.map", "2,2,10,2,20,0"),
+    ];
+    let ahead = [
+        ("GNU.sparse.major", "1"),
+        ("GNU.sparse.minor", "0"),
+        ("GNU.sparse.name", "name"),
+        ("GNU.sparse.realsize", "20"),
+    ];
+    let mut with_map = b"#!a comment\n2\n2\n2\n10\n2\n".to_vec();
+    with_map.resize(512, 0);
+    with_map.extend(b"abcd");
+    vec![
+        ("0.0", sparse_pax(&zero, b"abcd")),
+        ("0.1", sparse_pax(&one, b"abcd")),
+        ("1.0", sparse_pax(&ahead, &with_map)),
+        ("gnu", sparse_gnu(&[(2, 2), (10, 2), (20, 0)], 20, b"abcd")),
+    ]
+}
+
 fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     out.write_all(bytes).unwrap();
@@ -329,6 +414,56 @@ fn a_tar_file_s_long_names_links_and_records_are_taken() {
 }
 
 #[test]
+fn a_sparse_file_of_tar_has_its_holes_as_zeros() {
+    let whole = b"\0\0ab\0\0\0\0\0\0cd\0\0\0\0\0\0\0\0";
+    for (form, file) in sparse_forms() {
+        let things = all("a.tar", &file, None).unwrap();
+        assert_eq!(paths(&things), ["name", "after"], "{form}");
+        assert_eq!(things[0].0.size, Some(20), "{form}");
+        assert_eq!(things[0].1.as_deref(), Ok(&whole[..]), "{form}");
+        assert_eq!(things[1].1.as_deref(), Ok(&b"after"[..]), "{form}");
+    }
+    // More stretches than the header holds.
+    let many = [(0, 1), (2, 1), (4, 1), (6, 1), (8, 1), (10, 1)];
+    let things = all("a.tar", &sparse_gnu(&many, 11, b"abcdef"), None).unwrap();
+    assert_eq!(things[0].1.as_deref(), Ok(&b"a\0b\0c\0d\0e\0f"[..]));
+}
+
+#[test]
+fn a_broken_map_of_a_sparse_file_leaves_the_members_after_it() {
+    let maps = [
+        // Out of order, over one another, past the end, more than is
+        // stored, half a pair, no number.
+        "10,2,2,2",
+        "2,2,3,2",
+        "2,2,19,2",
+        "2,2,10,3",
+        "2,2,10",
+        "2,x",
+        "18446744073709551615,2",
+    ];
+    for map in maps {
+        let file = sparse_pax(&[("GNU.sparse.size", "20"), ("GNU.sparse.map", map)], b"abcd");
+        let things = all("a.tar", &file, None).unwrap();
+        assert_eq!(things[0].1, Err(Failed::Damaged), "{map}");
+        assert_eq!(things[1].1.as_deref(), Ok(&b"after"[..]), "{map}");
+    }
+    let no_size = sparse_pax(&[("GNU.sparse.map", "2,4")], b"abcd");
+    assert_eq!(all("a.tar", &no_size, None).unwrap()[0].1, Err(Failed::Damaged));
+    let vast = vec!["0,0"; (1 << 16) + 1].join(",");
+    let file = sparse_pax(&[("GNU.sparse.size", "20"), ("GNU.sparse.map", &vast)], b"");
+    assert_eq!(all("a.tar", &file, None).unwrap()[0].1, Err(Failed::TooLarge));
+    for map in ["", "1\n", "99999999999999999999\n", "1000000000\n"] {
+        let said = [("GNU.sparse.major", "1"), ("GNU.sparse.realsize", "20")];
+        let mut stored = map.as_bytes().to_vec();
+        stored.resize(512, 0);
+        let things = all("a.tar", &sparse_pax(&said, &stored), None).unwrap();
+        assert!(things[0].1.is_err(), "{map}");
+        assert_eq!(things[1].1.as_deref(), Ok(&b"after"[..]), "{map}");
+    }
+}
+
+#[test]
 fn a_cpio_file_s_links_have_the_contents_of_the_last_one() {
     let member = |name: &str, place: u32, bytes: &[u8]| {
         let numbers = [place, 0o100_644, 0, 0, 2, 1, bytes.len() as u32, 0, 0, 0, 0];
@@ -509,7 +644,8 @@ fn no_cut_and_no_changed_byte_is_more_than_damage() {
         ("a.7z", seven_z()),
         ("a.cab", cabinet()),
     ];
-    for (name, whole) in samples {
+    let sparse = sparse_forms().into_iter().map(|(_, file)| ("a.tar", file));
+    for (name, whole) in samples.into_iter().chain(sparse) {
         // The image is large and mostly zeros.
         let step = if name == "a.iso" { 37 } else { 1 };
         for at in (0..whole.len()).step_by(step) {
