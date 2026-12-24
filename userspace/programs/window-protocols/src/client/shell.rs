@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202): its panels, the list
-//! of the windows, the keys that are the desktop's own, the pictures
-//! behind the windows, and starting apps.
+//! of the windows, the keys that are the desktop's own, the notification
+//! area, the pictures behind the windows, and starting apps.
 //!
 //! What the window server says is kept as it comes, wherever the
 //! connection is read, for the program to take after each read. The
@@ -19,8 +19,10 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 use crate::shell::{
-    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, NAME_MOST, SAID_MOST,
-    ScreenId, TITLE_MOST, WINDOWS_MOST, keys, manager, session, state, surface, window, windows,
+    Backdrop, Belongs, CopyState, DESTROY, FOLDER_MOST, How, ID_MOST, Key, Keyboard, Layer, Layout,
+    MANAGER, MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind,
+    ScreenId, Shot, TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys, manager, scene, session, state,
+    surface, window, windows,
 };
 
 /// An argument of a request.
@@ -89,6 +91,35 @@ pub enum Told {
         /// Why, for the person.
         why: String,
     },
+    /// What a program copied last.
+    Copy(Copy),
+    /// What became of a [`Shell::paste`].
+    Pasted(Pasted),
+    /// Where the person types, before the key that opens the copies.
+    Caret(Option<Caret>),
+}
+
+/// What a program copied last, as the desktop is told of it: never what
+/// is in it, and of a secret not even what it could be read as.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copy {
+    /// How it is.
+    pub state: CopyState,
+    /// Its number, which [`Shell::read_copy`] names it by, or 0.
+    pub number: u32,
+    /// The ID of the launcher of the app that made it, or empty.
+    pub app: String,
+    /// What it can be read as, the bits of [`copied`](crate::shell::copied).
+    pub kinds: u32,
+}
+
+/// The place of the text cursor on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    /// Its corner.
+    pub at: (i32, i32),
+    /// Its size.
+    pub size: (u32, u32),
 }
 
 /// How the session is.
@@ -101,6 +132,9 @@ pub struct Session {
     /// The person signed in, and the window server did not start again
     /// in a session that went on.
     pub new: bool,
+    /// The session signs out: told before any window is asked to close,
+    /// whoever asked for it, and taken back when the sign-out is canceled.
+    pub signing_out: bool,
 }
 
 impl Hears for Told {
@@ -111,10 +145,36 @@ impl Hears for Told {
                 locked: bits & session::LOCKED != 0,
                 front: bits & session::FRONT != 0,
                 new: bits & session::NEW != 0,
+                signing_out: bits & session::SIGNING_OUT != 0,
             })),
             (manager::LAUNCHED, &[Argument::Uint(token)]) => Some(Told::Launched(token)),
             (manager::NOT_LAUNCHED, [Argument::Uint(token), Argument::Str(Some(words))]) => {
                 Some(Told::NotLaunched { token: *token, why: string(words) })
+            }
+            (
+                manager::COPY,
+                [
+                    Argument::Uint(state),
+                    Argument::Uint(number),
+                    Argument::Str(Some(app)),
+                    Argument::Uint(kinds),
+                ],
+            ) => {
+                let state = CopyState::of(*state)?;
+                Some(Told::Copy(Copy { state, number: *number, app: string(app), kinds: *kinds }))
+            }
+            (manager::PASTED, &[Argument::Uint(outcome)]) => Pasted::of(outcome).map(Told::Pasted),
+            (
+                manager::CARET,
+                &[
+                    Argument::Int(x),
+                    Argument::Int(y),
+                    Argument::Uint(width),
+                    Argument::Uint(height),
+                ],
+            ) => {
+                let caret = Caret { at: (x, y), size: (width, height) };
+                Some(Told::Caret((height > 0).then_some(caret)))
             }
             _ => None,
         }
@@ -128,6 +188,19 @@ pub struct Shell {
     backend: Backend,
     object: ObjectId,
     heard: Arc<Heard<Told>>,
+}
+
+/// A command of the person's own to start.
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    /// The sealed memory file that holds it.
+    pub command: BorrowedFd<'a>,
+    /// The ID of the person's own launcher its window belongs to, or empty.
+    pub launcher: &'a str,
+    /// Whether it runs in a terminal that stays once it ended.
+    pub terminal: bool,
+    /// Whose it is.
+    pub how: How,
 }
 
 /// Where a surface lies, as its next commit has it.
@@ -233,6 +306,19 @@ impl Shell {
         Ok(Keys { backend: self.backend.clone(), object, heard })
     }
 
+    /// Asks for the notification area. One such object lives at a time.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn area(&self) -> Result<Area, NotSent> {
+        let heard = Arc::new(Heard::default());
+        let args = [Argument::NewId(ObjectId::null())];
+        let makes = Some(Arc::new(AreaData(heard.clone())) as Arc<dyn ObjectData>);
+        let object = request(&self.backend, &self.object, manager::GET_AREA, args, makes, None)?;
+        Ok(Area { backend: self.backend.clone(), object, heard })
+    }
+
     /// Gives the picture behind the windows on `desktop` of the screen
     /// `output`, or on [`EVERY_DESKTOP`](crate::shell::EVERY_DESKTOP) of
     /// it, which comes over `fade_ms` milliseconds.
@@ -260,32 +346,77 @@ impl Shell {
     }
 
     /// Has the launcher `launcher` started, or its task `task`, which is
-    /// empty for none, for the input event of `serial`. The answer in
+    /// empty for none, for the input event of `serial`. A program of the
+    /// system's starts in `folder`, if that is not empty. The answer in
     /// [`Shell::told`] carries `token`.
     ///
     /// # Errors
     ///
-    /// [`NotSent::TooLong`] when an ID is over [`ID_MOST`] bytes, and
-    /// [`NotSent::Gone`] when the connection is gone.
+    /// [`NotSent::TooLong`] when an ID is over [`ID_MOST`] bytes or the
+    /// folder over [`FOLDER_MOST`], and [`NotSent::Gone`] when the
+    /// connection is gone.
     pub fn launch(
         &self,
         token: u32,
         launcher: &str,
         task: &str,
+        folder: &str,
         how: How,
         serial: u32,
     ) -> Result<(), NotSent> {
-        if launcher.len().max(task.len()) > ID_MOST {
+        if launcher.len().max(task.len()) > ID_MOST || folder.len() > FOLDER_MOST {
             return Err(NotSent::TooLong);
         }
         let args = [
             Argument::Uint(token),
             text(launcher),
             text(task),
+            text(folder),
             Argument::Uint(how as u32),
             Argument::Uint(serial),
         ];
         self.send(manager::LAUNCH, args)
+    }
+
+    /// Has `run`, a command of the person's own, started for the person's
+    /// `serial`. What [`Shell::told`] says of it carries `token`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the launcher's ID is over [`ID_MOST`] bytes,
+    /// and [`NotSent::Gone`] when the connection is gone.
+    pub fn run(&self, token: u32, run: Run<'_>, serial: u32) -> Result<(), NotSent> {
+        if run.launcher.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [
+            Argument::Uint(token),
+            Argument::Fd(run.command.as_raw_fd()),
+            text(run.launcher),
+            Argument::Uint(u32::from(run.terminal)),
+            Argument::Uint(run.how as u32),
+            Argument::Uint(serial),
+        ];
+        self.send(manager::RUN, args)
+    }
+
+    /// Makes a scene of the kind `kind` on the screen `output`, which has
+    /// one at a time. It moves nothing before its first
+    /// [`Scene::commit`].
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn scene(&self, output: &ObjectId, kind: SceneKind) -> Result<Scene, NotSent> {
+        let heard = Arc::new(Heard::default());
+        let args = [
+            Argument::NewId(ObjectId::null()),
+            Argument::Object(output.clone()),
+            Argument::Uint(kind as u32),
+        ];
+        let makes = Some(heard.clone() as Arc<dyn ObjectData>);
+        let object = request(&self.backend, &self.object, manager::GET_SCENE, args, makes, None)?;
+        Ok(Scene { backend: self.backend.clone(), object, heard })
     }
 
     /// Answers [`Told::Ping`].
@@ -297,17 +428,66 @@ impl Shell {
         self.send(manager::PONG, [Argument::Uint(serial)])
     }
 
-    /// Has the screen reader say `words`, whatever has the keyboard. Of
-    /// more than [`SAID_MOST`] bytes it says the first, and a control
-    /// character is a space.
+    /// Has the screen reader say `words`, whatever has the keyboard: after
+    /// what it is saying, or `now`, in place of what waits. Of more than
+    /// [`SAID_MOST`] bytes it says the first, and a control character is a
+    /// space.
     ///
     /// # Errors
     ///
     /// When the connection is gone.
-    pub fn say(&self, words: &str) -> Result<(), NotSent> {
-        let mut words = words.replace(char::is_control, " ");
-        words.truncate(words.floor_char_boundary(SAID_MOST));
-        self.send(manager::SAY, [text(&words)])
+    pub fn say(&self, words: &str, now: bool) -> Result<(), NotSent> {
+        self.send(manager::SAY, [text(&cut(words, SAID_MOST)), Argument::Uint(now.into())])
+    }
+
+    /// Has a picture of the screen taken, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn take_picture(&self, of: Shot, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::TAKE_PICTURE, [Argument::Uint(of as u32), Argument::Uint(serial)])
+    }
+
+    /// Has the copy `number` written into `pipe` as the one `kind`, a bit
+    /// of [`copied`](crate::shell::copied). The pipe is closed with nothing
+    /// in it when that copy is not there to be read.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn read_copy(&self, number: u32, kind: u32, pipe: BorrowedFd<'_>) -> Result<(), NotSent> {
+        let args = [Argument::Uint(number), Argument::Uint(kind), Argument::Fd(pipe.as_raw_fd())];
+        self.send(manager::READ_COPY, args)
+    }
+
+    /// Makes the `wl_data_source` `source` what was copied last: in the
+    /// place of the copy `instead`, whose program ended, or for the
+    /// person's `serial` where that is none.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn offer_copy(
+        &self,
+        source: &ObjectId,
+        instead: Option<u32>,
+        serial: u32,
+    ) -> Result<(), NotSent> {
+        let instead = Argument::Uint(instead.unwrap_or(0));
+        let args = [Argument::Object(source.clone()), instead, Argument::Uint(serial)];
+        self.send(manager::OFFER_COPY, args)
+    }
+
+    /// Makes the `wl_data_source` `source` what was copied last and gives
+    /// the window the person works in one press of the Paste key, for the
+    /// person's `serial`. [`Told::Pasted`] answers it.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn paste(&self, source: &ObjectId, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::PASTE, [Argument::Object(source.clone()), Argument::Uint(serial)])
     }
 }
 
@@ -316,6 +496,14 @@ impl Drop for Shell {
         // A connection that is gone took the object with it.
         let _ = self.send(DESTROY, []);
     }
+}
+
+/// The first `most` bytes of `words`, or less to end on a character's edge,
+/// with a space for each control character.
+fn cut(words: &str, most: usize) -> String {
+    let mut words = words.replace(char::is_control, " ");
+    words.truncate(words.floor_char_boundary(most));
+    words
 }
 
 /// What the window server told a surface.
@@ -401,6 +589,17 @@ impl Surface {
         self.send(surface::SET_DISMISS, [Argument::Uint(u32::from(dismiss))])
     }
 
+    /// Says from its next commit how much of its glass's blur there is, in
+    /// thousandths, and whether it slides away while nobody needs it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn manner(&self, blur: u32, hides: bool) -> Result<(), NotSent> {
+        self.send(surface::SET_BLUR, [Argument::Uint(blur)])?;
+        self.send(surface::SET_AUTO_HIDE, [Argument::Uint(u32::from(hides))])
+    }
+
     /// Has the keyboard, for the input event of `serial`.
     ///
     /// # Errors
@@ -430,11 +629,63 @@ impl Surface {
         self.send(surface::GET_POPUP, [Argument::Object(popup.clone())])
     }
 
+    /// Shows `pictures` on the surface from its next commit, over what is
+    /// drawn there and in place of those that it showed: the first
+    /// [`PICTURES_MOST`] of them.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone. A window that is gone has no picture.
+    pub fn show(&self, pictures: &[Pictured], windows: &Windows) -> Result<(), NotSent> {
+        self.send(surface::CLEAR_PICTURES, [])?;
+        for pictured in pictures.iter().take(PICTURES_MOST) {
+            let (opcode, of) = match pictured.of {
+                PictureOf::Window(id) => match windows.object(id) {
+                    Some(object) => (surface::ADD_PICTURE, Argument::Object(object)),
+                    None => continue,
+                },
+                PictureOf::Desktop(number) => {
+                    (surface::ADD_DESKTOP_PICTURE, Argument::Uint(number))
+                }
+            };
+            self.send(opcode, [of].into_iter().chain(boxed(pictured.place, pictured.strength)))?;
+        }
+        Ok(())
+    }
+
     /// What answers the surface's configure events, for a thread that draws
     /// it beside the one that has it.
     pub fn acks(&self) -> SurfaceAcks {
         SurfaceAcks { backend: self.backend.clone(), object: self.object.clone() }
     }
+}
+
+/// What a small picture on a surface is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureOf {
+    /// A window, by its number ([`Window::id`]).
+    Window(u64),
+    /// A desktop of the surface's screen, by its place in the row.
+    Desktop(u32),
+}
+
+/// A small picture that the window server draws on a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pictured {
+    /// What it is of.
+    pub of: PictureOf,
+    /// The box it is fitted into, on the surface: x, y, width, height.
+    pub place: (i32, i32, u32, u32),
+    /// How much of it covers what is under it, of [`WHOLE`].
+    pub strength: u32,
+}
+
+/// The box `place` and a `strength`, as the requests that take both have
+/// them.
+fn boxed((x, y, width, height): (i32, i32, u32, u32), strength: u32) -> [Arg; 5] {
+    let uint = Argument::Uint;
+    let strength = strength.min(WHOLE);
+    [Argument::Int(x), Argument::Int(y), uint(width), uint(height), uint(strength)]
 }
 
 /// Answers the configure events of a [`Surface`], and does nothing once it
@@ -465,13 +716,243 @@ impl Drop for Surface {
     }
 }
 
+/// What the window server told of the notification area.
+#[derive(Debug)]
+pub enum AreaTold {
+    /// A connection to notifyd(8) that speaks for the account.
+    Notifications(OwnedFd),
+    /// There is none for now.
+    NoNotifications,
+    /// These AI clients act for the person, the one that began last first.
+    Acting {
+        /// Their names, as many as the event holds.
+        names: Vec<String>,
+        /// How many more do.
+        more: u32,
+    },
+}
+
+/// What hears an [`Area`]'s events: one of them hands over a descriptor.
+struct AreaData(Arc<Heard<AreaTold>>);
+
+impl ObjectData for AreaData {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let mut args = event.args.into_iter();
+        let told = match (event.opcode, args.next(), args.next()) {
+            (area::NOTIFICATIONS, Some(Argument::Fd(connection)), None) => {
+                AreaTold::Notifications(connection)
+            }
+            (area::NO_NOTIFICATIONS, None, None) => AreaTold::NoNotifications,
+            (area::ACTING, Some(Argument::Str(Some(names))), Some(Argument::Uint(more))) => {
+                AreaTold::Acting { names: string(&names).lines().map(Into::into).collect(), more }
+            }
+            _ => return None,
+        };
+        locked(&self.0.0).push(told);
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// The notification area. Dropping it has the window server show the
+/// notifications and the AI clients' mark again.
+#[derive(Debug)]
+pub struct Area {
+    backend: Backend,
+    object: ObjectId,
+    heard: Arc<Heard<AreaTold>>,
+}
+
+impl Area {
+    /// What the window server told since this was last asked, in its order.
+    pub fn told(&self) -> Vec<AreaTold> {
+        self.heard.take()
+    }
+
+    /// Asks for a connection to notifyd(8), which [`Area::told`] has once it
+    /// comes.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn get_notifications(&self) -> Result<(), NotSent> {
+        self.send(area::GET_NOTIFICATIONS, [])
+    }
+
+    /// Says that the AI clients' mark shows on the shell surfaces of the name
+    /// `name`, or on none when it is empty.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the name is over [`NAME_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn set_mark(&self, name: &str) -> Result<(), NotSent> {
+        if name.len() > NAME_MOST {
+            return Err(NotSent::TooLong);
+        }
+        self.send(area::SET_MARK, [text(name)])
+    }
+
+    /// Opens the list of what the AI clients do, for the input event of
+    /// `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn show_clients(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(area::SHOW_CLIENTS, [Argument::Uint(serial)])
+    }
+
+    fn send<const N: usize>(&self, opcode: u16, args: [Arg; N]) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+}
+
+impl Drop for Area {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = self.send(DESTROY, []);
+    }
+}
+
+/// Where a window goes in a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The window's number.
+    pub window: u64,
+    /// The box it is fitted into, on the screen: x, y, width, height.
+    pub place: (i32, i32, u32, u32),
+    /// How much of it shows, of [`WHOLE`].
+    pub strength: u32,
+}
+
+/// What the window server told of a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneTold {
+    /// The windows are where the last commit had them.
+    Arrived,
+    /// The windows are back in their places.
+    Left,
+    /// The scene is over: its screen is gone, or the window server had to
+    /// show the windows themselves.
+    Closed,
+}
+
+impl Hears for SceneTold {
+    fn of(opcode: u16, _args: &[Argument<ObjectId, OwnedFd>]) -> Option<SceneTold> {
+        match opcode {
+            scene::ARRIVED => Some(SceneTold::Arrived),
+            scene::LEFT => Some(SceneTold::Left),
+            scene::CLOSED => Some(SceneTold::Closed),
+            _ => None,
+        }
+    }
+}
+
+/// A view of the windows of a screen. Dropping it has them in their places
+/// at once.
+#[derive(Debug)]
+pub struct Scene {
+    backend: Backend,
+    object: ObjectId,
+    heard: Arc<Heard<SceneTold>>,
+}
+
+impl Scene {
+    fn send(&self, opcode: u16, args: impl IntoIterator<Item = Arg>) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+
+    /// What the window server told since this was last asked, in the
+    /// order it was told.
+    pub fn told(&self) -> Vec<SceneTold> {
+        self.heard.take()
+    }
+
+    /// Has a window go to `target` with the next commit.
+    ///
+    /// # Errors
+    ///
+    /// When the scene or the window is gone.
+    pub fn set_target(&self, target: Target, windows: &Windows) -> Result<(), NotSent> {
+        let object = Argument::Object(windows.object(target.window).ok_or(NotSent::Gone)?);
+        let args = [object].into_iter().chain(boxed(target.place, target.strength));
+        self.send(scene::SET_TARGET, args)
+    }
+
+    /// Has the window `id` show no more from the next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Scene::set_target`].
+    pub fn unset_target(&self, id: u64, windows: &Windows) -> Result<(), NotSent> {
+        let object = windows.object(id).ok_or(NotSent::Gone)?;
+        self.send(scene::UNSET_TARGET, [Argument::Object(object)])
+    }
+
+    /// Has the window `id` over the others from the next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Scene::set_target`].
+    pub fn set_front(&self, id: u64, windows: &Windows) -> Result<(), NotSent> {
+        let object = windows.object(id).ok_or(NotSent::Gone)?;
+        self.send(scene::SET_FRONT, [Argument::Object(object)])
+    }
+
+    /// Has `strength` of [`WHOLE`] show of the picture behind the windows
+    /// from the next commit.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is gone.
+    pub fn set_ground(&self, strength: u32) -> Result<(), NotSent> {
+        self.send(scene::SET_GROUND, [Argument::Uint(strength.min(WHOLE))])
+    }
+
+    /// Moves the windows to their targets in `duration_ms` milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is gone.
+    pub fn commit(&self, duration_ms: u32) -> Result<(), NotSent> {
+        self.send(scene::COMMIT, [Argument::Uint(duration_ms.min(MOVE_MOST_MS))])
+    }
+
+    /// Moves the windows back to their places in `duration_ms`
+    /// milliseconds, which [`SceneTold::Left`] answers.
+    ///
+    /// # Errors
+    ///
+    /// When the scene is gone.
+    pub fn leave(&self, duration_ms: u32) -> Result<(), NotSent> {
+        self.send(scene::LEAVE, [Argument::Uint(duration_ms.min(MOVE_MOST_MS))])
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = self.send(DESTROY, []);
+    }
+}
+
 /// A key of the desktop's that was pressed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pressed {
     /// Which it is.
     pub key: Key,
-    /// The number of the taskbar's button, or 0.
-    pub number: u32,
+    /// What became of it.
+    pub phase: Phase,
+    /// The number of the taskbar's button, the place of one of the person's
+    /// own in their list, for a key that chooses how many steps on the first
+    /// choice is, or 0.
+    pub number: i32,
     /// The press's serial, good for one request.
     pub serial: u32,
     /// The screen the person works on.
@@ -485,12 +966,14 @@ impl Hears for Pressed {
                 keys::KEY,
                 [
                     Argument::Uint(kind),
-                    Argument::Uint(number),
+                    Argument::Uint(phase),
+                    Argument::Int(number),
                     Argument::Uint(serial),
                     Argument::Object(output),
                 ],
-            ) => Key::of(*kind).map(|key| Pressed {
+            ) => Key::of(*kind).zip(Phase::of(*phase)).map(|(key, phase)| Pressed {
                 key,
+                phase,
                 number: *number,
                 serial: *serial,
                 screen: output.into(),
@@ -548,6 +1031,12 @@ pub struct Window {
     pub place: (i32, i32, u32, u32),
     /// A number that is larger the later it had the keyboard.
     pub used: u32,
+    /// The number of the windows laid side by side with it, or 0.
+    pub group: u32,
+    /// How far something of the window's is, of [`WHOLE`].
+    pub progress: (Progress, u32),
+    /// How much waits in its app, or 0.
+    pub badge: u32,
 }
 
 impl Window {
@@ -599,20 +1088,37 @@ impl Window {
                 self.place = (*x, *y, *width, *height);
             }
             (window::USED, &[Argument::Uint(order)]) => self.used = order,
+            (window::GROUP, &[Argument::Uint(group)]) => self.group = group,
+            (window::PROGRESS, &[Argument::Uint(kind), Argument::Uint(done)]) => {
+                self.progress = (Progress::of(kind).unwrap_or_default(), done.min(WHOLE));
+            }
+            (window::BADGE, &[Argument::Uint(count)]) => self.badge = count,
             _ => {}
         }
     }
 }
 
 /// The desktops of a screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Desktops {
     /// The screen.
     pub screen: ScreenId,
-    /// How many it has.
-    pub count: u32,
-    /// The number of the one that shows, from 0.
+    /// The desktops in their order, each by the number that stays its own.
+    pub row: Vec<u32>,
+    /// The place in the row of the one that shows, from 0.
     pub shown: u32,
+    /// Whether the screen's windows lie as [`Windows::arrange`] laid them.
+    pub arranged: bool,
+    /// The layouts that suit the screen.
+    pub layouts: Vec<Layout>,
+}
+
+impl Desktops {
+    /// How many there are.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        u32::try_from(self.row.len()).unwrap_or(u32::MAX)
+    }
 }
 
 /// The windows and the desktops, as of the last `done`.
@@ -645,12 +1151,33 @@ impl Saying {
         match (opcode, args) {
             (
                 windows::DESKTOPS,
-                [Argument::Object(output), Argument::Uint(count), Argument::Uint(shown)],
+                [Argument::Object(output), Argument::Array(row), Argument::Uint(shown)],
             ) => {
-                let said = Desktops { screen: output.into(), count: *count, shown: *shown };
-                match self.desktops.iter_mut().find(|known| known.screen == said.screen) {
-                    Some(known) => *known = said,
-                    None => self.desktops.push(said),
+                let (numbers, _) = row.as_chunks::<4>();
+                let row = numbers.iter().map(|number| u32::from_ne_bytes(*number)).collect();
+                let screen = ScreenId::from(output);
+                match self.desktops.iter_mut().find(|known| known.screen == screen) {
+                    Some(known) => (known.row, known.shown) = (row, *shown),
+                    None => {
+                        self.desktops.push(Desktops {
+                            screen,
+                            row,
+                            shown: *shown,
+                            arranged: false,
+                            layouts: Vec::new(),
+                        });
+                    }
+                }
+            }
+            (
+                windows::ARRANGED,
+                [Argument::Object(output), Argument::Uint(arranged), Argument::Uint(layouts)],
+            ) => {
+                let screen = ScreenId::from(output);
+                let known = self.desktops.iter_mut().find(|known| known.screen == screen);
+                if let Some(known) = known {
+                    known.arranged = *arranged != 0;
+                    known.layouts = Layout::held(*layouts).collect();
                 }
             }
             (windows::DONE, []) => {
@@ -729,10 +1256,14 @@ impl Windows {
         request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
     }
 
-    /// Sends a request of the window `id`: a window that is gone has none.
+    /// The object of the window `id`: a window that is gone has none.
+    fn object(&self, id: u64) -> Option<ObjectId> {
+        locked(&self.kept.0).windows.get(&id).map(|(object, _)| object.clone())
+    }
+
+    /// Sends a request of the window `id`.
     fn of(&self, id: u64, opcode: u16, args: impl IntoIterator<Item = Arg>) -> Result<(), NotSent> {
-        let object = locked(&self.kept.0).windows.get(&id).map(|(object, _)| object.clone());
-        let object = object.ok_or(NotSent::Gone)?;
+        let object = self.object(id).ok_or(NotSent::Gone)?;
         request(&self.backend, &object, opcode, args, None, None).map(|_| ())
     }
 
@@ -800,6 +1331,116 @@ impl Windows {
     /// As [`Windows::activate`].
     pub fn show_everywhere(&self, id: u64, everywhere: bool) -> Result<(), NotSent> {
         self.of(id, window::SHOW_EVERYWHERE, [Argument::Uint(u32::from(everywhere))])
+    }
+
+    /// Has the window `id` show in its place with the others of its screen
+    /// as outlines, or no more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::activate`].
+    pub fn peek(&self, id: u64, on: bool) -> Result<(), NotSent> {
+        self.of(id, window::PEEK, [Argument::Uint(u32::from(on))])
+    }
+
+    /// Opens the menu of the window `id` at the place `at` of the screen
+    /// `output`, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::activate`].
+    pub fn open_menu(
+        &self,
+        id: u64,
+        output: &ObjectId,
+        at: (i32, i32),
+        serial: u32,
+    ) -> Result<(), NotSent> {
+        let args = [
+            Argument::Object(output.clone()),
+            Argument::Int(at.0),
+            Argument::Int(at.1),
+            Argument::Uint(serial),
+        ];
+        self.of(id, window::OPEN_MENU, args)
+    }
+
+    /// Has one more desktop on the screen `output`, behind its last one.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone, as for the requests below.
+    pub fn add_desktop(&self, output: &ObjectId) -> Result<(), NotSent> {
+        self.send(windows::ADD_DESKTOP, [Argument::Object(output.clone())])
+    }
+
+    /// Closes `desktop` of the screen `output`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn close_desktop(&self, output: &ObjectId, desktop: u32) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(desktop)];
+        self.send(windows::CLOSE_DESKTOP, args)
+    }
+
+    /// Puts `desktop` of the screen `output` at the place `to` of the row.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn move_desktop(&self, output: &ObjectId, desktop: u32, to: u32) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(desktop), Argument::Uint(to)];
+        self.send(windows::MOVE_DESKTOP, args)
+    }
+
+    /// Calls `desktop` of the screen `output` by `name`, or by its number
+    /// for none. Of more than [`NAME_MOST`] bytes it is sent the first, and
+    /// a control character is a space.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn name_desktop(&self, output: &ObjectId, desktop: u32, name: &str) -> Result<(), NotSent> {
+        let args = [
+            Argument::Object(output.clone()),
+            Argument::Uint(desktop),
+            text(&cut(name, NAME_MOST)),
+        ];
+        self.send(windows::NAME_DESKTOP, args)
+    }
+
+    /// Lays the windows of the screen `output` into `layout`, or with none
+    /// puts them back.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn arrange(&self, output: &ObjectId, layout: Option<Layout>) -> Result<(), NotSent> {
+        let number = layout.map_or(0, |layout| layout as u32);
+        let args = [Argument::Object(output.clone()), Argument::Uint(number)];
+        self.send(windows::ARRANGE, args)
+    }
+
+    /// Shows the windows of `group` ([`Window::group`]) for the input event
+    /// of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn show_group(&self, group: u32, serial: u32) -> Result<(), NotSent> {
+        self.send(windows::SHOW_GROUP, [Argument::Uint(group), Argument::Uint(serial)])
+    }
+
+    /// Has every window of the screen `output` show as an outline, or no
+    /// more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn look_through(&self, output: &ObjectId, through: bool) -> Result<(), NotSent> {
+        let args = [Argument::Object(output.clone()), Argument::Uint(u32::from(through))];
+        self.send(windows::LOOK_THROUGH, args)
     }
 
     /// Clears the desk of windows, or brings back what the last one took,
@@ -873,17 +1514,33 @@ mod tests {
     fn what_the_desktop_and_a_surface_are_told_comes_in_its_order() {
         let (backend, _theirs) = connected();
         let heard = Arc::new(Heard::<Told>::default());
+        let copy = |state| {
+            let mut args = uints(&[state, 5]);
+            args.extend([words("org.dukovo.notes/main"), Argument::Uint(3)]);
+            args
+        };
+        let caret = |height| {
+            let mut args = vec![Argument::Int(40), Argument::Int(-6)];
+            args.extend(uints(&[1, height]));
+            args
+        };
         for event in [
             event(manager::PING, uints(&[7])),
-            event(manager::SESSION, uints(&[session::FRONT | session::NEW])),
+            event(manager::SESSION, uints(&[session::FRONT | session::NEW | session::SIGNING_OUT])),
             event(manager::LAUNCHED, uints(&[1])),
             event(manager::NOT_LAUNCHED, vec![Argument::Uint(2), words("no such app")]),
+            event(manager::COPY, copy(CopyState::Held as u32)),
+            // A state of a later version says nothing here.
+            event(manager::COPY, copy(4)),
+            event(manager::PASTED, uints(&[Pasted::Elevated as u32])),
+            event(manager::CARET, caret(16)),
+            event(manager::CARET, caret(0)),
             // A message of another shape is no event of this object.
             event(manager::PING, uints(&[1, 2])),
         ] {
             assert!(heard.clone().event(&backend, event).is_none());
         }
-        let session = Session { locked: false, front: true, new: true };
+        let session = Session { locked: false, front: true, new: true, signing_out: true };
         assert_eq!(
             heard.take(),
             [
@@ -891,6 +1548,15 @@ mod tests {
                 Told::Session(session),
                 Told::Launched(1),
                 Told::NotLaunched { token: 2, why: "no such app".into() },
+                Told::Copy(Copy {
+                    state: CopyState::Held,
+                    number: 5,
+                    app: "org.dukovo.notes/main".into(),
+                    kinds: 3,
+                }),
+                Told::Pasted(Pasted::Elevated),
+                Told::Caret(Some(Caret { at: (40, -6), size: (1, 16) })),
+                Told::Caret(None),
             ]
         );
         assert_eq!(heard.take(), []);
@@ -916,14 +1582,20 @@ mod tests {
 
     #[test]
     fn a_key_the_desktop_does_not_know_is_passed_over() {
-        let key = |kind: u32| {
-            let mut args = uints(&[kind, 3, 9]);
-            args.push(Argument::Object(ObjectId::null()));
-            Pressed::of(keys::KEY, &args)
-                .map(|pressed| (pressed.key, pressed.number, pressed.serial))
+        let key = |kind: u32, phase: u32, number: i32| {
+            let args = vec![
+                Argument::Uint(kind),
+                Argument::Uint(phase),
+                Argument::Int(number),
+                Argument::Uint(9),
+                Argument::Object(ObjectId::null()),
+            ];
+            let pressed = Pressed::of(keys::KEY, &args)?;
+            Some((pressed.key, pressed.phase, pressed.number, pressed.serial))
         };
-        assert_eq!(key(Key::App as u32), Some((Key::App, 3, 9)));
-        assert_eq!(key(99), None);
+        assert_eq!(key(Key::App as u32, 0, 3), Some((Key::App, Phase::Pressed, 3, 9)));
+        assert_eq!(key(Key::Switch as u32, 1, -1), Some((Key::Switch, Phase::Held, -1, 9)));
+        assert_eq!((key(99, 0, 3), key(Key::App as u32, 99, 3)), (None, None));
     }
 
     #[test]
@@ -974,13 +1646,46 @@ mod tests {
     }
 
     #[test]
+    fn a_window_says_its_group_its_progress_and_what_waits_in_its_app() {
+        let mut one = Window::default();
+        one.hear(window::GROUP, &uints(&[4]));
+        one.hear(window::PROGRESS, &uints(&[Progress::Normal as u32, 420]));
+        one.hear(window::BADGE, &uints(&[12]));
+        assert_eq!((one.group, one.progress, one.badge), (4, (Progress::Normal, 420), 12));
+        one.hear(window::PROGRESS, &uints(&[99, 7000]));
+        assert_eq!(one.progress, (Progress::None, WHOLE));
+    }
+
+    #[test]
+    fn the_desktops_of_a_screen_come_in_their_order_with_the_numbers_they_keep() {
+        let mut saying = Saying::default();
+        let screen = || Argument::Object(ObjectId::null());
+        let row = |numbers: &[u32]| {
+            Argument::Array(Box::new(numbers.iter().flat_map(|n| n.to_ne_bytes()).collect()))
+        };
+        let offered = Layout::Halves.bit() | Layout::Middle.bit() | 1 | 1 << 31;
+        let arranged = || [screen(), Argument::Uint(1), Argument::Uint(offered)];
+        saying.hear(windows::ARRANGED, &arranged());
+        assert_eq!(saying.desktops, [], "a screen is named by its desktops first");
+        saying.hear(windows::DESKTOPS, &[screen(), row(&[3, 1]), Argument::Uint(1)]);
+        saying.hear(windows::ARRANGED, &arranged());
+        saying.hear(windows::DESKTOPS, &[screen(), row(&[1, 3, 4]), Argument::Uint(0)]);
+        let [known] = &saying.desktops[..] else { panic!("{:?}", saying.desktops) };
+        assert_eq!((&known.row[..], known.shown, known.arranged), (&[1, 3, 4][..], 0, true));
+        assert_eq!(known.layouts, [Layout::Halves, Layout::Middle], "a bit of none is passed over");
+        assert_eq!(known.count(), 3);
+    }
+
+    #[test]
     fn what_is_too_long_or_of_a_window_that_is_gone_is_not_sent() {
         let (backend, _theirs) = connected();
         let object = ObjectId::null();
         let shell = Shell { backend, object: object.clone(), heard: Arc::default() };
         let long = "x".repeat(ID_MOST + 1);
-        assert_eq!(shell.launch(1, &long, "", How::Person, 1), Err(NotSent::TooLong));
-        assert_eq!(shell.launch(1, "help", &long, How::Person, 1), Err(NotSent::TooLong));
+        assert_eq!(shell.launch(1, &long, "", "", How::Person, 1), Err(NotSent::TooLong));
+        assert_eq!(shell.launch(1, "help", &long, "", How::Person, 1), Err(NotSent::TooLong));
+        let deep = "/x".repeat(FOLDER_MOST / 2 + 1);
+        assert_eq!(shell.launch(1, "help", "", &deep, How::Person, 1), Err(NotSent::TooLong));
         let named = shell.surface(&object, &object, Layer::Panel, &"x".repeat(NAME_MOST + 1));
         assert_eq!(named.err(), Some(NotSent::TooLong));
         assert_eq!(shell.pong(1), Err(NotSent::Gone));

@@ -10,7 +10,7 @@ use crate::first_time::{self, Notice};
 /// A new person's desktop, with the notice driven.
 fn new_person() -> Stage {
     let mut stage = Stage::made("{}", |_| {});
-    stage.app.window(1);
+    stage.app.window(2);
     stage
 }
 
@@ -18,7 +18,7 @@ fn new_person() -> Stage {
 fn moved_person() -> Stage {
     let mut stage =
         Stage::made("{}", |home| fs::write(home.join(".config/windowd.json"), "{}").unwrap());
-    stage.app.window(1);
+    stage.app.window(2);
     stage
 }
 
@@ -32,7 +32,7 @@ fn refused(why: &str) -> Stage {
     let [ShellRequest::Launch { token, .. }] = asked.as_slice() else { panic!("{asked:?}") };
     let token = *token;
     stage.app.tell_shell(ShellEvent::Launched { token, refused: Some(why.to_owned()) });
-    stage.app.window(1);
+    stage.app.window(2);
     stage
 }
 
@@ -51,6 +51,33 @@ fn who_was_here_is_told_what_moved() {
 }
 
 #[test]
+fn who_turned_the_super_key_off_is_told_of_the_button_alone() {
+    let mut stage = Stage::made("{}", |home| {
+        let keys = r#"{"keys": {"changed": {"super_menu": ""}}}"#;
+        fs::write(home.join("windowd.json"), keys).unwrap();
+    });
+    stage.app.window(2);
+    stage.app.expect(Role::Label, "Press the round button in the corner to begin");
+    stage.app.expect_none(Role::Label, "Press the Super key to begin");
+    let heard = stage.heard();
+    assert!(heard.iter().any(|said| said == "Press the round button in the corner to begin"));
+    assert!(!heard.iter().any(|said| said.contains("between Ctrl and Alt")), "{heard:?}");
+}
+
+#[test]
+fn the_notice_names_the_key_of_all_windows_only_where_the_table_has_its_row() {
+    let has_row = ["overview", "spread"].iter().any(|id| desktop_keys::row(id).is_some());
+    let mut stage = moved_person();
+    stage.app.settle();
+    let line = "shows every window side by side.";
+    if has_row {
+        stage.app.expect(Role::Label, line);
+    } else {
+        stage.app.expect_none(Role::Label, line);
+    }
+}
+
+#[test]
 fn a_refusal_is_said_in_a_notice() {
     let mut stage = refused("The terminal is not installed.");
     stage.app.expect(Role::Label, "The terminal is not installed.");
@@ -65,7 +92,7 @@ fn the_super_key_closes_the_notice_and_it_is_not_shown_again() {
     stage.key(ShellKeyKind::Menu, 0);
     assert_eq!(first_time::due(&stage.home), None);
     stage.key(ShellKeyKind::Menu, 0);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -77,7 +104,7 @@ fn the_cross_and_escape_close_the_notice_for_good() {
         } else {
             stage.app.click(Role::Button, close);
         }
-        assert_eq!(stage.open(), 1, "{close}");
+        assert_eq!(stage.open(), 2, "{close}");
         assert_eq!(first_time::due(&stage.home), None, "{close}");
     }
 }
@@ -92,7 +119,7 @@ fn see_every_key_opens_the_help_of_the_desktop() {
         panic!("{asked:?}")
     };
     assert_eq!((launcher.as_str(), task.as_deref()), ("help", Some("desktop")));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -111,17 +138,17 @@ fn super_b_goes_to_the_notice_first_and_then_to_the_area() {
     stage.key(ShellKeyKind::Area, 0);
     assert!(stage.app.find(Role::Button, "Close").has_focus());
     stage.app.press("Enter");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     stage.app.window(0);
     stage.key(ShellKeyKind::Area, 0);
-    assert!(stage.app.find(Role::Image, "Connected by cable, 192.168.1.20").has_focus());
+    assert!(stage.app.find(Role::Button, "Connected by cable, 192.168.1.20").has_focus());
 }
 
 #[test]
 fn a_refusal_goes_by_itself_after_its_time_and_not_before() {
     let mut stage = refused("No.");
     stage.app.advance(Duration::from_secs(14));
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     stage.app.advance(Duration::from_secs(2));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }

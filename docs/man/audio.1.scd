@@ -71,6 +71,13 @@ One program plays on an output at a time: while one plays, *test* and
 *play* fail with *Device or resource busy*. The screen reader takes the
 output from any of them.
 
+# IN A GRAPHICAL SESSION
+
+audio changes the settings, which only root does. The person in front of
+a graphical session changes the volume through *sessiond*(8) instead,
+with the desktop's controls and the volume keys, and a program of theirs
+may ask on sessiond's socket (*volume*, *sessiond*(8), THE SOCKET).
+
 # EXIT STATUS
 
 0 when it did as asked; 1 for an output there is not, a file it cannot
@@ -87,4 +94,4 @@ _/system/state/audio/audio.toml_
 
 # SEE ALSO
 
-*audio.toml*(5), *audiod*(8), *radix-files*(7), *systools*(1)
+*audio.toml*(5), *audiod*(8), *sessiond*(8), *radix-files*(7), *systools*(1)

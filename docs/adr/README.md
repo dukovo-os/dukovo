@@ -228,3 +228,7 @@ their pull requests conflicted.
 | [0251](0251-the-consoles-ask-for-elevate-s-password-and-ctrl-alt-delete-is-the-secure-attention-key.md) | The consoles ask for elevate's password, and Ctrl+Alt+Delete is the secure attention key | Accepted; the kernel sees the key since [0708](0708-the-secure-key-is-seen-in-the-kernel-and-pauses-every-other-reader.md) |
 | [0252](0252-the-logs-are-for-administrators-and-everyone-reads-their-own-programs-records.md) | The logs are for administrators, and everyone reads their own programs' records | Accepted |
 | [0253](0253-the-startup-trouble-menu-resets-an-administrator-s-password.md) | The startup-trouble menu resets an administrator's password | Accepted |
+| [1215](1215-the-window-server-draws-the-pictures-of-windows-and-moves-them.md) | The window server draws the pictures of windows and moves them; the desktop says which and where | Accepted |
+| [1216](1216-windows-snapped-side-by-side-are-a-group-in-six-layouts.md) | Windows snapped side by side are a group, in six layouts | Accepted |
+| [1217](1217-a-window-that-does-not-answer-is-ended-by-authd-after-it-checks-whose-it-is.md) | A window that does not answer is ended by authd, after it checks whose it is | Accepted |
+| [1218](1218-a-program-shows-progress-a-count-and-attention-on-its-taskbar-button.md) | A program shows its progress, a count and that it wants attention on its taskbar button by `dukovo_taskbar_v1` | Accepted |

@@ -1,0 +1,18 @@
+format = 1
+prefix = "clock"
+
+[commands.add-minute]
+description = "Puts a minute more on the timer."
+
+[commands.start]
+description = "Starts the timer."
+
+[commands.pause]
+description = "Stops the timer where it is."
+
+[commands.reset]
+description = "Sets the timer back to nothing."
+
+[internal.tick]
+args = [{ name = "value", type = "date-time" }]
+value = "value"

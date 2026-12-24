@@ -276,6 +276,8 @@ impl WindowTree {
     /// `Rc<Translations>`: the widgets are given the view they show once
     /// more, so each formats its words in the person's languages.
     pub(crate) fn set_env(&mut self, env: Env) {
+        #[cfg(any(test, feature = "shell"))]
+        let env = env.counting_with(&self.env);
         let retranslated = !Rc::ptr_eq(&self.env.translations, &env.translations);
         self.motion.reduce = env.reduce_motion;
         // Another text size, scale or direction moves every element: the
@@ -1111,6 +1113,13 @@ impl WindowTree {
         Some((state, Point::new(node.content.left(), node.content.top())))
     }
 
+    /// Whether the widget with the focus takes every key
+    /// ([`AnyWidget::holds_keys`](crate::widget::AnyWidget::holds_keys)).
+    pub(crate) fn focus_holds_keys(&self) -> bool {
+        let focused = self.focus().and_then(|path| self.node(path));
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.holds_keys())
+    }
+
     /// The serial of the widget with the focus, which stays its own while
     /// the views around it change.
     pub(crate) fn focused_serial(&self) -> Option<u64> {
@@ -1159,6 +1168,31 @@ impl WindowTree {
         self.deliver(&[path], event)
     }
 
+    /// Tells the widgets that overhear ([`AnyWidget::overhears`]) whether
+    /// the keyboard is in them, for a window that has it or not. While what
+    /// the person opened `over` the window has it, it counts as in each.
+    pub(crate) fn tell_focus_within(&mut self, keyboard: bool, over: bool) -> Dispatched {
+        let mut told = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, path| {
+                if node.state.as_ref().is_some_and(|widget| widget.overhears()) {
+                    let within = self.focus().is_some_and(|focus| focus.starts_with(path));
+                    told.push((path.to_vec(), over || keyboard && within));
+                }
+            });
+        }
+        let mut dispatched = Dispatched::default();
+        for (path, within) in told {
+            dispatched.sent.append(&mut self.deliver(&[path], &Event::Focus(within)).sent);
+        }
+        dispatched
+    }
+
+    fn overhears(&self, path: &[usize]) -> bool {
+        self.node(path)
+            .is_some_and(|node| node.state.as_ref().is_some_and(|widget| widget.overhears()))
+    }
+
     /// Has the events delivered next carry `now`, the app's clock.
     pub(crate) fn set_time(&mut self, now: Duration) {
         self.time = now;
@@ -1185,7 +1219,8 @@ impl WindowTree {
     }
 
     /// Sends `event` to the widgets of `chain` in turn, the first first,
-    /// until one handles it: a pointer's event made the widget's own. Each
+    /// until one handles it, and then to those that overhear it
+    /// ([`AnyWidget::overhears`]): a pointer's event made the widget's own. Each
     /// widget after the first learns which of its children the event comes
     /// up from.
     pub(crate) fn deliver(&mut self, chain: &[Vec<usize>], event: &Event) -> Dispatched {
@@ -1204,6 +1239,9 @@ impl WindowTree {
         let mut dispatched = Dispatched::default();
         let target = chain.first().cloned().unwrap_or_default();
         for path in chain {
+            if dispatched.handled && !(event.is_over() && self.overhears(path)) {
+                continue;
+            }
             let event = match event.position().and_then(|point| self.local(path, point)) {
                 Some(local) => event.at(local),
                 None => event.clone(),
@@ -1214,10 +1252,9 @@ impl WindowTree {
             let handled =
                 self.deliver_one(path, (below, part), &event, &mut sent, &mut dispatched.cursor);
             dispatched.sent.extend(sent.into_iter().map(|act| (path.clone(), act)));
-            if handled == Handled::Yes {
+            if handled == Handled::Yes && !dispatched.handled {
                 dispatched.handled = true;
                 dispatched.by = Some(path.clone());
-                break;
             }
         }
         dispatched
@@ -1234,7 +1271,7 @@ impl WindowTree {
         sent: &mut Vec<Act>,
         cursor: &mut Option<CursorShape>,
     ) -> Handled {
-        let reduce_motion = self.env.reduce_motion;
+        let (reduce_motion, ring_shown) = (self.env.reduce_motion, self.ring_shown());
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let target = target_place(root, path, below);
         let mut dirty = Dirty::default();
@@ -1255,6 +1292,7 @@ impl WindowTree {
                 cursor,
                 now: self.time,
                 reduce_motion,
+                ring_shown,
                 below,
                 target,
                 part,

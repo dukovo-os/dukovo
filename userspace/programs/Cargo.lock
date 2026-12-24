@@ -261,6 +261,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-build"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dkv",
+ "fluent-syntax 0.12.0",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "appendlist"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -402,6 +415,8 @@ name = "audio"
 version = "1.0.0-alpha.1"
 dependencies = [
  "md-5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1000,6 +1015,7 @@ dependencies = [
  "display",
  "keymap",
  "libc",
+ "notifications",
  "radix-abi",
  "radix-display",
  "radix-fbcon",
@@ -1577,6 +1593,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-keys"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "window-protocols",
+]
+
+[[package]]
 name = "desktop-reader"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1595,6 +1618,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "audio",
+ "desktop-keys",
  "dukui",
  "dukui-render",
  "icu_casemap",
@@ -1604,11 +1628,14 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
+ "notifications",
+ "nukesh",
  "serde",
  "serde_json",
  "settings-file",
  "supplies",
  "sysapi",
+ "volumes",
  "window-protocols",
 ]
 
@@ -1714,10 +1741,12 @@ dependencies = [
  "manifest",
  "miniz_oxide 0.9.1",
  "ruzstd",
+ "scrypt 0.11.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "toml 0.9.12+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1740,6 +1769,38 @@ name = "drm-fourcc"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+
+[[package]]
+name = "dukovo"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "app-build",
+ "crossterm",
+ "dkv",
+ "fluent-syntax 0.12.0",
+ "futures-core",
+ "getrandom 0.4.3",
+ "gimli",
+ "jiff",
+ "manifest",
+ "object",
+ "russh",
+ "rustix",
+ "ruzstd",
+ "sdk-index",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "tar",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
+ "tuf",
+ "unic-langid",
+ "zeroize",
+]
 
 [[package]]
 name = "dukovo-install"
@@ -1795,6 +1856,7 @@ dependencies = [
  "jiff",
  "keymap",
  "manifest",
+ "notifications",
  "reading",
  "ropey",
  "screen-colors",
@@ -1900,12 +1962,16 @@ dependencies = [
 name = "dukui-speed"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktopd",
  "display",
  "dukui",
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "jiff",
+ "launchers",
  "libc",
+ "notifications",
  "serde_json",
  "sysapi",
  "window-protocols",
@@ -1916,6 +1982,7 @@ dependencies = [
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accesskit",
  "dukui",
  "dukui-driver",
  "dukui-platform",
@@ -1946,6 +2013,7 @@ dependencies = [
 name = "dukui-tool"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "app-build",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -3828,6 +3896,9 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -4222,6 +4293,17 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "notifications"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sysapi",
 ]
 
 [[package]]
@@ -6000,6 +6082,9 @@ name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -6135,6 +6220,17 @@ dependencies = [
  "pbkdf2 0.13.0",
  "salsa20 0.11.0",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "sdk-index"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tar",
+ "tuf",
+ "zstd",
 ]
 
 [[package]]
@@ -6350,24 +6446,51 @@ dependencies = [
  "display",
  "input",
  "keymap",
+ "launchers",
  "libc",
  "png",
  "radix-abi",
  "screen-loan",
  "serde_json",
  "session-screens",
+ "settings-file",
  "spark-api",
  "supplies",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",
+ "volumes",
  "window-frame",
  "window-pointers",
+]
+
+[[package]]
+name = "settings"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "desktop-keys",
+ "dukui",
+ "icu_normalizer",
+ "input",
+ "keymap",
+ "launchers",
+ "libc",
+ "notifications",
+ "nukesh",
+ "serde_json",
+ "settings-file",
+ "supplies",
+ "sysapi",
+ "wayland-client",
+ "window-protocols",
 ]
 
 [[package]]
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
+ "jiff",
  "libc",
  "serde_json",
  "sysapi",
@@ -7053,6 +7176,7 @@ dependencies = [
  "mdns-sd",
  "miniz_oxide 0.9.1",
  "netproto",
+ "notifications",
  "object",
  "qrcodegen",
  "radix-abi",
@@ -7077,6 +7201,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "smoltcp",
  "socket2",
@@ -7092,8 +7217,19 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tuf",
+ "volumes",
  "x509-cert",
  "zstd",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]
@@ -7277,6 +7413,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -7453,6 +7590,7 @@ dependencies = [
  "base64 0.22.1",
  "ring",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
 ]
@@ -7668,6 +7806,14 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "volumes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "vte"
@@ -7987,6 +8133,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
  "consent",
+ "desktop-keys",
  "desktop-reader",
  "display",
  "display-pattern",
@@ -7997,6 +8144,8 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "notifications",
+ "png",
  "radix-abi",
  "radix-display",
  "reading",

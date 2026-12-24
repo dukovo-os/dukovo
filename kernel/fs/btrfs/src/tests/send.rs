@@ -1102,6 +1102,17 @@ fn comparing_snapshots_finds_what_reading_both_whole_does() {
     };
     assert_eq!(src.compare(None, &range, &mut |_| true), Err(Error::NotPermitted));
     assert_eq!(b.compare(Some(&src), &range, &mut |_| true), Err(Error::NotPermitted));
+    // So is a directory in one, which is not the subvolume.
+    fs.src.create("folder", Kind::Directory, DIR).unwrap();
+    let c = fs.snapshot("c");
+    let folder = c.lookup("folder").unwrap();
+    assert_eq!(folder.compare(None, &range, &mut |_| true), Err(Error::InvalidArgument));
+    assert_eq!(c.compare(Some(&folder), &range, &mut |_| true), Err(Error::InvalidArgument));
+    // Nor does one stand for its subvolume as received, which would make
+    // all of it read-only.
+    let folder = fs.src.lookup("folder").unwrap();
+    assert_eq!(folder.mark_received(&[1; 16], 1, 0), Err(Error::InvalidArgument));
+    assert_eq!(fs.src.subvolume().unwrap().received_uuid, [0; 16]);
 }
 
 /// Sends `count` rounds of random changes from one filesystem to another,

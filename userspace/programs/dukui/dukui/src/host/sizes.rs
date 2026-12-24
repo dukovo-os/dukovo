@@ -23,6 +23,8 @@ pub(super) struct Sizes {
     min: Option<(f64, f64)>,
     max: Option<(f64, f64)>,
     aspect: Option<f64>,
+    /// The room windowd has for the window, in points, once it said so.
+    pub(super) room: Option<Size>,
 }
 
 impl Sizes {
@@ -35,6 +37,7 @@ impl Sizes {
             min: spec.min_size,
             max: spec.max_size,
             aspect: spec.aspect_ratio,
+            room: None,
         }
     }
 
@@ -46,18 +49,19 @@ impl Sizes {
 
     /// The size the window opens at with `text_size`, within its limits:
     /// the one it asks for, else the app's, else the default. One given in
-    /// logical pixels is no larger than `screen`.
+    /// logical pixels is no larger than the room for it, or `screen`
+    /// while the room is not known.
     pub(super) fn first(&self, text_size: f64, screen: Option<Size>) -> Size {
-        let within_screen = |side| {
+        let within_room = |side| {
             let asked = points(side, text_size);
-            screen.map_or(asked, |screen| Size {
-                width: asked.width.min(screen.width),
-                height: asked.height.min(screen.height),
+            self.room.or(screen).map_or(asked, |room| Size {
+                width: asked.width.min(room.width),
+                height: asked.height.min(room.height),
             })
         };
         let size = match (self.first, self.app) {
             (None, Some(app)) => app,
-            (asked, _) => within_screen(asked.unwrap_or(DEFAULT)),
+            (asked, _) => within_room(asked.unwrap_or(DEFAULT)),
         };
         self.limits(text_size).fit(size)
     }
@@ -103,6 +107,15 @@ mod tests {
         // Content that needs more than the screen has keeps its least size.
         let needs = Sizes { min: Some((2000.0, 100.0)), ..large };
         assert_eq!(needs.first(1.0, Some(size(1920, 1080))), size(2000, 500));
+    }
+
+    #[test]
+    fn a_window_opens_no_larger_than_the_room_the_bars_leave_it() {
+        let asks = Sizes { first: Some((1000.0, 600.0)), ..Sizes::default() };
+        let asks = Sizes { room: Some(size(1270, 680)), ..asks };
+        let screen = Some(size(1280, 760));
+        assert_eq!(asks.first(1.0, screen), size(1000, 600));
+        assert_eq!(asks.first(1.5, screen), size(1270, 680));
     }
 
     #[test]

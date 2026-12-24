@@ -34,6 +34,14 @@
 //! Once consoled lets it, that connection is the loan's as the first
 //! was. A consoled that refuses is not asked again.
 //!
+//! The window server of a screen session has no loan of consoled's: the
+//! screens are sessiond's to lend. When something reads them, sessiond
+//! hands it a connection on which the same lines go about who reads, what
+//! is said and what shows in braille ([`Borrowed::read_over`], ADR
+//! 1188), and what stands above of consoled is sessiond's. That
+//! connection's end is the end of the reading, and nothing is asked again:
+//! sessiond hands over another when there is one to have.
+//!
 //! The log lines start with the borrower's name, `desktop:` or
 //! `sessiond:`, then `consoled`.
 
@@ -42,6 +50,8 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use display::loan::reader::{Readers, Screen, Speech};
 use display::loan::{self, Answer, Ask, LINE_MAX, SOCKET, STANDS, Stands, Told};
@@ -60,6 +70,13 @@ const READS_MOST: usize = 4;
 /// dropped: the person hears the newest of what stops or replaces the
 /// rest, as readerd(8) has it.
 const SPEECH_MOST: usize = 64;
+
+/// How long a borrower that takes the place of one that ended asks for the
+/// screens while they are still away, and how long after each try. What the
+/// one before had open closes in the same moment as it ends, but not before
+/// its place can be taken.
+const GIVEN_BACK_WITHIN: Duration = Duration::from_secs(2);
+const ASKS_EVERY: Duration = Duration::from_millis(20);
 
 /// What a thing that waits to be written is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +185,22 @@ impl Unlent {
     }
 }
 
+/// What `ask` is answered, which is asked `every` so often `within` that time
+/// while another has the screens.
+fn once_given_back<T>(
+    within: Duration,
+    every: Duration,
+    mut ask: impl FnMut() -> Result<T, Unlent>,
+) -> Result<T, Unlent> {
+    let began = Instant::now();
+    loop {
+        match ask() {
+            Err(Unlent::Busy) if began.elapsed() < within => thread::sleep(every),
+            answer => return answer,
+        }
+    }
+}
+
 /// The loan.
 #[derive(Debug)]
 pub struct Borrowed {
@@ -231,9 +264,21 @@ impl Borrowed {
         }
     }
 
+    /// As [`Borrowed::ask`], for a borrower that takes the place of one that
+    /// ended a moment ago: the screens may still be on their way back from
+    /// that one, and are asked for until they are.
+    ///
+    /// # Errors
+    ///
+    /// Why the screens were not lent.
+    pub fn ask_after_another(who: &'static str) -> Result<(Borrowed, OwnedFd), Unlent> {
+        once_given_back(GIVEN_BACK_WITHIN, ASKS_EVERY, || Borrowed::ask(who))
+    }
+
     /// No loan: the screens of a screen session come from sessiond
     /// over its holder, so there is no consoled to hear, to write to
-    /// or to ask again. Every call on it does nothing.
+    /// or to ask again. Every call on it does nothing until something
+    /// reads the session's screens ([`Borrowed::read_over`]).
     pub fn none() -> Borrowed {
         Borrowed {
             who: "desktop",
@@ -267,6 +312,27 @@ impl Borrowed {
             asking: None,
             retry: Retry::none(),
         }
+    }
+
+    /// Something reads the screens of the session to the person, over the
+    /// connection `end` that sessiond handed over, in the place of one it
+    /// handed over before.
+    ///
+    /// # Errors
+    ///
+    /// What fcntl(2) fails with; nothing reads then.
+    pub fn read_over(&mut self, end: OwnedFd) -> io::Result<()> {
+        *self = Borrowed::none();
+        let sessiond = UnixStream::from(end);
+        sessiond.set_nonblocking(true)?;
+        self.consoled = Some(sessiond);
+        Ok(())
+    }
+
+    /// Whether this is a loan of consoled's, with a console the borrower
+    /// stands in, and not a session's connection to sessiond.
+    fn is_loan(&self) -> bool {
+        self.console != 0
     }
 
     /// Whether consoled told something with its answer that is not
@@ -459,15 +525,18 @@ impl Borrowed {
             break;
         }
         if ended {
-            eprintln!(
-                "{}: consoled is away: it keeps the screens, and asks to stand in console {} \
-                 again",
-                self.who, self.console
-            );
-            (self.consoled, self.retry) = (None, Retry::away(now_ns));
+            self.consoled = None;
             self.line.clear();
             self.out = Out::default();
-            told.push(Told::Prompt(None));
+            if self.is_loan() {
+                eprintln!(
+                    "{}: consoled is away: it keeps the screens, and asks to stand in console {} \
+                     again",
+                    self.who, self.console
+                );
+                self.retry = Retry::away(now_ns);
+                told.push(Told::Prompt(None));
+            }
             // What read the screens to the person was that consoled's
             // to pass things to.
             if self.readers.any() {
@@ -563,6 +632,26 @@ mod tests {
     }
 
     #[test]
+    fn the_screens_that_are_on_their_way_back_are_asked_for_until_they_are_there() {
+        let long = Duration::from_secs(60);
+        let mut answers = vec![Ok("lent"), Err(Unlent::Busy), Err(Unlent::Busy)];
+        let lent = once_given_back(long, Duration::ZERO, || answers.pop().unwrap());
+        assert_eq!((lent, answers), (Ok("lent"), vec![]));
+        // One that keeps them is asked no longer than the time it is given,
+        // and an answer that will not change is taken at once.
+        let mut asked = 0;
+        for why in [Unlent::Busy, Unlent::Refused] {
+            let within = if why == Unlent::Busy { Duration::ZERO } else { long };
+            let refused = once_given_back(within, Duration::ZERO, || {
+                asked += 1;
+                Err::<(), _>(why.clone())
+            });
+            assert_eq!(refused, Err(why));
+        }
+        assert_eq!(asked, 2);
+    }
+
+    #[test]
     fn no_loan_hears_asks_and_writes_nothing() {
         let mut borrowed = Borrowed::none();
         assert_eq!(borrowed.hear(0), []);
@@ -570,6 +659,33 @@ mod tests {
         assert_eq!(borrowed.due(), None);
         assert!(!borrowed.leaves_for(3).unwrap());
         borrowed.stand_again(u64::MAX, || panic!("asks no consoled"));
+        assert_eq!(borrowed.due(), None);
+    }
+
+    #[test]
+    fn a_session_s_connection_is_read_over_and_its_end_asks_for_nothing() {
+        let mut borrowed = Borrowed::none();
+        // Nothing reads: what the reader has said goes nowhere.
+        borrowed.say(Speech::Now("early".to_owned()));
+        let (ours, mut sessiond) = UnixStream::pair().unwrap();
+        borrowed.read_over(ours.into()).unwrap();
+        sessiond.write_all(b"reader speech\n").unwrap();
+        let speech = Readers { speech: true, braille: false };
+        assert_eq!(borrowed.hear(0), [Told::Reader(speech)]);
+        borrowed.say(Speech::Now("hello".to_owned()));
+        let mut read = [0u8; 64];
+        let count = sessiond.read(&mut read).unwrap();
+        assert_eq!(&read[..count], b"now hello\n");
+        // Another takes its place: what was told on the first is over.
+        let (ours, second) = UnixStream::pair().unwrap();
+        borrowed.read_over(ours.into()).unwrap();
+        assert_eq!(borrowed.readers(), Readers::default());
+        (&second).write_all(b"reader speech\n").unwrap();
+        assert_eq!(borrowed.hear(0), [Told::Reader(speech)]);
+        // sessiond hangs up: nothing reads, and nobody is asked again.
+        drop(second);
+        assert_eq!(borrowed.hear(500), [Told::Reader(Readers::default())]);
+        assert!(borrowed.consoled().is_none());
         assert_eq!(borrowed.due(), None);
     }
 

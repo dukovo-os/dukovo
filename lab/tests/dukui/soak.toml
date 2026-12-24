@@ -45,5 +45,6 @@ serial = "authd: lab signed out on pts/"
 [[step]]
 run = "cat soak.report"
 expect = ["SPEED-DONE", "SPEED-SOAK kept"]
+expect_not = "SPEED-FAILED"
 [[step]]
 run = "sh -c 'rm -rf dukui-speed soak.report'"

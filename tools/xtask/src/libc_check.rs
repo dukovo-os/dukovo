@@ -628,8 +628,8 @@ fn rust_disagrees(
             "metadata",
             "-Zunstable-options",
         ])
-        .arg("--target")
-        .arg(ctx.root.join(userspace::STD_TARGET_SPEC))
+        .args(["--target", userspace::STD_TARGET_NAME])
+        .env("RUST_TARGET_PATH", ctx.root.join(userspace::STD_TARGET_FOLDER))
         .arg("--sysroot")
         .arg(toolchain.dir.join("rust"))
         .arg("-o")

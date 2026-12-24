@@ -216,6 +216,12 @@ impl Mount {
         core::str::from_utf8(&self.source).unwrap_or("?")
     }
 
+    /// Whether its disk is gone ([`Vfs::lose`]) and never saw changes it
+    /// still holds.
+    pub fn is_cut_short(&self) -> bool {
+        self.lost.load(Ordering::Acquire) && self.fs.is_dirty()
+    }
+
     /// Whether something may be mounted on its node at `address`: false
     /// means nothing is.
     fn may_cover(&self, address: usize) -> bool {
@@ -298,10 +304,11 @@ impl Location {
 
     /// The directory under it when it is a view's folder with one (ADR
     /// 0640): the folder shows its status, owner and times, and a change
-    /// of them is the directory's.
+    /// of them is the directory's. Read-only if this is.
     #[inline]
     pub fn under(&self) -> Option<Location> {
-        crate::view::under(&self.mount, &self.node)
+        let below = crate::view::under(&self.mount, &self.node)?;
+        Some(Location { read_only: below.read_only || self.read_only, ..below })
     }
 
     /// Whether it is the same place as `other`.
@@ -436,9 +443,9 @@ fn may_search(who: &Who, node: &dyn crate::Node, kind: Option<Kind>) -> Result<(
 /// looks in.
 #[cold]
 fn under_of(who: &Who, at: &Location) -> Result<Location> {
-    let below = crate::view::under(&at.mount, &at.node).ok_or(Error::NotFound)?;
+    let below = at.under().ok_or(Error::NotFound)?;
     may_search(who, &*below.node, None)?;
-    Ok(Location { read_only: below.read_only || at.read_only, ..below })
+    Ok(below)
 }
 
 /// Makes `at`, a view's folder that `name` is in, the directory under
@@ -1390,8 +1397,8 @@ impl Vfs {
         given
     }
 
-    /// Makes `to` beneath `to_base` a snapshot of the subvolume that holds
-    /// `source` beneath `base`, read-only if `read_only`
+    /// Makes `to` beneath `to_base` a snapshot of the subvolume whose top
+    /// `source` beneath `base` is, read-only if `read_only`
     /// ([`crate::Node::snapshot`]). `who` must own `source`, as on Linux,
     /// and `to_who` change the directory the snapshot goes in.
     #[allow(clippy::too_many_arguments)]
@@ -1425,10 +1432,10 @@ impl Vfs {
         dir.node.snapshot(name, &from.node, read_only)
     }
 
-    /// Compares the subvolume `path` beneath `base` is in with the one
-    /// `parent` is in, or with nothing, as [`Node::compare`] does (ADR
-    /// 0462). The items hold every file's names, owner and data, so `who`
-    /// must pass the second gate, as Linux's `btrfs send` needs
+    /// Compares the subvolume whose top `path` beneath `base` is with the
+    /// one whose top `parent` is, or with nothing, as [`Node::compare`]
+    /// does (ADR 0462). The items hold every file's names, owner and data,
+    /// so `who` must pass the second gate, as Linux's `btrfs send` needs
     /// `CAP_SYS_ADMIN`.
     pub fn compare(
         &self,
@@ -1508,7 +1515,10 @@ impl Vfs {
         if !MountRef::ptr_eq(&source.mount, &target.mount) {
             return Err(Error::CrossMount);
         }
+        // A view's places have rights of their own on one filesystem, so each
+        // side is asked (ADR 1214).
         source.writable()?;
+        target.writable()?;
         let moving = source.node.lookup(from_name)?;
         // A `/` after either name is a directory's: only a directory
         // moves with one, as on Linux.

@@ -43,8 +43,10 @@ six machines, each of which built them.
 - **What tests share.** `in_shard` counts the building of DukUI's test
   programs as it counts the packing of the catalog's bundles: once a
   shard, with the first test that needs it (`PREPARATIONS` in
-  `tools/xtask/src/test.rs`). So the eight tests share a shard, and their
-  lines in `test/times.txt` hold their own time alone.
+  `tools/xtask/src/test.rs`). It shares out the tests that need one of these
+  together, as one long test, as long as they take no more than an even share
+  of the whole. So the eight tests share a shard, whatever time is measured
+  for each, and their lines in `test/times.txt` hold their own time alone.
 
 ## Consequences
 

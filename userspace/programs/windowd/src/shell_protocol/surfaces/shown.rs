@@ -4,7 +4,12 @@
 //! What a frame and the pointer meet of the panels: their pixels, where
 //! they hear the pointer, and when desktopd is to draw them.
 //!
-//! A panel shows on its own screen alone, with its popups right over it.
+//! A panel shows on its own screen alone. Its popups, the menus, lie over
+//! every panel there, so that a card that stands beside the taskbar does not
+//! cover a menu that opened after it.
+//! Only those of the layer `background` lie elsewhere: a menu of the
+//! desktop is over the windows, right under the panels of `top`, as a
+//! window that lies on the desktop would hide it.
 //! desktopd is told that nobody sees a panel only once it asked when to
 //! draw it: a panel that is drawn when something changes is drawn then
 //! whether it is seen or not, and is in place when it is seen again. Nor
@@ -25,13 +30,15 @@ use smithay::desktop::{PopupManager, WindowSurfaceType};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
 use window_protocols::shell::{Layer, surface};
 
 use super::super::send;
+use super::place::Edge;
 use super::{Panel, Surfaces};
+use crate::copies::Copies;
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
 use crate::windows::{self, Under, Windows};
@@ -44,6 +51,9 @@ pub struct Seen {
     /// Whether the session is locked.
     locked: bool,
 }
+
+/// How many points lie between a bar and what opens from it.
+const ROOM: i32 = 2;
 
 /// Whether desktopd waits for a frame of a surface of the tree of
 /// `root`, or to hear when one showed.
@@ -62,18 +72,45 @@ impl Panel {
     /// Where the corner of its surface is on the desktop, as desktopd
     /// last drew it.
     pub fn at(&self) -> Point<i32, Logical> {
-        let drawn = with_renderer_surface_state(&self.surface, |state| state.surface_size());
-        self.now.corner(self.place, drawn.flatten().unwrap_or(self.place.size))
+        self.now.corner(self.place, self.drawn_size().unwrap_or(self.place.size)) + self.slid()
+    }
+
+    /// The part of the desktop that it covers, as desktopd last drew it.
+    pub fn area(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(self.at(), self.drawn_size().unwrap_or(self.place.size))
+    }
+
+    /// How large desktopd last drew it, if it did.
+    pub(super) fn drawn_size(&self) -> Option<Size<i32, Logical>> {
+        with_renderer_surface_state(&self.surface, |state| state.surface_size()).flatten()
     }
 
     /// Whether it is drawn on `screen`.
     pub fn shows_on(&self, screen: &Output) -> bool {
-        self.mapped && self.screen == *screen
+        self.mapped && !self.hiding.is_away() && self.screen == *screen
     }
 
     /// Whether it is on `screen`, and somebody can see it.
-    fn seen_on(&self, screen: &Output) -> bool {
+    pub(super) fn seen_on(&self, screen: &Output) -> bool {
         self.shows_on(screen) && !self.unseen
+    }
+
+    /// What of `work` is for what opens from it, if it is a bar along an
+    /// edge: one that keeps windows off, or slides away.
+    fn leaves(&self, work: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let is_bar = self.now.reserve > 0 || self.now.hides;
+        let Some(edge) = self.now.lies_along().filter(|_| is_bar) else { return work };
+        let (from, to) = (work.loc, work.loc + work.size.to_point());
+        let (its_from, its_to) = (self.place.loc, self.place.loc + self.place.size.to_point());
+        let (mut from, mut to) = ((from.x, from.y), (to.x, to.y));
+        match edge {
+            Edge::Top => from.1 = from.1.max(its_to.y + ROOM),
+            Edge::Bottom => to.1 = to.1.min(its_from.y - ROOM),
+            Edge::Left => from.0 = from.0.max(its_to.x + ROOM),
+            Edge::Right => to.0 = to.0.min(its_from.x - ROOM),
+        }
+        let size = ((to.0 - from.0).max(1), (to.1 - from.1).max(1));
+        Rectangle::new(from.into(), size.into())
     }
 
     /// Its surfaces and those of its popups.
@@ -83,34 +120,40 @@ impl Panel {
         popups.into_iter().chain([self.surface.clone()])
     }
 
-    /// The surface of it, or of a popup of it, that hears the pointer at
-    /// `at`, and where that surface's corner is.
-    fn under(&self, at: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    /// The surface of the tree of `surface`, which lies `offset` from
+    /// its corner, that hears the pointer at `at`, and where that surface's
+    /// corner is.
+    fn hit(
+        &self,
+        surface: &WlSurface,
+        offset: Point<i32, Logical>,
+        at: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let corner = self.at();
-        let from = |surface: &WlSurface, offset: Point<i32, Logical>| {
-            let all = WindowSurfaceType::ALL;
-            let on = under_from_surface_tree(surface, at - corner.to_f64(), offset, all);
-            on.map(|(surface, place)| (surface, (place + corner).to_f64()))
-        };
-        let mut popups = PopupManager::popups_for_surface(&self.surface);
-        popups
-            .find_map(|(popup, within)| from(popup.wl_surface(), within - popup.geometry().loc))
-            .or_else(|| from(&self.surface, Point::default()))
+        let all = WindowSurfaceType::ALL;
+        let on = under_from_surface_tree(surface, at - corner.to_f64(), offset, all);
+        on.map(|(surface, place)| (surface, (place + corner).to_f64()))
     }
 
-    /// Adds to `pieces` what it is drawn from on the screen `onto`, from
-    /// the front to the back: its popups, its surfaces, and what shows
-    /// blurred behind them.
-    ///
-    /// # Errors
-    ///
-    /// If the renderer cannot take in the blurred picture.
-    pub(super) fn pieces(
+    /// The popup of it that hears the pointer at `at`, as [`Panel::hit`].
+    fn popup_under(&self, at: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        PopupManager::popups_for_surface(&self.surface).find_map(|(popup, within)| {
+            self.hit(popup.wl_surface(), within - popup.geometry().loc, at)
+        })
+    }
+
+    /// The surface of it, or of a popup of it, that hears the pointer at
+    /// `at`, as [`Panel::hit`].
+    pub(super) fn under(
         &self,
-        renderer: &mut PixmanRenderer,
-        onto: Onto,
-        pieces: &mut Vec<Piece>,
-    ) -> Result<(), PixmanError> {
+        at: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.popup_under(at).or_else(|| self.hit(&self.surface, Point::default(), at))
+    }
+
+    /// Adds to `pieces` what its popups are drawn from on the screen
+    /// `onto`.
+    fn popup_pieces(&self, renderer: &mut PixmanRenderer, onto: Onto, pieces: &mut Vec<Piece>) {
         let corner = onto.place(self.at());
         for (popup, within) in PopupManager::popups_for_surface(&self.surface) {
             let offset: Point<i32, Physical> =
@@ -124,6 +167,25 @@ impl Panel {
                 Kind::Unspecified,
             ));
         }
+    }
+
+    /// Adds to `pieces` what it is drawn from on the screen `onto`, from
+    /// the front to the back: its small pictures, which are of `copies`, its
+    /// surfaces, and what shows blurred behind them. Its popups are not among
+    /// them ([`Surfaces::popup_pieces`]).
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in the blurred picture.
+    pub(super) fn pieces(
+        &self,
+        renderer: &mut PixmanRenderer,
+        copies: &Copies,
+        onto: Onto,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let corner = onto.place(self.at());
+        self.picture_pieces(copies, (corner, onto), pieces);
         self.own_pieces(renderer, onto, pieces);
         self.glass.pieces(renderer, corner, onto.zoom(), pieces)
     }
@@ -153,18 +215,79 @@ impl Surfaces {
         self.panels.iter().rev().filter(move |panel| panel.layer == layer && panel.shows_on(screen))
     }
 
+    /// Each screen that a panel named `name` shows on, and whether all of
+    /// it is seen there: with no window that fills the screen over it, and in
+    /// the part of the screen that the magnifier shows, if that is `viewed`,
+    /// the area of the screen it enlarges and that part. One that lies under
+    /// the windows counts as not seen.
+    pub fn named(
+        &self,
+        name: &str,
+        windows: &Windows,
+        viewed: Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)>,
+    ) -> Vec<(Rectangle<i32, Logical>, bool)> {
+        let screens = windows.space.outputs().filter_map(|screen| {
+            let area = windows.space.output_geometry(screen)?;
+            let shows = viewed.filter(|(of, _)| *of == area).map_or(area, |(_, part)| part);
+            let covered = windows.over_panels(&screen.name()) > 0;
+            let named = |panel: &&Panel| panel.name == name && panel.shows_on(screen);
+            let seen = self.panels.iter().filter(named).map(|panel| {
+                let over = match panel.layer {
+                    Layer::Background => false,
+                    Layer::Panel => !covered,
+                    Layer::Top => true,
+                };
+                over && shows.contains_rect(panel.place)
+            });
+            Some((area, seen.reduce(|seen, other| seen || other)?))
+        });
+        screens.collect()
+    }
+
     /// Whether a panel shows on `screen` over the window that fills it.
     pub fn covers(&self, screen: &Output) -> bool {
         self.shown(Layer::Top, screen).next().is_some()
     }
 
     /// What of the panels of `layer` on `screen` hears the pointer at
-    /// `at`.
+    /// `at`, their popups aside.
     fn under(&self, layer: Layer, screen: &Output, at: Point<f64, Logical>) -> Option<Under> {
         self.shown(layer, screen).find_map(|panel| {
-            let (surface, at) = panel.under(at)?;
+            let (surface, at) = panel.hit(&panel.surface, Point::default(), at)?;
             Some(Under::Panel { panel: panel.surface.clone(), surface, at })
         })
+    }
+
+    /// The panels on `screen` whose popups show, those in front first: all of
+    /// them, but where a window that fills the screen `covers` the layer
+    /// [`Layer::Panel`], not that one's.
+    fn with_popups(&self, screen: &Output, covers: bool) -> impl Iterator<Item = &Panel> {
+        let layers = [Layer::Top, Layer::Panel, Layer::Background].into_iter();
+        let layers = layers.filter(move |layer| !(covers && *layer == Layer::Panel));
+        layers.flat_map(|layer| self.shown(layer, screen))
+    }
+
+    /// The popup of a panel on `screen` that hears the pointer at `at`,
+    /// where a window `covers` the panels or none does.
+    fn popup_under(&self, screen: &Output, covers: bool, at: Point<f64, Logical>) -> Option<Under> {
+        self.with_popups(screen, covers).find_map(|panel| {
+            let (surface, at) = panel.popup_under(at)?;
+            Some(Under::Panel { panel: panel.surface.clone(), surface, at })
+        })
+    }
+
+    /// Adds to `pieces` the popups of the panels on `screen`, where a window
+    /// `covers` the panels or none does.
+    pub fn popup_pieces(
+        &self,
+        renderer: &mut PixmanRenderer,
+        (screen, onto): (&Output, Onto),
+        covers: bool,
+        pieces: &mut Vec<Piece>,
+    ) {
+        for panel in self.with_popups(screen, covers) {
+            panel.popup_pieces(renderer, onto, pieces);
+        }
     }
 
     /// Adds to `pieces` what the panels of `layer` that show on `screen`
@@ -180,7 +303,8 @@ impl Surfaces {
         (screen, onto): (&Output, Onto),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        self.shown(layer, screen).try_for_each(|panel| panel.pieces(renderer, onto, pieces))
+        let mut shown = self.shown(layer, screen);
+        shown.try_for_each(|panel| panel.pieces(renderer, &self.copies, onto, pieces))
     }
 
     /// Whether desktopd waits for a frame of a panel that is seen on
@@ -213,11 +337,11 @@ impl Surfaces {
 
 impl Shell {
     /// What is under the place `at` of the desktop: the panels of the
-    /// screen there and the windows, as they lie over one another.
+    /// screen there and the windows, as they lie over one another. While a
+    /// view of the desktop's has the screen, that is its panels alone.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
         let panels = &self.desktopd.surfaces;
-        let screen = self.windows.space.output_under(at).next();
-        let Some(screen) = screen.filter(|_| !panels.panels.is_empty()) else {
+        let Some(screen) = self.windows.space.output_under(at).next() else {
             return self.windows.under(at);
         };
         let over = self.windows.over_panels(&screen.name());
@@ -225,11 +349,16 @@ impl Shell {
             Under::Nothing => None,
             under => Some(under),
         };
-        panels
-            .under(Layer::Top, screen, at)
+        let in_front = panels
+            .popup_under(screen, over > 0, at)
+            .or_else(|| panels.under(Layer::Top, screen, at))
             .or_else(|| window(self.windows.under_among(self.windows.stacked().take(over), at)))
-            .or_else(|| panels.under(Layer::Panel, screen, at))
-            .or_else(|| window(self.windows.under_among(self.windows.stacked().skip(over), at)))
+            .or_else(|| panels.under(Layer::Panel, screen, at));
+        if in_front.is_some() || self.windows.views.scenes.lives(&screen.name()) {
+            return in_front.unwrap_or(Under::Nothing);
+        }
+        window(self.windows.under_among(self.windows.stacked().skip(over), at))
+            .or_else(|| self.windows.edge_under(at).then_some(Under::Edge))
             .or_else(|| panels.under(Layer::Background, screen, at))
             .unwrap_or(Under::Nothing)
     }
@@ -256,7 +385,9 @@ impl Shell {
         let covered =
             |windows: &Windows, panel: &Panel| windows.over_panels(&panel.screen.name()) > 0;
         for panel in &mut surfaces.panels {
-            panel.unseen = hidden || (panel.layer != Layer::Top && covered(&self.windows, panel));
+            panel.unseen = hidden
+                || panel.hiding.is_away()
+                || (panel.layer != Layer::Top && covered(&self.windows, panel));
             let asks = panel.animates || panel.clock.is_kept();
             let suspended = panel.unseen && panel.mapped;
             if asks && suspended != panel.suspended {
@@ -268,14 +399,17 @@ impl Shell {
     }
 
     /// Where a popup of the panel of `root` may lie, from the corner the
-    /// popup is reckoned from: in what the panels leave of its screen.
+    /// popup is reckoned from: in what the panels leave of its screen, and
+    /// [`ROOM`] from a panel that is a bar.
     pub fn room_of_panel(
         &self,
         root: &WlSurface,
     ) -> Option<(Point<i32, Logical>, Rectangle<i32, Logical>)> {
         let panel = self.desktopd.surfaces.of(root)?;
         let area = self.windows.space.output_geometry(&panel.screen)?;
-        Some((panel.at(), self.windows.work_of(&(panel.screen.name(), area))))
+        let work = self.windows.work_of(&(panel.screen.name(), area));
+        // The popup slides back with its panel.
+        Some((panel.at(), panel.leaves(work)))
     }
 
     /// Tells desktopd the zoom and the turn `surface` is to be drawn for,

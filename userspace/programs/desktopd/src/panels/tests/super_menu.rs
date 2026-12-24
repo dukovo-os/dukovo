@@ -129,7 +129,7 @@ fn enter_opens_what_is_chosen_and_closes_the_menu() {
     stage.asked();
     stage.app.press("Down Down Right Enter");
     assert_eq!(stage.launched(), [launch("web")]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn escape_clears_the_search_first_and_closes_second() {
     assert_eq!(typed(&mut stage), "");
     stage.app.expect(Role::ListItem, "Terminal");
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -233,6 +233,7 @@ fn a_new_app_is_said_to_be_new_and_a_recent_one_when_it_was_open() {
     stage.app.run(DeskCommand::Open {
         app: "web".into(),
         task: None,
+        folder: None,
         how: How::Person,
         typed: String::new(),
     });
@@ -295,4 +296,140 @@ fn the_persons_own_picture_shows_by_their_name() {
     stage.app.settle();
     stage.app.snapshot("super-menu-portrait");
     fs::remove_dir_all(picture.parent().unwrap()).unwrap();
+}
+
+/// Run is on, which is off as built, and the person is hidden.
+const PLACED: &str = r#"{"super_menu": {"show_person": false,
+    "places": {"added": ["run"]}}}"#;
+
+#[test]
+fn the_places_column_has_what_the_person_chose() {
+    pictures("super-menu-places", || Stage::with(PLACED), Stage::menu);
+}
+
+#[test]
+fn a_place_can_be_taken_out_and_the_menu_stays() {
+    let mut stage = opened();
+    stage.app.right_click(Role::ListItem, "Help");
+    stage.app.click(Role::MenuItem, "Remove from Super menu");
+    assert_eq!(stage.settings()["super_menu"]["places"]["hidden"], serde_json::json!(["help"]));
+    stage.app.expect_none(Role::ListItem, "Help");
+    stage.app.expect(Role::ListItem, "Settings");
+}
+
+#[test]
+fn a_place_dragged_onto_another_takes_its_place() {
+    let mut stage = opened();
+    stage.app.drag((Role::ListItem, "Help"), (Role::ListItem, "Settings"));
+    let order = stage.settings()["super_menu"]["places"]["order"].clone();
+    assert_eq!(order, serde_json::json!(["help", "settings", "run"]));
+}
+
+#[test]
+fn a_search_finds_a_page_of_settings_and_a_press_opens_it() {
+    pictures(
+        "search-settings",
+        || Stage::with(PINNED),
+        |stage| {
+            stage.menu();
+            stage.app.type_text("taskbar");
+        },
+    );
+    let mut stage = opened();
+    stage.app.type_text("taskbar");
+    stage.asked();
+    stage.app.press("Enter");
+    let asked = stage.asked();
+    assert!(
+        matches!(
+            &asked[..],
+            [ShellRequest::Launch { launcher, task, .. }]
+                if launcher == "settings" && task.as_deref() == Some("taskbar")
+        ),
+        "{asked:?}"
+    );
+}
+
+/// The list that "Edit this menu" makes of the menu of the taskbar.
+fn edit_taskbar_menu(stage: &mut Stage) {
+    stage.app.set_screen(0, 760, 1280, 760);
+    stage.app.right_click_at((700.0, 20.0));
+    stage.app.click(Role::MenuItem, "Edit this menu");
+    stage.app.settle();
+    stage.app.window(2);
+}
+
+#[test]
+fn edit_this_menu_lists_every_line_and_a_box_takes_one_out() {
+    pictures("edit-menu", || Stage::new(&[]), edit_taskbar_menu);
+    let mut stage = Stage::new(&[]);
+    edit_taskbar_menu(&mut stage);
+    stage.app.click(Role::CheckBox, "Show the desktop");
+    let hidden = stage.settings()["menus"]["hidden"].clone();
+    assert_eq!(hidden, serde_json::json!({ "taskbar": ["desktop"] }));
+    assert_eq!(stage.app.find(Role::CheckBox, "Show the desktop").description(), "hidden");
+    stage.app.click(Role::Button, "Put back");
+    assert_eq!(stage.settings()["menus"]["hidden"], serde_json::json!({}));
+    assert_eq!(stage.app.find(Role::CheckBox, "Show the desktop").description(), "shown");
+    stage.app.click(Role::Button, "Done");
+    assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn enter_presses_the_button_that_has_the_keyboard_in_edit_this_menu() {
+    let mut stage = Stage::new(&[]);
+    edit_taskbar_menu(&mut stage);
+    stage.app.click(Role::CheckBox, "Show the desktop");
+    stage.app.click(Role::CheckBox, "Lock the taskbar");
+    while !stage.app.find(Role::Button, "Put back").has_focus() {
+        stage.app.press("Tab");
+    }
+    stage.app.press("Enter");
+    assert_eq!(stage.settings()["menus"]["hidden"], serde_json::json!({}));
+    assert_eq!(stage.open(), 3, "the list stays");
+    // "Done" has the keyboard as the list opens. One desktop runs on a
+    // thread at a time.
+    drop(stage);
+    let mut stage = Stage::new(&[]);
+    edit_taskbar_menu(&mut stage);
+    stage.app.press("Enter");
+    assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn edit_this_menu_opens_where_the_menu_of_the_taskbar_was_opened() {
+    let aside = |open: fn(&mut Stage)| {
+        let mut stage = Stage::new(&APPS.map(|(id, ..)| id));
+        stage.app.set_screen(0, 760, 1280, 760);
+        open(&mut stage);
+        stage.app.click(Role::MenuItem, "Edit this menu");
+        stage.app.settle();
+        stage.app.window(2);
+        let (place, _) = stage.app.panel();
+        place.margin[3]
+    };
+    let empty = aside(|stage| stage.app.right_click_at((1000.0, 20.0)));
+    let app = aside(|stage| stage.app.right_click(Role::Button, "Web"));
+    let orb = aside(|stage| stage.app.right_click(Role::PopupButton, "Super menu"));
+    assert!(orb < 20, "over the Super button: {orb}");
+    assert!((150..600).contains(&app), "over the app's button: {app}");
+    assert!(empty > 800, "at the other end of the bar: {empty}");
+}
+
+#[test]
+fn the_empty_part_of_all_apps_alone_offers_to_add_a_program() {
+    let mut stage = opened();
+    stage.app.press("Shift+F10");
+    stage.app.expect_none(Role::MenuItem, "Add a program...");
+    stage.app.press("Escape");
+    stage.app.click(Role::Button, "All apps");
+    stage.app.press("Shift+F10");
+    stage.asked();
+    stage.app.click(Role::MenuItem, "Add a program...");
+    stage.app.settle();
+    let asked = stage.asked().into_iter().find_map(|request| match request {
+        ShellRequest::Launch { launcher, task, .. } => Some((launcher, task)),
+        _ => None,
+    });
+    assert_eq!(asked, Some(("settings".to_owned(), Some("added-by-you/new".to_owned()))));
 }

@@ -1044,7 +1044,7 @@ fn declared_notices(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The license and notice files at the top of a source tree, sorted.
-fn notice_files(dir: &Path) -> Vec<PathBuf> {
+pub fn notice_files(dir: &Path) -> Vec<PathBuf> {
     top_files(dir, NOTICE_PREFIXES)
 }
 

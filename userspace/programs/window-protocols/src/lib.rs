@@ -28,8 +28,10 @@ pub mod global_shortcuts;
 pub mod look;
 pub mod power;
 pub mod reader;
+pub mod screens;
 pub mod session;
 pub mod shell;
+pub mod taskbar;
 pub mod test_input;
 pub mod title_bar;
 pub mod typed;
@@ -52,6 +54,11 @@ pub static XDG_POPUP: Interface =
 /// held to its name alone.
 pub static WL_SURFACE: Interface =
     Interface { name: "wl_surface", version: 1, requests: &[], events: &[], c_ptr: None };
+
+/// The interface a request names a copy by, as [`XDG_TOPLEVEL`] is held
+/// to its name alone.
+pub static WL_DATA_SOURCE: Interface =
+    Interface { name: "wl_data_source", version: 1, requests: &[], events: &[], c_ptr: None };
 
 /// The interface an event names a screen by, as [`XDG_TOPLEVEL`] is
 /// held to its name alone.

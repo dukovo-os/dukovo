@@ -19,7 +19,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The command that opens a terminal.
@@ -59,20 +59,28 @@ fn command<S: AsRef<OsStr>>(
 /// Why `terminal` could not be started: not on the PATH, or the system
 /// has no room for another process or thread.
 pub fn start(socket: &Path) -> io::Result<()> {
-    start_program(&[PROGRAM], socket).map(|_| ())
+    start_program(&[PROGRAM], None, socket).map(|_| ())
 }
 
 /// Starts `words`, a program and its arguments, as a terminal is started, in
-/// the desktop that listens at `socket`. Returns its process.
+/// the desktop that listens at `socket`, and in `folder` if one is named.
+/// Returns its process.
 ///
 /// # Errors
 ///
-/// As [`start`].
-pub fn start_program<S: AsRef<OsStr>>(words: &[S], socket: &Path) -> io::Result<u32> {
+/// As [`start`], and when the person may not enter `folder`.
+pub fn start_program<S: AsRef<OsStr>>(
+    words: &[S],
+    folder: Option<&Path>,
+    socket: &Path,
+) -> io::Result<u32> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR");
     let Some(mut command) = command(words, socket, runtime.as_deref()) else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "the desktop's socket has no name"));
     };
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     let mut child = command.spawn()?;
     let process = child.id();
     std::thread::Builder::new().name("terminal".to_owned()).spawn(move || {
@@ -83,9 +91,38 @@ pub fn start_program<S: AsRef<OsStr>>(words: &[S], socket: &Path) -> io::Result<
     Ok(process)
 }
 
+/// `folder` for a program to start in, or the person's home where they may
+/// not enter it.
+pub fn folder_or_home(folder: &Path) -> PathBuf {
+    entered(folder, std::env::home_dir())
+}
+
+/// `folder`, or `home` where the person may not enter it, and the root where
+/// they have none.
+fn entered(folder: &Path, home: Option<PathBuf>) -> PathBuf {
+    let enters = |folder: &Path| folder.is_dir() && sysapi::fs::access(folder, libc::X_OK);
+    if enters(folder) {
+        return folder.to_owned();
+    }
+    home.filter(|home| enters(home)).unwrap_or_else(|| "/".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_starts_in_its_folder_or_at_home_where_that_cannot_be_entered() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let home = here.join("src");
+        let started_in = |folder: &Path, home: &Path| entered(folder, Some(home.to_owned()));
+        assert_eq!(started_in(here, &home), here);
+        for closed in [here.join("Cargo.toml"), here.join("nowhere")] {
+            assert_eq!(started_in(&closed, &home), home);
+            assert_eq!(started_in(&closed, &closed), Path::new("/"));
+        }
+        assert_eq!(entered(&here.join("nowhere"), None), Path::new("/"));
+    }
 
     fn environment(command: &Command, name: &str) -> Option<Option<String>> {
         let found = command.get_envs().find(|(key, _)| *key == OsStr::new(name));
@@ -126,7 +163,9 @@ mod tests {
         assert_eq!(command.get_program(), words[0]);
         assert_eq!(command.get_args().collect::<Vec<_>>(), words[1..]);
         assert!(super::command::<&str>(&[], socket, None).is_none());
-        assert!(start_program(&["/bin/true"], socket).unwrap() > 0);
-        assert!(start_program(&["/no/such/program"], socket).is_err());
+        assert!(start_program(&["/bin/true"], Some(Path::new("/")), socket).unwrap() > 0);
+        assert!(start_program(&["/no/such/program"], None, socket).is_err());
+        let nowhere = Path::new("/no/such/folder");
+        assert!(start_program(&["/bin/true"], Some(nowhere), socket).is_err());
     }
 }

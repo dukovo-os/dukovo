@@ -10,9 +10,9 @@
 //! keeps a table of where each window with a key last was (a
 //! [`Place`]): the screen, the corner and the size of its frame there,
 //! what of the screen it filled, its desktop, and whether it was
-//! minimized. A window that shows with a key the table has shows on
-//! that screen, at that corner and size, filling what it filled
-//! ([`crate::windows`]).
+//! minimized, kept on top or on all desktops. A window that shows with a
+//! key the table has shows on that screen, at that corner and size, filling
+//! what it filled ([`crate::windows`]).
 //!
 //! The table is a file among the person's own, written a second after
 //! the windows last changed, whole and beside the old one, which it
@@ -24,8 +24,12 @@
 //! zones meet. Such a server has the desktops as they were, and for
 //! [`AWAITED_NS`] from its start it awaits the windows that were open:
 //! one that shows again within them is put back on its desktop,
-//! minimized if it was. A desktop's first window server reads neither:
-//! a program the person starts shows where they are.
+//! minimized if it was. A desktop's first window server awaits none:
+//! a program the person starts shows where they are. It has the desktops
+//! as they were too, and a window of a program that the sign-in started
+//! shows on the one it was on, unless the person keeps no desktops
+//! (windowd.json(5), `windows.keep_desktops`). Nothing of them is in the
+//! file then.
 //!
 //! The protocol is spoken from the table of `window-protocols`, with
 //! no code written by a tool.
@@ -53,10 +57,17 @@ use window_protocols::session::{MANAGER, NAME_MOST, manager};
 use crate::session_protocol;
 use crate::shell::{Shell, app_of};
 use crate::windows::desks::{self, Desks, Row};
-use crate::windows::zones::{Fills, Level, Side, Splits, Zone};
+use crate::windows::zones::{Fills, Level, Place as Column, Side, Splits, Zone};
 
 /// The file the table is kept in, from the person's home folder.
 pub const FILE: &str = ".config/windowd-session.json";
+
+/// The file that says what a trial of the screens puts back, while one runs
+/// ([`Desktop::keep_trial`](crate::desktop::Desktop::keep_trial)), from the
+/// person's home folder. What it says is laid at the next start with no
+/// question, so it is in the folder of windowd's that an app with all of the
+/// person's files only reads (systools' `bundles::guarded`, ADR 1214).
+pub const TRIAL: &str = ".local/state/windowd/screens.json";
 
 /// How many windows' places are kept at the most. When there are more,
 /// those that changed longest ago are let go of.
@@ -104,6 +115,11 @@ pub struct Place {
     pub fills: Fills,
     /// Whether it was minimized.
     pub minimized: bool,
+    /// The number of the group of windows it was in, 0 for none.
+    pub group: u32,
+    /// Whether the person kept it on top, and had it on all desktops.
+    pub above: bool,
+    pub everywhere: bool,
 }
 
 /// The name a program gave a window, kept with the window.
@@ -119,7 +135,7 @@ pub fn key_of(window: &Window) -> Option<Key> {
 }
 
 /// What the file holds.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Table {
     /// Where each window was. The one that changed last is last.
     kept: Vec<(Key, Place)>,
@@ -129,10 +145,24 @@ struct Table {
     desks: Desks,
 }
 
+impl Table {
+    /// The same with every window on the first desktop, and with nothing of
+    /// the screens' desktops.
+    fn without_desks(&self) -> Table {
+        let mut table = Table { desks: Desks::default(), ..self.clone() };
+        table.kept.iter_mut().for_each(|(_, place)| place.desk = 0);
+        table
+    }
+}
+
 /// The table of the places, and the file it is kept in.
 #[derive(Debug, Default)]
 pub struct Places {
     table: Table,
+    /// Whether the desktops stay for the next sign-in, and whether they did
+    /// from the one before to this window server, a desktop's first.
+    desks_stay: bool,
+    desks_stayed: bool,
     /// The keys of the windows that were open when the window server
     /// before this one ended and have not shown since, and until when
     /// they are awaited. None in a desktop's first window server.
@@ -152,10 +182,14 @@ impl Places {
     ///
     /// `again_at` is the time on the monotonic clock, for a window
     /// server that is started again in its desktop: the windows that
-    /// were open are awaited from then, and the desktops are as the
-    /// file has them. A desktop's first window server takes neither
-    /// from the file, and writes it without them.
-    pub fn read(file: PathBuf, again_at: Option<u64>) -> (Places, Option<String>) {
+    /// were open are awaited from then. A desktop's first window server
+    /// awaits none, and writes the file without them. The desktops are as
+    /// the file has them if `desks_stay`, and else each screen has one.
+    pub fn read(
+        file: PathBuf,
+        again_at: Option<u64>,
+        desks_stay: bool,
+    ) -> (Places, Option<String>) {
         let (table, wrong) = match fs::read_to_string(&file) {
             Ok(text) => match table_of(&text) {
                 Ok(table) => (table, None),
@@ -164,7 +198,9 @@ impl Places {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (Table::default(), None),
             Err(error) => (Table::default(), Some(format!("{}: {error}", file.display()))),
         };
-        let mut places = Places { table, file: Some(file), ..Places::default() };
+        let desks_stayed = desks_stay && again_at.is_none();
+        let mut places =
+            Places { table, desks_stay, desks_stayed, file: Some(file), ..Places::default() };
         // No window is open under a window server that has just
         // started: those that were are awaited, or forgotten.
         let were_open = core::mem::take(&mut places.table.open);
@@ -172,12 +208,18 @@ impl Places {
             Some(now_ns) => {
                 (places.awaited, places.awaited_until) = (were_open, now_ns + AWAITED_NS);
             }
-            None => {
-                places.changed = !were_open.is_empty() || places.table.desks != Desks::default();
-                places.table.desks = Desks::default();
-            }
+            None => places.changed = !were_open.is_empty(),
+        }
+        if !desks_stay && places.table != places.table.without_desks() {
+            (places.table, places.changed) = (places.table.without_desks(), true);
         }
         (places, wrong)
+    }
+
+    /// The largest number of a group the table has, 0 with none: the
+    /// numbers above it are not used yet.
+    pub fn highest_group(&self) -> u32 {
+        self.table.kept.iter().map(|(_, place)| place.group).max().unwrap_or(0)
     }
 
     /// Where the window of `key` last was.
@@ -189,6 +231,20 @@ impl Places {
     /// window server before this one ended, and has not shown since.
     pub fn awaits(&self, key: &Key) -> bool {
         self.awaited.contains(key)
+    }
+
+    /// Whether the desktops are those the person had when they signed out: a
+    /// window that the sign-in brings belongs on the one it was on.
+    pub fn desks_stayed(&self) -> bool {
+        self.desks_stayed
+    }
+
+    /// The desktops, and which of them each window is on, are kept in the
+    /// file from now on if they `stay`, and else nothing of them is.
+    pub fn keep_desks(&mut self, stay: bool) {
+        if core::mem::replace(&mut self.desks_stay, stay) != stay {
+            (self.changed, self.since) = (true, Cell::new(None));
+        }
     }
 
     /// When the windows that are awaited are awaited no more, on the
@@ -291,7 +347,12 @@ impl Places {
             // A window that is awaited is open still, to a window
             // server that takes this one's place before it shows.
             let open = |key: &Key| self.table.open.contains(key) || self.awaited.contains(key);
-            new.write_all(text_of(&self.table, open).as_bytes())?;
+            let text = if self.desks_stay {
+                text_of(&self.table, open)
+            } else {
+                text_of(&self.table.without_desks(), open)
+            };
+            new.write_all(text.as_bytes())?;
             new.sync_all()
         });
         written.and_then(|()| fs::rename(&beside, file)).map_err(|err| said(&err))
@@ -299,13 +360,16 @@ impl Places {
 }
 
 /// The names of the zones in the file.
-const ZONES: [(&str, Zone); 6] = [
+const ZONES: [(&str, Zone); 9] = [
     ("left", Zone::Half(Side::Left)),
     ("right", Zone::Half(Side::Right)),
     ("left-upper", Zone::Quarter(Side::Left, Level::Upper)),
     ("left-lower", Zone::Quarter(Side::Left, Level::Lower)),
     ("right-upper", Zone::Quarter(Side::Right, Level::Upper)),
     ("right-lower", Zone::Quarter(Side::Right, Level::Lower)),
+    ("left-third", Zone::Third(Column::Left)),
+    ("middle-third", Zone::Third(Column::Middle)),
+    ("right-third", Zone::Third(Column::Right)),
 ];
 
 /// What a window fills as the file names it. A window that is full
@@ -345,14 +409,19 @@ fn text_of(table: &Table, open: impl Fn(&Key) -> bool) -> String {
             "frame": pair(place.frame),
             "fills": fills_name(place.fills),
             "minimized": place.minimized,
+            "group": place.group,
+            "on_top": place.above,
+            "all_desktops": place.everywhere,
             "open": open(key),
         })
     };
-    let screen = |(name, row): (&String, &Row)| json!({ "name": name, "desktops": row.count(), "shown": row.shown() });
+    let screen = |(name, row): (&String, &Row)| json!({ "name": name, "desktops": row.numbers(), "shown": row.shown() });
     let splits = |((screen, desk), splits): (&(String, usize), &Splits)| {
         let [across, left, right] = splits.shares();
+        let [first, second] = splits.columns();
         json!({
             "screen": screen, "desktop": desk, "across": across, "left": left, "right": right,
+            "first": first, "second": second,
         })
     };
     let root = json!({
@@ -390,7 +459,7 @@ fn table_of(text: &str) -> Result<Table, String> {
     };
     let splits = list("splits").iter().filter_map(splits_of).filter(on_row);
     let splits = splits.take(SCREENS_MOST * desks::MOST).collect();
-    Ok(Table { kept, open, desks: Desks { rows, splits } })
+    Ok(Table { kept, open, desks: Desks { rows, splits, ..Desks::default() } })
 }
 
 /// A whole number of the file's that is none below zero.
@@ -398,10 +467,18 @@ fn count_of(entry: &Value, name: &str) -> Option<usize> {
     usize::try_from(entry.get(name)?.as_u64()?).ok()
 }
 
-/// One screen's row of desktops in the file.
+/// One screen's row of desktops in the file: by their numbers, or how many
+/// there are from a windowd that gave them none.
 fn row_of(entry: &Value) -> Option<(String, Row)> {
     let name = entry.get("name")?.as_str().filter(|name| !name.is_empty())?;
-    let row = Row::of(count_of(entry, "desktops")?, count_of(entry, "shown")?)?;
+    let number = |number: &Value| u32::try_from(number.as_u64()?).ok();
+    let shown = count_of(entry, "shown")?;
+    let row = if let Some(numbers) = entry.get("desktops")?.as_array() {
+        let numbers = numbers.iter().take(desks::MOST + 1).map(number);
+        Row::numbered(&numbers.collect::<Option<Vec<u32>>>()?, shown)?
+    } else {
+        Row::of(count_of(entry, "desktops")?, shown)?
+    };
     Some((name.to_owned(), row))
 }
 
@@ -409,7 +486,11 @@ fn row_of(entry: &Value) -> Option<(String, Row)> {
 fn splits_of(entry: &Value) -> Option<((String, usize), Splits)> {
     let screen = entry.get("screen")?.as_str().filter(|name| !name.is_empty())?;
     let share = |name: &str| entry.get(name)?.as_i64();
-    let splits = Splits::of_shares([share("across")?, share("left")?, share("right")?])?;
+    let mut splits = Splits::of_shares([share("across")?, share("left")?, share("right")?])?;
+    // A file of a windowd that had no columns names none.
+    if entry.get("first").is_some() || entry.get("second").is_some() {
+        splits = splits.with_columns([share("first")?, share("second")?])?;
+    }
     Some(((screen.to_owned(), count_of(entry, "desktop")?), splits))
 }
 
@@ -429,6 +510,8 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
             _ => None,
         }
     };
+    // An older windowd wrote neither mark.
+    let flag = |name: &str| entry.get(name).map_or(Some(false), Value::as_bool);
     let key = Key { app: text("app")?, name: text("name")? };
     let named = !key.app.is_empty() && (1..=NAME_MOST).contains(&key.name.len());
     let place = Place {
@@ -439,6 +522,13 @@ fn entry_of(entry: &Value) -> Option<(Key, Place, bool)> {
         frame: pair("frame")?,
         fills: fills_named(entry.get("fills")?.as_str()?)?,
         minimized: entry.get("minimized")?.as_bool()?,
+        // A windowd that kept no groups wrote none.
+        group: match entry.get("group") {
+            Some(group) => u32::try_from(group.as_u64()?).ok()?,
+            None => 0,
+        },
+        above: flag("on_top")?,
+        everywhere: flag("all_desktops")?,
     };
     let open = match entry.get("open") {
         Some(open) => open.as_bool()?,
@@ -522,11 +612,12 @@ impl ObjectData<Shell> for Manager {
     }
 }
 
-/// The file the person's windows' places are kept in, if the
-/// environment says where their home folder is.
-pub fn personal() -> Option<PathBuf> {
+/// The files the person's windows' places ([`FILE`]) and the trial of
+/// their screens ([`TRIAL`]) are kept in, if the environment says where
+/// their home folder is.
+pub fn personal() -> Option<[PathBuf; 2]> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(Path::new(&home).join(FILE))
+    Some([FILE, TRIAL].map(|file| Path::new(&home).join(file)))
 }
 
 #[cfg(test)]
@@ -546,13 +637,46 @@ mod tests {
             frame: Some((322, 232)),
             fills,
             minimized: false,
+            group: 0,
+            above: false,
+            everywhere: false,
         }
+    }
+
+    #[test]
+    fn a_window_s_group_and_the_columns_are_kept_and_an_older_file_has_neither() {
+        let mut desks = Desks::default();
+        let columns = Splits::default().with_columns([16384, 49152]).unwrap();
+        desks.splits.insert(("One".to_owned(), 0), columns);
+        let third = Fills::Zone(Zone::Third(Column::Middle));
+        let grouped = Place { group: 3, ..place((0, 0), third) };
+        let kept = vec![(key("main"), grouped)];
+        let table = Table { kept, desks, ..Table::default() };
+        let read = table_of(&text_of(&table, |_| false)).unwrap();
+        assert_eq!(read.kept, table.kept);
+        assert_eq!(read.desks.splits, table.desks.splits);
+        let older = r#"{"windows": [{"app": "a", "name": "n", "screen": "One",
+            "screen_size": [800, 600], "desktop": 0, "at": null, "frame": null,
+            "fills": "left", "minimized": false}],
+            "splits": [{"screen": "One", "desktop": 0, "across": 20000, "left": 32768,
+            "right": 32768}]}"#;
+        let read = table_of(older).unwrap();
+        assert_eq!(read.kept[0].1.group, 0);
+        let splits = read.desks.splits[&("One".to_owned(), 0)];
+        assert_eq!(splits.columns(), Splits::default().columns());
     }
 
     #[test]
     fn the_table_reads_back_from_the_text_it_is_written_as() {
         let upper = Fills::Zone(Zone::Quarter(Side::Right, Level::Upper));
-        let never = Place { at: None, frame: None, minimized: true, ..place((0, 0), Fills::All) };
+        let never = Place {
+            at: None,
+            frame: None,
+            minimized: true,
+            above: true,
+            everywhere: true,
+            ..place((0, 0), Fills::All)
+        };
         let kept = vec![
             (key("main"), place((40, -3), Fills::Nothing)),
             (key("side"), place((7, 9), upper)),
@@ -638,6 +762,9 @@ mod tests {
             { "name": "Virtual-3", "desktops": 17, "shown": 0 },
             { "name": "", "desktops": 1, "shown": 0 },
             { "name": "Virtual-4", "desktops": -1, "shown": 0 },
+            { "name": "Virtual-5", "desktops": [4, 1], "shown": 1 },
+            { "name": "Virtual-6", "desktops": [4, 4], "shown": 1 },
+            { "name": "Virtual-7", "desktops": [4, -1], "shown": 1 },
             "a screen",
         ]);
         let split = |screen: &str, desktop: i64, across: i64| {
@@ -659,7 +786,8 @@ mod tests {
         ]);
         let desks = table_of(&root.to_string()).unwrap().desks;
         let rows: Vec<_> = desks.rows.iter().map(|(name, row)| (name.as_str(), *row)).collect();
-        assert_eq!(rows, [("Virtual-1", Row::of(2, 1).unwrap())]);
+        let numbered = Row::numbered(&[4, 1], 1).unwrap();
+        assert_eq!(rows, [("Virtual-1", Row::of(2, 1).unwrap()), ("Virtual-5", numbered)]);
         let splits: Vec<_> =
             desks.splits.keys().map(|(name, desk)| (name.as_str(), *desk)).collect();
         // A screen with no row has the one desktop.
@@ -747,13 +875,13 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("windowd-places-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let file = folder.join("home/.config/kept.json");
-        let (mut places, wrong) = Places::read(file.clone(), None);
+        let (mut places, wrong) = Places::read(file.clone(), None, true);
         assert_eq!((places.table.kept.len(), wrong), (0, None));
         let none = Desks::default();
         places.note(vec![(key("main"), Some(place((40, 60), Fills::All)))], &none);
         places.write().unwrap();
         assert_eq!(places.due(7), None);
-        let (again, wrong) = Places::read(file.clone(), None);
+        let (again, wrong) = Places::read(file.clone(), None, true);
         assert_eq!(wrong, None);
         assert_eq!(again.of(&key("main")), Some(&place((40, 60), Fills::All)));
         let beside: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().collect();
@@ -763,11 +891,11 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         // A file that is no table is said to be, and written over.
         fs::write(&file, "windows").unwrap();
-        let (mut spoiled, wrong) = Places::read(file.clone(), None);
+        let (mut spoiled, wrong) = Places::read(file.clone(), None, true);
         assert!(wrong.unwrap().contains("kept.json: not JSON"));
         spoiled.note(vec![(key("side"), Some(place((1, 1), Fills::Nothing)))], &none);
         spoiled.write().unwrap();
-        assert!(Places::read(file, None).0.of(&key("side")).is_some());
+        assert!(Places::read(file, None, true).0.of(&key("side")).is_some());
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -779,14 +907,14 @@ mod tests {
         let mut desks = Desks::default();
         desks.rows.insert("Virtual-1".to_owned(), Row::of(3, 2).unwrap());
         let at = |name: &str| (key(name), Some(place((1, 2), Fills::Nothing)));
-        let (mut first, _) = Places::read(file.clone(), None);
+        let (mut first, _) = Places::read(file.clone(), None, true);
         first.note(vec![at("main"), at("side"), at("log")], &desks);
         first.note(vec![at("main"), at("side")], &desks);
         first.write().unwrap();
 
         // Started again at 1000: the two that were open are awaited,
         // and the desktops are as they were.
-        let (mut again, wrong) = Places::read(file.clone(), Some(1000));
+        let (mut again, wrong) = Places::read(file.clone(), Some(1000), true);
         assert_eq!(wrong, None);
         assert_eq!(*again.desks(), desks);
         assert!(again.awaits(&key("main")) && again.awaits(&key("side")));
@@ -799,7 +927,7 @@ mod tests {
         again.note(vec![at("main")], &desks);
         assert!(!again.awaits(&key("main")) && again.awaits(&key("side")));
         again.write().unwrap();
-        let (third, _) = Places::read(file.clone(), Some(5000));
+        let (third, _) = Places::read(file.clone(), Some(5000), true);
         assert!(third.awaits(&key("main")) && third.awaits(&key("side")));
         // The time passes: the other is let go, which the file is
         // written for.
@@ -810,19 +938,57 @@ mod tests {
         assert_eq!(again.awaited_until(), None);
         assert!(again.due(7).is_some());
         again.write().unwrap();
-        let (fourth, _) = Places::read(file.clone(), Some(9000));
+        let (fourth, _) = Places::read(file.clone(), Some(9000), true);
         assert!(fourth.awaits(&key("main")) && !fourth.awaits(&key("side")));
 
-        // A desktop's first window server awaits nothing, has the one
-        // desktop on every screen, and writes the file so.
-        let (mut first, _) = Places::read(file.clone(), None);
+        // A desktop's first window server awaits nothing, and writes the file
+        // so. It has the desktops as they were.
+        let (mut first, _) = Places::read(file.clone(), None, true);
         assert!(!first.awaits(&key("main")));
-        assert_eq!((first.awaited_until(), first.desks()), (None, &Desks::default()));
+        assert_eq!((first.awaited_until(), first.desks()), (None, &desks));
+        assert!(first.desks_stayed() && !again.desks_stayed());
         assert!(first.of(&key("main")).is_some());
         assert!(first.due(7).is_some());
         first.write().unwrap();
-        let (after, _) = Places::read(file, Some(1000));
-        assert_eq!((after.awaited_until(), after.desks()), (None, &Desks::default()));
+        let (after, _) = Places::read(file, Some(1000), true);
+        assert_eq!((after.awaited_until(), after.desks()), (None, &desks));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn desktops_that_do_not_stay_are_in_no_file_and_every_window_is_on_the_first() {
+        let folder = std::env::temp_dir().join(format!("windowd-one-desk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let file = folder.join("kept.json");
+        let mut desks = Desks::default();
+        desks.rows.insert("Virtual-1".to_owned(), Row::of(3, 2).unwrap());
+        desks.splits.insert(("Virtual-1".to_owned(), 1), Splits::of_shares([20000; 3]).unwrap());
+        let main = || vec![(key("main"), Some(place((1, 2), Fills::Nothing)))];
+        let (mut places, _) = Places::read(file.clone(), None, true);
+        places.note(main(), &desks);
+        places.write().unwrap();
+        // The person lets go of them while the desktop runs: they are out of
+        // the file with the next writing, and the desktop still has them.
+        assert_eq!(places.due(7), None);
+        places.keep_desks(false);
+        assert!(places.due(7).is_some());
+        places.write().unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        let read = table_of(&text).unwrap();
+        assert_eq!((read.desks, read.kept[0].1.desk), (Desks::default(), 0));
+        assert_eq!((places.desks(), places.of(&key("main")).unwrap().desk), (&desks, 1));
+        // Kept again, they are there again.
+        places.keep_desks(true);
+        places.write().unwrap();
+        for again_at in [None, Some(5)] {
+            let (stayed, _) = Places::read(file.clone(), again_at, true);
+            assert_eq!((stayed.desks(), stayed.of(&key("main")).unwrap().desk), (&desks, 1));
+            // A file that still has them is written without.
+            let (gone, _) = Places::read(file.clone(), again_at, false);
+            assert!(!gone.desks_stayed() && gone.due(7).is_some());
+            assert_eq!(gone.desks(), &Desks::default());
+            assert_eq!(gone.of(&key("main")).unwrap().desk, 0);
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 }

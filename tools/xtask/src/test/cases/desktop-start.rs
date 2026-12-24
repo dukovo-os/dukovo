@@ -14,8 +14,8 @@
 //! people/alice, and not in the window server's. From that shell she can
 //! neither stop nor end desktopd, which is in the window server's.
 //!
-//! The game starts in the same way. Its button is the taskbar's second,
-//! beside the terminal's: Super+2 minimizes it and brings it back. The
+//! The game starts in the same way. Its button is the taskbar's third,
+//! beside the terminal's and Settings': Super+3 minimizes it and brings it back. The
 //! Super menu finds it again, and Shift+F10 has the line that uninstalls
 //! it. The dialog asks, Enter says yes, the game's window closes and
 //! bundled removes it for her; its data stays, as the dialog said.
@@ -37,7 +37,7 @@ use super::session_sign_in::{prepare, powers_off};
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-start",
-    about: "the desktop by the keyboard alone (ADRs 1200 to 1204, 1207, 1212): alice signs in at the screen, her window server starts desktopd and her session comes in front once the desktop is drawn; the Super menu finds the terminal by its first letters and starts it in her own domain, from which she can neither stop nor end desktopd; it starts a game she installed, whose button on the taskbar minimizes its window and brings it back with Super+2; the line of its menu that uninstalls it asks, closes its window and has bundled remove it, and its data stays; Shut down in the Super menu asks and turns the machine off",
+    about: "the desktop by the keyboard alone (ADRs 1200 to 1204, 1207, 1212): alice signs in at the screen, her window server starts desktopd and her session comes in front once the desktop is drawn; the Super menu finds the terminal by its first letters and starts it in her own domain, from which she can neither stop nor end desktopd; it starts a game she installed, whose button on the taskbar minimizes its window and brings it back with Super+3; the line of its menu that uninstalls it asks, closes its window and has bundled remove it, and its data stays; Shut down in the Super menu asks and turns the machine off",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -69,6 +69,13 @@ pub(super) fn prepare_untouched(vm: &mut Vm, case: &Case) -> Result<(), String> 
     vm.expect_screen(&["untouched 0"])
 }
 
+/// A whole first boot that does [`prepare_untouched`] and no more. Without
+/// the shutdown at its end the second boot may not find what it wrote.
+pub(super) fn boot_untouched(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    prepare_untouched(vm, case)?;
+    powers_off(vm)
+}
+
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
@@ -84,8 +91,17 @@ fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// Alice signs in at her tile, and her window server's desktopd draws the
 /// desktop: her session's number and desktopd's process.
 pub(super) fn alice_has_a_desktop(vm: &mut Vm) -> Result<(u64, u64), String> {
+    has_a_desktop(vm, alice_in_front)
+}
+
+/// Has alice sign in as `signs_in` does, and waits for her desktop: the
+/// numbers of her session and of her desktopd's process.
+pub(super) fn has_a_desktop(
+    vm: &mut Vm,
+    signs_in: fn(&mut Vm) -> Result<u64, String>,
+) -> Result<(u64, u64), String> {
     let from = vm.cursor;
-    let alice = alice_in_front(vm)?;
+    let alice = signs_in(vm)?;
     let front = std::mem::replace(&mut vm.cursor, from);
     let (desktopd, _) = drawn(vm, None)?;
     vm.cursor = vm.cursor.max(front);
@@ -161,9 +177,9 @@ fn by_keyboard(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 fn plays(vm: &mut Vm, alice: u64) -> Result<(), String> {
     start(vm, alice, "rubble")?;
     shown(vm, "the game's menu", rubble_menu)?;
-    vm.press(&["meta_l-2"])?;
+    vm.press(&["meta_l-3"])?;
     shown(vm, "the terminal, with the game minimized", |image| !rubble_menu(image))?;
-    vm.press(&["meta_l-2"])?;
+    vm.press(&["meta_l-3"])?;
     shown(vm, "the game's menu again", rubble_menu)
 }
 
@@ -172,7 +188,9 @@ fn uninstalls(vm: &mut Vm) -> Result<(), String> {
     search(vm, "rubble")?;
     vm.press(&["shift-f10"])?;
     std::thread::sleep(PANEL_SHOWS);
+    // The last line is "Edit this menu", and the one before it uninstalls.
     vm.press(&["end"])?;
+    vm.press(&["up"])?;
     vm.press(&["ret"])?;
     std::thread::sleep(PANEL_SHOWS);
     vm.press(&["ret"])?;

@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The pages. Each is one file with one [`Page`], and is in [`PAGES`], the
+//! one table from which come the tree, the path, what a search finds,
+//! `settings --list` and what "Put this page back" puts back.
+//!
+//! To write a page: a file here with `pub(super) const PAGE: Page`, whose
+//! rows are made by the functions of [`rows`](crate::rows); its words in
+//! `i18n/en-US/settings.ftl`; `mod` and its place in [`PAGES`] below; its
+//! line in settings(1); and the list for the desktop's search, which
+//! `settings --search-list` prints for `search.json`. The tests of this
+//! module hold it to all of that.
+
+use std::path::Path;
+
+use ::notifications::Change;
+use dukui::{Text, t};
+use serde_json::Value;
+
+use crate::key::Key;
+use crate::rows::Row;
+
+pub(crate) mod accessibility;
+mod added;
+mod clipboard;
+mod colors;
+mod date_time;
+mod desktop;
+mod display;
+mod keyboard;
+mod layouts;
+mod mouse;
+mod notifications;
+mod power;
+mod shortcuts;
+mod startup;
+mod super_menu;
+mod taskbar;
+mod wallpaper;
+
+/// Every page, in the order of the tree: those of a group together.
+pub const PAGES: &[Page] = &[
+    display::PAGE,
+    notifications::PAGE,
+    clipboard::PAGE,
+    power::PAGE,
+    wallpaper::PAGE,
+    colors::PAGE,
+    desktop::PAGE,
+    taskbar::PAGE,
+    super_menu::PAGE,
+    layouts::PAGE,
+    mouse::PAGE,
+    keyboard::PAGE,
+    shortcuts::PAGE,
+    startup::PAGE,
+    added::PAGE,
+    date_time::PAGE,
+    accessibility::PAGE,
+];
+
+/// What the pages are grouped by in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// The screens, what the system says, and when it rests.
+    System,
+    /// What the desktop looks like.
+    Personalize,
+    /// What the person moves and types with.
+    Devices,
+    /// The programs.
+    Apps,
+    /// The clock and the calendar, a page of its own.
+    DateAndTime,
+    /// Seeing, hearing and moving with less, a page of its own.
+    Accessibility,
+}
+
+impl Group {
+    /// The groups, in the order of the tree. One without a page does not
+    /// show.
+    pub const ALL: [Group; 6] = [
+        Group::System,
+        Group::Personalize,
+        Group::Devices,
+        Group::Apps,
+        Group::DateAndTime,
+        Group::Accessibility,
+    ];
+
+    /// Its name in the tree and the path.
+    #[must_use]
+    pub fn title(self) -> Text {
+        match self {
+            Group::System => t!("group-system"),
+            Group::Personalize => t!("group-personalize"),
+            Group::Devices => t!("group-devices"),
+            Group::Apps => t!("group-apps"),
+            Group::DateAndTime => t!("group-date-and-time"),
+            Group::Accessibility => t!("group-accessibility"),
+        }
+    }
+
+    /// The name of its icon.
+    #[must_use]
+    pub fn icon(self) -> &'static str {
+        match self {
+            Group::System => "computer",
+            Group::Personalize => "image-x-generic",
+            Group::Devices => "input-mouse",
+            Group::Apps => "software-store",
+            Group::DateAndTime => "clock",
+            Group::Accessibility => "accessibility",
+        }
+    }
+
+    /// Whether it is one page, which stands in the tree by itself.
+    #[must_use]
+    pub fn is_page(self) -> bool {
+        matches!(self, Group::DateAndTime | Group::Accessibility)
+    }
+}
+
+/// What [`Page::stays`] is.
+pub type Stays = fn(Key, &Value, &Value, Option<&[String]>) -> Option<Value>;
+
+/// A page.
+#[derive(Clone, Copy)]
+pub struct Page {
+    /// What `settings PAGE` names it by.
+    pub id: &'static str,
+    /// Its group in the tree.
+    pub group: Group,
+    /// Its name.
+    pub title: fn() -> Text,
+    /// What else finds it, with spaces between: what others call it, and
+    /// what is on it.
+    pub words: fn() -> Text,
+    /// Its rows, from the top.
+    pub rows: fn() -> Vec<Row>,
+    /// Keys that the person made something with on the desktop, such as
+    /// pins. Putting the page back leaves them, unless a box is ticked.
+    pub pins: &'static [Key],
+    /// What a key is to have where the person's value holds something they
+    /// made themselves, which putting the page back leaves: given the key
+    /// as built and the person's value, in that order, and the names of the
+    /// screens that are plugged in, if they are known. None where nothing of
+    /// theirs is in it.
+    pub stays: Stays,
+    /// What of the page no settings file holds, which putting it back puts
+    /// back too.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// What of a page another program keeps.
+#[derive(Clone, Copy)]
+pub struct Elsewhere {
+    /// The words of the box that has what the person made put back too.
+    pub too: fn() -> Text,
+    /// Puts it back through the socket given, with what the person made if
+    /// the box is ticked, and gives what undoes it.
+    pub put_back: fn(&Path, bool) -> Result<Vec<Change>, Text>,
+    /// Makes those changes.
+    pub undo: fn(&Path, Vec<Change>) -> Result<(), Text>,
+}
+
+impl Page {
+    /// What a page has that says nothing else of it: for
+    /// `Page { id: .., .., ..Page::PLAIN }`.
+    pub const PLAIN: Page = Page {
+        id: "",
+        group: Group::System,
+        title: || Text::verbatim(""),
+        words: || Text::verbatim(""),
+        rows: Vec::new,
+        pins: &[],
+        stays: |_, _, _, _| None,
+        elsewhere: None,
+    };
+
+    /// The page that `settings id` opens.
+    #[must_use]
+    pub fn named(id: &str) -> Option<&'static Page> {
+        PAGES.iter().find(|page| page.id == id)
+    }
+
+    /// The keys whose home this page is: those of its rows that no page
+    /// before it has. Putting the page back puts these back.
+    #[must_use]
+    pub fn home_keys(&self) -> Vec<Key> {
+        let before = PAGES.iter().take_while(|page| page.id != self.id);
+        let theirs: Vec<Key> = before.flat_map(Page::keys).collect();
+        self.keys().into_iter().filter(|key| !theirs.contains(key)).collect()
+    }
+
+    /// The keys that its rows change.
+    #[must_use]
+    pub fn keys(&self) -> Vec<Key> {
+        (self.rows)().iter().flat_map(Row::keys).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

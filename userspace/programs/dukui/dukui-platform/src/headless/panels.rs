@@ -10,13 +10,20 @@
 //! once. What windowd would tell of the session, the windows and the keys, a
 //! test pushes ([`Headless::tell_desktop`]); what the app asks for is kept
 //! ([`Headless::take_asked`]) and nothing comes of it, so a test answers as
-//! it likes. What only the person may ask for is refused as on windowd when
+//! it likes. Only what it reads of a copy comes to it, from what the test
+//! gave ([`Headless::set_copied`]). What only the person may ask for is refused as on windowd when
 //! the app does not say that it is asked for them, and when what they last
 //! did was asked something for already.
 
+use std::collections::BTreeMap;
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+
 use super::{Headless, refused};
+use crate::clipboard::serve;
 use crate::shell::{
-    Panel, PanelKeyboard, PanelPlace, Screen, ScreenId, ShellEvent, ShellRequest, check_place, edge,
+    PICTURES_MOST, Panel, PanelKeyboard, PanelManner, PanelPlace, PictureOf, Pictured, Screen,
+    ScreenId, ShellEvent, ShellRequest, check_place, edge,
 };
 use crate::{
     Area, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId, WindowState,
@@ -42,9 +49,25 @@ pub(super) struct Desk {
     asked: Vec<(ShellRequest, bool)>,
     /// What the last that the person did was asked for.
     bought: Option<Bought>,
+    /// What the last copy is written as, by the bits of
+    /// [`copied`](crate::shell::copied).
+    copied: Vec<(u32, Arc<[u8]>)>,
+    /// The windows there are, as the test last told them.
+    windows: Vec<u64>,
+    /// The pictures of windows and desktops on each panel.
+    pictures: BTreeMap<WindowId, Vec<Pictured>>,
 }
 
 impl Desk {
+    /// Writes what the last copy is as `kind` into `pipe`, or nothing, and
+    /// closes it.
+    fn write_copy(&self, kind: u32, pipe: &OwnedFd) -> Result<(), PlatformError> {
+        let bytes = self.copied.iter().find(|(of, _)| *of == kind);
+        let bytes = bytes.map_or_else(Arc::default, |(_, bytes)| Arc::clone(bytes));
+        serve(pipe.try_clone()?, bytes)?;
+        Ok(())
+    }
+
     /// Refuses a second request of one act of the person's, as windowd
     /// does.
     fn buy(&mut self, request: &ShellRequest) -> Result<(), PlatformError> {
@@ -114,11 +137,49 @@ impl Headless {
         self.push(Event::Shell(event));
     }
 
+    /// Has the last copy be written as each of `parts` when the app reads
+    /// it, by the bits of [`copied`](crate::shell::copied).
+    pub fn set_copied(&mut self, parts: Vec<(u32, Arc<[u8]>)>) {
+        if let Some(desk) = &mut self.desk {
+            desk.copied = parts;
+        }
+    }
+
     /// Notes that the app is told `event`.
     pub(super) fn note_act(&mut self, event: &Event) {
-        if let Some(desk) = self.desk.as_mut().filter(|_| is_an_act(event)) {
+        let Some(desk) = &mut self.desk else { return };
+        if is_an_act(event) {
             desk.bought = None;
         }
+        if let Event::Shell(ShellEvent::Windows(list)) = event {
+            desk.windows = list.windows.iter().map(|window| window.id).collect();
+        }
+    }
+
+    /// Has the panel `window` show `pictures`: as on windowd, no more than
+    /// a surface has, and none of a window that is gone.
+    pub(super) fn put_pictures(
+        &mut self,
+        window: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        if !matches!(self.window_mut(window)?.role, Role::Panel(_)) {
+            return Err(PlatformError::Lacks("pictures on a window"));
+        }
+        let desk = self.desk.as_mut().ok_or(PlatformError::Lacks("dukovo_shell_manager_v1"))?;
+        let there = |pictured: &&Pictured| match pictured.of {
+            PictureOf::Window(id) => desk.windows.contains(&id),
+            PictureOf::Desktop(_) => true,
+        };
+        let kept = pictures.iter().take(PICTURES_MOST).filter(there).copied().collect();
+        desk.pictures.insert(window, kept);
+        Ok(())
+    }
+
+    /// The pictures of windows and desktops that the panel `window` shows.
+    pub fn pictures(&self, window: WindowId) -> &[Pictured] {
+        let of = self.desk.as_ref().and_then(|desk| desk.pictures.get(&window));
+        of.map_or(&[], Vec::as_slice)
     }
 
     /// What the app asked for since this was last taken, in order, and
@@ -211,7 +272,32 @@ impl Headless {
         Ok(())
     }
 
-    /// Keeps `request`, which is for the person if `by_person`.
+    /// Has the panel `window` be as `manner` says.
+    pub(super) fn manner_is(
+        &mut self,
+        window: WindowId,
+        manner: PanelManner,
+    ) -> Result<(), PlatformError> {
+        let screenless = self.windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))?;
+        if !matches!(screenless.role, Role::Panel(_)) {
+            return Err(PlatformError::Lacks("a panel's manner for a window"));
+        }
+        screenless.manner = manner;
+        Ok(())
+    }
+
+    /// Where the panel `window` was last told to lie, and how it is.
+    #[must_use]
+    pub fn panel(&self, window: WindowId) -> Option<(PanelPlace, PanelManner)> {
+        let screenless = self.windows.get(&window)?;
+        match &screenless.role {
+            Role::Panel(panel) => Some((panel.place, screenless.manner)),
+            _ => None,
+        }
+    }
+
+    /// Keeps `request`, which is for the person if `by_person`. The read of a
+    /// copy is answered instead: a pipe that was kept would never end.
     pub(super) fn asked(
         &mut self,
         request: &ShellRequest,
@@ -220,6 +306,9 @@ impl Headless {
         let desk = self.desk.as_mut().ok_or(PlatformError::Lacks("dukovo_shell_manager_v1"))?;
         request.check(by_person)?;
         desk.buy(request)?;
+        if let ShellRequest::ReadCopy { kind, into, .. } = request {
+            return desk.write_copy(*kind, into);
+        }
         desk.asked.push((request.clone(), by_person));
         Ok(())
     }
@@ -313,7 +402,7 @@ fn along(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Backdrop, LENGTH_MOST, Layer, ShellKey, ShellKeyKind};
+    use crate::shell::{Backdrop, LENGTH_MOST, Layer, ShellKey, ShellKeyKind, ShellKeyPhase};
     use crate::{Claim, Edge, Placement, Platform, WindowOptions};
 
     fn screen(number: u32, x: i32, scale: u32) -> Screen {
@@ -341,6 +430,7 @@ mod tests {
             keyboard: PanelKeyboard::OnDemand,
             backdrop: Backdrop::None,
             dismiss: true,
+            lent: false,
         }
     }
 
@@ -511,7 +601,12 @@ mod tests {
     #[test]
     fn one_act_of_the_persons_is_asked_one_thing_or_to_close_windows() {
         let mut platform = Headless::desktop(vec![screen(3, 0, 1)]);
-        let key = ShellKey { kind: ShellKeyKind::App, number: 1, screen: ScreenId(3) };
+        let key = ShellKey {
+            kind: ShellKeyKind::App,
+            phase: ShellKeyPhase::Pressed,
+            number: 1,
+            screen: ScreenId(3),
+        };
         let asks = |platform: &mut Headless, request| platform.ask_shell(&request, true).is_ok();
         for (first, then) in [
             (ShellRequest::Activate(1), [false, false, true]),

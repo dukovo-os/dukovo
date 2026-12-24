@@ -30,7 +30,7 @@ pub use crate::clipboard::{DataKind, OwnKind};
 use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
-use crate::layout::{Point, Rect};
+use crate::layout::{Axis, Point, Rect};
 use crate::{CommandArg, Commands, Component, FileRef, Uses};
 
 /// What a drop does with what is dragged.
@@ -82,6 +82,14 @@ impl DragData {
             count: None,
             on_done: None,
         }
+    }
+
+    /// Nothing: a press that would carry it never becomes a drag. A
+    /// `.drag` method gives it for a press on a part that is not to be
+    /// dragged, as the empty ground of something that has things on it.
+    #[must_use]
+    pub fn nothing() -> DragData {
+        DragData::of(None)
     }
 
     /// Plain text.
@@ -607,6 +615,11 @@ pub(crate) struct Dragging {
     /// What a rest of the pointer over the element sends while a drag is
     /// over it.
     pub(crate) spring: Option<SpringSpec>,
+    /// The way that a press has to move more along than along the other for
+    /// the drag to start, if it is not to start along both.
+    pub(crate) only: Option<Axis>,
+    /// Whether nothing is outlined while a drop would go to the element.
+    pub(crate) unmarked: bool,
 }
 
 /// The command `.spring_loaded`'s `make` builds.

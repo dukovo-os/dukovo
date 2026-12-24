@@ -1,0 +1,58 @@
+//! A command for the terminal: it greets whom it is given.
+
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+const NAME: &str = env!("CARGO_PKG_NAME");
+
+/// What the command says for `arguments`, or why it cannot.
+fn greeting(arguments: &[String]) -> Result<String, String> {
+    let mut loud = false;
+    let mut names = Vec::new();
+    for argument in arguments {
+        match argument.as_str() {
+            "-h" | "--help" => return Ok(format!("Usage: {NAME} [--loud] NAME...")),
+            "--loud" => loud = true,
+            option if option.starts_with('-') => return Err(format!("there is no option {option}")),
+            name => names.push(name),
+        }
+    }
+    if names.is_empty() {
+        return Err("say whom to greet".to_string());
+    }
+    let greeting = format!("Hello, {}!", names.join(" and "));
+    Ok(if loud { greeting.to_uppercase() } else { greeting })
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> =
+        std::env::args_os().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
+    match greeting(&arguments) {
+        Ok(said) => {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{NAME}: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(words: &[&str]) -> Result<String, String> {
+        greeting(&words.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn everyone_named_is_greeted() {
+        assert_eq!(said(&["Ada", "Alan"]).unwrap(), "Hello, Ada and Alan!");
+        assert_eq!(said(&["--loud", "Ada"]).unwrap(), "HELLO, ADA!");
+        assert!(said(&[]).is_err());
+        assert!(said(&["--quiet", "Ada"]).is_err());
+    }
+}

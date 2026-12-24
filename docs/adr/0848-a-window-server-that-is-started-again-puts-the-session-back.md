@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0848. A window server that is started again puts the session back
 
-- Status: Accepted
+- Status: Accepted; the file keeps each window's group too since [1216](1216-windows-snapped-side-by-side-are-a-group-in-six-layouts.md)
 - Date: 2026-11-28
 
 ## Context
@@ -33,7 +33,7 @@ long ago the file was written.
 
 - **The keeper says which case it is.** A window server started with
   `--again` (ADR 0847) puts the session back. A desktop's first
-  window server does not, and reads the file as before.
+  window server does not, and awaits no window.
 - **The file keeps what a session is made of.** Beside each window's
   place: its desktop, whether it was minimized, and whether it was
   open (`open`). For each screen, how many desktops its row has and
@@ -41,7 +41,10 @@ long ago the file was written.
   where its zones meet (`splits`).
 - **The rows and the splits are read at the start**, before any
   window shows, for the screens that are there. The rows of at most
-  64 screens are read.
+  64 screens are read. A desktop's first window server reads them too
+  (amended 2026-12-24), so that the desktops and the layout groups are
+  there at the next sign-in; with `windows.keep_desktops` off, neither
+  of the two does.
 - **The windows that were open are awaited for 30 seconds.** One of
   them that shows within that time is put back: on its desktop, at
   its place and size, filling what it filled, minimized if it was. It

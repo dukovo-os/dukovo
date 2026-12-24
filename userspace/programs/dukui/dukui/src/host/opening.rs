@@ -21,12 +21,14 @@ use dukui_platform::{Claim, Platform, PlatformError};
 use super::AppHost;
 use super::saving::Saving;
 use super::windows::{Opening, or_logged};
+use crate::Origin;
 use crate::command::AnyCommand;
 use crate::component::Component;
 use crate::ids::{Address, InstanceId};
 use crate::launch::Request;
 use crate::launch::single::Serving;
 use crate::log;
+use crate::notification::NotificationEvent;
 use crate::opened::Opened;
 use crate::restore::Restorer;
 use crate::window::{MakeRoot, Window, WindowId as PublicId, WindowSpec};
@@ -91,7 +93,14 @@ pub(crate) struct Opens {
     file: Option<Box<dyn Fn(FileRef) -> MadeWindow>>,
     /// Makes a command of the rest (`App::on_open`).
     command: Option<Box<MakeCommand>>,
+    /// Makes a command of what became of a notification
+    /// (`App::on_notification`).
+    pub(super) notified: Option<Box<MakeNotified>>,
 }
+
+/// Makes the command that says what became of a notification, and gives the
+/// type of its group.
+type MakeNotified = dyn Fn(NotificationEvent) -> (TypeId, Box<dyn AnyCommand>);
 
 /// Makes the command that says what the app was opened with, and gives the
 /// type of its group.
@@ -103,6 +112,13 @@ impl Opens {
         open: impl Fn(FileRef) -> Window<C> + 'static,
     ) {
         self.file = Some(Box::new(move |file| MadeWindow::of(open(file))));
+    }
+
+    pub(crate) fn notified_with<G: Commands>(
+        &mut self,
+        make: impl Fn(NotificationEvent) -> G + 'static,
+    ) {
+        self.notified = Some(Box::new(move |event| (TypeId::of::<G>(), Box::new(make(event)))));
     }
 
     pub(crate) fn command_with<G: Commands>(&mut self, make: impl Fn(Opened) -> G + 'static) {
@@ -274,6 +290,20 @@ impl<P: Platform> AppHost<P> {
             return None;
         };
         let (group, command) = make(request.opened);
+        self.send_made(group, command, request.by, "`App::on_open`")
+    }
+
+    /// Sends `command` of the group `group`, which `what` made, to who runs
+    /// that group, opening the app's first window if none does. Returns the
+    /// window it went to, or for a model's command the one the person used
+    /// last.
+    pub(super) fn send_made(
+        &mut self,
+        group: TypeId,
+        command: Box<dyn AnyCommand>,
+        by: Origin,
+        what: &str,
+    ) -> Option<PublicId> {
         let mut to = self.receiver(group);
         if to.is_none() {
             or_logged(self.open_own(|own| Some(&own.first), Some(Claim::Nobody)));
@@ -281,13 +311,13 @@ impl<P: Platform> AppHost<P> {
         }
         let Some(to) = to else {
             log::bug(format_args!(
-                "`App::on_open` makes a {}, which neither the app's first window nor a model of \
-                 the app runs",
+                "{what} makes a {}, which neither the app's first window nor a model of the app \
+                 runs",
                 command.group_name()
             ));
             return None;
         };
-        self.app.runtime.send_opened(to, command, request.by);
+        self.app.runtime.send_opened(to, command, by);
         let window = match to {
             Address::Instance(root) => self.windows.iter().position(|window| window.root == root),
             Address::Model(_) => self.used_last(),

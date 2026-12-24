@@ -504,6 +504,7 @@ impl Watch {
                     acting: None,
                     lit,
                     pressed: None,
+                    kept: false,
                 };
                 self.frame(screen, rect, shape, &look)?;
                 self.windows.insert(title.clone(), (*rect, *maximized));

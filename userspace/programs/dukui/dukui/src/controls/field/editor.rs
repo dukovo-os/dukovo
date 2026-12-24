@@ -34,8 +34,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use dukui_render::geometry::{Rect, Size};
-use dukui_text::TextStyle;
 use dukui_text::edit::{Change, ChangeKind, Changes};
+use dukui_text::{TextAlign, TextStyle};
 
 use super::frame::{NATURAL_WIDTH, PAD_X, PAD_Y, ink, paint_box, text_box};
 use super::input::{Input, Outcome, Rules};
@@ -414,7 +414,7 @@ impl AnyWidget for EditorWidget {
         ));
         self.size = size;
         let view = text_box(size, PAD_X, PAD_X, line);
-        self.input.lay_out(cx, &self.work, view, true);
+        self.input.lay_out(cx, &self.work, view, true, TextAlign::Start);
         size
     }
 

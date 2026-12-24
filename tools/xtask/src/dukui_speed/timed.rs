@@ -71,14 +71,14 @@ pub fn command(ctx: &Ctx, profile: Profile, rows: &[String], summary: Option<&st
     let mut said = Vec::new();
     for screen in &SCREENS {
         step(&format!("Timing DukUI's rows at {} (minutes)", screen.title));
-        let guest = Guest {
+        let guest = |rows: &[String]| Guest {
             name: screen.name,
             cmdline: cmdline(&screen.words(rows)),
             cpus: CPUS,
             kvm: true,
             devices: screen_devices(screen.width, screen.height).into(),
         };
-        said.push((screen.title, Said::read(&speed.boot(ctx, &guest)?)));
+        said.push((screen.title, Said::read(&speed.boot(ctx, rows, &guest)?)));
     }
     let report = report(&said);
     let path = speed.dir.join("dukui-timed.md");

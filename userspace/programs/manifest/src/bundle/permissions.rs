@@ -93,7 +93,14 @@ pub const LIST: &[Permission] = &[
     defined("files.folder", "Use these folders of yours", FirstUse, PersonalFolders),
     defined("files.volumes", "Use drives you plug in", FirstUse, Nothing),
     defined("files.shared", "Use these folders of /shared", FirstUse, SharedFolders),
-    defined("files.home", "Use all of your files", Warning, Nothing),
+    // The start-up files of the shell are among them. What the desktop itself
+    // starts is not: the app only reads that (ADR 1214).
+    defined(
+        "files.home",
+        "Use all of your files, and can change what starts with your terminal",
+        Warning,
+        Nothing,
+    ),
     defined("files.app-data", "Read these other apps' private data", Warning, Apps),
     // An app reaches its own keyring entries with no permission (ADR 0396).
     defined(
@@ -126,6 +133,12 @@ pub const LIST: &[Permission] = &[
     ),
     defined("start-at-login", "Start when you sign in", AtInstall, Nothing),
     defined("notifications", "Show notifications", Always, Nothing),
+    defined(
+        "notifications.critical",
+        "Show urgent notifications that come through do not disturb",
+        AtInstall,
+        Nothing,
+    ),
     defined("display", "Show windows", AtInstall, Nothing),
     defined("clipboard.read", "Read the clipboard while not in front", FirstUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),

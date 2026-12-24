@@ -1,0 +1,26 @@
+format = 1
+prefix = "pictures"
+
+[commands.open]
+standard = "Open"
+description = "Chooses a picture to show."
+
+[commands.zoom-in]
+standard = "ZoomIn"
+description = "Shows the picture larger."
+
+[commands.zoom-out]
+standard = "ZoomOut"
+description = "Shows the picture smaller."
+
+[commands.zoom-reset]
+standard = "ZoomReset"
+description = "Shows the picture at its own size."
+
+[internal.chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.loaded]
+args = [{ name = "value", type = "native" }]
+value = "value"

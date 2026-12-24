@@ -16,6 +16,7 @@
 //! read again every [`POLL_EVERY`], which also brings the time left up to
 //! date.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -127,6 +128,104 @@ impl Volume {
     pub fn words(&self) -> Text {
         if self.muted { t!("volume-muted") } else { t!("volume", percent = self.percent) }
     }
+}
+
+/// A card of the network, or a tunnel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// What the kernel calls it.
+    pub name: String,
+    /// Whether it is a WireGuard tunnel, the only kind there is.
+    pub tunnel: bool,
+    /// Whether its link is up.
+    pub up: bool,
+    /// The address others reach the machine by over it.
+    pub address: Option<IpAddr>,
+}
+
+/// The cards and tunnels of `folder`, the kernel's `/kernel/class/net`, as
+/// the kernel numbers them, without the loopback.
+#[must_use]
+pub fn cards(folder: &Path) -> Vec<Card> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let mut found: Vec<(u32, Card)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let at = entry.path();
+            // 772 is the loopback.
+            if text(&at, "type") == "772" || name.chars().any(char::is_control) {
+                return None;
+            }
+            let tunnel = text(&at, "link").starts_with("tunnel");
+            let up = text(&at, "carrier") == "1";
+            let address = address(&at).filter(|_| up);
+            Some((text(&at, "ifindex").parse().ok()?, Card { name, tunnel, up, address }))
+        })
+        .take(CARDS_MOST)
+        .collect();
+    found.sort_by_key(|(index, _)| *index);
+    found.into_iter().map(|(_, card)| card).collect()
+}
+
+/// The most processes counted, more than a desktop runs.
+const PROCESSES_MOST: usize = 4096;
+
+/// What each process, by its number, has cost so far, with its name.
+pub type Costs = BTreeMap<u64, (String, u64)>;
+
+/// The processor time a wake-up counts as, in nanoseconds, as `power usage`
+/// counts it (power(8), ADR 1186).
+const WAKE_NS: u64 = 100_000;
+
+/// What the processes in `folder`, the kernel's `/processes`, have cost so
+/// far, but for this one.
+#[must_use]
+pub fn costs(folder: &Path) -> Costs {
+    let Ok(entries) = fs::read_dir(folder) else { return Costs::new() };
+    let numbers = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
+        .filter(|&number| number != u64::from(std::process::id()));
+    numbers
+        .take(PROCESSES_MOST)
+        .filter_map(|number| {
+            let status = text(&folder.join(number.to_string()), "status");
+            let value = |key: &str| {
+                status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
+            };
+            let number_of = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let name = value("name")?.replace("\\040", " ");
+            let name = name.chars().filter(|c| !c.is_control()).take(32).collect();
+            let cost = number_of("user_ns")
+                .saturating_add(number_of("system_ns"))
+                .saturating_add(number_of("voluntary_switches").saturating_mul(WAKE_NS));
+            Some((number, (name, cost)))
+        })
+        .collect()
+}
+
+/// The three programs that cost the most from `before` to `after`, each with
+/// its share of what all cost, in percent.
+#[must_use]
+pub fn uses(before: &Costs, after: &Costs) -> Vec<(String, u8)> {
+    let mut programs: BTreeMap<&str, u64> = BTreeMap::new();
+    for (number, (name, cost)) in after {
+        let was = before.get(number).map_or(0, |(_, cost)| *cost);
+        *programs.entry(name).or_default() += cost.saturating_sub(was);
+    }
+    let all: u64 = programs.values().sum();
+    let mut programs: Vec<_> = programs.into_iter().collect();
+    programs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    programs
+        .into_iter()
+        .take(3)
+        .map(|(name, cost)| {
+            let share = (cost.saturating_mul(100) + all / 2).checked_div(all).unwrap_or(0);
+            (name.to_owned(), u8::try_from(share).unwrap_or(100))
+        })
+        .filter(|(_, share)| *share > 0)
+        .collect()
 }
 
 /// The machine's state, each part none where the machine has none.
@@ -277,6 +376,33 @@ mod tests {
     fn card(sources: &Sources, name: &str, index: &str, carrier: &str, ipv4: &str) {
         let files = [("ifindex", index), ("type", "1"), ("carrier", carrier), ("ipv4", ipv4)];
         write(&sources.cards.join(name), &files);
+    }
+
+    #[test]
+    fn cards_and_tunnels_are_listed_and_the_three_that_use_the_most() {
+        let sources = machine();
+        card(&sources, "net0", "2", "1", "192.168.1.20/24");
+        card(&sources, "wg0", "3", "1", "10.8.0.2/24");
+        write(&sources.cards.join("wg0"), &[("link", "tunnel")]);
+        let found = cards(&sources.cards);
+        assert_eq!(found.len(), 2);
+        assert!(found[1].tunnel && found[1].up && !found[0].tunnel);
+        assert_eq!(found[1].address, Some("10.8.0.2".parse().unwrap()));
+        let folder = sources.cards.with_file_name("processes");
+        let status = |number: u32, name: &str, ns: u64| {
+            let text = format!("name: {name}\nuser_ns: {ns}\nvoluntary_switches: 0");
+            write(&folder.join(number.to_string()), &[("status", &text)]);
+        };
+        status(1, "a", 10);
+        status(2, "My\\040App", 0);
+        let before = costs(&folder);
+        status(1, "a", 20);
+        status(2, "My\\040App", 70);
+        status(3, "c", 20);
+        status(4, "d", 1);
+        let used = uses(&before, &costs(&folder));
+        let names: Vec<&str> = used.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["My App", "c", "a"]);
     }
 
     #[test]

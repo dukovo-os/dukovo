@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0212. Notifications on the console, and the privacy promise
 
-- Status: Accepted; an account reads only its own and the system's since [1210](1210-an-account-reads-its-own-notifications-and-the-systems-and-a-sandboxed-app-none.md)
+- Status: Accepted; an account reads only its own and the system's since [1210](1210-an-account-reads-its-own-notifications-and-the-systems-and-a-sandboxed-app-none.md), and they are kept on the disk since [1205](1205-notifyd-keeps-notifications-for-each-account-and-only-the-desktop-answers-them.md)
 - Date: 2026-10-30
 
 ## Context
@@ -61,7 +61,8 @@ is not something to keep.
   time, 8 seconds by default; a newer one takes the line at once.
   Control characters never reach the screen as themselves. A key that
   takes a critical notification off still goes to the console. While
-  notifyd is not running, consoled tries again every 5 seconds.
+  notifyd is not running, consoled tries again: after a tenth of a
+  second, then after twice as long each time, up to 5 seconds.
 - **The privacy promise** goes into the handbook's privacy chapter and
   `dukovo-privacy(7)` now, for the installer to show when it comes: no
   telemetry; nothing leaves the machine unless the user starts it, but

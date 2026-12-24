@@ -99,15 +99,19 @@ struct Attached {
     /// under it because the folder above has one: what is there already,
     /// no attachment of its own.
     seq: u64,
+    /// The `seq` of the attachment whose place it is, or is in: its own,
+    /// but for such a directory.
+    of: u64,
 }
 
 impl Attached {
     fn made(at: Location, flags: AttachFlags, seq: u64) -> Attached {
-        Attached { at, locked: flags.locked, read_only: flags.read_only, seq }
+        Attached { at, locked: flags.locked, read_only: flags.read_only, seq, of: seq }
     }
 
-    fn derived(at: Location) -> Attached {
-        Attached { at, locked: false, read_only: false, seq: 0 }
+    /// `at`, a directory in this one's place, for a folder made on the way.
+    fn derived(&self, at: Location) -> Attached {
+        Attached { at, locked: false, read_only: self.read_only, seq: 0, of: self.of }
     }
 
     /// The place, read-only if it was attached so.
@@ -440,18 +444,18 @@ impl<'a> Lists<'a> {
     /// Makes the folder `name` in `here`, with the directory of that name
     /// that the one under `here` has under it, if it has one.
     fn make_folder(&mut self, vfs: &Vfs, here: &NodeRef, name: &str) -> Result<NodeRef> {
-        let below = self.under(here).map(Attached::place);
-        let below = match below.map(|at| (at.node.lookup(name), at)) {
-            Some((Ok(node), at)) if node.kind() == Kind::Directory => {
+        let above = self.under(here).cloned();
+        let below = match above.map(|above| (above.at.node.lookup(name), above)) {
+            Some((Ok(node), above)) if node.kind() == Kind::Directory => {
                 self.unders.try_reserve(1).map_err(|_| Error::NoMemory)?;
-                Some(vfs.cross(at.beneath(node)))
+                Some(above.derived(vfs.cross(above.at.beneath(node))))
             }
             _ => None,
         };
         let made =
             here.create(name, Kind::Directory, Access { owner: 0, group: 0, mode: 0o555 })?;
         if let Some(below) = below {
-            let _ = self.unders.push_within_capacity((made.clone(), Attached::derived(below)));
+            let _ = self.unders.push_within_capacity((made.clone(), below));
         }
         Ok(made)
     }
@@ -709,14 +713,15 @@ impl<'a> Lists<'a> {
     }
 
     /// Makes the newest attachment at `path` beneath `dir` read-only or
-    /// writable again.
+    /// writable again, with the directories of its place that folders made
+    /// on the way have under them.
     fn remount(&mut self, dir: &Location, path: &str, read_only: bool) -> Result<()> {
         let chain = self.find(dir, path)?;
         let node = match chain.last() {
             Some((parent, name)) => parent.lookup(name)?,
             None => dir.node.clone(),
         };
-        let (placement, newest) = self.newest(&node).ok_or(Error::InvalidArgument)?;
+        let (_, newest) = self.newest(&node).ok_or(Error::InvalidArgument)?;
         // What was attached locked and read-only stays so: it hides what a
         // writable place would show.
         if newest.locked && newest.read_only && !read_only {
@@ -727,13 +732,11 @@ impl<'a> Lists<'a> {
         if newest.at.read_only && !read_only {
             return Err(Error::NotPermitted);
         }
-        let list = match placement {
-            Placement::Over => &mut self.attached,
-            Placement::Under => &mut self.unders,
-        };
-        let at = list.iter().rposition(|(on, _)| address(on) == address(&node));
-        let (_, entry) = at.and_then(|index| list.get_mut(index)).ok_or(Error::InvalidArgument)?;
-        entry.read_only = read_only;
+        let of = newest.seq;
+        let all = self.attached.iter_mut().chain(self.unders.iter_mut());
+        for (_, entry) in all.filter(|(_, entry)| entry.of == of) {
+            entry.read_only = read_only;
+        }
         Ok(())
     }
 

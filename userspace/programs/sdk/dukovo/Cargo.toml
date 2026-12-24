@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukovo"
+description = "Dukovo's SDK in one command: writes, runs, tests, checks and packs an app for Dukovo on Linux, macOS, Windows and Dukovo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+app-build = { path = "../app-build" }
+# The terminal's raw mode and keys: a shell on a machine, and a password
+# typed without being shown.
+crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
+# The signing and packing of a .dkv file, and the developer key's form.
+dkv = { path = "../../dkv" }
+# The app's Fluent files, read as DukUI reads them (`words`).
+fluent-syntax = "0.12.0"
+# The random bytes of a key, and the seed a test machine is given.
+getrandom = "0.4.3"
+# The lines of a program's code, from its debug information (Apache-2.0 OR
+# MIT).
+gimli = { version = "0.32", default-features = false, features = ["read", "std"] }
+# The person's own clock, for the times of an app's log and the days of the
+# key. Windows has no time zones of its own to read, so the crate brings them.
+jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+# The rules of an ID, and the permissions Dukovo has with the words people
+# read for each.
+manifest = { path = "../../manifest", features = ["bundle"] }
+# The parts of a program's file (Apache-2.0 OR MIT).
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
+# SSH to machines (Apache-2.0), with ring's cryptography, as sshd(8) has it.
+# Its `rsa` feature wants a release candidate of `rsa` that systools' 0.10.0
+# rules out, so an RSA key signs only through the developer's agent.
+russh = { version = "0.65.0", default-features = false, features = ["ring"] }
+# The SDK's packages: files compressed with zstd, read by a decoder written
+# in Rust, so that building `dukovo` takes no C compiler for them.
+ruzstd = "0.9"
+# The index of the packages, a TUF repository (ADR 1240).
+sdk-index = { path = "../sdk-index" }
+semver = "1.0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.140"
+# What a package holds, and what changed in a folder sent to a machine.
+sha2 = { version = "0.10.9", default-features = false }
+tar = { version = "0.4", default-features = false }
+# The runtime russh runs on (MIT).
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "signal", "macros"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
+# Changes a developer's files with their comments and order kept.
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
+tuf = { path = "../../tuf" }
+# BCP 47 language tags, as DukUI names the folders of translations.
+unic-langid = "0.9"
+# Takes a password and a key's text out of memory once they are used.
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+# The room left on a disk, which the standard library does not say.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+
+# The Unix socket of QEMU's control, which the standard library does not have
+# on Windows (MIT OR Apache-2.0).
+[target.'cfg(windows)'.dependencies]
+socket2 = "0.6.5"
+
+[dev-dependencies]
+# The stream of connections the tests' SSH agent takes.
+futures-core = "0.3"
+# Repositories to fetch from, made and signed as `ob sdk` makes them.
+sdk-index = { path = "../sdk-index", features = ["make"] }
+
+[lints]
+workspace = true

@@ -187,3 +187,26 @@ fn a_look_that_is_asked_for_is_at_once_and_leaves_nothing_to_tell() {
     assert_eq!(quietly(&mut watched, 0), NONE);
     assert_eq!(watched.trouble(), None);
 }
+
+#[test]
+fn a_folder_is_told_when_a_file_in_it_is_made_written_or_removed() {
+    let place = Place::new("folder");
+    let folder = place.0.join("home/.local/share/launchers");
+    let mut watched = Watched::new(NONE, NONE);
+    watched.watch_folder(&folder);
+    let own = std::slice::from_ref(&folder);
+    // The folder is made with its first file.
+    crate::replace(&folder.join("notes.json"), b"{}").unwrap();
+    assert_eq!(quietly(&mut watched, 0), own);
+    assert_eq!(quietly(&mut watched, 1), NONE);
+    crate::replace(&folder.join("other.json"), b"{}").unwrap();
+    assert_eq!(quietly(&mut watched, 2), own);
+    // An editor that writes the file where it is.
+    fs::write(folder.join("notes.json"), b"{ }").unwrap();
+    assert_eq!(quietly(&mut watched, 3), own);
+    fs::remove_file(folder.join("other.json")).unwrap();
+    assert_eq!(quietly(&mut watched, 4), own);
+    // A file on its way to another's place is none.
+    fs::write(folder.join(".notes.json.1"), b"{").unwrap();
+    assert_eq!(quietly(&mut watched, 5), NONE);
+}

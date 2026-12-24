@@ -25,7 +25,7 @@ mod widget;
 
 pub use make::{
     Collector, ContextMenu, Entry, IntoEntries, Menu, MenuBar, MenuCommand, Specs, StandardMenu,
-    check_item, item, radio_items, separator, submenu, submenu_of,
+    check_item, heading, item, radio_item, radio_items, separator, submenu, submenu_of,
 };
 pub use opener::{IntoMenuSource, PopupButton, menu_button, split_button};
 // The standard menus are written with their module, `menu::file![]`:

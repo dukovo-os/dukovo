@@ -26,6 +26,7 @@ use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use reading::tree::{Node, Role, Say, State, Update};
 use window_protocols::accessibility::UPDATE_MOST;
+use window_protocols::shell::Progress;
 
 use crate::tab::Heard;
 
@@ -77,12 +78,14 @@ enum Scan {
 }
 
 /// What a tab's program names for a screen reader (`OSC 7700`, ADR
-/// 0325), found in what the program writes.
+/// 0325) and how far it says it is (`OSC 9;4`), found in what the program
+/// writes.
 ///
-/// The terminal's screen takes no notice of the sequence, so the bytes
-/// are scanned for it here: for that one command, for the modes that
-/// leave the alternate screen, and for a full reset. Everything else
-/// is passed over.
+/// The terminal's screen takes no notice of these sequences, so the bytes
+/// are scanned for them here: for those two commands, for a shell's marks
+/// of a command's end and of its prompt (`OSC 133`), for the modes that
+/// leave the alternate screen, and for a full reset. Everything else is
+/// passed over.
 #[derive(Debug, Default)]
 pub struct Names {
     scan: Scan,
@@ -92,12 +95,19 @@ pub struct Names {
     /// name until it leaves the alternate screen, as a full-screen
     /// program does as it ends, or resets the terminal.
     itself: bool,
+    /// How far the program says it is, and how much of 1000 is done.
+    progress: (Progress, u32),
 }
 
 impl Names {
     /// Whether the program names what it shows itself.
     pub fn itself(&self) -> bool {
         self.itself
+    }
+
+    /// How far the program says it is, and how much of 1000 is done.
+    pub fn progress(&self) -> (Progress, u32) {
+        self.progress
     }
 
     /// What the program named since this was last asked.
@@ -169,6 +179,7 @@ impl Names {
             // A full reset.
             b'c' => {
                 (self.named, self.itself) = (None, false);
+                self.progress = (Progress::None, 0);
                 Scan::Text
             }
             _ => Scan::Text,
@@ -177,6 +188,14 @@ impl Names {
 
     /// The operating system command `command` ended.
     fn command(&mut self, command: &[u8]) -> Scan {
+        if let Some(said) = command.strip_prefix(b"9;4;") {
+            self.progress = progress_said(said, self.progress.1).unwrap_or(self.progress);
+        }
+        // A command is done, or the shell waits at its prompt: a program
+        // that was interrupted never says that it is no further.
+        if matches!(command.strip_prefix(b"133;"), Some([b'A' | b'D'] | [b'A' | b'D', b';', ..])) {
+            self.progress = (Progress::None, 0);
+        }
         let text = match command.strip_prefix(b"7700") {
             Some([]) => Some(&[][..]),
             Some([b';', text @ ..]) => Some(text),
@@ -200,6 +219,25 @@ impl Names {
             self.itself = false;
         }
     }
+}
+
+/// What the parameters `said` of an `OSC 9;4` sequence, a state and a
+/// percentage, say of a program that was `done` of 1000; none for a state
+/// that is not one. A failure or a pause without a percentage is of what
+/// was done.
+fn progress_said(said: &[u8], done: u32) -> Option<(Progress, u32)> {
+    let mut parts = std::str::from_utf8(said).ok()?.split(';');
+    let state = parts.next()?;
+    let percent = parts.next().and_then(|percent| percent.parse::<u32>().ok());
+    let kind = match state {
+        "0" => return Some((Progress::None, 0)),
+        "1" => Progress::Normal,
+        "2" => Progress::Failed,
+        "3" => return Some((Progress::Busy, 0)),
+        "4" => Progress::Paused,
+        _ => return None,
+    };
+    Some((kind, percent.map_or(done, |percent| percent.min(100) * 10)))
 }
 
 /// The rows of a screen as text, and where its cursor is.
@@ -262,16 +300,40 @@ fn scrolled(before: &Rows, after: &Rows, old_row: usize) -> usize {
     (0..=old_row).find(|by| kept(*by)).unwrap_or(0)
 }
 
+/// The places of the first and the last character in which the row `new` is
+/// not as the row `old` in its place was.
+fn changed(old: &str, new: &[char]) -> Option<(usize, usize)> {
+    let old: Vec<char> = old.chars().collect();
+    let differs = |at: &usize| old.get(*at).unwrap_or(&' ') != new.get(*at).unwrap_or(&' ');
+    let first = (0..new.len()).find(differs)?;
+    Some((first, (first..new.len()).rev().find(differs).unwrap_or(first)))
+}
+
+/// The characters `text` without the blanks they end in, if any is left.
+fn seen(text: &[char]) -> Option<String> {
+    let text: String = text.iter().collect();
+    Some(text.trim_end().to_owned()).filter(|text| !text.trim().is_empty())
+}
+
 /// What of the row `new` is not as the row `old` in its place was, and
 /// the place of its first character in the row: from the first
 /// character that differs to the last, or nothing when that is blank.
 fn new_text(old: &str, new: &str) -> Option<(usize, String)> {
-    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
-    let differs = |at: &usize| old.get(*at).unwrap_or(&' ') != new.get(*at).unwrap_or(&' ');
-    let first = (0..new.len()).find(differs)?;
-    let last = (first..new.len()).rev().find(differs).unwrap_or(first);
-    let text: String = new[first..=last].iter().collect();
-    Some((first, text.trim_end().to_owned())).filter(|(_, text)| !text.trim().is_empty())
+    let new: Vec<char> = new.chars().collect();
+    let (first, last) = changed(old, &new)?;
+    Some((first, seen(&new[first..=last])?))
+}
+
+/// What of the row `new` is not as the row `old` in its place was, in
+/// whole words: of two lines that have nothing to do with each other, some
+/// characters are the same by chance.
+fn new_words(old: &str, new: &str) -> Option<String> {
+    let new: Vec<char> = new.chars().collect();
+    let (first, last) = changed(old, &new)?;
+    seen(&new[first..=last])?;
+    let from = new[..first].iter().rposition(|c| *c == ' ').map_or(0, |blank| blank + 1);
+    let to = new[last..].iter().position(|c| *c == ' ').map_or(new.len(), |blank| last + blank);
+    seen(&new[from..to])
 }
 
 /// How many characters the row `line` has, without the blanks it ends
@@ -333,6 +395,12 @@ fn line_ends(after: &Rows, down: usize) -> String {
 /// last line has no end when it is on the cursor's row, where the
 /// program may go on writing.
 ///
+/// What was written on the cursor's row before ends first, too, when
+/// what is new begins above that row, or the cursor left the row and
+/// its text is gone: the screen was cleared, or the program draws
+/// where it likes. No other text goes on with that line, and so the
+/// words of the other rows are told whole ([`new_words`]).
+///
 /// Rows that moved up as the screen scrolled are not new
 /// ([`scrolled`]). A screen of another size shows what it held laid
 /// out anew, of which nothing is new. The blanks of the cursor's row
@@ -347,25 +415,34 @@ pub fn wrote(before: &Rows, after: &Rows) -> String {
     let by = scrolled(before, after, old_row);
     // The row of `after` that the cursor was on.
     let was_on = old_row - by;
+    // Whether the line that was on it goes on, or stands there as it ended.
+    let line = before.lines.get(old_row).map_or("", String::as_str);
+    let goes_on =
+        after.caret.0 == was_on || after.lines.get(was_on).is_some_and(|now| now.starts_with(line));
     let news = after.lines.iter().enumerate().map(|(row, new)| {
-        let text = new_text(before.lines.get(row + by).map_or("", String::as_str), new);
-        if row == was_on {
-            return with_blanks(before, after, old_row, was_on, text);
+        let old = before.lines.get(row + by).map_or("", String::as_str);
+        if goes_on && row == was_on {
+            return with_blanks(before, after, old_row, was_on, new_text(old, new));
         }
         // On another row the cursor stands past what was just written
         // there by the blanks written after it, as a prompt's.
         let past = if row == after.caret.0 { after.caret.1.saturating_sub(length(new)) } else { 0 };
-        text.map(|(_, text)| format!("{text}{}", " ".repeat(past)))
+        new_words(old, new).map(|text| format!("{text}{}", " ".repeat(past)))
     });
     let news: Vec<Option<String>> = news.collect();
     let Some(first) = news.iter().position(Option::is_some) else {
+        if !goes_on {
+            return "\n".to_owned();
+        }
         return line_ends(after, (after.caret.0 + by).saturating_sub(old_row));
     };
     let last = news.iter().rposition(Option::is_some).unwrap_or(first);
-    let from = first.min(was_on);
+    let continues = goes_on && first >= was_on;
+    let from = if continues { was_on } else { first };
     let rows: Vec<&str> =
         news[from..=last].iter().map(|new| new.as_deref().unwrap_or("")).collect();
-    let mut text = rows.join("\n");
+    let mut text = if continues { String::new() } else { "\n".to_owned() };
+    text += &rows.join("\n");
     if last != after.caret.0 {
         text.push('\n');
     }
@@ -604,11 +681,11 @@ mod tests {
         // More was written than the screen holds: what shows is new,
         // but for a prompt where one stood.
         let after = sheet(&["x", "y", "$ "], (2, 2));
-        assert_eq!(wrote(&before, &after), "x\ny\n");
+        assert_eq!(wrote(&before, &after), "\nx\ny\n");
         // An empty row under the cursor tells nothing of a scroll.
         let before = sheet(&["one", "two", ""], (2, 0));
         assert_eq!(wrote(&before, &sheet(&["one", "two", "x"], (2, 1))), "x");
-        assert_eq!(wrote(&before, &sheet(&["tick", "two", ""], (2, 0))), "tick\n");
+        assert_eq!(wrote(&before, &sheet(&["tick", "two", ""], (2, 0))), "\ntick\n");
     }
 
     #[test]
@@ -617,7 +694,7 @@ mod tests {
         // status in its last, with the cursor between them.
         let before = sheet(&["12:00 notes", "one", "", "saved"], (1, 3));
         let after = sheet(&["12:01 notes", "one", "", "saved"], (1, 3));
-        assert_eq!(wrote(&before, &after), "1\n");
+        assert_eq!(wrote(&before, &after), "\n12:01\n");
         let after = sheet(&["12:00 notes", "one", "", "3 lines"], (1, 3));
         assert_eq!(wrote(&before, &after), "\n\n3 lines\n");
         // A cursor that moved down, with nothing written.
@@ -638,9 +715,34 @@ mod tests {
     fn a_screen_that_was_cleared_says_what_is_on_it_now() {
         let before = sheet(&["one", "two", "$ clear"], (2, 7));
         let after = sheet(&["$ ", "", ""], (0, 2));
-        assert_eq!(wrote(&before, &after), "$ ");
+        assert_eq!(wrote(&before, &after), "\n$ ");
         let after = sheet(&["Files", "> a.txt", "  b.txt"], (1, 0));
-        assert_eq!(wrote(&before, &after), "Files\n> a.txt\n  b.txt\n");
+        assert_eq!(wrote(&before, &after), "\nFiles\n> a.txt\n  b.txt\n");
+    }
+
+    #[test]
+    fn what_a_cleared_screen_shows_goes_on_with_no_line_that_was_there() {
+        // "clear; x" was typed and answered before the reader was told.
+        let after = sheet(&["again-42", "a$ ", ""], (1, 3));
+        for before in [
+            sheet(&["a$ ls", "notes", "a$ clear; x"], (2, 11)),
+            // In the row that the answer is in now, and that begins as it does.
+            sheet(&["a$ clear; x", "", ""], (0, 11)),
+        ] {
+            assert_eq!(wrote(&before, &after), "\nagain-42\na$ ", "{before:?}");
+        }
+        // The same words show again, and what was typed has ended.
+        let typed = sheet(&["a$ ", "a$ clear", ""], (1, 8));
+        assert_eq!(wrote(&typed, &sheet(&["a$ ", "", ""], (0, 3))), "\n");
+    }
+
+    #[test]
+    fn a_row_that_another_line_took_is_told_in_whole_words() {
+        let before = sheet(&["alice-42 in", "", "$ "], (2, 2));
+        let after = |row: &str| sheet(&[row, "", "$ "], (2, 2));
+        assert_eq!(wrote(&before, &after("again-42 in")), "\nagain-42\n");
+        assert_eq!(wrote(&before, &after("alice-42 on")), "\non\n");
+        assert_eq!(wrote(&before, &after("alice 42 in")), "");
     }
 
     /// A screen of 3 rows by 12 columns that took in `bytes`.
@@ -829,5 +931,38 @@ mod tests {
         assert!(update.nodes.is_empty());
         assert_eq!(update.say[0].text, "English");
         assert!(described.update(named(&["Language", "> Deutsch"], Some(" "))).is_none());
+    }
+
+    fn said(bytes: &[u8]) -> (Progress, u32) {
+        let mut names = Names::default();
+        names.hear(bytes);
+        names.progress()
+    }
+
+    #[test]
+    fn osc_9_4_says_how_far_a_program_is_in_each_of_its_states() {
+        assert_eq!(said(b"\x1b]9;4;1;40\x07"), (Progress::Normal, 400));
+        assert_eq!(said(b"\x1b]9;4;2;100\x1b\\"), (Progress::Failed, 1000));
+        assert_eq!(said(b"\x1b]9;4;3\x07"), (Progress::Busy, 0));
+        assert_eq!(said(b"\x1b]9;4;4;250\x07"), (Progress::Paused, 1000));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;4;0;0\x07"), (Progress::None, 0));
+    }
+
+    #[test]
+    fn a_program_s_progress_ends_where_the_shell_marks_its_end_or_a_prompt() {
+        for mark in ["133;D;130", "133;D", "133;A", "133;A;k=i"] {
+            let bytes = format!("\x1b]9;4;1;40\x07\x1b]{mark}\x1b\\");
+            assert_eq!(said(bytes.as_bytes()), (Progress::None, 0), "{mark}");
+        }
+        // The command's start and the typed line's say nothing of the end.
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]133;C\x07\x1b]133;B\x07"), (Progress::Normal, 400));
+    }
+
+    #[test]
+    fn a_pause_without_a_percentage_keeps_what_was_done_and_a_wrong_state_changes_nothing() {
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;4;4\x07"), (Progress::Paused, 400));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;4;7;90\x07"), (Progress::Normal, 400));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;done\x07"), (Progress::Normal, 400));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1bc"), (Progress::None, 0));
     }
 }

@@ -14,7 +14,9 @@ use sysapi::poll::wait_readable;
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle};
-use window_protocols::client::{Global, NotSent, TestInput, TextInputSaid, TreeSaid, WindowsSaid};
+use window_protocols::client::{
+    FramesSaid, Global, NotSent, TestInput, TextInputSaid, TreeSaid, WindowsSaid,
+};
 
 /// Why the driver cannot go on.
 #[derive(Debug)]
@@ -36,6 +38,9 @@ pub enum Error {
     /// The window server's test input is older than version 5, which has
     /// no touchpad.
     NoFingers,
+    /// The window server's test input is older than version 6, which counts
+    /// no frames.
+    NoFrames,
     /// The window server gave no answer in time.
     Silent,
     /// The window server is gone.
@@ -68,6 +73,9 @@ impl fmt::Display for Error {
             ),
             Error::NoFingers => f.write_str(
                 "the window server's test input is older than version 5, which has no fingers",
+            ),
+            Error::NoFrames => f.write_str(
+                "the window server's test input is older than version 6, which counts no frames",
             ),
             Error::Silent => f.write_str("the window server did not answer in time"),
             Error::Gone => f.write_str("the window server is gone"),
@@ -103,6 +111,15 @@ impl Error {
     pub fn of_fingers(why: NotSent) -> Error {
         match why {
             NotSent::Older => Error::NoFingers,
+            other => Error::from(other),
+        }
+    }
+
+    /// Why the frames were not asked for: a window server of a version
+    /// before them says so.
+    pub fn of_frames(why: NotSent) -> Error {
+        match why {
+            NotSent::Older => Error::NoFrames,
             other => Error::from(other),
         }
     }
@@ -260,6 +277,18 @@ impl Driver {
             }
             self.listen(left)?;
         }
+    }
+
+    /// How the screens' frames came since a test last asked.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone, or its test input is older than
+    /// version 6.
+    pub fn frames(&mut self) -> Result<FramesSaid, Error> {
+        self.input.ask_frames().map_err(Error::of_frames)?;
+        self.finish()?;
+        self.input.take_frames().ok_or(Error::Silent)
     }
 
     /// Waits until `found` is given something of what the window server

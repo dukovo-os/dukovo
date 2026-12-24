@@ -42,6 +42,8 @@ The time and date are at the top left, the people in the middle, the
 accessibility menu at the bottom left, the power button at the bottom
 right. The screen takes the look of _/system/settings/windowd.json_
 (*windowd.json*(5)): the theme's scheme, its color, intensity and size.
+A theme that is *"by-time"* there is the light one or the dark one by the
+file's hours, and changes within a minute of them.
 
 There is a tile for each person's account, from the list *authd* gives
 (*tiles*), the person who signed in at the screen last first. A person
@@ -121,8 +123,11 @@ keyring stays closed until its first unlock with the password.
 
 # THE TIME-UP LOCK
 
-When a managed person's hours end, *authd* freezes their programs and
-tells sessiond (*frozen* _N_ _UNTIL_ on *screen-events*). sessiond locks
+When a managed person's hours end, *authd* tells sessiond that their
+programs pause (*pausing* _N_ on *screen-events*), and sessiond tells the
+programs what it tells them before the machine sleeps, so that they save
+what they hold. Two seconds later *authd* freezes them and says so
+(*frozen* _N_ _UNTIL_). sessiond locks
 the session at once and says *sessiond: session* _N_ *of* _NAME_ *is
 past its hours, locked*. The lock looks like any other until the
 person's right password is typed. Then the panel says *Time is up. Your
@@ -132,8 +137,8 @@ and offers Ask for more time and Switch user. Ask for more time sends
 sessiond keeps only while that page shows and wipes with it, and the
 panel says the time was asked for. When a manager gives more time, or
 the next window starts, *authd* thaws the programs (*thawed* _N_),
-sessiond says *sessiond: session* _N_ *has time again*, and the lock
-screen is the ordinary one.
+sessiond says *sessiond: session* _N_ *has time again*, the programs hear
+that they woke, and the lock screen is the ordinary one.
 
 # LOCKING
 
@@ -275,11 +280,48 @@ The button at the bottom left opens a menu of five switches: Screen
 reader, Magnifier, High contrast, Larger text and Sticky keys. They are
 kept for the sign-in screens in _/system/state/sessiond/access_. The
 screen reader speaks sessiond's screens with the same library and speech
-service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on. The
+service as the desktop's (ADR 0881), and Super+Ctrl+S turns it on and off.
+sessiond has *consoled* start and stop that service, *readerd*(8), with the
+switch (*reader on*, *reader off* on the connection of its loan), so that a
+person hears the screen on a computer whose *reader.toml*(5) has the reader
+off. No password is asked. In a session the person turns it on or off by a
+request to sessiond (*reader*, THE SOCKET) or by the same keys, which this
+menu's switch then follows, and it stays as it is until someone at the
+screen changes it. The switch is on as well while the reader runs for the
+whole computer (*reader*(1)). The
 magnifier shows the screen twice as large around the focus. What is on
 at sign-in is told to the new session's window server (*access* _ID_
 *on*|*off*) for its first start, and the person's own settings take
-over after that.
+over after that. The screen reader is not told that way: it reads the
+session as it read the sign-in (THE SCREEN READER).
+
+# THE SCREEN READER
+
+*consoled*(8) tells sessiond, on the connection of its loan, whether
+something reads the screens to the person: the screen reader's voice, a
+braille display, or both. sessiond's own screens it reads itself: the page
+whole as it comes to the front, then what changes. A field for a password
+says how many characters it holds, and never which.
+
+What a session's windows hold is read by the session's own reader,
+*desktop-reader*(8). While something reads, each window server has a
+connection to sessiond for that alone, which *reader comes* on its link
+brings (ADR 1188). Its lines are those of a borrower's reader in
+*consoled*(8), *LENDING THE SCREENS*. A window server that writes any
+other line there is hung up on, with this in the log, and is given no other
+connection until it is started again:
+
+	sessiond: the screen reader of session 41 is heard no more
+
+sessiond passes on to consoled what the reader of the session in front
+says, and its text screen for a braille display. What another session's
+reader says is dropped, so that a person hears nothing of a session behind
+theirs, and nobody at a locked screen hears what is behind the lock. What
+was still being said ends as another session or screen comes to the
+front. A session that is not locked is read on while idle has the screens
+off. What a braille display types goes to the session in front, or into
+sessiond's own screens, and counts as input: it turns the screens on, as a
+key does.
 
 # IDLE
 
@@ -373,6 +415,16 @@ is told. A session behind is not heard. The level is kept two seconds
 after the last change in _/system/state/sessiond/backlight_ and set
 again when sessiond first starts after a boot.
 
+# SOUND, POWER MODE AND EJECT
+
+The person in front changes the volume and the power mode and ejects a
+volume through sessiond (ADR 1209). *audiod*(8) owns the sound: sessiond
+asks each change on audiod's socket and waits for it in its loop, so
+that a slow audiod holds nothing up. While a session is in front sessiond
+holds the volume keys (*keys mine*): a window server says *volume* on the
+link, and sessiond answers with the level to show. The power mode and the
+eject are *authd*(8)'s work, which sessiond asks for.
+
 # THE BATTERY
 
 sessiond reads the batteries and adapters through the library
@@ -418,10 +470,15 @@ From sessiond:
 *access* _AID_ *on*|*off*
 	What was turned on at sign-in.
 
+*reader comes*
+	Something reads the screens to the person. The window server's end of
+	the connection for its reader comes with the line, as a descriptor
+	(THE SCREEN READER).
+
 *lid closed*, *lid open*
 	The lid moved.
 
-*level brightness*|*charging*|*battery* _PERCENT_
+*level brightness*|*volume*|*muted*|*charging*|*battery* _PERCENT_
 	Show the on-screen level: the brightness after a step the window
 	server asked for, or the charger plugged in or pulled.
 
@@ -452,9 +509,22 @@ From sessiond:
 	*up terminal* or *terminal*. A window server that starts again is
 	told of each there was.
 
+*launcher* _PROCESS_ _LAUNCHER_, *launchers-done*
+	The answer to *launchers*: a line for each program of the session that
+	was started for a launcher and still runs, with the process that
+	*started* named and the launcher's ID (*launchers*(5)), and a last
+	line once there are no more. A terminal is of the launcher *terminal*,
+	unless one of the person's own runs in it. sessiond keeps them for the
+	last 256 that it had started. After it was started again itself, it
+	has the terminals, which *authd*(8) names, and what is started from
+	then on.
+
 *started* _SERIAL_ _PROCESS_, *not-started* _SERIAL_ _WORDS_
 	The answer to *app*: the process of the app's runner, or why there
 	is none.
+
+*not-ended* _PROCESS_ _WORDS_
+	The answer to *end-program* for a program that was not ended: why.
 
 *ai-actions* _SERIAL_ *allowed*|*ask*|*never*|*unknown*
 	The answer to *ai-actions*; *unknown* when authd could not say.
@@ -469,12 +539,23 @@ From sessiond:
 	descriptors: the folder the service of AI clients keeps what it
 	knows of the person in, and its connection to *bundled*(8).
 
+*notifications comes*|*none*
+	The answer to *notifications*. With *comes* the line carries one
+	descriptor, a connection to *notifyd*(8) that speaks for the person
+	in this session.
+
 From the window server:
 
 *up* [*terminal*]
 	The server is up. With *terminal*, the person's settings name no
 	command of their own to start with, and authd starts the terminal
 	(*screen-ready* _N_ *terminal*).
+
+*launchers*
+	Said before *up* by a window server that was started again. The
+	windows that come back to it are of programs that it did not start,
+	and it asks what each was started for (*launcher*), to know that
+	before *desktopd*(8) is told of a window.
 
 *look* _SCHEME_ _COLOR_ _INTENSITY_ _SIZE_
 	The person's look, for the lock screen.
@@ -484,6 +565,10 @@ From the window server:
 
 *lock*, *switch*, *console* _N_
 	The person asked (Super+L, Ctrl+Alt+F1 to F6).
+
+*reader*
+	The person pressed Super+Ctrl+S. While the session is in front, the
+	screen reader is turned on, or off.
 
 *sleep*
 	The person pressed the sleep key.
@@ -503,14 +588,36 @@ From the window server:
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
-*launch* _SERIAL_ *shown*|*quiet*|*terminal*|*administrator* _LAUNCHER_ [_TASK_]
+*launch* _SERIAL_ *shown*|*quiet*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>_FOLDER_]
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
-	which it starts with *screen-program*. *terminal* runs an app's program
+	which it starts with *screen-program*. _TASK_ is one word too, or two
+	with a slash between them, for a page of Settings and the row on it
+	that is meant: *added-by-you/backup-photos*. *terminal* runs an app's program
 	in a terminal's window, and *administrator*, for the system's own
-	alone, runs one through *elevate*(8). The answer is *started* or
+	alone, runs one through *elevate*(8). One of the system's own starts
+	in _FOLDER_, the rest of the line after a tab, if the person may enter
+	it; an app's takes none. The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
+
+*run* _SERIAL_ *window*|*terminal* *person*|*administrator* [_LAUNCHER_]
+	The person started a command of their own on the desktop: one they
+	typed, or a launcher they made (*launchers*(5)), whose ID is then the
+	last word, *own/backup-photos*. The command comes with
+	the line, as a descriptor of a memory file that is sealed against every
+	change and holds the folder it starts in and its words. sessiond checks
+	the seals and the bounds, and has *authd*(8) start it (*screen-run*).
+	The answer is *started* or *not-started*, as for *launch*. At most 16
+	commands wait at once, and one whose descriptor is missing is refused.
+
+*end-program* _PROCESS_
+	The person chose to end the program of this process, whose window
+	does not answer (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*).
+	sessiond has *authd*(8) end it (*end-program*) in the session the
+	line came from, if that is in front and not locked. A program that
+	ended takes its windows with it, and *not-ended* answers for one that
+	was not.
 
 *ai-actions* _SERIAL_ [_NAME_]
 	What do the account's managers allow AI clients, or, with _NAME_,
@@ -530,6 +637,11 @@ From the window server:
 	service: sessiond asks *authd*(8) for what that needs
 	(*screen-ai-service*) and answers with the same word.
 
+*notifications*
+	The desktop's shell is to show the notifications: sessiond asks
+	*authd*(8) for a connection to *notifyd*(8) (*screen-notifications*)
+	and answers with the same word.
+
 *ask-manager* _NAME_
 	The person would have a manager allow the AI client _NAME_:
 	sessiond files the ask with *authd*(8).
@@ -540,6 +652,10 @@ From the window server:
 *brightness up*|*down*|*cycle*|*least*
 	A brightness key was pressed. sessiond steps the level if the
 	session is in front and answers *level brightness* _PERCENT_.
+
+*volume up*|*down*|*mute*
+	A volume key was pressed. sessiond asks *audiod*(8) if the session
+	is in front and answers *level volume* _PERCENT_, or *level muted 0*.
 
 *sign-out ready*, *sign-out held*, *sign-out canceled*
 	The answer to *sign-out*. After *held*, while the sign-out sheet asks
@@ -602,6 +718,27 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	steps it, or sets it to _PERCENT_, from 0 to 100, which the least
 	level bounds. The answer is _PERCENT_ _NAME_ _TYPE_, or *no this
 	machine has no backlight Dukovo can set*.
+
+*reader*, *reader on*|*off*
+	Root, or a program in the session in front. Says whether the screen
+	reader is on, or turns it on or off as the switch of the sign-in
+	screen does. The answer is *on* or *off*.
+
+*volume*, *volume* _N_*%*, *volume up*|*down*, *volume mute*|*unmute*, *volume output* _NAME_
+	Root, or the person in front. Reads the volume, or changes it as
+	*audiod*(8)'s socket does. The answer is _N_*%*, or _N_*% muted*.
+
+*power-mode*, *power-mode saver*|*balanced*|*full*
+	Anyone in a screen session reads it: the answer is a line of JSON,
+	with the mode, the profile and *may_change*. Root or the person in
+	front sets it, where *power-mode* of *session.toml*(5) lets them. A
+	profile an administrator chose that is no mode's stays, and the
+	request is refused in words that name it.
+
+*eject* _NAME_
+	A program in the screen session in front. Unmounts the volume _NAME_
+	of *volumed*(8)'s list. The answer is _NAME_ *can be pulled out.*,
+	or which programs still use it.
 
 *settings*
 	Root. sessiond reads _session.toml_ again: *show-people* and
@@ -682,6 +819,12 @@ _/system/live/tune/state/now.toml_
 _/system/live/consoled/display_
 	Where sessiond asks *consoled* for console 7.
 
+_/system/live/audio/state.json_, _/system/live/audio/socket_
+	What the sound is, and where sessiond asks *audiod*(8) to change it.
+
+_/system/live/disk/volumes.json_
+	The volumes that may be ejected (*volumed*(8)).
+
 _/system/live/authd/socket_
 	Where sessiond asks *authd* to check, open and end sessions.
 
@@ -691,6 +834,6 @@ _/system/state/pictures/_number
 
 # SEE ALSO
 
-*session*(1), *power*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *power*(8), *audiod*(8), *volumed*(8), *eject*(1), *tune*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
 *radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104

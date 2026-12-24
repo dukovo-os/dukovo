@@ -120,10 +120,11 @@ fn the_windows_that_were_open_are_put_back_on_their_desktops_as_they_were() {
     chord(&mut world, &SUPER_CTRL, KEY_RIGHT);
     ends(world);
 
-    // A desktop's first window server puts nothing back: there is the
-    // one desktop, `main` shows on it though it was open on another
-    // than showed, and the sides meet in the middle.
-    let mut world = world_on(&file, &SCREENS);
+    // A desktop's first window server puts nothing back. Where the person
+    // keeps no desktops either, there is the one, `main` shows on it though
+    // it was open on another than showed, and the sides meet in the middle.
+    let mut world = World::new(&SCREENS, false);
+    world.desktop.keep_places(file.clone(), None, false);
     let (main, side) = (world.program(), world.program());
     assert_eq!(opens(&mut world, &main, "main", (200, 100), 21), (SIZE, false));
     assert_eq!(world.colour(main_own.0, main_own.1), pattern::colour(21, 0, 0));

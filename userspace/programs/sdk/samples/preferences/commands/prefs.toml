@@ -1,0 +1,14 @@
+format = 1
+prefix = "prefs"
+owner = "model"
+
+[commands.goal]
+description = "How many glasses make a day."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "1..=20"
+
+[commands.show-bar]
+description = "Whether the window shows a bar of the way to the goal."
+args = [{ name = "value", type = "bool" }]
+value = "value"

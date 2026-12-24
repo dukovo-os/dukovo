@@ -61,6 +61,15 @@ const FROM_FRIDAY: &str = "MV";
 const MONTH_FIRST: &str = "AS ER GU MH MP PA PH PR US VI";
 const YEAR_FIRST: &str = "AF BT CA CN GL HU IR JP KP KR LK LS LT MG MN NP RW SE TW ZA ZW";
 
+/// The languages that write the month first, and the year first, where a
+/// locale names no country.
+const MONTH_FIRST_IN: &str = "en fil";
+const YEAR_FIRST_IN: &str = "dz eu fa hu ja ko lt mg mn ne rw si sv zh";
+
+/// The variables that name the locale of a session's formats, the one that
+/// goes before the others first.
+const OF_A_SESSION: [&str; 4] = ["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"];
+
 /// The hours of a clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hours {
@@ -134,6 +143,22 @@ pub fn is_tag(tag: &str) -> bool {
         (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
     });
     first && rest && tag.len() <= TAG_MOST
+}
+
+/// The tag of the POSIX locale name `name` (`en_US.UTF-8@euro` is
+/// `en-US`): none for the C locale, which says nothing of a language.
+#[must_use]
+pub fn tag_of_locale(name: &str) -> Option<String> {
+    let base = name.split(['.', '@']).next().unwrap_or_default();
+    let tag = base.replace('_', "-");
+    (!matches!(tag.as_str(), "" | "C" | "POSIX") && is_tag(&tag)).then_some(tag)
+}
+
+/// The locale whose formats a session has that names one, where `get` reads
+/// its environment. They are the person's who chose none.
+#[must_use]
+pub fn formats_of_session(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    OF_A_SESSION.iter().filter_map(|name| get(name)).find_map(|value| tag_of_locale(&value))
 }
 
 /// Whether `part` of a tag or of a table is a country's code: two letters,
@@ -306,6 +331,21 @@ impl Formats {
         }
     }
 
+    /// The order of a date in digits, the locale's own too.
+    #[must_use]
+    pub fn order(&self) -> DateOrder {
+        let (language, _, country) = parts_of(&self.locale);
+        let (month_first, year_first, one) = match country {
+            Some(country) => (MONTH_FIRST, YEAR_FIRST, country),
+            None => (MONTH_FIRST_IN, YEAR_FIRST_IN, language),
+        };
+        self.date.unwrap_or(match () {
+            () if among(month_first, one) => DateOrder::MonthFirst,
+            () if among(year_first, one) => DateOrder::YearFirst,
+            () => DateOrder::DayFirst,
+        })
+    }
+
     /// The formats as one BCP 47 tag: the locale with its extensions for
     /// the hours of the clock and the first day of the week, such as
     /// `en-US-u-hc-h12-fw-sun`. The extensions have none for the order of
@@ -330,6 +370,7 @@ impl Formats {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
 
     use serde_json::json;
@@ -472,6 +513,35 @@ SE\t+5920+01803\tEurope/Stockholm
         // key of its own.
         assert_eq!(of("en-GB-u-hc-h12", Some("DE")), "en-GB-u-hc-h23-fw-mon");
         assert_eq!(of("zh-Hant-TW", None), "zh-Hant-TW-u-hc-h12-fw-sun");
+    }
+
+    #[test]
+    fn the_order_of_a_date_is_known_where_it_is_the_locales_own_too() {
+        let order = |formats: &str, country| {
+            Formats::of(&region(&json!({"formats": formats})), "de-DE", country).order()
+        };
+        assert_eq!(order("en-US", None), DateOrder::MonthFirst);
+        assert_eq!(order("en-GB", Some("US")), DateOrder::DayFirst);
+        assert_eq!(order("zh-Hant-TW", None), DateOrder::YearFirst);
+        // Without a country it is the one the language is written with.
+        assert_eq!(order("en", Some("DE")), DateOrder::MonthFirst);
+        assert_eq!(order("sv", None), DateOrder::YearFirst);
+        assert_eq!(order("de", None), DateOrder::DayFirst);
+        let chosen = region(&json!({"formats": "en-US", "date": "day-first"}));
+        assert_eq!(Formats::of(&chosen, "en-US", None).order(), DateOrder::DayFirst);
+    }
+
+    #[test]
+    fn a_session_names_the_locale_of_its_formats_unless_it_is_the_c_locale() {
+        let of = |set: &[(&str, &str)]| {
+            let set: BTreeMap<_, _> = set.iter().map(|(name, value)| (*name, *value)).collect();
+            formats_of_session(&|name| set.get(name).map(|value| (*value).to_owned()))
+        };
+        assert_eq!(of(&[("LANG", "C.UTF-8")]), None);
+        assert_eq!(of(&[("LANG", "en_US.UTF-8")]).as_deref(), Some("en-US"));
+        let both = [("LANG", "en_US.UTF-8"), ("LC_TIME", "de_DE.UTF-8@euro")];
+        assert_eq!(of(&both).as_deref(), Some("de-DE"));
+        assert_eq!(of(&[("LANG", "de_DE"), ("LC_ALL", "C")]).as_deref(), Some("de-DE"));
     }
 
     #[test]

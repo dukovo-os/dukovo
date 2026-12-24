@@ -19,7 +19,7 @@ fn text_is_offered_in_each_of_its_types_and_reads_back() {
     let data = ClipboardData::text("héllo");
     let offer = data.offer();
     assert_eq!(offer.kinds(), DataKind::Text.mimes());
-    assert_eq!(offer.bytes("text/plain"), Some("héllo".as_bytes()));
+    assert_eq!(offer.bytes("text/plain").as_deref(), Some("héllo".as_bytes()));
     assert_eq!(ClipboardData::from_offer(&offer).as_text(), Some("héllo"));
     assert!(!offer.sensitive);
 }
@@ -37,7 +37,8 @@ fn files_are_a_uri_list_that_reads_back_to_the_same_paths() {
     let paths = ["/home/a/My Photos/été.png", "/tmp/100%/x#y"];
     let data = ClipboardData::files(paths.map(FileRef::at));
     let offer = data.offer();
-    let list = std::str::from_utf8(offer.bytes("text/uri-list").unwrap()).unwrap();
+    let list = offer.bytes("text/uri-list").unwrap();
+    let list = std::str::from_utf8(&list).unwrap();
     assert_eq!(
         list,
         "file:///home/a/My%20Photos/%C3%A9t%C3%A9.png\r\nfile:///tmp/100%25/x%23y\r\n"

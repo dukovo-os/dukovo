@@ -99,12 +99,15 @@ const NOTES: &str = "#!/bin/sh\\ncat /users/alice/note\\ncat /users/alice/app-da
                      read $?\\nexec $(dirname $0)/appdatatest inside mail\\n";
 
 /// Its permissions, as its manifest writes them.
-const ALL_FILES: &str = r#"{"files.home": {"need": "required"}}"#;
+pub(super) const ALL_FILES: &str = r#"{"files.home": {"need": "required"}}"#;
 
-/// Previewer's command, which may read Mail's data: it reads the letter, and
-/// tries to add one.
-const PREVIEWER: &str = "#!/bin/sh\\necho reads: $(cat /users/alice/app-data/mail/letter)\\ntouch \
-                      /users/alice/app-data/mail/more\\necho added $?\\n";
+/// Previewer's command, which may read Mail's data: it reads the letter,
+/// and tries to add one and to replace it. In its own folder it may.
+const PREVIEWER: &str = "#!/bin/sh\\nmail=/users/alice/app-data/mail\\necho reads: $(cat \
+                         $mail/letter)\\ntouch $mail/more\\necho added $?\\necho draft > \
+                         $HOME/mine\\nmv -f $HOME/mine $mail/letter\\necho moved $?\\nmv \
+                         $HOME/mine $HOME/other\\necho beside $?\\necho then: $(cat \
+                         $mail/letter)\\n";
 
 /// Its permissions.
 const READS_MAIL: &str =
@@ -121,13 +124,24 @@ const LEFT: &str = "clear; cd; mkdir -p app-data/mail app-data/.snapshots/mail/0
 /// What alice types to make the app `org.example.NAME`, whose command is
 /// `script` and whose permissions are `permissions`, with appdatatest
 /// beside its command, and to install it for herself.
-fn install(name: &str, script: &str, permissions: &str) -> String {
+pub(super) fn install(name: &str, script: &str, permissions: &str) -> String {
+    let test = format!("cp /system/tests/posix/appdatatest {name}/bin/; ");
+    installs(name, script, permissions, &test)
+}
+
+/// As [`install`], with nothing beside its command, for a home in memory:
+/// it has room for a script and not for a program.
+pub(super) fn install_script(name: &str, script: &str, permissions: &str) -> String {
+    installs(name, script, permissions, "")
+}
+
+/// What makes and installs the app, with `beside` run before it is packed.
+fn installs(name: &str, script: &str, permissions: &str, beside: &str) -> String {
     format!(
         "clear; cd; bundle new org.example.{name} > /dev/null; printf '{script}' > \
-         {name}/bin/{name}; chmod 755 {name}/bin/{name}; cp /system/tests/posix/appdatatest \
-         {name}/bin/; sed -i 's/\"permissions\": {{}}/\"permissions\": {permissions}/' \
-         {name}/manifest.json; bundle pack {name} -o {name}.dkv > /dev/null; bundle install --yes \
-         {name}.dkv | tail -1; rm -r {name} {name}.dkv"
+         {name}/bin/{name}; chmod 755 {name}/bin/{name}; {beside}sed -i 's/\"permissions\": \
+         {{}}/\"permissions\": {permissions}/' {name}/manifest.json; bundle pack {name} -o \
+         {name}.dkv > /dev/null; bundle install --yes {name}.dkv | tail -1; rm -r {name} {name}.dkv"
     )
 }
 
@@ -265,7 +279,13 @@ fn her_other_apps(vm: &mut Vm) -> Result<(), String> {
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
     vm.expect_anywhere("bundled: alice allowed org.example.previewer files.app-data")?;
-    vm.expect_screen(&["reads: from before", "added 1"])
+    vm.expect_screen(&[
+        "reads: from before",
+        "added 1",
+        "moved 1",
+        "beside 0",
+        "then: from before",
+    ])
 }
 
 /// Types `line` in the terminal, all at once.

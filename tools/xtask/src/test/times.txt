@@ -129,13 +129,21 @@ crash-log-bios 37
 crash-log-uefi 37
 crontab 480
 desktop-apps 76
+desktop-files 110
 desktop-games 88
+desktop-glance 360
 desktop-more-games 100
+desktop-notify 300
+desktop-picture 300
+desktop-quick 300
 desktop-reader 69
 desktop-restart 55
+desktop-usb 300
 desktop-session 109
 desktop-start 300
 desktop-terminal 75
+# An estimate, not measured: two boots, the second with two sign-ins.
+desktop-yours 170
 developer-tools 240
 dhcp 25
 dirty-limit 68
@@ -313,6 +321,7 @@ services-at-rest 115
 session-guest 260
 session-laptop 288
 session-prompts 320
+session-reader 400
 session-sign-in 332
 session-sleep 389
 session-switching 330

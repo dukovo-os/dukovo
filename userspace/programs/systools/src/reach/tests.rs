@@ -267,7 +267,8 @@ fn app_tmp(name: &str) -> Way {
 
 /// Her home, as on a machine from before names (ADR 0930): each app's
 /// folders by its full ID.
-const ALICE: Home<'static> = Home { uid: 1000, path: "/users/alice", names: &[] };
+const ALICE: Home<'static> =
+    Home { uid: 1000, path: "/users/alice", names: &[], guarded: &Guarded::NONE };
 
 #[test]
 fn an_app_reaches_the_folders_she_allowed() {
@@ -328,7 +329,7 @@ fn an_apps_own_folders_are_found_by_their_names() {
     let alice = who(1000, 1000, &[]);
     let m = manifest("{}", "");
     let named = [("org.example.notes".to_string(), "notes".to_string())];
-    let home = Home { uid: 1000, path: "/users/alice", names: &named };
+    let home = Home { uid: 1000, path: "/users/alice", names: &named, guarded: &Guarded::NONE };
     let data = hers("/users/alice/app-data/notes/notes.db");
     let (can, why, _) = app_reach(&data, &m, BUNDLE, &[], &home, &alice).unwrap();
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "its own data"));
@@ -352,7 +353,7 @@ fn what_an_app_keeps_is_its_own_and_of_those_she_lets_read_it() {
     let alice = who(1000, 1000, &[]);
     let named: [(String, String); 2] =
         ["notes", "mail"].map(|name| (format!("org.example.{name}"), name.into()));
-    let home = Home { uid: 1000, path: "/users/alice", names: &named };
+    let home = Home { uid: 1000, path: "/users/alice", names: &named, guarded: &Guarded::NONE };
     // No program of hers finds the way.
     let (own, other) = (kept("notes"), kept("mail"));
     assert_eq!(own.can(&alice, 0), Can::NOTHING);
@@ -394,6 +395,40 @@ fn all_of_your_files_and_your_access_reach_everything_of_yours() {
     let said = [grant(YOUR_ACCESS, Said::Allow, &[])];
     let (can, why, _) = app_reach(&doc, &yours, BUNDLE, &said, &ALICE, &alice).unwrap();
     assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "runs with your access"));
+}
+
+#[test]
+fn an_app_with_all_of_your_files_only_reads_what_the_desktop_goes_by() {
+    let alice = who(1000, 1000, &[]);
+    let folder = std::env::temp_dir().join(format!("reach-guarded-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join(".local/share/launchers")).unwrap();
+    std::fs::create_dir_all(folder.join(".config")).unwrap();
+    std::fs::write(folder.join(".config/desktop.json"), "{}").unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let path = folder.to_str().unwrap();
+    let guarded = Guarded::of(path);
+    let home = Home { uid: 1000, path, names: &[], guarded: &guarded };
+    let app = manifest(r#"{"files.home": {"need": "required"}}"#, "");
+    let said = [grant("files.home", Said::Allow, &[])];
+    // Her own, in folders of hers, from the root down.
+    let hers = |name: &str| {
+        let path = folder.join(name);
+        let mut nodes = vec![node(1000, 1000, 0o700, true); path.components().count() - 1];
+        nodes.push(node(1000, 1000, 0o600, false));
+        Way { path, nodes, read_only: false, links: 1 }
+    };
+    let reach = |name: &str| {
+        let (can, why, _) = app_reach(&hers(name), &app, BUNDLE, &said, &home, &alice).unwrap();
+        (can.write, why)
+    };
+    let held = (false, "all of your files, but only reads what the desktop goes by".to_string());
+    for name in [".config/desktop.json", ".local/share/launchers", ".local/share/launchers/a.json"]
+    {
+        assert!(hers(name).can(&alice, 0).write, "{name}");
+        assert_eq!(reach(name), held, "{name}");
+    }
+    assert_eq!(reach(".config/notes.json"), (true, "all of your files".to_string()));
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

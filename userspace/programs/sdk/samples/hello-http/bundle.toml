@@ -1,0 +1,11 @@
+# What Dukovo shows and asks about the service (bundle.toml(5)).
+id = "org.example.hello-http"
+name = "Hello HTTP"
+icon = "network-server"
+sdk = "1.0"
+# A service: it runs without a window, as an account of its own.
+kind = "service"
+
+# What the service asks of the person, each with the reason they read.
+[permissions]
+"network.listen" = { why = "Answers requests on port 8080.", ports = [8080] }
