@@ -3,6 +3,7 @@
 
 //! The service with jobs that are played: no process and no file is there.
 
+mod apps;
 mod chance;
 
 use std::collections::BTreeMap;
@@ -45,7 +46,7 @@ impl World {
     fn with(records: BTreeMap<u64, (Record, Arc<Order>, Vec<Note>)>) -> World {
         let person = Person { uid: 1000, home: "/users/dana".into() };
         let known = records.iter().map(|(job, (record, ..))| (*job, record.clone())).collect();
-        let service = Service::new(person, known, 7, Now::default());
+        let service = Service::new(person, known, apps::common(), 7, Now::default());
         let (tick, answers, does) = (Duration::ZERO, BTreeMap::new(), Vec::new());
         let mut world = World { service, tick, answers, does, records };
         for conn in [ONE, TWO] {

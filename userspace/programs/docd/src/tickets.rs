@@ -59,8 +59,7 @@ impl Tickets {
         files: Vec<File>,
         now: Duration,
     ) -> io::Result<Option<String>> {
-        let out = self.0.values().filter(|ticket| ticket.whose.as_ref() == whose);
-        if out.count() >= TICKETS_MAX {
+        if !self.has_room(whose) {
             return Ok(None);
         }
         let random: [u8; 16] = sysapi::random::bytes()?;
@@ -68,6 +67,12 @@ impl Tickets {
         let until = now + Duration::from_secs(TICKET_SECONDS);
         self.0.insert(ticket.clone(), Ticket { whose: whose.cloned(), files, until });
         Ok(Some(ticket))
+    }
+
+    /// Whether `whose` can have one more ticket.
+    #[must_use]
+    pub fn has_room(&self, whose: Option<&AppKey>) -> bool {
+        self.0.values().filter(|ticket| ticket.whose.as_ref() == whose).count() < TICKETS_MAX
     }
 
     /// The files of `ticket`, which is used up by that.

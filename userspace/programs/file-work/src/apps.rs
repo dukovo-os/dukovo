@@ -29,6 +29,9 @@ pub const DOCUMENTS: &str = "/documents";
 /// The most files one request names or hands over.
 pub const FILES_MAX: usize = 10_000;
 
+/// The most files a confined app opens with others at once.
+pub const OPEN_AT_ONCE: usize = 16;
+
 /// The most kinds of file a chooser is asked for.
 pub const KINDS_MAX: usize = 32;
 
@@ -62,8 +65,8 @@ pub enum Ask {
         /// The files.
         files: Vec<String>,
     },
-    /// Opens files with the apps the person has for them. Answered with
-    /// [`Answer::Ok`] once the desktop was told.
+    /// Opens files, at most [`OPEN_AT_ONCE`], with the apps the person has
+    /// for them: answered with [`Answer::Left`] once the desktop was told.
     Open {
         /// The files.
         files: Vec<String>,
@@ -82,6 +85,10 @@ pub enum Ask {
         /// The files.
         files: Vec<String>,
     },
+    /// An app would like to open the kinds of file it names by itself.
+    /// Answered with [`Answer::Ok`] at once, whatever the person says to
+    /// that, who is asked once and never again.
+    Wish,
 }
 
 /// What only a program outside a sandbox can ask.
@@ -134,6 +141,14 @@ pub enum Manage {
         /// Its number.
         chooser: u64,
     },
+    /// What goes along with files that are chosen in it, as the subtitles of
+    /// a film do: answered with [`Answer::Along`].
+    Along {
+        /// The chooser.
+        chooser: u64,
+        /// The files' real paths.
+        files: Vec<String>,
+    },
     /// What the person chose in it: answered with [`Answer::Ok`].
     Chosen {
         /// The chooser.
@@ -147,7 +162,47 @@ pub enum Manage {
     Documents {
         /// The first process of the app.
         process: u64,
+        /// How many docds served it before this one.
+        #[serde(default, skip_serializing_if = "is_none")]
+        before: u32,
     },
+}
+
+impl Ask {
+    /// How many descriptors come with the line.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        match self {
+            Ask::Offer(offer) => {
+                offer.files.iter().filter(|file| matches!(file, Offered::Made(_))).count()
+            }
+            _ => 0,
+        }
+    }
+}
+
+impl Manage {
+    /// How many descriptors come with the line.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        usize::from(matches!(self, Manage::Documents { .. }))
+    }
+}
+
+impl Answer {
+    /// How many descriptors come with the line.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        match self {
+            Answer::Handed(group) => group.rows.iter().filter(|row| row.descriptor).count(),
+            _ => 0,
+        }
+    }
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
+fn is_none(count: &u32) -> bool {
+    *count == 0
 }
 
 /// What the person is to choose.
@@ -260,6 +315,8 @@ pub enum Answer {
     Openers(Openers),
     /// Files opened or saved lately.
     Recent(Group<Recent>),
+    /// What goes along with files.
+    Along(Vec<Along>),
     /// Start this app.
     Start(Start),
     /// Start the chooser with this number.
@@ -315,8 +372,8 @@ pub struct Handed {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy: bool,
     /// Whether a descriptor to read it by comes with the line. None comes
-    /// with a folder, a file that is not there yet, and what a program
-    /// outside a sandbox is told.
+    /// with a folder, a file that is not there yet or that the person may
+    /// not read, and what a program outside a sandbox is told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub descriptor: bool,
 }
@@ -342,6 +399,17 @@ pub struct Held {
     /// read by until it ends though the file is taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
+}
+
+/// What an app is handed with a file, since it cannot do without.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Along {
+    /// Its real path.
+    pub path: String,
+    /// Whether it is the folder of the file, with all that is in it, which
+    /// the app may change then as it may the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
 }
 
 /// What became of files to be opened.
@@ -395,7 +463,9 @@ pub enum NotOpenedWhy {
 pub struct Openers {
     /// The file's kind, as a media type.
     pub kind: String,
-    /// The apps, the one that opens it first.
+    /// What a person calls such a file.
+    pub words: String,
+    /// The apps, the one that opens it by itself first.
     pub apps: Vec<Opener>,
 }
 
@@ -412,6 +482,9 @@ pub struct Opener {
     /// Whether it runs in a terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
+    /// Whether it opens such a file by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
     /// Whether it is confined, and so has to be handed the file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confined: bool,
@@ -436,7 +509,7 @@ pub struct Recent {
 pub struct Choosing {
     /// What was asked for.
     pub choose: Choose,
-    /// What the app is called, if a confined one asks.
+    /// The ID of the app, if a confined one asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// The real path of the folder to begin in: the one that was asked for,
@@ -473,7 +546,7 @@ mod tests {
             r#"{"id":7,"ask":{"app":{"offer":{"files":[{"at":"/documents/3/a.txt"},{"made":"b.png"}]}}}}"#
         );
         assert_eq!(
-            line(ask::Ask::Manage(Manage::Documents { process: 71 })),
+            line(ask::Ask::Manage(Manage::Documents { process: 71, before: 0 })),
             r#"{"id":7,"ask":{"manage":{"documents":{"process":71}}}}"#
         );
     }

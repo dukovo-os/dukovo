@@ -17,6 +17,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use launchers::openers::{self, At, Openers};
 use sysapi::deadline::Quiet;
 
 use crate::authd::Authd;
@@ -72,28 +73,71 @@ impl Bundled {
         Ok(None)
     }
 
+    /// The apps that open files of the kind `kind`, a media type. With the
+    /// file's `name` bundled may know another, which an app brings.
+    ///
+    /// # Errors
+    ///
+    /// When bundled does not answer, or says what makes no sense.
+    pub fn openers(&self, kind: &str, name: Option<&str>) -> io::Result<Openers> {
+        let kinds = self.ask_with(&openers::request(kind, name, At::Desktop), openers::read)?;
+        let unknown = || Openers { kind: kind.to_owned(), ..Openers::default() };
+        Ok(kinds.into_iter().next().unwrap_or_else(unknown))
+    }
+
+    /// The apps for every kind that some app opens.
+    ///
+    /// # Errors
+    ///
+    /// As [`Bundled::openers`]'s.
+    pub fn all_openers(&self) -> io::Result<Vec<Openers>> {
+        self.ask_with(&openers::all_request(At::Desktop), openers::read)
+    }
+
+    /// Passes on that the app whose first process is `run` would like to
+    /// open its kinds by itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Bundled::openers`]'s.
+    pub fn wishes(&self, run: u64) -> io::Result<()> {
+        self.ask(&format!("wish\t{run}\n")).map(drop)
+    }
+
     /// The line that answers the line `asked`.
     fn ask(&self, asked: &str) -> io::Result<String> {
+        self.ask_with(asked, one_line)
+    }
+
+    /// What `read` reads of the answer to the line `asked`.
+    fn ask_with<T>(
+        &self,
+        asked: &str,
+        read: fn(&mut BufReader<Quiet>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let ask = |open: &mut BufReader<Quiet>| {
+            open.get_mut().write_all(asked.as_bytes())?;
+            read(open)
+        };
         let mut link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
         // One that was there before may have ended since: then a new one is
         // asked the same.
         if let Some(mut open) = link.take()
-            && let Ok(said) = said_to(&mut open, asked)
+            && let Ok(said) = ask(&mut open)
         {
             *link = Some(open);
             return Ok(said);
         }
         let stream = (self.connect)()?;
         let mut open = BufReader::new(Quiet::new(stream, WAITS)?);
-        let said = said_to(&mut open, asked)?;
+        let said = ask(&mut open)?;
         *link = Some(open);
         Ok(said)
     }
 }
 
-/// Writes `asked` and reads the line that answers it.
-fn said_to(open: &mut BufReader<Quiet>, asked: &str) -> io::Result<String> {
-    open.get_mut().write_all(asked.as_bytes())?;
+/// Reads the line that answers a request of one.
+fn one_line(open: &mut BufReader<Quiet>) -> io::Result<String> {
     loop {
         let mut line = String::new();
         open.by_ref().take(LINE_MAX).read_line(&mut line)?;

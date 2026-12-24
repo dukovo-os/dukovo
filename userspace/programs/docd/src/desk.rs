@@ -34,8 +34,15 @@ pub enum Open {
     Jobs,
     /// What undo and redo would do.
     Back,
-    /// A folder is looked into, or the Trash is listed.
+    /// A folder is looked into, the Trash is listed, or something else that
+    /// a thread does.
     Looks,
+    /// It is the desktop, and waits for what to start.
+    Desktop,
+    /// The person chooses files for it in this chooser.
+    Chooser(u64),
+    /// It is the window of this chooser.
+    Choosing(u64),
 }
 
 /// One connection.

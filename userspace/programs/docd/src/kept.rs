@@ -204,6 +204,7 @@ pub(crate) mod tests {
         let key = |id: &str| AppKey { id: id.into(), key: "0a1b".into() };
         let used = Moment(5, 0);
         let entry = |place: &str, copy| Entry {
+            along: Vec::new(),
             place: place.into(),
             folder: false,
             change: true,
@@ -213,7 +214,7 @@ pub(crate) mod tests {
         for id in ["org.one", "org.two"] {
             let app = App { key: key(id), run: 1, network: false };
             let entries = vec![entry("/home/a.txt", false), entry("/store/copy", true)];
-            assert_eq!(hands.hand(&app, entries), Some(vec![1, 2]));
+            assert_eq!(hands.hand(&app.key, None, entries), Some(vec![1, 2]));
         }
         recents.used(&["/home/a.txt".into()], None, used);
         changed.send(Changed::End).unwrap();
@@ -226,7 +227,7 @@ pub(crate) mod tests {
         // A copy went with the app, and its number is not given again.
         assert_eq!(again.entry(&key("org.one"), 2), None);
         let app = App { key: key("org.one"), run: 2, network: false };
-        assert_eq!(again.hand(&app, vec![entry("/home/b.txt", false)]), Some(vec![3]));
+        assert_eq!(again.hand(&app.key, None, vec![entry("/home/b.txt", false)]), Some(vec![3]));
         assert_eq!(kept.recent(), recents.to_write());
     }
 

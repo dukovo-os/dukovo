@@ -86,6 +86,9 @@ pub struct Opener {
     /// Its launcher, `BUNDLE/LAUNCHER`, and a bare word for a program of
     /// the system's, which alone runs outside a sandbox.
     pub launcher: String,
+    /// Its publisher's key, as `run-of` says it; none for a program of the
+    /// system's.
+    pub key: Option<String>,
     /// What people call it.
     pub name: String,
     /// Whether it changes such files, or only shows them.
@@ -170,6 +173,7 @@ pub fn write(kinds: &[Openers]) -> Vec<u8> {
                 if app.change { "edit" } else { "view" },
                 if app.terminal { "terminal" } else { "window" },
                 app.step.map_or("-", Step::word),
+                app.key.as_deref().unwrap_or("-"),
                 &field(&app.name, NAME_MAX),
             ];
             out += &fields.join("\t");
@@ -221,7 +225,7 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
 
 /// The app that the fields after `opener` say.
 fn opener(fields: &[&str]) -> io::Result<Opener> {
-    let [launcher, role, place, step, name, related @ ..] = fields else {
+    let [launcher, role, place, step, key, name, related @ ..] = fields else {
         return Err(bad("an opener line with too few fields"));
     };
     check_id(launcher).map_err(bad)?;
@@ -242,6 +246,7 @@ fn opener(fields: &[&str]) -> io::Result<Opener> {
     };
     Ok(Opener {
         launcher: (*launcher).into(),
+        key: (*key != "-").then(|| (*key).to_owned()),
         name: text(name, NAME_MAX)?,
         change: either(role, "edit", "view")?,
         terminal: either(place, "terminal", "window")?,
@@ -257,6 +262,7 @@ mod tests {
     fn player() -> Opener {
         Opener {
             launcher: "org.example.player/main".into(),
+            key: None,
             name: "Player".into(),
             change: false,
             terminal: false,
@@ -268,6 +274,7 @@ mod tests {
     fn nano() -> Opener {
         Opener {
             launcher: "nano".into(),
+            key: None,
             name: "nano".into(),
             change: true,
             terminal: true,

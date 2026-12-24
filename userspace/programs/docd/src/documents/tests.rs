@@ -73,8 +73,8 @@ impl World {
     fn hand(&mut self, name: &str, change: bool) -> u64 {
         let place = self.path(name);
         let folder = fs::metadata(&place).is_ok_and(|facts| facts.is_dir());
-        let entry = Entry { place, folder, change, used: NOW, copy: false };
-        let number = self.common.hands.hand(&self.app, vec![entry]).unwrap()[0];
+        let entry = Entry { place, folder, change, along: Vec::new(), used: NOW, copy: false };
+        let number = self.common.hands.hand(&self.app.key, None, vec![entry]).unwrap()[0];
         self.tree.look(ROOT, &number.to_string()).unwrap().ino
     }
 
@@ -138,8 +138,12 @@ fn an_app_finds_what_it_was_handed_and_nothing_else() {
     // Another app's number is not this one's.
     let other = app("org.two", 2);
     let place = world.path("home/work/b.txt");
-    let entry = Entry { place, folder: false, change: true, used: NOW, copy: false };
-    assert_eq!(world.common.hands.hand(&other, vec![entry.clone(), entry]), Some(vec![1, 1]));
+    let entry =
+        Entry { place, folder: false, change: true, along: Vec::new(), used: NOW, copy: false };
+    assert_eq!(
+        world.common.hands.hand(&other.key, None, vec![entry.clone(), entry]),
+        Some(vec![1, 1])
+    );
     assert_eq!(world.walk(ROOT, "1/a.txt").unwrap(), file);
     assert_eq!(world.tree.attr(12_345).map_err(|e| e.raw_os_error()), Err(Some(libc::ESTALE)));
 }
@@ -498,8 +502,9 @@ fn a_run_takes_its_own_files_with_it() {
     fs::create_dir_all(world.path("store/copies/copy-1")).unwrap();
     world.write(copy, "sent");
     let place = world.path(copy);
-    let entry = Entry { place, folder: false, change: true, used: NOW, copy: true };
-    let _ = world.common.hands.hand(&world.app, vec![entry]);
+    let entry =
+        Entry { place, folder: false, change: true, along: Vec::new(), used: NOW, copy: true };
+    let _ = world.common.hands.hand(&world.app.key, None, vec![entry]);
     let World { tree, folder, .. } = world;
     drop(tree);
     assert!(!folder.0.join("store/1").exists() && !folder.0.join("store/copies/copy-1").exists());

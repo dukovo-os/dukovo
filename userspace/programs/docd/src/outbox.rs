@@ -74,9 +74,18 @@ impl Outbox {
 
     /// Does so once there is room, for a list that is read as it is sent.
     pub fn put_in_turn(&self, said: &impl Serialize) -> bool {
-        let is_full = |waiting: &mut Waiting| waiting.bytes > FULL && !waiting.closed;
+        self.put_in_turn_with(said, Vec::new())
+    }
+
+    /// Puts `said` there with `beside` once there is room for both.
+    pub fn put_in_turn_with(&self, said: &impl Serialize, beside: Vec<OwnedFd>) -> bool {
+        let is_full = |waiting: &mut Waiting| {
+            let is_full = waiting.bytes > FULL
+                || waiting.beside > 0 && waiting.beside + beside.len() > BESIDE_WAITING_MAX;
+            is_full && !waiting.closed
+        };
         let waiting = self.changed.wait_while(self.waiting(), is_full);
-        self.put_in(waiting.unwrap_or_else(PoisonError::into_inner), said, Vec::new())
+        self.put_in(waiting.unwrap_or_else(PoisonError::into_inner), said, beside)
     }
 
     fn put_in(

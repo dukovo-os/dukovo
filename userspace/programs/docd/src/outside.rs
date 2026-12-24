@@ -15,9 +15,9 @@
 //! apart ([`crate::who`]).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io;
 use std::net::Shutdown;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,27 +28,34 @@ use std::time::{Duration, SystemTime};
 use file_job::files::{Files, reach};
 use file_job::system::System;
 use file_work::allow::{self, Refused, Running, Socket, Told};
-use file_work::ask::{Answer, Answered, Hello, VERSION};
-use file_work::lines::LINE_MAX;
+use file_work::ask::{Answer, Answered, Ask, Asked, Hello, VERSION};
 use file_work::plan::{Moment, Person, Seen, Word};
+use file_work::wire::Reader;
 use file_work::{join, split};
 use serde::Deserialize;
 use sysapi::poll::{PollFd, poll};
 
 use crate::authd::{AsRoot, Authd, Line};
+use crate::bundled::Bundled;
 use crate::desk::Conn;
+use crate::documents::{COPIES, Common, RUNS, remove_copy, tidy};
+use crate::handing::Handing;
+use crate::hands::Hands;
 use crate::jobs::Order;
+use crate::kept::{Changed, Kept};
 use crate::outbox::Outbox;
 use crate::process::{Process, Processes, Start, attend, thread};
+use crate::recent::Recents;
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
 use crate::service::{Does, Heard, Now, Service};
+use crate::tasks::Request;
 use crate::trash::Trash;
 use crate::who::{App, Who};
 
 /// How many connections the programs outside a sandbox have at the most, and
 /// how many all apps have. Neither can take what the other needs.
-const CONNS_MAX: usize = 64;
+const CONNS_MAX: usize = 256;
 /// How many connections one app has at the most.
 const APP_CONNS_MAX: usize = 16;
 /// How many events wait at the most before those who send them do.
@@ -83,6 +90,10 @@ pub struct Given {
     pub peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
     /// How apps are told apart.
     pub apps: Apps,
+    /// Who knows the apps, and what each opens.
+    pub bundled: Arc<Bundled>,
+    /// The system's settings of the desktop and the person's own.
+    pub desktop: (PathBuf, PathBuf),
 }
 
 /// Finds out which app is at the other end of a connection.
@@ -100,6 +111,12 @@ pub struct Apps {
 /// What comes to the one thread.
 enum Event {
     Heard(Heard),
+    /// A program said a line, with these descriptors beside it.
+    Said {
+        conn: Conn,
+        asked: Asked,
+        beside: Vec<OwnedFd>,
+    },
     /// The sockets to serve from now on.
     Serves(Vec<(Socket, UnixListener)>),
     /// A program connected; an app with which one it is.
@@ -129,6 +146,10 @@ enum Writes {
     Load { job: u64 },
 }
 
+/// The thread that writes down what the apps have, until it is told that docd
+/// ends.
+type Keeper = (Sender<Changed>, JoinHandle<()>);
+
 /// The service, with the world around it.
 pub struct Outside {
     service: Service,
@@ -137,6 +158,10 @@ pub struct Outside {
     authd: Authd,
     peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
     apps: Arc<Apps>,
+    handing: Handing,
+    keeper: Keeper,
+    /// The descriptors that came with the line that the service hears now.
+    beside: Vec<OwnedFd>,
     events: Receiver<Event>,
     /// For the threads.
     to: SyncSender<Event>,
@@ -180,7 +205,7 @@ impl Outside {
     ///
     /// Why it cannot go on.
     pub fn new(given: Given) -> io::Result<Outside> {
-        let Given { person, state, trash, authd, start, peer, apps } = given;
+        let Given { person, state, trash, authd, start, peer, apps, bundled, desktop } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
         let (records, cut_off) = match opened(&state.join("jobs")) {
             Ok((records, cut_off)) => (Some(records), cut_off),
@@ -199,15 +224,19 @@ impl Outside {
             let authd = authd.clone();
             move || say_running(&authd, &runs)
         })?;
+        let (common, keeper) = common(&person, &state, desktop)?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
         Ok(Outside {
-            service: Service::new(person.clone(), cut_off, marks, now),
+            service: Service::new(person.clone(), cut_off, common.clone(), marks, now),
             person,
             trash: Arc::new(trash),
             authd,
             peer,
             apps: Arc::new(apps),
+            handing: Handing { common, bundled },
+            keeper,
+            beside: Vec::new(),
             events,
             to,
             heard: VecDeque::new(),
@@ -239,9 +268,11 @@ impl Outside {
         thread("spare", move || processes.keep_one())?;
         while self.turn() {}
         // Whatever is still to be written down is.
-        let Outside { writes, writer, .. } = self;
+        let Outside { writes, writer, keeper: (changed, keeper), .. } = self;
         drop(writes);
+        let _ = changed.send(Changed::End);
         let _ = writer.join();
+        let _ = keeper.join();
         Ok(())
     }
 
@@ -272,6 +303,8 @@ impl Outside {
                 self.act(does);
             }
         }
+        // What nothing was done with is closed.
+        self.beside.clear();
         true
     }
 
@@ -287,6 +320,10 @@ impl Outside {
                     self.words.remove(&job);
                 }
                 self.heard.push_back(heard);
+            }
+            Event::Said { conn, asked, beside } => {
+                self.beside = beside;
+                self.heard.push_back(Heard::Said { conn, asked });
             }
             Event::Serves(listeners) => {
                 if let Err(why) = self.listen(listeners) {
@@ -379,7 +416,7 @@ impl Outside {
             // Whoever is told no more says no more either.
             let _ = to.shutdown(Shutdown::Both);
         })
-        .and_then(|_| thread("program", move || hear(conn, from, &sends)));
+        .and_then(|_| thread("program", move || hear(conn, &from, &sends)));
         threads.map(|_| ()).inspect_err(|_| {
             self.programs.remove(&conn).inspect(Program::end);
             self.heard.push_back(Heard::Left { conn });
@@ -425,6 +462,37 @@ impl Outside {
                     }
                     send(to, Heard::Listed { conn, id });
                 });
+            }
+            Does::Task { conn, id, task } => {
+                let Some(program) = self.programs.get(&conn) else { return };
+                let (who, outbox) = (program.who.clone(), program.outbox.clone());
+                let beside = std::mem::take(&mut self.beside);
+                let (handing, request) =
+                    (self.handing.clone(), Request { who, id, beside, outbox });
+                self.aside(move |to| {
+                    let heard = match handing.does(task, request) {
+                        Some(came) => Heard::Came { conn, id, came },
+                        None => Heard::Listed { conn, id },
+                    };
+                    send(to, heard);
+                });
+            }
+            Does::Documents { conn, id, process, before } => {
+                let Some(program) = self.programs.get(&conn) else { return };
+                let (who, outbox) = (program.who.clone(), program.outbox.clone());
+                let beside = std::mem::take(&mut self.beside);
+                let (handing, request) =
+                    (self.handing.clone(), Request { who, id, beside, outbox });
+                self.aside(move |to| {
+                    let serves = handing.serves(process, before, request);
+                    send(to, Heard::Listed { conn, id });
+                    if let Some(serves) = serves {
+                        serves();
+                    }
+                });
+            }
+            Does::DropCopies(places) => {
+                self.aside(move |_| places.iter().for_each(|place| remove_copy(place)));
             }
             Does::Start { job, order } => {
                 let (words, hears) = self.words_to(job);
@@ -572,36 +640,59 @@ struct Numbered {
 }
 
 /// Passes on what a program says, until it leaves.
-fn hear(conn: Conn, from: UnixStream, to: &SyncSender<Event>) {
-    let mut from = BufReader::new(from);
-    let mut greeted = false;
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = Read::take(&mut from, LINE_MAX as u64).read_until(b'\n', &mut line);
-        if read.is_err() || line.is_empty() {
-            break;
-        }
-        if line.last() != Some(&b'\n') {
-            // Where the next one begins nobody knows.
-            send(to, Heard::Nonsense { conn, id: 0 });
-            break;
-        }
-        let heard = if greeted {
-            serde_json::from_slice(&line).map(|asked| Heard::Said { conn, asked })
-        } else {
-            serde_json::from_slice(&line).map(|hello| Heard::Greeted { conn, hello })
-        };
-        greeted |= heard.is_ok();
-        send(
-            to,
-            heard.unwrap_or_else(|_| {
-                let id = serde_json::from_slice(&line).map_or(0, |Numbered { id }| id);
-                Heard::Nonsense { conn, id }
-            }),
-        );
+fn hear(conn: Conn, from: &UnixStream, to: &SyncSender<Event>) {
+    let mut reader = Reader::default();
+    if let Err(why) = hear_from(conn, from, &mut reader, to)
+        && why.kind() == io::ErrorKind::InvalidData
+    {
+        // Where the next line begins nobody knows, or whose a descriptor is.
+        send(to, Heard::Nonsense { conn, id: 0 });
     }
     send(to, Heard::Left { conn });
+}
+
+fn hear_from(
+    conn: Conn,
+    from: &UnixStream,
+    reader: &mut Reader,
+    to: &SyncSender<Event>,
+) -> io::Result<()> {
+    let mut greeted = false;
+    loop {
+        while let Some(line) = reader.line()? {
+            let nonsense = |line: &[u8]| {
+                let id = serde_json::from_slice(line).map_or(0, |Numbered { id }| id);
+                Event::Heard(Heard::Nonsense { conn, id })
+            };
+            let event = if !greeted {
+                match serde_json::from_slice(line) {
+                    Ok(hello) => {
+                        greeted = true;
+                        Event::Heard(Heard::Greeted { conn, hello })
+                    }
+                    Err(_) => nonsense(line),
+                }
+            } else {
+                match serde_json::from_slice::<Asked>(line) {
+                    Ok(asked) => {
+                        let count = match &asked.ask {
+                            Ask::App(ask) => ask.beside(),
+                            Ask::Manage(ask) => ask.beside(),
+                            _ => 0,
+                        };
+                        Event::Said { conn, asked, beside: reader.beside(count)? }
+                    }
+                    Err(_) => nonsense(line),
+                }
+            };
+            if to.send(event).is_err() {
+                return Ok(());
+            }
+        }
+        if !reader.receive(from)? {
+            return Ok(());
+        }
+    }
 }
 
 /// Waits for what authd tells, and asks it for the sockets again when it was
@@ -641,6 +732,31 @@ fn say_running(authd: &Authd, runs: &Receiver<Option<Running>>) {
             report(&format!("a sign-out does not know what runs: {why}"));
         }
     }
+}
+
+/// What apps have, as it was written down in `state`, and who writes it down
+/// from now on.
+fn common(
+    person: &Person,
+    state: &Path,
+    desktop: (PathBuf, PathBuf),
+) -> io::Result<(Common, Keeper)> {
+    let kept = Kept::at(state.to_owned());
+    let (changed, changes) = mpsc::channel();
+    let hands = Hands::new(kept.hands(), changed.clone());
+    let recents = Recents::new(kept.recent(), desktop, changed.clone());
+    let common = Common {
+        hands: hands.clone(),
+        recents: recents.clone(),
+        home: real(&person.home),
+        state: real(state.to_str().ok_or(io::ErrorKind::InvalidInput)?),
+        now: || now().wall,
+    };
+    // What the runs before left, which nobody has any more.
+    tidy(&state.join(RUNS));
+    let _ = std::fs::remove_dir_all(state.join(COPIES));
+    let keeper = thread("kept", move || kept.write_down(&hands, &recents, &changes))?;
+    Ok((common, (changed, keeper)))
 }
 
 fn opened(folder: &Path) -> io::Result<(Records, Vec<(u64, Record)>)> {
@@ -685,7 +801,7 @@ fn write_down(records: Option<&Records>, writes: &Receiver<Writes>, to: &SyncSen
 
 /// The path of `folder` without a link on the way, as far as the person may
 /// look.
-fn real(folder: &str) -> String {
+pub(crate) fn real(folder: &str) -> String {
     let mut beneath: Vec<&str> = Vec::new();
     let mut at = folder;
     loop {

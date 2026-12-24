@@ -118,7 +118,7 @@ mod tests {
             (Ask::Look { folder: folder() }, false),
             (Ask::EndLook { folder: folder() }, false),
             (Ask::Manage(Manage::Recent { since: None }), false),
-            (Ask::Manage(Manage::Documents { process: 7 }), false),
+            (Ask::Manage(Manage::Documents { process: 7, before: 0 }), false),
             (Ask::App(apps::Ask::Held), true),
             (Ask::Close, true),
         ]

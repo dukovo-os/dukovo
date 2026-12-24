@@ -45,6 +45,10 @@ pub struct Entry {
     /// Whether the app may change it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub change: bool,
+    /// The names of the files in the same folder that go along with it, to
+    /// be read, as subtitles do with a film.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub along: Vec<String>,
     /// When it was handed to the app or used again last.
     pub used: Moment,
     /// Whether it is a copy that docd made for the app, which goes when the
@@ -58,6 +62,24 @@ impl Entry {
     #[must_use]
     pub fn name(&self) -> &str {
         split(&self.place).map_or("", |(_, name)| name)
+    }
+
+    /// What the app finds as `name` beside its number: this one, or a file
+    /// that goes along with it.
+    #[must_use]
+    pub fn of(&self, name: &str) -> Option<Entry> {
+        let (folder, own) = split(&self.place)?;
+        if name == own {
+            return Some(self.clone());
+        }
+        self.along.iter().any(|along| along == name).then(|| Entry {
+            place: join(folder, name),
+            folder: false,
+            change: false,
+            along: Vec::new(),
+            used: self.used,
+            copy: self.copy,
+        })
     }
 
     /// Where the app finds it as number `number`.
@@ -154,17 +176,18 @@ impl Hands {
 
     // Handing.
 
-    /// Puts `entries` into the hands of `app`, and gives their numbers in
-    /// the same order: for what it was handed before with the same right, the
-    /// one it has. None, and nothing is handed, if the app would have too
+    /// Puts `entries` into the hands of the app with this key, and gives
+    /// their numbers in the same order: for what it was handed before with
+    /// the same right, the one it has. `run` is the run that asked for them,
+    /// if one did. None, and nothing is handed, if the app would have too
     /// much.
     #[must_use]
-    pub fn hand(&self, app: &App, entries: Vec<Entry>) -> Option<Vec<u64>> {
+    pub fn hand(&self, key: &AppKey, run: Option<u64>, entries: Vec<Entry>) -> Option<Vec<u64>> {
         fn which(entry: &Entry) -> (String, bool, bool) {
             (entry.place.clone(), entry.change, entry.copy)
         }
         let mut table = self.table();
-        let has = table.apps.entry(app.key.clone()).or_default();
+        let has = table.apps.entry(key.clone()).or_default();
         if has.files.len() + entries.len() > HANDS_MAX {
             return None;
         }
@@ -181,11 +204,11 @@ impl Hands {
                 number
             })
             .collect();
-        if let Some(run) = table.runs.get_mut(&app.run) {
+        if let Some(run) = run.and_then(|run| table.runs.get_mut(&run)) {
             run.seen.extend(&numbers);
         }
         drop(table);
-        self.changed(&app.key);
+        self.changed(key);
         Some(numbers)
     }
 
@@ -211,12 +234,11 @@ impl Hands {
         }
     }
 
-    /// Takes an app's file out of its hands.
-    pub fn let_go(&self, key: &AppKey, number: u64) {
-        let gone = self.table().apps.get_mut(key).and_then(|has| has.files.remove(&number));
-        if gone.is_some() {
-            self.changed(key);
-        }
+    /// Takes an app's file out of its hands, and gives it.
+    pub fn let_go(&self, key: &AppKey, number: u64) -> Option<Entry> {
+        let gone = self.table().apps.get_mut(key).and_then(|has| has.files.remove(&number))?;
+        self.changed(key);
+        Some(gone)
     }
 
     /// Takes the files at `places` back from the app with this ID, whoever
@@ -250,8 +272,9 @@ impl Hands {
         let mut parts = path.strip_prefix(DOCUMENTS)?.strip_prefix('/')?.splitn(3, '/');
         let number = number(parts.next()?)?;
         let entry = self.entry(key, number)?;
-        let (name, beneath) = (parts.next()?, parts.next().unwrap_or_default());
-        let is_it = name == entry.name() && (beneath.is_empty() || entry.folder);
+        let entry = entry.of(parts.next()?)?;
+        let beneath = parts.next().unwrap_or_default();
+        let is_it = beneath.is_empty() || entry.folder;
         is_it.then(|| Found { number, entry, beneath: beneath.to_owned() })
     }
 
@@ -374,12 +397,19 @@ mod tests {
 
     fn file(place: &str, change: bool, used: i64) -> Entry {
         let place = place.to_owned();
-        Entry { place, folder: false, change, used: Moment(used, 0), copy: false }
+        Entry {
+            place,
+            folder: false,
+            change,
+            along: Vec::new(),
+            used: Moment(used, 0),
+            copy: false,
+        }
     }
 
     /// Hands one file, and gives its number.
     fn hand(hands: &Hands, app: &App, entry: Entry) -> u64 {
-        hands.hand(app, vec![entry]).expect("room")[0]
+        hands.hand(&app.key, Some(app.run), vec![entry]).expect("room")[0]
     }
 
     fn hands() -> (Hands, Receiver<Changed>) {

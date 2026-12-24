@@ -17,7 +17,7 @@
 //!   of the person's elsewhere.
 //! - A folder does not show what programs keep for themselves in the
 //!   person's home, `~/.ssh` or `~/.config`, unless the person chose that
-//!   very folder, and never docd's own ([`Tree::is_hidden`]).
+//!   very folder, and never docd's own ([`Common::is_hidden`]).
 //! - It sees no pipe, socket or device, sets no set-ID bit, and gives no file
 //!   to anybody else. There are no extended attributes: what a file has of
 //!   them stays when it is saved, and with it where it came from.
@@ -30,6 +30,7 @@ mod nodes;
 mod save;
 mod serve;
 
+pub(crate) use self::save::{copy, is_new};
 pub use self::save::{remove_copy, tidy};
 pub use self::serve::serve;
 
@@ -63,6 +64,12 @@ const OPEN_MAX: usize = 1_000;
 /// What the folder of a copy that docd made for an app is called, before its
 /// number.
 pub const COPY: &str = "copy-";
+
+/// The folder in docd's own where the runs of apps have one each.
+pub const RUNS: &str = "runs";
+
+/// The folder in docd's own where the copies are.
+pub const COPIES: &str = "copies";
 
 /// Where a node is on the disk.
 struct Place {
@@ -101,6 +108,29 @@ pub struct Common {
     pub state: String,
     /// The time on the wall.
     pub now: fn() -> Moment,
+}
+
+impl Common {
+    /// Whether what is at `path` in the folder at `chosen`, which the person
+    /// gave an app, is kept from the app.
+    #[must_use]
+    pub fn is_hidden(&self, chosen: &Entry, path: &str) -> bool {
+        let Common { home, state, .. } = self;
+        if chosen.copy && is_in(path, &chosen.place) {
+            return false;
+        }
+        if is_in(path, state) {
+            return true;
+        }
+        // What is at the top of the home with a full stop before its name.
+        let Some(beneath) =
+            path.strip_prefix(home.as_str()).and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return false;
+        };
+        let top = beneath.split('/').next().unwrap_or_default();
+        top.starts_with('.') && !is_in(&chosen.place, &join(home, top))
+    }
 }
 
 /// The `/documents` of one run of an app.
@@ -158,26 +188,6 @@ impl Tree {
 
     // Where things are.
 
-    /// Whether what is at `path` in the folder at `chosen`, which the person
-    /// gave an app, is kept from the app.
-    fn is_hidden(&self, chosen: &Entry, path: &str) -> bool {
-        let Common { home, state, .. } = &self.common;
-        if chosen.copy && is_in(path, &chosen.place) {
-            return false;
-        }
-        if is_in(path, state) {
-            return true;
-        }
-        // What is at the top of the home with a full stop before its name.
-        let Some(beneath) =
-            path.strip_prefix(home.as_str()).and_then(|rest| rest.strip_prefix('/'))
-        else {
-            return false;
-        };
-        let top = beneath.split('/').next().unwrap_or_default();
-        top.starts_with('.') && !is_in(&chosen.place, &join(home, top))
-    }
-
     /// The file or folder that was handed over with `number`, if it still is.
     fn entry(&self, number: u64) -> io::Result<Entry> {
         self.common.hands.entry(&self.app.key, number).ok_or_else(denied)
@@ -218,7 +228,7 @@ impl Tree {
         };
         let entry = self.entry(number)?;
         let first = names.pop().unwrap_or_default();
-        if first != entry.name() {
+        let Some(entry) = entry.of(first) else {
             let made = self.made.get(&(number, first.to_owned())).ok_or_else(missing)?;
             if !names.is_empty() {
                 return Err(error(libc::ENOTDIR));
@@ -226,9 +236,9 @@ impl Tree {
             let folder = Dir::open(self.store.to_str().ok_or_else(missing)?)?;
             let (name, path) = (made.to_string(), String::new());
             return Ok(Place { number, entry, folder, name, path, made: true });
-        }
+        };
         let path = names.iter().rev().fold(entry.place.clone(), |path, name| join(&path, name));
-        if self.is_hidden(&entry, &path) {
+        if self.common.is_hidden(&entry, &path) {
             return Err(missing());
         }
         let (folder, name) = split(&path).ok_or_else(|| error(libc::EINVAL))?;
@@ -343,11 +353,15 @@ impl Tree {
             }
             Some(&Is::Number(number)) => {
                 let entry = self.entry(number)?;
-                let handed = self.place_in(ino, entry.name()).and_then(|place| facts(&place));
-                let handed = handed.ok().map(|facts| listed(entry.name().to_owned(), facts.kind));
+                let handed = |name: &str| {
+                    let facts = facts(&self.place_in(ino, name).ok()?).ok()?;
+                    Some(listed(name.to_owned(), facts.kind))
+                };
+                let along = entry.along.iter().map(String::as_str);
+                let handed = std::iter::once(entry.name()).chain(along).filter_map(handed);
                 let made = self.made.range((number, String::new())..(number + 1, String::new()));
                 let made = made.map(|((_, name), _)| listed(name.clone(), Kind::File));
-                Ok(handed.into_iter().chain(made).collect())
+                Ok(handed.chain(made).collect())
             }
             _ => {
                 let place = self.place(ino)?.ok_or_else(missing)?;
@@ -358,7 +372,8 @@ impl Tree {
                         None => System.facts(&folder, &name).ok()??.kind,
                     };
                     let path = join(&place.path, &name);
-                    let is_shown = kind != Kind::Special && !self.is_hidden(&place.entry, &path);
+                    let is_shown =
+                        kind != Kind::Special && !self.common.is_hidden(&place.entry, &path);
                     is_shown.then(|| listed(name, kind))
                 };
                 Ok(System.kinds(&folder)?.into_iter().filter_map(shown).collect())
@@ -470,7 +485,7 @@ impl Tree {
             _ => None,
         };
         if let Some((number, entry)) = &beside
-            && entry.name() != name
+            && entry.of(name).is_none()
         {
             if !entry.change || entry.folder {
                 return Err(denied());
@@ -613,6 +628,9 @@ impl Tree {
             return Ok(());
         }
         c_name(to.1)?;
+        if source.entry.of(to.1).is_some() {
+            return Err(denied());
+        }
         let new = (source.number, to.1.to_owned());
         if let Some(old) = self.made.get(&new).copied() {
             if !replace {
@@ -730,7 +748,7 @@ fn facts(place: &Place) -> io::Result<Facts> {
 }
 
 /// Opens the file `name` in `folder`, if it is one.
-fn open_file(folder: &Dir, name: &str, write: bool) -> io::Result<File> {
+pub(crate) fn open_file(folder: &Dir, name: &str, write: bool) -> io::Result<File> {
     let file = if write { folder.open_writable(name)? } else { folder.open_at(name, false)? };
     let file = File::from(file);
     // It may have been replaced since it was looked at: nothing is read from

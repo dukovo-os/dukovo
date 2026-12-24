@@ -155,28 +155,23 @@ impl Service {
                 self.answer(conn, id, Answer::Ok);
             }
             Ask::Close => self.closed(conn, id),
-            Ask::App(_) | Ask::Manage(_) => {
-                self.answer(
-                    conn,
-                    id,
-                    Answer::App(apps::Answer::Refused(apps::Refused::NotAllowed)),
-                );
-            }
+            Ask::App(ask) => self.ask_app(conn, id, ask)?,
+            Ask::Manage(ask) => self.manage(conn, id, ask)?,
         }
         Ok(())
     }
 
-    fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
+    pub(super) fn open(&mut self, conn: Conn, id: u32, open: Open) -> Result<(), Refusal> {
         self.desks.get_mut(&conn).map_or(Ok(()), |desk| desk.open(id, open))
     }
 
-    fn has_room(&self) -> Result<(), Refusal> {
+    pub(super) fn has_room(&self) -> Result<(), Refusal> {
         if self.jobs.iter().count() < JOBS_MAX { Ok(()) } else { Err(Refusal::TooMany) }
     }
 
     /// Answers with `rows` in groups: one of them, though it is empty, when
     /// there is none.
-    fn answer_rows<T>(
+    pub(super) fn answer_rows<T>(
         &mut self,
         conn: Conn,
         id: u32,
@@ -225,7 +220,12 @@ impl Service {
 
     /// Has a job do `order`, which answers `asker` when it ends, and gives
     /// its number.
-    fn work(&mut self, asker: (Conn, u32), order: Order, is_for: For) -> Result<u64, Refusal> {
+    pub(super) fn work(
+        &mut self,
+        asker: (Conn, u32),
+        order: Order,
+        is_for: For,
+    ) -> Result<u64, Refusal> {
         let number = self.add(order, is_for, Some(asker));
         if let Err(why) = self.open(asker.0, asker.1, Open::Job(number)) {
             self.drop_job(number);
@@ -238,6 +238,7 @@ impl Service {
     /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
         self.close(conn, id);
+        self.apps_closed(|asker| asker == (conn, id));
         let mut in_vain = None;
         for job in self.jobs.iter_mut() {
             job.asker = job.asker.filter(|asker| *asker != (conn, id));
@@ -273,6 +274,7 @@ impl Service {
     /// gone would puzzle whoever sees it.
     pub(super) fn left(&mut self, conn: Conn) {
         self.desks.remove(&conn);
+        self.apps_closed(|asker| asker.0 == conn);
         let (mut given_up, mut looks) = (Vec::new(), Vec::new());
         for job in self.jobs.iter_mut() {
             if matches!(&job.is_for, For::Look { conn: whose, .. } if *whose == conn) {

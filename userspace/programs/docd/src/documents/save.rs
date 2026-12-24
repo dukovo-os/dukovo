@@ -159,7 +159,7 @@ impl Tree {
 }
 
 /// Has `to`, which is empty, hold the `size` bytes of `from`.
-fn copy(from: &File, to: &File, size: u64) -> io::Result<()> {
+pub(crate) fn copy(from: &File, to: &File, size: u64) -> io::Result<()> {
     if System.share_data(from, to).is_ok() {
         return Ok(());
     }
@@ -190,7 +190,7 @@ fn write_in_place(from: &File, size: u64, target: &Place) -> io::Result<()> {
 
 /// Takes that `app` made a file where there was none: one from an app that
 /// has the network says so from then on (ADR 1228).
-pub(super) fn is_new(app: &App, file: impl AsFd) {
+pub(crate) fn is_new(app: &App, file: impl AsFd) {
     if app.network
         && let Err(why) = mark_saved(file, &app.key.id)
     {
