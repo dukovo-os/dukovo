@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Settings (settings(1)): the window in which a person changes what the
-//! desktop and the window server do, which desktop.json(5) and
-//! windowd.json(5) hold.
+//! desktop, the window server and Atlas do, which desktop.json(5),
+//! windowd.json(5) and files.json(5) hold.
 //!
 //! - [`pages`] is the one table of the pages. A page is a file there: a
 //!   list of rows, each bound to a key.
@@ -16,6 +16,7 @@
 //!   search and the line at the foot.
 //! - [`search`] is what finds a page or a row.
 //! - [`machine`] says what the computer has to point with.
+//! - [`start`] starts Atlas and other programs for a page.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +31,7 @@ pub mod machine;
 pub mod pages;
 pub mod rows;
 pub mod search;
+pub mod start;
 pub mod store;
 pub mod window;
 

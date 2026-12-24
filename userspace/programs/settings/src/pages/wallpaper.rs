@@ -118,7 +118,7 @@ fn set(key: Key, value: Value) -> StoreCommand {
 
 /// The path of the chosen `file` as the settings write it, if its name is
 /// text.
-fn path_of(file: &FileRef) -> Option<String> {
+pub(super) fn path_of(file: &FileRef) -> Option<String> {
     FileRef::at("/").path_of(file).map(|path| format!("/{path}"))
 }
 

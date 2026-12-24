@@ -113,7 +113,7 @@ fn edit(change: impl Fn(&mut Places) + Send + Sync + 'static) -> StoreCommand {
 }
 
 /// The order of `all` with `moved` before the place `before`, or last.
-fn moved(all: Vec<String>, moved: &str, before: Option<&str>) -> Vec<String> {
+pub(super) fn moved(all: Vec<String>, moved: &str, before: Option<&str>) -> Vec<String> {
     let mut order: Vec<String> = all.into_iter().filter(|place| place != moved).collect();
     let at = before.and_then(|before| order.iter().position(|place| place == before));
     order.insert(at.unwrap_or(order.len()), moved.to_owned());
@@ -121,7 +121,7 @@ fn moved(all: Vec<String>, moved: &str, before: Option<&str>) -> Vec<String> {
 }
 
 /// The order of `all` with `moved` a step nearer the first, or the last.
-fn stepped(mut all: Vec<String>, moved: &str, up: bool) -> Vec<String> {
+pub(super) fn stepped(mut all: Vec<String>, moved: &str, up: bool) -> Vec<String> {
     let at = all.iter().position(|place| place == moved);
     let to = at.and_then(|at| if up { at.checked_sub(1) } else { Some(at + 1) });
     if let (Some(at), Some(to)) = (at, to.filter(|to| *to < all.len())) {

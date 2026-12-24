@@ -49,7 +49,7 @@ const BETWEEN: f64 = 12.0;
 
 /// A box that opens a list, and a slider's own row: its track with the
 /// words at its ends.
-const COMBO: f64 = 240.0;
+pub(crate) const COMBO: f64 = 240.0;
 const TRACK: f64 = 404.0;
 
 /// The field of a slider's number.
@@ -628,7 +628,7 @@ impl Row {
 }
 
 /// `control` beside its `label`, or where it would be beside one.
-fn labeled(label: Option<&Text>, control: Element<WindowCommand>) -> Element<WindowCommand> {
+pub(crate) fn labeled<C: Commands>(label: Option<&Text>, control: Element<C>) -> Element<C> {
     let label = match label {
         Some(label) => text(label.clone()).into_element(),
         None => Element::empty(),

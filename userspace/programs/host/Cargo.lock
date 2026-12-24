@@ -6462,6 +6462,8 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "desktop-keys",
  "dukui",
+ "file-kit",
+ "file-work",
  "icu_normalizer",
  "input",
  "keymap",

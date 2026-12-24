@@ -61,6 +61,12 @@
   },
   {
     "group": "Apps",
+    "id": "atlas",
+    "title": "Atlas",
+    "words": "file manager file explorer finder files folders nautilus dolphin A new window shows start home this pc Folders from other programs In a new tab In a new window open links in a tab or a window Open things with Two presses One press single click double click Show the row of tabs with one tab too Ask before moving to the Trash recycle bin delete confirm tab bar Start in Extra large icons Large icons Medium icons Small icons List Details Tiles Content Columns default view icons list details tiles columns Use one view for every folder Folders first Show endings of names Show hidden files file name extensions file types dot files Sizes of folders On this computer's drives Always Never Boxes to tick on items With a touch screen Always Never item check boxes select Sizes count in 1,000s (MB) 1,024s (MiB) kilobytes megabytes gigabytes binary decimal Forget every folder's own view reset folders templates new file Sidebar and menus favorites quick access navigation pane right click context menu"
+  },
+  {
+    "group": "Apps",
     "id": "startup-apps",
     "title": "Startup apps",
     "words": "autostart sign in log on boot launch open again Startup apps autostart sign in log on boot launch open again At sign-in Open my apps again"

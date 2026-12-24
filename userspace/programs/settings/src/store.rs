@@ -516,6 +516,12 @@ impl Store {
         &self.files.home
     }
 
+    /// The folder of the system's launchers.
+    #[must_use]
+    pub fn launchers(&self) -> &std::path::Path {
+        &self.files.launchers.1
+    }
+
     /// The folder of the person's own launchers.
     #[must_use]
     pub fn own_folder(&self) -> &std::path::Path {

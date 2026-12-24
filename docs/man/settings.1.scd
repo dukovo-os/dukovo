@@ -32,8 +32,8 @@ updated with it. The desktop knows its window as the app
 # CHANGES
 
 A change shows at once, and is written to your own file,
-_~/.config/desktop.json_ or _~/.config/windowd.json_. What else is in
-the file stays as it is, and another program may write it at the same
+_~/.config/desktop.json_, _~/.config/windowd.json_ or
+_~/.config/files.json_. What else is in the file stays as it is, and another program may write it at the same
 time. What another program changes shows in the window.
 
 A slider writes while it moves, so that the taskbar and whatever else
@@ -56,8 +56,8 @@ it, and a screen reader says each by its name.
 
 *Put this page back as it was built*, at the foot of each page, takes
 the page's settings out of your file, so that the system's hold again.
-What you made yourself, such as the apps that you pinned and the folders
-that you added, stays; where a page asks, tick *And the pins too* to take
+What you made yourself, such as the apps that you pinned, the folders
+that you added and your favorites, stays; where a page asks, tick *And the pins too* to take
 them out as well, the folders with them. The folders that stay are written
 with the system's places, which hold as they were built. "Put back." shows,
 and a screen reader says it, once the change is written, and *Undo* is
@@ -85,7 +85,15 @@ with no row.
 	On a slider: five steps more or less, the least and the most.
 
 *Alt+Up*, *Alt+Down*
-	In the list of places: move the place up or down.
+	In the list of places and in that of the sidebar: move the row up or
+	down.
+
+*Enter*
+	In those lists and in that of a menu: tick the row's box, or take the
+	tick out.
+
+*Delete*
+	In the list of the sidebar: remove the favorite.
 
 # OPTIONS
 
@@ -164,6 +172,21 @@ with no row.
 	program of your own or a page of Settings. What cannot be changed says
 	so (*windowd.json*(5), *keys*).
 
+*atlas*
+	Atlas, the file manager (*files.json*(5)): what a new window shows,
+	where folders open that other programs show, how things are opened,
+	the row of tabs, and whether it asks before it moves something to the
+	Trash; then how folders are shown, with the sizes of folders, boxes to
+	tick, and whether a kilobyte is 1,000 or 1,024 bytes. "Forget every
+	folder's own view" has each folder start in the view it had at first.
+	"Open the templates folder" opens the folder of what *New* offers in
+	Atlas, and makes it if it is not there. At the foot are two lists. The
+	first is the sidebar's: drag its rows into your order, and take the
+	tick from a folder that is not to be there. The second has the lines
+	of the menu that you choose above it, with a box at each that can be
+	taken out. Lines that you took out of the desktop's own menus stay out
+	when the page is put back.
+
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.
@@ -201,10 +224,10 @@ with no row.
 
 # FILES
 
-_~/.config/desktop.json_, _~/.config/windowd.json_
+_~/.config/desktop.json_, _~/.config/windowd.json_, _~/.config/files.json_
 	Your settings, which settings writes.
 
-_/system/settings/desktop.json_, _/system/settings/windowd.json_
+_/system/settings/desktop.json_, _/system/settings/windowd.json_, _/system/settings/files.json_
 	The system's, which yours are laid over, with the keys that are fixed.
 
 _/system/resources/settings/search.json_
@@ -218,5 +241,5 @@ wrong.
 # SEE ALSO
 
 *brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *reader*(1),
-*session*(1), *desktop.json*(5),
+*session*(1), *desktop.json*(5), *files.json*(5),
 *windowd.json*(5)

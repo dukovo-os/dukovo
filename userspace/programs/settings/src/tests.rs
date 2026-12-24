@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dukui::access::{Action, Role};
 use dukui::prelude::{Scheme, Vector};
@@ -28,7 +28,7 @@ pub(crate) struct Folder(PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(self.0.parent().unwrap());
     }
 }
 
@@ -43,7 +43,8 @@ impl Folder {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, Ordering::Relaxed);
         let name = format!("settings-{}-{call}", process::id());
-        let folder = Folder(std::env::temp_dir().join(name));
+        // The home has a person's name, which a picture may show.
+        let folder = Folder(std::env::temp_dir().join(name).join("alex"));
         let _ = fs::remove_dir_all(&folder.0);
         for path in [".config", "system"] {
             fs::create_dir_all(folder.0.join(path)).unwrap();
@@ -1954,4 +1955,175 @@ fn a_machine_with_no_icon_to_hide_has_no_row_for_them() {
     for name in ["Network", "Volume", "Battery"] {
         stage.app.expect_none(Role::CheckBox, name);
     }
+}
+
+/// The page `page` on a home that has folders, whose files.json is `files`
+/// with the home's path for each `HOME`.
+fn on_atlas(page: &str, files: &str) -> Stage {
+    let folder = Folder::with("", "");
+    for name in ["documents", "downloads", "music", "pictures", "videos", "work"] {
+        fs::create_dir_all(folder.path().join(name)).unwrap();
+    }
+    // What else a test keeps beside them.
+    fs::write(folder.path().join(".hidden"), "system\nmachine\n").unwrap();
+    if !files.is_empty() {
+        let home = folder.path().to_str().unwrap();
+        fs::write(folder.files().files.1, files.replace("HOME", home)).unwrap();
+    }
+    let mut stage = Stage::opened(folder);
+    stage.go(page);
+    if page == "Atlas" {
+        stage.until_folder("work");
+    }
+    stage
+}
+
+impl Stage {
+    /// Settles until `done` holds: what is on the disk is read by a thread
+    /// of its own.
+    fn until(&mut self, mut done: impl FnMut(&mut TestApp) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        self.app.settle();
+        while !done(&mut self.app) {
+            assert!(Instant::now() < end, "it did not come to be");
+            std::thread::sleep(Duration::from_millis(5));
+            self.app.settle();
+        }
+    }
+
+    /// Settles until the list of the sidebar has a folder called `name`.
+    fn until_folder(&mut self, name: &str) {
+        self.until(|app| {
+            let rows = app.find(Role::List, "Sidebar").items();
+            rows.iter().any(|row| row.contains(name))
+        });
+    }
+}
+
+#[test]
+fn the_page_of_atlas_as_it_is_drawn() {
+    let sidebar = r#"{"sidebar": {"favorites": [{"path": "/shared/plans", "name": "Our plans"}],
+        "hidden": ["HOME/music", "HOME/videos"]}}"#;
+    let mut stage = on_atlas("Atlas", sidebar);
+    stage.app.resize(1040, 900);
+    stage.app.snapshot("atlas");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::Light, 100, Direction::RightToLeft))
+        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    stage.app.snapshot_in("atlas-looks", looks);
+}
+
+#[test]
+fn the_folders_of_the_sidebar_are_shown_and_moved_and_new_ones_stay_out() {
+    let mut stage = on_atlas("Atlas", "");
+    stage.app.resize(1040, 1000);
+    let home = stage.folder.path().to_str().unwrap().to_owned();
+    let paths =
+        |names: &[&str]| json!(names.iter().map(|its| format!("{home}/{its}")).collect::<Vec<_>>());
+    let (order, hidden) = (Key::Files("sidebar.order"), Key::Files("sidebar.hidden"));
+    stage.app.click(Role::ListItem, "Music");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(hidden), Some(paths(&["music"])));
+    stage.app.press("Alt+Up");
+    stage.app.settle();
+    let all = ["documents", "music", "downloads", "pictures", "videos", "work"];
+    assert_eq!(stage.folder.has(order), Some(paths(&all)));
+
+    stage.app.click(Role::CheckBox, "New folders of Home join the sidebar");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Files("sidebar.join")), Some(json!(false)));
+    fs::create_dir(stage.folder.path().join("new")).unwrap();
+    stage.until_folder("new");
+    let new = stage.app.find(Role::ListItem, "new");
+    assert_eq!(new.description(), "Not shown");
+    stage.app.click(Role::ListItem, "new");
+    stage.app.press("Enter");
+    stage.app.settle();
+    let all = ["documents", "music", "downloads", "pictures", "videos", "work", "new"];
+    assert_eq!(stage.folder.has(order), Some(paths(&all)));
+    assert_eq!(stage.folder.has(hidden), Some(paths(&["music"])));
+}
+
+#[test]
+fn favorites_are_moved_and_taken_out_with_the_name_they_have() {
+    let favorites = r#"{"sidebar": {"favorites": ["/shared", {"path": "/data", "name": "All"}]}}"#;
+    let mut stage = on_atlas("Atlas", favorites);
+    stage.app.resize(1040, 900);
+    let favorites = Key::Files("sidebar.favorites");
+    stage.app.click(Role::ListItem, "All");
+    stage.app.press("Alt+Up");
+    stage.app.settle();
+    let all = json!([{"path": "/data", "name": "All"}, "/shared"]);
+    assert_eq!(stage.folder.has(favorites), Some(all));
+    stage.app.press("Delete");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(favorites), Some(json!(["/shared"])));
+    // They are the person's own, so they stay when the page is put back.
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(favorites), Some(json!(["/shared"])));
+}
+
+#[test]
+fn a_new_window_of_atlas_shows_a_folder_that_was_chosen() {
+    let mut stage = on_atlas("Atlas", "");
+    let key = Key::Files("open_at");
+    stage.app.click(Role::ComboBox, "A new window shows");
+    stage.app.click(Role::ListItem, "Computer");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(key), Some(json!("computer")));
+    for (chosen, word) in [("/data/plans", "/data/plans"), ("HOME", "home")] {
+        stage.app.click(Role::ComboBox, "A new window shows");
+        stage.app.click(Role::ListItem, "Choose a folder...");
+        let chosen = chosen.replace("HOME", stage.folder.path().to_str().unwrap());
+        stage.app.answer_file_chooser([chosen]);
+        stage.app.settle();
+        assert_eq!(stage.folder.has(key), Some(json!(word)));
+    }
+    // What stands for a number or a flag in the file is written as one.
+    stage.app.click(Role::RadioButton, "One press");
+    stage.app.click(Role::RadioButton, "1,024s (MiB)");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Files("one_press")), Some(json!(true)));
+    assert_eq!(stage.folder.has(Key::Files("units")), Some(json!(1024)));
+}
+
+#[test]
+fn a_line_is_taken_out_of_a_menu_of_atlas_and_the_desktops_stay_as_they_are() {
+    let mut stage = on_atlas("Atlas", "");
+    stage.app.resize(1040, 900);
+    let key = Key::Desktop("menus.hidden");
+    let desktop = stage.folder.files().desktop.1;
+    fs::write(desktop, r#"{"menus": {"hidden": {"taskbar": ["lock"]}}}"#).unwrap();
+    stage.app.click(Role::ComboBox, "Menu of");
+    stage.app.click(Role::ListItem, "A drive");
+    stage.app.settle();
+    stage.app.click(Role::ListItem, "See what uses space");
+    stage.app.press("Enter");
+    stage.app.settle();
+    let hidden = json!({"drive": ["what-uses-space"], "taskbar": ["lock"]});
+    assert_eq!(stage.folder.has(key), Some(hidden));
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(key), Some(json!({"taskbar": ["lock"]})));
+}
+
+#[test]
+fn every_view_is_forgotten_and_the_templates_have_a_folder() {
+    let mut stage = on_atlas("Atlas", "");
+    let views = stage.folder.path().join(file_kit::views::FILE);
+    fs::create_dir_all(views.parent().unwrap()).unwrap();
+    fs::write(&views, r#"{"folders": [{"path": "/data", "look": "list", "by": "size"}]}"#).unwrap();
+    stage.app.click(Role::Button, "Forget every folder's own view");
+    stage.app.settle();
+    assert_eq!(fs::read_to_string(views).unwrap(), r#"{"folders":[]}"#);
+
+    // Atlas is no program of a build machine, which the page then says.
+    stage.app.click(Role::Link, "Open the templates folder");
+    stage.app.settle();
+    let note = stage.app.note().unwrap().text;
+    assert!(note.starts_with("Atlas did not open the folder: "), "{note}");
+    assert!(stage.folder.path().join(".local/share/templates").is_dir());
 }

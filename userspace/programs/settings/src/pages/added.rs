@@ -14,7 +14,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command as Process, Stdio};
+use std::process::Command as Process;
 
 use dukui::Attributes;
 use dukui::icon::decorative;
@@ -33,6 +33,7 @@ use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
 use crate::rows::{Row, note, own};
+use crate::start;
 use crate::store::{Store, StoreCommand};
 
 /// The most startup apps, as the desktop starts them.
@@ -587,11 +588,7 @@ impl List {
                     Process::new(program)
                 };
                 process.args(words).current_dir(folder);
-                process.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-                let mut child = process.spawn().map_err(|why| why.to_string())?;
-                // Waited for, so that no ended process stays behind.
-                std::thread::spawn(move || child.wait());
-                Ok(())
+                start::begin(process)
             },
             ListCommand::Tried,
         );
