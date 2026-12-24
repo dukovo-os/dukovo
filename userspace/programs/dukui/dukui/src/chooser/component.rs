@@ -809,6 +809,7 @@ impl Component for Chooser {
             name: Some(self.title()),
             task: false,
             enter: Some(Press::Act(own(enter))),
+            width: None,
             default: Some(vec![0, row, 0]),
         };
         framed(kind, content)

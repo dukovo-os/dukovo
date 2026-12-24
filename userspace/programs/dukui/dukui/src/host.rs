@@ -868,6 +868,7 @@ impl WindowHost {
         if first && size.is_none() {
             self.keep_within_room(app);
         }
+        self.keep_dialogs_within_room(app);
         app.render.note(Note::State(self.id, state, serial));
         // A hidden window's configure is answered by the render thread at
         // once, since no frame is drawn for it.

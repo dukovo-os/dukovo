@@ -548,6 +548,14 @@ impl TestApp {
         self.engine_mut().host.platform_mut().set_screen(screen);
     }
 
+    /// Has the window server say, with the next size it gives the window,
+    /// that the window shows whole on its screen beside the taskbar where it
+    /// is no larger than `width` by `height` points.
+    pub(super) fn set_room(&mut self, width: u32, height: u32) {
+        self.start();
+        self.engine_mut().host.platform_mut().set_room(Some(Size { width, height }));
+    }
+
     /// Has the person let the app share its windows' title bars, as they do
     /// unless they turned that off, or not, as a test starts. The content
     /// of `.title_bar(..)` is then in a bar 36 points high, over the
