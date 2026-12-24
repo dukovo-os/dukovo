@@ -7,11 +7,13 @@
 #![forbid(unsafe_code)]
 
 mod pages;
+#[cfg(test)]
+mod previews;
 mod window;
 
 use std::process::ExitCode;
 
-use window::{Gallery, PageName};
+use window::PageName;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]
@@ -51,7 +53,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match dukui::App::new("org.dukovo.DukuiGallery").window(move || Gallery::new(page)).launch() {
+    match window::app(page).launch() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("dukui-gallery: {error}");

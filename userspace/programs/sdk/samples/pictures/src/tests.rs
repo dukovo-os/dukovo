@@ -56,3 +56,18 @@ fn a_picture_opened_with_the_app_gets_a_window() {
     app.settle();
     app.expect(Role::Image, "red.png");
 }
+
+#[test]
+fn a_recording_brings_the_picture_and_its_zoom_back() {
+    let mut app = TestApp::new(pictures());
+    let folder = app.test_folder();
+    open(&mut app, red_picture(&folder).path());
+    app.click(Role::Button, "Zoom in");
+    let recording = app.recording();
+    drop(app);
+    let mut app = TestApp::new(pictures());
+    let played = app.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    app.expect(Role::Image, "red.png");
+    app.expect(Role::Label, "150%");
+}

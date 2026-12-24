@@ -187,6 +187,7 @@ impl Subpixel {
 
 /// The system of measurement, as the `units` event says it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Measurement {
     /// Meters, grams and liters.
     #[default]
@@ -211,6 +212,7 @@ impl Measurement {
 
 /// The temperature scale, as the `units` event says it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Temperature {
     /// Degrees Celsius.
     #[default]

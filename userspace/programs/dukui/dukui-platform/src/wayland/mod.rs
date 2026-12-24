@@ -51,7 +51,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::mem;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -90,7 +90,7 @@ use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
     Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
-    TextInputState, Why, WindowColor, WindowId, WindowOptions,
+    TextInputState, Wait, Why, WindowColor, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -630,8 +630,8 @@ impl Platform for Wayland {
         self.waiting(Interest::Read, Link::prepare)
     }
 
-    fn fd(&self) -> Option<BorrowedFd<'_>> {
-        self.link.as_ref().map(|link| link.connection.as_fd())
+    fn wait(&self) -> Wait<'_> {
+        self.link.as_ref().map_or(Wait::Waker, |link| Wait::For(link.connection.as_fd()))
     }
 
     fn deadline(&self) -> Option<Instant> {

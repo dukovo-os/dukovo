@@ -9,9 +9,12 @@
 //! `explore/client.rs` makes a client's commands and queries from the
 //! commands folder,
 //! `explore/checks.rs` holds the app to its rules and runs the work that
-//! waits, and `explore/report.rs` shrinks a failure and prints it as a
-//! test. A failure's message names the step, the seed and the steps to
-//! paste; `DUKUI_EXPLORE_SEED` runs that seed again.
+//! waits, and `explore/report.rs` shrinks a failure, prints it as a test and
+//! leaves its recording. A failure's message names the step, the seed, the
+//! steps to paste and the recording; `DUKUI_EXPLORE_SEED` runs that seed
+//! again. `dukovo test --explore` runs these tests with one seed after
+//! another: each says that it is one of them where `DUKUI_EXPLORED` names a
+//! folder.
 
 mod checks;
 mod client;
@@ -20,14 +23,18 @@ mod steps;
 
 use std::collections::HashSet;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 use std::rc::Rc;
+use std::{env, io};
+
+use dukui_render::kept::{EXPLORED, Explored};
 
 pub use steps::Step;
 
 use self::checks::{Baseline, Failure};
 use self::steps::Chooser;
-use super::TestApp;
-use crate::App;
+use super::{TestApp, left};
+use crate::{App, Recording};
 
 /// The seed of a run that sets none.
 const DEFAULT_SEED: u64 = 1;
@@ -248,10 +255,17 @@ impl TestApp {
     ///
     /// # Panics
     ///
-    /// When a check fails, with the seed and the steps to paste into a
-    /// test, and when `explore` leaves out an ID no command has.
+    /// When a check fails, with the seed, the steps to paste into a test
+    /// and the file with the recording of them, and when `explore` leaves
+    /// out an ID no command has.
     pub fn explore(&mut self, mut explore: Explore) {
-        if let Ok(seed) = std::env::var("DUKUI_EXPLORE_SEED") {
+        // Steps that are given are the same with every seed.
+        if let Some(folder) = env::var_os(EXPLORED).filter(|_| explore.replay.is_none()) {
+            say_so(folder.as_ref()).unwrap_or_else(|why| {
+                panic!("the test cannot say in {} that it explores: {why}", folder.display())
+            });
+        }
+        if let Ok(seed) = env::var("DUKUI_EXPLORE_SEED") {
             explore.seed = seed
                 .parse()
                 .unwrap_or_else(|_| panic!("DUKUI_EXPLORE_SEED is {seed:?}, not a number"));
@@ -270,6 +284,11 @@ impl TestApp {
             panic!("{report}");
         }
     }
+}
+
+/// Says in `folder` that the test which runs uses its app at random.
+fn say_so(folder: &Path) -> io::Result<()> {
+    Explored { program: env::current_exe()?, test: left::test() }.write(folder)
 }
 
 /// Runs `explore` on `app` without shrinking, for DukUI's own tests of it:
@@ -298,5 +317,12 @@ fn trial(
         checked: HashSet::new(),
     };
     let result = trial.run(app, steps);
+    let result = result.map_err(|failure| Failure { recording: recording_of(app), ..failure });
     (result, trial.done)
+}
+
+/// What entered `app`, which may be broken.
+fn recording_of(app: &TestApp) -> Option<Recording> {
+    let recording = || app.engine.as_ref()?.host.runtime().recording_of_broken();
+    panic::catch_unwind(AssertUnwindSafe(recording)).ok().flatten()
 }

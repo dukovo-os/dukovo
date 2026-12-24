@@ -24,6 +24,11 @@
 // until the rest of DukUI does.
 #![cfg_attr(not(test), expect(dead_code, reason = "a feature or the tests alone call it"))]
 
+#[cfg(all(feature = "preview", target_os = "radix"))]
+compile_error!(
+    "the feature `preview` is for the developer's own computer: no program for Dukovo has it"
+);
+
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.
 extern crate self as dukui;
@@ -109,8 +114,11 @@ mod pool;
 mod popover;
 mod power;
 pub mod prelude;
+#[cfg(feature = "preview")]
+mod preview;
 mod query;
 mod reconcile;
+pub mod recording;
 pub mod render;
 mod restore;
 mod rng;
@@ -138,6 +146,14 @@ pub mod widget;
 mod window;
 mod window_tree;
 
+/// Without the feature `testing` a preview has no test.
+#[cfg(not(feature = "testing"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __preview_test {
+    ($($preview:tt)*) => {};
+}
+
 /// What the macros' expansions name, which no app names itself.
 #[doc(hidden)]
 pub mod __private {
@@ -153,6 +169,7 @@ pub mod __private {
         Declared, DocumentPrompts, DocumentQueries, PromptArgs, Prompts, Queries, answer,
         answer_result, component_declared, model_declared, only_arguments, read_argument,
     };
+    pub use crate::recording::kept;
     pub use serde_json::{Map, Value as Json};
     /// What `#[derive(Stored)]` names.
     pub mod stored {
@@ -181,10 +198,10 @@ pub use component::{Component, Declare};
 pub use controls::menu;
 pub use controls::{
     Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
-    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NextKeys, NumberField,
+    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Link, Mark, Meter, NextKeys, NumberField,
     Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
     TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
-    choices, combo_field, double_tap_at, image, keys_label, meter, next_keys, number_field,
+    choices, combo_field, double_tap_at, image, keys_label, link, meter, next_keys, number_field,
     password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
     text, text_area, text_editor, text_field, toggle, token_field,
 };
@@ -198,7 +215,8 @@ pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{
-    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, prompts, queries, t, test,
+    CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
+    queries, t, test,
 };
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
@@ -227,7 +245,11 @@ pub use permission::{
 };
 pub use popover::{PopoverButton, popover_button};
 pub use power::{Power, PowerSource, Thermal};
+#[cfg(all(feature = "window", not(target_os = "radix")))]
+#[doc(hidden)]
+pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use recording::{Played, Recording};
 pub use restore::Restore;
 pub use secret::Secret;
 /// The version of serde that DukUI stores values with: an app's own field

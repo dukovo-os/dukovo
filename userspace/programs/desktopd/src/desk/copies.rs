@@ -87,7 +87,7 @@ impl Desk {
             if kinds & kind != 0 {
                 let (reader, writer) = io::pipe()?;
                 pipes.push((kind, reader));
-                let into = Arc::new(OwnedFd::from(writer));
+                let into = Arc::new(writer);
                 cx.ask_shell(ShellRequest::ReadCopy { number, kind, into });
             }
         }

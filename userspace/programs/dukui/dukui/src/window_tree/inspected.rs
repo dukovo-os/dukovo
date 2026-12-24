@@ -14,6 +14,10 @@ use dukui_tokens::Token;
 use super::adapter::Adapter;
 use super::focus;
 use super::{WindowTree, access, focused, paint, window_place};
+use crate::Text;
+use crate::access::Role;
+use crate::element::Act;
+use crate::keymap::Keymap;
 use crate::reconcile::Retained;
 use crate::render::Painter;
 
@@ -129,14 +133,28 @@ impl WindowTree {
         let mut nodes = Vec::new();
         let content = root.children.get_mut(layer)?.children.get_mut(0)?;
         if content.laid.placed {
-            access::describe(content, points, &mut vec![layer, 0], &mut self.numbers, &mut nodes);
+            access::describe(
+                content,
+                points,
+                &mut vec![layer, 0],
+                &self.env.keymap,
+                &mut self.numbers,
+                &mut nodes,
+            );
         }
         let own = nodes.len();
         for &popup in popups {
             let Some(child) = root.children.get_mut(popup).filter(|child| child.laid.placed) else {
                 continue;
             };
-            access::describe(child, points, &mut vec![popup], &mut self.numbers, &mut nodes);
+            access::describe(
+                child,
+                points,
+                &mut vec![popup],
+                &self.env.keymap,
+                &mut self.numbers,
+                &mut nodes,
+            );
         }
         super::link_tips(&mut nodes, &self.tips);
         Some((nodes, own))
@@ -159,17 +177,42 @@ impl WindowTree {
         found
     }
 
+    /// The numbers of the parts that the widgets which take the focus
+    /// write, as a canvas does its own.
+    pub(crate) fn numbers_of_focusable_parts(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                if focus::focusable(node) != focus::Focus::None {
+                    found.extend(node.part_ids.iter().map(|(_, number)| *number));
+                }
+            });
+        }
+        found
+    }
+
+    /// The number, the path and the command of each control that sends one
+    /// when it is pressed.
+    pub(crate) fn senders(&self) -> Vec<(u32, Vec<usize>, Act)> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, path| {
+                if let (Some(id), Some(act)) = (node.access_id, &node.sends) {
+                    found.push((id, path.to_vec(), act.clone()));
+                }
+            });
+        }
+        found
+    }
+
     /// The numbers the screen reader knows the rows of the collections by:
     /// a list's, a tree's and a table's rows, and a grid's cells.
     pub(crate) fn row_numbers(&self) -> Vec<u32> {
         let mut found = Vec::new();
         if let Some(root) = &self.root {
             focus::walk(root, &mut Vec::new(), &mut |node, _| {
-                let (Some(id), Some(widget)) = (node.access_id, &node.state) else { return };
-                let mut written = crate::access::Node::default();
-                widget
-                    .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
-                if written.is_row() || written.role() == Some(crate::access::Role::GridCell) {
+                let (Some(id), Some(written)) = (node.access_id, written(node)) else { return };
+                if written.is_row() || written.role() == Some(Role::GridCell) {
                     found.push(id);
                 }
             });
@@ -177,29 +220,46 @@ impl WindowTree {
         found
     }
 
-    /// For each widget whose element carries `.accessible_name`: its
-    /// number, the name it was given, and the label its widget shows, as
-    /// the person reads them.
+    /// For each widget whose element carries `.accessible_name` and that
+    /// has a label the person sees: its number, the name it was given, and
+    /// the label, both as the person reads them.
     pub(crate) fn given_names(&self) -> Vec<(u32, String, String)> {
         let mut found = Vec::new();
         if let Some(root) = &self.root {
-            focus::walk(root, &mut Vec::new(), &mut |node, _| {
-                let (Some(id), Some(given), Some(widget)) =
-                    (node.access_id, &node.modifiers.accessible_name, &node.state)
-                else {
-                    return;
-                };
-                let mut written = crate::access::Node::default();
-                widget
-                    .accessibility(&crate::widget::AccessCx { bounds: node.content }, &mut written);
-                if written.reads_content() {
-                    return;
-                }
-                if let Some(shown) = written.name() {
-                    found.push((id, self.env.text(given), self.env.text(shown)));
+            focus::walk(root, &mut Vec::new(), &mut |holder, _| {
+                let mut before = None;
+                for node in &holder.children {
+                    if let (Some(id), Some(given)) =
+                        (node.access_id, &node.modifiers.accessible_name)
+                        && let Some(label) = label_shown(node, before)
+                    {
+                        found.push((id, self.env.text(given), self.env.text(&label)));
+                    }
+                    before = Some(node);
                 }
             });
         }
         found
     }
+}
+
+/// What the widget of `node` writes of itself for the reader.
+fn written(node: &Retained) -> Option<crate::access::Node> {
+    let mut written = crate::access::Node::default();
+    // Nobody here reads its keys.
+    let cx = crate::widget::AccessCx { bounds: node.content, keymap: Keymap::default() };
+    node.state.as_ref()?.accessibility(&cx, &mut written);
+    Some(written)
+}
+
+/// The label the person sees for the control of `node`: the name it draws,
+/// or the text that a form puts `before` it. What a control shows in place
+/// of its name is read as its value, by which voice control finds it too.
+fn label_shown(node: &Retained, before: Option<&Retained>) -> Option<Text> {
+    let own = written(node)?;
+    if own.shows_name() {
+        return own.name().cloned();
+    }
+    let label = before.filter(|before| before.modifiers.labels_next)?;
+    written(label)?.name().cloned()
 }

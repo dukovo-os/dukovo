@@ -1,0 +1,13 @@
+format = 1
+prefix = "past"
+
+[internal.changed]
+
+[internal.staged]
+args = [{ name = "0", type = "f64" }, { name = "1", type = "f64" }, { name = "2", type = "f64" }]
+
+[internal.input]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.presented]

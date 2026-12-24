@@ -100,6 +100,22 @@ impl From<dukui_platform::Button> for PointerButton {
     }
 }
 
+impl PointerButton {
+    /// The platform's button: a pen's barrel has what the second and the
+    /// third button of a mouse do.
+    fn to_platform(self) -> dukui_platform::Button {
+        use dukui_platform::Button;
+        match self {
+            PointerButton::Primary => Button::Primary,
+            PointerButton::Secondary | PointerButton::Barrel(1) => Button::Secondary,
+            PointerButton::Middle | PointerButton::Barrel(_) => Button::Middle,
+            PointerButton::Back => Button::Back,
+            PointerButton::Forward => Button::Forward,
+            PointerButton::Other(code) => Button::Other(code),
+        }
+    }
+}
+
 /// The buttons held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PointerButtons(Vec<PointerButton>);
@@ -387,6 +403,24 @@ impl PointerEvent {
         self
     }
 
+    /// What the platform's mouse would have done, for a widget that hands
+    /// the event on to another program: a contact that the system took back
+    /// left. None for a pen's own gesture, which a mouse has not.
+    #[must_use]
+    pub fn to_platform(&self) -> Option<dukui_platform::PointerKind> {
+        use dukui_platform::PointerKind as Platform;
+        let press =
+            |pressed| Some(Platform::Button { button: self.button?.to_platform(), pressed });
+        match self.phase {
+            PointerPhase::Enter => Some(Platform::Enter),
+            PointerPhase::Move => Some(Platform::Move),
+            PointerPhase::Down => press(true),
+            PointerPhase::Up => press(false),
+            PointerPhase::Leave | PointerPhase::Cancel => Some(Platform::Leave),
+            PointerPhase::Scroll | PointerPhase::PenGesture => None,
+        }
+    }
+
     /// Which pointer.
     #[must_use]
     pub fn pointer(&self) -> PointerId {
@@ -576,6 +610,25 @@ impl ScrollDelta {
         time: Duration,
     ) -> ScrollDelta {
         ScrollDelta { position, delta, precise, phase, time }
+    }
+
+    /// The platform's scroll that this one is of, for a widget that hands
+    /// it on to another program: a wheel's in notches, and a touchpad's in
+    /// logical pixels.
+    #[must_use]
+    pub fn to_platform(&self) -> dukui_platform::PointerKind {
+        use dukui_platform::ScrollPhase as Platform;
+        let unit = if self.precise { 1.0 } else { super::notch() };
+        dukui_platform::PointerKind::Scroll {
+            x: self.delta.x / unit,
+            y: self.delta.y / unit,
+            precise: self.precise,
+            phase: match self.phase {
+                ScrollPhase::Begin => Platform::Begin,
+                ScrollPhase::Update | ScrollPhase::Momentum => Platform::Update,
+                ScrollPhase::End => Platform::End,
+            },
+        }
     }
 
     /// Where the pointer is, as [`PointerEvent::position`] says.

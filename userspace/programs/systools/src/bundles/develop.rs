@@ -226,7 +226,7 @@ fn kept(request: &Request, sent: &File, shown: &str) -> Result<Develops, Fail> {
 
 /// Follows the run that `start` makes of an app that asks for the permissions
 /// `asks`, until it ended or this program is told to end, which ends the run
-/// first.
+/// first. The run is handed SIGUSR1 on.
 fn follow_run(start: impl FnOnce(RawFd) -> Command, asks: Vec<String>) -> Result<i32, Fail> {
     static SENT: Caught = Caught::new();
     let (sent, wake) = sysapi::fd::pipe().map_err(|e| util::failed(&"a pipe", e))?;
@@ -234,7 +234,7 @@ fn follow_run(start: impl FnOnce(RawFd) -> Command, asks: Vec<String>) -> Result
     let caught = sysapi::fd::set_nonblocking(&wake, true)
         .and_then(|()| SENT.wake_through(wake))
         .and_then(|()| {
-            [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP]
+            [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1]
                 .into_iter()
                 .filter(|&signal| !signal::ignored_at_start(signal))
                 .try_for_each(|signal| signal::catch(signal, &SENT, libc::SA_RESTART))

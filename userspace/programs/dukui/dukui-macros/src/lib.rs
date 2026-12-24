@@ -15,12 +15,15 @@
 
 #![forbid(unsafe_code)]
 
+mod allow;
 mod arg;
 mod commands;
 mod common;
 mod facts;
 mod fluent;
+mod kept;
 mod machine_test;
+mod preview;
 mod queries;
 mod reason;
 mod settings;
@@ -114,6 +117,56 @@ pub fn prompts(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
     finish(machine_test::expand(attr.into(), item.into()))
+}
+
+/// `#[dukui::preview]` on a function that shows the app, or one component of
+/// it, in a state you name: it returns an [`App`] or the component, made
+/// with sample data as a test makes one. `dukovo preview` lists it and
+/// shows it alive, in every theme, size and language, and `cargo test`
+/// checks that it opens.
+///
+/// ```ignore
+/// #[dukui::preview(golden, variants = Variants::SCHEMES)]
+/// fn long_titles() -> App {
+///     app().model(Library::of(sample::LONG_TITLES))
+/// }
+/// ```
+///
+/// - `name = ".."` is what the list calls it: without it, the function's
+///   name as words.
+/// - `golden` keeps its pictures in `tests/pictures/`, and a test fails
+///   when it looks otherwise.
+/// - `variants` are the looks whose pictures are kept, `dukui::testing`'s
+///   `Variants`: the usual one alone without it.
+///
+/// It is compiled in debug builds and tests alone, and in no app that is
+/// packed.
+///
+/// [`App`]: ../dukui/struct.App.html
+#[proc_macro_attribute]
+pub fn preview(attr: TokenStream, item: TokenStream) -> TokenStream {
+    finish(preview::expand(attr.into(), item.into()))
+}
+
+/// `#[dukui::allow(contrast, reason = "..")]` on a function lets the
+/// elements that are made in it break one rule of `dukovo check`'s, and
+/// says why. dukovo-check(7) lists the rules.
+///
+/// ```ignore
+/// /// The app's name as its logo has it.
+/// #[dukui::allow(contrast, reason = "the name is in the title of the window too")]
+/// fn logo() -> Element<NotesCommand> {
+///     text(Text::data("notes")).opacity(0.6)
+/// }
+/// ```
+///
+/// On a function with `#[dukui::preview]` it is also for what is wrong with
+/// the whole window: `refused` and `restless`. `unrecorded` is for what the
+/// function calls. It changes nothing in the app, and several rules take a
+/// line each. `dukovo check` says when a line lets nothing through any more.
+#[proc_macro_attribute]
+pub fn allow(attr: TokenStream, item: TokenStream) -> TokenStream {
+    finish(allow::expand(attr.into(), item.into()))
 }
 
 /// `t!("message-id", name = value, ..)`: a translated message, checked

@@ -166,6 +166,12 @@ impl Runtime {
     /// Makes the stream `at` in the list, or has it wait for what it
     /// needs first.
     fn connect_flow(&mut self, at: usize) {
+        if self.plays() {
+            // The recording says what it brought. It connects once that was
+            // played.
+            self.flows.running[at].state = FlowState::Unseen;
+            return;
+        }
         let flow = &self.flows.running[at];
         let (owner, comes_back) = (flow.owner, flow.backoff.is_some());
         if self.rests(flow) {

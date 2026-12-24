@@ -281,6 +281,18 @@ pub fn of(tree: &Tree, id: u32) -> String {
     said(tree, id).join(", ")
 }
 
+/// What the node `id` of `tree` is said to be, and the rest of what [`of`]
+/// says of it, for a page that shows the one beside the other. Either is
+/// empty for a node that has none of it.
+pub fn apart(tree: &Tree, id: u32) -> (String, String) {
+    let role = tree.node(id).and_then(role_word).unwrap_or_default();
+    let mut words = said(tree, id);
+    if let Some(at) = words.iter().position(|word| *word == role) {
+        words.remove(at);
+    }
+    (role, words.join(", "))
+}
+
 /// The rows a braille display shows of the node `id` of `tree`, and
 /// the row its cursor is on with the column: the node's own text, or
 /// what is said of it and, under that, the nodes within it, with the
@@ -337,6 +349,10 @@ mod tests {
         assert_eq!(of(&tree, 3), "Wrap lines, check box, checked");
         assert_eq!(of(&tree, 4), "Spelling, check box, not checked");
         assert_eq!(of(&tree, 5), "Find, edit, needle, not accepted");
+        let told = |id| apart(&tree, id);
+        assert_eq!(told(3), ("check box".to_owned(), "Wrap lines, checked".to_owned()));
+        assert_eq!(told(5), ("edit".to_owned(), "Find, needle, not accepted".to_owned()));
+        assert_eq!(told(6), (String::new(), "Globe".to_owned()));
         // A role of a later version is read by its name alone.
         assert_eq!(of(&tree, 6), "Globe");
         assert_eq!(of(&tree, 9), "");

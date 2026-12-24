@@ -265,6 +265,13 @@ impl Pictures {
         Pictures { bundle, state: RefCell::new(state), answers, sender, waker: RefCell::new(None) }
     }
 
+    /// The same pictures with nothing read yet, whose files are others now.
+    pub(crate) fn anew(&self) -> Pictures {
+        let anew = Pictures::new(self.bundle.clone(), self.state.borrow().budget);
+        *anew.waker.borrow_mut() = self.waker();
+        anew
+    }
+
     /// The folder of the app's bundle, if it runs from one.
     pub(crate) fn bundle(&self) -> Option<PathBuf> {
         self.bundle.clone()

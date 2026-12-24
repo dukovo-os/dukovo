@@ -1,0 +1,10 @@
+format = 1
+prefix = "was"
+owner = "model"
+
+[internal.shows]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.has-room]
+args = [{ name = "0", type = "u32" }, { name = "1", type = "u32" }, { name = "2", type = "f64" }]

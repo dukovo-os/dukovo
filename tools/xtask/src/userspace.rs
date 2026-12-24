@@ -738,14 +738,16 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// comma-separated list, as Cargo's `--features` takes), so that code no
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
-/// apps' tests, its widget API only in system apps (ADR 1091), commands
-/// by their IDs only in what sends them (ADR 1023), the desktop's panels
-/// only in desktopd (ADR 1202) and its counting and telling of frames only
-/// in measuring builds, and dukui-text's test fonts only in DukUI's. DukUI's
-/// run together: the custom widget's test needs two, and every other test
-/// runs with them all.
+/// apps' tests, its previews and dukui-host's window of the developer's own
+/// system only in what `dukovo` builds of an app (ADR 1246), its widget API
+/// only in system apps (ADR 1091), commands by their IDs only in what sends
+/// them (ADR 1023), the desktop's panels only in desktopd (ADR 1202) and its
+/// counting and telling of frames only in measuring builds, and dukui-text's
+/// test fonts only in DukUI's. DukUI's run together: the custom widget's
+/// test needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,measure"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell,preview,window,measure"),
+    ("dukui-host", "window"),
     ("dukui-speed", "measure"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
@@ -760,6 +762,7 @@ pub const HOST_TESTED: &[&str] = &[
     "aids",
     "app-build",
     "app-icon",
+    "app-watch",
     "audio",
     "authenticode",
     "catalog-repo",
@@ -775,9 +778,11 @@ pub const HOST_TESTED: &[&str] = &[
     "dkv",
     "dukovo",
     "dukovo-install",
+    "dukovo-preview",
     "dukui",
     "dukui-driver",
     "dukui-gallery",
+    "dukui-host",
     "dukui-macros",
     "dukui-notes",
     "dukui-platform",
@@ -1214,6 +1219,31 @@ fn font_index_bytes(files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
         );
     }
     Ok(font_index::Index::new(faces).write())
+}
+
+/// The font index of the fonts in `folder`, which stands for the system's
+/// folder of fonts on another computer.
+///
+/// # Errors
+///
+/// As for [`font_index_bytes`], and if a folder cannot be read.
+pub fn font_index_of(folder: &Path) -> Result<Vec<u8>> {
+    let mut files = Vec::new();
+    let mut pending = vec![(folder.to_path_buf(), FONTS_DIR.to_string())];
+    while let Some((folder, place)) = pending.pop() {
+        let reading = || format!("reading {}", folder.display());
+        for entry in std::fs::read_dir(&folder).context(reading)? {
+            let path = entry.context(reading)?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let place = format!("{place}/{name}");
+            if path.is_dir() {
+                pending.push((path, place));
+            } else {
+                files.push((place, path));
+            }
+        }
+    }
+    font_index_bytes(&files)
 }
 
 /// Writes the font index of `files` to `out/sysroot` and gives its place
@@ -1806,6 +1836,19 @@ mod tests {
         );
         assert!(index.faces()[0].monospace && !index.faces()[1].monospace);
         assert!(index.faces()[1].scripts.contains(b"Arab"));
+    }
+
+    #[test]
+    fn a_folder_of_fonts_has_the_index_the_system_has_of_them() {
+        let (ctx, _) = std_tree("font-index-folder");
+        for (place, font) in test_fonts() {
+            let copy = ctx.root.join(place);
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::copy(font, copy).unwrap();
+        }
+        let index = font_index_of(&ctx.root.join(FONTS_DIR)).unwrap();
+        assert_eq!(index, font_index_bytes(&test_fonts()).unwrap());
+        let _ = std::fs::remove_dir_all(&ctx.root);
     }
 
     #[test]

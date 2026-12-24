@@ -5,7 +5,10 @@
 //! question the person is asked and their answer, and the Settings pages
 //! the app opened.
 
+use dukui_platform::Platform;
+
 use super::TestApp;
+use crate::host::AppHost;
 use crate::permission::{PermissionKind, PermissionService, PermissionState, Permissions};
 use crate::runtime::Runtime;
 use crate::{SettingsPage, Text};
@@ -26,8 +29,18 @@ impl PermissionService for TestService {
 
 impl Runtime {
     /// Has the permissions be a test's.
-    pub(super) fn use_test_permissions(&mut self) {
+    pub(crate) fn use_test_permissions(&mut self) {
         self.permissions = Permissions::new(Box::new(TestService));
+    }
+}
+
+impl<P: Platform> AppHost<P> {
+    /// The permission question open now, with the app's reason as the
+    /// person reads it.
+    pub(crate) fn permission_asked(&mut self) -> Option<(PermissionKind, String)> {
+        let (kind, reason) = self.runtime_mut().permissions.question()?;
+        let reason = reason.clone();
+        Some((kind, self.shown().tree().env().text(&reason)))
     }
 }
 
@@ -46,10 +59,7 @@ impl TestApp {
     #[must_use]
     pub fn permission_question(&mut self) -> Option<(PermissionKind, String)> {
         self.start();
-        let host = &mut self.engine_mut().host;
-        let (kind, reason) = host.runtime_mut().permissions.question()?;
-        let reason = reason.clone();
-        Some((kind, host.shown().tree().env().text(&reason)))
+        self.engine_mut().host.permission_asked()
     }
 
     /// Answers the permission question open with `state`.

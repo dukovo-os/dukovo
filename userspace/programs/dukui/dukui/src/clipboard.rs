@@ -21,7 +21,6 @@ mod tests;
 
 use std::cell::RefCell;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,7 +165,7 @@ impl ClipboardData {
         for file in files {
             let path = file.into().path();
             list.extend_from_slice(b"file://");
-            list.extend_from_slice(escaped(path.as_os_str().as_bytes()).as_bytes());
+            list.extend_from_slice(escaped(path.as_os_str().as_encoded_bytes()).as_bytes());
             // RFC 2483: each URI ends its line with a carriage return and
             // a line feed.
             list.extend_from_slice(b"\r\n");
@@ -394,6 +393,11 @@ thread_local! {
     static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The MIME types the clipboard holds.
+pub(crate) fn held() -> Vec<String> {
+    HELD.with_borrow(Clone::clone)
+}
+
 /// Takes the MIME types the platform says the clipboard holds.
 pub(crate) fn hold(mimes: Vec<String>) {
     HELD.with_borrow_mut(|held| *held = mimes);
@@ -450,3 +454,5 @@ pub fn current() -> Clipboard {
     });
     Clipboard { kinds }
 }
+
+crate::recording::kept::own_variants!(PasteError { NotAsked, NothingFits, TooLarge, Unreadable });

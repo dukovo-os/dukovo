@@ -1420,6 +1420,12 @@ sdk-mark userspace/programs/settings/ userspace/launchers/ userspace/programs/du
 sdk-mark userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
 sdk-mark userspace/programs/systools/src/authd/runs.rs userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ userspace/programs/rubble/ ports/rubble/
 sdk-mark tools/xtask/src/test/cases/desktop-games.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
+sdk-watch userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-driver/
+sdk-watch userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/sdk/dukovo/templates/ userspace/programs/windowd/
+sdk-watch userspace/programs/dkv/ userspace/programs/systools/src/authd/runs.rs userspace/programs/systools/src/bundled/
+sdk-watch userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
+sdk-watch tools/xtask/src/app.rs tools/xtask/src/bundles.rs tools/xtask/src/userspace.rs
+sdk-watch tools/xtask/src/test/cases/sdk-watch.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 secure-boot boot/efiapi/ boot/manager/ boot/stub/ boot/startup-image/ tools/xtask/src/secure_boot.rs
 secure-boot kernel/hal/src/cmdline.rs kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
 secure-boot userspace/programs/authenticode/ userspace/programs/systools/src/boot_setup.rs

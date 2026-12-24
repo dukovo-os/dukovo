@@ -20,8 +20,8 @@
 //! not costs nothing.
 
 mod accessibility;
+pub(crate) mod changes;
 pub(crate) mod check;
-mod commands;
 mod elements;
 mod frames;
 mod memory;
@@ -29,15 +29,16 @@ pub(crate) mod network;
 pub(crate) mod read;
 pub(crate) mod record;
 pub(crate) mod seen;
+pub(crate) mod steps;
 mod switches;
 mod window;
 
 pub(crate) use accessibility::accessibility;
-pub(crate) use commands::commands;
 pub(crate) use elements::{Around, elements};
 pub(crate) use frames::frames;
 pub(crate) use memory::{Cache, LEVELS, Weight, Weights, memory};
 pub(crate) use network::network;
+pub(crate) use steps::steps;
 pub(crate) use switches::Switches;
 pub(crate) use window::{Cmd, Inspector};
 
@@ -76,14 +77,15 @@ mod tests {
 
     /// The words the inspector's code names, each file as its author wrote
     /// it.
-    const SOURCES: [&str; 11] = [
+    const SOURCES: [&str; 12] = [
         include_str!("inspector/accessibility.rs"),
-        include_str!("inspector/commands.rs"),
+        include_str!("inspector/changes.rs"),
         include_str!("inspector/elements.rs"),
         include_str!("inspector/frames.rs"),
         include_str!("inspector/memory.rs"),
         include_str!("inspector/network.rs"),
         include_str!("inspector/seen.rs"),
+        include_str!("inspector/steps.rs"),
         include_str!("inspector/switches.rs"),
         include_str!("inspector/window.rs"),
         include_str!("host/inspecting.rs"),

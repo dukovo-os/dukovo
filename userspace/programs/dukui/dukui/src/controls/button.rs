@@ -24,12 +24,11 @@ use std::sync::Arc;
 use dukui_render::geometry::{Point, Size};
 use dukui_render::glyph::Antialias;
 use dukui_text::{Laid, TextStyle};
-use dukui_tokens::Token;
 
 use super::badge;
 use super::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, in_the_middle,
-    paint_icon, same_act, spoken_shortcut, underline,
+    Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start,
+    in_the_middle, paint_icon, paint_on_face, same_act, underline,
 };
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, Uses};
@@ -223,7 +222,7 @@ impl ButtonWidget {
     /// What the window says of the command.
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.act.command);
-        self.shortcut = spoken_shortcut(&*self.kind.act.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.act.command);
         self.tooltip = env.command_attribute(&*self.kind.act.command, "tooltip");
         self.shown = Shown::of(env, &self.kind.act);
     }
@@ -300,22 +299,17 @@ impl AnyWidget for ButtonWidget {
         let bounds = cx.bounds();
         let dim = if self.shown.available { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
+            let face = self.face();
             if self.kind.flat {
-                let hovered = matches!(self.face(), Face::Hover | Face::Pressed);
+                let hovered = matches!(face, Face::Hover | Face::Pressed);
                 let selected = self.kind.primary;
                 let look = LookState { hovered, selected, ..LookState::default() };
                 cx.item(painter, look, bounds);
             } else {
-                button_face(
-                    cx,
-                    painter,
-                    bounds,
-                    self.face(),
-                    self.kind.primary && self.shown.available,
-                );
+                button_face(cx, painter, bounds, face, self.kind.primary && self.shown.available);
             }
             if self.has_content {
-                cx.paint_children(painter);
+                paint_on_face(cx, painter, face);
                 return;
             }
             if self.kind.icon_only {
@@ -332,12 +326,12 @@ impl AnyWidget for ButtonWidget {
             let direction = cx.direction();
             let x = from_start(bounds, direction, start, width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            let color = if self.shown.available { Token::Text } else { Token::Muted };
-            laid.paint(painter, Point::new(x, top), cx.color(color), Antialias::Gray);
+            let ink = face_ink(cx, face, self.shown.available);
+            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
             if let Some(key) = cx.walk.env.shown_access_key(self.kind.act.command.id())
                 && let Some(range) = key.underline.clone()
             {
-                underline(painter, laid, Point::new(x, top), range, cx.color(Token::Text));
+                underline(painter, laid, Point::new(x, top), range, ink);
             }
             start += width + badge::GAP;
             if let Some(count) = &self.badge {
@@ -376,6 +370,8 @@ impl AnyWidget for ButtonWidget {
         }
         if self.has_content {
             node.read_content_as_value();
+        } else if !self.kind.icon_only {
+            node.show_name();
         }
         if let Some(open) = self.kind.expanded {
             node.set_state(if open { access::State::Expanded } else { access::State::Collapsed });

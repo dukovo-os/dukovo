@@ -67,6 +67,7 @@ pub mod stuck;
 pub mod theme;
 pub mod tiles;
 pub mod tip;
+pub mod veil;
 pub mod zoom;
 
 pub use backdrop::Beneath;

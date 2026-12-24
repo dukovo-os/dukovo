@@ -12,7 +12,8 @@
 //!
 //! The run ends before this program does. When that is asked to end, or
 //! nobody reads the news any more, the run is sent SIGTERM, and what is left
-//! of it [`STOP_TIME`] later is killed.
+//! of it [`STOP_TIME`] later is killed. SIGUSR1 is handed on to it, which
+//! tells an app that its words and pictures are others.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -55,7 +56,8 @@ const PIPES: [Pipe; 3] = [Pipe::News, Pipe::Out, Pipe::Err];
 
 /// Runs the command that `start` makes, which writes its news to the
 /// descriptor `start` is given, and writes all that comes of it to `to`,
-/// until it ended: its exit status. Whatever comes from `sent` has it stopped
+/// until it ended: its exit status. `sent` gives the numbers of the signals
+/// this program was sent. SIGUSR1 is the run's, and any other has it stopped
 /// first. `asks` has the permissions the app asks for.
 ///
 /// # Errors
@@ -180,15 +182,21 @@ impl Following<'_> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok((Vec::new(), false)),
             done => done?,
         };
-        let [.., asked, gone] = fds.each_ref().map(|fd| fd.revents() != 0);
+        let [.., mut asked, gone] = fds.each_ref().map(|fd| fd.revents() != 0);
         let ready = PIPES.into_iter().zip(&fds).filter(|(_, fd)| fd.revents() != 0);
         let ready = ready.map(|(pipe, _)| pipe).collect();
         if gone {
             self.is_read = false;
         }
         if asked {
-            // Which signal it was makes no difference.
-            sysapi::fd::read(sent, &mut [0; 16])?;
+            let mut signals = [0; 16];
+            let read = sysapi::fd::read(sent, &mut signals)?;
+            let is_for_it = |&&signal: &&u8| i32::from(signal) == libc::SIGUSR1;
+            let for_it = signals[..read].iter().filter(is_for_it).count();
+            if for_it > 0 {
+                self.signal(libc::SIGUSR1);
+            }
+            asked = for_it < read;
         }
         Ok((ready, asked))
     }
@@ -233,6 +241,10 @@ impl Following<'_> {
             let news = std::str::from_utf8(&line[..end]).ok().and_then(News::read);
             match news {
                 Some(ended @ News::Ended { .. }) => self.end = Some(ended),
+                Some(News::Started { id, name, version, .. }) => {
+                    let process = Some(std::process::id());
+                    self.say(&News::Started { id, name, version, process });
+                }
                 Some(news) => self.say(&news),
                 None => {}
             }
@@ -255,9 +267,14 @@ impl Following<'_> {
         }
         self.stopped = true;
         self.kill_at = Some(Instant::now() + STOP_TIME);
-        // It was not waited for, so its number is its own.
-        if let Ok(number) = i32::try_from(self.run.id()) {
-            let _ = sysapi::process::kill(number, libc::SIGTERM);
+        self.signal(libc::SIGTERM);
+    }
+
+    /// Sends the run `signal`.
+    fn signal(&mut self, signal: libc::c_int) {
+        // One that was waited for has its number no more.
+        if let (Ok(None), Ok(number)) = (self.run.try_wait(), i32::try_from(self.run.id())) {
+            let _ = sysapi::process::kill(number, signal);
         }
     }
 
@@ -319,7 +336,7 @@ fn keep_end(kept: &mut String, text: &str, most: usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::io::{BufRead as _, Read};
 
     use super::*;
 
@@ -424,6 +441,28 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(text_of(&news, false), "ready\nbye\n");
         assert_eq!(end_of(&news), (0, None));
+    }
+
+    #[test]
+    fn a_run_is_handed_the_signal_that_its_words_are_others_and_goes_on() {
+        let script = r#"
+            trap 'echo again' USR1; trap 'echo bye; exit 0' TERM
+            echo '{"kind":"started","id":"org.example.notes.dev","name":"Notes","version":"1.2.0"}' >$news
+            while :; do sleep 0.05; done"#;
+        let (news, code) = news_of(script, |asks, from| {
+            let mut lines = std::io::BufReader::new(from).lines().map(Result::unwrap);
+            let mut news = vec![News::read(&lines.next().unwrap()).unwrap()];
+            for signal in [libc::SIGUSR1, libc::SIGTERM] {
+                sysapi::fd::write(&asks, &[signal as u8]).unwrap();
+                news.push(News::read(&lines.next().unwrap()).unwrap());
+            }
+            news.extend(lines.map(|line| News::read(&line).unwrap()));
+            news
+        });
+        assert_eq!(code, 0);
+        let News::Started { process, .. } = news[0] else { panic!("{news:?}") };
+        assert_eq!(process, Some(std::process::id()), "who is sent the signal");
+        assert_eq!(text_of(&news, false), "again\nbye\n");
     }
 
     #[test]

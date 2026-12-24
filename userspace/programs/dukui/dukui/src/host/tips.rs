@@ -30,12 +30,14 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
-use super::keys::{command_keys, node_at};
+use super::keys::node_at;
 use super::{Common, WindowHost};
 use crate::element::{Act, Kind, Node};
 use crate::keymap;
 use crate::popover::{Ground, bubble, with_gap};
 use crate::widget::{Edge, Surface, SurfaceKind};
+#[cfg(feature = "preview")]
+use crate::window_tree::access::card_words;
 use crate::window_tree::{Declared, NodeRef};
 use crate::{IntoElement, Text, text};
 
@@ -119,26 +121,57 @@ impl WindowHost {
         nanos(app.runtime.time().since(self.started))
     }
 
-    /// The tip the element at `path` has: its hover card, or its tooltip,
-    /// or its kind's own (a meter's, a Retry button's), or the tooltip of
-    /// the command it is placed with.
+    /// The tip the element at `path` has: the one it was given, or the
+    /// tooltip of the command it is placed with.
     fn tip_of(&self, path: &[usize]) -> Option<Tip> {
-        let view = self.view.as_ref()?;
-        let node = node_at(view, path)?;
+        self.tip_given(path).or_else(|| self.command_tip(self.tipped_command(path)?))
+    }
+
+    /// The tip the element at `path` was given: its hover card, or its
+    /// tooltip, or its kind's own (a meter's, a Retry button's).
+    fn tip_given(&self, path: &[usize]) -> Option<Tip> {
+        let node = node_at(self.view.as_ref()?, path)?;
         if let Some(card) = &node.modifiers.hover_card {
             return Some(Tip::Card(Rc::clone(&card.content)));
         }
+        let env = self.tree.env();
         if let Some(words) = &node.modifiers.tooltip {
-            return Some(Tip::Words(self.tree.env().text(words)));
+            return Some(Tip::Words(env.text(words)));
         }
         let Kind::Widget(kind) = &node.kind else { return None };
-        if let Some(words) = kind.tooltip() {
-            return Some(Tip::Words(self.tree.env().text(&words)));
+        kind.tooltip().map(|words| Tip::Words(env.text(&words)))
+    }
+
+    /// The command that the element at `path` is placed with, when it is a
+    /// button, whose tip says what the command does.
+    fn tipped_command(&self, path: &[usize]) -> Option<&Act> {
+        let Kind::Widget(kind) = &node_at(self.view.as_ref()?, path)?.kind else { return None };
+        kind.command().filter(|_| matches!(kind.name(), "button" | "toggle" | "split_button"))
+    }
+
+    /// Whether the app says all of `words` in the tip of the element at
+    /// `path`, or of the nearest around it that has one. A button's tip
+    /// repeats its label where the app says nothing there: that helps nobody
+    /// who touches the button or only looks at it.
+    #[cfg(feature = "preview")]
+    pub(crate) fn tip_says(&self, path: &[usize], words: &str) -> bool {
+        let env = self.tree.env();
+        let around = (0..=path.len()).rev().map(|depth| &path[..depth]);
+        let Some(at) = around.into_iter().find(|at| self.tip_of(at).is_some()) else {
+            return false;
+        };
+        match self.tip_given(at) {
+            Some(Tip::Words(tip)) => tip.contains(words),
+            Some(Tip::Card(card)) => {
+                let mut texts = Vec::new();
+                card_words(&card, &mut texts);
+                texts.iter().any(|text| env.text(text).contains(words))
+            }
+            None => self
+                .tipped_command(at)
+                .and_then(|act| env.command_attribute(&*act.command, "tooltip"))
+                .is_some_and(|tip| tip.contains(words)),
         }
-        if !matches!(kind.name(), "button" | "toggle" | "split_button") {
-            return None;
-        }
-        self.command_tip(kind.command()?)
     }
 
     /// What a control placed with `act` says: its command's tooltip, or its
@@ -150,9 +183,8 @@ impl WindowHost {
         }
         let env = self.tree.env();
         let words = env.command_attribute(command, "tooltip").unwrap_or_else(|| env.label(command));
-        let keys = command_keys(&self.keys.keymap, command, command.attributes().shortcuts);
-        Some(Tip::Words(match keys.first() {
-            Some(keys) => format!("{words} ({})", keymap::spelled(keys)),
+        Some(Tip::Words(match env.keymap.first(command) {
+            Some(keys) => format!("{words} ({})", keymap::spelled(&keys)),
             None => words,
         }))
     }

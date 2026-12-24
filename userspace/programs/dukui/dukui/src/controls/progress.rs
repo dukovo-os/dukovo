@@ -81,7 +81,8 @@ pub fn ring() -> Bar {
 
 impl<C> IntoElement<C> for Bar {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false)
+        let made = self.1;
+        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false).made(made)
     }
 }
 

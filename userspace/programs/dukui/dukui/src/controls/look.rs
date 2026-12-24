@@ -17,7 +17,6 @@ use dukui_text::Laid;
 use dukui_tokens::Resolved;
 
 use crate::access::Action;
-use crate::command::AnyCommand;
 use crate::element::Act;
 use crate::render::Painter;
 use crate::style::{ControlSize, Scheme, token_size};
@@ -165,6 +164,23 @@ pub(crate) fn button_face(
     painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
 }
 
+/// The color of a button's own words on the `face` that [`button_face`]
+/// drew: fainter when the button is not `available`, and black on the
+/// pressed face of high contrast, which is yellow.
+pub(crate) fn face_ink(cx: &PaintCx<'_>, face: Face, available: bool) -> Color {
+    cx.color(match face {
+        Face::Pressed if cx.high_contrast() => dukui_tokens::Token::OnAccent,
+        _ if available => dukui_tokens::Token::Text,
+        _ => dukui_tokens::Token::Muted,
+    })
+}
+
+/// Paints what the app put on a button in place of its label, on the `face`
+/// that [`button_face`] drew, as [`face_ink`] has a label.
+pub(crate) fn paint_on_face(cx: &PaintCx<'_>, painter: &mut Painter<'_>, face: Face) {
+    cx.paint_children_of_item(cx.high_contrast() && face == Face::Pressed, painter);
+}
+
 /// Where a part of `width` that is `start` from the start edge of `bounds`
 /// sits, as its left edge: from the right in a region that reads right to
 /// left.
@@ -231,6 +247,9 @@ impl Shown {
         Shown { available: state.is_available(), reason: state.reason().cloned() }
     }
 }
+
+/// The least contrast that words have with their ground, as WCAG 2.2 has it.
+pub(crate) const LEAST_CONTRAST: f64 = 4.5;
 
 /// `color`, a color from the person's data, with its lightness changed as
 /// far as 3:1 contrast with `ground` needs and its hue kept (section 15.3):
@@ -355,17 +374,6 @@ impl Touch {
     }
 }
 
-/// The first of `command`'s shortcuts as the screen reader says it after
-/// a control's role ("Increment, button, Control+Up", section 5).
-pub(crate) fn spoken_shortcut(command: &dyn AnyCommand) -> Option<String> {
-    command.attributes().shortcuts.first().and_then(|keys| spoken(keys))
-}
-
-/// The first of `command`'s shortcuts as a menu shows it (`Ctrl+Up`).
-pub(crate) fn shown_shortcut(command: &dyn AnyCommand) -> Option<String> {
-    command.attributes().shortcuts.first().and_then(|keys| shown(keys))
-}
-
 /// One part of a shortcut: a modifier, by the short name a key cap shows
 /// and the whole name the screen reader says, or the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,20 +427,6 @@ pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
     Some(parts)
 }
 
-/// `shortcut` with each modifier by its whole name, as the screen reader
-/// says it (`Control+Up`).
-pub(crate) fn spoken(shortcut: &str) -> Option<String> {
-    let parts = shortcut_parts(shortcut)?;
-    Some(parts.iter().map(ShortcutPart::spoken).collect::<Vec<_>>().join("+"))
-}
-
-/// `shortcut` with each modifier by its short name, as key caps and the
-/// rest of the desktop show it (`Ctrl+Up`).
-pub(crate) fn shown(shortcut: &str) -> Option<String> {
-    let parts = shortcut_parts(shortcut)?;
-    Some(parts.iter().map(ShortcutPart::cap).collect::<Vec<_>>().join("+"))
-}
-
 /// `options` for text in a region that reads `reading`, in the person's
 /// first language when they name none: shaping, line breaks and the face
 /// a Chinese character takes follow the language (Japanese and Chinese
@@ -471,6 +465,22 @@ impl LayoutCx<'_> {
             }
             None => first,
         }
+    }
+
+    /// `words` in `style` on as many lines as `width` makes of them, each at
+    /// the start edge of the box that holds them all.
+    pub(crate) fn lines(
+        &self,
+        words: &str,
+        style: &dukui_text::TextStyle,
+        width: f64,
+    ) -> std::sync::Arc<dukui_text::Laid> {
+        let own = dukui_text::Options::default();
+        let options = text_options(self.env(), self.inherited.direction, &own);
+        let scale = self.scale();
+        let first = self.shaper().layout(words, style, &options, Some(width), scale);
+        let own = (first.size().width * scale).ceil() / scale;
+        self.shaper().layout(words, style, &options, Some(own), scale)
     }
 }
 
@@ -645,24 +655,5 @@ impl PaintCx<'_> {
         shape: &impl dukui_render::geometry::Shape,
     ) {
         painter.stroke(shape, self.color_named("focus"), &StrokeStyle::new(2.0));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{shown, spoken};
-
-    #[test]
-    fn a_shortcut_is_said_with_whole_modifier_names_and_a_capital_letter() {
-        assert_eq!(spoken("Ctrl+Up").as_deref(), Some("Control+Up"));
-        assert_eq!(spoken("Ctrl + Shift + z").as_deref(), Some("Control+Shift+Z"));
-        assert_eq!(spoken("Meta+Alt+Left").as_deref(), Some("Super+Alt+Left"));
-        assert_eq!(spoken("Ctrl++").as_deref(), Some("Control++"));
-        assert_eq!(spoken("F5").as_deref(), Some("F5"));
-        assert_eq!(shown("Control + Shift + z").as_deref(), Some("Ctrl+Shift+Z"));
-        assert_eq!(shown("Meta+Alt++").as_deref(), Some("Super+Alt++"));
-        assert_eq!(shown("Hyper+A"), None);
-        assert_eq!(spoken("Hyper+A"), None);
-        assert_eq!(spoken(""), None);
     }
 }

@@ -52,6 +52,8 @@ mod chooser;
 mod chooser_tests;
 mod clipboard;
 mod drag;
+#[cfg(feature = "preview")]
+mod drawn;
 mod effects;
 mod emoji;
 mod explore;
@@ -85,6 +87,7 @@ mod keyboard;
 #[cfg(test)]
 mod keys_tests;
 mod layout;
+mod left;
 #[cfg(test)]
 mod locale_tests;
 mod machine;
@@ -113,10 +116,14 @@ mod popups;
 mod power;
 #[cfg(test)]
 mod power_tests;
+mod preview;
 mod query;
 #[cfg(test)]
 mod reconnect_tests;
 mod recorded;
+mod recording;
+#[cfg(test)]
+mod recording_tests;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
@@ -131,6 +138,8 @@ mod settings_tests;
 mod shell;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(feature = "preview")]
+mod shown;
 mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
@@ -181,6 +190,9 @@ pub use notes::ShownNote;
 pub use notifications::PostedNotification;
 pub use pictures::Variants;
 pub use power::TestPower;
+pub use preview::Preview;
+#[doc(hidden)]
+pub use preview::{Previewed, run_preview};
 pub use restarted::Ending;
 pub use serde_json::json;
 pub use service::{Answer, CallResult, ShownCard, TestCall};

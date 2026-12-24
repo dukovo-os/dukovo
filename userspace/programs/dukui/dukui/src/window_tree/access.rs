@@ -34,6 +34,7 @@ use crate::Text;
 use crate::access::{Action, Node, PartNode, Role};
 use crate::command::label_message;
 use crate::element::Act;
+use crate::keymap::Keymap;
 use crate::reconcile::Retained;
 use crate::widget::AccessCx;
 
@@ -117,6 +118,7 @@ pub(crate) fn describe(
     node: &mut Retained,
     to_window: geometry::Transform,
     path: &mut Vec<usize>,
+    keymap: &Keymap,
     numbers: &mut Numbers,
     out: &mut Vec<AccessNode>,
 ) {
@@ -126,7 +128,7 @@ pub(crate) fn describe(
     for (index, child) in node.children.iter_mut().enumerate() {
         if child.laid.placed {
             path.push(index);
-            describe(child, inner, path, numbers, &mut children);
+            describe(child, inner, path, keymap, numbers, &mut children);
             path.pop();
         }
     }
@@ -139,7 +141,8 @@ pub(crate) fn describe(
     }
     let mut written = Node::default();
     if let Some(widget) = &node.state {
-        widget.accessibility(&AccessCx { bounds: node.content }, &mut written);
+        let cx = AccessCx { bounds: node.content, keymap: keymap.clone() };
+        widget.accessibility(&cx, &mut written);
     }
     for run in written.text_runs_mut() {
         run.rect = bounds(inner, run.rect);
@@ -190,6 +193,9 @@ pub(crate) fn describe(
             card_words(&card.content, &mut words);
         }
         if written.role().is_some() {
+            // One that has the whole of words that are trimmed says to who
+            // hears them what they heard already.
+            words.retain(|word| Some(word) != written.name());
             written.add_to_description(words);
         } else if let Some(first) = children.first_mut() {
             // A wrapper with no role of its own, as a context menu's is,
@@ -226,7 +232,7 @@ pub(crate) fn describe(
 
 /// The words a hover card's content shows, in reading order, which the
 /// reader gives as its element's description.
-fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
+pub(crate) fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
     if let crate::element::Kind::Widget(kind) = &node.kind
         && let Some(words) = kind.words()
     {
@@ -440,17 +446,21 @@ fn names(nodes: &[AccessNode]) -> Vec<Text> {
     names
 }
 
-/// The smallest rectangle in the window holding `place` moved by
-/// `to_window`.
-pub(crate) fn bounds(to_window: geometry::Transform, place: Rect) -> Rect {
-    let corners = [
+/// Where `to_window` moves the corners of `place`, in order around it.
+pub(super) fn corners(to_window: geometry::Transform, place: Rect) -> [Point; 4] {
+    [
         Point::new(place.left(), place.top()),
         Point::new(place.right(), place.top()),
         Point::new(place.right(), place.bottom()),
         Point::new(place.left(), place.bottom()),
     ]
-    .map(|corner| to_window.apply(corner));
-    let [first, rest @ ..] = corners;
+    .map(|corner| to_window.apply(corner))
+}
+
+/// The smallest rectangle in the window holding `place` moved by
+/// `to_window`.
+pub(crate) fn bounds(to_window: geometry::Transform, place: Rect) -> Rect {
+    let [first, rest @ ..] = corners(to_window, place);
     rest.iter().fold(Rect::new(first, geometry::Size::default()), |rect, corner| {
         rect.union(&Rect::new(*corner, geometry::Size::default()))
     })

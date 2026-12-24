@@ -49,6 +49,52 @@ A company or a school that keeps a copy of the releases sets
 `DUKOVO_SDK_MIRROR` to it, as an address or a folder. `dukovo` keeps
 everything it makes in one folder when `DUKOVO_HOME` names one.
 
+## Finding what you do not see
+
+Your app looks right on your screen, in your language and your theme.
+`dukovo check` looks at it as other people have it: it opens every preview
+of the app in light, dark and high contrast, with large text, with longer
+words, in each of its languages, from right to left, in a narrow window
+and with every permission refused, and says what cannot be read, reached
+or told apart, with the line that made it.
+
+```
+$ dukovo check
+error[contrast]: "Saved" is #8a8f98 on #ffffff, a contrast of 3.25 to 1
+where words of its size need 4.5: #72767e is the nearest color that is enough
+  src/editor.rs:31    text(t!("saved")).color(QUIET)
+  Seen in "Empty" and "Long titles", in light.
+```
+
+A preview is a function that gives the app in a state worth seeing, with
+`#[dukui::preview]` on it, and `dukovo preview` shows it as you write it
+([Previews of DukUI apps](dukui-previews.md)). Give each window two or three:
+empty, with real content, and when something failed. In each of them the check
+looks for
+
+- words that are hard to see on what is behind them, or that are cut off
+- controls that have no name, that the keyboard does not reach, that are
+  too small for a finger or that cover each other
+- a window that never comes to rest, and one that shows nothing once its
+  permissions are refused.
+
+Where the app means it so, let that one place through and say why:
+
+```
+#[dukui::allow(contrast, reason = "the name is in the title too")]
+fn faint_name(&self) -> Element<EditorCommand> {
+```
+
+The check says so when the line is needed no more.
+
+It also names a call that asks the clock or chance by itself, as
+`Instant::now()` does: `dukovo run --watch` and `dukovo replay` bring the
+app back by its recording, which has only what `cx.now()` and `cx.random()`
+gave.
+
+dukovo-check(7) has every rule, why it matters and how to put it right.
+`dukovo pack` looks for the same, and does not pack an app with an error.
+
 ## Your Rust stays as it is
 
 `dukovo` asks rustup for the one nightly the SDK was built with, and makes

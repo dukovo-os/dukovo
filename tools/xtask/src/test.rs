@@ -676,6 +676,11 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
 const DESKTOP_RESTART_FILES: u8 = 75;
 
+/// [`Disk::fat`] for the window server, the driver and two versions of the
+/// counter, with the script of the `sdk-watch` test
+/// ([`cases::sdk_watch::make_disk`]).
+const SDK_WATCH_FILES: u8 = 80;
+
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the scripts of the
 /// `desktop-yours` test ([`cases::desktop_yours::make_disk`]).
 const DESKTOP_YOURS_FILES: u8 = 76;
@@ -2282,6 +2287,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_TEXT_FILES
                 | DUKUI_TIME_FILES
                 | DUKUI_WIDGETS_FILES
+                | SDK_WATCH_FILES
         )
     })
 }
@@ -6429,6 +6435,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == SDK_WATCH_FILES {
+            cases::sdk_watch::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
