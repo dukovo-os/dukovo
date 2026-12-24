@@ -13,7 +13,8 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use desktopd::taskbar;
+use desktopd::taskbar::measure::Measures;
+use desktopd::taskbar::titles::{BESIDE, GAP};
 use dukui::measure::Frame;
 use dukui_speed::motion::ANOTHER_KEYS;
 use dukui_speed::window::RETITLE_KEYS;
@@ -356,9 +357,12 @@ fn second_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
     std::thread::sleep(SETTLE);
     let area = stage.area(window)?;
     stage.press("Super+Down")?;
-    let buttons = taskbar::Row { size: taskbar::SIZE, shown: vec![0, 1], more: Vec::new() };
-    let y = area.corner.y + area.height + taskbar::HEIGHT / 2.0;
-    Ok(Place { x: area.corner.x + buttons.center(1), y })
+    // The person of the rows has the taskbar as it is built.
+    let bar = Measures::default();
+    let [size, _] = bar.buttons().map(f64::from);
+    let along = f64::from(bar.orb_place()) + BESIDE + 1.5 * size + f64::from(GAP);
+    let y = area.corner.y + area.height + f64::from(bar.thick()) / 2.0;
+    Ok(Place { x: area.corner.x + along, y })
 }
 
 /// Waits until the clock is `at` into a time that comes again `every` so

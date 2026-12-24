@@ -75,6 +75,13 @@ fn even_up(length: f64) -> u32 {
     (length / 2.0).ceil() as u32 * 2
 }
 
+/// Those of the taskbar as it is built, in the usual text size.
+impl Default for Measures {
+    fn default() -> Measures {
+        Measures::of(&Taskbar::default(), 1.0)
+    }
+}
+
 impl Measures {
     /// Those of the taskbar `bar` in the text size `text`, of which 1 is the
     /// usual one.
