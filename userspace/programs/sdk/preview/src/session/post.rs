@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The row in which what the session's threads hear waits for the window.
+//!
+//! It has an end: a thread that has one more waits, and with it the program
+//! that says so much. Once the window is gone nobody waits any more, so that
+//! each thread can end.
+
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
+
+use futures_core::Stream;
+
+/// How much waits at the most.
+const MOST: usize = 256;
+
+struct Row<T> {
+    waits: VecDeque<T>,
+    closed: bool,
+    /// Who reads, while there is nothing.
+    reader: Option<Waker>,
+}
+
+struct Shared<T> {
+    row: Mutex<Row<T>>,
+    room: Condvar,
+}
+
+impl<T> Shared<T> {
+    fn lock(&self) -> MutexGuard<'_, Row<T>> {
+        // It is whole at every step.
+        self.row.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Where the threads put what they hear. Every clone is of the same row.
+pub struct Post<T>(Arc<Shared<T>>);
+
+impl<T> Clone for Post<T> {
+    fn clone(&self) -> Post<T> {
+        Post(Arc::clone(&self.0))
+    }
+}
+
+/// Where the window takes it.
+pub struct Taken<T>(Arc<Shared<T>>);
+
+/// A new row.
+pub fn row<T>() -> (Post<T>, Taken<T>) {
+    let row = Row { waits: VecDeque::new(), closed: false, reader: None };
+    let shared = Arc::new(Shared { row: Mutex::new(row), room: Condvar::new() });
+    (Post(Arc::clone(&shared)), Taken(shared))
+}
+
+impl<T> Post<T> {
+    /// Puts `one` at the end, once there is room. Nobody has it any more
+    /// once the row is closed.
+    pub fn put(&self, one: T) {
+        let full = |row: &mut Row<T>| row.waits.len() >= MOST && !row.closed;
+        let mut row =
+            self.0.room.wait_while(self.0.lock(), full).unwrap_or_else(PoisonError::into_inner);
+        if row.closed {
+            return;
+        }
+        row.waits.push_back(one);
+        let reader = row.reader.take();
+        drop(row);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+    }
+
+    /// Closes the row: what waits is gone, and nobody waits for room.
+    pub fn close(&self) {
+        let mut row = self.0.lock();
+        row.closed = true;
+        let (waited, reader) = (std::mem::take(&mut row.waits), row.reader.take());
+        drop(row);
+        self.0.room.notify_all();
+        // What it holds may end programs.
+        drop(waited);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+    }
+}
+
+impl<T> Drop for Taken<T> {
+    fn drop(&mut self) {
+        Post(Arc::clone(&self.0)).close();
+    }
+}
+
+impl<T> Stream for Taken<T> {
+    type Item = T;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        let mut row = self.0.lock();
+        if let Some(one) = row.waits.pop_front() {
+            drop(row);
+            self.0.room.notify_one();
+            return Poll::Ready(Some(one));
+        }
+        if row.closed {
+            return Poll::Ready(None);
+        }
+        row.reader = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+#[cfg(test)]
+impl<T> Taken<T> {
+    /// The next, which is waited for on this thread. None once the row is
+    /// closed.
+    pub fn next(&mut self) -> Option<T> {
+        struct Unparks(std::thread::Thread);
+        impl std::task::Wake for Unparks {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(Arc::new(Unparks(std::thread::current())));
+        loop {
+            match Pin::new(&mut *self).poll_next(&mut Context::from_waker(&waker)) {
+                Poll::Ready(one) => return one,
+                Poll::Pending => std::thread::park(),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn everything_comes_in_its_order_though_there_is_room_for_less() {
+        let (post, mut taken) = row();
+        let puts = thread::spawn(move || {
+            for one in 0..4 * MOST {
+                post.put(one);
+            }
+            post.close();
+        });
+        let mut all = Vec::new();
+        while all.len() < 3 * MOST {
+            all.push(taken.next().unwrap());
+        }
+        assert!(all.iter().copied().eq(0..3 * MOST));
+        while taken.next().is_some() {}
+        puts.join().unwrap();
+    }
+
+    #[test]
+    fn nobody_waits_for_room_once_the_row_is_closed() {
+        let (post, taken) = row();
+        for one in 0..MOST {
+            post.put(one);
+        }
+        let waits = thread::spawn({
+            let post = post.clone();
+            move || post.put(0)
+        });
+        drop(taken);
+        waits.join().unwrap();
+        post.put(1);
+    }
+}

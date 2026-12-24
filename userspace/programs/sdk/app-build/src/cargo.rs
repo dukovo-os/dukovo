@@ -19,6 +19,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{make_folder, not_run, read, write};
 use crate::identity::{self, Maps};
 use crate::kit::{self, Kit};
@@ -72,7 +74,7 @@ fn is_of_the_host(name: &str, profile: Profile) -> bool {
 }
 
 /// A package of the developer's, where Cargo finds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Package {
     /// Its `Cargo.toml`.
     pub manifest: PathBuf,

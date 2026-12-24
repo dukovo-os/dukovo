@@ -74,7 +74,7 @@ pub struct Crate {
 }
 
 /// A `rust` package on the disk.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kit {
     /// Its folder.
     pub folder: PathBuf,
