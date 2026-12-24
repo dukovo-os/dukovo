@@ -13,7 +13,10 @@
 //!   once the app hears that it is to end, and can leave its own: one that is
 //!   ended before leaves it for the version after.
 //! - `DUKUI_REPLAY=FILE`: the app begins with what `FILE` recorded, up to
-//!   the command of the number `DUKUI_REPLAY_TO`, if that is set.
+//!   the command of the number `DUKUI_REPLAY_TO`, if that is set. It goes on
+//!   from there without writing its stored files, whose content the recording
+//!   knows nothing of; in a window of the developer's own system it reaches
+//!   no file but those made for the run (`file/within.rs`).
 //! - `DUKUI_PAST=1`: it plays `DUKUI_REPLAY` and stands still there. The app
 //!   starts itself again so for the inspector's line of time (`beside.rs`).
 //!
@@ -39,6 +42,7 @@ use crate::error::{Error, Result};
 use crate::host::AppHost;
 use crate::inspector;
 use crate::launch::Request;
+use crate::recording::play::GoesOn;
 use crate::recording::{Played, Recording};
 use crate::stored::store::OWN;
 
@@ -192,7 +196,8 @@ impl Asked {
             // It says how far it came once it shows.
             return host.show_past(rehearsed);
         }
-        let played = host.take_over(rehearsed)?;
+        let goes_on = if self.is_of_a_file() { GoesOn::Apart } else { GoesOn::AsNext };
+        let played = host.take_over(rehearsed, goes_on)?;
         eprintln!("{SAYS}{}", line(&played));
         Ok(())
     }
@@ -202,11 +207,13 @@ impl Asked {
         self.records
     }
 
+    /// Whether the app goes on by itself from a recording that anyone may
+    /// have made.
+    pub(crate) fn is_of_a_file(&self) -> bool {
+        self.plays.is_some() && !self.stands && !self.leaves()
+    }
+
     /// Whether the app leaves its recording for its next version.
-    #[cfg_attr(
-        not(any(target_os = "radix", feature = "wayland", test)),
-        expect(dead_code, reason = "only an app on Dukovo is told that its next version comes")
-    )]
     pub(super) fn leaves(&self) -> bool {
         self.leaves.is_some()
     }
@@ -228,8 +235,6 @@ impl Asked {
         let folder = left.parent().map_or(Ok(()), fs::create_dir_all);
         if let Err(error) = folder.and_then(|()| recording.save(left)) {
             eprintln!("{SAYS}{}", json!({ "unkept": error.to_string() }));
-            // A part of it is no recording.
-            let _ = fs::remove_file(left);
         }
     }
 }
@@ -328,6 +333,7 @@ mod tests {
         assert!(ended_too_soon.plays.is_some());
         let asked = data.asks(&next).unwrap();
         assert!(asked.plays.is_some() && asked.records && asked.leaves());
+        assert!(!asked.is_of_a_file());
         asked.forget_left();
         assert!(data.asks(&next).unwrap().plays.is_none());
         // One that does not read does not stand in the way of the app.
@@ -354,10 +360,12 @@ mod tests {
         let (whole, to) = data.asks(&[("DUKUI_REPLAY", name)]).unwrap().plays.unwrap();
         assert_eq!((whole.app(), to), (ID, None));
         let part = [("DUKUI_REPLAY", name), ("DUKUI_REPLAY_TO", "12")];
-        assert_eq!(data.asks(&part).unwrap().plays.unwrap().1, Some(12));
-        assert!(!data.asks(&part).unwrap().stands);
+        let asked = data.asks(&part).unwrap();
+        assert!(asked.is_of_a_file() && !asked.stands);
+        assert_eq!(asked.plays.unwrap().1, Some(12));
         let past = [("DUKUI_REPLAY", name), ("DUKUI_PAST", "1")];
-        assert!(data.asks(&past).unwrap().stands);
+        let asked = data.asks(&past).unwrap();
+        assert!(asked.stands && !asked.is_of_a_file());
         let bad = [("DUKUI_REPLAY", name), ("DUKUI_REPLAY_TO", "all")];
         assert!(data.asks(&bad).is_err());
         recording("org.example.other").save(&file).unwrap();

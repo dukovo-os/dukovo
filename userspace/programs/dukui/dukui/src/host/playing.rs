@@ -28,12 +28,14 @@ use super::saving::Returning;
 use super::windows::Opening;
 use crate::context;
 use crate::ids::InstanceId;
-use crate::recording::batch::{Batch, Input, Opened};
+use crate::inspector::record::SystemValue;
+use crate::recording::batch::{Batch, Input, Opened, OwnKind};
 use crate::recording::kept::Own as _;
-use crate::recording::play::{Misfit, Played};
+use crate::recording::play::{GoesOn, Misfit, Played};
 use crate::recording::{Left, Recording};
+use crate::time::settings;
 use crate::window::{WindowCall, WindowId as PublicId, WindowSpec};
-use crate::{FileRef, Origin};
+use crate::{FileRef, Origin, i18n};
 
 /// A window that is open in the recording.
 struct Shown {
@@ -181,6 +183,7 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn play(&mut self, own: OwnWindows, recording: &Recording) -> Rehearsed {
         self.take_own(own);
         self.keep_files();
+        self.app.runtime.hold_recorded();
         let mut playing = Playing::default();
         let mut misfit = None;
         for (batch, line) in recording.batches() {
@@ -194,6 +197,9 @@ impl<P: Platform> AppHost<P> {
             if misfit.is_some() {
                 break;
             }
+        }
+        if misfit.is_none() && recording.has_more() && !self.app.runtime.play_is_over() {
+            misfit = Some(Misfit::NoRoom);
         }
         for window in &mut playing.windows {
             let nth = self.app.runtime.nth_window(window.root);
@@ -210,22 +216,43 @@ impl<P: Platform> AppHost<P> {
         Rehearsed { windows: playing, played }
     }
 
-    /// The app goes on from what it `rehearsed`: its files are as whoever
-    /// ran before left them, what was still open starts, and its windows
-    /// show.
+    /// The app goes on from what it `rehearsed`, as `goes_on` says: what was
+    /// still open starts, and its windows show. Where the recording leaves
+    /// none open, as one whose first window the app has no more, the app
+    /// opens its first.
     ///
     /// # Errors
     ///
     /// When the window server lacks what a window needs.
-    pub(crate) fn take_over(&mut self, rehearsed: Rehearsed) -> Result<Played, PlatformError> {
-        self.app.runtime.end_play();
+    pub(crate) fn take_over(
+        &mut self,
+        rehearsed: Rehearsed,
+        goes_on: GoesOn,
+    ) -> Result<Played, PlatformError> {
+        self.app.runtime.end_play(goes_on, rehearsed.played.is_whole());
+        if matches!(goes_on, GoesOn::AsNext | GoesOn::Apart) {
+            self.hear_machine();
+        }
         let claim = |in_front: bool| (!in_front).then_some(Claim::Nobody);
         let (played, calls) = self.open_rehearsed(rehearsed, claim)?;
         // What the app asked for last, and had no batch for any more.
         for (from, call) in calls {
             self.carry_out(from, call);
         }
+        if self.open_count() == 0 {
+            self.open_own(OwnKind::First, claim(true))?;
+        }
         Ok(played)
+    }
+
+    /// The app reads the machine's clock, language, power and network again,
+    /// and hears of their changes: a recording said what they were.
+    fn hear_machine(&mut self) {
+        settings::give(None);
+        i18n::set_person(self.app.shared.translations.languages());
+        self.power_is(self.app.machine.power);
+        self.network_is(self.app.machine.network);
+        self.app.runtime.system_changed(SystemValue::Look);
     }
 
     /// Opens the windows of what the app `rehearsed`, each on whose behalf

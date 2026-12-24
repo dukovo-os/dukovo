@@ -390,13 +390,15 @@ impl Inspector {
                 Some(Ask::MakeTest(at?))
             }
             Cmd::MakeTest => {
-                let name = format!("step-{}.jsonl", at?);
+                let step = at?;
+                let name = format!("step-{step}.jsonl");
                 let request = FileRequest::save(name).title(message("test-title"));
-                cx.save_file(request, Cmd::TestSaved);
+                // The line may stand elsewhere by the time it is answered.
+                cx.save_file(request, move |file| Cmd::TestSaved(step, file));
                 None
             }
-            Cmd::TestSaved(file) => {
-                let (file, step) = (file?, at?);
+            Cmd::TestSaved(step, file) => {
+                let file = file?;
                 cx.copy(ClipboardData::text(test_of(step, &file.name())));
                 cx.show_note(message("test-copied"));
                 Some(Ask::Save(file, Some(step)))
@@ -420,10 +422,11 @@ impl Inspector {
 /// The code of a test that plays the recording in `file`, which ends after
 /// the step `step`, for the developer to say at its end what is to be.
 fn test_of(step: usize, file: &str) -> String {
+    let file = format!("tests/recordings/{file}");
     format!(
         "#[test]
 fn after_step_{step}() {{
-    let recording = Recording::read(\"tests/recordings/{file}\").unwrap();
+    let recording = Recording::read({file:?}).unwrap();
     // The function that makes the app.
     let mut app = TestApp::new(app());
     let played = app.replay(&recording);
@@ -488,5 +491,7 @@ mod tests {
         assert!(code.starts_with("#[test]\nfn after_step_118() {\n"), "{code}");
         assert!(code.contains("Recording::read(\"tests/recordings/step-118.jsonl\")"), "{code}");
         assert!(code.ends_with("app.expect(Role::Label, \"\");\n}\n"), "{code}");
+        let quoted = test_of(118, "a \"b\".jsonl");
+        assert!(quoted.contains(r#"read("tests/recordings/a \"b\".jsonl")"#), "{quoted}");
     }
 }

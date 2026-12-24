@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::follow::in_its_folder;
 use super::job::on_pool;
-use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, uri};
+use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, uri, within};
 use crate::stored::disk::digest;
 
 /// What an app stores to open a file again later, as a list of recent
@@ -86,6 +86,7 @@ impl FileToken {
                 error.into()
             }
         };
+        within::reaches(&self.path)?;
         let (path, metadata) = match fs::metadata(&self.path) {
             Ok(metadata) => (self.path.clone(), metadata),
             Err(error) => {

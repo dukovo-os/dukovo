@@ -69,7 +69,7 @@ pub(crate) enum Cmd {
     /// Makes a test that begins after the step the line of time stands at.
     MakeTest,
     /// The file for the recording that such a test plays.
-    TestSaved(Option<FileRef>),
+    TestSaved(usize, Option<FileRef>),
     /// Saves the recording, into this file.
     Save,
     Saved(Option<FileRef>),
@@ -97,7 +97,7 @@ impl Commands for Cmd {
             Cmd::GoHere => "dukui-inspector.go-here",
             Cmd::Now => "dukui-inspector.now",
             Cmd::MakeTest => "dukui-inspector.make-test",
-            Cmd::TestSaved(_) => "dukui-inspector.test-saved",
+            Cmd::TestSaved(..) => "dukui-inspector.test-saved",
             Cmd::Save => "dukui-inspector.save",
             Cmd::Saved(_) => "dukui-inspector.saved",
             Cmd::Copy => "dukui-inspector.copy",
@@ -142,7 +142,7 @@ impl Commands for Cmd {
             | Cmd::Opened(_)
             | Cmd::Reveal(_)
             | Cmd::Go(_)
-            | Cmd::TestSaved(_)
+            | Cmd::TestSaved(..)
             | Cmd::Saved(_) => return None,
         })
     }
@@ -486,7 +486,7 @@ impl Component for Inspector {
             | Cmd::GoHere
             | Cmd::Now
             | Cmd::MakeTest
-            | Cmd::TestSaved(_)
+            | Cmd::TestSaved(..)
             | Cmd::Save
             | Cmd::Saved(_)
             | Cmd::Copy => match self.of_time(command, cx) {

@@ -121,9 +121,7 @@ impl PlayedFile {
         if let Some(folder) = self.path.parent() {
             fs::create_dir_all(folder)?;
         }
-        let new = self.path.with_extension("new");
-        recording.save(&new)?;
-        fs::rename(&new, &self.path)?;
+        recording.save(&self.path)?;
         self.holds = Some(recording.steps());
         Ok(())
     }

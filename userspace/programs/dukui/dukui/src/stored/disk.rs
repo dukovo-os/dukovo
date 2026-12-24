@@ -168,8 +168,8 @@ impl Disk {
     }
 
     /// Reads `text` as the file's content, and touches no file: a recording
-    /// says what the file held then. One that cannot be read is as one that
-    /// was not there.
+    /// says what the file held then. One that is damaged is as one that was
+    /// not there, for the app that was recorded renamed it aside.
     pub(crate) fn load_text<T: DeserializeOwned>(
         &self,
         text: &str,
@@ -178,10 +178,15 @@ impl Disk {
         let Ok(mut table) = text.parse::<Table>() else { return Loaded::nothing() };
         let marks = self.take_marks(&mut table);
         let old = Value::Table(table);
-        let Ok(value) = decode::read::<T>(old.clone()) else { return Loaded::nothing() };
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        last.unknown = Unknown::of(old, encode(&value));
-        Loaded { value: Some(value), foreign: false, marks, set_aside: None }
+        match decode::read::<T>(old.clone()) {
+            Ok(value) => {
+                last.unknown = Unknown::of(old, encode(&value));
+                Loaded { value: Some(value), foreign: false, marks, set_aside: None }
+            }
+            Err(Unread::Newer) => self.left_alone(&mut last, &Unread::Newer),
+            Err(Unread::Damaged(_)) => Loaded::nothing(),
+        }
     }
 
     /// Takes the file as it is now for what was last written, once the
@@ -189,8 +194,22 @@ impl Disk {
     /// is one.
     pub(crate) fn take_over(&self) -> bool {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        last.digest = read_bytes(&self.path).ok().map(|bytes| digest(&bytes));
-        last.digest.is_some()
+        last.digest = match read_bytes(&self.path) {
+            Ok(bytes) => Some(digest(&bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+            // As in `load`: it may be a good one, which nothing replaces.
+            Err(error) => {
+                self.left_alone::<()>(&mut last, &error);
+                None
+            }
+        };
+        true
+    }
+
+    /// The file as text, for a recording to have what the app began with.
+    /// None for one that is not there, or that the app cannot read either.
+    pub(crate) fn text(&self) -> Option<String> {
+        String::from_utf8(read_bytes(&self.path).ok()?).ok()
     }
 
     /// The marks in `table`, which holds them no more.

@@ -28,6 +28,8 @@ use crate::app::{
     beside::{Copies, run_past},
     past::Asked,
 };
+#[cfg(not(target_os = "macos"))]
+use crate::file::within::keep_within;
 use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
@@ -80,6 +82,9 @@ pub(crate) fn run(mut app: App) -> Result {
     let stay = Stay::new(shared).map_err(failed)?;
     let past = Asked::of(&app, &stay.data())?;
     past.begins(&mut app);
+    if past.is_of_a_file() {
+        keep_within(stay.root().to_owned());
+    }
     let ran = window::show_beside(showing(&id, Dress::Dukovo), |stage| {
         let (mut host, windows, _) = super::alive::start(app, stage, &freely(), &stay)?;
         let failed = |error| Error::new(format!("{id} could not start"), error);

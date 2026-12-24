@@ -76,7 +76,7 @@ impl Runtime {
     pub(super) fn note_stored(&mut self, name: &str) {
         let Some(past) = self.past.as_deref_mut().filter(|past| past.is_written()) else { return };
         // One that is not text is damaged, and set aside as it is read.
-        if let Ok(text) = std::fs::read_to_string(self.store.disk(name).path()) {
+        if let Some(text) = self.store.disk(name).text() {
             past.began_with(name, text);
         }
     }
