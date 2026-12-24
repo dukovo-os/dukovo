@@ -7,11 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{Desktop, KEYS, Picture, ScreenWallpaper};
-
-/// The word of `value` among `words`.
-fn word<T: PartialEq>(words: &[(&'static str, T)], value: &T) -> Value {
-    words.iter().find(|(_, its)| its == value).map_or(Value::Null, |(word, _)| json!(word))
-}
+use crate::laid::word;
 
 /// What a screen has of its own.
 fn screen(own: &ScreenWallpaper) -> Value {
