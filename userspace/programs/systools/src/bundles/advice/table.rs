@@ -150,6 +150,9 @@ pub(super) fn unseen(permission: &Permission) -> Option<&'static str> {
              another's is only not there"
         }
         "display" => "without it the environment names no desktop, so a program asks for none",
+        "notifications.critical" => {
+            "without it an urgent notification shows as a normal one, and nothing is refused"
+        }
         "clipboard.read" => {
             "without it the window server does not offer to watch the clipboard, so a program \
              has nothing to ask"
