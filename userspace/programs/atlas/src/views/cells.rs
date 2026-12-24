@@ -75,7 +75,7 @@ pub fn renaming(id: PaneId) -> RowEdit<Atlas, Name, AtlasCommand> {
         atlas.row(id, key).map(|item| Text::data(&item.name)).unwrap_or_else(words::none)
     };
     row_edit(name_of, move |key, name| says(id, Said::Renamed(key, name)))
-        .selects(before_ending)
+        .selects(move |atlas: &Atlas, key: &Name, name: &str| atlas.name_selected(id, key, name))
         .check(move |atlas: &Atlas, key: &Name, name: &str| atlas.wrong_name(id, key, name))
         .tab_goes_on()
         .slow_press(false)
@@ -83,12 +83,17 @@ pub fn renaming(id: PaneId) -> RowEdit<Atlas, Name, AtlasCommand> {
         .on_cancel(move |key| Some(says(id, Said::KeptName(key))))
 }
 
-/// How much of `name` is before its ending, in bytes.
-fn before_ending(name: &str) -> usize {
-    stem_and_ending(name).0.len()
-}
-
 impl Atlas {
+    /// How much of `name`, that of the row `key` in the pane `id`, is marked
+    /// to be typed over, in bytes: a file's before its ending, and a
+    /// folder's whole.
+    fn name_selected(&self, id: PaneId, key: &Name, name: &str) -> usize {
+        match self.row(id, key) {
+            Some(item) if item.is_folder() => name.len(),
+            _ => stem_and_ending(name).0.len(),
+        }
+    }
+
     /// What is wrong with `name` for the row `key` of the pane `id`.
     fn wrong_name(&self, id: PaneId, key: &Name, name: &str) -> Option<Text> {
         let pane = self.pane(id)?;

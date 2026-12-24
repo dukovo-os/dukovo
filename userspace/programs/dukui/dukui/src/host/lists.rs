@@ -219,7 +219,11 @@ impl WindowHost {
                         // holds, read anew at each fill.
                         let here = renamed_at.filter(|(at, _)| at == entry);
                         let draft = here.zip(renamed.as_ref()).and_then(|((_, cell), key)| {
-                            Some((cell, source.renames()?.name(component, key)?))
+                            let renames = source.renames()?;
+                            let held = renames.name(component, key)?;
+                            let words = translations.format(&held);
+                            let selected = renames.selected(component, key, &words);
+                            Some((cell, held, words, selected))
                         });
                         // The row being renamed is described at each fill,
                         // so its field is put in it again.
@@ -261,14 +265,13 @@ impl WindowHost {
             let names = if finds_texts { first_texts(&row, cells) } else { Vec::new() };
             let child = rows.len();
             entries.push(*entry);
-            let renaming = draft.filter(|_| !renamed_busy).and_then(|(cell, held)| {
+            let renaming = draft.filter(|_| !renamed_busy).and_then(|draft| {
+                let (cell, held, words, selected) = draft;
                 let path = names.get(cell)?.as_ref()?;
-                let held_words = translations.format(&held);
-                let renames = source.renames()?;
                 let field = draft_field(Draft {
-                    selected: renames.selected(&held_words),
-                    tab_goes_on: renames.how().tab_goes_on,
-                    name: held_words,
+                    selected,
+                    tab_goes_on: source.renames()?.how().tab_goes_on,
+                    name: words,
                     refusal: refusal.clone(),
                 });
                 widget.place_field([&[child, 0], path.as_slice()].concat());
