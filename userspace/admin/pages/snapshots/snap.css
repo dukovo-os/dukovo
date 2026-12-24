@@ -42,6 +42,8 @@
 .snap-rows[hidden] { display: none; }
 .snap-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .286rem .857rem; padding: .643rem 1rem; border-bottom: 1px solid var(--border); }
 .snap-row:last-child { border-bottom: 0; }
+/* The line for the hours that wait follows the rows. */
+.snap-rows.more > .snap-row:last-child { border-bottom: 1px solid var(--border); }
 .snap-row .btns { grid-row: span 2; grid-column: 2; align-self: center; justify-content: flex-end; }
 .snap-row .small { grid-column: 1; overflow-wrap: anywhere; }
 .snap-when { overflow-wrap: anywhere; }

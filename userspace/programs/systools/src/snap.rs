@@ -12,10 +12,10 @@
 //! they are written through the top of the filesystem in `/volumes`.
 //!
 //! `snap auto`, which the `snap` service runs every hour with `--watch`,
-//! makes a snapshot of each place `snap.toml` names that has none from
-//! today, then prunes each. Two rounds at once can only leave one
-//! snapshot too many until the next: a snapshot made during a prune only
-//! makes the older ones less needed.
+//! makes the snapshots that are due of the places `snap.toml` names, then
+//! prunes each ([`round`]). Two rounds at once can only leave one snapshot
+//! too many until the next: a snapshot made during a prune only makes the
+//! older ones less needed.
 //!
 //! The service holds only the places its file names (ADR 0473). A place
 //! of `snap.toml` outside that view is skipped and logged, in the words
@@ -25,6 +25,8 @@
 mod beside;
 mod browse;
 pub(crate) mod keep;
+mod round;
+mod set;
 
 use std::fs;
 use std::io::{self, Write};
@@ -41,11 +43,12 @@ use crate::subvolume::{self, Info, is_top};
 use crate::util::{self, Fail};
 use crate::{backup, backup_errors, json, proc};
 
-use keep::Kept;
+use keep::{Kept, Rule, When};
+use round::Told;
 
-/// The settings: which places get a snapshot a day, and how many are
-/// kept (snap.toml(5)).
-const SETTINGS: &str = "/system/settings/snap.toml";
+/// The settings: which places get snapshots, and how many are kept
+/// (snap.toml(5)).
+pub(crate) const SETTINGS: &str = "/system/settings/snap.toml";
 
 /// Where Spark mounts the root's `@snapshots`.
 const SHOWN: &str = "/snapshots";
@@ -67,6 +70,7 @@ const TOP_ID: u64 = 5;
 #[serde(deny_unknown_fields)]
 struct File {
     places: Option<Vec<String>>,
+    hourly: Option<usize>,
     daily: Option<usize>,
     weekly: Option<usize>,
 }
@@ -75,16 +79,15 @@ struct File {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Settings {
     pub(crate) places: Vec<String>,
-    daily: usize,
-    weekly: usize,
+    #[serde(flatten)]
+    rule: Rule,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             places: ["/users", "/shared", "/system/settings"].map(String::from).to_vec(),
-            daily: 7,
-            weekly: 4,
+            rule: Rule { hourly: 24, daily: 7, weekly: 4 },
         }
     }
 }
@@ -96,8 +99,11 @@ impl Settings {
         let default = Settings::default();
         Ok(Settings {
             places: file.places.unwrap_or(default.places),
-            daily: file.daily.unwrap_or(default.daily),
-            weekly: file.weekly.unwrap_or(default.weekly),
+            rule: Rule {
+                hourly: file.hourly.unwrap_or(default.rule.hourly),
+                daily: file.daily.unwrap_or(default.rule.daily),
+                weekly: file.weekly.unwrap_or(default.rule.weekly),
+            },
         })
     }
 
@@ -298,10 +304,11 @@ fn made_text(info: &Info) -> String {
 
 /// Why each snapshot named by its time is kept, newest first, from
 /// `snaps` oldest first: the indexes in `snaps`, with their reasons.
-fn retention(snaps: &[Snapshot], settings: &Settings) -> Vec<(usize, Kept)> {
+fn retention(snaps: &[Snapshot], rule: Rule) -> Vec<(usize, Kept)> {
     let timed: Vec<usize> = (0..snaps.len()).rev().filter(|&i| snaps[i].timed()).collect();
-    let days: Vec<i64> = timed.iter().map(|&i| local_day(snaps[i].info.made)).collect();
-    timed.into_iter().zip(keep::keep(&days, settings.daily, settings.weekly)).collect()
+    let when = |ns: u64| When { hour: keep::hour_of(ns), day: local_day(ns) };
+    let made: Vec<When> = timed.iter().map(|&i| when(snaps[i].info.made)).collect();
+    timed.into_iter().zip(keep::keep(&made, rule)).collect()
 }
 
 /// Makes `@snapshots` and the place's folder in it if they are not there.
@@ -337,73 +344,28 @@ fn create(place: &Place, name: Option<&str>) -> Result<String, Fail> {
     Ok(name)
 }
 
-/// Removes the snapshots of `place` that retention does not keep;
-/// returns their names.
-fn prune(place: &Place, settings: &Settings) -> Result<Vec<String>, Fail> {
+/// Removes the snapshots of `place` that retention does not keep, but
+/// for one in use, which a later round removes; returns their names.
+fn prune(place: &Place, rule: Rule) -> Result<Vec<String>, Fail> {
     let snaps = snapshots(place)?;
     let mut removed = Vec::new();
-    for (i, kept) in retention(&snaps, settings) {
-        if kept.any() {
-            continue;
-        }
-        let name = &snaps[i].name;
-        match subvolume::remove(&place.folder.join(name)) {
-            Ok(()) => removed.push(name.clone()),
-            // Another round removed it first.
-            Err(_) if fs::symlink_metadata(place.folder.join(name)).is_err() => {}
-            Err(fail) => return Err(fail),
+    for (i, kept) in retention(&snaps, rule) {
+        if !kept.any() && remove(place, &snaps[i].name)? {
+            removed.push(snaps[i].name.clone());
         }
     }
     removed.reverse();
     Ok(removed)
 }
 
-/// One round of the service: a snapshot of each place with none from
-/// today, then each pruned. A place that is not there, or fails, is
-/// skipped and told of, unless `told` holds the same words from the
-/// round before; a place not on Btrfs, as on the live system, is passed
-/// over. Returns whether every place was done.
-fn auto(settings: &Settings, told: &mut Vec<(String, String)>) -> bool {
-    let today = local_day(util::now_ns());
-    let mut out = io::stdout();
-    let mut done = true;
-    for path in &settings.places {
-        let round = || -> Result<(), Fail> {
-            if subvolume::info(Path::new(path)).is_ok_and(|info| info.is_none()) {
-                return Ok(());
-            }
-            let place = place(Path::new(path))?;
-            let snaps = snapshots(&place)?;
-            if !snaps.iter().any(|s| s.timed() && local_day(s.info.made) == today) {
-                let name = create(&place, None)?;
-                let _ =
-                    writeln!(out.lock(), "snap: {path}: made {}", place.shown.join(name).display());
-            }
-            for name in prune(&place, settings)? {
-                let _ = writeln!(out.lock(), "snap: {path}: removed {name}");
-            }
-            Ok(())
-        };
-        let result = round();
-        let before = told.iter().position(|(at, _)| at == path);
-        match (result, before) {
-            (Ok(()), Some(i)) => {
-                told.remove(i);
-            }
-            (Ok(()), None) => {}
-            (Err(fail), Some(i)) if told[i].1 == fail.message => done = false,
-            (Err(fail), before) => {
-                let _ = writeln!(out, "snap: {}; skipped", fail.message);
-                if let Some(i) = before {
-                    told.remove(i);
-                }
-                told.push((path.clone(), fail.message));
-                done = false;
-            }
-        }
+/// Removes the snapshot `name` of `place`; false when it is in use, or
+/// another round removed it first.
+fn remove(place: &Place, name: &str) -> Result<bool, Fail> {
+    let path = place.folder.join(name);
+    match subvolume::remove_unless_in_use(&path) {
+        Err(_) if fs::symlink_metadata(&path).is_err() => Ok(false),
+        removed => removed,
     }
-    let _ = out.flush();
-    done
 }
 
 /// The path `path` names, from the working folder, without `.` and with
@@ -528,7 +490,7 @@ fn held(path: &str, holds: &Holds) -> bool {
 }
 
 /// The places among `places` that the snap service's view lacks, which
-/// its daily round skips; none when Spark does not say.
+/// its rounds skip; none when Spark does not say.
 fn outside_the_service(places: &[String]) -> Vec<&String> {
     let Ok(document) = shown(None) else { return Vec::new() };
     let Some(service) = document.services.iter().find(|service| service.name == "snap") else {
@@ -560,8 +522,8 @@ struct PlaceRow {
     newest_made: Option<String>,
     /// Where its snapshots are read.
     folder: String,
-    /// Whether the snap service's view holds it; its daily round skips
-    /// a place that it does not.
+    /// Whether the snap service's view holds it; its rounds skip a place
+    /// that it does not.
     in_service: bool,
 }
 
@@ -697,7 +659,7 @@ fn snapshot_rows(snaps: &[Snapshot], kept: &[(usize, Kept)]) -> Vec<SnapshotRow>
 fn list_snapshots(path: &Path, settings: &Settings, json: bool) -> Result<i32, Fail> {
     let place = place(path)?;
     let snaps = snapshots(&place)?;
-    let kept = retention(&snaps, settings);
+    let kept = retention(&snaps, settings.rule);
     if json {
         let top = place.top.display().to_string();
         let folder = place.shown.display().to_string();
@@ -807,10 +769,16 @@ fn write_rows(out: &mut impl Write, rows: &[Vec<String>]) -> io::Result<()> {
 
 /// snap(1).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
-    let usage =
-        || util::usage("say create, list, browse, restore, delete, prune or auto (snap(1))".into());
+    let usage = || {
+        util::usage(
+            "say create, list, browse, restore, delete, prune, set or auto (snap(1))".into(),
+        )
+    };
     let Some(action) = args.subcommand() else { return Err(usage()) };
     let action = action.to_str().unwrap_or("").to_string();
+    if action == "set" {
+        return set::main(args);
+    }
     let (mut name, mut from, mut to, mut watch, mut json) = (None, None, None, false, false);
     let mut beside = None;
     let mut operands = Vec::new();
@@ -896,26 +864,26 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             };
             for path in paths {
                 let place = place(&path)?;
-                for name in prune(&place, &settings)? {
+                for name in prune(&place, settings.rule)? {
                     let _ = writeln!(io::stdout(), "Removed {}", place.shown.join(name).display());
                 }
             }
             Ok(0)
         }
         ("auto", []) if watch => {
-            let mut told = Vec::new();
+            let mut told = Told::default();
             loop {
                 // Read again each round, so that a change needs no restart.
                 match settings() {
                     Ok(settings) => {
-                        auto(&settings, &mut told);
+                        round::round(&settings, &mut told);
                     }
                     Err(fail) => println!("snap: {}; nothing done this round", fail.message),
                 }
                 std::thread::sleep(ROUND);
             }
         }
-        ("auto", []) => Ok(if auto(&settings()?, &mut Vec::new()) { 0 } else { 1 }),
+        ("auto", []) => Ok(i32::from(!round::round(&settings()?, &mut Told::default()))),
         _ => Err(usage()),
     }
 }
@@ -929,7 +897,7 @@ mod tests {
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
         let set = Settings::parse("places = [\"/users\", \"/volumes/sdb1\"]\ndaily = 3\n").unwrap();
         assert_eq!(set.places, ["/users", "/volumes/sdb1"]);
-        assert_eq!((set.daily, set.weekly), (3, 4));
+        assert_eq!(set.rule, Rule { hourly: 24, daily: 3, weekly: 4 });
         assert!(Settings::parse("monthly = 2\n").is_err());
         // The file the system ships says what the defaults are.
         let shipped = include_str!("../../../defaults/snap.toml");
@@ -975,8 +943,8 @@ mod tests {
             Snapshot { name: "unknown-time".into(), info: Info::default() },
         ];
         let kept = [
-            (3, Kept { newest: true, daily: true, weekly: true }),
-            (2, Kept { daily: true, ..Kept::default() }),
+            (3, Kept { newest: true, hourly: true, daily: true, weekly: true }),
+            (2, Kept { hourly: true, daily: true, ..Kept::default() }),
             (0, Kept::default()),
         ];
         let rows = snapshot_rows(&snaps, &kept);

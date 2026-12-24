@@ -23,6 +23,8 @@ snap - make, list, restore and remove snapshots of Btrfs subvolumes
 
 *snap prune* [_place_ ...]
 
+*snap set* [*--hourly* _count_] [*--daily* _count_] [*--weekly* _count_]
+
 *snap auto* [*--watch*]
 
 # DESCRIPTION
@@ -56,10 +58,19 @@ with *.2* and on for another in the same minute; or by a name given with
 # THE SNAP SERVICE
 
 The *snap* service runs *snap auto --watch*: when it starts and then
-every hour, each place *snap.toml*(5) names that has no snapshot from
-today gets one, and then each is pruned. By default the places are
+every hour, it makes the snapshots that are due of the places
+*snap.toml*(5) names, and then prunes each. By default the places are
 */users*, */shared* and */system/settings*. A place that is not there,
 as a disk not plugged in, is skipped, and the log says so once.
+
+A place gets a snapshot when it has none from today, and, unless *hourly*
+is 0, when it has none from this hour and something in it changed since
+the newest (ADR 1233). The snapshots of the hours take power and room, so
+the machine makes them only when it has both to spare: none on a battery
+that runs down and is below 20 percent, and none while under 5 percent of
+the disk is free. Then the ones kept for their hour alone are removed too,
+the oldest first, until 5 percent is free or none is left; the log names
+each.
 
 The service holds only what its file gives it (*service.toml*(5), ADR
 0473): the places of the default *snap.toml*, which it reads and
@@ -82,11 +93,12 @@ the whole tree and needs nothing of the kind.
 # RETENTION
 
 Of the snapshots of a place named by their time, a prune keeps the
-newest of each of the latest *daily* days that have one (7 by default),
-the newest of each of the latest *weekly* weeks, Monday to Sunday, that
+newest of each of the latest *hourly* hours that have one (24 by
+default), of each of the latest *daily* days that have one (7 by
+default), of each of the latest *weekly* weeks, Monday to Sunday, that
 have one (4 by default), and the newest of all, as restic's
-*--keep-daily* and *--keep-weekly* count them. Days and weeks are
-local, by when each snapshot was made. The rest are removed.
+*--keep-hourly*, *--keep-daily* and *--keep-weekly* count them. Days and
+weeks are local, by when each snapshot was made. The rest are removed.
 
 A snapshot given a name is kept until it is deleted. The snapshot an
 update keeps of the settings, in *@snapshots/update*, and the two system
@@ -105,7 +117,7 @@ version, which *sysupdate rollback* and the boot menu start.
 	With no _place_, each place *snap.toml* names: how many snapshots
 	it has, its newest, and where they are. With one, its snapshots,
 	oldest first: the name, when it was made, and why it is kept:
-	*newest*, *daily*, *weekly*, or *named* for one given a name; one
+	*newest*, *hourly*, *daily*, *weekly*, or *named* for one given a name; one
 	the next prune removes says so. *--json* prints the same as one
 	line of JSON (JSON).
 
@@ -115,9 +127,10 @@ version, which *sysupdate rollback* and the boot menu start.
 	2026-10-25-0300  2026-10-25 03:00  weekly
 	2026-11-01-0300  2026-11-01 03:00  weekly
 	before-update    2026-11-03 18:12  named
-	2026-11-05-0300  2026-11-05 03:00  daily
+	2026-11-05-2300  2026-11-05 23:00  daily
 	...
-	2026-11-11-0300  2026-11-11 03:00  newest, daily, weekly
+	2026-11-11-1400  2026-11-11 14:00  hourly
+	2026-11-11-1500  2026-11-11 15:00  newest, hourly, daily, weekly
 	```
 
 *browse* [*--json*] _place_ _snapshot_ [_folder_]
@@ -209,9 +222,16 @@ version, which *sysupdate rollback* and the boot menu start.
 	names, that retention does not keep, and writes their paths. Needs
 	an administrator.
 
+*set* [*--hourly* _count_] [*--daily* _count_] [*--weekly* _count_]
+	Changes how many of the latest hours, days and weeks keep their
+	newest snapshot: *hourly* (0 to 168), *daily* (0 to 366) and *weekly*
+	(0 to 260) of *snap.toml*(5), whose comments and other lines stay as
+	they are. What a smaller count no longer keeps goes at the service's
+	next round, or with *snap prune*. Needs an administrator.
+
 *auto* [*--watch*]
-	One round of the service: a snapshot of each place *snap.toml*
-	names that has none from today, then each pruned. With *--watch*,
+	One round of the service: the snapshots that are due of the places
+	*snap.toml* names, then each pruned. With *--watch*,
 	a round every hour until stopped, reading *snap.toml* again each
 	time. Needs an administrator.
 
@@ -244,11 +264,11 @@ With no _place_, it has *places*, a list with an object for each place
 	Where its snapshots are read.
 
 *in_service*
-	Whether the snap service's view holds the place. Its daily round
-	skips one that it does not, which *service edit snap* adds.
+	Whether the snap service's view holds the place. Its rounds skip
+	one that it does not, which *service edit snap* adds.
 
 It also has *settings*, what *snap.toml* says with the defaults for what
-it leaves out (*places*, *daily* and *weekly*); and *update*, a list with
+it leaves out (*places*, *hourly*, *daily* and *weekly*); and *update*, a list with
 an object for each snapshot in _/snapshots/update_, oldest first: the
 settings and the state from before the last update, and the settings of
 an attempt that fell back (*sysupdate*(8)), each with its *name* and
@@ -270,7 +290,7 @@ object for each, oldest first:
 
 *kept*
 	Why a snapshot named by its time is kept, a list of *newest*,
-	*daily* and *weekly*; empty for a named one and for one the next
+	*hourly*, *daily* and *weekly*; empty for a named one and for one the next
 	prune removes.
 
 *prunable*
@@ -283,10 +303,11 @@ object for each, oldest first:
 # SPACE
 
 A file deleted from a place keeps its room until the last snapshot that
-holds it is removed: up to four weeks with the defaults. To free the
-room sooner, delete the snapshots that hold it with *snap delete*, or
-lower *daily* and *weekly* in *snap.toml* and run *snap prune*. *df*(1)
-counts the room snapshots take with the rest.
+holds it is removed: up to four weeks with the defaults. One made and
+deleted within a day keeps it until the snapshots of those hours go, a
+day or a few later. To free the room sooner, delete the snapshots that
+hold it with *snap delete*, or lower the counts with *snap set* and run
+*snap prune*. *df*(1) counts the room snapshots take with the rest.
 
 # EXIT STATUS
 

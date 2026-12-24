@@ -23,7 +23,7 @@
       "name": "2026-11-13-0300",
       "made": "2026-11-13T03:00:00Z",
       "named": false,
-      "kept": ["daily"],
+      "kept": ["hourly", "daily"],
       "prunable": false,
       "restored": false
     },
@@ -31,7 +31,7 @@
       "name": "2026-11-14-0300",
       "made": "2026-11-14T03:00:00Z",
       "named": false,
-      "kept": ["newest", "daily", "weekly"],
+      "kept": ["newest", "hourly", "daily", "weekly"],
       "prunable": false,
       "restored": false
     },

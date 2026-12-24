@@ -31,7 +31,7 @@ for section 2, which `ridlc` generates from the interface definitions in
 | `radix-containers(7)` | Containers: number spaces, user maps, owner records, host names and the mapped gate, and the order a runtime makes a container's first process in |
 | `spark(8)` | Spark, the first program, which starts and supervises every other |
 | `sysupdate(8)`, `updates.toml(5)`, `health.toml(5)` | Updates of the system: channels, checking and downloading from the update server, update files, the two slots, staging an update, trying and proving it, the health check and what it asks, falling back, rolling back, and the boot menu |
-| `snap(1)`, `snap.toml(5)` | Snapshots: the daily ones of `/users`, `/shared` and `/system/settings` in `/snapshots`, how many are kept, and restoring a file from one |
+| `snap(1)`, `snap.toml(5)` | Snapshots: the hourly and daily ones of `/users`, `/shared` and `/system/settings` in `/snapshots`, how many are kept, and restoring a file from one |
 | `service(8)`, `shutdown(8)`, `reboot(8)` | Starting, stopping and looking at services; stopping, restarting or powering off the machine |
 | `systemctl(1)`, `hostnamectl(1)`, `sendmail(8)` | Linux's front ends for services, the machine's name and mail from scripts: what each takes and what to run for the rest |
 | `tune(8)` | Performance profiles: the kernel's settings for speed, power and waiting, chosen together, what each sets while the machine runs on its battery, and which fits the machine |

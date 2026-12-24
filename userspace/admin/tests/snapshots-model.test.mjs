@@ -15,7 +15,7 @@ import { mergeSnapshots } from '../lib/snapshot-model.js';
 
 import { heldBackups, detailOf, keepsWords, staysWords } from '../pages/snapshots/detail-model.js';
 import {
-  addArgs, nameProblem, NAME_MOST, recoveryKeyOf, S3_WORDS, snapshotNameProblem, sshAddress, sshKeyOf, suggestName, takenWords,
+  addArgs, countArgs, nameProblem, NAME_MOST, recoveryKeyOf, S3_WORDS, snapshotNameProblem, sshAddress, sshKeyOf, suggestName, takenWords,
 } from '../pages/snapshots/form-model.js';
 import {
   atWords, backupPlaces, bannersOf, findPlace, hostOf, jobWords, lateOf, makeJobs, placeHref, placeRows, protectedRows,
@@ -100,7 +100,7 @@ test('the page reads snap list as the command prints it, with each place and eac
   ], 'newest first, the one with no time left out');
   const named = (name) => rows.find((row) => row.name === name);
   assert.deepEqual([named('restored-2026-11-10-030000').restored, named('before-the-upgrade').restored], [true, false]);
-  assert.deepEqual(named('2026-11-14-0300').kept, ['newest', 'daily', 'weekly']);
+  assert.deepEqual(named('2026-11-14-0300').kept, ['newest', 'hourly', 'daily', 'weekly']);
   assert.equal(named('2026-11-12-0300').prunable, true);
   assert.equal(named('update').ms, Date.parse('2026-11-12T20:13:20Z'));
 });
@@ -181,7 +181,7 @@ test('every place that is snapshotted and every place a backup holds is a row, w
   assert.deepEqual(rows.map((row) => [row.path, row.name]), [
     ['/users', 'People\'s files'], ['/shared', 'Shared folders and websites'], ['/system/settings', 'Settings'],
   ]);
-  assert.deepEqual(rows[0].snapshots, { words: 'Daily · 3:02 AM', tone: 'ok' });
+  assert.deepEqual(rows[0].snapshots, { words: 'Hourly · 3:02 AM', tone: 'ok' });
   assert.deepEqual(rows[0].copies, [{ name: 'nas', rest: 'Nov 14', tone: 'ok' }]);
   assert.deepEqual(rows[0].check, { words: 'Nov 11, passed', tone: 'ok', name: 'nas' });
 });
@@ -496,6 +496,17 @@ test('a snapshot\'s name is optional, has no slash, no leading dot and is not a 
   assert.equal(snapshotNameProblem('2026-11-14-0302.2'), 'A name like that is a time, which snap gives itself');
   assert.equal(snapshotNameProblem('2026-11-14-0302.1'), '', 'snap does not make a .1');
   assert.equal(snapshotNameProblem('2026-11-14'), '');
+});
+
+test('how long snapshots are kept changes the counts that differ, and names each that is no such number', () => {
+  const now = { hourly: 24, daily: 7, weekly: 4 };
+  assert.deepEqual(countArgs({ hourly: '24', daily: ' 7 ', weekly: '4' }, now), {});
+  assert.deepEqual(countArgs({ hourly: '0', daily: '7', weekly: '260' }, now), { args: { hourly: 0, weekly: 260 } });
+  const bad = countArgs({ hourly: '169', daily: '', weekly: '1.5' }, now);
+  assert.deepEqual(bad, {
+    problems: { hourly: 'Give a whole number from 0 to 168', daily: 'Give a whole number from 0 to 366', weekly: 'Give a whole number from 0 to 260' },
+  });
+  assert.ok(countArgs({ hourly: '-1', daily: '7', weekly: '4' }, now).problems.hourly);
 });
 
 test('the results of Take a snapshot now say which places were made and which were not', () => {

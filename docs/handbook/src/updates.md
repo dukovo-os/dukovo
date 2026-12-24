@@ -873,14 +873,17 @@ Rescue.
 
 A snapshot holds a folder as it was at a moment, read-only, and takes
 room only for what changes after it. Dukovo makes one of `/users`,
-`/shared` and `/system/settings` every day, keeps the newest of each of
-the last 7 days and of each of the last 4 weeks, and removes the rest.
-They are in `/snapshots`, a folder for each:
+`/shared` and `/system/settings` every day, and one in each hour in which
+something in them changed. It keeps the newest of each of the last 24
+hours that have one, of the last 7 days and of the last 4 weeks, and
+removes the rest. On a battery below 20 percent, and on a disk with less
+than 5 percent free, it makes the day's alone. They are in `/snapshots`, a
+folder for each:
 
 ```text
 $ ls /snapshots/users
-2026-10-25-0300  2026-11-05-0300  2026-11-07-0300  2026-11-09-0300  2026-11-11-0300
-2026-11-01-0300  2026-11-06-0300  2026-11-08-0300  2026-11-10-0300
+2026-10-25-2310  2026-11-05-2310  2026-11-08-2310  2026-11-11-0910  2026-11-11-1410
+2026-11-01-2310  2026-11-06-2310  2026-11-09-2310  2026-11-11-1010  2026-11-11-1510
 ```
 
 A file you deleted or changed by mistake comes back with `snap
@@ -906,9 +909,11 @@ snap list /users
 elevate snap delete /users before-the-move
 ```
 
-`snap list /users` says why each is kept. The places and how many days
-and weeks are kept are in `/system/settings/snap.toml`, which can also
-name a Btrfs disk in `/volumes`; see snap.toml(5). Apps never see
+`snap list /users` says why each is kept. The places, and how many hours,
+days and weeks are kept, are in `/system/settings/snap.toml`, which can
+also name a Btrfs disk in `/volumes`; see snap.toml(5). `elevate snap set
+--hourly 48` changes how many hours are kept, and `--hourly 0` makes one
+snapshot a day again. Apps never see
 `/snapshots`, and nothing in a snapshot can be changed.
 
 A deleted file keeps its room on the disk until the last snapshot that

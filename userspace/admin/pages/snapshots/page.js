@@ -68,7 +68,7 @@ export async function show(view) {
 
   const jobs = makeJobsUi(view, { ended, repaint: () => {} });
   const protectedCard = makeProtected(view, { jobs, journal: links.journal });
-  const listCard = makeList({ links });
+  const listCard = makeList({ links, change: admin ? (settings) => changeKept(settings) : null });
   const places = makePlaces(view, {
     jobs, links, add: (volume) => addPlace(volume), restore: (...call) => restoreFiles(...call), changed: () => soon(),
   });
@@ -110,6 +110,17 @@ export async function show(view) {
       const { openTake } = await import('./take.js');
       const paths = list === null ? DEFAULT_PLACES : [...new Set([...scheduledPlaces(list), ...snapPlaces(list).map((one) => one.place)])];
       await openTake(view, { paths, changed: () => soon() });
+    } catch (error) {
+      view.problem(error);
+    }
+  }
+
+  /** Opens How long snapshots are kept, from what snap.toml says now. */
+  async function changeKept(settings) {
+    if (!(await unlockFor('change how long snapshots are kept'))) return;
+    try {
+      const { openKeep } = await import('./keep.js');
+      if (await openKeep(view, { settings })) soon();
     } catch (error) {
       view.problem(error);
     }

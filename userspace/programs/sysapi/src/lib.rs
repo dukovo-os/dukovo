@@ -53,6 +53,7 @@ pub mod random;
 pub mod scope;
 pub mod signal;
 pub mod space;
+pub mod subvolume;
 pub mod system;
 pub mod terminal;
 pub mod text;

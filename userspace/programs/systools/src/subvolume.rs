@@ -10,14 +10,16 @@
 pub(crate) mod receive;
 pub(crate) mod send;
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use radix_abi::directory::{self, SubvolumeInfo as S};
-use radix_abi::errors::Kernel;
+use radix_abi::Status;
+use radix_abi::directory;
+use radix_abi::errors::File as FileError;
+
+pub(crate) use sysapi::subvolume::{INODE_BITS, Subvolume as Info, TOP_INODE, is_top};
 
 use crate::args::{Arg, Args};
 use crate::sys::{self, SYS};
@@ -34,16 +36,6 @@ fn place(path: &Path) -> Result<(File, String), Fail> {
     };
     let dir = File::open(parent).map_err(|e| util::failed(&parent.display(), e))?;
     Ok((dir, name.to_string()))
-}
-
-/// The bits of `st_ino` that are the inode's own number on Radix (the
-/// subvolume's number is above them), and a subvolume's top folder's.
-pub(crate) const INODE_BITS: u64 = (1 << 40) - 1;
-pub(crate) const TOP_INODE: u64 = 256;
-
-/// Whether the folder `path` is the top of a Btrfs subvolume.
-pub(crate) fn is_top(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_dir() && m.ino() & INODE_BITS == TOP_INODE)
 }
 
 /// The slot of the directory `dir`, opened.
@@ -70,77 +62,32 @@ pub(crate) fn snapshot_to(source: &Path, dest: &Path, read_only: bool) -> Result
 
 /// Removes the subvolume at `path`, with everything in it, quietly.
 pub(crate) fn remove(path: &Path) -> Result<(), Fail> {
-    let (dir, name) = place(path)?;
-    directory::remove_subvolume(&SYS, slot(&dir), name.as_bytes())
-        .map_err(|s| util::failed(&path.display(), sys::io_error(s)))
+    try_remove(path)?.map_err(|s| util::failed(&path.display(), sys::io_error(s)))
 }
 
-/// What Btrfs keeps of a subvolume (ADR 0461). Times are nanoseconds
-/// since 1970, 0 for never.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Info {
-    /// Its ID: 5 for the top of the filesystem.
-    pub id: u64,
-    /// The ID of the subvolume that holds it; 0 for the top.
-    pub parent: u64,
-    pub generation: u64,
-    /// Whether nothing in it may change.
-    pub read_only: bool,
-    /// The transaction that last changed a file in it.
-    pub changed_transaction: u64,
-    /// The transaction that made it.
-    pub made_transaction: u64,
-    /// The transaction it was sent in, for one received.
-    pub sent_transaction: u64,
-    /// When it was made.
-    pub made: u64,
-    pub uuid: [u8; 16],
-    /// The UUID of the subvolume it is a snapshot of; zeros if none.
-    pub parent_uuid: [u8; 16],
-    pub received_uuid: [u8; 16],
-    /// Its name in the folder that holds it; empty for the top.
-    pub name: String,
+/// Removes the subvolume at `path` as [`remove`] does. Returns false when
+/// it stays because something in it is in use, as a folder that a window
+/// shows.
+pub(crate) fn remove_unless_in_use(path: &Path) -> Result<bool, Fail> {
+    match try_remove(path)? {
+        Ok(()) => Ok(true),
+        Err(status) if FileError::from_status(status) == Some(FileError::InUse) => Ok(false),
+        Err(status) => Err(util::failed(&path.display(), sys::io_error(status))),
+    }
+}
+
+/// Has the kernel remove the subvolume at `path`, and gives its answer.
+fn try_remove(path: &Path) -> Result<Result<(), Status>, Fail> {
+    let (dir, name) = place(path)?;
+    Ok(directory::remove_subvolume(&SYS, slot(&dir), name.as_bytes()))
 }
 
 /// What Btrfs keeps of the subvolume that holds `path`; `None` if `path`
 /// is on another filesystem.
 pub(crate) fn info(path: &Path) -> Result<Option<Info>, Fail> {
-    let file = File::open(path).map_err(|e| util::failed(&path.display(), e))?;
-    let mut buffer = [0u8; S::SIZE + 255];
-    match directory::subvolume(&SYS, slot(&file), b".", &mut buffer) {
-        Ok(()) => {}
-        Err(status)
-            if matches!(
-                Kernel::from_status(status),
-                Some(Kernel::NotSupported | Kernel::WrongKind)
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(status) => return Err(util::failed(&path.display(), sys::io_error(status))),
-    }
-    Ok(Some(decode(&buffer)))
-}
-
-/// The Info in `buffer`, as `subvolume` wrote it.
-fn decode(buffer: &[u8]) -> Info {
-    let word = |at: usize| u64::from_le_bytes(buffer[at..at + 8].try_into().unwrap_or([0; 8]));
-    let uuid = |at: usize| buffer[at..at + 16].try_into().unwrap_or([0; 16]);
-    let len = (word(S::OFFSET_NAME_LENGTH) as usize).min(buffer.len() - S::SIZE);
-    Info {
-        id: word(S::OFFSET_ID),
-        parent: word(S::OFFSET_PARENT),
-        generation: word(S::OFFSET_GENERATION),
-        read_only: word(S::OFFSET_FLAGS) & directory::SUBVOLUME_READ_ONLY != 0,
-        changed_transaction: word(S::OFFSET_CHANGED_TRANSACTION),
-        made_transaction: word(S::OFFSET_MADE_TRANSACTION),
-        sent_transaction: word(S::OFFSET_SENT_TRANSACTION),
-        made: word(S::OFFSET_MADE),
-        uuid: uuid(S::OFFSET_UUID),
-        parent_uuid: uuid(S::OFFSET_PARENT_UUID),
-        received_uuid: uuid(S::OFFSET_RECEIVED_UUID),
-        name: String::from_utf8_lossy(&buffer[S::SIZE..S::SIZE + len]).into_owned(),
-    }
+    File::open(path)
+        .and_then(|file| sysapi::subvolume::holding(&file))
+        .map_err(|err| util::failed(&path.display(), err))
 }
 
 /// A UUID as `btrfs subvolume show` writes it: `-` for none.

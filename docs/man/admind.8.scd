@@ -414,11 +414,11 @@ a token. The other three reads run as an administrator, as above, and
 	says it: an export of settings that did not change makes no commit
 	and answers *false*. Nothing puts an export back.
 
-The Snapshots page adds six (ADR 0461, ADR 0515), in the area *snapshots*.
+The Snapshots page adds seven (ADR 0461, ADR 0515), in the area *snapshots*.
 A path in them is absolute, of at most 4096 bytes, with no NUL and no *.*
 or *..* part, and a snapshot is named as *snap*(1) lists it. The reads and
 the person's restore run as the person, whose own rights decide what they
-see and may copy; the other three run as an administrator:
+see and may copy; the other four run as an administrator:
 
 *GET /api/1/snapshots* (*snapshots.list*, area *snapshots*)
 	*snap list [PLACE] --json*, as the person: the snapshots of the place
@@ -439,6 +439,13 @@ see and may copy; the other three run as an administrator:
 	*snap create [--name NAME] PLACE*, as an administrator: a read-only
 	snapshot of _place_. *name* is a file name that does not start with a
 	dot and is not a time; its time is the name without one.
+
+*POST /api/1/snapshots/settings* (*snapshots.set*, area *snapshots*)
+	*snap set [--hourly N] [--daily N] [--weekly N]*, as an administrator:
+	how many of the latest hours (*hourly*, 0 to 168), days (*daily*, 0 to
+	366) and weeks (*weekly*, 0 to 260) keep their newest snapshot. At
+	least one is given, and the others stay as they are. *changed* says
+	whether _/system/settings/snap.toml_ says something else than before.
 
 *POST /api/1/snapshots/restore* (*snapshots.restore*, area *snapshots*)
 	*snap restore --from SNAPSHOT --beside LABEL PATH...*, as the person:

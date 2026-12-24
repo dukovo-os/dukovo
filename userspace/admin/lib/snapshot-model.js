@@ -50,22 +50,24 @@ export function inOrder(paths) {
 // ---- the rule that keeps snapshots ----------------------------------------
 
 /**
- * The rule of `settings`, `{daily, weekly}` as snap.toml gives them, in
- * words that follow "Snapshots": "kept daily for 7 days and weekly for 4
- * weeks". Empty text when the server does not say.
+ * The rule of `settings`, `{hourly, daily, weekly}` as snap.toml gives
+ * them, in words that follow "Snapshots": "kept hourly for 24 hours, daily
+ * for 7 days and weekly for 4 weeks". Empty text when the server does not
+ * say.
  */
 export function keptWords(settings) {
-  const { daily, weekly } = settings ?? {};
+  const { hourly, daily, weekly } = settings ?? {};
   const parts = [];
+  if (hourly > 0) parts.push(`hourly for ${counted(hourly, 'hour')}`);
   if (daily > 0) parts.push(`daily for ${counted(daily, 'day')}`);
   if (weekly > 0) parts.push(`weekly for ${counted(weekly, 'week')}`);
-  if (parts.length > 0) return `kept ${parts.join(' and ')}`;
+  if (parts.length > 0) return `kept ${listWords(parts)}`;
   return Number.isFinite(daily) && Number.isFinite(weekly) ? 'only the newest kept' : '';
 }
 
 // ---- the list --------------------------------------------------------------
 
-/** The words of `kept`, which snap gives as a list of newest, daily and weekly; none when it is not a list. */
+/** The words of `kept`, which snap gives as a list of newest, hourly, daily and weekly; none when it is not a list. */
 const keptList = (kept) => (Array.isArray(kept) ? kept.filter((word) => typeof word === 'string' && word !== '') : []);
 
 /**
@@ -73,7 +75,8 @@ const keptList = (kept) => (Array.isArray(kept) ? kept.filter((word) => typeof w
  * each `{place, snapshots: [{name, made, named, kept, prunable,
  * restored}]}` as `snap list PLACE --json` gives them, and `update`
  * (`[{name, made}]`, what an update kept of the settings). A snapshot that
- * several places made in one round has one row: they share a name. A row
+ * several places made in one round has one row: they share a name, and
+ * what keeps it is what keeps it in any of them. A row
  * is `{id, name, ms, places, named, kept, prunable, restored, update}`;
  * `kept` is the list of words, and a snapshot whose time does not read is
  * left out.
@@ -85,10 +88,12 @@ export function mergeSnapshots(places, update = []) {
       const ms = Date.parse(snapshot?.made);
       if (!Number.isFinite(ms) || typeof snapshot.name !== 'string') continue;
       const row = byName.get(snapshot.name) ?? {
-        id: snapshot.name, name: snapshot.name, ms, places: [], named: snapshot.named === true, kept: keptList(snapshot.kept),
-        prunable: snapshot.prunable === true, restored: snapshot.restored === true, update: false,
+        id: snapshot.name, name: snapshot.name, ms, places: [], named: snapshot.named === true, kept: [],
+        prunable: true, restored: snapshot.restored === true, update: false,
       };
       row.ms = Math.min(row.ms, ms);
+      row.kept = [...new Set([...row.kept, ...keptList(snapshot.kept)])];
+      row.prunable &&= snapshot.prunable === true;
       row.places.push(place);
       byName.set(snapshot.name, row);
     }
@@ -106,7 +111,7 @@ export function mergeSnapshots(places, update = []) {
 export function whyKept(row) {
   if (row.named) return row.name;
   if (row.prunable) return 'removed at the next prune';
-  for (const word of ['daily', 'weekly', 'newest']) if (row.kept.includes(word)) return word;
+  for (const word of ['daily', 'weekly', 'hourly', 'newest']) if (row.kept.includes(word)) return word;
   return '';
 }
 
@@ -131,11 +136,24 @@ export function byDay(rows, zone, now = Date.now()) {
   return groups.filter((group) => group.rows.length > 0);
 }
 
+/** How many of a day's snapshots that are kept for their hour alone are shown before the rest are asked for. */
+const HOURS_SHOWN = 3;
+
+/**
+ * The rows of a day that wait to be shown, so that a day of hours does not
+ * push what is below it away: those kept for their hour alone, after the
+ * newest few. None when that would save one line only.
+ */
+export function foldedHours(rows) {
+  const waiting = rows.filter((row) => whyKept(row) === 'hourly').slice(HOURS_SHOWN);
+  return waiting.length > 1 ? waiting : [];
+}
+
 /** The words that stand for the rows of Earlier until they are shown: "14 daily and 4 weekly", or "18 snapshots" when the server says why none is kept. */
 export function earlierWords(rows) {
-  const counts = { daily: 0, weekly: 0, named: 0 };
+  const counts = { hourly: 0, daily: 0, weekly: 0, named: 0 };
   for (const row of rows) {
-    const word = row.named ? 'named' : row.kept.includes('daily') ? 'daily' : row.kept.includes('weekly') ? 'weekly' : null;
+    const word = row.named ? 'named' : ['daily', 'weekly', 'hourly'].find((why) => row.kept.includes(why));
     if (word) counts[word] += 1;
   }
   const said = Object.values(counts).reduce((sum, count) => sum + count, 0);

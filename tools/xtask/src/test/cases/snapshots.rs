@@ -18,8 +18,10 @@
 //! logged as such by the service, which *snap list* says too. Then, with
 //! the clock moved through 40 days and a round of *snap auto* on each,
 //! exactly the retention set is left: the seven latest days, the Sundays
-//! of the two weeks before them, and the named one. The power button
-//! ends it.
+//! of the two weeks before them, and the named one. On the day after,
+//! with three hours kept by *snap set*, a round an hour makes one of
+//! */shared* in each hour in which it changed and none in the other, and
+//! leaves the latest three (ADR 1233). The power button ends it.
 
 use super::super::*;
 
@@ -31,7 +33,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "snapshots",
-    about: "the snap service makes the day's snapshots, which /snapshots shows read-only (ADR 0461); a deleted file comes back with snap restore without an administrator, a write into a snapshot fails, another's folder in it stays unreadable, an app sees no snapshot, the service holds @snapshots at the top of the root and nothing else there and skips and logs a place its view lacks (ADR 0473), and 40 days of snap auto leave exactly the retention set",
+    about: "the snap service makes the day's snapshots, which /snapshots shows read-only (ADR 0461); a deleted file comes back with snap restore without an administrator, a write into a snapshot fails, another's folder in it stays unreadable, an app sees no snapshot, the service holds @snapshots at the top of the root and nothing else there and skips and logs a place its view lacks (ADR 0473), and 40 days of snap auto leave exactly the retention set; a round an hour makes one only in the hours in which /shared changed, and leaves the latest three that snap set asks for (ADR 1233)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, snap among them.
@@ -68,8 +70,8 @@ const OUTSIDE: &[&str] = &[
     "snap list 2>&1",
 ];
 
-/// Forty days of the service's rounds, with only /users to snapshot:
-/// 2030-01-01 to 2030-02-09, a Saturday, at noon. Then a write into the
+/// Forty days of the service's rounds, with only /users to snapshot and
+/// no hours kept: 2030-01-01 to 2030-02-09, a Saturday, at noon. Then a write into the
 /// snapshot through the top of the disk, which is read-only too.
 const DAYS: &[&str] = &[
     "service timed stop > /dev/null",
@@ -79,6 +81,15 @@ const DAYS: &[&str] = &[
     "for day in $(seq 1 9); do timedatectl set-time \"2030-02-0$day 12:00:00\"; snap auto >> /tmp/auto.log; done",
     "echo \"made $(grep -c made /tmp/auto.log), removed $(grep -c removed /tmp/auto.log)\"",
     "for top in /volumes/*/@snapshots; do touch $top/users/before-delete/alice/new.txt; done",
+];
+
+/// Six hours of the day after, with only /shared to snapshot, into which
+/// something is written before each round but that of 10:00.
+const HOURS: &[&str] = &[
+    "echo \"places = [\\\"/shared\\\"]\" > /system/settings/snap.toml",
+    "snap set --hourly 3 --daily 1 --weekly 0",
+    "made=$(for hour in 08 09 10 11 12 13; do timedatectl set-time \"2030-02-10 $hour:00:00\"; [ $hour = 10 ] || echo $hour > /shared/hour.txt; sync; snap auto; done | grep -c made); echo \"made $made of 6\"",
+    "ls /snapshots/shared | tr \"\\n\" \" \"",
 ];
 
 /// The app: a script that looks for the snapshots.
@@ -211,7 +222,7 @@ fn snapshots(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         "$",
         &format!(
-            "clear; echo 'places = [\"/users\"]' > snap.toml; {}; elevate sh /users/alice/days.sh; true",
+            "clear; printf 'places = [\"/users\"]\\nhourly = 0\\n' > snap.toml; {}; elevate sh /users/alice/days.sh; true",
             script("days.sh", DAYS)
         ),
     )?;
@@ -232,6 +243,20 @@ fn snapshots(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "2030-01-20-1200 2030-01-20 12:00 weekly",
         "2030-02-04-1200 2030-02-04 12:00 daily",
         "2030-02-09-1200 2030-02-09 12:00 newest, daily, weekly",
+    ])?;
+
+    // Each hour that changed something, and the latest three of them.
+    answer_prompt(
+        vm,
+        "$",
+        &format!("clear; {}; elevate sh /users/alice/hours.sh; true", script("hours.sh", HOURS)),
+    )?;
+    vm.expect_screen(&[
+        "snap: settings changed: hourly = 3",
+        "snap: settings changed: daily = 1",
+        "snap: settings changed: weekly = 0",
+        "made 5 of 6",
+        "2030-02-10-1100 2030-02-10-1200 2030-02-10-1300",
     ])?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;

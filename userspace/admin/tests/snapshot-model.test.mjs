@@ -13,7 +13,7 @@ import test from 'node:test';
 
 import { besideName, RESTORE_MOST, rowsOf, trail, within } from '../lib/snapshot-folder.js';
 import {
-  byDay, earlierWords, inOrder, keptWords, mergeSnapshots, oldestWords, placeName, placeShort,
+  byDay, earlierWords, foldedHours, inOrder, keptWords, mergeSnapshots, oldestWords, placeName, placeShort,
   placesWords, restoredWords, whyKept,
 } from '../lib/snapshot-model.js';
 import { makeTime } from '../lib/time.js';
@@ -58,6 +58,9 @@ test('a folder is within a place by whole names', () => {
 });
 
 test('the rule that keeps snapshots is said in words that follow "Snapshots"', () => {
+  assert.equal(keptWords({ hourly: 24, daily: 7, weekly: 4 }), 'kept hourly for 24 hours, daily for 7 days and weekly for 4 weeks');
+  assert.equal(keptWords({ hourly: 1, daily: 0, weekly: 0 }), 'kept hourly for 1 hour');
+  assert.equal(keptWords({ hourly: 0, daily: 7, weekly: 4 }), 'kept daily for 7 days and weekly for 4 weeks');
   assert.equal(keptWords({ daily: 7, weekly: 4 }), 'kept daily for 7 days and weekly for 4 weeks');
   assert.equal(keptWords({ daily: 1, weekly: 1 }), 'kept daily for 1 day and weekly for 1 week');
   assert.equal(keptWords({ daily: 14, weekly: 0 }), 'kept daily for 14 days');
@@ -106,10 +109,26 @@ test('what kept a snapshot is one word: its name, the longest rule, or that the 
   const row = (more) => ({ name: '2026-11-13-0300', named: false, prunable: false, kept: [], ...more });
   assert.equal(whyKept(row({ kept: ['newest', 'daily', 'weekly'] })), 'daily');
   assert.equal(whyKept(row({ kept: ['weekly'] })), 'weekly');
+  assert.equal(whyKept(row({ kept: ['newest', 'hourly'] })), 'hourly');
   assert.equal(whyKept(row({ kept: ['newest'] })), 'newest');
   assert.equal(whyKept(row({ named: true, name: 'before-the-move', kept: ['named'] })), 'before-the-move');
   assert.equal(whyKept(row({ prunable: true })), 'removed at the next prune');
   assert.equal(whyKept(row()), '');
+});
+
+test('what keeps a round is what keeps it in any place it has', () => {
+  const [row] = mergeSnapshots([
+    { place: '/users', snapshots: [snapshot('2026-11-13-0300', '2026-11-13T03:00:00Z', { kept: [], prunable: true })] },
+    { place: '/shared', snapshots: [snapshot('2026-11-13-0300', '2026-11-13T03:00:01Z', { kept: ['newest', 'daily'] })] },
+  ]);
+  assert.deepEqual([row.kept, row.prunable], [['newest', 'daily'], false]);
+});
+
+test('a day of hours shows the newest three of them, and every one that something else keeps', () => {
+  const row = (name, ...kept) => ({ name, named: false, prunable: false, kept });
+  const day = [row('a', 'newest', 'hourly', 'daily'), row('b', 'hourly'), row('c', 'hourly'), { name: 'd', named: true, kept: [] }, row('e', 'hourly'), row('f', 'hourly'), row('g', 'hourly'), row('h', 'weekly', 'hourly')];
+  assert.deepEqual(names(foldedHours(day)), ['f', 'g']);
+  assert.deepEqual(foldedHours(day.filter((one) => one.name !== 'g')), [], 'a line in place of one row saves nothing');
 });
 
 /** Rows made at `times` (UTC milliseconds). */
@@ -152,6 +171,7 @@ test('the rows of Earlier are counted by what keeps them, and by their number wh
   assert.equal(earlierWords([...Array(14).fill(row({ kept: ['daily'] })), ...Array(4).fill(row({ kept: ['weekly'] }))]), '14 daily and 4 weekly');
   assert.equal(earlierWords([row({ kept: ['newest', 'daily', 'weekly'] })]), '1 daily');
   assert.equal(earlierWords([row({ kept: ['daily'] }), row({ kept: ['weekly'] }), row({ named: true })]), '1 daily, 1 weekly and 1 named');
+  assert.equal(earlierWords([row({ kept: ['daily', 'hourly'] }), row({ kept: ['hourly'] }), row({ kept: ['hourly'] })]), '2 hourly and 1 daily');
   assert.equal(earlierWords([row(), row()]), '2 snapshots');
   assert.equal(earlierWords([row({ kept: ['daily'] }), row()]), '2 snapshots', 'a count that leaves one out is not said');
   assert.equal(earlierWords([row()]), '1 snapshot');

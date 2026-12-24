@@ -1374,6 +1374,7 @@ registry![
     snapshots::Browse,
     snapshots::BrowseAll,
     snapshots::Take,
+    snapshots::Set,
     snapshots::Restore,
     snapshots::RestoreAll,
     backups::List,

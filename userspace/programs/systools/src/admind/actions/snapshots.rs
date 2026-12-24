@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The snapshots' actions (ADR 0461, ADR 0515): the list of the places'
-//! snapshots, a folder as a snapshot has it, a snapshot taken, and files
-//! copied back from one. The area is `snapshots`, the scope a token needs.
+//! snapshots, a folder as a snapshot has it, a snapshot taken, files copied
+//! back from one, and how many are kept. The area is `snapshots`, the scope a token needs.
 //!
 //! The reads and the person's restore run as the person, whose own rights
 //! decide what they see and may copy; `snapshots.browse-all` and
 //! `snapshots.restore-all` are the same commands as an administrator, who
 //! reads and writes any person's files, and `snapshots.take` makes a
-//! snapshot, which needs one. A restore that runs as an administrator
+//! snapshot and `snapshots.set` changes how many are kept, which need one.
+//! A restore that runs as an administrator
 //! copies into folders that other accounts own, which is why `snap restore
 //! --beside` takes the owner's rights for the copy before it creates
 //! anything (the design's section 22, item 6).
@@ -23,10 +24,10 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{Action, Args, Bad, Examples, Field, Runs, Tests};
-use crate::snap::keep;
+use super::{Action, Args, Bad, Examples, Field, Runs, Tests, Undo};
+use crate::snap::{self, keep};
 
 /// The area of these actions: the scope a token needs, `snapshots`.
 const AREA: &str = "snapshots";
@@ -68,6 +69,12 @@ const PATHS_MOST: usize = 100;
 /// What the lines of `paths` match: each a path from `/`, with no `.` or
 /// `..` part. How many, and how long each is, are the check's alone.
 const PATHS_PATTERN: &str = "^(?![^]*/\\.\\.?(/|\n|$))/[^\u{0}\n]*(\n/[^\u{0}\n]*)*$";
+
+/// The most hours, days and weeks to keep a snapshot of, as `snap set`
+/// takes them.
+const HOURS_MOST: i64 = 168;
+const DAYS_MOST: i64 = 366;
+const WEEKS_MOST: i64 = 260;
 
 /// The words a path is described by, for a refusal: the rule, and that
 /// nothing was done.
@@ -413,6 +420,133 @@ impl Action for Take {
     }
 }
 
+/// How many snapshots to keep: each count that changes.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Counts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hourly: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<i64>,
+}
+
+impl Counts {
+    /// Each count by its name, with the most it takes.
+    fn each(&self) -> [(&'static str, Option<i64>, i64); 3] {
+        [
+            ("hourly", self.hourly, HOURS_MOST),
+            ("daily", self.daily, DAYS_MOST),
+            ("weekly", self.weekly, WEEKS_MOST),
+        ]
+    }
+
+    /// Each count that is given, by its name.
+    fn given(&self) -> impl Iterator<Item = (&'static str, i64)> {
+        self.each().into_iter().filter_map(|(name, count, _)| Some((name, count?)))
+    }
+}
+
+impl Args for Counts {
+    const FIELDS: &'static [Field] = &[
+        Field::number(
+            "hourly",
+            "How many of the latest hours that have a snapshot keep their newest, 0 to 168; with \
+             0 none is made each hour.",
+            0,
+            HOURS_MOST,
+        )
+        .optional(),
+        Field::number(
+            "daily",
+            "How many of the latest days that have a snapshot keep their newest, 0 to 366.",
+            0,
+            DAYS_MOST,
+        )
+        .optional(),
+        Field::number(
+            "weekly",
+            "How many of the latest weeks that have a snapshot keep their newest, 0 to 260.",
+            0,
+            WEEKS_MOST,
+        )
+        .optional(),
+    ];
+
+    fn check(&self) -> Result<(), Bad> {
+        for (field, count, most) in self.each() {
+            if count.is_some_and(|count| !(0..=most).contains(&count)) {
+                let why = format!("It is a whole number from 0 to {most}. Nothing was changed.");
+                return Err(Bad { field, why });
+            }
+        }
+        if self.given().next().is_none() {
+            let why = "Say what to change: hourly, daily or weekly. Nothing was changed.";
+            return Err(Bad { field: "hourly", why: why.into() });
+        }
+        Ok(())
+    }
+}
+
+/// `snap set [--hourly N] [--daily N] [--weekly N]`: how many snapshots
+/// are kept, written into snap.toml. The service removes what a smaller
+/// count no longer keeps at its next round.
+pub struct Set;
+
+impl Action for Set {
+    const ID: &'static str = "snapshots.set";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/snapshots/settings";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Change how many snapshots are kept";
+    type Args = Counts;
+
+    fn argv(args: &Counts) -> Vec<String> {
+        let mut argv = vec!["snap".to_string(), "set".to_string()];
+        for (name, count) in args.given() {
+            argv.extend([format!("--{name}"), count.to_string()]);
+        }
+        argv
+    }
+
+    fn files(_: &Counts) -> Vec<String> {
+        vec![snap::SETTINGS.to_string()]
+    }
+
+    fn probe(_: &Counts) -> Option<Vec<String>> {
+        Some(["snap", "list", "--json"].map(String::from).to_vec())
+    }
+
+    /// What snap.toml says, without the snapshots there are.
+    fn probed(_: &Counts, output: &str) -> Option<String> {
+        let listed: Value = serde_json::from_str(output.trim()).ok()?;
+        listed.get("settings").map(Value::to_string)
+    }
+
+    fn settled(args: &Counts, now: &str) -> Option<bool> {
+        let now: Value = serde_json::from_str(now).ok()?;
+        Some(args.given().all(|(name, count)| now.get(name) == Some(&json!(count))))
+    }
+
+    fn examples() -> Examples<Counts> {
+        Examples {
+            good: vec![Counts { hourly: Some(48), ..Counts::default() }],
+            bad: vec![
+                json!({}),
+                json!({ "hourly": 169 }),
+                json!({ "daily": -1 }),
+                json!({ "weekly": "4" }),
+                json!({ "monthly": 1 }),
+            ],
+            // The machine starts with a day of hours.
+            undo: Some(Undo { action: Self::ID, args: json!({ "hourly": 24 }) }),
+        }
+    }
+}
+
 /// Files to copy back from a snapshot, and the label that names the
 /// copies.
 #[derive(Debug, Deserialize, Serialize)]
@@ -618,7 +752,8 @@ mod tests {
             assert!(place["snapshots"].is_u64());
         }
         assert!(places[0]["newest_made"].as_str().is_some_and(|made| made.contains('T')));
-        assert!(without["settings"]["daily"].is_u64() && without["update"].is_array());
+        assert!(without["settings"]["hourly"].is_u64() && without["settings"]["daily"].is_u64());
+        assert!(without["update"].is_array());
         assert!(without["update"][0]["made"].as_str().is_some_and(|made| made.contains('T')));
         let with: serde_json::Value = serde_json::from_str(WITH_PLACE).unwrap();
         assert_eq!(
@@ -633,6 +768,42 @@ mod tests {
                 snapshot["made"].is_null()
                     || snapshot["made"].as_str().is_some_and(|made| made.contains('T'))
             );
+        }
+    }
+
+    #[test]
+    fn how_many_are_kept_is_set_by_the_command_and_compared_by_the_list() {
+        let set = action("snapshots.set");
+        assert_eq!(
+            (set.changes(), set.runs(), set.path()),
+            (true, Runs::AsAdministrator, "/api/1/snapshots/settings")
+        );
+        let args = json!({ "hourly": 48, "weekly": 0 });
+        let prepared = set.prepare(args.clone()).unwrap();
+        assert_eq!(prepared.argv, ["snap", "set", "--hourly", "48", "--weekly", "0"]);
+        assert_eq!(prepared.probe.unwrap(), ["snap", "list", "--json"]);
+        // Only the settings are compared, never the snapshots, of which
+        // there is one more each hour.
+        let now = set.probed(&args, WITHOUT_PLACE).unwrap();
+        assert!(now.contains("\"hourly\":24") && !now.contains("newest"), "{now}");
+        assert_eq!(
+            Set::settled(&Counts { hourly: Some(24), ..Counts::default() }, &now),
+            Some(true)
+        );
+        assert_eq!(
+            Set::settled(&Counts { hourly: Some(48), ..Counts::default() }, &now),
+            Some(false)
+        );
+        let most = [HOURS_MOST, DAYS_MOST, WEEKS_MOST].map(|most| most as usize);
+        assert_eq!(most, [keep::MOST.hourly, keep::MOST.daily, keep::MOST.weekly]);
+        for (args, field, words) in [
+            (json!({}), "hourly", "Say what to change: hourly, daily or weekly."),
+            (json!({ "hourly": 169 }), "hourly", "It is a whole number from 0 to 168."),
+            (json!({ "daily": -1 }), "daily", "It is a whole number from 0 to 366."),
+        ] {
+            let (kind, found, why) = refused("snapshots.set", args);
+            assert_eq!((kind, found), (Kind::BadValue, Some(field)));
+            assert_eq!(why, format!("{words} Nothing was changed."));
         }
     }
 

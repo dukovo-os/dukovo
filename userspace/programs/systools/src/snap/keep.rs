@@ -4,16 +4,44 @@
 //! snap(8)'s names and retention (ADR 0461): a snapshot is named by the
 //! local time it was made, `YYYY-MM-DD-HHMM` with `.2` and on for another
 //! in the same minute, or by a name it was given. Of those named by
-//! their time, a place keeps the newest of each of the `daily` latest
-//! days that have one, the newest of each of the `weekly` latest weeks
-//! (Monday to Sunday) that have one, and the newest of all, as restic's
-//! `--keep-daily` and `--keep-weekly` count them; the rest go.
+//! their time, a place keeps the newest of each of the `hourly` latest
+//! hours that have one, of the `daily` latest days and of the `weekly`
+//! latest weeks (Monday to Sunday), and the newest of all, as restic's
+//! `--keep-hourly`, `--keep-daily` and `--keep-weekly` count them; the
+//! rest go.
+
+use serde::Serialize;
+
+/// The most hours, days and weeks `snap set` takes: a week, a year and
+/// five years.
+pub(crate) const MOST: Rule = Rule { hourly: 168, daily: 366, weekly: 260 };
+
+/// How many of the latest hours, days and weeks that have a snapshot keep
+/// their newest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Rule {
+    pub hourly: usize,
+    pub daily: usize,
+    pub weekly: usize,
+}
+
+/// When a snapshot was made, as retention counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct When {
+    /// The hour since 1970, which no change of the clock for summer
+    /// repeats.
+    pub hour: u64,
+    /// The local day since 1970.
+    pub day: i64,
+}
 
 /// Why a snapshot named by its time is kept; none of them, and it goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Kept {
     /// The newest of all.
     pub newest: bool,
+    /// The newest of one of the latest hours.
+    pub hourly: bool,
     /// The newest of one of the latest days.
     pub daily: bool,
     /// The newest of one of the latest weeks.
@@ -23,15 +51,26 @@ pub(crate) struct Kept {
 impl Kept {
     /// Whether it is kept.
     pub fn any(self) -> bool {
-        self.newest || self.daily || self.weekly
+        self != Kept::default()
     }
 
-    /// Its reasons, as words: `newest`, `daily` and `weekly`.
+    /// Whether its hour is all it is kept for, so that it is the first to
+    /// go when the disk is nearly full.
+    pub fn only_hourly(self) -> bool {
+        self == Kept { hourly: true, ..Kept::default() }
+    }
+
+    /// Its reasons, as words: `newest`, `hourly`, `daily` and `weekly`.
     pub fn reasons(self) -> Vec<&'static str> {
-        [(self.newest, "newest"), (self.daily, "daily"), (self.weekly, "weekly")]
-            .into_iter()
-            .filter_map(|(on, word)| on.then_some(word))
-            .collect()
+        [
+            (self.newest, "newest"),
+            (self.hourly, "hourly"),
+            (self.daily, "daily"),
+            (self.weekly, "weekly"),
+        ]
+        .into_iter()
+        .filter_map(|(on, word)| on.then_some(word))
+        .collect()
     }
 
     /// Its reasons, as `snap list` writes them: `newest, daily, weekly`.
@@ -41,27 +80,39 @@ impl Kept {
     }
 }
 
-/// Which of the snapshots made on local days `days`, newest first, are
-/// kept, and why: one for each.
-pub(crate) fn keep(days: &[i64], daily: usize, weekly: usize) -> Vec<Kept> {
-    let mut kept = vec![Kept::default(); days.len()];
-    if let Some(first) = kept.first_mut() {
-        first.newest = true;
-    }
-    let (mut seen_days, mut seen_weeks) = (Vec::new(), Vec::new());
-    for (i, &day) in days.iter().enumerate() {
-        // Newest first, so the first of a day or week is its newest.
-        if seen_days.len() < daily && !seen_days.contains(&day) {
-            seen_days.push(day);
-            kept[i].daily = true;
+/// Which of the snapshots `made`, newest first, `rule` keeps, and why: one
+/// for each.
+pub(crate) fn keep(made: &[When], rule: Rule) -> Vec<Kept> {
+    let hours = newest_of_each(made.iter().map(|when| when.hour), rule.hourly);
+    let days = newest_of_each(made.iter().map(|when| when.day), rule.daily);
+    let weeks = newest_of_each(made.iter().map(|when| week_of(when.day)), rule.weekly);
+    (0..made.len())
+        .map(|i| Kept {
+            newest: i == 0,
+            hourly: hours.contains(&i),
+            daily: days.contains(&i),
+            weekly: weeks.contains(&i),
+        })
+        .collect()
+}
+
+/// The index of the newest snapshot of each of the latest `most` spans of
+/// time, from the span each was made in, newest first.
+fn newest_of_each<T: PartialEq>(spans: impl Iterator<Item = T>, most: usize) -> Vec<usize> {
+    let (mut seen, mut newest) = (Vec::new(), Vec::new());
+    for (i, span) in spans.enumerate() {
+        // Newest first, so the first of a span is its newest.
+        if seen.len() < most && !seen.contains(&span) {
+            seen.push(span);
+            newest.push(i);
         }
-        let week = week_of(day);
-        if seen_weeks.len() < weekly && !seen_weeks.contains(&week) {
-            seen_weeks.push(week);
-            kept[i].weekly = true;
-        }
     }
-    kept
+    newest
+}
+
+/// The hour since 1970 of `ns` nanoseconds since 1970.
+pub(crate) fn hour_of(ns: u64) -> u64 {
+    ns / 3_600_000_000_000
 }
 
 /// The week, Monday to Sunday, of day `day` since 1970-01-01, a
@@ -129,6 +180,17 @@ mod tests {
         day_number(2030, month, day)
     }
 
+    /// The rule that keeps no hours, `daily` days and `weekly` weeks.
+    fn days_and_weeks(daily: usize, weekly: usize) -> Rule {
+        Rule { hourly: 0, daily, weekly }
+    }
+
+    /// What `rule` keeps of snapshots made at noon on `days`.
+    fn keep_days(days: &[i64], rule: Rule) -> Vec<Kept> {
+        let noon = |&day: &i64| When { hour: day as u64 * 24 + 12, day };
+        keep(&days.iter().map(noon).collect::<Vec<_>>(), rule)
+    }
+
     #[test]
     fn days_and_weeks_are_counted_from_1970() {
         assert_eq!(day_number(1970, 1, 1), 0);
@@ -150,7 +212,7 @@ mod tests {
         // first: the boot test's days.
         let days: Vec<i64> = (0..40).rev().map(|n| day(1, 1) + n).collect();
         assert_eq!(days[0], day(2, 9));
-        let kept = keep(&days, 7, 4);
+        let kept = keep_days(&days, days_and_weeks(7, 4));
         let named = |i: usize| {
             let d = days[i];
             let (month, date) =
@@ -164,9 +226,9 @@ mod tests {
             left,
             ["02-09", "02-08", "02-07", "02-06", "02-05", "02-04", "02-03", "01-27", "01-20"]
         );
-        assert_eq!(kept[0], Kept { newest: true, daily: true, weekly: true });
-        assert_eq!(kept[6], Kept { newest: false, daily: true, weekly: true });
-        assert_eq!(kept[1], Kept { newest: false, daily: true, weekly: false });
+        assert_eq!(kept[0], Kept { newest: true, hourly: false, daily: true, weekly: true });
+        assert_eq!(kept[6], Kept { daily: true, weekly: true, ..Kept::default() });
+        assert_eq!(kept[1], Kept { daily: true, ..Kept::default() });
         assert_eq!(kept[13].words(), "weekly");
         assert_eq!(kept[39].words(), "goes at the next prune");
     }
@@ -176,7 +238,7 @@ mod tests {
         // Two on one day, then a gap of a month: days that have none are
         // not among the seven.
         let days = [day(3, 10), day(3, 10), day(2, 1), day(1, 30), day(1, 2)];
-        let kept = keep(&days, 7, 4);
+        let kept = keep_days(&days, days_and_weeks(7, 4));
         assert_eq!(
             kept.iter().map(|k| k.daily).collect::<Vec<_>>(),
             [true, false, true, true, true]
@@ -191,19 +253,54 @@ mod tests {
 
     #[test]
     fn nothing_kept_but_the_newest_when_retention_is_zero() {
-        let kept = keep(&[day(1, 3), day(1, 2), day(1, 1)], 0, 0);
+        let none = days_and_weeks(0, 0);
+        let kept = keep_days(&[day(1, 3), day(1, 2), day(1, 1)], none);
         assert_eq!(kept.iter().map(|k| k.any()).collect::<Vec<_>>(), [true, false, false]);
-        assert!(keep(&[], 7, 4).is_empty());
+        assert!(keep(&[], none).is_empty());
+    }
+
+    #[test]
+    fn the_latest_hours_are_kept_then_the_newest_of_each_day() {
+        // Every hour of three days, newest first: the last at 23:00.
+        let first = day(1, 1);
+        let made: Vec<When> = (0..72)
+            .rev()
+            .map(|hour| When { hour: first as u64 * 24 + hour, day: first + hour as i64 / 24 })
+            .collect();
+        let kept = keep(&made, Rule { hourly: 24, daily: 7, weekly: 4 });
+        assert!(kept[..24].iter().all(|k| k.hourly) && kept[24..].iter().all(|k| !k.hourly));
+        let left: Vec<usize> = (24..72).filter(|&i| kept[i].any()).collect();
+        // The 23:00 of each of the two days before.
+        assert_eq!(left, [24, 48]);
+        assert!(kept[1].only_hourly() && !kept[0].only_hourly() && !kept[24].only_hourly());
+        assert_eq!(kept[0].words(), "newest, hourly, daily, weekly");
+    }
+
+    #[test]
+    fn two_in_one_hour_leave_the_newer_and_hours_without_one_do_not_count() {
+        let at = |hour: u64| When { hour, day: hour as i64 / 24 };
+        let made = [at(1000), at(1000), at(990), at(700), at(3)];
+        let kept = keep(&made, Rule { hourly: 3, daily: 0, weekly: 0 });
+        assert_eq!(
+            kept.iter().map(|k| k.hourly).collect::<Vec<_>>(),
+            [true, false, true, true, false]
+        );
     }
 
     #[test]
     fn a_second_prune_removes_nothing_more() {
-        let days: Vec<i64> = (0..60).rev().map(|n| day(1, 1) + n * 2).collect();
-        let kept = keep(&days, 7, 4);
-        let left: Vec<i64> =
-            days.iter().zip(&kept).filter(|(_, k)| k.any()).map(|(d, _)| *d).collect();
-        let again = keep(&left, 7, 4);
-        assert!(again.iter().all(|k| k.any()));
+        let first = day(1, 1);
+        let made: Vec<When> = (0..600)
+            .rev()
+            .map(|n| n * 5)
+            .map(|hour| When { hour: first as u64 * 24 + hour, day: first + hour as i64 / 24 })
+            .collect();
+        let rule = Rule { hourly: 24, daily: 7, weekly: 4 };
+        let kept = keep(&made, rule);
+        let left: Vec<When> =
+            made.iter().zip(&kept).filter(|(_, k)| k.any()).map(|(when, _)| *when).collect();
+        assert!(left.len() < made.len());
+        assert!(keep(&left, rule).iter().all(|k| k.any()));
     }
 
     #[test]

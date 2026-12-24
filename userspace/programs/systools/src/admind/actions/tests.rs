@@ -609,6 +609,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "firewall.undo",
             "storage.grow",
             "storage.log-set",
+            "snapshots.set",
             "backups.add",
             "backups.remove",
             "accounts.add",
@@ -1724,6 +1725,7 @@ const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
     ("snapshots.browse", r#"{"folder":"/shared","place":"/users","snapshot":"lab-before"}"#),
     ("snapshots.browse-all", r#"{"folder":"/shared","place":"/users","snapshot":"lab-before"}"#),
     ("snapshots.take", r#"{"name":"2026-11-11-0300","place":"/users"}"#),
+    ("snapshots.set", "{}"),
     (
         "snapshots.restore",
         r#"{"label":"lab","paths":"/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a\n/a","snapshot":"lab-before"}"#,

@@ -4,29 +4,33 @@
 // The snapshots by day (design 5.5): every place's snapshots as one list,
 // newest first, grouped as Today, Yesterday and Earlier, each with the time
 // it was made, the places it covers, what keeps it and a way to browse it.
-// Earlier is a line until it is opened. A snapshot of an update and one
-// that a backup brought back say so in their own words.
+// Earlier is a line until it is opened, and so are a day's snapshots of its
+// hours after the newest few. A snapshot of an update and one that a backup
+// brought back say so in their own words.
 
 import { fill, h, uniqueId } from '../../dom.js';
 import {
-  byDay, earlierWords, keptWords, oldestWords, placeShort, placesWords, restoredWords, whyKept,
+  byDay, earlierWords, foldedHours, keptWords, oldestWords, placeShort, placesWords, restoredWords, whyKept,
 } from '../../lib/snapshot-model.js';
 import { browseHref, dayWords } from '../../lib/snapshot-words.js';
 import { bars, failed } from './body.js';
 
 /**
- * Makes the card. `links` says which pages are in this console, `{updates}`.
+ * Makes the card. `links` says which pages are in this console, `{updates}`;
+ * `change(settings)` is called when someone wants to change how long
+ * snapshots are kept, and is null for a person who may not.
  * Gives `{element, set}`; `set({rows, settings, from, time, now})` draws the
  * list and leaves the card as it is when what it says has not changed;
  * `rows` are `mergeSnapshots`', `from` the name of the only backup place, or
  * null, for a snapshot that a backup brought back.
  */
-export function makeList({ links }) {
+export function makeList({ links, change = null }) {
   const element = h('section', { class: 'card snap-list', id: 'snapshots', 'aria-labelledby': 'snap-list-h', 'aria-busy': 'true' },
     h('h2', { id: 'snap-list-h' }, 'Snapshots'),
     h('div', { class: 'snap-body' }, bars()));
   let last = null;
-  let opened = false;
+  /** The groups, by their ids, whose waiting rows are shown. */
+  const opened = new Set();
 
   /** The time a row is shown by: the clock inside Today and Yesterday, the day and the clock in Earlier. */
   const timeOf = (row, group, { time, now }) => (group === 'earlier'
@@ -59,6 +63,62 @@ export function makeList({ links }) {
       noteOf(row, context));
   }
 
+  /**
+   * A line that stands for rows of the group `group` until they are shown:
+   * `words`, and a button that `reveal(shown)` answers. `names` is how the
+   * button's name calls the rows, and `id` the list they are in.
+   */
+  function fold(group, { words, names, id, reveal }) {
+    const toggle = h('button', { class: 'btn small', type: 'button', 'aria-controls': id });
+    const draw = () => {
+      const shown = opened.has(group);
+      reveal(shown);
+      toggle.setAttribute('aria-expanded', String(shown));
+      // The words are short for the row; the name says which snapshots they open.
+      toggle.setAttribute('aria-label', `${shown ? 'Hide' : 'Show'} ${names}`);
+      toggle.textContent = shown ? 'Hide' : 'Show all';
+    };
+    toggle.addEventListener('click', () => {
+      if (!opened.delete(group)) opened.add(group);
+      draw();
+    });
+    draw();
+    return h('p', { class: 'snap-earlier' }, h('span', {}, h('b', {}, words)), toggle);
+  }
+
+  /** The rows of Earlier, which all wait behind one line. */
+  function earlier(group, model) {
+    const id = uniqueId('snap-earlier');
+    const rows = h('ul', { id, class: 'snap-rows' }, group.rows.map((row) => rowOf(row, group.id, model)));
+    const line = fold(group.id, {
+      words: earlierWords(group.rows), names: `the ${group.rows.length} earlier snapshots`, id, reveal: (shown) => { rows.hidden = !shown; },
+    });
+    return [line, rows];
+  }
+
+  /** The rows of Today or Yesterday, and the line for the hours that wait. */
+  function ofDay(group, model) {
+    const id = uniqueId('snap-day');
+    const waiting = foldedHours(group.rows);
+    const items = group.rows.map((row) => rowOf(row, group.id, model));
+    const rows = h('ul', { id, class: waiting.length > 0 ? 'snap-rows more' : 'snap-rows' }, items);
+    if (waiting.length === 0) return [rows];
+    const folded = items.filter((_, at) => waiting.includes(group.rows[at]));
+    return [rows, fold(group.id, {
+      words: `${waiting.length} more, one an hour`,
+      names: `the other ${waiting.length} snapshots of ${group.title.toLowerCase()}`,
+      id,
+      reveal: (shown) => { for (const item of folded) item.hidden = !shown; },
+    })];
+  }
+
+  /** The last line: how far back the list goes, and the button that changes that. */
+  function foot(model) {
+    const button = change !== null && Number.isFinite(model.settings?.hourly)
+      && h('button', { class: 'btn small', type: 'button', 'aria-label': 'Change how long snapshots are kept', onclick: () => change(model.settings) }, 'Change…');
+    return h('p', { class: 'snap-earlier' }, h('span', { class: 'small muted' }, oldestWords(model.rows, model.time.zone, model.now)), button);
+  }
+
   return {
     element,
     /** Says that the snapshots could not be read, `words`, with a button that tries again. */
@@ -80,25 +140,9 @@ export function makeList({ links }) {
         fill(body, h('p', { class: 'muted' }, 'No snapshot yet: the first is made within the hour.'));
         return;
       }
-      fill(body, ...groups.map((group) => {
-        if (group.id !== 'earlier') {
-          return h('div', { class: 'snap-group' }, h('h3', { class: 'snap-day' }, group.title), h('ul', { class: 'snap-rows' }, group.rows.map((row) => rowOf(row, group.id, model))));
-        }
-        const id = uniqueId('snap-earlier');
-        // The words are short for the row; the name says which snapshots they open.
-        const nameOf = () => `${opened ? 'Hide' : 'Show'} the ${group.rows.length} earlier snapshots`;
-        const toggle = h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(opened), 'aria-controls': id, 'aria-label': nameOf() }, opened ? 'Hide' : 'Show all');
-        const rows = h('ul', { id, class: 'snap-rows', hidden: !opened }, group.rows.map((row) => rowOf(row, group.id, model)));
-        toggle.addEventListener('click', () => {
-          opened = !opened;
-          rows.hidden = !opened;
-          toggle.setAttribute('aria-expanded', String(opened));
-          toggle.textContent = opened ? 'Hide' : 'Show all';
-          toggle.setAttribute('aria-label', nameOf());
-        });
-        return h('div', { class: 'snap-group' }, h('h3', { class: 'snap-day' }, group.title),
-          h('p', { class: 'snap-earlier' }, h('span', {}, h('b', {}, earlierWords(group.rows))), toggle), rows);
-      }), h('p', { class: 'small muted' }, oldestWords(model.rows, model.time.zone, model.now)));
+      fill(body,
+        ...groups.map((group) => h('div', { class: 'snap-group' }, h('h3', { class: 'snap-day' }, group.title), group.id === 'earlier' ? earlier(group, model) : ofDay(group, model))),
+        foot(model));
     },
   };
 }

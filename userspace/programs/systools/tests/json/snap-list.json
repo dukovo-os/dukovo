@@ -18,7 +18,7 @@
       "in_service": false
     }
   ],
-  "settings": {"places": ["/users", "/shared"], "daily": 7, "weekly": 4},
+  "settings": {"places": ["/users", "/shared"], "hourly": 24, "daily": 7, "weekly": 4},
   "update": [
     {"name": "settings", "made": "2026-11-12T20:13:20Z"},
     {"name": "state", "made": "2026-11-12T20:13:21Z"}
