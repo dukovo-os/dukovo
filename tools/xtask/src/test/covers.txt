@@ -67,14 +67,6 @@ atlas-files userspace/programs/systools/src/authd/file_service/
 atlas-files userspace/programs/desktopd/src/files.rs userspace/programs/desktopd/src/files/
 atlas-files userspace/launchers/atlas.toml userspace/templates/
 atlas-files userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
-atlas-settings userspace/programs/settings/ userspace/programs/settings-file/src/files.rs
-atlas-settings userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
-atlas-settings userspace/programs/file-kit/ userspace/programs/file-work/
-atlas-settings userspace/programs/systools/src/authd/drives.rs
-atlas-settings userspace/programs/systools/src/authd/file_service.rs
-atlas-settings userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktopd/src/files/
-atlas-settings userspace/programs/desktopd/src/panels/super_menu/ userspace/launchers/
-atlas-settings userspace/programs/desktop-reader/ userspace/programs/reading/
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/
