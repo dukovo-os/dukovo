@@ -35,6 +35,11 @@ pub enum SystemEvent {
     /// It woke: a while passed in which the app did not run, so what it
     /// shows from elsewhere may be old.
     Wake,
+    /// The person came back to one of the app's windows from another
+    /// program, where they may have changed what the app shows. It is for
+    /// what nothing tells the app of, such as the free room of a drive: it
+    /// looks again now and not every few seconds.
+    Returned,
     /// The person allowed the app this or took it back
     /// (`system::permission`).
     Permission(PermissionKind),

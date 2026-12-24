@@ -50,6 +50,8 @@ struct Context {
     active: Option<WindowId>,
     /// The keyboard went from the app's windows to another program's.
     elsewhere: bool,
+    /// Whether that was so when [`person_came_back`] was last asked.
+    was_elsewhere: bool,
     /// The count on the app's taskbar button.
     badge: Option<u32>,
     /// Whether the app's taskbar button asks for attention.
@@ -392,6 +394,18 @@ pub(crate) fn window_let_go(id: WindowId) -> bool {
 /// It is not said of an app none of whose windows had the keyboard yet.
 pub(crate) fn person_is_elsewhere() -> bool {
     with(|context| context.elsewhere).unwrap_or(false)
+}
+
+/// Whether the person went elsewhere and came back to one of the app's
+/// windows since this was last asked. Asked once a turn, it passes over the
+/// keyboard that goes from one window of the app to another, or to a menu:
+/// the window server says both halves of that together.
+pub(crate) fn person_came_back() -> bool {
+    with(|context| {
+        let was = std::mem::replace(&mut context.was_elsewhere, context.elsewhere);
+        was && !context.elsewhere
+    })
+    .unwrap_or(false)
 }
 
 /// Whether one of the app's windows has the keyboard.

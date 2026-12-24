@@ -417,6 +417,9 @@ impl<P: Platform> AppHost<P> {
             // A key that follows Quit is not for the windows it closed.
             self.carry_out_asks();
         }
+        if context::person_came_back() {
+            self.app.runtime.tell_of_system(SystemEvent::Returned);
+        }
         self.answer_launches();
         self.hear_service();
         self.hear_notifications();
