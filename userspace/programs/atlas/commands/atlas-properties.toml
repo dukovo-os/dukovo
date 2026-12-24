@@ -1,4 +1,157 @@
 format = 1
 prefix = "atlas-properties"
 
-[internal.close]
+[commands.close]
+description = "Closes the window."
+shortcut = ["escape"]
+
+[commands.show]
+description = "Shows this page."
+args = [{ name = "value", type = "properties-page" }]
+value = "value"
+
+[commands.show-target]
+description = "Shows in Atlas what the link leads to."
+
+[commands.level]
+description = "What a line of the list may do."
+args = [{ name = "line", type = "u64", description = "The line." }, { name = "value", type = "properties-level", description = "What it may." }]
+value = "value"
+
+[commands.run]
+description = "Whether the file may be run as a program."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.inside]
+description = "Whether changes go to everything inside the folder too."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.bit]
+description = "One of the nine detailed rights."
+args = [{ name = "bit", type = "u64", description = "Which." }, { name = "value", type = "bool", description = "Whether it is given." }]
+value = "value"
+
+[commands.add-person]
+description = "Asks who is to be added to the list."
+
+[commands.pick]
+description = "This one of those that can be added."
+args = [{ name = "value", type = "u64" }]
+value = "value"
+
+[commands.add]
+description = "Adds the one that was picked."
+
+[commands.cancel]
+description = "Closes the dialog in front."
+
+[commands.eject]
+description = "Ejects the drive, after the questions there may be."
+
+[commands.eject-now]
+description = "Ejects it, whatever is in its Trash."
+
+[commands.eject-when-done]
+description = "Ejects it once the work on it is done."
+
+[commands.stop-and-eject]
+description = "Stops the work on it, and ejects it then."
+
+[commands.empty-and-eject]
+description = "Empties its Trash, and ejects it then."
+
+[commands.show-program]
+description = "Brings the program that uses the drive to the front."
+args = [{ name = "process", type = "u64", description = "Its number." }, { name = "program", type = "string", description = "Its name." }]
+
+[commands.empty-now]
+description = "Empties it."
+
+[commands.everyone]
+description = "Lets everyone here use the drive, or only the person."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.read]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.folder]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.shared]
+
+[internal.day]
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[internal.typed]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.named]
+
+[internal.focused]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.revert]
+
+[internal.show-folder]
+args = [{ name = "0", type = "string" }, { name = "1", type = "option", of = "string" }]
+
+[internal.count]
+
+[internal.stop-counting]
+
+[internal.sum-so-far]
+args = [{ name = "value", type = "u64" }]
+value = "value"
+
+[internal.summed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.copy-sum]
+
+[internal.pasted]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.counted]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.forget]
+
+[internal.forgot]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.change-target]
+
+[internal.pointed-to]
+args = [{ name = "value", type = "option", of = "string" }]
+value = "value"
+
+[internal.detailed]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.work]
+args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }]
+
+[internal.told]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.ask-empty]
+
+[types.properties-level]
+variants = ["change", "look", "nothing", "mixed"]
+
+[types.properties-page]
+variants = ["general", "rights"]
