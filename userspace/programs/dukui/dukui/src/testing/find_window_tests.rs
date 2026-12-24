@@ -91,9 +91,11 @@ impl Component for InUse {
 fn an_app_is_told_which_process_has_a_window_and_shows_the_person_that() {
     let mut app = TestApp::showing(InUse::default());
     app.click(Role::Button, "Ask");
+    app.settle();
     app.expect(Role::Label, &format!("Has [({SHELL}, false), ({DAEMON}, false)]"));
     app.give_windows_to([SHELL]);
     app.click(Role::Button, "Ask");
+    app.settle();
     let has = [(SHELL, false), (DAEMON, false), (SHELL, true), (DAEMON, false)];
     app.expect(Role::Label, &format!("Has {has:?}"));
     app.click(Role::Button, "Show the daemon");

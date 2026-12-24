@@ -66,7 +66,9 @@ old one's name: a card put in is mounted as a stick plugged in, never
 taken as partitioned again, and one taken out has its volumes unmounted.
 volumed reads the counts before and after it lists _/kernel/block_, and
 lists again if they moved between, so that a medium swapped while it
-looked is not missed.
+looked is not missed. A disk that is pulled out and plugged in again before
+volumed has looked, as one with a loose plug, goes the same way: it has the
+name it had and another number (_/kernel/block/_*disk*_/diskseq_).
 
 ```
 volumed: a medium went in sdc

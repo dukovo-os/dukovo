@@ -26,7 +26,7 @@ const USB_DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-usb",
-    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in drives.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; pulled out in a copy it says that some may be lost",
+    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in drives.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; plugged in again at once it is mounted again; pulled out in a copy it says that some may be lost",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -88,6 +88,8 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answers(vm, "out", "eject HOLIDAY", "ok HOLIDAY can be pulled out.")?;
     told(vm, "safe", "HOLIDAY can be pulled out")?;
 
+    // In again at once, under the name it had: it is told from the one that
+    // was ejected by its number alone.
     vm.monitor("device_del again")?;
     plugged(vm, case, "third")?;
     vm.type_text(

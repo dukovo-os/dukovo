@@ -26,7 +26,10 @@
 //! unmounted, and the new one's mounted. The old medium's volumes are
 //! those mounted when volumed last looked: one mounted since, as floppy(1)
 //! mounts the disk it formats, is taken to be of the medium in the drive
-//! now, and left mounted.
+//! now, and left mounted. A disk that is pulled out and plugged in again
+//! before volumed has looked, as one with a loose plug, is told from the
+//! one before by its number, `/kernel/block/<disk>/diskseq`, and goes the
+//! same way.
 //!
 //! An optical drive keeps its disc in while it is mounted, and when its
 //! eject button is pressed, the kernel counts the press in
@@ -123,6 +126,8 @@ pub(crate) fn keeps_no_owners(kind: &[u8]) -> bool {
 struct Present {
     /// Its disks and partitions.
     names: BTreeSet<String>,
+    /// The number of each disk, which no other disk has had.
+    disks: BTreeMap<String, u64>,
     /// For each drive whose medium comes and goes, how many times one went
     /// in or came out.
     changes: BTreeMap<String, u64>,
@@ -165,11 +170,17 @@ fn changes<'a>(drives: impl Iterator<Item = &'a String>) -> BTreeMap<String, u64
     counts(drives, "media_changes")
 }
 
+/// The number of each disk among `names`. A partition has none.
+fn numbers(names: &BTreeSet<String>) -> BTreeMap<String, u64> {
+    counts(names.iter(), "diskseq")
+}
+
 /// What `/kernel/block` has now. `drives` says of each name seen whether
 /// it is a drive whose medium comes and goes, and learns the new ones'.
-/// The drives' counts are read before the names and after, and all again
-/// until they agree, so that the names are those of the media the counts
-/// say: the kernel changes a drive's medium and its count at once. The
+/// The drives' counts and the disks' numbers are read before the names and
+/// after, and all again until they agree, so that the names are those of the
+/// media the counts say, and of the disks with those numbers: the kernel
+/// changes a drive's medium and its count at once. The
 /// volumes mounted are listed first, so that each was mounted before the
 /// counts were read.
 fn present(drives: &mut BTreeMap<String, bool>) -> Present {
@@ -180,7 +191,7 @@ fn present(drives: &mut BTreeMap<String, bool>) -> Present {
             changes(drives.iter().filter(|(_, drive)| **drive).map(|(name, _)| name))
         };
         now.mounted = volume_mounts().unwrap_or_default().iter().map(mount_key).collect();
-        let before = listed(drives);
+        let (before, disks) = (listed(drives), numbers(&names()));
         now.names = names();
         let new: Vec<String> =
             now.names.iter().filter(|n| !drives.contains_key(*n)).cloned().collect();
@@ -190,8 +201,10 @@ fn present(drives: &mut BTreeMap<String, bool>) -> Present {
         }
         drives.retain(|name, _| now.names.contains(name));
         now.changes = listed(drives);
-        if now.changes.iter().all(|(drive, count)| before.get(drive).is_none_or(|was| was == count))
-        {
+        now.disks = numbers(&now.names);
+        let same =
+            |(drive, count): (&String, &u64)| before.get(drive).is_none_or(|was| was == count);
+        if now.changes.iter().all(same) && now.disks == disks {
             break;
         }
     }
@@ -724,9 +737,12 @@ fn moved(known: &BTreeMap<String, u64>, now: &BTreeMap<String, u64>) -> BTreeSet
     now.iter().filter(|&entry| moved(entry)).map(|(drive, _)| drive.clone()).collect()
 }
 
-/// The drives of `now` whose medium went in or came out since `known`.
+/// The drives of `now` whose medium went in or came out since `known`, and
+/// the disks that others have come in the place of, under their names.
 fn swapped(known: &Present, now: &Present) -> BTreeSet<String> {
-    moved(&known.changes, &now.changes)
+    let mut swapped = moved(&known.changes, &now.changes);
+    swapped.extend(moved(&known.disks, &now.disks));
+    swapped
 }
 
 /// The optical drives of `now` whose eject button was pressed since
@@ -762,12 +778,15 @@ fn eject_pressed(drive: &str) -> String {
     }
 }
 
-/// What volumed says of `drive`, whose medium went in or came out.
+/// What volumed says of `drive`, whose medium went in or came out, or which
+/// is another disk than the one that had its name.
 fn swap_note(drive: &str) -> String {
     let empty = probe::block_text(drive, "size").as_deref() == Some("0");
     disc_note(drive, empty, probe::block_text(drive, "disc").as_deref()).unwrap_or_else(|| {
         if empty {
             format!("{drive} has no medium in it now")
+        } else if probe::block_text(drive, "removable").as_deref() != Some("1") {
+            format!("{drive} was plugged in again")
         } else {
             format!("a medium went in {drive}")
         }
@@ -867,6 +886,8 @@ fn look(
     }
     for drive in &swapped {
         writeln!(out, "{}", swap_note(drive))?;
+        // It may be another kind of drive than the one that had its name.
+        drives.remove(drive);
     }
     desk.changed(&now.names, &swapped);
     let came: Vec<&String> = now
@@ -1049,6 +1070,8 @@ mod tests {
         let now = counts(&[("sdb", 1), ("sdc", 2), ("sdd", 0)]);
         assert_eq!(swapped(&known, &now), BTreeSet::from(["sdb".to_string()]));
         assert!(pressed(&known, &now).is_empty());
+        let disks = |numbers: Present| Present { disks: numbers.changes, ..Present::default() };
+        assert_eq!(swapped(&disks(known), &disks(now)), BTreeSet::from(["sdb".to_string()]));
     }
 
     #[test]

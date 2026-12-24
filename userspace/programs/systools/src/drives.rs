@@ -266,7 +266,8 @@ impl Listed {
 
 /// What changed in the drives a person carries, from `before` to `now`.
 fn changed(before: &List, now: &List) -> Changed {
-    let not_in = |list: &List, drive: &Drive| !list.carried().any(|other| other.called() == drive.called());
+    let not_in =
+        |list: &List, drive: &Drive| !list.carried().any(|other| other.called() == drive.called());
     Changed {
         came: now.carried().filter(|drive| not_in(before, drive)).cloned().collect(),
         went: before.carried().filter(|drive| not_in(now, drive)).cloned().collect(),
