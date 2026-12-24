@@ -368,6 +368,18 @@ pub fn now_ns() -> u64 {
     Arch::now_ns()
 }
 
+/// Nanoseconds the running thread has run up to `now`, the time.
+/// [`Thread::runtime_ns`] is behind that by the time since its run queue
+/// last charged it: at a switch or a tick.
+pub fn ran_ns(now: u64) -> u64 {
+    let Some(me) = running() else { return 0 };
+    let guard = CPUS.get(Arch::current_cpu()).rq.lock_irq();
+    // The thread may run on another CPU since its number was read, where it
+    // was charged as it came.
+    let uncharged = guard.as_ref().map_or(0, |rq| rq.uncharged(&me, now));
+    me.runtime_ns() + uncharged
+}
+
 /// A number no thread or process has had since boot.
 pub fn take_number() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
