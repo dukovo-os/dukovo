@@ -417,7 +417,8 @@ pub(super) fn choose(
             |kind: &String| apps.named(kind).unwrap_or_else(|_| (kind.clone(), kind.clone()));
         let (kinds, words): (Vec<String>, Vec<String>) = kinds.iter().map(named).unzip();
         let taken = |choices: &mut Choices| {
-            kinds.iter().fold(false, |taken, kind| choices.take_back(kind).is_some() || taken)
+            // Each is taken back, so nothing stops at the first.
+            kinds.iter().filter(|kind| choices.take_back(kind).is_some()).count() > 0
         };
         if everyone {
             shared.openers.change_everyones(|choices| Ok(taken(choices)))?;

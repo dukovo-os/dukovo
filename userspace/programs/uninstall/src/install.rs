@@ -151,7 +151,7 @@ impl Question {
     ///
     /// Why it was not, in words for the person.
     pub fn agree(self) -> Result<(), Text> {
-        let mut asked = Deadline::each(&*self.0, WAIT).map_err(away)?;
+        let mut asked = Deadline::each(&self.0, WAIT).map_err(away)?;
         asked.write_all(b"yes\n").map_err(away)?;
         let mut input = BufReader::new(asked);
         for _ in 0..TOLD_MOST {

@@ -71,7 +71,7 @@ impl Docd {
     ///
     /// Why docd did not.
     pub async fn forget(&self, paths: Vec<String>) -> Result<(), Failure> {
-        self.0.manage(Manage::Forget { files: paths }).await.and_then(done)
+        self.0.manage(Manage::Forget { files: paths }).await.and_then(|answer| done(&answer))
     }
 
     /// What the apps have in their hands, or the one with the ID `app`.
@@ -93,7 +93,7 @@ impl Docd {
     ///
     /// Why docd did not.
     pub async fn take_back(&self, app: String, paths: Vec<String>) -> Result<(), Failure> {
-        self.0.manage(Manage::TakeBack { app, files: paths }).await.and_then(done)
+        self.0.manage(Manage::TakeBack { app, files: paths }).await.and_then(|answer| done(&answer))
     }
 
     /// What goes along with the files at `paths` if they are chosen in the
@@ -116,7 +116,10 @@ impl Docd {
     ///
     /// Why docd did not take them.
     pub async fn chosen(&self, chooser: u64, paths: Vec<String>) -> Result<(), Failure> {
-        self.0.manage(Manage::Chosen { chooser, files: paths }).await.and_then(done)
+        self.0
+            .manage(Manage::Chosen { chooser, files: paths })
+            .await
+            .and_then(|answer| done(&answer))
     }
 
     /// What the person is to choose in the chooser with the number
@@ -133,7 +136,7 @@ impl Docd {
     }
 }
 
-fn done(answer: Answer) -> Result<(), Failure> {
+fn done(answer: &Answer) -> Result<(), Failure> {
     match answer {
         Answer::Ok => Ok(()),
         _ => Err(odd()),

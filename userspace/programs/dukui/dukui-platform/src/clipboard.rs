@@ -531,10 +531,10 @@ mod tests {
     #[test]
     fn a_reader_beyond_the_most_finds_its_pipe_closed_and_has_its_turn_when_another_is_done() {
         static READERS: Readers = Readers(AtomicUsize::new(0));
-        let big: Arc<[u8]> = vec![7_u8; 1 << 20].into();
+        let big = Bytes::Held(vec![7_u8; 1 << 20].into());
         let asks = || {
             let (reader, writer) = io::pipe().unwrap();
-            let served = READERS.serve(writer.into(), Arc::clone(&big)).is_ok();
+            let served = READERS.serve(writer.into(), big.clone()).is_ok();
             (OwnedFd::from(reader), served)
         };
         let mut held: Vec<OwnedFd> = Vec::new();

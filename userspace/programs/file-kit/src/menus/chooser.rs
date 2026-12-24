@@ -11,53 +11,53 @@ impl Does {
     /// Whether it can be done in a chooser.
     #[must_use]
     pub fn is_for_chooser(&self) -> bool {
-        match self {
+        matches!(
+            self,
             Does::Back
-            | Does::Forward
-            | Does::Up
-            | Does::Home
-            | Does::EditPath
-            | Does::Go(_)
-            | Does::Open
-            | Does::ShowTarget
-            | Does::Cut
-            | Does::Copy
-            | Does::Paste
-            | Does::PasteInto
-            | Does::CopyPath
-            | Does::Duplicate
-            | Does::NewFolder
-            | Does::NewFolderWithThese
-            | Does::Rename
-            | Does::Trash
-            | Does::DeleteForGood
-            | Does::Undo
-            | Does::Redo
-            | Does::SelectAll
-            | Does::SelectOthers
-            | Does::SelectByName
-            | Does::Look(_)
-            | Does::Sort(_)
-            | Does::Down(_)
-            | Does::Group(_)
-            | Does::ShowColumn(_)
-            | Does::FitColumn
-            | Does::FitColumns
-            | Does::ColumnsBack
-            | Does::Larger
-            | Does::Smaller
-            | Does::UsualSize
-            | Does::ShowHidden
-            | Does::ReadAgain
-            | Does::ShowMenu
-            | Does::AddFavorite
-            | Does::RemoveFavorite
-            | Does::Eject
-            | Does::Unlock
-            | Does::Properties
-            | Does::FolderProperties => true,
-            _ => false,
-        }
+                | Does::Forward
+                | Does::Up
+                | Does::Home
+                | Does::EditPath
+                | Does::Go(_)
+                | Does::Open
+                | Does::ShowTarget
+                | Does::Cut
+                | Does::Copy
+                | Does::Paste
+                | Does::PasteInto
+                | Does::CopyPath
+                | Does::Duplicate
+                | Does::NewFolder
+                | Does::NewFolderWithThese
+                | Does::Rename
+                | Does::Trash
+                | Does::DeleteForGood
+                | Does::Undo
+                | Does::Redo
+                | Does::SelectAll
+                | Does::SelectOthers
+                | Does::SelectByName
+                | Does::Look(_)
+                | Does::Sort(_)
+                | Does::Down(_)
+                | Does::Group(_)
+                | Does::ShowColumn(_)
+                | Does::FitColumn
+                | Does::FitColumns
+                | Does::ColumnsBack
+                | Does::Larger
+                | Does::Smaller
+                | Does::UsualSize
+                | Does::ShowHidden
+                | Does::ReadAgain
+                | Does::ShowMenu
+                | Does::AddFavorite
+                | Does::RemoveFavorite
+                | Does::Eject
+                | Does::Unlock
+                | Does::Properties
+                | Does::FolderProperties
+        )
     }
 }
 

@@ -119,6 +119,7 @@ pub(crate) fn next(input: &mut impl BufRead) -> Result<Told, Text> {
 }
 
 /// bundled does not answer.
+#[expect(clippy::needless_pass_by_value, reason = "it is what `map_err` is given")]
 pub(crate) fn away(why: io::Error) -> Text {
     t!("uninstall-silent", why = why.to_string())
 }
