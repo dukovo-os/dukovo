@@ -814,6 +814,7 @@ pub const HOST_TESTED: &[&str] = &[
     "session-screens",
     "sessiond",
     "settings-file",
+    "sftp",
     "slots",
     "smb",
     "smbd",

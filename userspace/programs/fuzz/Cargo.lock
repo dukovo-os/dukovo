@@ -571,6 +571,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "folder-server"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "fuser",
+ "libc",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1813,6 +1821,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sftp"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "folder-server",
+ "libc",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2193,6 +2209,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings-file",
+ "sftp",
  "slots",
  "startup-image",
  "system-release",

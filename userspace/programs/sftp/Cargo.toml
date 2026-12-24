@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "sftp"
+description = "The client side of SSH's file transfer protocol, which serves a folder of another computer through folder-server (ADR 1231)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The files of a place, as this one serves them.
+folder-server = { path = "../folder-server" }
+libc = "0.2.191"
+
+[lints]
+workspace = true
