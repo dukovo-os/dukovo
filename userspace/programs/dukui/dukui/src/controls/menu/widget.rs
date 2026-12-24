@@ -31,6 +31,7 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
+use super::opener::asks_for_menu;
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
 use super::spec::{Ask, Check, Link, Mark, Spec};
 use crate::CommandState;
@@ -539,11 +540,17 @@ impl ItemWidget {
         match &self.kind.spec {
             Spec::Submenu { items, .. } => Some(Entries::Items(Rc::clone(items))),
             Spec::Lazy { source, .. } => Some(Entries::Source(Rc::clone(source))),
+            Spec::Command { own, .. } if !own.is_empty() => Some(Entries::Items(Rc::clone(own))),
             _ => None,
         }
     }
 
-    /// Whether its submenu shows.
+    /// Whether it sends a command and has a menu of its own.
+    fn has_own_menu(&self) -> bool {
+        matches!(&self.kind.spec, Spec::Command { own, .. } if !own.is_empty())
+    }
+
+    /// Whether its submenu, or the menu of its own, shows.
     fn is_open(&self) -> bool {
         self.sub.as_ref().is_some_and(|panel| !panel.closed())
     }
@@ -824,6 +831,13 @@ impl AnyWidget for ItemWidget {
             cx.relayout();
             return Handled::Yes;
         }
+        if self.has_own_menu() && asks_for_menu(event) {
+            if !self.is_open() {
+                self.open_submenu();
+                cx.relayout();
+            }
+            return Handled::Yes;
+        }
         if let Event::Text(typed) = event {
             let wanted = self.kind.link.type_ahead(typed, cx.now(), PAUSE).to_lowercase();
             return match self.kind.next_match(&wanted) {
@@ -931,6 +945,9 @@ impl AnyWidget for ItemWidget {
         if self.submenu() {
             node.set_state(if self.is_open() { State::Expanded } else { State::Collapsed });
             node.add_action(Action::Expand);
+        }
+        if self.has_own_menu() {
+            node.add_action(Action::ShowMenu);
         }
         match (&self.shown.reason, self.shown.available) {
             (_, true) => node.add_action(Action::Default),

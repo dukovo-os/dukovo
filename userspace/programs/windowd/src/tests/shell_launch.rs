@@ -42,6 +42,7 @@ fn system() -> Vec<System> {
         arguments: Vec::new(),
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
+        links: None,
     };
     let logs = System {
         launcher: launcher("logs", &["boot"]),
@@ -49,6 +50,7 @@ fn system() -> Vec<System> {
         arguments: words(&["-f"]),
         task_arguments: BTreeMap::from([("boot".to_owned(), words(&["-b"]))]),
         pages: vec!["this-week".to_owned()],
+        links: None,
     };
     vec![terminal, logs]
 }

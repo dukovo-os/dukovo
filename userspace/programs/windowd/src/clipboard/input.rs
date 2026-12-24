@@ -20,7 +20,9 @@
 //!
 //! A step of the wheel is no such input: a program pastes nothing for it.
 //! The one thing it lets is noted apart ([`Inputs::scrolled`]), and has no
-//! serial, since the protocol gives a wheel's event none.
+//! serial, since the protocol gives a wheel's event none. So is a step of a
+//! drag that the person carries over a program's surface
+//! ([`Inputs::carried`]): the press it began with went to another.
 //!
 //! The clipboard's kinds are told as before, without their bytes.
 //! Watchers ([`super::control`]) and elevated programs are the
@@ -77,6 +79,9 @@ pub struct Inputs {
     /// [`PASTE_WINDOW`], with the time of each step that has led to nothing
     /// yet: no more than [`SCROLLS_MOST`].
     scrolls: Vec<(ClientId, u64)>,
+    /// The program that a drag was carried over last, and when, while that
+    /// step has led to nothing yet.
+    carried: Option<(ClientId, u64)>,
 }
 
 impl Inputs {
@@ -156,6 +161,18 @@ impl Inputs {
         let good = |(over, at): &(ClientId, u64)| over == program && within(*at, now_ns);
         let step = self.scrolls.iter().position(good);
         step.map(|at| self.scrolls.remove(at)).is_some()
+    }
+
+    /// The person carried a drag over a surface of `program` at `now_ns`,
+    /// onto it or on.
+    pub fn carried(&mut self, program: &ClientId, now_ns: u64) {
+        self.carried = Some((program.clone(), now_ns));
+    }
+
+    /// Whether that was so in the last [`PASTE_WINDOW`] before `now_ns`. The
+    /// step is spent with the answer, as each lets one thing.
+    pub fn take_carried(&mut self, program: &ClientId, now_ns: u64) -> bool {
+        self.carried.take_if(|(over, at)| over == program && within(*at, now_ns)).is_some()
     }
 
     /// The program that was sent the last press, or brought the last act,
@@ -302,6 +319,21 @@ mod tests {
         assert!(!inputs.take_scroll(&over, 5_001 + PASTE_WINDOW_NS), "it is late");
         inputs.scrolled(&over, 9_000);
         assert!(!inputs.pressed_lately(&over, 9_000) && !inputs.brought_lately(&over, 9_000));
+        assert_eq!(inputs.pressed_since(0), None);
+    }
+
+    #[test]
+    fn a_step_of_a_drag_lets_one_thing_in_time_and_is_no_press() {
+        let mut inputs = Inputs::default();
+        let (over, beside) = two();
+        inputs.carried(&over, 1_000);
+        inputs.carried(&over, 1_001);
+        assert!(!inputs.take_carried(&beside, 1_001));
+        assert!(inputs.take_carried(&over, 1_001 + PASTE_WINDOW_NS));
+        assert!(!inputs.take_carried(&over, 1_001 + PASTE_WINDOW_NS), "it is spent");
+        inputs.carried(&over, 5_000);
+        assert!(!inputs.take_carried(&over, 5_001 + PASTE_WINDOW_NS), "it is late");
+        assert!(!inputs.pressed_lately(&over, 5_000) && !inputs.brought_lately(&over, 5_000));
         assert_eq!(inputs.pressed_since(0), None);
     }
 

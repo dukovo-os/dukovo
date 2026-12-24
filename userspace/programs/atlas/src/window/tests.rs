@@ -499,6 +499,7 @@ mod dropping {
 }
 
 mod by_the_keys {
+    use dukui::clipboard::ClipboardData;
     use file_kit::work::Docd;
     use file_work::ask::{Answer, Ask, Work};
     use file_work::plan::{Act, Item};
@@ -668,7 +669,6 @@ mod by_the_keys {
             app.settle();
         }
         app.drag_with_secondary(rows[0], rows[1]);
-        let _ = app.snapshot("drop-menu");
         app.click(Role::MenuItem, "Never mind");
         app.settle();
         app.expect_none(Role::MenuItem, "Copy here");

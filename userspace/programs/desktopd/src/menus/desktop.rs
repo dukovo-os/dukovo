@@ -88,7 +88,7 @@ impl IconsAct {
             IconsAct::Rename(_) => Some("F2"),
             IconsAct::Remove(_) => Some("Delete"),
             IconsAct::Details(_) => Some("Alt+Enter"),
-            IconsAct::Files(does) => does.keys().first().copied(),
+            IconsAct::Files(does) => does.key_shown(),
             _ => None,
         }
     }
@@ -216,7 +216,6 @@ fn of_file(line: &files::Line) -> Line {
             Some(Ticked::Dot(_)) | None => None,
         },
         icon: line.icon.map(Icon::Set),
-        keys: does.held().map(str::to_owned),
         ..of(does.id(), line.words.clone(), IconsAct::Files(does.clone()))
     }
 }

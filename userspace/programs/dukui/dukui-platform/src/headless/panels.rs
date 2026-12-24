@@ -26,7 +26,8 @@ use crate::shell::{
     ScreenId, ShellEvent, ShellRequest, check_place, edge,
 };
 use crate::{
-    Area, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId, WindowState,
+    Area, DragEvent, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId,
+    WindowState,
 };
 
 /// The most panels that windowd has on the screens.
@@ -90,10 +91,14 @@ impl Desk {
 }
 
 /// Whether `event` is something the person did, which the app can ask the
-/// window server something for.
+/// window server something for: a drag that they carry over it lets it bring
+/// a window up.
 fn is_an_act(event: &Event) -> bool {
     match event {
         Event::Key(_) | Event::Act { .. } | Event::Shell(ShellEvent::Key(_)) => true,
+        Event::Drag { event, .. } => {
+            matches!(event, DragEvent::Enter { .. } | DragEvent::Motion { .. })
+        }
         Event::Pointer(PointerEvent { kind, .. }) => matches!(kind, PointerKind::Button { .. }),
         _ => false,
     }

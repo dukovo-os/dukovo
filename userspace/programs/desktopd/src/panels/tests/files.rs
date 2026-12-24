@@ -491,7 +491,7 @@ fn files_held_over_an_app_bring_its_window_or_its_previews() {
     files.stage.app.advance(Duration::from_secs(1));
     files.stage.app.settle();
     files.stage.app.window(2);
-    files.stage.app.hold_from_another_app(&drag, (Role::ListItem, "notes 2"));
+    files.stage.app.hold_from_another_app(&drag, (Role::ListItem, "notes 2, Notes"));
     files.stage.app.advance(Duration::from_secs(1));
     assert_eq!(fronted(&mut files), [2]);
 }

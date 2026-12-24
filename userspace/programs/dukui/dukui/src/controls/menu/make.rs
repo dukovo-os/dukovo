@@ -86,6 +86,23 @@ impl<C> Entry<C> {
         }
         self
     }
+
+    /// The same item with a menu of its own, whose entries `fill` adds: a
+    /// press of the secondary button on the item, the Menu key and Shift+F10
+    /// open it beside the item, as for a file in a list of the last ones,
+    /// which can be taken out of it.
+    #[must_use]
+    pub fn own_menu(mut self, fill: impl FnOnce(&mut Collector<C>)) -> Entry<C> {
+        let mut entries = Collector::new();
+        fill(&mut entries);
+        let items = Rc::new(entries.specs);
+        for spec in &mut self.specs {
+            if let Spec::Command { own, .. } = spec {
+                *own = Rc::clone(&items);
+            }
+        }
+        self
+    }
 }
 
 /// What a menu macro takes as an entry: an [`Entry`], or an `Option` of
@@ -248,6 +265,7 @@ impl<C: Uses<G>, G: Commands> MenuCommand<C, OwnCommand> for G {
             check: Check::None,
             keys: None,
             state: None,
+            own: Rc::default(),
         }])
     }
 }
@@ -280,7 +298,14 @@ where
 }
 
 fn marked<C>(act: Act, check: Check) -> Entry<C> {
-    Entry::of(vec![Spec::Command { act, label: None, check, keys: None, state: None }])
+    Entry::of(vec![Spec::Command {
+        act,
+        label: None,
+        check,
+        keys: None,
+        state: None,
+        own: Rc::default(),
+    }])
 }
 
 /// One of a few items of which one holds, with a dot when it is that one:
@@ -315,6 +340,7 @@ where
             check: Check::Radio(*choice == value),
             keys: None,
             state: None,
+            own: Rc::default(),
         })
         .collect();
     Entry::of(specs)
@@ -335,6 +361,7 @@ where
         check: Check::Tile,
         keys: None,
         state: None,
+        own: Rc::default(),
     };
     Entry::of(commands.into_iter().map(tile).collect())
 }

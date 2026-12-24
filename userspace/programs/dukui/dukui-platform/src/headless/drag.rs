@@ -172,9 +172,9 @@ impl Headless {
         if self.drag.as_ref().is_some_and(|drag| drag.over.is_none_or(|(had, ..)| had != window)) {
             self.drag_off();
             let from = self.drag.as_ref().and_then(Drag::incoming);
-            self.events.push_back(Event::Drag { window, event: DragEvent::Enter { x, y, from } });
+            self.push(Event::Drag { window, event: DragEvent::Enter { x, y, from } });
         } else if self.drag.is_some() {
-            self.events.push_back(Event::Drag { window, event: DragEvent::Motion { x, y } });
+            self.push(Event::Drag { window, event: DragEvent::Motion { x, y } });
         }
         if let Some(drag) = &mut self.drag {
             drag.over = Some((window, x, y));

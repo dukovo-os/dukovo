@@ -71,19 +71,20 @@ macro_rules! does {
         }
 
         impl Does {
-    /// The keys that do the same while they are held in a drag with the
-    /// first button, and Escape, which ends any: the menu of a drop shows
-    /// them, so that it teaches the shorter way.
-    #[must_use]
-    pub fn held(&self) -> Option<&'static str> {
-        match self {
-            Does::DropCopy => Some("Ctrl"),
-            Does::DropMove => Some("Shift"),
-            Does::DropLink => Some("Ctrl+Shift"),
-            Does::NeverMind => Some("Escape"),
-            _ => None,
-        }
-    }
+            /// The keys that a menu shows for it: the first of its own, and
+            /// in the menu of a drop those that do the same while they are
+            /// held in a drag with the first button, which is the shorter
+            /// way.
+            #[must_use]
+            pub fn key_shown(&self) -> Option<&'static str> {
+                match self {
+                    Does::DropCopy => Some("Ctrl"),
+                    Does::DropMove => Some("Shift"),
+                    Does::DropLink => Some("Ctrl+Shift"),
+                    Does::NeverMind => Some("Escape"),
+                    does => does.keys().first().copied(),
+                }
+            }
 
             /// The line's name in the settings, which never changes. Lines
             /// that differ only in a folder, a column or a view have one.

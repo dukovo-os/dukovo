@@ -38,7 +38,7 @@ pub fn entry<C: Commands>(part: &Part, command: &dyn Fn(&Line) -> C) -> Entry<C>
                 Some(Ticked::Dot(on)) => menu::radio_item(on, said),
                 None => menu::item(said),
             };
-            match line.does.held() {
+            match line.does.key_shown() {
                 Some(keys) => entry.keys(keys),
                 None => entry,
             }

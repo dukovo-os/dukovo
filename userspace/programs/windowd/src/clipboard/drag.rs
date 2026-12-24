@@ -590,6 +590,11 @@ impl PointerGrab<Shell> for DragGrab {
         focus: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
+        // One that stays where it is tells what came to lie under it, and is
+        // no step of the person's.
+        if handle.current_location() != event.location {
+            shell.carried_over(focus.as_ref().map(|(surface, _)| surface));
+        }
         handle.motion(shell, None, event);
         shell.clipboard.drag_over(focus, event.location, event.serial.into(), event.time);
         // The picture goes with the pointer.

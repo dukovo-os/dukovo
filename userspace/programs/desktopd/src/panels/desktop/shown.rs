@@ -89,8 +89,20 @@ impl Desktop {
         let folder = self.folder.as_ref().filter(|folder| folder.phase().has_rows());
         let Some(folder) = folder else { return (Vec::new(), 0) };
         let keys = folder.keys();
-        let shown = if keys.len() > room { room.saturating_sub(1) } else { keys.len() };
-        (keys.iter().take(shown).cloned().collect(), keys.len() - shown)
+        // Under its new name a file shows once the old one is gone, in the
+        // place of that: until then it would be there twice.
+        let early = self.named_early();
+        let names = || keys.iter().filter(|name| early != Some(name));
+        let count = names().count();
+        let shown = if count > room { room.saturating_sub(1) } else { count };
+        (names().take(shown).cloned().collect(), count - shown)
+    }
+
+    /// The new name of the file that was given one here, while the folder
+    /// still has it under the old one too.
+    pub(super) fn named_early(&self) -> Option<&Name> {
+        let (from, to) = self.named.as_ref()?;
+        (self.item(from).is_some() && self.item(to).is_some()).then_some(to)
     }
 
     /// The icons as this screen shows them, in the grid's order.

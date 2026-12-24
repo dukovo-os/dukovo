@@ -365,6 +365,23 @@ impl Shell {
         let program = self.desktopd.program.as_ref();
         program.is_some_and(|program| inputs.take_scroll(program, monotonic_ns()))
     }
+
+    /// The person carries a drag over `surface`: noted where that is the
+    /// desktop's, whose buttons bring a window up for a drop.
+    pub fn carried_over(&mut self, surface: Option<&WlSurface>) {
+        let its = surface.filter(|surface| self.desktopd.is_its(&surface.id()));
+        if let Some(program) = self.desktopd.program.as_ref().filter(|_| its.is_some()) {
+            self.clipboard.inputs.carried(program, monotonic_ns());
+        }
+    }
+
+    /// Whether they did so in the last second, for a step that has led to
+    /// nothing yet. It is spent with the answer.
+    pub fn person_carried(&mut self) -> bool {
+        let inputs = &mut self.clipboard.inputs;
+        let program = self.desktopd.program.as_ref();
+        program.is_some_and(|program| inputs.take_carried(program, monotonic_ns()))
+    }
 }
 
 /// The global, and desktopd's bound manager.

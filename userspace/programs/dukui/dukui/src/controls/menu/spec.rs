@@ -82,13 +82,15 @@ impl Group {
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    /// `keys` shows in place of the command's shortcut.
+    /// `keys` shows in place of the command's shortcut. `own` is the menu
+    /// of the item itself, or empty.
     Command {
         act: Act,
         label: Option<Text>,
         check: Check,
         state: Option<CommandState>,
         keys: Option<Rc<str>>,
+        own: Rc<Vec<Spec>>,
     },
     /// A standard command, which goes to the nearest offer. `state` and
     /// `label` are what the window answered; none while it is not asked.
@@ -116,7 +118,8 @@ impl Spec {
     /// menu asks for it before it shows.
     pub(crate) fn unresolved(&self) -> bool {
         match self {
-            Spec::Command { state, .. } | Spec::Standard { state, .. } => state.is_none(),
+            Spec::Command { state, own, .. } => state.is_none() || own.iter().any(Spec::unresolved),
+            Spec::Standard { state, .. } => state.is_none(),
             Spec::Details { path } => path.is_none(),
             Spec::Group { .. } => true,
             Spec::Submenu { items, .. } => items.iter().any(Spec::unresolved),
@@ -133,7 +136,10 @@ impl Spec {
     /// shows the menu to offer.
     pub(crate) fn acts(&self, into: &mut Vec<Act>) {
         match self {
-            Spec::Command { act, .. } => into.push(act.clone()),
+            Spec::Command { act, own, .. } => {
+                into.push(act.clone());
+                own.iter().for_each(|spec| spec.acts(into));
+            }
             Spec::Submenu { items, .. } => items.iter().for_each(|spec| spec.acts(into)),
             Spec::Group { extra, .. } => extra.iter().for_each(|spec| spec.acts(into)),
             Spec::Standard { .. }

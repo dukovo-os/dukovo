@@ -227,7 +227,10 @@ impl WindowHost {
                     let (label, items) = (label.clone(), Rc::new(items));
                     out.push(Spec::Submenu { label, mark: mark.clone(), items });
                 }
-                Spec::Command { act, label, check, keys, state: None } if !origin.is_empty() => {
+                Spec::Command { act, label, check, keys, own, state: None }
+                    if !origin.is_empty() =>
+                {
+                    let own = tidy(self.resolve(app, view, origin, handled, own));
                     let state = app.runtime.act_state(self.root, view, origin, act);
                     out.push(Spec::Command {
                         act: act.clone(),
@@ -235,6 +238,7 @@ impl WindowHost {
                         check: check.clone(),
                         state: Some(state),
                         keys: keys.clone(),
+                        own: Rc::new(own),
                     });
                 }
                 other => out.push(other.clone()),

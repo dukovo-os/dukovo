@@ -1118,6 +1118,28 @@ impl ContextWidget {
     }
 }
 
+/// Whether `event` asks for the menu of what it reaches: a press of the
+/// secondary button, the Menu key, Shift+F10 or the reader's action.
+pub(super) fn asks_for_menu(event: &Event) -> bool {
+    match event {
+        Event::Pointer(pointer) => {
+            pointer.phase() == PointerPhase::Down
+                && pointer.button() == Some(PointerButton::Secondary)
+        }
+        Event::Key(key) if key.phase() == KeyPhase::Down => {
+            let held = key.modifiers();
+            // Shift+F10 is the chord; with Ctrl, Alt or Super held it is
+            // another command's.
+            let shifted = matches!(key.key(), Key::Named(Named::F(10)))
+                && held.shift
+                && !(held.control || held.alt || held.logo || held.alt_graph);
+            matches!(key.key(), Key::Named(Named::ContextMenu)) || shifted
+        }
+        Event::Action(action) => *action == Action::ShowMenu,
+        _ => false,
+    }
+}
+
 impl AnyWidget for ContextWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
@@ -1175,23 +1197,10 @@ impl AnyWidget for ContextWidget {
                 cx.relayout();
                 return Handled::Yes;
             }
-            Event::Pointer(pointer)
-                if pointer.phase() == PointerPhase::Down
-                    && pointer.button() == Some(PointerButton::Secondary) =>
-            {
+            Event::Pointer(pointer) if asks_for_menu(event) => {
                 Some(Rect::new(pointer.position(), Size::default()))
             }
-            Event::Key(key) if key.phase() == KeyPhase::Down => {
-                let held = key.modifiers();
-                let menu_key = matches!(key.key(), Key::Named(Named::ContextMenu));
-                // Shift+F10 is the chord; with Ctrl, Alt or Super held it is
-                // another command's.
-                let shifted = matches!(key.key(), Key::Named(Named::F(10)))
-                    && held.shift
-                    && !(held.control || held.alt || held.logo || held.alt_graph);
-                (menu_key || shifted).then(|| self.keyed_at(cx))
-            }
-            Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
+            Event::Key(_) | Event::Action(_) if asks_for_menu(event) => Some(self.keyed_at(cx)),
             Event::MenuAt(at) => Some(Rect::new(*at, Size::default())),
             _ => None,
         };

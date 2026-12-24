@@ -8,6 +8,7 @@
 //! the pictures behind the windows have files of their own.
 
 mod any;
+mod carried;
 mod corners;
 mod driven;
 mod hiding;

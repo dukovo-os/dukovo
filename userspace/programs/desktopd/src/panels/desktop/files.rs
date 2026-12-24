@@ -9,6 +9,7 @@
 //! read by nobody.
 
 use std::collections::HashSet;
+use std::slice;
 use std::sync::Arc;
 
 use dukui::layout::Point;
@@ -110,6 +111,10 @@ impl Desktop {
     /// Files that work brought are there: they are chosen, and the name of one
     /// that the person made is typed.
     fn arrived(&mut self, names: Vec<Name>, cx: &mut Cx<Desktop>) {
+        // A file that is given a new name stays chosen as it is.
+        if self.named_early().is_some_and(|early| names == slice::from_ref(early)) {
+            return;
+        }
         let made = self.made.as_mut().filter(|made| names.contains(&made.name));
         if let Some(made) = made {
             made.shows = true;
@@ -300,6 +305,8 @@ impl Desktop {
             Step::Ended(_) | Step::Refused(_) | Step::Lost => {}
         }
         let Some(asked) = self.working.ended(number) else { return };
+        let named = |(from, _): &(Name, Name)| asked.rows.contains(from);
+        let renamed = self.named.as_ref().is_some_and(named);
         match step {
             Step::Ended(end) => self.ended(number, asked, &end, cx),
             // Somebody who closed the prompt needs no word of it.
@@ -310,6 +317,12 @@ impl Desktop {
             }
             Step::Lost => self.refuse(words::lost(), cx),
             Step::Job(_) | Step::GoesOn | Step::Names { .. } => {}
+        }
+        // One that is still there got no new name.
+        let is_there = |(from, _): &(Name, Name)| self.item(from).is_some();
+        if renamed && self.named.as_ref().is_some_and(is_there) {
+            self.named = None;
+            self.look(cx);
         }
     }
 
@@ -371,6 +384,7 @@ impl Desktop {
         let stays = |key: &Name| end.left.iter().any(|left| left.path == join(&path, key));
         let gone: Vec<Name> = asked.rows.iter().filter(|key| !stays(key)).cloned().collect();
         folder.take_out(&gone, cx);
+        self.take_new_name(cx);
         self.look(cx);
     }
 
