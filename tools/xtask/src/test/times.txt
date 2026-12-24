@@ -58,6 +58,7 @@ ansible 121
 app-data 559
 atlas-drives 260
 atlas-files 420
+atlas-settings 420
 atlas-small 240
 atlas-troubles 300
 atlas-unlock 220
