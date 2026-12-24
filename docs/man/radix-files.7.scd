@@ -327,7 +327,7 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	every change with EROFS, as on Linux, however it is mounted.
 
 On Btrfs, a directory's *make_subvolume* makes a new, empty subvolume;
-*snapshot* makes a snapshot of the subvolume that holds a directory in
+*snapshot* makes a snapshot of the subvolume whose top a directory is in
 another directory of the same filesystem, read-only if asked; and
 *remove_subvolume* removes a subvolume with everything in it, in one
 transaction, freeing what no snapshot shares (*subvolume*(8)). *remove*
@@ -336,7 +336,7 @@ that is the default, holds another, or has something in it open fails
 to go (*in_use*, *not_empty*).
 
 A Btrfs directory's *compare* walks the trees of two read-only
-subvolumes, the one that holds it and a parent's, and gives every item
+subvolumes, the one whose top it is and a parent's, and gives every item
 one has and the other has not, or has with other data, skipping every
 block the two share, as Linux's *btrfs send* compares a snapshot with its
 parent; it needs the bypass right on both. *mark_received* marks a

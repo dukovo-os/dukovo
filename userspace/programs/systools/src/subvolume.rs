@@ -59,8 +59,8 @@ pub(crate) fn make(path: &Path) -> Result<(), Fail> {
         .map_err(|s| util::failed(&path.display(), sys::io_error(s)))
 }
 
-/// Makes `dest`, a path not there yet, a snapshot of the subvolume that
-/// holds `source`, read-only if `read_only`, quietly.
+/// Makes `dest`, a path not there yet, a snapshot of the subvolume
+/// `source`, read-only if `read_only`, quietly.
 pub(crate) fn snapshot_to(source: &Path, dest: &Path, read_only: bool) -> Result<(), Fail> {
     let from = File::open(source).map_err(|e| util::failed(&source.display(), e))?;
     let (dir, name) = place(dest)?;
@@ -186,9 +186,8 @@ fn create(path: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Makes a snapshot of the subvolume that holds `source` at `dest`, or
-/// in `dest` with `source`'s name if it is a directory, read-only if
-/// `read_only`.
+/// Makes a snapshot of the subvolume `source` at `dest`, or in `dest`
+/// with `source`'s name if it is a directory, read-only if `read_only`.
 fn snapshot(source: &Path, dest: &Path, read_only: bool) -> Result<(), Fail> {
     let from = File::open(source).map_err(|e| util::failed(&source.display(), e))?;
     let (dir, name, at) = if dest.is_dir() {
@@ -201,8 +200,15 @@ fn snapshot(source: &Path, dest: &Path, read_only: bool) -> Result<(), Fail> {
         let (dir, name) = place(dest)?;
         (dir, name, dest.to_path_buf())
     };
-    directory::snapshot(&SYS, slot(&from), b".", slot(&dir), name.as_bytes(), read_only)
-        .map_err(|s| util::failed(&at.display(), sys::io_error(s)))?;
+    directory::snapshot(&SYS, slot(&from), b".", slot(&dir), name.as_bytes(), read_only).map_err(
+        |s| {
+            if is_top(source) {
+                util::failed(&at.display(), sys::io_error(s))
+            } else {
+                util::fail(format!("not a subvolume: {}", source.display()))
+            }
+        },
+    )?;
     let kind = if read_only { "a readonly snapshot" } else { "a snapshot" };
     let _ = writeln!(io::stdout(), "Create {kind} of '{}' in '{}'", source.display(), at.display());
     Ok(())

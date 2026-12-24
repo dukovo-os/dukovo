@@ -27,6 +27,8 @@ sandbox (ADR 1203).
 
 `link` refuses a file reached through a read-only place with EXDEV, the
 error Linux gives for a bind mount, whatever filesystem the new name is on.
+`rename` asks both sides, the folder the name leaves and the one it goes to,
+and fails with EROFS where either is for reading alone.
 
 ## Alternatives
 
@@ -39,5 +41,6 @@ error Linux gives for a bind mount, whatever filesystem the new name is on.
 
 - `cp -l` and `ln` out of a folder shown read-only fail in a sandbox, as in
   a container on Linux; `git clone` of such a folder copies.
-- Everything else a view does with a read-only place was held to it
-  already: a write, a rename, a removal and a new name in it.
+- Everything else a view does with a read-only place is held to it too: a
+  write, a removal and a new name in it, and a change of an owner, a mode or
+  the times, in the folders the view makes over the place as well.
