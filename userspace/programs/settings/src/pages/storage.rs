@@ -277,11 +277,9 @@ impl Storage {
     /// Takes in what docd says of an emptying after which the drive `ejects`
     /// is ejected.
     fn emptied(&mut self, ejects: Option<String>, step: Step, cx: &mut Cx<Storage>) {
-        if matches!(step, Step::Job(_)) {
-            return;
-        }
-        self.emptying = self.emptying.saturating_sub(1);
         match step {
+            // It is under way.
+            Step::Job(_) | Step::GoesOn | Step::Names { .. } => return,
             Step::Ended(end) if is_whole(&end.ended) => {
                 if let Some(drive) = ejects {
                     self.eject(drive, cx);
@@ -297,8 +295,9 @@ impl Storage {
             Step::Refused(failure) => {
                 self.trouble = Some(words::refused(&failure, &self.places()));
             }
-            Step::Lost | Step::Job(_) => self.trouble = Some(t!("trash-lost")),
+            Step::Lost => self.trouble = Some(t!("trash-lost")),
         }
+        self.emptying = self.emptying.saturating_sub(1);
     }
 
     /// Forgets the question about a drive that is gone, or whose Trash is

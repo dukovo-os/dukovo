@@ -12,6 +12,7 @@ use launchers::run::Command;
 use settings_file::desktop::Item;
 
 use super::*;
+use crate::files::Opens;
 use crate::run::{Asked, Known, Programs, Runs, Wanted};
 
 /// The lists that a launcher can be pinned in.
@@ -171,9 +172,8 @@ impl Desk {
         // The disk says what it is, or the network, for which the thread
         // that draws does not wait.
         let look = move || path.is_dir().then_some(path);
-        let told = move |folder| {
-            DeskCommand::Own(OwnCommand::Found(token, Box::new(asked), folder))
-        };
+        let told =
+            move |folder| DeskCommand::Own(OwnCommand::Found(token, Box::new(asked), folder));
         cx.spawn_blocking(look, told);
     }
 

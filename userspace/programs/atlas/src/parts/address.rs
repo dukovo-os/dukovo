@@ -128,7 +128,7 @@ fn step(atlas: &Atlas, pane: &Pane, step: &Step) -> Element<AtlasCommand> {
     let around = file_kit::menus::Around { at: &step.to, ..around };
     let go = AtlasCommand::Pane(pane.id(), Said::Go(step.to.clone()));
     let middle = AtlasCommand::OpenTab(step.to.clone());
-    let step_menu = context(&around.step(), &about);
+    let step_menu = context(&common, around.step(), &about);
     let element = press(Face::Step, step.words.clone(), go)
         .middle(middle)
         .holds(Inset::of(1.0, 3.0).around(text(step.words.clone()).single_line()))

@@ -112,23 +112,21 @@ pub(crate) fn default_of(widget: &dyn AnyWidget) -> Option<Vec<usize>> {
     widget.downcast_ref::<Frame>()?.default_path().map(<[usize]>::to_vec)
 }
 
-impl Frame {
-    /// Lays the buttons out, and what is above them in the room they leave.
-    fn lay_out_over(&self, cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
-        let width = (width + 2.0 * SIDE).min(room.max.width);
-        let inner = (width - 2.0 * SIDE).max(0.0);
-        let wide = |width: f64, height: f64| Constraints {
-            min: Size::new(width, 0.0),
-            max: Size::new(width, height.max(0.0)),
-        };
-        let foot = cx.measure(1, wide(inner, room.max.height - TOP - BOTTOM));
-        let under = cx.space(Space::Unrelated) + foot.height + BOTTOM;
-        let body = cx.measure(0, wide(width, room.max.height - TOP - under + 2.0 * RING));
-        cx.place(0, Point::new(0.0, TOP - RING), body);
-        let height = TOP + body.height - 2.0 * RING + under;
-        cx.place(1, Point::new(SIDE, height - BOTTOM - foot.height), foot);
-        room.fit(Size::new(width, height))
-    }
+/// Lays the buttons out, and what is above them in the room they leave.
+fn lay_out_over(cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
+    let width = (width + 2.0 * SIDE).min(room.max.width);
+    let inner = (width - 2.0 * SIDE).max(0.0);
+    let wide = |width: f64, height: f64| Constraints {
+        min: Size::new(width, 0.0),
+        max: Size::new(width, height.max(0.0)),
+    };
+    let foot = cx.measure(1, wide(inner, room.max.height - TOP - BOTTOM));
+    let under = cx.space(Space::Unrelated) + foot.height + BOTTOM;
+    let body = cx.measure(0, wide(width, room.max.height - TOP - under + 2.0 * RING));
+    cx.place(0, Point::new(0.0, TOP - RING), body);
+    let height = TOP + body.height - 2.0 * RING + under;
+    cx.place(1, Point::new(SIDE, height - BOTTOM - foot.height), foot);
+    room.fit(Size::new(width, height))
 }
 
 impl AnyWidget for Frame {
@@ -143,7 +141,7 @@ impl AnyWidget for Frame {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         if let Some(width) = self.kind.width {
-            return self.lay_out_over(cx, room, width);
+            return lay_out_over(cx, room, width);
         }
         let inner = Constraints::loose(Size::new(
             (room.max.width - 2.0 * SIDE).max(0.0),

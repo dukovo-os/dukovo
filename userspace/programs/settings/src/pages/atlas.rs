@@ -31,8 +31,8 @@ pub(super) const PAGE: Page = Page {
     title: || t!("atlas"),
     words: || t!("atlas-words"),
     rows,
-    pins: &[],
     stays,
+    ..Page::PLAIN
 };
 
 fn rows() -> Vec<Row> {

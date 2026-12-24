@@ -78,12 +78,7 @@ impl WindowHost {
     /// The window's least and greatest size with the rows of a shared bar
     /// added, which are the window's own then.
     pub(super) fn limits_now(&self) -> Limits {
-        let rows = self.bar_rows();
-        let mut limits = self.sizes.limits(self.tree.env().text_size);
-        for size in [&mut limits.min, &mut limits.max].into_iter().flatten() {
-            size.height = size.height.saturating_add(rows);
-        }
-        limits
+        self.sizes.limits_with(self.tree.env().text_size, self.bar_rows())
     }
 
     /// The title bar's content as `view`, the root stack up to it, has it,

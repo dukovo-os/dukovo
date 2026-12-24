@@ -1042,7 +1042,7 @@ impl WindowHost {
         }
     }
 
-    /// The text size changed: windowd is told the window's limits in the
+    /// The text size changed, or the room: windowd is told the limits in the
     /// points they now are. A window windowd has yet to size, as one that
     /// opened before the look came, takes its first size anew.
     pub(super) fn size_again<P: Platform>(&mut self, app: &mut Common<P>) {
