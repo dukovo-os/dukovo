@@ -1,4 +1,10 @@
 format = 1
 prefix = "atlas-keys"
 
-[internal.close]
+[commands.close]
+description = "Closes the window."
+shortcut = ["Escape"]
+
+[internal.find]
+args = [{ name = "value", type = "string" }]
+value = "value"

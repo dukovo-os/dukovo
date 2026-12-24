@@ -223,3 +223,36 @@ atlas-names-rename = { $count ->
    *[other] Rename { $count }
 }
 atlas-names-not-ready = Change the names first, so that each file gets one of its own
+
+## The window of every key.
+
+atlas-keys-title = Every key in Atlas
+atlas-keys-search = Find a key or a command
+atlas-keys-none = Nothing has that name or key
+atlas-keys-made = This list is made from what works in the window now.
+atlas-keys-close = Close
+atlas-keys-going = Going about
+atlas-keys-windows = Windows and tabs
+atlas-keys-opening = Opening
+atlas-keys-changing = Changing
+atlas-keys-choosing = Choosing
+atlas-keys-looking = Looking
+atlas-keys-cut-copy-paste = Cut, copy, paste
+atlas-keys-undo-redo = Undo, redo
+atlas-keys-larger-smaller = Larger, smaller
+atlas-keys-views = The nine views
+atlas-keys-to = to
+atlas-keys-address = The address
+atlas-keys-close-tab = Close
+atlas-keys-reopen = Open the last closed
+atlas-keys-in-tab = In a new tab
+atlas-keys-in-window = In a new window
+atlas-keys-menu = Its menu
+atlas-keys-copy-path = Copy the path
+atlas-keys-new-folder = New folder
+atlas-keys-rename = Rename
+atlas-keys-trash = To the Trash
+atlas-keys-delete = Delete for good
+atlas-keys-all = All
+atlas-keys-others = The others
+atlas-keys-by-name = By name
