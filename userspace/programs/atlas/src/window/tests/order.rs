@@ -47,3 +47,26 @@ fn a_folder_that_is_put_in_another_order_shows_what_is_first_in_it() {
     app.click(Role::ColumnHeader, "Name");
     wait_for(&mut app, "the first name is not first", |app| is_first_in_sight(app, "000.txt"));
 }
+
+#[test]
+fn the_keyboard_stays_in_the_list_as_the_pointer_puts_it_in_another_order() {
+    let home = home();
+    let mut app = atlas(&home, "documents");
+    app.click(Role::Row, "letters");
+    app.click(Role::ColumnHeader, "Changed");
+    app.press("enter");
+    wait_for(&mut app, "the folder did not open", |app| title(app) == "letters");
+}
+
+#[test]
+fn a_name_that_is_being_typed_is_done_when_the_pointer_puts_the_list_in_another_order() {
+    let home = home();
+    let mut app = atlas(&home, "documents");
+    app.click(Role::Row, "letters");
+    app.press("f2");
+    app.expect(Role::TextField, "Rename");
+    app.click(Role::ColumnHeader, "Changed");
+    app.expect_none(Role::TextField, "Rename");
+    app.press("enter");
+    wait_for(&mut app, "the folder did not open", |app| title(app) == "letters");
+}
