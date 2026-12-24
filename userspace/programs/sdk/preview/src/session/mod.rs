@@ -3,13 +3,15 @@
 
 //! What the preview window shows and follows, with no part of the window in
 //! it: the builds of the app, its previews, the one that is chosen, alive
-//! ([`screen`]) and in its variants ([`grid`]).
+//! ([`screen`]) and in its variants ([`grid`]), and the pictures of the
+//! project that differ ([`golden`]).
 //!
 //! Everything that takes time is done on other threads. What they hear
 //! comes as an [`Event`] in one row, which the window hands to
 //! [`Session::hear`]; it then shows what the session says of itself.
 
 pub mod apps;
+pub mod golden;
 pub mod grid;
 pub mod post;
 pub mod scene;
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_build::Result;
 use app_watch::alive::Heard;
+use app_watch::pictures::Pictures;
 use app_watch::previews::{self, Program, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, Watch};
 use dukui_host::Input;
@@ -28,6 +31,7 @@ use dukui_host::report::Listed;
 use dukui_host::shown::Shown;
 
 use self::apps::Apps;
+use self::golden::Golden;
 use self::grid::Grid;
 use self::post::{Post, Taken, row};
 use self::scene::{Errand, cut};
@@ -51,6 +55,8 @@ pub enum Event {
     Heard(u64, Heard),
     /// The asking of this number for the variants said something.
     Grid(u64, grid::Said),
+    /// The look of this number at the golden pictures.
+    Golden(u64, golden::Said),
 }
 
 /// A preview, and the test program that has it.
@@ -147,6 +153,9 @@ pub struct Session<S: Starts = Apps> {
     grid: Grid,
     /// Whether the window shows the variants.
     shows_grid: bool,
+    golden: Golden,
+    /// Whether the window shows the pictures that differ.
+    shows_golden: bool,
 }
 
 impl<S: Starts> Drop for Session<S> {
@@ -172,6 +181,8 @@ impl Session {
         let watch = Watch::start(opening.project.clone(), Wanted::Previews, news)?;
         let mut session = Session::with(opening, post, apps);
         session.watch = Some(watch);
+        let post = session.post.clone();
+        session.golden.read(move |number, said| post.put(Event::Golden(number, said)));
         Ok((session, taken))
     }
 }
@@ -179,6 +190,7 @@ impl Session {
 impl<S: Starts> Session<S> {
     /// A session that follows nothing yet.
     fn with(opening: Opening, post: Post<Event>, starts: S) -> Session<S> {
+        let golden = Golden::new(Pictures::of(&opening.project.package));
         Session {
             project: opening.project,
             resources: opening.resources,
@@ -200,6 +212,8 @@ impl<S: Starts> Session<S> {
             since: None,
             grid: Grid::default(),
             shows_grid: false,
+            golden,
+            shows_golden: false,
         }
     }
 
@@ -250,6 +264,11 @@ impl<S: Starts> Session<S> {
         &self.grid
     }
 
+    /// The golden pictures.
+    pub fn golden(&self) -> &Golden {
+        &self.golden
+    }
+
     /// Whether what shows is not the code as it is, or does not run.
     pub fn is_dimmed(&self) -> bool {
         !self.builds.wrong.is_empty() || self.screen.trouble().is_some()
@@ -277,6 +296,7 @@ impl<S: Starts> Session<S> {
             Event::Listed(..) => {}
             Event::Heard(number, heard) => return self.heard(number, heard),
             Event::Grid(number, said) => self.grid.hear(number, said),
+            Event::Golden(number, said) => self.golden.hear(number, said),
         }
         None
     }
@@ -315,6 +335,7 @@ impl<S: Starts> Session<S> {
                 // A build that follows asks again with its own program.
                 if self.builds.now.is_none() {
                     self.ask_grid();
+                    self.look();
                 }
             }
             News::Built { programs, warnings, .. } => {
@@ -419,6 +440,7 @@ impl<S: Starts> Session<S> {
         self.previews = Some(found);
         self.show(false);
         self.ask_grid();
+        self.look();
     }
 
     /// Has the app itself built from now on.
@@ -483,6 +505,43 @@ impl<S: Starts> Session<S> {
         let (program, listed) = (self.program(found.program.clone()), found.listed.clone());
         let post = self.post.clone();
         self.grid.ask(program, listed, move |number, said| post.put(Event::Grid(number, said)));
+    }
+
+    /// Whether the window shows the pictures that differ, which are compared
+    /// only then.
+    pub fn show_golden(&mut self, shows: bool) {
+        if std::mem::replace(&mut self.shows_golden, shows) == shows {
+            return;
+        }
+        if shows {
+            self.look();
+        } else {
+            self.golden.stop();
+        }
+    }
+
+    /// Has the golden pictures compared.
+    fn look(&mut self) {
+        let Some(found) = self.previews.as_ref().filter(|_| self.shows_golden) else { return };
+        let mut programs: Vec<(Program, Vec<Listed>)> = Vec::new();
+        for one in found {
+            let there = programs.iter().position(|(program, _)| program.path == one.program);
+            let place = there.unwrap_or_else(|| {
+                programs.push((self.program(one.program.clone()), Vec::new()));
+                programs.len() - 1
+            });
+            programs[place].1.push(one.listed.clone());
+        }
+        let post = self.post.clone();
+        self.golden.look(programs, move |number, said| post.put(Event::Golden(number, said)));
+    }
+
+    /// Takes the golden pictures of `names` as the app draws them now, or
+    /// leaves them as they are.
+    pub fn settle(&mut self, names: &[String], takes: bool) {
+        let post = self.post.clone();
+        let said = move |number, said| post.put(Event::Golden(number, said));
+        self.golden.settle(names, takes, said);
     }
 
     /// The person did `input` in the picture, or something changed around

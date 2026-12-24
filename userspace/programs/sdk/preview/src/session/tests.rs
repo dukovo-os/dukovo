@@ -296,6 +296,16 @@ fn the_variants_are_made_only_while_they_show() {
 }
 
 #[test]
+fn the_golden_pictures_are_compared_only_while_what_differs_shows() {
+    let mut rig = Rig::showing();
+    assert!(!rig.session.golden().is_looking());
+    rig.session.show_golden(true);
+    assert!(rig.session.golden().is_looking());
+    rig.session.show_golden(false);
+    assert!(!rig.session.golden().is_looking());
+}
+
+#[test]
 fn what_the_kit_changes_in_the_project_is_named_up_to_a_bound() {
     let mut rig = Rig::new(None);
     for _ in 0..=MOVED_MOST {
