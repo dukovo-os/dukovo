@@ -4,7 +4,7 @@
 //! A USB stick while a person is signed in (ADR 1209). The first boot sets
 //! the machine up as desktop-start's does. In the second, alice signs in
 //! and the stick, a FAT volume labelled HOLIDAY, is pulled out and plugged
-//! in: volumed mounts it, lists it in volumes.json and notifies. A program
+//! in: volumed mounts it, lists it in drives.json and notifies. A program
 //! of hers is refused the eject while her session is behind. While the
 //! shell in her terminal has a file of the volume open, the eject names the
 //! terminal; once it is closed the stick is ejected, and both are told in
@@ -26,7 +26,7 @@ const USB_DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "desktop-usb",
-    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in volumes.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; pulled out in a copy it says that some may be lost",
+    about: "a USB stick while alice is signed in (ADR 1209): plugged in it is mounted, listed in drives.json and notified; the eject is refused while her session is behind, names the terminal while its shell has a file of the volume open, and else makes it safe to pull out, each told in a notification; pulled out in a copy it says that some may be lost",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -71,8 +71,8 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     pulled(vm, "stick1")?;
     plugged(vm, case, "again")?;
     told(vm, "ready", "HOLIDAY is ready")?;
-    vm.type_text("logger list \"$(cat /system/live/disk/volumes.json)\"\n")?;
-    vm.expect("alice: list [{\"name\":\"HOLIDAY\",\"kind\":\"usb\"")?;
+    vm.type_text("logger list $(grep -o '\"name\":\"[A-Z]*\"' /system/live/disk/drives.json)\n")?;
+    vm.expect("alice: list \"name\":\"HOLIDAY\"")?;
 
     refused_behind(vm, alice, "eject HOLIDAY")?;
 

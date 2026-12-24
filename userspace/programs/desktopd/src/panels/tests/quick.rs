@@ -12,19 +12,41 @@ use std::time::Duration;
 
 use dukui::layout::Vector;
 
+use file_work::drives::{self, Drive, Kind, State, Whose};
+
 use super::*;
 use crate::quick::{List, QuickCommand, Switch, Tile};
 
 const SOUND: &str = r#"{"percent":60,"muted":false,"outputs":[
     {"name":"hda-0","label":"Speakers","plays":true},{"name":"usb-1","label":"Headset"}]}"#;
 
-const VOLUMES: &str = r#"[{"name":"HOLIDAY","kind":"usb"},{"name":"CAMERA","kind":"card"}]"#;
+/// volumed's list of the main disk and of `carried`: names, and what each is
+/// on.
+pub(super) fn drives(carried: &[(&str, Kind)]) -> String {
+    let drive = |name: Option<&str>, place: String, kind| Drive {
+        name: name.map(str::to_owned),
+        device: "sdb1".to_owned(),
+        place: Some(place),
+        kind,
+        state: State::Open,
+        format: None,
+        size: 32_000_000_000,
+        maker: None,
+        number: None,
+        whose: Whose::Files,
+    };
+    let main = drive(None, "/".to_owned(), Kind::System);
+    let carried =
+        carried.iter().map(|&(name, kind)| drive(Some(name), format!("/volumes/{name}"), kind));
+    drives::List { drives: [main].into_iter().chain(carried).collect() }.write()
+}
 
 /// The files of a laptop with two outputs, a backlight and two volumes.
 fn laptop(home: &Path) {
     crate::first_time::shown(home).unwrap();
     fs::write(home.join("state.json"), SOUND).unwrap();
-    fs::write(home.join("volumes.json"), VOLUMES).unwrap();
+    let volumes = drives(&[("HOLIDAY", Kind::Usb), ("CAMERA", Kind::Card)]);
+    fs::write(home.join("drives.json"), volumes).unwrap();
     for name in ["HOLIDAY", "CAMERA"] {
         fs::create_dir_all(home.join("volumes").join(name)).unwrap();
     }
@@ -112,7 +134,7 @@ fn a_computer_without_sound_backlight_or_volumes_shows_none_of_them() {
     let mut stage = Stage::made("{}", |home| {
         crate::first_time::shown(home).unwrap();
         fs::write(home.join("state.json"), r#"{"percent":0,"muted":false,"outputs":[]}"#).unwrap();
-        fs::write(home.join("volumes.json"), r#"[{"name":"#).unwrap();
+        fs::write(home.join("drives.json"), r#"{"drives":[{"name":"#).unwrap();
     });
     stage.app.settle();
     stage.app.expect_none(Role::PopupButton, "Sticks and cards");

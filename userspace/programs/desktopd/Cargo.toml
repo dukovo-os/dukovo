@@ -13,8 +13,6 @@ publish.workspace = true
 [dependencies]
 # The notifications, as notifyd(8) gives them.
 notifications = { path = "../notifications" }
-# The sticks, cards and discs that are plugged in.
-volumes = { path = "../volumes" }
 # The line sessiond answers with, which is authd's.
 accounts = { path = "../accounts" }
 # The volume and mute, as audio.toml(5) keeps them.

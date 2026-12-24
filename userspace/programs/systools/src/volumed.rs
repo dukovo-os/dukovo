@@ -45,16 +45,14 @@
 //! that an administrator made everyone's is mounted for all, whoever plugs
 //! it in.
 //!
-//! After each look it writes the list of the drives that Atlas shows
-//! ([`crate::drives`]).
-//!
-//! For the desktop (ADR 1209) it keeps the list of the volumes a person
-//! can pull out, those of USB disks, memory cards and optical discs, in
-//! [`volumes::PATH`], and tells notifyd(8), as the system, of each that
-//! comes after its start and can be opened or cannot be read. A notice
-//! goes when its volume does. One that says that data may be lost comes
-//! when a disk was pulled out with changes that the kernel had not written
-//! to it, whoever made them, as `/processes/mounts` says.
+//! After each look it writes the list of the drives that Atlas and the
+//! desktop show ([`crate::drives`]). Of what a person can pull out, USB
+//! disks, memory cards and optical discs, it tells notifyd(8), as the
+//! system, when one comes after its start and can be opened or cannot be
+//! read (ADR 1209). A notice goes when its volume does. One that says that
+//! data may be lost comes when a disk was pulled out with changes that the
+//! kernel had not written to it, whoever made them, as `/processes/mounts`
+//! says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -70,12 +68,11 @@ use radix_abi::directory::{self, MountFlags};
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::{Status, startup};
 use sysapi::mounts::EVERYONE;
-use volumes::{Kind, Volume};
 
 use crate::args::{Arg, Args};
 use crate::at_screen::{self, AtScreen};
 use crate::device_changes::DeviceChanges;
-use crate::drives::Listed;
+use crate::drives::{Changed, Listed};
 use crate::probe::{self, BLOCKS};
 use crate::proc::{self, Mount};
 use crate::sys::{self, SYS};
@@ -441,46 +438,6 @@ pub(crate) fn mount_volume(name: &str, owner: impl FnOnce(Option<&str>) -> Optio
     }
 }
 
-/// What the volume on the disk or partition `source` is on, if a person
-/// can pull it out: from its disk's transport, and whether its medium
-/// comes and goes.
-fn kind_of(source: &str, transport: Option<&str>, disc: bool, removable: bool) -> Option<Kind> {
-    if disc {
-        Some(Kind::Disc)
-    } else if transport == Some("usb") {
-        Some(Kind::Usb)
-    } else if source.starts_with("mmcblk") && removable {
-        Some(Kind::Card)
-    } else {
-        None
-    }
-}
-
-/// [`kind_of`], by what `/kernel/block` says.
-fn kind(source: &str) -> Option<Kind> {
-    let name = source.strip_suffix("-unlocked").unwrap_or(source);
-    let disk =
-        if probe::block_text(name, "partition").is_some() { probe::disk_of(name) } else { name };
-    kind_of(
-        disk,
-        probe::block_text(disk, "transport").as_deref(),
-        probe::block_text(disk, "disc").is_some(),
-        probe::block_text(disk, "removable").as_deref() == Some("1"),
-    )
-}
-
-/// The volumes of `mounts` that a person can pull out, by `kind`.
-pub(crate) fn pullable(mounts: &[Mount], kind: impl Fn(&str) -> Option<Kind>) -> Vec<Volume> {
-    mounts
-        .iter()
-        .filter_map(|mount| {
-            let name = df::mount_path(mount).file_name()?.to_string_lossy().into_owned();
-            Some(Volume { name, kind: kind(&mount.source)?, read_only: mount.read_only })
-        })
-        .take(volumes::MOST)
-        .collect()
-}
-
 /// `bytes` for people, in the units disks are sold by, to a tenth as the
 /// desktop's own list of the disks has it.
 fn size_words(bytes: u64) -> String {
@@ -506,18 +463,18 @@ fn key(name: &str) -> String {
     format!("volume/{name}")
 }
 
-/// The notice that `volume` is there, with `free` bytes of `size`.
-fn ready(volume: &Volume, free: u64, size: u64) -> Send {
-    let name = &volume.name;
+/// The notice that the drive called `name` is there, open at `place`, with
+/// `free` bytes of `size`.
+fn ready(name: &str, place: &str, free: u64, size: u64) -> Send {
     let open = Action {
         id: "open".to_string(),
         label: "Open".to_string(),
-        does: Some(Does::OpenFolder(volume.place())),
+        does: Some(Does::OpenFolder(place.to_string())),
     };
     let eject = Action {
         id: "eject".to_string(),
         label: "Eject".to_string(),
-        does: Some(Does::Eject(name.clone())),
+        does: Some(Does::Eject(name.to_string())),
     };
     Send {
         title: format!("{name} is ready"),
@@ -568,19 +525,10 @@ fn withdraw(name: &str) {
     }
 }
 
-/// The volumes that came and those that went, from `before` to `now`.
-fn changed<'a>(before: &'a [Volume], now: &'a [Volume]) -> (Vec<&'a Volume>, Vec<&'a Volume>) {
-    let not_in = |list: &[Volume], volume: &Volume| !list.iter().any(|v| v.name == volume.name);
-    let came = now.iter().filter(|v| not_in(before, v)).collect();
-    let went = before.iter().filter(|v| not_in(now, v)).collect();
-    (came, went)
-}
-
 /// What the desktop was told.
 #[derive(Default)]
 struct Desk {
-    /// The list as it was last written.
-    listed: Option<Vec<Volume>>,
+    listed: Listed,
     /// The devices a notice says cannot be read.
     unread: BTreeSet<String>,
 }
@@ -610,40 +558,26 @@ impl Desk {
         self.unread.insert(name.to_string());
     }
 
-    /// Writes the list if it changed since it was written first, takes back
-    /// the notice of each volume that went, and tells of each that came and
-    /// that volumed mounted at one of the places `made`. One that came
-    /// otherwise did so by what a person did, as by label(1), and is no
-    /// news.
-    fn look(&mut self, present: &BTreeSet<String>, made: &[PathBuf]) {
-        let mut mounts = volume_mounts().unwrap_or_default();
-        // One whose disk is gone and that could not be unmounted is none.
-        mounts.retain(|mount| {
-            present.contains(mount.source.strip_suffix("-unlocked").unwrap_or(&mount.source))
+    /// Writes the list, takes back the notice of each volume that went, and
+    /// tells of each that came and that volumed mounted at one of the places
+    /// `made`. One that came otherwise did so by what a person did, as by
+    /// label(1), and is no news.
+    fn look(&mut self, made: &[PathBuf]) {
+        let Changed { came, went } = self.listed.write().unwrap_or_else(|err| {
+            println!("cannot write {}: {}", file_work::drives::PATH, util::strip_os_error(&err));
+            Changed::default()
         });
-        let now = pullable(&mounts, kind);
-        if self.listed.as_ref() == Some(&now) {
-            return;
+        for drive in went {
+            withdraw(drive.called());
         }
-        let part = format!("{}.new", volumes::PATH);
-        let written = std::fs::write(&part, volumes::write(&now))
-            .and_then(|()| std::fs::rename(&part, volumes::PATH));
-        if let Err(err) = written {
-            println!("cannot write {}: {}", volumes::PATH, util::strip_os_error(&err));
-        }
-        if let Some(before) = &self.listed {
-            let (came, went) = changed(before, &now);
-            for volume in went {
-                withdraw(&volume.name);
-            }
-            let made = |volume: &&Volume| made.iter().any(|at| *at == Path::new(&volume.place()));
-            for volume in came.into_iter().filter(made) {
-                let space = df::statvfs(volume.place().as_ref());
+        for drive in came {
+            let Some(place) = drive.place.as_deref() else { continue };
+            if made.iter().any(|at| at == Path::new(place)) {
+                let space = df::statvfs(place.as_ref());
                 let (free, size) = space.map_or((0, 0), |space| (space.available, space.size));
-                tell(ready(volume, free, size));
+                tell(ready(drive.called(), place, free, size));
             }
         }
-        self.listed = Some(now);
     }
 }
 
@@ -881,10 +815,7 @@ fn watch() -> Result<i32, Fail> {
     writeln!(out, "watching for volumes; {} disks and partitions now", known.names.len())?;
     // Who was there at the last look; `None` before the first.
     let mut before = None;
-    let mut listed = Listed::default();
-    // Those there at the start are listed, and told of to nobody.
     let mut desk = Desk::default();
-    desk.look(&known.names, &[]);
     loop {
         // Who is there at the start, as after volumed was restarted, comes
         // too: what Spark mounted at boot becomes theirs.
@@ -893,12 +824,11 @@ fn watch() -> Result<i32, Fail> {
             for line in give(person) {
                 writeln!(out, "{line}")?;
             }
+            // Whose each is stands in the list. Those there at the start
+            // are told of to nobody.
+            desk.look(&[]);
         }
         before = Some(person);
-        if let Err(err) = listed.write() {
-            let why = util::strip_os_error(&err);
-            writeln!(out, "cannot write {}: {why}", file_work::drives::PATH)?;
-        }
         // A volume that was mounted or unmounted is a change too: the
         // look after it is what tells a later one, when a medium has
         // gone, that the volume was of that medium.
@@ -962,7 +892,7 @@ fn look(
         let mounted = mount_volume(name, |number| owner_of(name, number, person));
         writeln!(out, "{}", mounted.said)?;
         if let Some(why) = mounted.unreadable
-            && kind(name).is_some()
+            && drives::is_carried(name)
         {
             desk.cannot_read(name, &why);
         }
@@ -981,7 +911,7 @@ fn look(
     for drive in pressed(known, &now) {
         writeln!(out, "{}", eject_pressed(&drive))?;
     }
-    desk.look(&now.names, &places);
+    desk.look(&places);
     Ok(now)
 }
 
@@ -1012,34 +942,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_what_a_person_can_pull_out_is_listed() {
-        assert_eq!(kind_of("sdb", Some("usb"), false, false), Some(Kind::Usb));
-        assert_eq!(kind_of("sr0", Some("sata"), true, true), Some(Kind::Disc));
-        assert_eq!(kind_of("mmcblk0", None, false, true), Some(Kind::Card));
-        // A built-in eMMC and a disk of the machine's.
-        assert_eq!(kind_of("mmcblk0", None, false, false), None);
-        assert_eq!(kind_of("sda", Some("sata"), false, false), None);
-        let mount = |source: &str, at: &str, read_only| Mount {
-            source: source.to_string(),
-            path: format!("/volumes/{at}").into(),
-            kind: "fat".to_string(),
-            read_only,
-            label: None,
-            owner: None,
-            unwritten: false,
-        };
-        let mounts = [mount("sda2", "DATA", false), mount("sdb1", "HOLIDAY", true)];
-        let listed = pullable(&mounts, |source| (source == "sdb1").then_some(Kind::Usb));
-        let holiday = Volume { name: "HOLIDAY".into(), kind: Kind::Usb, read_only: true };
-        assert_eq!(listed, std::slice::from_ref(&holiday));
-        assert_eq!(changed(&[], &listed), (vec![&holiday], vec![]));
-        assert_eq!(changed(&listed, &[]), (vec![], vec![&holiday]));
-    }
-
-    #[test]
     fn the_notices_say_the_room_and_offer_only_what_can_be_done() {
-        let volume = Volume { name: "HOLIDAY".into(), kind: Kind::Usb, read_only: false };
-        let notice = ready(&volume, 12_000_000_000, 32_010_000_000);
+        let notice = ready("HOLIDAY", "/volumes/HOLIDAY", 12_000_000_000, 32_010_000_000);
         assert_eq!(notice.title, "HOLIDAY is ready");
         assert_eq!(notice.body, "12 GB free of 32 GB");
         assert_eq!(notice.key.as_deref(), Some("volume/HOLIDAY"));
@@ -1101,9 +1005,8 @@ mod tests {
         assert_eq!(place_for(Some("a\u{200b}b\u{2028}c\n"), "sdb1", free), "a_b_c");
         assert_eq!(place_for(Some("Ferien-Fotos \u{2600}\u{fe0f}"), "sdb1", free).len(), 19);
         let long = place_for(Some(&"\u{e9}".repeat(200)), "nvme0n1p10", |at| !at.contains('-'));
-        let volume = Volume { name: long, kind: Kind::Usb, read_only: false };
-        assert_eq!(ready(&volume, 0, 0).check(), Ok(()));
-        assert_eq!(too_soon(&gone_mount(&volume.name)).unwrap().check(), Ok(()));
+        assert_eq!(ready(&long, &format!("/volumes/{long}"), 0, 0).check(), Ok(()));
+        assert_eq!(too_soon(&gone_mount(&long)).unwrap().check(), Ok(()));
     }
 
     /// The mount of a disk that went with something unwritten.
