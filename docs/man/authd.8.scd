@@ -880,8 +880,9 @@ person's.
 
 What is on a drive was written by a stranger, so authd reads none of it. A
 child of its own, *authd --drive*, does what is asked, as root with the tree
-alone, and answers the program by itself. It goes on when that program ends, so
-that a drive is not left unmounted half way. One thing is done with a drive at a
+alone, in which it mounts and unmounts for everybody, and answers the program by
+itself. It goes on when that program ends, so that a drive is not left unmounted
+half way. One thing is done with a drive at a
 time, and with 8 drives at once. It is done with the drive that was found, or
 that the prompt was about, and not with another that has its name or its device
 by then.

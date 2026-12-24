@@ -400,14 +400,22 @@ pub fn start(
     Ok(number)
 }
 
+/// The files that a program of [`start_alone`] sees.
+#[derive(Clone, Copy, Debug)]
+pub enum Tree<'a> {
+    /// All of them as this person has them, with their own `/tmp`
+    /// ([`signin::root_for`]). It mounts and unmounts nothing.
+    Of(&'a User),
+    /// authd's own tree, in which it mounts and unmounts for everybody.
+    Whole,
+}
+
 /// Starts `path` with `args`, its name first, as root for authd, for one
-/// piece of work on `user`'s files that an administrator is asked to allow:
-/// its child, in no login session, in the resource domain in slot `domain`
-/// if there is one, the asker's. It gets the tree with the bypass right and
-/// `user`'s own `/tmp` ([`signin::root_for`]), the random source, the log,
-/// and `fds` as its descriptors from 0 on; no network, no platform or
-/// clock, and nothing of the asker's environment. Returns the process's
-/// number.
+/// piece of work that a person asked for: its child, in no login session, in
+/// the resource domain in slot `domain` if there is one, the asker's. It gets
+/// `tree` with the bypass right, the random source, the log, and `fds` as its
+/// descriptors from 0 on; no network, no platform or clock, and nothing of
+/// the asker's environment. Returns the process's number.
 ///
 /// # Errors
 ///
@@ -416,7 +424,7 @@ pub fn start_alone(
     path: &str,
     args: &[&[u8]],
     fds: &[BorrowedFd<'_>],
-    user: &User,
+    tree: Tree<'_>,
     domain: Option<u32>,
 ) -> Result<u64, String> {
     let failed = |what: &'static str| {
@@ -428,8 +436,14 @@ pub fn start_alone(
     let below = path.trim_start_matches('/').as_bytes();
     directory::open(&SYS, startup::SLOT_ROOT, below, OpenFlags::NONE, Rights::READ, program, 0)
         .map_err(failed("opening it"))?;
-    signin::root_for(user, root, view, scratch)
-        .map_err(|why| format!("cannot start {path}: {why}"))?;
+    let root = match tree {
+        Tree::Of(user) => {
+            signin::root_for(user, root, view, scratch)
+                .map_err(|why| format!("cannot start {path}: {why}"))?;
+            root
+        }
+        Tree::Whole => startup::SLOT_ROOT,
+    };
     match domain {
         Some(domain) => resource_domain::create_process(&SYS, domain, signin::SLOTS, child),
         None => {

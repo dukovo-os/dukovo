@@ -11,10 +11,11 @@
 //!
 //! What is on a drive was written by a stranger, and authd, which has
 //! everyone's keys in its memory, reads none of it. Children of its own do,
-//! as root with the tree alone. `authd --drive` does one thing with a drive
-//! and answers the program that asked by itself, however long it takes to
-//! write out a slow stick; it goes on when that program ends, so that no
-//! drive is left half way. `authd --unlock-drive` is the [`Helper`] that
+//! as root with the tree alone. `authd --drive` does one thing with a drive,
+//! in authd's own tree, where it can unmount it and mount it again. It
+//! answers the program that asked by itself, however long it takes to write
+//! out a slow stick, and goes on when that program ends, so that no drive is
+//! left half way. `authd --unlock-drive` is the [`Helper`] that
 //! reads a locked drive. It says which
 //! keys the drive takes and tries those it is told, and none is ever in the
 //! program that asked. A key that the person has kept is in their keyring
@@ -40,9 +41,10 @@ use super::keyring::Keyring;
 use super::yes::{NotYet, Tries};
 use super::{Authd, Files, Peer, Prompting, administrator, desktop};
 use crate::args::{Arg, Args};
+use crate::elevate::{self, Tree};
 use crate::unlock::{Locked, Takes, Wrong};
 use crate::util::{self, Fail};
-use crate::{at_screen, drives, elevate};
+use crate::{at_screen, drives};
 
 /// The option of authd that is the helper's for a locked drive.
 pub(super) const UNLOCK_OPTION: &str = "unlock-drive";
@@ -427,7 +429,7 @@ impl Authd {
         fds.push(self.clients[i].stream.as_fd());
         // Not in the person's own domain: one that is full would leave the
         // drive unmounted half way.
-        let child = elevate::start_alone(AUTHD, &args, &fds, person, None);
+        let child = elevate::start_alone(AUTHD, &args, &fds, Tree::Whole, None);
         match child.map(i32::try_from) {
             Ok(Ok(process)) => {
                 self.drive_jobs.insert(process, drive.device.clone());
