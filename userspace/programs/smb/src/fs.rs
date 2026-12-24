@@ -23,7 +23,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use folder_server::{
-    Changes, Errno, FileAttr, FileType, Files, Kept, Listed, Made, Paths, Space, TimeOrNow, Who,
+    Changes, Errno, FileAttr, FileType, Files, Kept, Links, Listed, Made, Paths, Space, TimeOrNow,
+    Who,
 };
 use smb2::msg::create::CreateDisposition;
 use smb2::pack::FileTime;
@@ -74,6 +75,8 @@ pub struct SmbFs {
     kept: Kept<u64, FileAttr>,
     files: HashMap<u64, Open>,
     next_handle: u64,
+    /// Where links may lead; anywhere if none.
+    links: Option<Links>,
 }
 
 // `map_err` hands the error over.
@@ -161,7 +164,16 @@ impl SmbFs {
             kept: Kept::new(keeps),
             files: HashMap::new(),
             next_handle: 1,
+            links: None,
         }
+    }
+
+    /// Has links lead to files of this folder alone, which is seen at
+    /// `path`: for whoever does not trust the server with the rest.
+    #[must_use]
+    pub fn seen_at(self, path: PathBuf) -> SmbFs {
+        // An absolute link of a share begins with a drive of the server's.
+        SmbFs { links: Some(Links::new(path, None)), ..self }
     }
 
     /// The share's path of `path`, which is from the root on.
@@ -256,10 +268,15 @@ impl SmbFs {
         FileAttr { ino: self.paths.give(folder, name), ..found }
     }
 
-    /// Node `node` changes: its folder's listing no longer says what it is.
+    /// `name` in `folder` changes: a listing no longer says what it is.
+    fn name_changes(&mut self, folder: u64, name: &OsStr) {
+        self.kept.changed(|listed| *listed == folder, name);
+    }
+
+    /// [`SmbFs::name_changes`], for node `node`.
     fn changes(&mut self, node: u64) {
-        if let Some((folder, _)) = self.paths.place(node) {
-            self.kept.changed(&folder);
+        if let Some((folder, name)) = self.paths.place(node) {
+            self.kept.changed(|listed| *listed == folder, name);
         }
     }
 
@@ -366,7 +383,11 @@ impl Files for SmbFs {
     fn read_link(&mut self, _: Who, node: u64) -> Result<Vec<u8>, Errno> {
         let path = self.path(node)?;
         let data = self.share.reparse_point(&path).map_err(failed)?;
-        Ok(link_target(&data).ok_or(libc::EIO)?.into_bytes())
+        let target = link_target(&data).ok_or(libc::EIO)?.into_bytes();
+        let Some(links) = &self.links else { return Ok(target) };
+        let folder = self.paths.folder(node);
+        let folder = folder.as_ref().map(|(folder, is_sure)| (folder.as_path(), *is_sure));
+        links.text(&target, folder).ok_or(libc::EACCES)
     }
 
     fn make(
@@ -384,7 +405,7 @@ impl Files for SmbFs {
         }
         self.writable()?;
         let path = self.child(folder, name)?;
-        self.kept.changed(&folder);
+        self.name_changes(folder, name);
         self.share.make_directory(&path).map_err(failed)?;
         let found = self.stat(&path)?;
         Ok(self.entry(folder, name, found))
@@ -397,7 +418,7 @@ impl Files for SmbFs {
         let is_link = !is_folder
             && self.kept_file(folder, name).is_none()
             && self.share.stat(&path).map_err(failed)?.is_link();
-        self.kept.changed(&folder);
+        self.name_changes(folder, name);
         let removed = if is_folder {
             self.share.remove_directory(&path)
         } else if is_link {
@@ -422,8 +443,8 @@ impl Files for SmbFs {
         if old == new {
             return Ok(());
         }
-        self.kept.changed(&from.0);
-        self.kept.changed(&to.0);
+        self.name_changes(from.0, from.1);
+        self.name_changes(to.0, to.1);
         self.share.rename(&old, &new, replace).map_err(failed)?;
         self.paths.moved(from, to);
         Ok(())
@@ -465,7 +486,7 @@ impl Files for SmbFs {
         // Made without write bits, as `install -m 444` makes one: the
         // server marks it read-only.
         let read_only = mode & 0o222 == 0;
-        self.kept.changed(&folder);
+        self.name_changes(folder, name);
         let file = self.share.open(&path, true, disposition, read_only).map_err(failed)?;
         let found = match self.stat(&path) {
             Ok(found) => found,

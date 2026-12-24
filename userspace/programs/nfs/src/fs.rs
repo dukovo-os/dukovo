@@ -13,8 +13,8 @@
 //!
 //! A listing asks what each name is, and keeps that for a moment, for the
 //! person who listed, so that the looks that follow ask the server nothing.
-//! Any change drops all that is kept: it may alter the attributes of files
-//! and folders that several listings hold.
+//! A change drops what is kept of the name it was made to, and all that is
+//! kept if the file has, or may have, other names.
 //!
 //! Each file the kernel opens is opened on the server, by an open-owner
 //! of its own, and closed when the kernel releases it; an open the server
@@ -29,13 +29,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use folder_server::{
-    Changes, FileAttr, FileType, Files, Kept, Listed, Made, ROOT, Space, TimeOrNow, Who,
+    Changes, FileAttr, FileType, Files, Kept, Links, Listed, Made, ROOT, Space, TimeOrNow, Who,
 };
 use libc::c_int;
 use nfsd::nfs::{Attrs, kind, op};
@@ -44,6 +45,7 @@ use nfsd::xdr::{self, Reader, Writer};
 use crate::attrs::{self, Attr, Set, When};
 use crate::client::{Client, Fail, Ops, Results, lost_state};
 use crate::ids::Ids;
+use crate::options::Target;
 use crate::rpc::Cred;
 
 /// Where node numbers of files whose own are taken start.
@@ -72,12 +74,19 @@ const LISTED_MAX: usize = 1 << 20;
 /// The size of a block as statfs gives it.
 const BLOCK: u64 = 4096;
 
+/// The most folders one is in, of what a server says: more than any path
+/// has names, and an end where each is in the other.
+const DEPTH_MAX: usize = 4096;
+
 /// A file the kernel holds: its filehandle, how many times the kernel
-/// was given it, and the folder and name it was last looked up as.
+/// was given it, the folder and name it was last given as, and whether it
+/// was given as another before, which a link has, or a folder that was
+/// moved.
 struct Node {
     fh: Vec<u8>,
     lookups: u64,
     place: Option<(u64, OsString)>,
+    has_moved: bool,
 }
 
 /// The nodes the kernel holds, by number and by filehandle.
@@ -91,7 +100,7 @@ impl Nodes {
     /// The root's alone, the folder of `fh`.
     fn new(fh: &[u8]) -> Nodes {
         let mut nodes = HashMap::new();
-        nodes.insert(ROOT, Node { fh: fh.to_vec(), lookups: 1, place: None });
+        nodes.insert(ROOT, Node { fh: fh.to_vec(), lookups: 1, place: None, has_moved: false });
         let mut by_fh = HashMap::new();
         by_fh.insert(fh.to_vec(), ROOT);
         Nodes { nodes, by_fh, next: OTHERS }
@@ -102,12 +111,35 @@ impl Nodes {
         self.nodes.get(&ino).map(|node| node.fh.clone()).ok_or(libc::ESTALE)
     }
 
-    /// The node number of `fh`, given to the kernel once more: the
-    /// server's number for it, `fileid`, if no other node has it.
-    fn give(&mut self, fh: &[u8], fileid: u64) -> u64 {
+    /// The path from the root on of the folder node `ino` is in, and
+    /// whether both were given to the kernel as nothing else. None for the
+    /// root, and for what is in a folder the kernel let go of.
+    fn folder(&self, ino: u64) -> Option<(PathBuf, bool)> {
+        let (mut names, mut is_sure) = (Vec::new(), true);
+        let mut at = ino;
+        while at != ROOT && names.len() < DEPTH_MAX {
+            let node = self.nodes.get(&at)?;
+            let (folder, name) = node.place.as_ref()?;
+            is_sure &= !node.has_moved;
+            names.push(name);
+            at = *folder;
+        }
+        (at == ROOT && ino != ROOT).then(|| (names.into_iter().skip(1).rev().collect(), is_sure))
+    }
+
+    /// The node number of `fh`, given to the kernel once more, as `name` in
+    /// `folder`: the server's number for it, `fileid`, if no other node has
+    /// it.
+    fn give(&mut self, fh: &[u8], fileid: u64, folder: u64, name: &OsStr) -> u64 {
         if let Some(&ino) = self.by_fh.get(fh) {
             if let Some(node) = self.nodes.get_mut(&ino) {
                 node.lookups += 1;
+                let is_there =
+                    node.place.as_ref().is_some_and(|(at, its)| *at == folder && its == name);
+                if !is_there {
+                    node.has_moved = true;
+                    node.place = Some((folder, name.to_owned()));
+                }
             }
             return ino;
         }
@@ -119,9 +151,20 @@ impl Nodes {
             ino = self.next;
             self.next = self.next.wrapping_add(1).max(OTHERS);
         }
-        self.nodes.insert(ino, Node { fh: fh.to_vec(), lookups: 1, place: None });
+        let place = Some((folder, name.to_owned()));
+        self.nodes.insert(ino, Node { fh: fh.to_vec(), lookups: 1, place, has_moved: false });
         self.by_fh.insert(fh.to_vec(), ino);
         ino
+    }
+
+    /// What was at `from`, a folder and a name in it, is at `to` now.
+    fn moved(&mut self, from: (u64, &OsStr), to: (u64, &OsStr)) {
+        for node in self.nodes.values_mut() {
+            if node.place.as_ref().is_some_and(|(folder, name)| (*folder, name.as_ref()) == from) {
+                node.has_moved = true;
+                node.place = Some((to.0, to.1.to_owned()));
+            }
+        }
     }
 
     /// The kernel lets go of `count` of node `ino`'s lookups; the node
@@ -175,6 +218,8 @@ pub struct NfsFs {
     /// What listings said: each name's filehandle and attributes.
     listed: Kept<Listing, (Vec<u8>, Attr)>,
     next_handle: u64,
+    /// Where links may lead; anywhere if none.
+    links: Option<Links>,
     read_only: bool,
     keeps: Duration,
     /// The lease is renewed until this is dropped.
@@ -325,9 +370,20 @@ impl NfsFs {
             closing: Vec::new(),
             listed: Kept::new(keeps),
             next_handle: 1,
+            links: None,
             read_only,
             keeps,
         }
+    }
+
+    /// Has links lead to files of this folder alone, which is seen at
+    /// `path` and is `target`'s: for whoever does not trust the server with
+    /// the rest.
+    #[must_use]
+    pub fn seen_at(self, path: PathBuf, target: &Target) -> NfsFs {
+        let mut top = PathBuf::from("/");
+        top.extend(&target.names);
+        NfsFs { links: Some(Links::new(path, Some(top))), ..self }
     }
 
     pub(crate) fn client(&self) -> MutexGuard<'_, Client> {
@@ -360,11 +416,28 @@ impl NfsFs {
         self.settle();
     }
 
-    /// Begins a call that changes files: what listings said may not hold
-    /// after it.
-    fn changing(&mut self) {
-        self.listed.clear();
-        self.begin();
+    /// Lets go of what listings said of `name` in `folder`, which a call
+    /// makes, changes or removes, and of the folder's times. A listing has
+    /// what a file was when it was listed, so if it may have other names,
+    /// all listings go.
+    fn name_changes(&mut self, folder: u64, name: &OsStr) {
+        let was = self.listed.changed(|(listed, ..)| *listed == folder, name);
+        if was.is_none_or(|(_, a)| a.nlink > 1 && a.kind != kind::DIR) {
+            self.listed.clear();
+        } else if let Some((above, name)) =
+            self.nodes.nodes.get(&folder).and_then(|node| node.place.as_ref())
+        {
+            self.listed.changed(|(listed, ..)| listed == above, name);
+        }
+    }
+
+    /// [`NfsFs::name_changes`], for the file of `fh`.
+    fn file_changes(&mut self, fh: &[u8]) {
+        let node = self.nodes.by_fh.get(fh).and_then(|ino| self.nodes.nodes.get(ino));
+        match node.and_then(|node| node.place.clone()) {
+            Some((folder, name)) => self.name_changes(folder, &name),
+            None => self.listed.clear(),
+        }
     }
 
     /// Commits and closes the files the kernel closed while the server could
@@ -384,23 +457,61 @@ impl NfsFs {
         self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::new();
-        ops.putfh(dir);
-        if name == ".." {
-            ops.op(op::LOOKUPP);
-        } else {
-            ops.op(op::LOOKUP).opaque(name.as_bytes());
-        }
+        ops.putfh(dir).op(op::LOOKUP).opaque(name.as_bytes());
         ops.op(op::GETFH);
         getattr(&mut ops, attrs::FILE);
         let results = self.run(&cred, &ops)?;
         (|| -> Result<_, Fail> {
             let mut walk = results.walk();
             walk.next(op::PUTFH)?;
-            walk.next(if name == ".." { op::LOOKUPP } else { op::LOOKUP })?;
+            walk.next(op::LOOKUP)?;
             let fh = walk.next(op::GETFH)?.opaque(128)?.to_vec();
             Ok((fh, attrs::decode(walk.next(op::GETATTR)?)?))
         })()
         .map_err(|fail| fail.errno())
+    }
+
+    /// Gives the file of `fh` the name `to` and takes `from` away, in one
+    /// COMPOUND: names in the folders of the filehandles beside them.
+    fn rename_file(
+        &mut self,
+        who: Who,
+        fh: &[u8],
+        (from_dir, from): (&[u8], (u64, &OsStr)),
+        (to_dir, to): (&[u8], (u64, &OsStr)),
+    ) -> Result<(), c_int> {
+        self.name_changes(from.0, from.1);
+        self.name_changes(to.0, to.1);
+        self.begin();
+        let cred = self.cred(who);
+        let mut ops = Ops::kept();
+        ops.putfh(fh).op(op::SAVEFH);
+        ops.putfh(to_dir).op(op::LINK).opaque(to.1.as_bytes());
+        ops.putfh(from_dir).op(op::REMOVE).opaque(from.1.as_bytes());
+        let results = self.run(&cred, &ops)?;
+        let mut walk = results.walk();
+        let linked = (|| -> Result<(), Fail> {
+            walk.next(op::PUTFH)?;
+            walk.next(op::SAVEFH)?;
+            walk.next(op::PUTFH)?;
+            // change_info4.
+            let r = walk.next(op::LINK)?;
+            r.bool()?;
+            r.u64()?;
+            r.u64()?;
+            Ok(())
+        })();
+        linked.map_err(|fail| fail.errno())?;
+        let removed = (|| -> Result<(), Fail> {
+            walk.next(op::PUTFH)?;
+            walk.next(op::REMOVE).map(drop)
+        })();
+        let Err(fail) = removed else { return Ok(()) };
+        // The old name stays, so the new one goes again.
+        let mut ops = Ops::kept();
+        ops.putfh(to_dir).op(op::REMOVE).opaque(to.1.as_bytes());
+        let _ = self.run(&cred, &ops);
+        Err(fail.errno())
     }
 
     /// Node `ino`'s attributes, as the kernel is given them.
@@ -426,10 +537,10 @@ impl NfsFs {
         }
     }
 
-    /// The file of `fh`, found with attributes `a`: its node, given to
-    /// the kernel, and attributes.
-    fn found(&mut self, fh: &[u8], a: &Attr) -> FileAttr {
-        let ino = self.nodes.give(fh, a.fileid);
+    /// The file of `fh`, found with attributes `a` as `name` in `folder`:
+    /// its node, given to the kernel, and attributes.
+    fn found(&mut self, fh: &[u8], a: &Attr, folder: u64, name: &OsStr) -> FileAttr {
+        let ino = self.nodes.give(fh, a.fileid, folder, name);
         self.attr(ino, a)
     }
 
@@ -619,11 +730,7 @@ impl Files for NfsFs {
             Some(listed) => listed.clone(),
             None => self.ask_name(who, &dir, name)?,
         };
-        let found = self.found(&fh, &a);
-        if let Some(node) = self.nodes.nodes.get_mut(&found.ino) {
-            node.place = Some((folder, name.to_owned()));
-        }
-        Ok(found)
+        Ok(self.found(&fh, &a, folder, name))
     }
 
     fn forget(&mut self, node: u64, count: u64) {
@@ -658,7 +765,8 @@ impl Files for NfsFs {
     fn set(&mut self, who: Who, node: u64, changes: &Changes) -> Result<FileAttr, c_int> {
         self.writable()?;
         let fh = self.nodes.fh(node)?;
-        self.changing();
+        self.file_changes(&fh);
+        self.begin();
         let cred = self.cred(who);
         let set = Set {
             size: changes.size,
@@ -703,7 +811,11 @@ impl Files for NfsFs {
             walk.next(op::PUTFH)?;
             Ok(walk.next(op::READLINK)?.opaque(4096)?.to_vec())
         })();
-        target.map_err(|fail| fail.errno())
+        let target = target.map_err(|fail| fail.errno())?;
+        let Some(links) = &self.links else { return Ok(target) };
+        let folder = self.nodes.folder(node);
+        let folder = folder.as_ref().map(|(folder, is_sure)| (folder.as_path(), *is_sure));
+        links.text(&target, folder).ok_or(libc::EACCES)
     }
 
     fn make(
@@ -716,7 +828,8 @@ impl Files for NfsFs {
     ) -> Result<FileAttr, c_int> {
         self.writable()?;
         let dir = self.nodes.fh(folder)?;
-        self.changing();
+        self.name_changes(folder, name);
+        self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::kept();
         ops.putfh(&dir);
@@ -756,14 +869,15 @@ impl Files for NfsFs {
             Ok((fh, attrs::decode(walk.next(op::GETATTR)?)?))
         })()
         .map_err(|fail| fail.errno())?;
-        Ok(self.found(&fh, &a))
+        Ok(self.found(&fh, &a, folder, name))
     }
 
     /// REMOVE takes a file and an empty folder alike.
     fn remove(&mut self, who: Who, folder: u64, name: &OsStr, _: bool) -> Result<(), c_int> {
         self.writable()?;
         let dir = self.nodes.fh(folder)?;
-        self.changing();
+        self.name_changes(folder, name);
+        self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::kept();
         ops.putfh(&dir).op(op::REMOVE).opaque(name.as_bytes());
@@ -773,6 +887,12 @@ impl Files for NfsFs {
         walk.next(op::REMOVE).map(drop).map_err(|fail| fail.errno())
     }
 
+    /// NFS 4's RENAME replaces what is there. To leave it, a file gets the
+    /// new name beside its old one, which fails if there is such a name, and
+    /// then loses the old one. Where there are no second names, and for a
+    /// folder, which has one alone, it is looked whether the new one is free:
+    /// what another client makes there in between is replaced, of folders
+    /// only an empty one.
     fn rename(
         &mut self,
         who: Who,
@@ -780,14 +900,34 @@ impl Files for NfsFs {
         to: (u64, &OsStr),
         replace: bool,
     ) -> Result<(), c_int> {
-        // NFS 4's RENAME replaces what is there, and no step of it both
-        // looks and renames.
-        if !replace {
-            return Err(libc::EINVAL);
-        }
         self.writable()?;
         let (from_dir, to_dir) = (self.nodes.fh(from.0)?, self.nodes.fh(to.0)?);
-        self.changing();
+        if !replace {
+            let (fh, a) = match self.listed.find(&(from.0, who.uid, who.gid), from.1) {
+                Some(listed) => listed.clone(),
+                None => self.ask_name(who, &from_dir, from.1)?,
+            };
+            if a.kind != kind::DIR {
+                match self.rename_file(who, &fh, (&from_dir, from), (&to_dir, to)) {
+                    // A filesystem of the server's without second names.
+                    Err(libc::EPERM | libc::EOPNOTSUPP | libc::EMLINK) => {}
+                    done => {
+                        if done.is_ok() && a.kind != kind::REG {
+                            self.nodes.moved(from, to);
+                        }
+                        return done;
+                    }
+                }
+            }
+            match self.ask_name(who, &to_dir, to.1) {
+                Ok(_) => return Err(libc::EEXIST),
+                Err(libc::ENOENT) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        self.name_changes(from.0, from.1);
+        self.name_changes(to.0, to.1);
+        self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::kept();
         ops.putfh(&from_dir).op(op::SAVEFH);
@@ -801,13 +941,16 @@ impl Files for NfsFs {
             walk.next(op::RENAME)?;
             Ok(())
         })();
-        done.map_err(|fail| fail.errno())
+        done.map_err(|fail| fail.errno())?;
+        self.nodes.moved(from, to);
+        Ok(())
     }
 
     fn link(&mut self, who: Who, node: u64, folder: u64, name: &OsStr) -> Result<FileAttr, c_int> {
         self.writable()?;
         let (fh, dir) = (self.nodes.fh(node)?, self.nodes.fh(folder)?);
-        self.changing();
+        self.listed.clear();
+        self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::kept();
         ops.putfh(&fh).op(op::SAVEFH);
@@ -829,7 +972,7 @@ impl Files for NfsFs {
             Ok(attrs::decode(walk.next(op::GETATTR)?)?)
         })()
         .map_err(|fail| fail.errno())?;
-        Ok(self.found(&fh, &a))
+        Ok(self.found(&fh, &a, folder, name))
     }
 
     fn open(&mut self, who: Who, node: u64, flags: i32) -> Result<u64, c_int> {
@@ -874,7 +1017,8 @@ impl Files for NfsFs {
     ) -> Result<(FileAttr, u64), c_int> {
         self.writable()?;
         let dir = self.nodes.fh(folder)?;
-        self.changing();
+        self.name_changes(folder, name);
+        self.begin();
         let cred = self.cred(who);
         let access = access_of(flags) | WRITE;
         let handle = self.handle();
@@ -919,7 +1063,7 @@ impl Files for NfsFs {
             unstable: Unstable::default(),
         };
         self.files.insert(handle, open);
-        Ok((self.found(&fh, &a), handle))
+        Ok((self.found(&fh, &a, folder, name), handle))
     }
 
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, c_int> {
@@ -949,7 +1093,9 @@ impl Files for NfsFs {
     }
 
     fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, c_int> {
-        self.changing();
+        let fh = self.files.get(&handle).ok_or(libc::EBADF)?.fh.clone();
+        self.file_changes(&fh);
+        self.begin();
         let mut done = 0;
         while done < data.len() {
             let at = offset + done as u64;

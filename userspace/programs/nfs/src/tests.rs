@@ -135,8 +135,6 @@ fn folders_names_and_links() {
     let hard = fs.link(who, file.ino, ROOT, name("hard")).unwrap();
     assert_eq!((hard.ino, hard.nlink), (file.ino, 2));
 
-    let kept = fs.rename(who, (folder.ino, name("a")), (ROOT, name("b")), false);
-    assert_eq!(kept.err(), Some(libc::EINVAL), "NFS cannot rename without replacing");
     fs.rename(who, (folder.ino, name("a")), (ROOT, name("b")), true).unwrap();
     assert_eq!(fs::read(dir.join("b")).unwrap(), b"track");
     // The node is the file's still, by its handle.
@@ -163,6 +161,58 @@ fn folders_names_and_links() {
     fs.forget(full.ino, 1);
     fs.remove(who, ROOT, name("album"), true).unwrap();
     assert!(!dir.join("album").exists());
+}
+
+#[test]
+fn a_name_that_is_taken_is_not_replaced_unless_asked() {
+    let Mounted { mut fs, dir, who } = mounted("taken");
+    let a = put(&mut fs, "a", b"a");
+    put(&mut fs, "b", b"b");
+    for folder in ["c", "d"] {
+        fs.make(who, ROOT, name(folder), Made::Folder, 0o755).unwrap();
+    }
+    fs.make(who, ROOT, name("l"), Made::Link(name("b")), 0o777).unwrap();
+    for (from, to) in [("a", "b"), ("a", "c"), ("c", "d"), ("c", "b"), ("l", "b"), ("a", "a")] {
+        let done = fs.rename(who, (ROOT, name(from)), (ROOT, name(to)), false);
+        assert_eq!(done, Err(libc::EEXIST), "{from} to {to}");
+    }
+    assert_eq!(fs::read(dir.join("b")).unwrap(), b"b");
+    for (from, to) in [("a", "a2"), ("c", "c2"), ("l", "l2")] {
+        fs.rename(who, (ROOT, name(from)), (ROOT, name(to)), false).unwrap();
+        assert!(dir.join(from).symlink_metadata().is_err(), "{from}");
+    }
+    assert!(dir.join("c2").is_dir());
+    assert_eq!(fs::read_link(dir.join("l2")).unwrap(), PathBuf::from("b"));
+    let moved = fs.look_up(who, ROOT, name("a2")).unwrap();
+    assert_eq!((moved.ino, moved.nlink), (a, 1));
+    let gone = fs.rename(who, (ROOT, name("a")), (ROOT, name("a3")), false);
+    assert_eq!(gone, Err(libc::ENOENT));
+}
+
+#[test]
+fn a_link_that_leads_out_of_the_folder_is_not_told() {
+    let Mounted { fs, who, .. } = mounted("out");
+    let target = Target::parse("127.0.0.1:/Music").unwrap();
+    let mut fs = fs.seen_at("/network/nas:/Music".into(), &target);
+    let album = fs.make(who, ROOT, name("album"), Made::Folder, 0o755).unwrap().ino;
+    let told = |fs: &mut NfsFs, target: &str| {
+        fs.make(who, album, name("l"), Made::Link(name(target)), 0o777).unwrap();
+        let link = fs.look_up(who, album, name("l")).unwrap().ino;
+        let text = fs.read_link(who, link).map(|text| String::from_utf8(text).unwrap());
+        fs.remove(who, album, name("l"), false).unwrap();
+        fs.forget(link, 2);
+        text
+    };
+    assert_eq!(told(&mut fs, "../b").as_deref(), Ok("../b"));
+    assert_eq!(told(&mut fs, "/Music/b").as_deref(), Ok("../b"));
+    assert_eq!(told(&mut fs, "/etc/passwd"), Err(libc::EACCES));
+    assert_eq!(told(&mut fs, "../../../home/dana/notes"), Err(libc::EACCES));
+    // Who came by the old path would climb out from the new one.
+    fs.make(who, ROOT, name("deep"), Made::Folder, 0o755).unwrap();
+    let deep = fs.look_up(who, ROOT, name("deep")).unwrap().ino;
+    fs.rename(who, (ROOT, name("album")), (deep, name("album")), true).unwrap();
+    let text = told(&mut fs, "../../b");
+    assert_eq!(text.as_deref(), Ok("/network/nas:/Music/b"));
 }
 
 #[test]
@@ -198,6 +248,22 @@ fn a_listing_answers_the_looks_that_follow_it() {
     let other = Who { uid: who.uid + 1, ..who };
     fs.look_up(other, ROOT, name("a")).unwrap();
     assert_eq!(fs.client().sequence(), asked + 2);
+}
+
+#[test]
+fn a_folder_that_was_listed_is_emptied_without_asking_what_each_file_is() {
+    let Mounted { mut fs, who, .. } = mounted("emptied");
+    let files: Vec<String> = (0..20).map(|number| format!("f{number}")).collect();
+    for file in &files {
+        put(&mut fs, file, b"");
+    }
+    fs.list(who, ROOT).unwrap();
+    let asked = fs.client().sequence();
+    for file in &files {
+        fs.look_up(who, ROOT, name(file)).unwrap();
+        fs.remove(who, ROOT, name(file), false).unwrap();
+    }
+    assert_eq!(fs.client().sequence(), asked + files.len() as u32);
 }
 
 #[test]

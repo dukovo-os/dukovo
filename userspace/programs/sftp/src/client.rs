@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::ops::Range;
+use std::time::Instant;
 
 use folder_server::Errno;
 
@@ -31,6 +32,13 @@ const PART_MAX: u64 = 255 << 10;
 
 /// How many parts of a read or write are on the way at the most.
 const PARTS_AT_ONCE: usize = 64;
+
+/// What leads to a server's SFTP subsystem.
+pub trait Stream: Read + Write + Send {
+    /// Has what is read and written from here on fail with `TimedOut` once
+    /// it is `until`, whatever has come by then.
+    fn give_up_at(&mut self, until: Instant);
+}
 
 /// A connection to an SFTP server.
 pub struct Client<S> {
@@ -75,19 +83,17 @@ fn part_of(limit: u64) -> u32 {
     if limit == 0 { PART } else { limit.clamp(PART_MIN, PART_MAX) as u32 }
 }
 
-impl<S: Read + Write> Client<S> {
+impl<S: Stream> Client<S> {
     /// Opens the conversation with the server at the other end of `stream`,
-    /// which leads to its SFTP subsystem. The client waits as long as the
-    /// stream does, so the stream has to give up on a server that neither
-    /// answers nor takes what is sent, with `TimedOut` or `WouldBlock`,
-    /// within [`folder_server::ANSWER_MAX`].
+    /// until `until` at the latest.
     ///
     /// # Errors
     ///
     /// `ETIMEDOUT`, `ENOTCONN` when the stream ends or what comes over it is
     /// not SFTP, and `EPROTONOSUPPORT` for a server that does not speak
     /// version 3.
-    pub fn new(stream: S) -> Result<Client<S>, Errno> {
+    pub fn new(mut stream: S, until: Instant) -> Result<Client<S>, Errno> {
+        stream.give_up_at(until);
         let mut client = Client {
             stream,
             last: 0,
@@ -111,6 +117,15 @@ impl<S: Read + Write> Client<S> {
             client.write_part = part_of(limits.write);
         }
         Ok(client)
+    }
+
+    /// Has the requests from here on end by `until`.
+    pub(crate) fn begin(&mut self, until: Instant) {
+        self.stream.give_up_at(until);
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.is_over
     }
 
     pub(crate) fn extensions(&self) -> Extensions {

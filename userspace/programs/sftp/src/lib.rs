@@ -7,8 +7,8 @@
 //! program reads and writes (ADR 1231).
 //!
 //! [`wire`] turns packets into what they say, [`Client`] asks a server over
-//! a stream it is given, and [`SftpFs`] serves a folder of that server as
-//! folder-server's `Files`. SSH, its keys and its passwords are the
+//! a [`Stream`] it is given, and [`SftpFs`] serves a folder of a [`Server`]
+//! as folder-server's `Files`. SSH, its keys and its passwords are the
 //! business of whoever makes the stream, which remote-files(8) does.
 
 #![forbid(unsafe_code)]
@@ -17,8 +17,8 @@ mod client;
 mod fs;
 pub mod wire;
 
-pub use client::Client;
-pub use fs::SftpFs;
+pub use client::{Client, Stream};
+pub use fs::{Server, SftpFs};
 
 #[cfg(test)]
 mod tests;

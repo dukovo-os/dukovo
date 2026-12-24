@@ -18,14 +18,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use folder_server::{Changes, FileType, Files, Made, ROOT, Space, TimeOrNow, Who};
+use folder_server::{ANSWER_MAX, Changes, FileType, Files, Made, ROOT, Space, TimeOrNow, Who};
 
 use crate::wire::{
     Attrs, Bad, Extensions, Limits, Reader, Reply, Statvfs, Writer, kind, open, status,
 };
-use crate::{Client, SftpFs};
+use crate::{Client, Server, SftpFs, Stream};
 
 const DANA: Who = Who { uid: 4711, gid: 4712 };
 
@@ -51,7 +51,9 @@ struct How {
     garbage: Option<Vec<u8>>,
     /// No answer comes any more.
     is_silent: bool,
-    /// The connection ends at the next request.
+    /// The connection ends at the next request, unanswered.
+    drops: bool,
+    /// The connection ends at every request, and no new one is taken.
     is_gone: bool,
     /// Every file but the home folder is said to be this account's.
     owner: Option<u32>,
@@ -78,6 +80,60 @@ struct Served {
     last: u32,
 }
 
+/// The client's end of the socket pair.
+struct Line(UnixStream);
+
+impl Read for Line {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.read(bytes)
+    }
+}
+
+impl Write for Line {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Stream for Line {
+    fn give_up_at(&mut self, until: Instant) {
+        let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+        #[allow(clippy::disallowed_methods, reason = "the tests run on Linux, where it works")]
+        self.0.set_read_timeout(Some(left)).unwrap();
+    }
+}
+
+/// The way to a test's server: each connection is one of its own.
+struct Way {
+    home: PathBuf,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Server for Way {
+    type Stream = Line;
+
+    fn connect(&mut self, _: Instant) -> Result<Line, i32> {
+        if self.shared.lock().unwrap().how.is_gone {
+            return Err(libc::ECONNREFUSED);
+        }
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let served = Served {
+            home: self.home.clone(),
+            shared: self.shared.clone(),
+            files: HashMap::new(),
+            folders: HashMap::new(),
+            paths: HashMap::new(),
+            last: 0,
+        };
+        thread::spawn(move || served.run(theirs));
+        Ok(Line(ours))
+    }
+}
+
 /// The folder a test is served from, removed with it.
 struct Home {
     path: PathBuf,
@@ -101,35 +157,12 @@ impl Home {
         Home { path: fs::canonicalize(path).unwrap(), shared }
     }
 
-    /// Starts a server and gives the stream to it, which gives up after
-    /// `patience`.
-    fn connect(&self, patience: Duration) -> UnixStream {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        #[allow(clippy::disallowed_methods, reason = "the tests run on Linux, where it works")]
-        ours.set_read_timeout(Some(patience)).unwrap();
-        let served = Served {
-            home: self.path.clone(),
-            shared: self.shared.clone(),
-            files: HashMap::new(),
-            folders: HashMap::new(),
-            paths: HashMap::new(),
-            last: 0,
-        };
-        thread::spawn(move || served.run(theirs));
-        ours
+    fn way(&self) -> Way {
+        Way { home: self.path.clone(), shared: self.shared.clone() }
     }
 
-    fn client(&self) -> Result<Client<UnixStream>, i32> {
-        Client::new(self.connect(Duration::from_secs(10)))
-    }
-
-    fn folder(&self) -> SftpFs<UnixStream> {
-        self.folder_with(Duration::from_secs(10))
-    }
-
-    fn folder_with(&self, patience: Duration) -> SftpFs<UnixStream> {
-        let client = Client::new(self.connect(patience)).unwrap();
-        SftpFs::new(client, "top".into(), DANA, Duration::from_secs(60)).unwrap()
+    fn folder(&self) -> SftpFs<Way> {
+        SftpFs::new(self.way(), "top".into(), DANA, Duration::from_secs(60)).unwrap()
     }
 
     fn how(&self) -> MutexGuard<'_, Shared> {
@@ -182,7 +215,7 @@ impl Served {
             }
             let number = reader.u32().unwrap();
             let mut answer = self.answer(asked, number, reader);
-            let (is_gone, is_silent, batch) = {
+            let (is_over, is_silent, batch) = {
                 let mut shared = self.shared.lock().unwrap();
                 if let Some(mut garbage) = shared.how.garbage.take() {
                     if let Some(at) = garbage.windows(4).position(|bytes| bytes == NUMBER) {
@@ -190,10 +223,11 @@ impl Served {
                     }
                     answer = garbage;
                 }
-                let how = &shared.how;
-                (how.is_gone, how.is_silent, how.batch)
+                let how = &mut shared.how;
+                let drops = std::mem::take(&mut how.drops);
+                (drops || how.is_gone, how.is_silent, how.batch)
             };
-            if is_gone {
+            if is_over {
                 return;
             }
             if is_silent {
@@ -390,11 +424,7 @@ impl Served {
         let mut options = OpenOptions::new();
         options.read(flags & open::READ != 0).write(flags & open::WRITE != 0).mode(mode);
         let mut custom = if makes { libc::O_CREAT } else { 0 };
-        for (flag, its) in [
-            (open::EXCL, libc::O_EXCL),
-            (open::TRUNC, libc::O_TRUNC),
-            (open::APPEND, libc::O_APPEND),
-        ] {
+        for (flag, its) in [(open::EXCL, libc::O_EXCL), (open::TRUNC, libc::O_TRUNC)] {
             if flags & flag != 0 {
                 custom |= its;
             }
@@ -524,11 +554,11 @@ fn name(name: &str) -> &OsStr {
 }
 
 /// The number of `file` in the folder's root.
-fn node(files: &mut SftpFs<UnixStream>, file: &str) -> u64 {
+fn node(files: &mut SftpFs<Way>, file: &str) -> u64 {
     files.look_up(DANA, ROOT, name(file)).unwrap().ino
 }
 
-fn open_file(files: &mut SftpFs<UnixStream>, file: &str, flags: i32) -> u64 {
+fn open_file(files: &mut SftpFs<Way>, file: &str, flags: i32) -> u64 {
     let node = node(files, file);
     files.open(DANA, node, flags).unwrap()
 }
@@ -759,6 +789,41 @@ fn links_are_links_and_no_fifo_is_made() {
 }
 
 #[test]
+fn a_link_that_leads_out_of_the_folder_is_not_told() {
+    let home = Home::new(How::default());
+    let mut files = home.folder().seen_at("/network/nas:/top".into());
+    let music = files.make(DANA, ROOT, name("music"), Made::Folder, 0o755).unwrap().ino;
+    let inside = home.on_disk("photos/a").into_os_string().into_string().unwrap();
+    for (link, target, expected) in [
+        ("near", "../f", Ok("../f")),
+        ("absolute", inside.as_str(), Ok("../photos/a")),
+        ("out", "../../../../home/dana/notes", Err(libc::EACCES)),
+        ("root", "/etc/passwd", Err(libc::EACCES)),
+    ] {
+        let made = files.make(DANA, music, name(link), Made::Link(name(target)), 0o777).unwrap();
+        let text = files.read_link(DANA, made.ino).map(|text| String::from_utf8(text).unwrap());
+        assert_eq!(text.as_deref().map_err(|error| *error), expected, "{link}");
+    }
+}
+
+#[test]
+fn a_folder_that_was_listed_is_emptied_without_asking_what_each_file_is() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    let all: Vec<String> = (0..20).map(|number| format!("f{number}")).collect();
+    for file in &all {
+        home.put(file, b"");
+    }
+    assert_eq!(files.list(DANA, ROOT).unwrap().len(), all.len());
+    home.asked();
+    for file in &all {
+        files.look_up(DANA, ROOT, name(file)).unwrap();
+        files.remove(DANA, ROOT, name(file), false).unwrap();
+    }
+    assert_eq!(home.asked(), vec![kind::REMOVE; all.len()]);
+}
+
+#[test]
 fn another_name_for_a_file_is_made_only_where_the_server_can() {
     let home = Home::new(How::default());
     let mut files = home.folder();
@@ -837,14 +902,14 @@ fn size_mode_and_times_are_set_and_owners_are_not() {
 }
 
 #[test]
-fn a_file_is_cut_off_or_written_at_its_end_as_it_is_opened() {
+fn a_file_is_cut_off_as_it_is_opened_and_written_where_the_kernel_says() {
     let home = Home::new(How::default());
     let mut files = home.folder();
     home.put("f", b"old");
     let handle = open_file(&mut files, "f", libc::O_WRONLY | libc::O_APPEND);
-    // The server knows better than this offset where the end is.
-    files.write(handle, 0, b"er").unwrap();
-    assert_eq!(home.data("f"), b"older");
+    files.write(handle, 0, b"O").unwrap();
+    files.write(handle, 3, b"er").unwrap();
+    assert_eq!(home.data("f"), b"Older");
     open_file(&mut files, "f", libc::O_WRONLY | libc::O_TRUNC);
     assert!(home.data("f").is_empty());
 }
@@ -870,12 +935,10 @@ fn the_folder_is_one_that_is_there_from_the_home_folder_on() {
     let home = Home::new(How::default());
     home.put("f", b"");
     for (top, error) in [("top/f", libc::ENOTDIR), ("none", libc::ENOENT)] {
-        let client = home.client().unwrap();
-        let folder = SftpFs::new(client, top.into(), DANA, Duration::ZERO);
+        let folder = SftpFs::new(home.way(), top.into(), DANA, Duration::ZERO);
         assert_eq!(folder.err(), Some(error), "{top}");
     }
-    let client = home.client().unwrap();
-    let mut files = SftpFs::new(client, PathBuf::new(), DANA, Duration::ZERO).unwrap();
+    let mut files = SftpFs::new(home.way(), PathBuf::new(), DANA, Duration::ZERO).unwrap();
     assert_eq!(files.list(DANA, ROOT).unwrap()[0].name, "top");
 }
 
@@ -895,15 +958,19 @@ fn what_is_open_is_closed_at_the_end() {
 /// this ends the connection.
 fn ends_the_connection(garbage: &[u8]) {
     let home = Home::new(How::default());
-    let mut files = home.folder();
     home.put("f", b"12");
-    let handle = open_file(&mut files, "f", libc::O_RDONLY);
+    let mut client = Client::new(home.way().connect(Instant::now()).unwrap(), soon()).unwrap();
+    let file = home.on_disk("f");
+    let handle = client.open(file.as_os_str().as_bytes(), open::READ, Attrs::default()).unwrap();
     home.how().how.garbage = Some(garbage.to_vec());
-    assert_eq!(files.read(handle, 0, 2), Err(libc::ENOTCONN), "{garbage:?}");
+    assert_eq!(client.read(&handle, 0, 2), Err(libc::ENOTCONN), "{garbage:?}");
     home.asked();
-    assert_eq!(files.look_up(DANA, ROOT, name("f")), Err(libc::ENOTCONN));
-    files.end();
+    assert_eq!(client.fstat(&handle), Err(libc::ENOTCONN));
     assert!(home.asked().is_empty());
+}
+
+fn soon() -> Instant {
+    Instant::now() + ANSWER_MAX
 }
 
 #[test]
@@ -923,36 +990,86 @@ fn what_is_no_answer_ends_the_connection() {
 }
 
 #[test]
-fn a_server_that_does_not_answer_is_waited_for_once() {
-    let home = Home::new(How::default());
-    let mut files = home.folder_with(Duration::from_millis(200));
-    home.put("f", b"");
-    open_file(&mut files, "f", libc::O_RDONLY);
-    home.how().how.is_silent = true;
-    assert_eq!(files.list(DANA, ROOT), Err(libc::ETIMEDOUT));
-    assert_eq!(files.list(DANA, ROOT), Err(libc::ENOTCONN));
-    home.asked();
-    files.end();
-    assert!(home.asked().is_empty());
-}
-
-#[test]
-fn a_server_that_is_gone_fails_every_call() {
+fn a_server_that_does_not_answer_ends_a_call_in_time() {
     let home = Home::new(How::default());
     let mut files = home.folder();
     home.put("f", b"");
     open_file(&mut files, "f", libc::O_RDONLY);
+    files.answer_max = Duration::from_millis(200);
+    home.how().how.is_silent = true;
+    let start = Instant::now();
+    assert_eq!(files.list(DANA, ROOT), Err(libc::ETIMEDOUT));
+    assert_eq!(files.make(DANA, ROOT, name("d"), Made::Folder, 0o700), Err(libc::ETIMEDOUT));
+    files.end();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_server_that_is_gone_fails_every_call_until_it_is_back() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.put("f", b"12");
+    let handle = open_file(&mut files, "f", libc::O_RDONLY);
     home.how().how.is_gone = true;
     for _ in 0..2 {
-        assert_eq!(files.list(DANA, ROOT), Err(libc::ENOTCONN));
+        assert_eq!(files.list(DANA, ROOT), Err(libc::ECONNREFUSED));
+        assert_eq!(files.read(handle, 0, 2), Err(libc::ECONNREFUSED));
     }
+    home.how().how.is_gone = false;
+    assert_eq!(files.read(handle, 0, 2), Ok(b"12".to_vec()));
     files.end();
+}
+
+#[test]
+fn a_lost_connection_is_made_again_with_the_open_files() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.put("f", b"12");
+    home.put("g", b"");
+    let read = open_file(&mut files, "f", libc::O_RDONLY);
+    let written = open_file(&mut files, "g", libc::O_WRONLY | libc::O_TRUNC);
+    home.how().how.drops = true;
+    assert_eq!(files.write(written, 0, b"ab"), Ok(2));
+    // The other file is opened again when it is used, and only once.
+    assert_eq!(files.read(read, 0, 2), Ok(b"12".to_vec()));
+    home.asked();
+    assert_eq!(files.read(read, 1, 1), Ok(b"2".to_vec()));
+    assert_eq!(home.asked(), [kind::READ]);
+    assert_eq!(files.write(written, 2, b"c"), Ok(1));
+    assert_eq!(home.data("g"), b"abc");
+    // A file of a connection that is gone is not closed on another.
+    home.how().how.drops = true;
+    files.list(DANA, ROOT).unwrap();
+    home.asked();
+    assert_eq!(files.close(read), Ok(()));
+    assert!(home.asked().is_empty());
+    // One that is gone meanwhile says so, and the others go on.
+    fs::remove_file(home.on_disk("g")).unwrap();
+    assert_eq!(files.write(written, 0, b"x"), Err(libc::ESTALE));
+    assert!(files.list(DANA, ROOT).is_ok());
+}
+
+#[test]
+fn what_may_not_be_done_twice_is_not_sent_twice() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.how().how.drops = true;
+    let made = files.make(DANA, ROOT, name("d"), Made::Folder, 0o700);
+    assert_eq!(made, Err(libc::ENOTCONN));
+    assert!(home.on_disk("d").is_dir());
+    // After a while without an answer, a look finds out first.
+    files.stale_after = Duration::ZERO;
+    home.how().how.drops = true;
+    assert!(files.make(DANA, ROOT, name("e"), Made::Folder, 0o700).is_ok());
+    home.how().how.drops = true;
+    assert_eq!(files.remove(DANA, ROOT, name("e"), true), Ok(()));
 }
 
 #[test]
 fn a_server_of_another_version_is_not_spoken_to() {
     let home = Home::new(How { version: Some(2), ..How::default() });
-    assert_eq!(home.client().err(), Some(libc::EPROTONOSUPPORT));
+    let stream = home.way().connect(soon()).unwrap();
+    assert_eq!(Client::new(stream, soon()).err(), Some(libc::EPROTONOSUPPORT));
 }
 
 #[test]

@@ -40,7 +40,6 @@ pub mod status {
 pub(crate) mod open {
     pub(crate) const READ: u32 = 0x01;
     pub(crate) const WRITE: u32 = 0x02;
-    pub(crate) const APPEND: u32 = 0x04;
     pub(crate) const CREAT: u32 = 0x08;
     pub(crate) const TRUNC: u32 = 0x10;
     pub(crate) const EXCL: u32 = 0x20;

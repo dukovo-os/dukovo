@@ -14,23 +14,26 @@
 //! being the bits of all three, so that the kernel here does not refuse
 //! what the server would allow. The server decides in the end.
 //!
+//! A connection that was lost is made again by the next call, and the open
+//! files with it, by their paths. What may be done twice is done again when
+//! the connection was lost under it.
+//!
 //! Nothing is logged. An `EIO` is mostly the server's `FAILURE`, whose
 //! reason is in the server's own log, and `ENOTCONN` says that the
-//! connection is over.
+//! connection was lost.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use folder_server::{
-    Changes, Errno, FileAttr, FileType, Files, Kept, Listed, Made, Paths, ROOT, Space, TimeOrNow,
-    Who,
+    ANSWER_MAX, Changes, Errno, FileAttr, FileType, Files, Kept, Links, Listed, Made, Paths, ROOT,
+    Space, TimeOrNow, Who, is_lost,
 };
 
-use crate::Client;
+use crate::client::{Client, Stream};
 use crate::wire::{Attrs, Name, open};
 
 /// The most names of a folder, and the most bytes of them: a server that
@@ -41,16 +44,49 @@ const LISTED_BYTES_MAX: usize = 64 << 20;
 /// The longest name the kernel takes, FUSE's `FUSE_NAME_MAX`.
 const NAME_MAX: usize = 1024;
 
+/// After this long without an answer, a call that may not be made twice
+/// first makes sure that the connection is there.
+const STALE_AFTER: Duration = Duration::from_secs(10);
+
+/// How long leaving may take.
+const LEAVE_WITHIN: Duration = Duration::from_secs(3);
+
+/// The way to a server, for the first connection and for each after one was
+/// lost.
+pub trait Server: Send {
+    /// What it makes.
+    type Stream: Stream;
+
+    /// Makes a stream to the server's SFTP subsystem, by `until`.
+    ///
+    /// # Errors
+    ///
+    /// An error of [`is_lost`] when the server is not to be reached, and
+    /// `EACCES` when it does not take who asks.
+    fn connect(&mut self, until: Instant) -> Result<Self::Stream, Errno>;
+}
+
 /// An open file.
 struct Open {
     node: u64,
-    /// The server's name for it.
+    /// The server's name for it, and the connection's number it is of.
     handle: Vec<u8>,
+    connection: u64,
+    /// The `OPEN` flags it was opened with.
+    flags: u32,
 }
 
 /// A folder of an SFTP server.
-pub struct SftpFs<S> {
-    client: Client<S>,
+pub struct SftpFs<S: Server> {
+    server: S,
+    client: Client<S::Stream>,
+    /// How many connections there were.
+    connection: u64,
+    /// When the server last answered.
+    answered: Instant,
+    /// The longest a call takes, and [`STALE_AFTER`]: tests shorten both.
+    pub(crate) answer_max: Duration,
+    pub(crate) stale_after: Duration,
     /// The folder's path on the server, absolute.
     top: PathBuf,
     /// Whom the files are shown as belonging to.
@@ -63,6 +99,8 @@ pub struct SftpFs<S> {
     kept: Kept<u64, Attrs>,
     open: HashMap<u64, Open>,
     last_handle: u64,
+    /// Where links may lead; anywhere if none.
+    links: Option<Links>,
 }
 
 fn kind_of(mode: u32) -> FileType {
@@ -82,15 +120,15 @@ fn kind(attrs: &Attrs) -> FileType {
     attrs.mode.map_or(FileType::RegularFile, kind_of)
 }
 
-/// The `OPEN` flags for open(2)'s `flags`, without what makes a file.
+/// The `OPEN` flags for open(2)'s `flags`, without what makes a file, and
+/// without `APPEND`: the kernel says where each write goes, and one handle
+/// may write for a program that appends and for one that does not.
 fn open_flags(flags: i32) -> u32 {
-    let access = match flags & libc::O_ACCMODE {
+    match flags & libc::O_ACCMODE {
         libc::O_WRONLY => open::WRITE,
         libc::O_RDWR => open::READ | open::WRITE,
         _ => open::READ,
-    };
-    // The server alone knows where the end is when another writes too.
-    if flags & libc::O_APPEND != 0 { access | open::APPEND } else { access }
+    }
 }
 
 /// A time as version 3 has it, in 32 bits of seconds since 1970.
@@ -110,9 +148,29 @@ fn is_name(name: &[u8]) -> bool {
         && !name.iter().any(|byte| matches!(byte, b'/' | 0))
 }
 
-impl<S: Read + Write> SftpFs<S> {
-    /// The folder `top` of `client`'s server, a path there that is relative
-    /// to the home folder of the account signed in. Its files are shown as
+/// Reads the names in an open folder that can be files'.
+fn read_names<S: Stream>(
+    client: &mut Client<S>,
+    handle: &[u8],
+    answer_max: Duration,
+) -> Result<Vec<Name>, Errno> {
+    let mut names = Vec::new();
+    let (mut count, mut bytes) = (0, 0);
+    while let Some(more) = client.readdir(handle)? {
+        count += more.len();
+        bytes += more.iter().map(|name| name.name.len()).sum::<usize>();
+        if count > LISTED_MAX || bytes > LISTED_BYTES_MAX {
+            return Err(libc::EOVERFLOW);
+        }
+        names.extend(more.into_iter().filter(|name| is_name(&name.name)));
+        client.begin(Instant::now() + answer_max);
+    }
+    Ok(names)
+}
+
+impl<S: Server> SftpFs<S> {
+    /// The folder `top` of `server`, a path there that is relative to the
+    /// home folder of the account signed in. Its files are shown as
     /// `shown`'s, and what a listing said of them is kept for `keeps`, which
     /// is also how long the kernel may keep it.
     ///
@@ -121,11 +179,13 @@ impl<S: Read + Write> SftpFs<S> {
     /// `ENOENT`, `EACCES` or `ENOTDIR` when `top` is no folder that can be
     /// opened, and what the connection fails with.
     pub fn new(
-        mut client: Client<S>,
+        mut server: S,
         top: PathBuf,
         shown: Who,
         keeps: Duration,
     ) -> Result<SftpFs<S>, Errno> {
+        let until = Instant::now() + ANSWER_MAX;
+        let mut client = Client::new(server.connect(until)?, until)?;
         let asked = top.into_os_string().into_vec();
         let top = client.realpath(if asked.is_empty() { b"." } else { &asked })?;
         if kind(&client.stat(&top)?) != FileType::Directory {
@@ -135,7 +195,12 @@ impl<S: Read + Write> SftpFs<S> {
         // relative paths begin, is most likely theirs.
         let signed_in = client.stat(b".").ok().and_then(|home| home.owner).map(|(uid, _)| uid);
         Ok(SftpFs {
+            server,
             client,
+            connection: 0,
+            answered: Instant::now(),
+            answer_max: ANSWER_MAX,
+            stale_after: STALE_AFTER,
             top: PathBuf::from(OsString::from_vec(top)),
             shown,
             signed_in,
@@ -144,7 +209,106 @@ impl<S: Read + Write> SftpFs<S> {
             kept: Kept::new(keeps),
             open: HashMap::new(),
             last_handle: 0,
+            links: None,
         })
+    }
+
+    /// Has links lead to files of this folder alone, which is seen at
+    /// `path`: for whoever does not trust the server with the rest.
+    #[must_use]
+    pub fn seen_at(self, path: PathBuf) -> SftpFs<S> {
+        let links = Some(Links::new(path, Some(self.top.clone())));
+        SftpFs { links, ..self }
+    }
+
+    /// Makes the connection again if it was lost.
+    fn ready(&mut self, until: Instant) -> Result<(), Errno> {
+        if self.client.is_over() {
+            self.client = Client::new(self.server.connect(until)?, until)?;
+            self.connection += 1;
+        }
+        self.client.begin(until);
+        Ok(())
+    }
+
+    /// Makes `call`, by `until`.
+    fn once<T>(
+        &mut self,
+        until: Instant,
+        call: impl FnOnce(&mut Client<S::Stream>) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
+        self.ready(until)?;
+        let done = call(&mut self.client);
+        if !self.client.is_over() {
+            self.answered = Instant::now();
+        }
+        done
+    }
+
+    /// Makes `call`, and once more if the connection was lost under it: only
+    /// for what may be done twice.
+    fn twice<T>(
+        &mut self,
+        call: impl Fn(&mut Client<S::Stream>) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
+        let until = Instant::now() + self.answer_max;
+        match self.once(until, &call) {
+            Err(error) if is_lost(error) && Instant::now() < until => self.once(until, &call),
+            done => done,
+        }
+    }
+
+    /// Makes a call that may not be made twice. Nothing noticed a connection
+    /// that was lost while nobody asked: after a while, a look at the folder
+    /// finds that out first.
+    fn single<T>(
+        &mut self,
+        call: impl FnOnce(&mut Client<S::Stream>) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
+        if self.answered.elapsed() >= self.stale_after {
+            let top = self.path(ROOT)?;
+            self.twice(|client| client.stat(&top))?;
+        }
+        self.once(Instant::now() + self.answer_max, call)
+    }
+
+    /// Makes `call`, which may be made twice, on the open file `handle`. It
+    /// is opened again first if it is of a connection that was lost.
+    fn on_file<T>(
+        &mut self,
+        handle: u64,
+        call: impl Fn(&mut Client<S::Stream>, &[u8]) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
+        let until = Instant::now() + self.answer_max;
+        match self.on_file_once(until, handle, &call) {
+            Err(error) if is_lost(error) && Instant::now() < until => {
+                self.on_file_once(until, handle, &call)
+            }
+            done => done,
+        }
+    }
+
+    fn on_file_once<T>(
+        &mut self,
+        until: Instant,
+        handle: u64,
+        call: impl Fn(&mut Client<S::Stream>, &[u8]) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
+        self.ready(until)?;
+        let connection = self.connection;
+        let open = self.open.get(&handle).ok_or(libc::EBADF)?;
+        if open.connection != connection {
+            let (node, flags) = (open.node, open.flags);
+            // What it was may be gone from its path meanwhile.
+            let stale = |error| if error == libc::ENOENT { libc::ESTALE } else { error };
+            let path = self.path(node).map_err(stale)?;
+            let opened = self.once(until, |client| client.open(&path, flags, Attrs::default()));
+            let open = self.open.get_mut(&handle).ok_or(libc::EBADF)?;
+            open.handle = opened.map_err(stale)?;
+            open.connection = connection;
+        }
+        let handle = self.open.get(&handle).ok_or(libc::EBADF)?.handle.clone();
+        self.once(until, |client| call(client, &handle))
     }
 
     /// The path on the server of `below`, which is relative to the folder.
@@ -163,19 +327,30 @@ impl<S: Read + Write> SftpFs<S> {
     }
 
     /// Asks what node `node` is, through `handle` if it is open.
-    fn ask(&mut self, node: u64, handle: Option<&[u8]>) -> Result<Attrs, Errno> {
+    fn ask(&mut self, node: u64, handle: Option<u64>) -> Result<Attrs, Errno> {
         if let Some(handle) = handle {
-            return self.client.fstat(handle);
+            return self.on_file(handle, Client::fstat);
         }
         let path = self.path(node)?;
         // The folder itself may be reached through a link.
-        if node == ROOT { self.client.stat(&path) } else { self.client.lstat(&path) }
+        self.twice(|client| if node == ROOT { client.stat(&path) } else { client.lstat(&path) })
+    }
+
+    fn lstat(&mut self, path: &[u8]) -> Result<Attrs, Errno> {
+        self.twice(|client| client.lstat(path))
+    }
+
+    /// Lets go of what listings said of `name` in `folder`, which was made,
+    /// removed or replaced there, and of the folder, whose times that alters.
+    fn name_changed(&mut self, folder: u64, name: &OsStr) {
+        self.kept.changed(|listed| *listed == folder, name);
+        self.changed(folder);
     }
 
     /// Lets go of what a listing said of node `node`.
     fn changed(&mut self, node: u64) {
-        if let Some((folder, _)) = self.paths.place(node) {
-            self.kept.changed(&folder);
+        if let Some((folder, name)) = self.paths.place(node) {
+            self.kept.changed(|listed| *listed == folder, name);
         }
     }
 
@@ -218,37 +393,27 @@ impl<S: Read + Write> SftpFs<S> {
 
     /// [`SftpFs::given`], for what was just made at `path`.
     fn made(&mut self, folder: u64, name: &OsStr, path: &[u8]) -> Result<FileAttr, Errno> {
-        let attrs = self.client.lstat(path)?;
+        let attrs = self.lstat(path)?;
         Ok(self.given(folder, name, &attrs))
     }
 
     /// `EEXIST` if making `path` failed because something is there: OpenSSH
     /// says no more than `FAILURE` of that.
     fn taken(&mut self, error: Errno, path: &[u8]) -> Errno {
-        if error == libc::EIO && self.client.lstat(path).is_ok() { libc::EEXIST } else { error }
+        if error == libc::EIO && self.lstat(path).is_ok() { libc::EEXIST } else { error }
     }
 
-    /// The names in the folder at `path` that can be files'.
+    /// The names in the folder at `path` that can be files'. A large folder
+    /// is many answers, each with a time of its own.
     fn names(&mut self, path: &[u8]) -> Result<Vec<Name>, Errno> {
-        let handle = self.client.opendir(path)?;
-        let names = self.read_names(&handle);
-        // All that was wanted of it is read, or its error is at hand.
-        let _ = self.client.close(&handle);
-        names
-    }
-
-    fn read_names(&mut self, handle: &[u8]) -> Result<Vec<Name>, Errno> {
-        let mut names = Vec::new();
-        let (mut count, mut bytes) = (0, 0);
-        while let Some(more) = self.client.readdir(handle)? {
-            count += more.len();
-            bytes += more.iter().map(|name| name.name.len()).sum::<usize>();
-            if count > LISTED_MAX || bytes > LISTED_BYTES_MAX {
-                return Err(libc::EOVERFLOW);
-            }
-            names.extend(more.into_iter().filter(|name| is_name(&name.name)));
-        }
-        Ok(names)
+        let answer_max = self.answer_max;
+        self.twice(|client| {
+            let handle = client.opendir(path)?;
+            let names = read_names(client, &handle, answer_max);
+            // All that was wanted of it is read, or its error is at hand.
+            let _ = client.close(&handle);
+            names
+        })
     }
 
     /// Why the rename of `from` to `to` failed, where OpenSSH says no more
@@ -263,23 +428,25 @@ impl<S: Read + Write> SftpFs<S> {
         if error != libc::EIO {
             return error;
         }
-        let Ok(there) = self.client.lstat(to) else { return error };
+        let Ok(there) = self.lstat(to) else { return error };
         if !may_replace {
             return libc::EEXIST;
         }
         if kind(&there) != FileType::Directory {
             return error;
         }
-        match self.client.lstat(from) {
+        match self.lstat(from) {
             Ok(moved) if kind(&moved) != FileType::Directory => libc::EISDIR,
             _ if self.names(to).is_ok_and(|names| !names.is_empty()) => libc::ENOTEMPTY,
             _ => error,
         }
     }
 
-    fn keep_open(&mut self, node: u64, handle: Vec<u8>) -> u64 {
+    /// Keeps a file that this connection opened as `flags` say.
+    fn keep_open(&mut self, node: u64, handle: Vec<u8>, flags: u32) -> u64 {
         self.last_handle += 1;
-        self.open.insert(self.last_handle, Open { node, handle });
+        let connection = self.connection;
+        self.open.insert(self.last_handle, Open { node, handle, connection, flags });
         self.last_handle
     }
 
@@ -295,7 +462,7 @@ impl<S: Read + Write> SftpFs<S> {
     }
 }
 
-impl<S: Read + Write + Send> Files for SftpFs<S> {
+impl<S: Server> Files for SftpFs<S> {
     fn keeps(&self) -> Duration {
         self.keeps
     }
@@ -305,7 +472,7 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
             Some(&attrs) => attrs,
             None => {
                 let path = self.path_in(folder, name)?;
-                self.client.lstat(&path)?
+                self.lstat(&path)?
             }
         };
         Ok(self.given(folder, name, &attrs))
@@ -329,34 +496,36 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
         if is_other(changes.uid, self.shown.uid) || is_other(changes.gid, self.shown.gid) {
             return Err(libc::EPERM);
         }
-        let handle = changes.handle.and_then(|handle| self.open.get(&handle));
-        let handle = handle.map(|open| open.handle.clone());
-        let before = self.ask(node, handle.as_deref())?;
+        let handle = changes.handle.filter(|handle| self.open.contains_key(handle));
+        let before = self.ask(node, handle)?;
         let attrs = Self::new_attrs(changes, &before);
         if attrs != Attrs::default() {
             self.changed(node);
-            if let Some(handle) = &handle {
-                self.client.fsetstat(handle, attrs)?;
+            if let Some(handle) = handle {
+                self.on_file(handle, |client, handle| client.fsetstat(handle, attrs))?;
             } else {
                 // SETSTAT follows a link, to a file that was not meant.
                 if node != ROOT && kind(&before) == FileType::Symlink {
                     return Err(libc::EOPNOTSUPP);
                 }
                 let path = self.path(node)?;
-                self.client.setstat(&path, attrs)?;
+                self.twice(|client| client.setstat(&path, attrs))?;
             }
         }
-        let after = self.ask(node, handle.as_deref())?;
+        let after = self.ask(node, handle)?;
         Ok(self.attr(node, &after))
     }
 
     fn read_link(&mut self, _: Who, node: u64) -> Result<Vec<u8>, Errno> {
         let path = self.path(node)?;
-        let target = self.client.readlink(&path)?;
+        let target = self.twice(|client| client.readlink(&path))?;
         if target.contains(&0) {
             return Err(libc::EIO);
         }
-        Ok(target)
+        let Some(links) = &self.links else { return Ok(target) };
+        let folder = self.paths.folder(node);
+        let folder = folder.as_ref().map(|(folder, is_sure)| (folder.as_path(), *is_sure));
+        links.text(&target, folder).ok_or(libc::EACCES)
     }
 
     fn make(
@@ -370,20 +539,25 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
         let path = self.path_in(folder, name)?;
         let done = match made {
             Made::Folder => {
-                self.client.mkdir(&path, Attrs { mode: Some(mode), ..Attrs::default() })
+                let attrs = Attrs { mode: Some(mode), ..Attrs::default() };
+                self.single(|client| client.mkdir(&path, attrs))
             }
-            Made::Link(target) => self.client.symlink(target.as_bytes(), &path),
+            Made::Link(target) => self.single(|client| client.symlink(target.as_bytes(), &path)),
             Made::Fifo | Made::Socket => return Err(libc::EPERM),
         };
-        self.kept.changed(&folder);
+        self.name_changed(folder, name);
         done.map_err(|error| self.taken(error, &path))?;
         self.made(folder, name, &path)
     }
 
     fn remove(&mut self, _: Who, folder: u64, name: &OsStr, is_folder: bool) -> Result<(), Errno> {
         let path = self.path_in(folder, name)?;
-        let done = if is_folder { self.client.rmdir(&path) } else { self.client.remove(&path) };
-        self.kept.changed(&folder);
+        let done = self.single(
+            |client| {
+                if is_folder { client.rmdir(&path) } else { client.remove(&path) }
+            },
+        );
+        self.name_changed(folder, name);
         done.map_err(|error| {
             let is_full = error == libc::EIO
                 && is_folder
@@ -407,13 +581,15 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
     ) -> Result<(), Errno> {
         let (source, target) = (self.path_in(from.0, from.1)?, self.path_in(to.0, to.1)?);
         let may_replace = replace && self.client.extensions().posix_rename;
-        let done = if may_replace {
-            self.client.posix_rename(&source, &target)
-        } else {
-            self.client.rename(&source, &target)
-        };
-        self.kept.changed(&from.0);
-        self.kept.changed(&to.0);
+        let done = self.single(|client| {
+            if may_replace {
+                client.posix_rename(&source, &target)
+            } else {
+                client.rename(&source, &target)
+            }
+        });
+        self.name_changed(from.0, from.1);
+        self.name_changed(to.0, to.1);
         done.map_err(|error| self.why_not_renamed(error, &source, &target, may_replace))?;
         self.paths.moved(from, to);
         Ok(())
@@ -424,27 +600,32 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
             return Err(libc::EPERM);
         }
         let (source, path) = (self.path(node)?, self.path_in(folder, name)?);
-        let done = self.client.hardlink(&source, &path);
-        self.kept.changed(&folder);
+        let done = self.single(|client| client.hardlink(&source, &path));
+        self.name_changed(folder, name);
         done.map_err(|error| self.taken(error, &path))?;
         self.made(folder, name, &path)
     }
 
     fn open(&mut self, _: Who, node: u64, flags: i32) -> Result<u64, Errno> {
         let path = self.path(node)?;
-        let handle = self.client.open(&path, open_flags(flags), Attrs::default())?;
-        // `TRUNC` goes only with `CREAT`, which would make a file that
-        // another has just removed.
-        if flags & libc::O_TRUNC != 0 {
+        let asked = open_flags(flags);
+        let is_cut = flags & libc::O_TRUNC != 0;
+        if is_cut {
             self.changed(node);
+        }
+        let handle = self.twice(|client| {
+            let handle = client.open(&path, asked, Attrs::default())?;
+            // `TRUNC` goes only with `CREAT`, which would make a file that
+            // another has just removed.
             let empty = Attrs { size: Some(0), ..Attrs::default() };
-            if let Err(error) = self.client.fsetstat(&handle, empty) {
+            if is_cut && let Err(error) = client.fsetstat(&handle, empty) {
                 // The error of the change is the one to tell.
-                let _ = self.client.close(&handle);
+                let _ = client.close(&handle);
                 return Err(error);
             }
-        }
-        Ok(self.keep_open(node, handle))
+            Ok(handle)
+        })?;
+        Ok(self.keep_open(node, handle, asked))
     }
 
     fn create(
@@ -464,48 +645,53 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
         if flags & libc::O_TRUNC != 0 {
             asked |= open::TRUNC;
         }
-        let attrs = Attrs { mode: Some(mode), ..Attrs::default() };
-        let done = self.client.open(&path, asked, attrs);
-        self.kept.changed(&folder);
-        let handle =
-            done.map_err(|error| if is_exclusive { self.taken(error, &path) } else { error })?;
-        let attrs = match self.client.fstat(&handle) {
-            Ok(attrs) => attrs,
-            Err(error) => {
-                // The error of the look is the one to tell.
-                let _ = self.client.close(&handle);
-                return Err(error);
+        self.name_changed(folder, name);
+        let done = self.single(|client| {
+            let handle =
+                client.open(&path, asked, Attrs { mode: Some(mode), ..Attrs::default() })?;
+            match client.fstat(&handle) {
+                Ok(attrs) => Ok((handle, attrs)),
+                Err(error) => {
+                    // The error of the look is the one to tell.
+                    let _ = client.close(&handle);
+                    Err(error)
+                }
             }
-        };
+        });
+        let (handle, attrs) =
+            done.map_err(|error| if is_exclusive { self.taken(error, &path) } else { error })?;
         let file = self.given(folder, name, &attrs);
-        Ok((file, self.keep_open(file.ino, handle)))
+        Ok((file, self.keep_open(file.ino, handle, open_flags(flags))))
     }
 
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
-        let open = self.open.get(&handle).ok_or(libc::EBADF)?;
-        self.client.read(&open.handle, offset, size)
+        self.on_file(handle, |client, handle| client.read(handle, offset, size))
     }
 
     fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, Errno> {
         let length = u32::try_from(data.len()).map_err(|_| libc::EINVAL)?;
         let node = self.open.get(&handle).ok_or(libc::EBADF)?.node;
         self.changed(node);
-        let open = self.open.get(&handle).ok_or(libc::EBADF)?;
-        self.client.write(&open.handle, offset, data)?;
+        self.on_file(handle, |client, handle| client.write(handle, offset, data))?;
         Ok(length)
     }
 
     fn sync(&mut self, handle: u64) -> Result<(), Errno> {
-        let open = self.open.get(&handle).ok_or(libc::EBADF)?;
-        if !self.client.extensions().fsync {
-            return Ok(());
-        }
-        self.client.fsync(&open.handle)
+        self.on_file(
+            handle,
+            |client, handle| {
+                if client.extensions().fsync { client.fsync(handle) } else { Ok(()) }
+            },
+        )
     }
 
     fn close(&mut self, handle: u64) -> Result<(), Errno> {
         let open = self.open.remove(&handle).ok_or(libc::EBADF)?;
-        self.client.close(&open.handle)
+        // The server let go of it with its connection.
+        if self.client.is_over() || open.connection != self.connection {
+            return Ok(());
+        }
+        self.once(Instant::now() + self.answer_max, |client| client.close(&open.handle))
     }
 
     fn list(&mut self, _: Who, node: u64) -> Result<Vec<Listed>, Errno> {
@@ -530,7 +716,7 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
             return Ok(Space::default());
         }
         let path = self.path(ROOT)?;
-        let room = self.client.statvfs(&path)?;
+        let room = self.twice(|client| client.statvfs(&path))?;
         let short = |size: u64| u32::try_from(size).unwrap_or(u32::MAX);
         Ok(Space {
             block: short(room.block),
@@ -544,10 +730,13 @@ impl<S: Read + Write + Send> Files for SftpFs<S> {
     }
 
     fn end(&mut self) {
+        self.client.begin(Instant::now() + self.answer_max.min(LEAVE_WITHIN));
         for (_, open) in self.open.drain() {
-            // Nobody hears of an error. A connection that is over, or ends
-            // with this, is asked nothing more.
-            let _ = self.client.close(&open.handle);
+            if open.connection == self.connection {
+                // Nobody hears of an error. A connection that is over, or
+                // ends with this, is asked nothing more.
+                let _ = self.client.close(&open.handle);
+            }
         }
     }
 }

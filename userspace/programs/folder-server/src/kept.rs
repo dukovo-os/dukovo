@@ -72,9 +72,23 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
         Some(found)
     }
 
-    /// Lets go of what is kept of `folder`, in which something changed.
-    pub fn changed(&mut self, folder: &K) {
-        self.folders.remove(folder);
+    /// Lets go of what is kept of `name` in the folders that `is_in` picks,
+    /// and gives it: `name` was made there, changed or removed. The other
+    /// names stay, so that a folder which is emptied one file after the
+    /// other is listed once. If a folder does not have `name`, the server
+    /// may take it for a name in other letters, and all of the folder goes.
+    pub fn changed(&mut self, is_in: impl Fn(&K) -> bool, name: &OsStr) -> Option<V> {
+        let mut was = None;
+        self.folders.retain(|folder, kept| {
+            if !is_in(folder) {
+                return true;
+            }
+            let found = kept.files.remove(name);
+            let has_it = found.is_some();
+            was = found.or(was.take());
+            has_it
+        });
+        was
     }
 
     /// Lets go of all.
@@ -94,11 +108,25 @@ mod tests {
         kept.put("music", files());
         assert_eq!(kept.find(&"music", OsStr::new("a")), Some(&1));
         assert_eq!(kept.find(&"music", OsStr::new("b")), None);
-        kept.changed(&"music");
+        kept.clear();
         assert_eq!(kept.find(&"music", OsStr::new("a")), None);
         let mut kept = Kept::new(Duration::ZERO);
         kept.put("music", files());
         assert_eq!(kept.find(&"music", OsStr::new("a")), None);
+    }
+
+    #[test]
+    fn a_change_of_one_name_leaves_the_others() {
+        let mut kept = Kept::new(Duration::from_secs(60));
+        let files = |names: [&str; 2]| names.into_iter().map(|name| (name.into(), 1)).collect();
+        kept.put("music", files(["a", "b"]));
+        kept.put("photos", files(["a", "b"]));
+        assert_eq!(kept.changed(|folder| *folder == "music", OsStr::new("a")), Some(1));
+        assert_eq!(kept.find(&"music", OsStr::new("a")), None);
+        assert_eq!(kept.find(&"music", OsStr::new("b")), Some(&1));
+        assert_eq!(kept.find(&"photos", OsStr::new("a")), Some(&1));
+        assert_eq!(kept.changed(|folder| *folder == "music", OsStr::new("B")), None);
+        assert_eq!(kept.find(&"music", OsStr::new("b")), None, "`B` may be `b` there");
     }
 
     #[test]

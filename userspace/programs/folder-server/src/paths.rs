@@ -21,6 +21,8 @@ struct Node {
     children: HashMap<OsString, u64>,
     /// How many times the kernel was given it and did not let go.
     given: u64,
+    /// Whether it was renamed since the kernel was given it.
+    has_moved: bool,
 }
 
 /// The files of a place that the kernel holds, by path.
@@ -39,7 +41,7 @@ impl Paths {
     /// The root alone, whose path is empty.
     #[must_use]
     pub fn new() -> Paths {
-        let root = Node { place: None, children: HashMap::new(), given: 0 };
+        let root = Node { place: None, children: HashMap::new(), given: 0, has_moved: false };
         Paths { nodes: HashMap::from([(ROOT, root)]), last: ROOT }
     }
 
@@ -68,6 +70,21 @@ impl Paths {
         Some((*folder, name))
     }
 
+    /// The path of the folder that node `node` is in, and whether both were
+    /// there for as long as the kernel has them: who follows a path may have
+    /// come by the old one. For [`Links::text`](crate::Links::text).
+    #[must_use]
+    pub fn folder(&self, node: u64) -> Option<(PathBuf, bool)> {
+        let mut has_moved = false;
+        let mut at = node;
+        while at != ROOT {
+            let node = self.nodes.get(&at)?;
+            has_moved |= node.has_moved;
+            at = node.place.as_ref()?.0;
+        }
+        Some((self.path(self.place(node)?.0).ok()?, !has_moved))
+    }
+
     /// The path that `name` has, or would have, in folder `folder`.
     ///
     /// # Errors
@@ -87,7 +104,8 @@ impl Paths {
         }
         self.last += 1;
         let place = Some((folder, name.to_owned()));
-        self.nodes.insert(self.last, Node { place, children: HashMap::new(), given: 1 });
+        let node = Node { place, children: HashMap::new(), given: 1, has_moved: false };
+        self.nodes.insert(self.last, node);
         if let Some(folder) = self.nodes.get_mut(&folder) {
             folder.children.insert(name.to_owned(), self.last);
         }
@@ -127,6 +145,7 @@ impl Paths {
         };
         if let Some(moved) = self.nodes.get_mut(&node) {
             moved.place = Some((to.0, to.1.to_owned()));
+            moved.has_moved = true;
         }
         if let Some(folder) = self.nodes.get_mut(&to.0) {
             folder.children.insert(to.1.to_owned(), node);
@@ -153,6 +172,20 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_file_is_told_and_whether_it_was_moved() {
+        let mut paths = Paths::new();
+        let music = paths.give(ROOT, OsStr::new("music"));
+        let song = paths.give(music, OsStr::new("song"));
+        assert_eq!(paths.folder(song), Some(("music".into(), true)));
+        assert_eq!(paths.folder(music), Some((PathBuf::new(), true)));
+        assert_eq!(paths.folder(ROOT), None);
+        paths.moved((ROOT, OsStr::new("music")), (ROOT, OsStr::new("old")));
+        assert_eq!(paths.folder(song), Some(("old".into(), false)));
+        let other = paths.give(ROOT, OsStr::new("other"));
+        assert_eq!(paths.folder(other), Some((PathBuf::new(), true)));
+    }
 
     fn name(name: &str) -> &OsStr {
         OsStr::new(name)

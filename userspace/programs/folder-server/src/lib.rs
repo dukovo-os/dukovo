@@ -24,6 +24,7 @@ pub use fuser::{FileAttr, FileType, TimeOrNow};
 
 mod ahead;
 mod kept;
+mod links;
 mod listing;
 mod nodes;
 mod paths;
@@ -32,6 +33,7 @@ mod server;
 mod tree;
 
 pub use kept::Kept;
+pub use links::Links;
 pub use paths::Paths;
 pub use server::{Begins, serve};
 pub use tree::{PlaceId, Tree};
@@ -178,8 +180,8 @@ pub trait Files: Send {
     -> Result<(), Errno>;
 
     /// Renames `from` to `to`, each a folder and a name in it. What is at
-    /// `to` is replaced if `replace`; if not, the other side makes sure in
-    /// the same step that nothing is, or this fails with `EINVAL`.
+    /// `to` is replaced if `replace`, and otherwise stays, with `EEXIST`:
+    /// the other side looks and renames in one step, if it has such a step.
     fn rename(
         &mut self,
         who: Who,
@@ -225,8 +227,8 @@ pub trait Files: Send {
     /// What was written lasts on the other side from here on.
     fn sync(&mut self, handle: u64) -> Result<(), Errno>;
 
-    /// The open file is closed. Nobody hears of an error. This and [`Files::forget`] never try to reach a computer that
-    /// is lost.
+    /// The open file is closed. Nobody hears of an error. This and
+    /// [`Files::forget`] never try to reach a computer that is lost.
     fn close(&mut self, handle: u64) -> Result<(), Errno>;
 
     /// What is in a folder, without `.` and `..`.
