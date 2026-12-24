@@ -12,8 +12,8 @@ use crate::cli::{Command, EVERYWHERE, Flag, Group, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, doctor, key, machine, outside, pack, packages, permissions, run, test,
-    words, work,
+    check, completions, doctor, key, machine, outside, pack, packages, permissions, replay, run,
+    test, words, work,
 };
 
 /// The first line of the list.
@@ -45,6 +45,7 @@ pub const COMMANDS: &[Command] = &[
     words::WORDS,
     test::TEST,
     check::CHECK,
+    replay::REPLAY,
     work::BUILD,
     pack::PACK,
     key::KEY,
@@ -224,6 +225,7 @@ Write
 Look closer
   test             run its tests
   check            what a compiler cannot see
+  replay FILE      go back through a recording
 Hand it out
   pack             one signed file
 The kit

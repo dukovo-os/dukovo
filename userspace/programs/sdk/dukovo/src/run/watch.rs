@@ -5,10 +5,12 @@
 //! its files change (design 8.3 and 8.5, ADR 1247).
 //!
 //! The next version is built and sent while the last one runs, so that the
-//! app is away only between its end and its start. Code that does not build
-//! leaves the app as it is, and an app that ends waits for the next change:
-//! only Ctrl+C ends the watch, or another run of the same app. What the app
-//! was refused and used is said once at that end, of all its starts.
+//! app is away only between its end and its start. One of which nothing but
+//! words and pictures changed is told to read them, and runs on
+//! ([`super::reread`]). Code that does not build leaves the app as it is, and
+//! an app that ends waits for the next change: only Ctrl+C ends the watch, or
+//! another run of the same app. What the app was refused and used is said once
+//! at that end, of all its starts.
 //!
 //! One thread shows everything. Each other hands it what it hears: the watch
 //! its news ([`app_watch`]), one for each start of the app what that writes,
@@ -27,12 +29,14 @@ use app_watch::{Level, News, Problem, Wanted, Watch};
 use serde_json::{Value, json};
 
 use super::log::Log;
+use super::reread::Files;
 use super::{
     App, Options, STARTED_BY_ANOTHER, Seen, Shown, Turn, Where, advise, app_of, making,
     not_started, say_bad_end, seen_before, send,
 };
 use crate::machine::{self, Machine, Stream};
 use crate::pack::Again;
+use crate::played::Played;
 use crate::say::{self, Held, Say, Tone, printable, shown_path};
 use crate::{Env, key, pack, permissions, times, work};
 
@@ -59,8 +63,8 @@ enum Event {
     News(News),
     /// The machine, or why there is none.
     Opened(Result<Box<dyn Machine>>),
-    /// The next version of the app is on the machine, or cannot be.
-    Sent,
+    /// What was to be done with the machine is, or cannot be.
+    Done,
     /// What the run that goes on wrote.
     Heard(Stream, Vec<u8>),
     /// That run ended.
@@ -241,6 +245,8 @@ struct Follower<'a> {
     next: Option<Change>,
     /// The app on the machine, and the words that run it.
     app: Option<(Arc<App>, Vec<String>)>,
+    /// The files it has there.
+    files: Option<Files>,
     run: Option<Run>,
     /// What the runs until now showed of the permissions, between two.
     seen: Option<Seen>,
@@ -280,6 +286,7 @@ impl<'a> Follower<'a> {
             waiting: Change::default(),
             next: None,
             app: None,
+            files: None,
             run: None,
             seen: None,
             ended: false,
@@ -335,8 +342,8 @@ impl<'a> Follower<'a> {
             Event::Heard(stream, bytes) => self.hear_run(stream, &bytes),
             Event::Ended(code) => self.run_ended(code)?,
             Event::Stop => self.stop(),
-            // [`Self::send`] takes it.
-            Event::Sent => {}
+            // [`Self::meanwhile`] takes it.
+            Event::Done => {}
         }
         Ok(())
     }
@@ -437,7 +444,7 @@ impl<'a> Follower<'a> {
     }
 
     /// Sends the app as it is now to the machine, and has it start there
-    /// once the one that runs has ended.
+    /// once the one that runs has ended, or has that read what is new.
     fn show(&mut self) -> Result<()> {
         let (Some(machine), Some(program)) = (&self.machine, &self.program) else { return Ok(()) };
         if self.over {
@@ -454,9 +461,17 @@ impl<'a> Follower<'a> {
             }
         };
         let machine = Arc::clone(machine);
+        let files = Files::of(&app.folder)?;
+        let before = self.files.take();
         let words = self.send(machine.as_ref(), &app)?;
         drop(making);
         self.app = Some((Arc::new(app), words));
+        let runs_on = before.is_some_and(|before| before.need_no_start(&files));
+        self.files = Some(files);
+        if runs_on && self.reread(machine.as_ref())? {
+            self.say_there(&change, "shown", None);
+            return Ok(());
+        }
         // Ctrl+C may have been pressed meanwhile.
         if self.over {
             return Ok(());
@@ -471,27 +486,49 @@ impl<'a> Follower<'a> {
         }
     }
 
-    /// Sends `app` to `machine` and gives the words that run it there. The
-    /// version that runs is heard meanwhile: both go over one connection,
-    /// which stands still while nobody takes what came of the app.
+    /// Sends `app` to `machine` and gives the words that run it there.
     fn send(&mut self, machine: &dyn Machine, app: &App) -> Result<Vec<String>> {
-        let (options, first, events) = (self.options, self.app.is_none(), self.events.clone());
+        let (options, first) = (self.options, self.app.is_none());
+        self.meanwhile(|| send(machine, app, options, first))
+    }
+
+    /// Has the app that runs on `machine` read its words and pictures, which
+    /// are there. Whether it does: not one that does not say so, that has
+    /// ended, or that makes room for another.
+    fn reread(&mut self, machine: &dyn Machine) -> Result<bool> {
+        let runs = self.run.as_ref().filter(|run| run.said && !run.stopped);
+        let Some(process) = runs.and_then(|run| run.log.hears()) else { return Ok(false) };
+        if self.held.iter().any(|event| matches!(event, Event::Ended(_))) {
+            return Ok(false);
+        }
+        let words = ["kill".to_owned(), "-USR1".to_owned(), process.to_string()];
+        let (_stop, mut stops) = tokio::sync::mpsc::channel(1);
+        // What it says is that the app has ended, which is seen by its code.
+        let told = self.meanwhile(|| machine.run(&words, &mut |_, _| {}, &mut stops))?;
+        Ok(told == 0)
+    }
+
+    /// Does `work` with the machine. The app that runs is heard meanwhile:
+    /// both go over one connection, which stands still while nobody takes
+    /// what came of the app.
+    fn meanwhile<T: Send>(&mut self, work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+        let events = self.events.clone();
         std::thread::scope(|scope| {
-            let sending = scope.spawn(move || {
-                let words = catch_unwind(AssertUnwindSafe(|| send(machine, app, options, first)));
+            let working = scope.spawn(move || {
+                let done = catch_unwind(AssertUnwindSafe(work));
                 // It is heard below, which without it would never end.
-                let _ = events.send(Event::Sent);
-                words
+                let _ = events.send(Event::Done);
+                done
             });
             while let Ok(event) = self.heard.recv() {
                 match event {
-                    Event::Sent => break,
+                    Event::Done => break,
                     Event::Heard(stream, bytes) => self.hear_run(stream, &bytes),
                     Event::Stop => self.stop(),
                     event => self.held.push_back(event),
                 }
             }
-            sending.join().flatten().unwrap_or_else(|why| resume_unwind(why))
+            working.join().flatten().unwrap_or_else(|why| resume_unwind(why))
         })
     }
 
@@ -588,7 +625,6 @@ impl<'a> Follower<'a> {
         }
         run.said = true;
         let say = self.env.say;
-        let time = time(say);
         if is_first {
             let folder = shown_path(self.folder, std::env::home_dir().as_deref());
             let text = format!("{} on {}, following {folder}", app.name, machine.name());
@@ -600,13 +636,29 @@ impl<'a> Follower<'a> {
             say.news(Tone::Good, "running", &text, &fields);
             return;
         }
-        let since = run.change.saved.and_then(|saved| saved.elapsed().ok()).unwrap_or_default();
         let word = if has_window { "shown" } else { "started" };
-        let files = said_files(&run.change.files, self.folder);
-        let done = say.tone(Tone::Good, word);
-        say.lines(&format!("{time}  {files}  {done} in {:.1} s", since.as_secs_f32()));
+        let (change, played) = (run.change.clone(), run.log.played().cloned());
+        self.say_there(&change, word, played.as_ref());
+    }
+
+    /// Says that the app with `change` is there, which `word` says how, and
+    /// how much of what it `played` was kept.
+    fn say_there(&self, change: &Change, word: &str, played: Option<&Played>) {
+        let say = self.env.say;
+        let time = time(say);
+        let since = change.saved.and_then(|saved| saved.elapsed().ok()).unwrap_or_default();
+        let files = said_files(&change.files, self.folder);
+        if let Some((what, why)) = played.and_then(Played::misfit) {
+            say.lines(&format!("{time}  {files}  {}", say.tone(Tone::Notice, &format!("{what}:"))));
+            say.lines(&format!("          {}", say.tone(Tone::Notice, &why)));
+        } else {
+            let kept = if played.is_some() { ", everything kept" } else { "" };
+            let done = say.tone(Tone::Good, word);
+            say.lines(&format!("{time}  {files}  {done} in {:.1} s{kept}", since.as_secs_f32()));
+        }
         say.object(&json!({
-            "kind": word, "files": run.change.files, "seconds": since.as_secs_f32(),
+            "kind": word, "files": change.files, "seconds": since.as_secs_f32(),
+            "played": played.map(Played::object),
         }));
     }
 

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use dukui_platform::{Platform, PlatformError, Wayland, WindowOptions};
 
 use super::past::Asked;
-use super::told::Told;
+use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
 use crate::error::{Error, Result};
@@ -141,8 +141,11 @@ fn run_developed(
     past: &Asked,
     bundle: Option<&Path>,
 ) -> std::result::Result<(), PlatformError> {
-    if let Err(error) = Told::hear(host.waker()) {
-        log::info(format_args!("the app begins afresh at each change: {error}"));
+    match Told::hear(host.waker()) {
+        Ok(()) => eprintln!("{HEARS}"),
+        Err(error) => {
+            log::info(format_args!("the app begins afresh at each change: {error}"));
+        }
     }
     host.run_with(|host| {
         match Told::take() {

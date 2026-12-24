@@ -123,6 +123,7 @@ pub fn started(manifest: &Manifest) -> News {
         id: manifest.full_id(),
         name: sheet::shown(&manifest.name.0, 60),
         version: manifest.version.0.clone(),
+        process: None,
     }
 }
 
@@ -132,27 +133,8 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
 
-    use super::super::testing::{self, App, key, own_uid};
+    use super::super::testing::{self, App, found, key, opened, own_uid};
     use super::*;
-
-    /// What bundled finds of `app` now.
-    fn found(app: &App) -> Found {
-        let folder = folder::open(app.path()).unwrap();
-        let signed = folder::read_signed(&folder, own_uid()).unwrap();
-        Found {
-            place: Place::User(own_uid()),
-            id: "org.example.notes.dev".into(),
-            key: signed.key,
-            list: signed.list,
-            folder: "notes-dev".into(),
-            name: "notes-dev".into(),
-            developed: Some(app.path().into()),
-        }
-    }
-
-    fn opened(found: &Found) -> Result<Sealed, String> {
-        open(found, found.developed.as_deref().unwrap(), "/users/alex/applications")
-    }
 
     fn program(sealed: &Sealed) -> Result<OwnedFd, String> {
         open_program(sealed, sealed.developer.unwrap(), "bin/notes")

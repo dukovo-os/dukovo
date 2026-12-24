@@ -26,6 +26,12 @@ const COMES: Duration = Duration::from_secs(60);
 enum Goes {
     /// It shows its window and runs until it is told to end.
     Well,
+    /// It says this of the recording it begins with, shows its window, and
+    /// leaves its own recording when it is told to end.
+    Plays(&'static str),
+    /// It says that it reads its words again when it is told to, shows its
+    /// window and runs until it is told to end.
+    Hears,
     /// It shows its window, and panics when it is told to end.
     PanicsAtItsEnd,
     /// It shows its window, and ends when it is told so for the second time.
@@ -49,6 +55,10 @@ struct Desk {
     sent: AtomicUsize,
     /// Sending goes on while a test has this.
     sending: Mutex<()>,
+    /// How often the app was told to read its words again.
+    told: AtomicUsize,
+    /// Whether it cannot be told any more.
+    gone: AtomicBool,
     running: AtomicBool,
     /// Where the latest run of the app is kept.
     turn: PathBuf,
@@ -72,10 +82,15 @@ impl Machine for Desk {
 
     fn run(
         &self,
-        _: &[String],
+        words: &[String],
         hear: &mut dyn FnMut(Stream, &[u8]),
         stop: &mut Stop,
     ) -> Result<i32> {
+        if words[0] == "kill" {
+            assert_eq!(words, ["kill", "-USR1", "77"]);
+            self.told.fetch_add(1, Ordering::SeqCst);
+            return Ok(i32::from(self.gone.load(Ordering::SeqCst)));
+        }
         assert!(!self.running.swap(true, Ordering::SeqCst), "one run at a time");
         let goes = self.goes.lock().unwrap().pop_front().expect("no more runs than that");
         let mut say = |news: Said| hear(Stream::Out, format!("{}\n", news.line()).as_bytes());
@@ -93,6 +108,25 @@ impl Machine for Desk {
                 stop.blocking_recv();
                 say(ended(143, None));
                 Ok(143)
+            }
+            Goes::Plays(played) => {
+                say(started());
+                say(Said::Err { text: format!("dukovo-played: {played}\n") });
+                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                self.there.send(()).unwrap();
+                stop.blocking_recv();
+                say(ended(0, None));
+                Ok(0)
+            }
+            Goes::Hears => {
+                let Said::Started { id, name, version, .. } = started() else { unreachable!() };
+                say(Said::Started { id, name, version, process: Some(77) });
+                say(Said::Err { text: "dukovo-hears: SIGUSR1\n".into() });
+                say(Said::Shown { after_ms: 41, width: 760, height: 480 });
+                self.there.send(()).unwrap();
+                stop.blocking_recv();
+                say(ended(0, None));
+                Ok(0)
             }
             Goes::PanicsAtItsEnd => {
                 say(started());
@@ -145,6 +179,7 @@ struct Hands {
     ended: Mutex<mpsc::Receiver<()>>,
     desk: Arc<Desk>,
     folder: PathBuf,
+    key: key::Key,
     /// Whether the bundle's folder cannot be made.
     unfit: AtomicBool,
 }
@@ -187,6 +222,20 @@ impl Hands {
     /// Waits until the next run has ended.
     fn run_ends(&self) {
         self.ended.lock().unwrap().recv_timeout(COMES).expect("the end of the run");
+    }
+
+    /// Has the next version's folder hold the file `name` with `text`.
+    fn has(&self, name: &str, text: &str) {
+        let bundle = self.folder.join("bundle");
+        let file = bundle.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        pack::sign(&bundle, self.key.secret(), 0).unwrap();
+    }
+
+    /// Waits until the app was told `times` times to read its words again.
+    fn is_told(&self, times: usize) {
+        until("the word that there are others", || self.desk.told.load(Ordering::SeqCst) == times);
     }
 
     fn sent(&self) -> usize {
@@ -238,6 +287,8 @@ fn desk(bench: &Bench, goes: &[Goes]) -> (Arc<Desk>, mpsc::Receiver<()>) {
         there: tell,
         sent: AtomicUsize::new(0),
         sending: Mutex::new(()),
+        told: AtomicUsize::new(0),
+        gone: AtomicBool::new(false),
         running: AtomicBool::new(false),
         turn: bench.kept("latest-run-the-test-machine"),
     };
@@ -267,6 +318,7 @@ fn follow(
         ended: Mutex::new(ended),
         desk: Arc::clone(&desk),
         folder: folder.into(),
+        key: key::get(&bench.env).unwrap(),
         unfit: AtomicBool::new(false),
     };
     let mut stage = |program: &Path| {
@@ -368,6 +420,81 @@ fn each_version_takes_the_place_of_the_one_before_and_all_are_one_run() {
     let kept = Advice::read(bench.folder.path(), Some(&bench.folder.path().join("target")));
     assert_eq!(kept.unwrap().unwrap().runs.len(), 1);
     assert!(bench.reports().is_empty(), "a version that was replaced is no bad end");
+}
+
+#[test]
+fn a_version_says_what_it_kept_of_where_the_one_before_it_stood() {
+    let bench = Bench::new("watch-plays");
+    let runs = [
+        Goes::Well,
+        Goes::Plays(r#"{"steps":230,"of":230}"#),
+        Goes::Plays(r#"{"steps":214,"of":230,"why":"`AddNote` takes one thing more"}"#),
+        Goes::Plays(r#"{"error":"the disk is full"}"#),
+    ];
+    let (code, said) = follow(&bench, Kind::App, false, &runs, |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        for _ in 1..runs.len() {
+            hands.builds(&["src/editor.rs"]);
+            hands.runs();
+        }
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    let said = &without_times(&said)[2..];
+    assert_eq!(without_seconds(said[0]), "src/editor.rs      shown");
+    assert!(said[0].ends_with(" s, everything kept"), "{said:?}");
+    assert_eq!(said[1], "src/editor.rs      kept up to step 214 of 230:");
+    assert_eq!(said[2].trim(), "`AddNote` takes one thing more");
+    assert_eq!(said[3], "src/editor.rs      begun anew:");
+    assert_eq!(said[4].trim(), "the disk is full");
+    assert!(!said.iter().any(|line| line.contains("dukovo-played")), "{said:?}");
+}
+
+#[test]
+fn an_app_that_hears_it_reads_other_words_and_runs_on() {
+    let bench = Bench::new("watch-words");
+    let (code, said) = follow(&bench, Kind::App, false, &[Goes::Hears; 3], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        hands.has("i18n/de/main.ftl", "title = Zähler\n");
+        hands.assets(&["i18n/de/main.ftl"]);
+        hands.is_told(1);
+        // Another program with the same words begins, as it always does.
+        hands.has("bin/counter", "#!/bin/sh\ntrue\n");
+        hands.builds(&["src/main.rs"]);
+        hands.runs();
+        // An app that is gone cannot be told.
+        hands.desk.gone.store(true, Ordering::SeqCst);
+        hands.has("i18n/de/main.ftl", "title = Zählwerk\n");
+        hands.assets(&["i18n/de/main.ftl"]);
+        hands.runs();
+        assert_eq!((hands.sent(), hands.desk.told.load(Ordering::SeqCst)), (4, 2));
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
+    let said = &without_times(&said)[1..];
+    let shown: Vec<_> = said[..3].iter().map(|line| without_seconds(line)).collect();
+    assert_eq!(
+        shown,
+        ["i18n/de/main.ftl   shown", "src/main.rs        shown", "i18n/de/main.ftl   shown"]
+    );
+    assert!(!said.iter().any(|line| line.contains("dukovo-hears")), "{said:?}");
+}
+
+#[test]
+fn an_app_that_does_not_hear_it_is_started_again_for_other_words() {
+    let bench = Bench::new("watch-deaf");
+    let (code, _) = follow(&bench, Kind::App, false, &[Goes::Well; 2], |hands| {
+        hands.builds(&[]);
+        hands.runs();
+        hands.has("i18n/de/main.ftl", "title = Zähler\n");
+        hands.assets(&["i18n/de/main.ftl"]);
+        hands.runs();
+        assert_eq!(hands.desk.told.load(Ordering::SeqCst), 0);
+        hands.stop();
+    });
+    assert_eq!(code.unwrap(), None);
 }
 
 #[test]
@@ -758,7 +885,7 @@ fn pressed_twice() {
         matches!(heard.recv_timeout(Duration::from_millis(500)), Ok(Event::Stop))
     });
     // There is no room for another event.
-    events.send(Event::Sent).unwrap();
+    events.send(Event::Done).unwrap();
     press();
     std::thread::sleep(COMES);
 }

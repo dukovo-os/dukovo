@@ -79,9 +79,26 @@ With `CI` set, `DUKUI_RECORD=1` writes it too.
 ## Golden images and accessibility
 
 `snapshot("name")` compares the window with a stored image, and
-`snapshot_in("name", Variants::SCHEMES)` does so in each color scheme. Run
-the test with `DUKUI_BLESS=1` to write the images, and look at each one
-before committing it.
+`snapshot_in("name", Variants::SCHEMES)` does so in each color scheme. A
+preview marked `#[dukui::preview(golden)]` is compared in the same way with
+`tests/pictures/`. The images are the same on every computer, since the
+tests draw with letters of their own.
+
+An image that differs, or is not there yet, fails its test. The failure
+names three files: the image as it was, the window as it is now, and the
+window with every place that differs framed in orange. When the change is
+what you meant, take it:
+
+```
+$ dukovo test --accept editor
+taken    editor-dark: 2 places, 0.4 percent
+```
+
+That takes the images whose names begin with `editor`. Without a name,
+`dukovo test --accept` lists every image that differs and asks before it
+takes them all. Look at each one before you commit it. Where the `CI`
+variable is set none is taken, so a test never passes by writing its own
+image. Without `dukovo`, run the test with `DUKUI_BLESS=1`.
 
 `check_accessibility()` fails on what
 [Accessibility](dukui-accessibility.md) lists. Call it in each state of
@@ -132,7 +149,27 @@ restarts the app after every 25 client commands and at the end.
 
 A failure prints the seed and its steps as a test with `.replay([..])`.
 Paste it into the app's tests, with `.fresh(..)` and `.check(..)` as the
-failing test has them.
+failing test has them. It also leaves a recording of the steps in
+`target/dukovo/recordings/`, and says how to play it:
+
+```
+$ dukovo replay target/dukovo/recordings/clock/tests-random-318.recording
+played   6 steps
+```
+
+The app opens as it stood when it failed, and goes on from there. `--to 5`
+stops one step before.
+
+One seed tries one way through the app. To try many, give the tests time:
+
+```
+$ dukovo test --explore 10m
+```
+
+After the other tests, each test that calls `explore` runs again and again
+with another seed, on every core, until the time is over. The tests share
+the time evenly, and one that fails is not run again. The last line says
+how many runs there were and with which seeds.
 
 ## Troubleshooting
 

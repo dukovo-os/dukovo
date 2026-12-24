@@ -20,7 +20,7 @@ mod explore;
 mod pictures;
 mod results;
 
-use std::io::{BufReader, Read, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::machine::{self, Machine, Stream, Wanted};
-use crate::outside::Lines;
+use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
 use crate::say::{Tone, printable};
@@ -47,8 +47,6 @@ use self::results::{Case, Outcome, Results};
 /// What the name of a test of `#[dukui::test(machine)]` ends in: the macro
 /// makes a module of the function's name with this test in it.
 const ON_A_DUKOVO: &str = "::on_a_dukovo";
-/// A line of libtest or of a test is cut after this many bytes.
-const LINE_MOST: usize = 4096;
 /// The slowest tests the summary names.
 const SLOWEST: usize = 3;
 /// The folder of the app on the machine, as for `dukovo run`.
@@ -184,21 +182,6 @@ fn host_tests(
         );
     }
     Ok(results)
-}
-
-/// Hands each line of `out` to `line`.
-fn each_line(out: impl Read, mut line: impl FnMut(&str)) -> std::io::Result<()> {
-    let mut out = BufReader::new(out);
-    let mut lines = Lines::new(LINE_MOST);
-    let mut chunk = [0; 4096];
-    loop {
-        let count = out.read(&mut chunk)?;
-        if count == 0 {
-            lines.finish(&mut line);
-            return Ok(());
-        }
-        lines.push(&chunk[..count], &mut line);
-    }
 }
 
 /// A line of libtest without what would steer the terminal.

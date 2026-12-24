@@ -72,6 +72,9 @@ app's name, version and SDK.
 
 	*--watch* follows the app's code and the files it reads: at each change
 	the app is built and sent while the last one runs, and starts again.
+	An app with a window goes on where the last one stood, by the recording
+	that one leaves, and what could not be kept is said with its reason.
+	One of which only words and pictures changed reads them and runs on.
 	Code that does not build says what is wrong and leaves the app as it
 	is. Ctrl+C ends it, with what the app was refused in all its starts.
 
@@ -87,15 +90,29 @@ app's name, version and SDK.
 	asks, signs it with your key and runs it in the same way. A bundle of
 	files has nothing to run.
 
-*test* [_name_] [*--on* _machine_] [*--junit* _file_] [*--* _words_]
+*test* [_name_] [*--on* _machine_] [*--junit* _file_] [*--explore* _time_] [*--* _words_]
 	Runs the app's tests on this computer, with no machine and no screen,
 	then those marked *#[dukui::test(machine)]* on the test machine, which
 	starts clean from its snapshot. _name_ runs the tests whose names
 	contain it, and the words after *--* go to the test programs. A
 	person's computer named with *--on* lets no program type for it, so
 	those tests still run on the test machine. The end says what ran, how
-	long it took and which was slowest, and *--junit* writes the results as
-	JUnit XML.
+	long it took, which was slowest and which golden pictures differ, and
+	*--junit* writes the results as JUnit XML. What differs is in
+	_target/dukovo/pictures/_ and _target/dukovo/golden/_, as it is now and
+	with each place framed.
+
+	*--explore* goes on for _time_, such as *60s*, *5m* or *1h* and a day at
+	most, with the tests that use the app at random: each again and again
+	with another seed, all with as much of the time. A failure is said when
+	it happens, with its seed and the recording that *replay* plays. The
+	first seed is chosen by chance, or is that of _DUKUI_EXPLORE_SEED_.
+
+*test* *--accept* [_name_] [*--* _words_]
+	Runs the tests on this computer and takes the golden pictures that
+	differ for those that should be: the ones whose names begin with
+	_name_, or, after listing them and asking, all. It takes none where the
+	*CI* variable is set.
 
 *check* [*--fix*] [*--sarif* _file_]
 	Looks for what a compiler cannot see, such as a permission the code
@@ -105,6 +122,15 @@ app's name, version and SDK.
 	change before it makes it. *--sarif* writes the findings as SARIF, with
 	the paths that the files have in the Git repository, and code hosts show
 	them beside the code.
+
+*replay* _file_ [*--to* _step_] [*--on* _machine_] [*--machine*]
+	Builds the app and starts it as it stood at the end of the recording
+	_file_, or once _step_ of it was played, and says how far it came and
+	why no further. The app goes on from there. It opens in a window of
+	this computer, on a Dukovo as *run* starts it, with *--machine* on the
+	test machine, and with *--on* on a computer *machine add* kept or a test
+	machine of another name. A failed test that explores leaves such a file
+	in _target/dukovo/recordings/_.
 
 *words*
 	Says for each language of the app how many of the messages of
@@ -300,8 +326,9 @@ _bundle.toml_
 
 _target/dukovo/_
 	What a build and the runs leave: _advice.json_, which says what the
-	app was refused and which permissions its last runs used, and the
-	reports of runs that ended badly.
+	app was refused and which permissions its last runs used, the reports
+	of runs that ended badly, the pictures that differed in the last tests
+	and the recordings of tests that failed as they explored.
 
 _~/.local/share/dukovo_
 	SDKs, toolchains and test machines on Linux and Dukovo;

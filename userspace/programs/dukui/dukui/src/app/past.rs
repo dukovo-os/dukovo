@@ -6,8 +6,10 @@
 //!
 //! - `DUKUI_RECORD=1`: what enters the app is written down. When the app is
 //!   told to end for its next version (SIGTERM), it leaves its recording in
-//!   its data folder ([`LEFT`]), and the next one that starts so plays it and
-//!   goes on from there.
+//!   its data folder ([`LEFT`]).
+//! - `DUKUI_RECORD=next`: the same, and the app is that next version: it
+//!   plays what the last one left and goes on from there. Without the word it
+//!   is not played, since the data may be another's by now.
 //! - `DUKUI_REPLAY=FILE`: the app begins with what `FILE` recorded, up to
 //!   the command of the number `DUKUI_REPLAY_TO`, if that is set.
 //!
@@ -62,7 +64,9 @@ impl Asked {
     }
 
     fn from(id: &str, data: &Path, given: impl Fn(&str) -> Option<OsString>) -> Result<Asked> {
-        let records = given("DUKUI_RECORD").is_some_and(|value| value == "1");
+        let asked = given("DUKUI_RECORD");
+        let is_next = asked.as_ref().is_some_and(|value| value == "next");
+        let records = is_next || asked.is_some_and(|value| value == "1");
         if let Some(file) = given("DUKUI_REPLAY") {
             let to = given("DUKUI_REPLAY_TO").map(|to| to.to_str().and_then(|to| to.parse().ok()));
             let recording = match to {
@@ -80,13 +84,12 @@ impl Asked {
             return Ok(Asked { plays: None, records, leaves: None });
         }
         let left = data.join(OWN).join(LEFT);
-        let recording = match Recording::of_app(id, &left) {
-            Ok(recording) => Some(recording),
-            Err(why) if left.exists() => {
+        let recording = match is_next.then(|| Recording::of_app(id, &left)) {
+            Some(Err(why)) if left.exists() => {
                 eprintln!("{SAYS}{}", json!({ "error": why }));
                 None
             }
-            Err(_) => None,
+            read => read.and_then(Result::ok),
         };
         // It is of this start alone: an app that it ends would find it at
         // each start from then on.
@@ -227,15 +230,24 @@ mod tests {
     #[test]
     fn what_the_last_version_left_is_played_once() {
         let data = Data::new("left");
-        let record = [("DUKUI_RECORD", "1")];
-        assert!(data.asks(&record).unwrap().plays.is_none(), "nothing was left");
+        let next = [("DUKUI_RECORD", "next")];
+        assert!(data.asks(&next).unwrap().plays.is_none(), "nothing was left");
         recording(ID).save(data.left()).unwrap();
-        let asked = data.asks(&record).unwrap();
+        let asked = data.asks(&next).unwrap();
         assert!(asked.plays.is_some() && asked.records && asked.leaves());
-        assert!(data.asks(&record).unwrap().plays.is_none());
+        assert!(data.asks(&next).unwrap().plays.is_none());
         // One that does not read does not stand in the way of the app.
         fs::write(data.left(), "{}").unwrap();
-        assert!(data.asks(&record).unwrap().plays.is_none());
+        assert!(data.asks(&next).unwrap().plays.is_none());
+        assert!(!data.left().exists());
+    }
+
+    #[test]
+    fn a_first_version_begins_without_what_was_left_before_it() {
+        let data = Data::new("first");
+        recording(ID).save(data.left()).unwrap();
+        let asked = data.asks(&[("DUKUI_RECORD", "1")]).unwrap();
+        assert!(asked.plays.is_none() && asked.records && asked.leaves());
         assert!(!data.left().exists());
     }
 

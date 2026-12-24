@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What an app that runs can show without being started again: an app made
+//! with DukUI that is watched reads its words and pictures anew when it is
+//! sent SIGUSR1 (`dukui`'s `app::told`), from its folder, which `dukovo`
+//! has sent the new files to.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use app_build::{Context, Error, Result};
+use dkv::sums::{self, LIST};
+
+/// The folder of a bundle with the app's words.
+const WORDS: &str = "i18n";
+/// The endings of the pictures DukUI reads.
+const PICTURES: [&str; 6] = ["svg", "png", "webp", "jpg", "jpeg", "gif"];
+
+/// The files of a bundle's folder, each with its hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Files(BTreeMap<String, [u8; 32]>);
+
+impl Files {
+    /// What the list says that `folder` was signed with.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot be read.
+    pub fn of(folder: &Path) -> Result<Files> {
+        let list = folder.join(LIST);
+        let reading = || format!("reading {}", list.display());
+        let text = std::fs::read_to_string(&list).context(reading)?;
+        let entries = sums::read(&text).map_err(Error::new)?;
+        Ok(Files(entries.into_iter().map(|entry| (entry.path, entry.sha256)).collect()))
+    }
+
+    /// Whether an app that was started with these files is the same as one
+    /// started with `next` once it has read its words and pictures again.
+    #[must_use]
+    pub fn need_no_start(&self, next: &Files) -> bool {
+        let Files(before) = self;
+        let Files(after) = next;
+        let mut names = before.keys().chain(after.keys());
+        names.all(|name| before.get(name) == after.get(name) || is_read_again(name))
+    }
+}
+
+/// Whether an app reads the file `name` of its bundle again. Its own icon
+/// beside the manifest is a picture that the desktop shows, not the app.
+fn is_read_again(name: &str) -> bool {
+    let Some((folder, file)) = name.split_once('/') else { return false };
+    let ending = Path::new(file).extension().and_then(|ending| ending.to_str());
+    let is_picture = |ending: &str| PICTURES.iter().any(|known| ending.eq_ignore_ascii_case(known));
+    folder == WORDS || ending.is_some_and(is_picture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: [(&str, u8); 5] = [
+        ("bin/notes", 1),
+        ("i18n/de/main.ftl", 2),
+        ("icon.svg", 3),
+        ("manifest.json", 4),
+        ("pictures/empty.png", 5),
+    ];
+
+    fn files(files: &[(&str, u8)]) -> Files {
+        Files(files.iter().map(|(name, hash)| ((*name).to_owned(), [*hash; 32])).collect())
+    }
+
+    /// The app's files with one that is another, or more.
+    fn with(name: &'static str) -> Files {
+        let Files(mut changed) = files(&APP);
+        changed.insert(name.to_owned(), [9; 32]);
+        Files(changed)
+    }
+
+    #[test]
+    fn other_words_and_pictures_need_no_start() {
+        let app = files(&APP);
+        assert!(app.need_no_start(&app));
+        for name in ["i18n/de/main.ftl", "i18n/fr/main.ftl", "pictures/empty.png", "art/a/b.SVG"] {
+            assert!(app.need_no_start(&with(name)), "{name}");
+            assert!(with(name).need_no_start(&app), "{name} as it was, or gone");
+        }
+    }
+
+    #[test]
+    fn any_other_file_needs_one() {
+        let app = files(&APP);
+        for name in ["bin/notes", "manifest.json", "icon.svg", "commands/main.toml", "data/a.txt"] {
+            assert!(!app.need_no_start(&with(name)), "{name}");
+            assert!(!with(name).need_no_start(&app), "{name} as it was, or gone");
+        }
+    }
+}

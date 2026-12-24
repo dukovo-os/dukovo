@@ -103,6 +103,7 @@ pub(super) fn started() -> News {
         id: "org.example.counter.dev".into(),
         name: "Counter".into(),
         version: "0.1.0".into(),
+        process: None,
     }
 }
 
@@ -252,7 +253,8 @@ fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
     let bench = Bench::new("run-options");
     let notes = bench.folder.path().join("a note.txt");
     std::fs::write(&notes, "text").unwrap();
-    let options = Options { fresh: true, release_id: true, open: vec![notes], words: &[] };
+    let options =
+        Options { fresh: true, release_id: true, open: vec![notes], ..Options::default() };
     let command = format!(
         "bundle develop {THERE_OF_APP} --news --fresh --open '{THERE_OF_APP}-open/a note.txt' \
          --release-id"
@@ -262,6 +264,44 @@ fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
     assert_eq!(bench.server.commands(), [command]);
     let sent = bench.server.path(&format!("{THERE_OF_APP}-open/a note.txt"));
     assert_eq!(std::fs::read_to_string(sent).unwrap(), "text");
+}
+
+#[test]
+fn an_app_is_asked_for_a_recording_when_its_next_version_follows() {
+    let given = |line: &str| {
+        let words: Vec<String> = line.split(' ').map(String::from).collect();
+        cli::read(COMMANDS, &words).unwrap().1
+    };
+    let bench = Bench::new("run-asks");
+    let asks =
+        |line: &str, kind, first| Options::of(&bench.env, &given(line)).unwrap().asks(kind, first);
+    assert_eq!(asks("run --watch", Kind::App, true), ["DUKUI_RECORD=1"]);
+    assert_eq!(asks("run --watch", Kind::App, false), ["DUKUI_RECORD=next"]);
+    assert_eq!(asks("run --watch", Kind::Command, true), [""; 0]);
+    assert_eq!(asks("run", Kind::App, true), [""; 0]);
+}
+
+#[test]
+fn an_app_begins_with_the_recording_in_its_folder_or_says_why_not() {
+    let bench = Bench::new("run-replay");
+    let begins = Begins { recording: "a.recording".into(), to: Some(12) };
+    let options = Options { begins: Some(&begins), ..Options::default() };
+    let command = format!(
+        "env DUKUI_REPLAY=dukovo-replay.jsonl DUKUI_REPLAY_TO=12 bundle develop {THERE_OF_APP} \
+         --news"
+    );
+    let run = |played: &str, code| {
+        let text = format!("dukovo-played: {played}\n");
+        let news = [started(), News::Err { text }, ended(code, None)];
+        let (ran, said) = bench.run(Kind::App, &options, &command, script(&news, 0));
+        (ran.map_err(|why| why.message), said[1].clone())
+    };
+    let (ran, said) = run(r#"{"steps":12,"of":30}"#, 0);
+    assert_eq!((ran, said.as_str()), (Ok(None), "played   12 of 30 steps"));
+    let (ran, said) = run(r#"{"error":"it is a recording of org.example.mail"}"#, 1);
+    assert_eq!(ran, Err("the recording was not played".into()));
+    assert_eq!(said, "played   nothing: it is a recording of org.example.mail");
+    assert!(bench.reports().is_empty(), "the app is not at fault");
 }
 
 #[test]

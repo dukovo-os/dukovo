@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::advice::Refusal;
 use crate::machine::Stream;
 use crate::outside::Lines;
+use crate::played::Played;
 use crate::run::advice;
 use crate::say::{Say, Tone, printable};
 use crate::times;
@@ -27,6 +28,9 @@ use crate::times;
 const TEXT_MOST: usize = 4096;
 /// The last lines of a run that a report of a bad end holds.
 const KEPT: usize = 200;
+/// The line in which an app says that it reads its words and pictures anew
+/// when it is sent SIGUSR1 (`dukui`'s `app::told`), which ends any other.
+const HEARS: &str = "dukovo-hears: SIGUSR1";
 /// The message of a panic is a few lines at most.
 const WHY_MOST: usize = 2000;
 
@@ -52,6 +56,8 @@ pub struct Outcome {
     pub seen: advice::Seen,
     /// The last lines of the run.
     pub log: Vec<String>,
+    /// How far the app played the recording it began with.
+    pub played: Option<Played>,
 }
 
 /// The app that is run, as far as showing its news goes.
@@ -61,7 +67,8 @@ pub struct Shown {
     pub machine: String,
     /// Whether it is a command, whose output is its own.
     pub command: bool,
-    /// Whether it is told elsewhere that the app starts and shows itself.
+    /// Whether it is told elsewhere that the app starts, shows itself and
+    /// goes on where another stood.
     pub told: bool,
 }
 
@@ -80,6 +87,11 @@ pub struct Log {
     started: bool,
     shown: bool,
     end: Option<End>,
+    played: Option<Played>,
+    /// The process that hands signals on to the app.
+    process: Option<u32>,
+    /// Whether the app says that it hears SIGUSR1.
+    hears: bool,
     kept: VecDeque<String>,
 }
 
@@ -98,6 +110,9 @@ impl Log {
             started: false,
             shown: false,
             end: None,
+            played: None,
+            process: None,
+            hears: false,
             kept: VecDeque::new(),
         }
     }
@@ -112,6 +127,19 @@ impl Log {
     #[must_use]
     pub fn has_shown(&self) -> bool {
         self.shown
+    }
+
+    /// How far the app played the recording it began with, once it said so.
+    #[must_use]
+    pub fn played(&self) -> Option<&Played> {
+        self.played.as_ref()
+    }
+
+    /// The process to send SIGUSR1 to, by which the app reads its words and
+    /// pictures anew. None while the app does not say that it hears it.
+    #[must_use]
+    pub fn hears(&self) -> Option<u32> {
+        self.process.filter(|_| self.hears)
     }
 
     /// Takes in what `bundle develop` wrote on `stream`.
@@ -139,7 +167,13 @@ impl Log {
         }
         self.finish_text(Stream::Out);
         self.finish_text(Stream::Err);
-        Outcome { started: self.started, end: self.end, seen: self.seen, log: self.kept.into() }
+        Outcome {
+            started: self.started,
+            end: self.end,
+            seen: self.seen,
+            log: self.kept.into(),
+            played: self.played,
+        }
     }
 
     fn line_of_news(&mut self, line: &str) {
@@ -148,7 +182,10 @@ impl Log {
             self.on_refused(&refusal);
         }
         match news {
-            News::Started { id, .. } => self.on_started(&id),
+            News::Started { id, process, .. } => {
+                self.process = process;
+                self.on_started(&id);
+            }
             News::Shown { after_ms, width, height } => self.on_shown(after_ms, width, height),
             News::Out { text } => self.text(Stream::Out, &text),
             News::Err { text } => self.text(Stream::Err, &text),
@@ -232,8 +269,23 @@ impl Log {
     /// Shows a line the app wrote.
     fn show(&mut self, stream: Stream, line: &str) {
         let line = plain_but_tabs(line);
+        if stream == Stream::Err && line == HEARS {
+            self.hears = true;
+            return;
+        }
         let clock = times::clock(times::now());
         self.keep(format!("{clock}  {line}"));
+        // Once: a second one is the app's own words.
+        if stream == Stream::Err
+            && self.played.is_none()
+            && let Some(played) = Played::read(&line)
+        {
+            if !self.app.told {
+                played.say(self.say);
+            }
+            self.played = Some(played);
+            return;
+        }
         let kind = match stream {
             Stream::Out => "out",
             Stream::Err => "err",
@@ -315,6 +367,7 @@ mod tests {
             id: "org.example.notes.dev".into(),
             name: "Notes".into(),
             version: "0.1.0".into(),
+            process: None,
         }
     }
 

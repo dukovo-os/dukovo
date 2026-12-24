@@ -67,7 +67,7 @@ use super::advice::Developed;
 use super::app_data::{self, Folders, Wanted};
 use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
-use super::developed::opened;
+use super::developed::{asks, opened};
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
 use super::names;
@@ -953,8 +953,9 @@ fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
     }
 }
 
-/// Adds a service's environment, `more`, to `env`, as Spark gives it to an
-/// installed one: it names anything anew but the account and its folder.
+/// Adds `more` to `env`: a service's environment, as Spark gives it to an
+/// installed one, or what a developer asks of their app. It names anything
+/// anew but the account and its folder.
 fn add_environment(env: &mut Vec<String>, more: &[String]) {
     let name = |entry: &str| entry.split('=').next().unwrap_or_default().to_string();
     for entry in more {
@@ -1470,6 +1471,7 @@ fn start_chosen(
         .ok();
     let mut env = environment(&user, &folders.own.path, &by.caller);
     add_environment(&mut env, &chosen.environment);
+    add_environment(&mut env, &asks::settings(sealed, &by.caller));
     let shown = by.shown(found, &given, &tmp, uid);
     if shown.is_some() {
         env.push(desktop::Shown::environment());

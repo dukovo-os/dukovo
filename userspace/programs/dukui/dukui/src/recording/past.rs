@@ -282,10 +282,11 @@ impl Past {
     }
 
     /// What was written down so far and the batch under way, for an app that
-    /// a command of that batch broke. It breaks again when it is played.
+    /// a command of that batch broke. It breaks again when it is played, so
+    /// that where its windows were scrolled to is not in it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn recording_of_broken(&self) -> Recording {
-        let mut recording = self.recording();
+        let mut recording = self.recording(Left::default());
         if let Some(batch) = &self.batch {
             let ran = u32::try_from(self.steps_of_batch()).unwrap_or(u32::MAX);
             let batch = Batch { steps: ran, ..batch.clone() };

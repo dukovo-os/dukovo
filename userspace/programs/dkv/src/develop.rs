@@ -67,6 +67,11 @@ pub enum News {
         name: String,
         /// The version in its manifest.
         version: String,
+        /// The process that hands SIGUSR1 on to it, by which an app made
+        /// with DukUI reads its words and pictures again. Its runner does
+        /// not say; `bundle develop` is the process.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<u32>,
     },
     /// Its first window has something in it.
     Shown {
