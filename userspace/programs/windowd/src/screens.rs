@@ -927,11 +927,11 @@ where
 
     /// When the next frame is to be drawn, on the monotonic clock, if
     /// one is due.
-    pub fn due(&self, now_ns: u64) -> Option<u64> {
+    pub fn due(&mut self, now_ns: u64) -> Option<u64> {
         if !self.front {
             return None;
         }
-        self.shown.iter().filter_map(|screen| screen.pace.due(now_ns)).min()
+        self.shown.iter_mut().filter_map(|screen| screen.pace.due(now_ns)).min()
     }
 
     /// Draws a frame for each screen that is due one at `now_ns`.

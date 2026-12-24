@@ -2669,7 +2669,7 @@ where
     /// tint begin or end, or something of a card is due, or the mark of an
     /// AI client goes, or a key that desktopd did not read is windowd's to
     /// do, on the monotonic clock, if any is due.
-    pub fn due(&self, now_ns: u64) -> Option<u64> {
+    pub fn due(&mut self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
