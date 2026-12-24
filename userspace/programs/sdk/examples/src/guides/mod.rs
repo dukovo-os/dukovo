@@ -10,21 +10,20 @@
     reason = "DukUI's builders take methods and functions of these shapes"
 )]
 
+mod accessibility;
 mod coming_from;
 mod commands;
+mod files;
+mod first_app;
 mod forms;
 mod keys;
 mod layout;
 mod lists;
 mod models;
-mod windows;
-mod words;
-mod accessibility;
-mod coming_from;
-mod files;
-mod first_app;
 mod notifications;
 mod permissions;
 mod settings;
 mod tasks;
 mod testing;
+mod windows;
+mod words;
