@@ -7,7 +7,7 @@
 use dukui::Idiom;
 use dukui::access::Role;
 use dukui::style::Scheme;
-use dukui::testing::{TestApp, Variants};
+use dukui::testing::{Explore, TestApp, Variants};
 use dukui::widget::Direction;
 
 use super::window::Gallery;
@@ -53,4 +53,24 @@ fn a_page_keeps_its_state() {
     app.click(Role::ListItem, "Text");
     app.click(Role::ListItem, "Buttons");
     app.expect(Role::Label, "Pressed 1 times");
+}
+
+/// Does `what` on `page`, whose recording must play to its end in another
+/// gallery, as `dukovo run --watch` has it do with each build.
+#[track_caller]
+fn plays_to_its_end(page: PageName, what: impl Fn(&mut TestApp)) {
+    let mut app = TestApp::showing(Gallery::new(page));
+    what(&mut app);
+    let recording = app.recording();
+    drop(app);
+    let played = TestApp::showing(Gallery::new(page)).replay(&recording);
+    assert!(played.is_whole(), "{}: {played}", page.slug());
+}
+
+#[test]
+fn what_is_done_on_any_page_can_be_played_again() {
+    for page in PageName::ALL {
+        plays_to_its_end(page, |app| app.explore(Explore::steps(25)));
+    }
+    plays_to_its_end(PageName::Lists, |app| app.click(Role::ColumnHeader, "Name"));
 }

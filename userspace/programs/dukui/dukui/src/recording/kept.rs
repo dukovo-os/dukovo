@@ -40,6 +40,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::command::Commands;
 use crate::encoding::{In, Out, Value};
+use crate::image::{Image, ImageKind};
 use crate::time::Date;
 use crate::{DateTime, FileRef, Secret, Url};
 
@@ -417,6 +418,24 @@ impl Own for Vec<u8> {
         let digit = |byte: u8| char::from(byte).to_digit(16);
         let byte = |[high, low]: &[u8; 2]| u8::try_from(digit(*high)? * 16 + digit(*low)?).ok();
         rest.is_empty().then(|| pairs.iter().map(byte).collect())?
+    }
+}
+
+/// The most pixels of a picture that is kept: a photo of a camera has fewer,
+/// and takes a fifth of a second to write.
+const MOST_PIXELS: usize = 16 << 20;
+
+/// The file of it, in the format that is quickest to write.
+impl Own for Image {
+    fn keep(&self) -> Result<Json, Unkept> {
+        if usize::from(self.width()) * usize::from(self.height()) > MOST_PIXELS {
+            return Err(Unkept("a picture of more than 16 million pixels"));
+        }
+        self.encode(ImageKind::WebP).map_err(|_| Unkept::of::<Image>())?.keep()
+    }
+
+    fn back(from: &Json) -> Option<Image> {
+        Image::decode(&Vec::back(from)?).ok()
     }
 }
 

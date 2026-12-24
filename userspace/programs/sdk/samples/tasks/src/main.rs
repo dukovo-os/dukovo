@@ -11,11 +11,14 @@ mod tests;
 
 use dukui::Sorts;
 use dukui::prelude::*;
+use dukui::serde::{Deserialize, Serialize};
 
 use model::{MOST_TITLE, Task, TaskCommand, Tasks, tidy};
 
-/// The columns the table sorts by.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+/// The columns the table sorts by. A recording of the app, which `dukovo run
+/// --watch` makes, holds what commands carry, so it can be written down.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(crate = "dukui::serde")]
 enum Column {
     Title,
     Added,

@@ -96,6 +96,20 @@ mod tests {
         app.expect(Role::Heading, "Count: 0");
     }
 
+    /// `dukovo run --watch` and `dukovo replay` go on from a recording.
+    #[test]
+    fn a_recording_brings_the_count_back() {
+        let mut app = TestApp::showing(Counter::default());
+        app.click(Role::Button, "Increment");
+        app.click(Role::Button, "Increment");
+        let recording = app.recording();
+        drop(app);
+        let mut app = TestApp::showing(Counter::default());
+        let played = app.replay(&recording);
+        assert!(played.is_whole(), "{played}");
+        app.expect(Role::Heading, "Count: 2");
+    }
+
     /// The same on a Dukovo, under its window server and in its sandbox.
     #[dukui::test(machine)]
     fn a_press_counts_on_a_dukovo(app: &mut dukui::testing::MachineApp) {

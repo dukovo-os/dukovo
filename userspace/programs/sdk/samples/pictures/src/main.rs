@@ -40,13 +40,13 @@ enum PicturesCommand {
     /// The person chose a file, or closed the chooser.
     #[command(internal)]
     Chosen(Option<FileRef>),
-    /// The chosen file was read, or could not be.
+    /// The chosen file was read, its name and the picture in it, or could
+    /// not be.
     #[command(internal)]
-    Loaded(Carried<Result<Shown, Text>>),
+    Loaded(Carried<Result<(String, Image), Text>>),
 }
 
 /// The picture on screen.
-#[derive(Clone)]
 struct Shown {
     name: String,
     image: Image,
@@ -91,8 +91,9 @@ impl Pictures {
     }
 }
 
-/// The picture in `file`, or why there is none, in words for the person.
-fn read(file: &FileRef) -> Result<Shown, Text> {
+/// The name of `file` and the picture in it, or why there is none, in words
+/// for the person.
+fn read(file: &FileRef) -> Result<(String, Image), Text> {
     let info = file.metadata_blocking().map_err(|error| error.reason())?;
     if info.size() > MOST_BYTES {
         return Err(t!("pictures-too-large"));
@@ -100,7 +101,7 @@ fn read(file: &FileRef) -> Result<Shown, Text> {
     let bytes = file.read_blocking().map_err(|error| error.reason())?;
     let image =
         Image::decode_within(&bytes, MOST_SIDE, MOST_SIDE).map_err(|error| error.reason())?;
-    Ok(Shown { name: file.name(), image })
+    Ok((file.name(), image))
 }
 
 impl Component for Pictures {
@@ -132,8 +133,8 @@ impl Component for Pictures {
             PicturesCommand::Chosen(Some(file)) => Self::load(file, cx),
             PicturesCommand::Chosen(None) => {}
             PicturesCommand::Loaded(read) => match read.into_inner() {
-                Ok(shown) => {
-                    self.shown = Some(shown);
+                Ok((name, image)) => {
+                    self.shown = Some(Shown { name, image });
                     self.zoom = OWN_SIZE;
                     self.error = None;
                 }

@@ -101,6 +101,11 @@ with a title that never ends, and with what went wrong.
 	The label of a button is not where a list has to cut: its tooltip
 	repeats the label by itself, and who touches the button does not see it.
 
+	Words are also cut where their element gets less room than it asks for,
+	and they are drawn past its edge, over what is beside it. That happens
+	when what is beside it asks for all the room there is: give that a
+	height or a width of *Length::Fill*, so that it takes what is left.
+
 *out-of-reach*
 	The keyboard does not reach a control: it takes no focus and has no
 	shortcut. Who uses no mouse, which includes a switch and a braille
