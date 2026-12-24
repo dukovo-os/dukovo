@@ -286,3 +286,68 @@ mod as_administrator {
         assert_eq!(title(&mut app), "letters");
     }
 }
+
+mod gone {
+    use file_kit::work::Docd;
+    use file_work::ask::{Answer, Ask, Trashed, Work};
+    use file_work::plan::{Act, Item};
+    use file_work::said::Group;
+
+    use super::*;
+
+    #[test]
+    fn a_folder_that_is_in_the_trash_is_put_back_from_where_it_was() {
+        let home = home();
+        let (work, letters) = (home.path("documents/work"), home.path("documents/letters"));
+        let from = letters.clone();
+        let thrown = move |at: &str, from: &str, when: &str| Trashed {
+            at: at.into(),
+            from: Some(from.into()),
+            when: Some(when.into()),
+            until: None,
+            folder: true,
+            size: 0,
+            drive: "/".into(),
+        };
+        let docd = Played::new(&home, move |ask| match ask {
+            Ask::Trash => vec![Answer::Trashed(Group {
+                rows: vec![
+                    thrown("/trash/letters", &from, "2020-02-01T10:00:00"),
+                    thrown("/trash/letters.2", &from, "2020-02-02T10:00:00"),
+                    thrown("/trash/work", &work, "2020-02-03T10:00:00"),
+                ],
+                more: false,
+            })],
+            _ => Vec::new(),
+        });
+        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(format!("{letters}/old")));
+        app.settle();
+        app.expect(Role::Row, "1999.txt");
+        // The sidebar says how much is in the Trash.
+        while docd.asked_yet().is_some() {}
+        fs::remove_dir_all(&letters).unwrap();
+        // The folder tells of it in its own time.
+        let begun = Instant::now();
+        while docd.asked_yet() != Some(Ask::Trash) {
+            assert!(begun.elapsed() < PATIENCE, "a folder that is gone is not looked for");
+            thread::sleep(Duration::from_millis(10));
+            app.settle();
+        }
+        app.settle();
+        app.find_containing(Role::Label, "It has been in the Trash since February 2, 2020.");
+        app.expect(Role::Button, "Go to letters");
+        app.click(Role::Button, "Put it back");
+        let Ask::Do(Work { act, items, .. }) = docd.asked() else { panic!("no work was asked") };
+        assert_eq!((act, items.items), (Act::PutBack, vec![Item::new("/trash/letters.2")]));
+    }
+
+    #[test]
+    fn a_drive_that_was_taken_out_is_waited_for() {
+        let home = home();
+        let mut app = atlas_of(home.common(), Where::Folder("/volumes/NOT THERE/Camera".into()));
+        app.settle();
+        app.expect(Role::Label, "Put it back in and this goes on by itself.");
+        app.find_containing(Role::Heading, "NOT THERE");
+    }
+}

@@ -21,6 +21,7 @@ use crate::pane::Pane;
 use crate::places as special;
 use crate::views;
 use crate::window::Atlas;
+use crate::words;
 
 /// The folder of `pane`, which is one of `two`, or alone.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
@@ -59,7 +60,8 @@ fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let (name, _) = name_of(pane, common.places());
     let name = toned(name, TextStyle::category(), Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
-    let sorts = pane.rows().is_some().then(|| sorts(atlas, pane));
+    let has_rows = pane.rows().is_some_and(|rows| rows.phase().has_rows());
+    let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
     let head = col![name.heading_level(1), below].spacing(Space::Tight);
     ground(Ground::Head, Inset { top: 8.0, end: 14.0, bottom: 6.0, start: 14.0 }.around(head))
@@ -93,6 +95,9 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let Some(rows) = pane.rows() else {
         return t!("atlas-drives-line", count = common.drives().all().len());
     };
+    if !rows.phase().has_rows() {
+        return words::none();
+    }
     let count = rows.count();
     let units = common.units();
     let chosen = pane.chosen().len();

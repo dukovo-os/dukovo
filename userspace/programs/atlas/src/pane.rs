@@ -12,6 +12,7 @@
 //! In Columns the folders beside its own show too ([`columns`]).
 
 mod columns;
+mod gone;
 mod looking;
 
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use file_kit::places::Where;
 use file_kit::views::View;
 use settings_file::files::Look;
 
+use self::gone::Gone;
 use self::looking::Looking;
 use crate::address::beneath::Beneath;
 use crate::address::field::Field;
@@ -114,6 +116,7 @@ pub struct Pane {
     /// How the place is to be once its rows are there.
     coming: Option<Left>,
     looking: Option<Looking>,
+    gone: Option<Gone>,
 }
 
 impl Pane {
@@ -147,6 +150,7 @@ impl Pane {
             naming: None,
             coming: Some(coming),
             looking: None,
+            gone: None,
         }
     }
 
@@ -317,6 +321,7 @@ impl Pane {
         self.naming = None;
         self.coming = Some(coming);
         self.looks_elsewhere();
+        self.gone = None;
         let along = self.turn_column();
         self.visit = if along { Visit::Along } else { Visit::Own };
         self.view = self.view_here(with.common);

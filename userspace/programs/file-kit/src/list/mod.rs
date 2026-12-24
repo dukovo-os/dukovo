@@ -67,6 +67,7 @@ use crate::names::Name;
 use crate::order::{Group, Order, Rank, Ranking};
 use crate::work::{Docd, Failure};
 
+pub(crate) use by_docd::local_time;
 pub use counting::inside;
 use fitting::Pattern;
 pub use item::{Access, Facts, InTrash, Inside, Item, Leads, May, There, What};
@@ -110,6 +111,15 @@ pub enum Phase {
     /// docd, which was to say what is in it, did not, for this reason
     /// ([`words::refused`](crate::work::words::refused)).
     Refused(Failure),
+}
+
+impl Phase {
+    /// Whether its rows are there, or on their way. Else there is something
+    /// to say in their place.
+    #[must_use]
+    pub fn has_rows(&self) -> bool {
+        matches!(self, Phase::Reading | Phase::Waiting | Phase::Ready)
+    }
 }
 
 /// How many rows there are, and what they hold.

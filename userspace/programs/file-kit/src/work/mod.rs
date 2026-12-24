@@ -28,6 +28,7 @@ pub(crate) mod played;
 #[cfg(test)]
 mod tests;
 mod thread;
+mod thrown;
 pub mod words;
 
 use std::path::PathBuf;
@@ -45,6 +46,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub(crate) use client::NoLook;
 use client::{Client, Dropped};
 pub use jobs::{Jobs, JobsNews};
+pub use thrown::Thrown;
 
 /// Why docd did not do or say what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]

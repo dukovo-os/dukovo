@@ -4,19 +4,21 @@
 //! What stands in place of the files when there are none, or when the
 //! folder cannot be read: what is the matter, and what can be done.
 
+use dukui::StatusPage;
 use dukui::prelude::*;
 use file_kit::list::{Folder, Phase};
-use file_kit::menus::Does;
+use file_kit::menus::{Does, Line};
+use file_kit::names;
 use file_kit::places::Where;
 use file_kit::work::words;
 
 use crate::commands::{About, AtlasCommand, Said};
 use crate::pane::Pane;
+use crate::parts::name_at;
 use crate::window::Atlas;
 
 /// What shows in place of the rows of `pane`, if they cannot be there.
 pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<AtlasCommand>> {
-    let above = || command(atlas, pane, Does::Up);
     let again = || command(atlas, pane, Does::ReadAgain);
     let page = match rows.phase() {
         Phase::Reading | Phase::Ready => return None,
@@ -32,13 +34,13 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
         Phase::Closed { owner } => {
             let path = pane.path().unwrap_or("/").to_owned();
             let look = AtlasCommand::Pane(pane.id(), Said::Go(Where::Administrator(path)));
-            status_page("lock", t!("atlas-closed"))
+            status_page("dialog-blocked", t!("atlas-closed"))
                 .description(t!("atlas-closed-whose", owner = owner.as_str()))
                 .command(AtlasCommand::choice(t!("atlas-look-as-administrator"), "shield", look))
         }
-        Phase::Gone => status_page("folder", t!("atlas-gone")).command(above()),
+        Phase::Gone => gone(atlas, pane),
         Phase::NotAFolder => {
-            status_page("text-x-generic", t!("atlas-not-a-folder")).command(above())
+            with_way_out(atlas, pane, status_page("text-x-generic", t!("atlas-not-a-folder")))
         }
         Phase::Trouble(why) => status_page("dialog-warning", t!("atlas-unreadable"))
             .description(words::why(why))
@@ -53,6 +55,47 @@ pub fn instead(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<Element<Atla
     Some(page.into_element())
 }
 
+/// A folder that is gone: with its drive, into the Trash, or nobody knows
+/// where.
+fn gone(atlas: &Atlas, pane: &Pane) -> StatusPage<AtlasCommand> {
+    let common = atlas.common.get();
+    let drive = pane.path().and_then(file_kit::places::drive_of);
+    if let Some(drive) = drive.filter(|top| common.top_of_drive(top).is_none()) {
+        let drive = common.places().drive_words(drive);
+        return status_page("drive-removable-media-usb", t!("atlas-taken-out", drive = drive))
+            .description(t!("atlas-taken-out-why"));
+    }
+    let Some(thrown) = pane.thrown() else {
+        return with_way_out(atlas, pane, status_page("folder", t!("atlas-gone")));
+    };
+    let page = status_page("user-trash", t!("atlas-gone-thrown"));
+    let page = match thrown.when.map(names::instant) {
+        Some(when) => {
+            page.description(t!("atlas-gone-since", since = names::since(when, atlas.now)))
+        }
+        None => page.description(t!("atlas-gone-in-trash")),
+    };
+    let back = AtlasCommand::Pane(pane.id(), Said::PutBack);
+    with_way_out(
+        atlas,
+        pane,
+        page.command(AtlasCommand::choice(t!("atlas-put-it-back"), "edit-undo", back)),
+    )
+}
+
+/// `page` with a button for the folder above.
+fn with_way_out(
+    atlas: &Atlas,
+    pane: &Pane,
+    page: StatusPage<AtlasCommand>,
+) -> StatusPage<AtlasCommand> {
+    let Some((above, _)) = atlas.above_of(pane) else { return page };
+    let (name, _) = name_at(&above, atlas.common.get().places());
+    let words = t!("atlas-go-to", place = name);
+    let go = AtlasCommand::Pane(pane.id(), Said::Go(above));
+    page.command(AtlasCommand::choice(words, "go-up", go))
+}
+
 /// What an empty list says.
 pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     // While nothing is known yet a word would only flash by.
@@ -62,14 +105,14 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let page = if *pane.place() == Where::Trash {
         status_page("user-trash", t!("atlas-trash-empty"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
-        status_page("folder", t!("atlas-only-hidden")).command(command(
-            atlas,
-            pane,
-            Does::ShowHidden,
-        ))
+        let show = named(atlas, pane, Does::ShowHidden, t!("atlas-show-them"));
+        status_page("folder", t!("atlas-only-hidden"))
+            .description(t!("atlas-only-hidden-count", count = rows.hidden_count()))
+            .command(show)
     } else if rows.may().change {
         let page = status_page("folder", t!("atlas-empty"));
-        let page = page.command(command(atlas, pane, Does::NewFolder));
+        let new = named(atlas, pane, Does::NewFolder, t!("atlas-new-folder"));
+        let page = page.command(new);
         if dukui::system::clipboard().has(DataKind::Files) {
             page.command(command(atlas, pane, Does::Paste))
         } else {
@@ -84,4 +127,11 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 fn command(atlas: &Atlas, pane: &Pane, does: Does) -> AtlasCommand {
     let common = atlas.common.get();
     AtlasCommand::line(&atlas.around(&common, pane, &[], &[]).line(does), &About::Chosen)
+}
+
+/// The same in the words of the page it stands on.
+fn named(atlas: &Atlas, pane: &Pane, does: Does, words: Text) -> AtlasCommand {
+    let common = atlas.common.get();
+    let line = atlas.around(&common, pane, &[], &[]).line(does);
+    AtlasCommand::line(&Line { words, ..line }, &About::Chosen)
 }

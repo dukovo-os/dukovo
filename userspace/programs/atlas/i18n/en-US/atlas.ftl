@@ -136,12 +136,26 @@ atlas-read = Close
 
 # A folder with nothing to show.
 atlas-empty = This folder is empty
+atlas-new-folder = New folder
 atlas-only-hidden = Only hidden files here
+atlas-only-hidden-count = { $count ->
+    [one] One name begins with a dot.
+   *[other] { $count } names begin with a dot.
+}
+atlas-show-them = Show them
 atlas-trash-empty = The Trash is empty
 atlas-closed = You may not look into this folder
-atlas-closed-whose = You may not look into this folder. It belongs to { $owner }
-atlas-look-as-administrator = Look as administrator
+atlas-closed-whose = It belongs to { $owner }.
+atlas-look-as-administrator = Look as administrator…
 atlas-gone = This folder was deleted or moved
+atlas-gone-thrown = This folder was deleted
+atlas-gone-in-trash = It is in the Trash.
+# $since is a time, for today, or a day.
+atlas-gone-since = It has been in the Trash since { $since }.
+atlas-put-it-back = Put it back
+atlas-go-to = Go to { $place }
+atlas-taken-out = { $drive } was taken out
+atlas-taken-out-why = Put it back in and this goes on by itself.
 atlas-not-a-folder = This is a file, not a folder
 atlas-unreadable = This folder could not be read
 atlas-waiting = This folder does not answer yet

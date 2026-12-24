@@ -32,8 +32,13 @@ impl Atlas {
     /// The place above the one in use, and the name it has there. Above the
     /// top of each drive are the drives.
     pub(crate) fn above(&self) -> Option<(Where, &str)> {
+        self.above_of(self.used())
+    }
+
+    /// The same for `pane`.
+    pub(crate) fn above_of<'a>(&self, pane: &'a Pane) -> Option<(Where, &'a str)> {
         let common = self.common.get();
-        match self.used().place() {
+        match pane.place() {
             Where::Computer | Where::Trash => None,
             place @ (Where::Folder(path) | Where::Administrator(path)) => {
                 let Some((above, name)) =

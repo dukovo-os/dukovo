@@ -113,6 +113,9 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let count = common.drives().all().len();
         return put(icon, name, t!("atlas-drives-line", count = count), &[]);
     };
+    if !rows.phase().has_rows() {
+        return put(icon, name, words::none(), &[]);
+    }
     let count = rows.count();
     let below = t!("atlas-line", count = count.folders + count.files);
     let free = rows.room().map(|room| {

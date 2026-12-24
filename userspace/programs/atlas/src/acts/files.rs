@@ -319,6 +319,17 @@ impl Atlas {
         self.on_rows(&Act::PutBack, cx);
     }
 
+    /// Puts the folder back that was thrown away while it is shown. It shows
+    /// again by itself then.
+    pub(crate) fn put_folder_back(&mut self, cx: &mut Cx<Atlas>) {
+        let pane = self.used();
+        if let Some(thrown) = pane.thrown() {
+            let items = vec![thrown.planned()];
+            let asked = Asked::new(&Act::PutBack, &items, pane.place().clone());
+            self.ask_for(asked, items, cx);
+        }
+    }
+
     fn about_chosen(&self, reply: Reply) -> Option<Question> {
         let chosen = self.used().chosen_items();
         let first = chosen.first()?.name.clone();

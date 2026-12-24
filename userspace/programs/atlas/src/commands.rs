@@ -26,7 +26,7 @@ use file_kit::names::Name;
 use file_kit::order::Column;
 use file_kit::places::{Places, Where};
 use file_kit::views;
-use file_kit::work::{Failure, Step};
+use file_kit::work::{Failure, Step, Thrown};
 use file_work::plan::Act;
 use settings_file::files::{Files, Look};
 use uninstall::Data;
@@ -200,6 +200,10 @@ pub enum Said {
     Walk(Along, usize),
     /// The folder does not answer, and the person waits no longer.
     Stop,
+    /// The folder with this path, which is gone, is this in the Trash.
+    Thrown(Option<(String, Thrown)>),
+    /// The folder that is gone is to be put back out of the Trash.
+    PutBack,
     /// It is this late while it looks as administrator.
     LookedUntil(DateTime),
     /// The person looks as administrator no longer.

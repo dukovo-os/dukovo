@@ -234,7 +234,7 @@ impl Atlas {
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
         // Whatever a person does in a pane is done in the one they use from
         // then on.
-        if !matches!(said, Said::LookedUntil(_)) {
+        if !matches!(said, Said::LookedUntil(_) | Said::Thrown(_)) {
             self.halves_mut().turn_to(id);
         }
         match said {
@@ -252,6 +252,12 @@ impl Atlas {
                 self.on_pane(id, |pane, with| pane.looked_until(now, with, cx));
             }
             Said::StopLooking => self.on_pane(id, |pane, with| pane.stop_looking(with, cx)),
+            Said::Thrown(found) => self.on_pane(id, |pane, _| {
+                if let Some((path, thrown)) = found {
+                    pane.found_thrown(&path, thrown);
+                }
+            }),
+            Said::PutBack => self.put_folder_back(cx),
             Said::Address(said) => self.addressed(id, said, cx),
         }
     }

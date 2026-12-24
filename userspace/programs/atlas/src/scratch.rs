@@ -107,9 +107,14 @@ impl Played {
         self.asked.recv_timeout(PATIENCE).expect("nothing was asked of docd")
     }
 
+    /// What was asked next, if something was yet.
+    pub(crate) fn asked_yet(&self) -> Option<Ask> {
+        self.asked.try_recv().ok()
+    }
+
     /// Whether nothing was asked.
     pub(crate) fn was_left_alone(&self) -> bool {
-        self.asked.try_recv().is_err()
+        self.asked_yet().is_none()
     }
 }
 
