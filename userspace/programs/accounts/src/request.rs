@@ -1931,6 +1931,8 @@ pub enum Question {
     Warning,
     /// Giving an app a permission with `bundle grant`: yes or no.
     Grant,
+    /// Having an app open files or links by itself: yes or no.
+    Opener,
 }
 
 impl Question {
@@ -1940,19 +1942,20 @@ impl Question {
             Question::Permission => "permission",
             Question::Warning => "warning",
             Question::Grant => "grant",
+            Question::Opener => "opener",
         }
     }
 
     /// The question its word names.
     pub fn from_word(word: &str) -> Option<Question> {
-        [Question::Permission, Question::Warning, Question::Grant]
+        [Question::Permission, Question::Warning, Question::Grant, Question::Opener]
             .into_iter()
             .find(|q| q.word() == word)
     }
 }
 
-/// What the person chose at a permission prompt: `bundle grant`'s yes is
-/// [`Choice::Always`] and its no [`Choice::Never`].
+/// What the person chose at a permission prompt. A yes is
+/// [`Choice::Always`] and a no [`Choice::Never`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     /// Allow it this time only.

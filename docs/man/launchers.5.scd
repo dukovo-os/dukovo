@@ -73,6 +73,12 @@ file of the system's. No text may hold a control character.
 	Only in a system file: *false* for one the menus do not list, which
 	only what names it starts.
 
+*opens* = [{ *types*, *role*, *related*, *schemes* }, ...]
+	Only in a system file: which files and links it opens, as
+	*entries.opens* in a manifest says it (*manifest.json*(5)). A program
+	that runs in a terminal opens a file on the desktop only if the person
+	chose it, or chooses it from *Open with*.
+
 A bundle has at most 16 launchers. One that asks for the permission
 *display* and names none has one made from its first program, with the
 ID _main_, the bundle's name, summary and icon.
@@ -104,9 +110,9 @@ what reads the folder names it and says why. At most 64 files of at most
 32 KiB are read. A system file needs a *name* and a *summary*.
 
 The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_, the
-manual as _help_, and, unlisted, the system's log as _logs_, the network
-cards as _network_, the disks as _disks_ and what waits to be updated as
-_updates_. _atlas_ has the tasks _window_, _home_, _computer_, _trash_,
+manual as _help_, and, unlisted, *nano*(1) as _nano_, which opens text, the
+system's log as _logs_, the network cards as _network_, the disks as _disks_
+and what waits to be updated as _updates_. _atlas_ has the tasks _window_, _home_, _computer_, _trash_,
 _work_, _empty-trash_, and _here_ and _by-size_, which open the folder they
 are started in, the second with the largest first. _help_ has the task
 _desktop_, which opens *desktop*(1) for its keys, _terminal_ has _window_

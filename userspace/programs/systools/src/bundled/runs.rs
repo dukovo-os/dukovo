@@ -40,6 +40,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use manifest::bundle::Manifest;
@@ -50,12 +51,12 @@ use sysapi::poll::{self, PollFd};
 use super::app_data::{Given, Runs, Tree};
 use super::{
     Shared, account, bundle_folder, data_name, installed_manifest, is_named, menus, new_name,
-    readable, runnable,
+    openers, readable, runnable,
 };
 use crate::bundles::catalogs;
 use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
 use crate::bundles::folder::Dir;
-use crate::bundles::grants::{self, Grant, Step};
+use crate::bundles::grants::{self, Grant, Said, Step};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
     Answer, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started, app_socket,
@@ -131,6 +132,8 @@ struct App {
     version: String,
     /// Its manifest asks to send urgent notifications (ADR 1205).
     critical: bool,
+    /// It may reach the network ([`reaches_network`]).
+    network: bool,
     /// Set once the run has its data, or will ask for none: until then the
     /// thread that answers that reads the connection, and nothing else does.
     handed: Arc<AtomicBool>,
@@ -384,24 +387,39 @@ fn follow(
     let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
     stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
     let mut watchers = shared.watchers();
-    for grant in shared.grants().of(uid, id, &installed.key) {
-        answers.extend(Answer::Granted(grant).bytes());
+    let said = shared.grants().of(uid, id, &installed.key);
+    for grant in &said {
+        answers.extend(Answer::Granted(grant.clone()).bytes());
     }
     answers.extend(Answer::Ok(format!("{id} {}", installed.version)).bytes());
     // A new connection takes far more at once than the longest answer.
     (&stream).write_all(&answers).map_err(|e| format!("{e}"))?;
     let handed = Arc::new(AtomicBool::new(false));
-    let manifest = installed_manifest(&registry, installed.place, id);
+    let manifest = installed_manifest(&registry, installed.place, id)?;
     let app = App {
         process: None,
         how,
         key: installed.key,
         version: installed.version.clone(),
-        critical: manifest.is_ok_and(|m| m.permissions.get("notifications.critical").is_some()),
+        critical: manifest.permissions.get("notifications.critical").is_some(),
+        network: reaches_network(&manifest, &said),
         handed: Arc::clone(&handed),
     };
     keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
     Ok(Run { installed: installed.clone(), handed })
+}
+
+/// Whether an app that starts may reach the network, so that what it saves
+/// may have come from there: its manifest asks for that, and by what the
+/// person `said` they did not refuse. One that is asked about as it starts
+/// may.
+fn reaches_network(manifest: &Manifest, said: &[Grant]) -> bool {
+    let refused = |name: &str| {
+        let said = said.iter().find(|grant| grant.permission == name);
+        said.is_some_and(|grant| grant.said == Said::Never)
+    };
+    let asks = |name: &&str| manifest.permissions.get(name).is_some() && !refused(name);
+    ["network.outbound", "network.listen", "network.local"].iter().any(asks)
 }
 
 /// Reads the line on `stream` in which a runner asks for its app's data,
@@ -547,23 +565,46 @@ pub(super) fn serve_account(shared: &Shared, uid: u32, stream: UnixStream, first
     let account = Arc::new(Account { uid, writer: Mutex::new(writer) });
     shared.accounts().push(Arc::clone(&account));
     let mut input = BufReader::new(Cursor::new(first).chain(Waits(stream)));
-    loop {
-        let mut line = Vec::new();
-        match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
-            Ok(read) if read > 0 && line.pop() == Some(b'\n') => {}
-            _ => break,
+    std::thread::scope(|scope| {
+        loop {
+            let mut line = Vec::new();
+            match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
+                Ok(read) if read > 0 && line.pop() == Some(b'\n') => {}
+                _ => break,
+            }
+            let request = String::from_utf8(line).map_err(|_| "not text".to_string());
+            let request = request.and_then(|line| Request::read(&line));
+            if answer(scope, shared, &account, request).is_err() {
+                break;
+            }
         }
-        let request = String::from_utf8(line).map_err(|_| "not text".to_string());
-        if answer(shared, &account, request.and_then(|line| Request::read(&line))).is_err() {
-            break;
-        }
-    }
-    shared.accounts().retain(|other| !Arc::ptr_eq(other, &account));
+        shared.accounts().retain(|other| !Arc::ptr_eq(other, &account));
+    });
 }
 
 /// Writes the whole answer to one request of an account's connection.
-fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) -> io::Result<()> {
+/// What the person is to be asked goes on in `scope`.
+fn answer<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    shared: &'scope Shared,
+    account: &Account,
+    request: Result<Request, String>,
+) -> io::Result<()> {
     let uid = account.uid;
+    if let Ok(Request::Wish { process }) = request {
+        let wish =
+            run_of(shared, uid, process).and_then(|run| openers::wish(shared, uid, process, &run));
+        let answer = match wish {
+            // The person takes their time, and nothing here waits for them.
+            Ok(Some(wish)) => {
+                scope.spawn(move || wish.ask(shared));
+                Answer::Ok("the person is asked".into())
+            }
+            Ok(None) => Answer::Ok("it opens all it can already".into()),
+            Err(why) => Answer::Error(why),
+        };
+        return send(&account.writer(), &answer.bytes(), &[]);
+    }
     let stream = account.writer();
     let mut link = None;
     let bytes = match request {
@@ -581,6 +622,8 @@ fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) 
             let apps = apps(shared, uid).into_iter().map(Answer::App);
             apps.chain([Answer::End]).flat_map(|line| line.bytes()).collect()
         }
+        Ok(Request::Openers { of, at }) => openers::list(shared, uid, of.as_ref(), at)
+            .unwrap_or_else(|why| Answer::Error(why).bytes()),
         Ok(Request::Asked { number }) => {
             let asked = shared.asks.asked(uid, number);
             asked.map_or_else(|why| Answer::Error(why).bytes(), |asker| asker.line().into_bytes())
@@ -689,7 +732,8 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     let run = watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
         let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
         let (id, version) = (w.id.clone(), app.version.clone());
-        Some(RunOf { id, key: app.key, how: app.how, version, critical: app.critical })
+        let App { key, how, critical, network, .. } = *app;
+        Some(RunOf { id, key, how, version, critical, network })
     });
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
@@ -735,6 +779,7 @@ mod tests {
             in_force: true,
             data: Store::new(true),
             asks: super::super::asks::Asks::default(),
+            openers: openers::Kept::default(),
         }
     }
 
@@ -745,7 +790,15 @@ mod tests {
         ours.set_nonblocking(true).unwrap();
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
         let handed = Arc::new(AtomicBool::new(true));
-        let app = App { process: None, how, key, version: "1.2".into(), critical: false, handed };
+        let app = App {
+            process: None,
+            how,
+            key,
+            version: "1.2".into(),
+            critical: false,
+            network: false,
+            handed,
+        };
         keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });
         runner
     }

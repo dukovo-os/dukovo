@@ -1072,6 +1072,9 @@ impl Ui {
                         vec![Button::AllowOnce, Button::AlwaysAllow, Button::DontAllow],
                     ),
                     Question::Grant => ("Give an app a permission?", vec![Button::Yes, Button::No]),
+                    Question::Opener => {
+                        ("Have an app open your files?", vec![Button::Yes, Button::No])
+                    }
                 };
                 Prompt {
                     heading: heading.to_owned(),
@@ -1138,7 +1141,9 @@ impl Ui {
                 What::Drive(_) => Control::Field(prompt.way.field()),
                 // The safe answer has the focus, so that Enter given
                 // without reading allows nothing.
-                What::Choose { question: Question::Grant, .. } => Control::Button(Button::No),
+                What::Choose { question: Question::Grant | Question::Opener, .. } => {
+                    Control::Button(Button::No)
+                }
                 What::Unfinished { leaving, .. } => Control::Button(Button::WhenDone(*leaving)),
                 What::Choose { .. } => Control::Button(Button::DontAllow),
             }),
@@ -2009,6 +2014,9 @@ mod tests {
             ui.press(Press::Escape, 0),
             [Intent::Prompted { id: Key::Authd(9), answer: Answer::Canceled }]
         );
+        ui.prompt_screen(&question(11, Question::Opener), false);
+        assert_eq!(prompt_view(&ui).choices, [Button::Yes, Button::No]);
+        assert_eq!(ui.focus, Some(Control::Button(Button::No)));
         ui.prompt_screen(&question(10, Question::Grant), false);
         assert_eq!(ui.focus, Some(Control::Button(Button::No)));
         assert_eq!(
