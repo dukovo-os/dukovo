@@ -73,7 +73,8 @@ window with the keyboard holds: a terminal's rows with its cursor, or
 the thing the keyboard is on and the things in it. What you type on
 the display goes to that window, and the display's key for a console
 shows that console. Plugging a display in is all it takes, whether or
-not the screen reader speaks.
+not the screen reader speaks. The sign-in and the lock screen are shown
+and typed on in the same way ([Signing in](signing-in.md)).
 
 ## The text table
 

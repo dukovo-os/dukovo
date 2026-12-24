@@ -581,6 +581,7 @@ does-colors = The color filter
 does-larger = Everything larger
 does-smaller = Everything smaller
 does-mouse-keys = Move the pointer with the number pad
+does-turn-reader = Screen reader on or off
 does-touchpad = Touchpad on or off
 does-brighter = Brighter screen
 does-darker = Darker screen

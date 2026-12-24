@@ -886,7 +886,9 @@ static void links(void) {
 
 // The pages of Settings, whose window needs a window server.
 static void settings_pages(void) {
-	CONTAINS("super-menu  Super menu\n", "/bin/settings", "--list");
+	// Between a page's name and its title is as much room as the longest name takes.
+	CONTAINS("\nsuper-menu  ", "/bin/settings", "--list");
+	CONTAINS("  Super menu\n", "/bin/settings", "--list");
 	RUN_WITH(2, "", "", 0, "/bin/settings", "no-such-page");
 }
 

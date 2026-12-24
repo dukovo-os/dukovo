@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0882. The desktop speaks and shows braille through consoled, and never as the system's own word
 
-- Status: Accepted
+- Status: Accepted; a session signed in at the screen speaks through sessiond since [1188](1188-a-session-s-screen-reader-is-heard-through-sessiond-while-the-session-is-in-front.md)
 - Date: 2026-11-29
 
 ## Context

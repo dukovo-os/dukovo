@@ -1263,6 +1263,11 @@ The touchpad key, *Super+Ctrl+F24*
 	Turns the chosen color filter on, or off if it is on (*COLOR
 	FILTERS*).
 
+*Super+Ctrl+S*
+	Turns the screen reader on, or off if it is on, in a session signed in
+	at the screen (*session reader*, *session*(1)). In a desktop started
+	at a console it does nothing: *reader*(1) turns the reader on there.
+
 *Ctrl+Alt+Plus*, *Ctrl+Alt+Minus*
 	Makes everything on the screen the pointer is on larger; smaller
 	(*LARGER*). The plus and the minus of the number pad do the same.

@@ -39,6 +39,7 @@ mod pictures;
 mod power;
 mod power_mode;
 mod prompts;
+mod read_out;
 mod saving;
 mod sessions;
 mod settings;
@@ -95,6 +96,7 @@ use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::power::{Asked, Going, Open};
 use crate::prompts::{Asked as Prompt, Key, Named, Naming, Prompts, Step as NamingStep, What};
+use crate::read_out::{ReadOut, Whose};
 use crate::saving::Saving;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
@@ -256,6 +258,8 @@ struct Ready {
     spark: bool,
     /// The sessions whose links are ready.
     links: Vec<Number>,
+    /// The sessions whose screen readers wrote.
+    aloud: Vec<Number>,
     /// The places of the ready ones among the devices' descriptors.
     input: Vec<usize>,
 }
@@ -285,6 +289,8 @@ struct Sessiond {
     aids: access::Aids,
     /// The screen reader's service, which consoled starts and stops.
     voice: access::Voice,
+    /// Whether the reader reads here, and whose screens.
+    read_out: ReadOut,
     letters: Box<dyn Letters>,
     pointer: window_pointers::Picture,
     /// The controls on the screen with the panel, as last drawn, and the
@@ -398,6 +404,7 @@ impl Sessiond {
             settings,
             aids: [false; 5],
             voice: access::Voice::default(),
+            read_out: ReadOut::default(),
             letters,
             pointer,
             controls: Vec::new(),
@@ -508,6 +515,9 @@ impl Sessiond {
             for number in ready.links {
                 self.heard_link(number, now);
             }
+            for number in ready.aloud {
+                self.heard_aloud(number);
+            }
             if !ready.input.is_empty() {
                 let heard = self.devices.heard(&ready.input, now);
                 self.heard_input(heard, now);
@@ -520,8 +530,10 @@ impl Sessiond {
             self.audiod.hold_keys(served, now);
             self.offer_prompts(now);
             self.borrowed.write();
+            let readers = self.borrowed.readers();
             for link in self.links.values_mut() {
                 link.write();
+                link.read_by(readers);
             }
             self.ready_to_sleep(now);
             self.speak(now);
@@ -583,6 +595,10 @@ impl Sessiond {
                 .values()
                 .map(|link| PollFd::optional(link.waited_on(), wanted(link.writes()))),
         );
+        let aloud = added(
+            &mut fds,
+            self.links.values().map(|link| PollFd::optional(link.aloud_waited_on(), read)),
+        );
         let input = added(&mut fds, reading(self.devices.waited_on()));
         match poll::poll(&mut fds, timeout) {
             Ok(_) => {}
@@ -590,6 +606,10 @@ impl Sessiond {
             Err(err) => return Err(err),
         }
         let hit = |at: usize| fds[at].revents() != 0;
+        // The sessions whose places in `range` are ready.
+        let of = |range: std::ops::Range<usize>| {
+            range.zip(&numbers).filter(|&(at, _)| hit(at)).map(|(_, &number)| number).collect()
+        };
         let any = |range: std::ops::Range<usize>| range.into_iter().any(hit);
         Ok(Ready {
             signal: hit(0),
@@ -602,7 +622,8 @@ impl Sessiond {
             battery: any(battery),
             saving: any(saving),
             spark: any(spark),
-            links: links.zip(numbers).filter(|&(at, _)| hit(at)).map(|(_, n)| n).collect(),
+            links: of(links),
+            aloud: of(aloud),
             input: input.clone().filter(|&at| hit(at)).map(|at| at - input.start).collect(),
         })
     }
@@ -681,9 +702,11 @@ impl Sessiond {
                 Do::Ready(number, terminal) => {
                     let request = Request::ScreenReady { number, terminal };
                     self.authd.ask(request, &[], For::Ready(number), now);
-                    // What was on at the sign-in turns on in the session.
+                    // What was on at the sign-in turns on in the session,
+                    // but for the reader, which `read_by` tells of.
+                    let on = |aid: &Aid| self.aids[aid.index()] && *aid != Aid::ScreenReader;
                     if let Some(link) = self.links.get_mut(&number) {
-                        for aid in Aid::ALL.into_iter().filter(|aid| self.aids[aid.index()]) {
+                        for aid in Aid::ALL.into_iter().filter(on) {
                             link.say(&Said::Access { aid: aid.word().to_owned(), on: true });
                         }
                     }
@@ -970,24 +993,76 @@ impl Sessiond {
 
     /// What consoled told.
     fn heard_consoled(&mut self, now: u64) {
-        let spoke = self.borrowed.readers().speech;
         for told in self.borrowed.hear(now) {
-            match told {
-                // readerd began to listen, as for the switch of these
-                // screens: the person hears where they are.
-                Told::Reader(readers) if readers.speech && !spoke => {
-                    if self.aids[Aid::ScreenReader.index()] && self.sessions.shows_own() {
-                        self.speak_page();
+            match (told, Whose::of(&self.sessions)) {
+                (Told::Reader(readers), _) => {
+                    self.read_out.told(readers, now);
+                    self.ui.set_aid(Aid::ScreenReader, self.read_out.is_on());
+                    self.dirty = true;
+                }
+                // As with the keyboard, the key that turns the screens on
+                // does nothing else.
+                (Told::Key(_) | Told::Console(_), _) if self.sessions.dark() => {
+                    eprintln!("sessiond: a braille display turns the screens on");
+                    self.last_input = self.last_input.max(now);
+                    self.screens_on(now);
+                }
+                (told @ (Told::Key(_) | Told::Console(_)), Whose::Session(number)) => {
+                    // The kernel counts no input for them.
+                    self.last_input = self.last_input.max(now);
+                    self.undim(now);
+                    if let Some(link) = self.links.get_mut(&number) {
+                        link.pass(told);
                     }
                 }
-                Told::Console(console) if self.sessions.shows_own() && !self.sessions.raised() => {
+                (Told::Console(console), Whose::Own) if !self.sessions.raised() => {
                     self.leave_for(console, now);
                 }
-                // consoled's own prompts are answered at its own console;
-                // the braille display's keys type in the session, not on
-                // these screens; who reads is kept by the loan.
-                Told::Console(_) | Told::Prompt(_) | Told::Key(_) | Told::Reader(_) => {}
+                // A braille display types on these screens as a keyboard
+                // does.
+                (Told::Key(typed), Whose::Own) => {
+                    let press = input::of_braille(typed).map(Input::Press);
+                    self.heard_input(press.into_iter().collect(), now);
+                }
+                // consoled's own prompts are answered at its own console.
+                (Told::Console(_) | Told::Prompt(_) | Told::Key(_), _) => {}
             }
+        }
+    }
+
+    /// What the screen reader of session `number` has said and shown in
+    /// braille, which the person hears while the session is in front.
+    fn heard_aloud(&mut self, number: Number) {
+        let Some(link) = self.links.get_mut(&number) else { return };
+        let heard = link.hear_aloud(number);
+        self.read_the_front();
+        if !self.read_out.hears(number) {
+            return;
+        }
+        for speech in heard.speech {
+            self.borrowed.say(speech);
+        }
+        if heard.shows
+            && let Some(screen) = self.links.get(&number).and_then(Link::text_screen)
+        {
+            self.borrowed.show(screen);
+        }
+    }
+
+    /// Has what is read follow the front. What was still to be said of these
+    /// screens, or of a session, ends when another comes to the front. A
+    /// session that comes has its text screen shown again, and an empty one
+    /// until it has any, so that nothing of who was there before stays.
+    fn read_the_front(&mut self) {
+        let whose = Whose::of(&self.sessions);
+        if !self.read_out.is_for(whose) {
+            return;
+        }
+        self.borrowed.say(Speech::Stop);
+        if let Whose::Session(number) = whose {
+            let empty = Screen::of(&[String::new()], 0, 0);
+            let kept = self.links.get(&number).and_then(Link::text_screen);
+            self.borrowed.show(kept.unwrap_or(&empty));
         }
     }
 
@@ -1286,8 +1361,10 @@ impl Sessiond {
             };
             let Some(adopting) = adopting else { continue };
             match Link::new(number, OwnedFd::from(adopting.stream), adopting.holder) {
-                Ok(link) => {
+                Ok(mut link) => {
                     eprintln!("sessiond: took back session {number} of {}, locked", adopting.name);
+                    // It said that it serves as it connected.
+                    link.served();
                     self.links.insert(number, link);
                     let done = self.sessions.adopted(number, &adopting.name, &kept.terminals, now);
                     self.perform(done, now);
@@ -1433,9 +1510,7 @@ impl Sessiond {
                     eprintln!("sessiond: the screen reader is turned {}", on_or_off(on));
                     self.turn(Aid::ScreenReader, on, true);
                 }
-                // One that runs for the whole computer reads here too.
-                let runs = self.aids[Aid::ScreenReader.index()] || self.borrowed.readers().speech;
-                Answer::Done(on_or_off(change.unwrap_or(runs)).to_owned())
+                Answer::Done(on_or_off(self.read_out.is_on()).to_owned())
             }
             // Anyone in a session may read the power mode.
             Asking::PowerMode(None) if own.is_some() || peer.is_root() => self.power_mode_line(own),
@@ -1665,12 +1740,17 @@ impl Sessiond {
         let Some(link) = self.links.get_mut(&number) else { return };
         let heard = link.hear(number);
         let gone = link.is_gone();
+        // The reader's keys turn it over each time, once for all of them.
+        if heard.iter().filter(|says| matches!(says, Says::Reader)).count() % 2 == 1 {
+            self.reader_key(number);
+        }
         for says in heard {
             match says {
                 Says::Picture => self.picture_drawn(number),
                 Says::Brightness(step) => self.brighten(number, step, now),
                 Says::Volume(key) => self.volume_key(number, key, now),
                 Says::Sleep => self.sleep_key(number, now),
+                Says::Reader => {}
                 Says::WhoAsked { serial, app, client } => {
                     let said = Named { app, client };
                     if !self.naming.answer(number, serial, said, now) {
@@ -1684,9 +1764,6 @@ impl Sessiond {
                     self.verify(number, id, what, now);
                 }
                 says => {
-                    if matches!(says, Says::Up { .. }) {
-                        self.tell_battery(number, now);
-                    }
                     if matches!(says, Says::Run { .. }) {
                         // Taken whether or not it is to run, so that the next
                         // such line has its own.
@@ -1697,8 +1774,17 @@ impl Sessiond {
                         self.sessions.forget_ended(number, runs);
                     }
                     self.going = self.going.and_then(|going| going.heard(number, &says, now));
+                    let serves = matches!(says, Says::Up { .. });
                     match self.sessions.said(number, says, now) {
-                        Ok(done) => self.perform(done, now),
+                        Ok(done) => {
+                            if serves {
+                                if let Some(link) = self.links.get_mut(&number) {
+                                    link.served();
+                                }
+                                self.tell_battery(number, now);
+                            }
+                            self.perform(done, now);
+                        }
                         Err(why) => {
                             eprintln!(
                                 "sessiond: session {number} said a line out of turn: {}",
@@ -1750,8 +1836,7 @@ impl Sessiond {
                     Vec::new()
                 }
                 Input::Reader => {
-                    let on = !self.aids[Aid::ScreenReader.index()];
-                    self.turn(Aid::ScreenReader, on, true);
+                    self.turn(Aid::ScreenReader, !self.read_out.is_on(), true);
                     Vec::new()
                 }
                 Input::CapsLock(on) => {
@@ -2345,14 +2430,13 @@ impl Sessiond {
         }
         match aid {
             Aid::StickyKeys => self.devices.set_sticky_keys(on),
-            // What is said while readerd starts is lost: the page is said
-            // when consoled tells that it listens.
+            // These screens are read when consoled tells that readerd
+            // listens.
             Aid::ScreenReader => {
+                self.read_out.turn(on, time::monotonic_ns());
                 self.voice.ask(on);
                 if !on {
                     self.borrowed.say(Speech::Stop);
-                } else if self.sessions.shows_own() {
-                    self.speak_page();
                 }
             }
             Aid::Magnifier | Aid::HighContrast | Aid::LargerText => {}
@@ -2360,17 +2444,24 @@ impl Sessiond {
         self.dirty = true;
     }
 
-    /// Has the screen reader say the page whole.
-    fn speak_page(&mut self) {
-        let view = self.ui.view(time::monotonic_ns(), "", "");
-        self.borrowed.say(Speech::Now(spoken::page(&view)));
+    /// The window server of session `number` heard the screen reader's
+    /// keys, which count while that session is in front.
+    fn reader_key(&mut self, number: Number) {
+        if self.sessions.front() == Some(number) {
+            self.turn(Aid::ScreenReader, !self.read_out.is_on(), true);
+        } else {
+            eprintln!("sessiond: session {number} pressed the screen reader's keys while behind");
+        }
     }
 
-    /// Has the screen reader say what changed, if it is on, and a
-    /// braille display show it.
+    /// Has the screen reader say what changed on sessiond's own screens, if
+    /// it is on, and a braille display show it: the page whole as they come
+    /// to the front. What changes while they are not there is not said.
     fn speak(&mut self, now: u64) {
-        let spoken = self.ui.take_spoken();
-        if spoken.is_empty() {
+        self.read_the_front();
+        let changed = self.ui.take_spoken();
+        let spoken = if self.read_out.take_page() { vec![Speak::Page] } else { changed };
+        if spoken.is_empty() || !self.read_out.reads_own() {
             return;
         }
         let (time, date) = clock(unix_seconds());
@@ -2382,11 +2473,12 @@ impl Sessiond {
             None => spoken::page(&view),
         };
         self.borrowed.show(&Screen::of(&[row], 0, 0));
-        if !self.aids[Aid::ScreenReader.index()] {
+        if !self.read_out.is_on() {
             return;
         }
         for speak in spoken {
             let said = match (speak, view.focus) {
+                (Speak::Typed, _) => continue,
                 (Speak::Page, _) | (Speak::Lines, None) => Speech::Now(spoken::page(&view)),
                 (Speak::Focus(control), _) => Speech::Now(spoken::control(&view, control)),
                 (Speak::Lines, Some(focus)) => Speech::Say(spoken::control(&view, focus)),
@@ -2658,7 +2750,7 @@ impl Sessiond {
     /// screen reader say `spoken` if it is on.
     fn show_level(&mut self, level: Level, spoken: String, now: u64) {
         self.ui.show_level(level, now);
-        if self.aids[Aid::ScreenReader.index()] {
+        if self.read_out.is_on() {
             self.borrowed.say(Speech::Now(spoken));
         }
         self.dirty = true;

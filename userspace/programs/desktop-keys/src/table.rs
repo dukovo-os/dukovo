@@ -155,6 +155,7 @@ pub const TABLE: &[Row] = &[
     aids("larger", &["Ctrl+Alt++"]),
     aids("smaller", &["Ctrl+Alt+-"]),
     aids("mouse_keys", &["Alt+Shift+NumLock"]),
+    aids("reader", &["Super+Ctrl+S"]),
     // Super and Ctrl with F24 is what some laptops' key for it sends.
     aids("touchpad", &["Touchpad", "Super+Ctrl+F24"]),
     aids("brighter", &["BrightnessUp"]),

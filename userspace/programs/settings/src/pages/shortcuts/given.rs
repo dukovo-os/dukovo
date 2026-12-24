@@ -606,6 +606,7 @@ pub(super) fn does(row: &Row) -> Text {
         "larger" => t!("does-larger"),
         "smaller" => t!("does-smaller"),
         "mouse_keys" => t!("does-mouse-keys"),
+        "reader" => t!("does-turn-reader"),
         "touchpad" => t!("does-touchpad"),
         "brighter" => t!("does-brighter"),
         "darker" => t!("does-darker"),

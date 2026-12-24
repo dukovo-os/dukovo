@@ -919,6 +919,7 @@ colors            Super+Ctrl+C
 larger            Ctrl+Alt++
 smaller           Ctrl+Alt+-
 mouse_keys        Alt+Shift+NumLock
+reader            Super+Ctrl+S
 touchpad          Touchpad or Super+Ctrl+F24
 brighter          BrightnessUp
 darker            BrightnessDown

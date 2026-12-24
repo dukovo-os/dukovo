@@ -1452,6 +1452,13 @@ a braille display, or both (*consoled*(8), *LENDING THE SCREENS*, ADR
 *desktop-reader*(8), and ends it when nothing does, and with the
 desktop (ADR 0881).
 
+In a session signed in at the screen, *sessiond*(8) lends the screens and
+says the same on a connection for the reader alone, which comes with *reader
+comes* on its link and ends when nothing reads any more (ADR 1188). What
+follows says *consoled* for whichever of the two lends the screens. sessiond
+passes on what the reader has said while the session is in front.
+Super+Ctrl+S asks sessiond to turn the reader on or off.
+
 The reader is started with one end of a pair of sockets. On that
 connection alone windowd offers *dukovo_reader_v1*, through which the
 reader is told of each window, which has the keyboard, what the
@@ -1821,15 +1828,11 @@ and asks:
 # THE SIGN-IN'S ACCESSIBILITY MENU
 
 What was on in the accessibility menu of the sign-in is on in the
-session, so that a person who needed the screen reader to sign in has it
-on the desktop. *sessiond* says it in lines, *access* AID *on* or *off*,
+session. The screen reader reads on by itself (*SCREEN READER*). Of the
+other four *sessiond* says it in lines, *access* AID *on* or *off*,
 once the window server is up, and only the window server that starts with
 the session hears them, not one that is started again after a fault. For
 each aid that is on:
-
-*screen-reader*
-	The desktop's screen reader is wanted (*SCREEN READER*,
-	*desktop*(1)).
 
 *sticky-keys*
 	Sticky keys are on (*keyboard.sticky_keys*).

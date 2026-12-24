@@ -268,6 +268,26 @@ fn the_reader_is_turned_on_and_its_voice_is_saved_for_everyone() {
     assert_eq!(asked, "reader voice de\n");
 }
 
+#[test]
+fn the_reader_s_switch_follows_the_desktop_s_keys() {
+    let mut stage = Stage::on_machine("Accessibility", "");
+    stage.app.resize(1040, 1400);
+    stage.app.settle();
+    let on =
+        |stage: &mut Stage| stage.app.find(Role::CheckBox, "Read the screen aloud").is_checked();
+    assert!(!on(&mut stage));
+    // sessiond says what the keys changed.
+    let file = stage.folder.path().join("reader-on");
+    fs::write(&file, "").unwrap();
+    stage.app.advance(Duration::from_secs(3));
+    stage.app.settle();
+    assert!(on(&mut stage));
+    fs::remove_file(&file).unwrap();
+    stage.app.advance(Duration::from_secs(3));
+    stage.app.settle();
+    assert!(!on(&mut stage));
+}
+
 /// The pictures of the drawings 07 and 11, and what else is in a picture.
 #[test]
 fn the_pages_as_the_drawings_have_them() {
@@ -1278,7 +1298,7 @@ fn a_shortcut_is_added_in_a_pane_with_what_it_opens_and_its_keys() {
     stage.app.settle();
     stage.app.expect_none(Role::Button, "Free space");
     stage.app.snapshot("shortcuts-add");
-    stage.app.resize(1040, 2800);
+    stage.app.resize(1040, 2830);
     stage.app.check_accessibility();
     assert!(!stage.app.find(Role::Button, "Add").is_enabled());
     stage.app.click(Role::Button, "Settings: Keyboard");

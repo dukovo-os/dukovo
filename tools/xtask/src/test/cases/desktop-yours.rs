@@ -84,12 +84,13 @@ O=${XDG_RUNTIME_DIR:-/tmp}/desktop-yours.said
 C=$HOME/.config/desktop.json
 HISTORY='Keep what you copy, to paste it again with Super+V'
 : >$O
+: >$O.why
 says() { echo "desktop-yours: $*" >$L; }
-failed() { says "FAILED: $*"; $D/dukui-driver windows >$L 2>&1; $D/dukui-driver focus >$L 2>&1; tail -n 5 $W >$L; exit 1; }
+failed() { says "FAILED: $*"; $D/dukui-driver windows >$L 2>&1; $D/dukui-driver focus >$L 2>&1; cat $O.why >$L; tail -n 5 $W >$L; exit 1; }
 keys() { $D/dukui-driver keys "$@" >$L 2>&1; }
 types() { $D/dukui-driver type "$@" >$L 2>&1; }
 clicks() { $D/dukui-driver click "$@" >$L 2>&1; }
-found() { $D/dukui-driver find "$@" >/dev/null 2>&1; }
+found() { $D/dukui-driver find "$@" >/dev/null 2>$O.why; }
 focus() { [ "$($D/dukui-driver focus 2>/dev/null)" = "focus $*" ]; }
 front() { $D/dukui-driver windows 2>/dev/null | grep -q "^\* [0-9]* $1 "; }
 keyboard() { [ "$($D/dukui-driver windows 2>/dev/null | grep -c '^\*')" = "$1" ]; }

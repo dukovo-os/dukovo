@@ -280,17 +280,48 @@ The button at the bottom left opens a menu of five switches: Screen
 reader, Magnifier, High contrast, Larger text and Sticky keys. They are
 kept for the sign-in screens in _/system/state/sessiond/access_. The
 screen reader speaks sessiond's screens with the same library and speech
-service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on.
+service as the desktop's (ADR 0881), and Super+Ctrl+S turns it on and off.
 sessiond has *consoled* start and stop that service, *readerd*(8), with the
 switch (*reader on*, *reader off* on the connection of its loan), so that a
 person hears the screen on a computer whose *reader.toml*(5) has the reader
 off. No password is asked. In a session the person turns it on or off by a
-request to sessiond (*reader*, THE SOCKET), which this menu's switch then
-follows, and it stays as it is until someone at the screen changes it. The
+request to sessiond (*reader*, THE SOCKET) or by the same keys, which this
+menu's switch then follows, and it stays as it is until someone at the
+screen changes it. The switch is on as well while the reader runs for the
+whole computer (*reader*(1)). The
 magnifier shows the screen twice as large around the focus. What is on
 at sign-in is told to the new session's window server (*access* _ID_
 *on*|*off*) for its first start, and the person's own settings take
-over after that.
+over after that. The screen reader is not told that way: it reads the
+session as it read the sign-in (THE SCREEN READER).
+
+# THE SCREEN READER
+
+*consoled*(8) tells sessiond, on the connection of its loan, whether
+something reads the screens to the person: the screen reader's voice, a
+braille display, or both. sessiond's own screens it reads itself: the page
+whole as it comes to the front, then what changes. A field for a password
+says how many characters it holds, and never which.
+
+What a session's windows hold is read by the session's own reader,
+*desktop-reader*(8). While something reads, each window server has a
+connection to sessiond for that alone, which *reader comes* on its link
+brings (ADR 1188). Its lines are those of a borrower's reader in
+*consoled*(8), *LENDING THE SCREENS*. A window server that writes any
+other line there is hung up on, with this in the log, and is given no other
+connection until it is started again:
+
+	sessiond: the screen reader of session 41 is heard no more
+
+sessiond passes on to consoled what the reader of the session in front
+says, and its text screen for a braille display. What another session's
+reader says is dropped, so that a person hears nothing of a session behind
+theirs, and nobody at a locked screen hears what is behind the lock. What
+was still being said ends as another session or screen comes to the
+front. A session that is not locked is read on while idle has the screens
+off. What a braille display types goes to the session in front, or into
+sessiond's own screens, and counts as input: it turns the screens on, as a
+key does.
 
 # IDLE
 
@@ -439,6 +470,11 @@ From sessiond:
 *access* _AID_ *on*|*off*
 	What was turned on at sign-in.
 
+*reader comes*
+	Something reads the screens to the person. The window server's end of
+	the connection for its reader comes with the line, as a descriptor
+	(THE SCREEN READER).
+
 *lid closed*, *lid open*
 	The lid moved.
 
@@ -529,6 +565,10 @@ From the window server:
 
 *lock*, *switch*, *console* _N_
 	The person asked (Super+L, Ctrl+Alt+F1 to F6).
+
+*reader*
+	The person pressed Super+Ctrl+S. While the session is in front, the
+	screen reader is turned on, or off.
 
 *sleep*
 	The person pressed the sleep key.

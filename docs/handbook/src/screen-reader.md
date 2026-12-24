@@ -34,6 +34,14 @@ readerd:       running (voice en rate 175 pitch 50 output hda0)
 
 It then starts with the system each time, until `reader off`.
 
+At the graphical sign-in nobody needs root for it: press Super+Ctrl+S, or
+choose *Screen reader* from the menu at the bottom left
+([Signing in](signing-in.md#accessibility-at-the-sign-in)). The same keys
+turn it on and off in the desktop, and so do Settings, on its Accessibility
+page, and `session reader on`. It stays as you left it, also after the
+computer starts again, unless `reader on` has the reader start with the
+system: then it is on again at each start.
+
 ## From power-on
 
 On a computer that starts with UEFI, Dukovo's boot manager speaks too,
@@ -102,7 +110,9 @@ Lock twice quickly to turn capitals on or off as usual.
 
 With the reader on, the desktop is read from the moment it starts
 ([The desktop](desktop.md)); there is nothing more to turn on. The
-voice, the rate and the keys above are the same. It says:
+voice, the rate and the keys above are the same. If several people are
+signed in, you hear the desktop in front and nothing of the others, and
+while the screen is locked you hear the lock screen alone. It says:
 
 - The window that takes the keyboard: its title, its program, and
   "window". A window of a program run with `elevate` is said with

@@ -386,6 +386,7 @@ impl Session {
                     Chord::Brightness(step) => self.ask_brightness(step),
                     Chord::Volume(key) => self.ask_volume(key),
                     Chord::Sleep => self.ask_to_sleep(),
+                    Chord::Reader => self.ask_for_reader(),
                 }
             }
             let now = time::monotonic_ns();
@@ -751,6 +752,15 @@ impl Session {
         }
     }
 
+    /// Asks sessiond to turn the screen reader on, or off if it is on. In a
+    /// desktop with no sessiond the keys do nothing: reader(1) turns it on
+    /// for the whole computer.
+    fn ask_for_reader(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.link.say(&Says::Reader);
+        }
+    }
+
     /// Has `console` show. A screen session asks sessiond, which has
     /// the front returned and shows the console; sessiond lends the
     /// text consoles 1 to 6, and a key for another asks for nothing.
@@ -893,6 +903,7 @@ impl Session {
                     self.desktop.sign_out(time::monotonic_ns(), forced);
                 }
                 Said::Access { aid, on } => self.sign_in_had(&aid, on)?,
+                Said::Reader => self.is_read(),
                 Said::PromptWaiting => {
                     self.desktop.asks(time::monotonic_ns(), Some(Asked::Password));
                 }
@@ -964,6 +975,17 @@ impl Session {
         }
     }
 
+    /// Something reads the session's screens: sessiond handed over the
+    /// connection on which it tells who, and hears what the desktop's screen
+    /// reader has said.
+    fn is_read(&mut self) {
+        let end = self.screen.as_mut().and_then(|screen| screen.link.take_fd());
+        let taken = end.ok_or_else(|| io::Error::other("no descriptor came"));
+        if let Err(error) = taken.and_then(|end| self.borrowed.read_over(end)) {
+            eprintln!("desktop: the screen reader has no way to speak: {error}");
+        }
+    }
+
     /// The aid `aid` of the sign-in's accessibility menu was `on` at the
     /// sign-in. What was on is on in the first start of the window
     /// server, as far as the person's own settings do not say
@@ -976,10 +998,6 @@ impl Session {
             return Ok(());
         }
         match aid {
-            "screen-reader" => {
-                self.reading.want(true);
-                return Ok(());
-            }
             "sticky-keys" => sign_in.sticky_keys = true,
             "magnifier" => sign_in.magnifier = true,
             "high-contrast" => sign_in.high_contrast = true,

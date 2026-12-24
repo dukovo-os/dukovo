@@ -10,6 +10,8 @@
 //!   the connection kept, passes it the screen reader's speech and text
 //!   screen, and asks the consoled that starts in its place to let the
 //!   borrower stand in its console again.
+//! - [`aloud`] is sessiond's end of the connection of a screen session's
+//!   screen reader.
 //! - [`retry`] is when a service that went away is asked again.
 //! - [`link`] is either end of the link between sessiond and a screen
 //!   session's window server.
@@ -20,10 +22,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aloud;
 pub mod borrowed;
 pub mod link;
 pub mod retry;
 
+pub use aloud::Aloud;
 pub use borrowed::{Borrowed, Unlent, lendable};
 pub use link::LineLink;
 pub use retry::Retry;

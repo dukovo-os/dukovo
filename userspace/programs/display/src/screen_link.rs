@@ -172,14 +172,23 @@ pub enum Said {
         forced: bool,
     },
     /// An aid of the accessibility menu was on at the sign-in, by its
-    /// word (`screen-reader`, `magnifier`, `high-contrast`,
-    /// `larger-text`, `sticky-keys`).
+    /// word (`magnifier`, `high-contrast`, `larger-text`,
+    /// `sticky-keys`). The screen reader is none of them: who reads is
+    /// told over [`Said::Reader`]'s connection.
     Access {
         /// The aid's word.
         aid: String,
         /// Whether it is on.
         on: bool,
     },
+    /// Something reads the screens to the person (ADR 1188): the
+    /// window server is to run its screen reader. Its end of a connected
+    /// Unix stream socket comes with this line, on which the loan's own
+    /// lines go ([`crate::loan::reader`]): who reads, what the session's
+    /// reader has said and shown in braille, and the keys a braille
+    /// display types. It takes the place of one that came before, and
+    /// hangs up when nothing reads any more.
+    Reader,
     /// A prompt waits for the secure key, where `secure-key =
     /// "required"`: the window server shows its banner.
     PromptWaiting,
@@ -420,6 +429,7 @@ impl Said {
             ("give-back", Some(why), None) => Said::GiveBack(Why::of(why)?),
             ("sign-out", None, _) => Said::SignOut { forced: false },
             ("sign-out", Some("forced"), None) => Said::SignOut { forced: true },
+            ("reader", Some("comes"), None) => Said::Reader,
             ("access", Some(aid), Some(on)) if is_word(aid) && words.next().is_none() => {
                 Said::Access { aid: aid.to_owned(), on: yes_or_no(on, "on", "off")? }
             }
@@ -513,6 +523,7 @@ impl fmt::Display for Said {
             Said::Locked => f.write_str("locked"),
             Said::Unlocked => f.write_str("unlocked"),
             Said::ConsoleDone => f.write_str("console-done"),
+            Said::Reader => f.write_str("reader comes"),
             Said::SignOut { forced: false } => f.write_str("sign-out"),
             Said::SignOut { forced: true } => f.write_str("sign-out forced"),
             Said::Access { aid, on } => {
@@ -744,6 +755,9 @@ pub enum Says {
     Volume(VolumeKey),
     /// The person pressed the sleep key.
     Sleep,
+    /// The person pressed the screen reader's keys: it is to go on, or
+    /// off if it is on.
+    Reader,
 }
 
 /// An AI client that had an app ask for an administrator's rights, as
@@ -938,6 +952,7 @@ impl Says {
             ("terminal", "") => Says::Terminal,
             ("actions-log", "") => Says::ActionsLog,
             ("sleep", "") => Says::Sleep,
+            ("reader", "") => Says::Reader,
             ("ai-service", "") => Says::AiService,
             ("notifications", "") => Says::Notifications,
             ("brightness", step) => Says::Brightness(Step::of(step)?),
@@ -1002,6 +1017,7 @@ impl fmt::Display for Says {
             Says::Terminal => f.write_str("terminal"),
             Says::ActionsLog => f.write_str("actions-log"),
             Says::Sleep => f.write_str("sleep"),
+            Says::Reader => f.write_str("reader"),
             Says::AiService => f.write_str("ai-service"),
             Says::Notifications => f.write_str("notifications"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
@@ -1347,7 +1363,8 @@ mod tests {
             Said::ConsoleDone,
             Said::SignOut { forced: false },
             Said::SignOut { forced: true },
-            Said::Access { aid: "screen-reader".into(), on: true },
+            Said::Reader,
+            Said::Access { aid: "magnifier".into(), on: true },
             Said::Access { aid: "sticky-keys".into(), on: false },
             Said::PromptWaiting,
             Said::PromptNone,
@@ -1443,6 +1460,9 @@ mod tests {
             "Front",
             " front",
             "sign-out now",
+            "reader",
+            "reader none",
+            "reader comes now",
             "access magnifier",
             "access magnifier yes",
             "access Magnifier on",
@@ -1588,6 +1608,7 @@ mod tests {
             Says::Volume(VolumeKey::Up),
             Says::Volume(VolumeKey::Down),
             Says::Volume(VolumeKey::Mute),
+            Says::Reader,
             Says::Brightness(Step::Up),
             Says::Brightness(Step::Down),
             Says::Brightness(Step::Cycle),
