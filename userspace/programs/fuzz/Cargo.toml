@@ -8,7 +8,8 @@
 # 0692), of what actionsd(8) reads from apps and clients and writes for
 # the window server (ADRs 1048 and 1098), and of the desktop's settings
 # file (ADR 1207) and launchers (ADR 1203), and of what an SFTP server sends
-# (ADR 1231), run by `./ob test fuzz` with cargo-fuzz on the pinned
+# and what answers discoverd(8)'s WS-Discovery (ADR 1231), run by
+# `./ob test fuzz` with cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
 # their own, apart from the programs' for Radix and from their host builds.
 
@@ -43,6 +44,7 @@ linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
 mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
+netproto = { path = "../netproto" }
 notifications = { path = "../notifications" }
 png = "0.18.1"
 radix-bpf = { path = "../../../kernel/lib/bpf" }
@@ -272,6 +274,13 @@ bench = false
 [[bin]]
 name = "notification-lines"
 path = "fuzz_targets/notification-lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws-discovery"
+path = "fuzz_targets/ws-discovery.rs"
 test = false
 doc = false
 bench = false

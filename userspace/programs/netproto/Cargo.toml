@@ -3,7 +3,7 @@
 
 [package]
 name = "netproto"
-description = "DNS and NTP messages, and Network Time Security's, for resolved(8), timed(8) and the network services test"
+description = "DNS, NTP, Network Time Security and WS-Discovery messages, for resolved(8), timed(8), discoverd(8) and the network services test"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
