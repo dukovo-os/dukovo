@@ -9,7 +9,7 @@
 //! no snapping. `place` says where each window lies, `pointer` what the
 //! pointer does. Nothing here draws: [`crate::paint`] reads it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem;
 use std::time::Duration;
@@ -43,7 +43,8 @@ const ROOM: Size = Size { width: 1280, height: 800 };
 pub(crate) const ROOM_MOST: u32 = 8192;
 
 /// How much of what the app says waits to be heard at most. Whoever shows
-/// the stage takes it at each turn; one that stopped to is told the newest.
+/// the stage takes it at each turn, and one that is held up for longer hears
+/// how all of it is now, but not of each link.
 const NEWS_MOST: usize = 4096;
 
 /// The last frame an app drew of a window.
@@ -191,6 +192,8 @@ pub(crate) struct Server {
     events: Vec<Event>,
     presented: Vec<Event>,
     news: Vec<News>,
+    /// The windows of whose trees something found no room among the news.
+    torn: BTreeSet<WindowId>,
     /// The picture is to be painted again.
     stale: bool,
     app: Option<Waker>,
@@ -233,6 +236,7 @@ impl Server {
             events: vec![Event::Look(look)],
             presented: Vec::new(),
             news: Vec::new(),
+            torn: BTreeSet::new(),
             stale: true,
             app: None,
             frames: None,
@@ -289,6 +293,9 @@ impl Server {
     pub fn take_news(&mut self) -> Vec<News> {
         self.say_what_changed();
         self.news_told = false;
+        // There is room again for all of a tree that had none.
+        let asks = |window: &WindowId| Event::TreeWanted { window: *window, wanted: true };
+        self.events.extend(self.torn.iter().map(asks));
         mem::take(&mut self.news)
     }
 
@@ -318,10 +325,21 @@ impl Server {
         self.room
     }
 
+    /// Says what is only of use as it is now, in the place of what was said
+    /// of the same before.
     fn say(&mut self, news: News) {
-        if self.news.len() < NEWS_MOST {
+        let of = mem::discriminant(&news);
+        self.news.retain(|said| mem::discriminant(said) != of);
+        self.news.push(news);
+    }
+
+    /// Says what adds to what was said before, if there is room for it.
+    fn say_more(&mut self, news: News) -> bool {
+        let room = self.news.len() < NEWS_MOST;
+        if room {
             self.news.push(news);
         }
+        room
     }
 
     /// Something of the picture is another: where a window lies, or what
@@ -332,6 +350,13 @@ impl Server {
 
     pub fn window(&self, id: WindowId) -> Result<&Window, PlatformError> {
         self.windows.get(&id).ok_or(PlatformError::NoWindow(id))
+    }
+
+    /// The window that `id` is placed against or a dialog of, while that is
+    /// open: an app may close it first.
+    fn holder(&self, id: WindowId) -> Option<WindowId> {
+        let parent = self.windows.get(&id)?.parent()?;
+        self.windows.contains_key(&parent).then_some(parent)
     }
 
     fn window_mut(&mut self, id: WindowId) -> Result<&mut Window, PlatformError> {
@@ -434,6 +459,7 @@ impl Server {
             return;
         }
         self.order.retain(|window| *window != id);
+        self.torn.remove(&id);
         self.pointer_lost(id);
         if self.main == Some(id) {
             // The next that is left stands for the app.
@@ -584,8 +610,15 @@ impl Server {
         update: accesskit::TreeUpdate,
     ) -> Result<(), PlatformError> {
         self.window(id)?;
-        if self.reading {
-            self.say(News::Tree { window: id, update });
+        let whole = update.tree.is_some();
+        // What changed in a tree is of no use to one that has not all of it.
+        if !self.reading || (!whole && self.torn.contains(&id)) {
+            return Ok(());
+        }
+        if !self.say_more(News::Tree { window: id, update }) {
+            self.torn.insert(id);
+        } else if whole {
+            self.torn.remove(&id);
         }
         Ok(())
     }
@@ -596,7 +629,7 @@ impl Server {
     }
 
     pub fn open_link(&mut self, url: &str) {
-        self.say(News::Link(url.to_owned()));
+        self.say_more(News::Link(url.to_owned()));
     }
 
     // Frames.
@@ -727,6 +760,7 @@ impl Server {
             Input::Clipboard(offer) => self.events.push(Event::Clipboard(offer.kinds())),
             Input::Read(wanted) => {
                 self.reading = wanted;
+                self.torn.clear();
                 let windows: Vec<WindowId> = self.windows.keys().copied().collect();
                 let wanting = |window| Event::TreeWanted { window, wanted };
                 self.events.extend(windows.into_iter().map(wanting));
@@ -844,7 +878,7 @@ impl Server {
                 return true;
             }
             let held = &self.windows[&window];
-            at = held.parent().filter(|_| held.popup() || held.modal());
+            at = self.holder(window).filter(|_| held.popup() || held.modal());
         }
         false
     }

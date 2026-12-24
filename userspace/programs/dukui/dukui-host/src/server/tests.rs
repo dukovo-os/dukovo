@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use accesskit::{Node, NodeId, TreeId, TreeInfo, TreeUpdate};
 use dukui_platform::{
-    Area, Button, DragEvent, DropEffect, Edge, KeyEvent, Modifiers, PointerEvent, PointerKind,
+    Area, Button, Content, DragEvent, DropEffect, Edge, KeyEvent, Modifiers, PointerEvent,
+    PointerKind,
 };
 use window_frame::Button as Knob;
 
@@ -330,6 +332,26 @@ fn the_buttons_of_a_frame_close_fill_the_room_and_minimize() {
     rig.click((5, 5));
     assert_eq!((rig.0.stack(), rig.0.keys), (vec![window], Some(window)));
     assert!(rig.news().contains(&News::Minimized(false)));
+    // So does the app.
+    rig.click(rig.knob(window, Knob::Minimize));
+    rig.news();
+    rig.0.activate(window, &Claim::Person).unwrap();
+    assert_eq!(rig.0.stack(), [window]);
+    assert!(rig.news().contains(&News::Minimized(false)));
+}
+
+#[test]
+fn where_no_wallpaper_brings_a_window_back_the_picture_is_minimized_in_its_place() {
+    let mut rig = Rig::new(Dress::Bare, 1.0);
+    let first = rig.window();
+    let second = rig.window();
+    rig.news();
+    rig.click(rig.knob(second, Knob::Minimize));
+    assert!(rig.news().contains(&News::Minimized(true)));
+    assert_eq!(rig.0.stack(), [first, second], "both are there once the picture is back");
+    // It is asked for again the next time, though it did not say it is back.
+    rig.click(rig.knob(second, Knob::Minimize));
+    assert!(rig.news().contains(&News::Minimized(true)));
 }
 
 #[test]
@@ -581,4 +603,93 @@ fn whoever_shows_the_stage_is_told_once_until_it_looks() {
     assert!(!rig.0.rings().desk);
     rig.draw(window);
     assert!(rig.0.rings().desk, "the picture is another");
+}
+
+#[test]
+fn what_belonged_to_a_window_that_closed_stands_by_itself() {
+    // A menu that is opened anew closes before those placed against it do.
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    let menu = rig.menu(window, true);
+    let submenu = rig.menu(menu, true);
+    rig.0.close(menu);
+    assert_eq!(rig.0.keys, Some(submenu));
+    let placement = Placement { size: Size { width: 90, height: 40 }, ..Placement::default() };
+    rig.0.reposition(submenu, &placement).unwrap();
+    rig.0.input(Input::Room(Room { width: 1200, height: 900, scale: 1.0 }));
+    rig.0.close(submenu);
+    assert_eq!(rig.0.keys, Some(window));
+
+    let other = rig.window();
+    let dialog = rig.open(Role::Dialog { parent: window, modal: true }, (200, 100));
+    rig.news();
+    rig.0.close(window);
+    rig.0.activate(other, &Claim::Person).unwrap();
+    rig.0.activate(dialog, &Claim::Person).unwrap();
+    assert_eq!((rig.0.stack(), rig.0.keys), (vec![other, dialog], Some(dialog)));
+    assert!(rig.0.is_active(dialog) && !rig.0.is_active(other));
+    let parents = |news: &[News]| {
+        news.iter().find_map(|news| match news {
+            News::Windows(shown) => Some(shown.iter().map(|it| it.parent).collect::<Vec<_>>()),
+            _ => None,
+        })
+    };
+    assert_eq!(parents(&rig.news()), Some(vec![None, None]), "nobody is told of what is gone");
+}
+
+#[test]
+fn whoever_was_held_up_hears_how_it_is_now_and_is_not_told_everything_since() {
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    rig.news();
+    let copied = |byte: usize| Offer {
+        contents: vec![Content { mime: "text/plain".into(), bytes: byte.to_ne_bytes().into() }],
+        sensitive: false,
+    };
+    let last = NEWS_MOST + 1;
+    for turn in 0..=last {
+        rig.0.set_title(window, &turn.to_string()).unwrap();
+        rig.0.set_cursor(window, CursorShape::Wait).unwrap();
+        rig.0.copied(copied(turn));
+        rig.0.open_link("https://dukovo.org/");
+        rig.0.rings();
+    }
+    let news = rig.news();
+    assert!(news.len() < NEWS_MOST + 10, "{}", news.len());
+    let titles = news.iter().filter_map(|news| match news {
+        News::Main { title, .. } => Some(title.clone()),
+        _ => None,
+    });
+    assert_eq!(titles.collect::<Vec<_>>(), [last.to_string()]);
+    let copies: Vec<_> = news.iter().filter(|news| matches!(news, News::Copied(_))).collect();
+    assert_eq!(copies, [&News::Copied(copied(last))]);
+}
+
+#[test]
+fn a_tree_of_which_a_part_found_no_room_is_asked_for_anew_and_told_whole() {
+    let update = |whole: bool| TreeUpdate {
+        nodes: vec![(NodeId(1), Node::new(accesskit::Role::Window))],
+        tree: whole.then(|| TreeInfo::new(NodeId(1))),
+        tree_id: TreeId::ROOT,
+        focus: NodeId(1),
+    };
+    let trees = |news: Vec<News>| news.into_iter().filter(|it| matches!(it, News::Tree { .. }));
+    let mut rig = Rig::dressed();
+    let window = rig.window();
+    rig.0.input(Input::Read(true));
+    for turn in 0..=NEWS_MOST {
+        rig.0.access(window, update(turn == 0)).unwrap();
+    }
+    rig.told();
+    assert!(trees(rig.news()).count() < NEWS_MOST + 1, "the last found no room");
+    assert_eq!(rig.told(), [Event::TreeWanted { window, wanted: true }]);
+    rig.0.access(window, update(false)).unwrap();
+    assert_eq!(trees(rig.news()).count(), 0, "it changes a tree that is not whole");
+    rig.0.access(window, update(true)).unwrap();
+    rig.0.access(window, update(false)).unwrap();
+    rig.told();
+    let told: Vec<News> = trees(rig.news()).collect();
+    let expected = [true, false].map(|whole| News::Tree { window, update: update(whole) });
+    assert_eq!(told, expected);
+    assert_eq!(rig.told(), [], "all of it is there");
 }
