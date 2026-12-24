@@ -62,6 +62,8 @@ mod shell_keys;
 mod shell_launch;
 mod shell_windows;
 mod shortcuts;
+mod side_by_side;
+mod signed_in;
 mod slides;
 mod snap;
 mod stuck;
@@ -74,6 +76,7 @@ mod test_input;
 #[cfg(not(feature = "test-input"))]
 use dukui_driver as _;
 mod text_input;
+mod together;
 mod typed;
 mod typing;
 mod who;

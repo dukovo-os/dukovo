@@ -449,7 +449,8 @@ its program ends, whatever is here.
 	which icons show...*) and *"settings"*.
 
 	*"desktop"*, the menu of the empty desktop: *"view"*, *"sort"*,
-	*"new"*, *"terminal"*, *"wallpaper"* and *"display"*.
+	*"new"*, *"terminal"*, *"wallpaper"*, *"display"* and *"settings"*
+	(*Desktop settings*).
 
 
 # KEYS THE SYSTEM FIXES

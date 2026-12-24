@@ -34,6 +34,7 @@ undo = Undo
 put-back-question = Put { $page } back as it was built?
 put-back-content = What you changed on this page goes back to how it was built. You can undo that until you leave the page.
 pins-too = And the pins too
+apps-too = And the apps' choices too
 put-back-so = Put back
 
 ## What a row says
@@ -47,6 +48,41 @@ percent = { NUMBER($value, style: "percent") }
 not-saved = This change was not saved. { $why }
 not-followed = What changes elsewhere does not show here until this window opens again. { $why }
 dismiss = Close
+
+## Notifications
+
+notifications = Notifications
+notifications-words = banner alert bell quiet focus do not disturb quick settings tiles
+notifications-silent = Notifications cannot be asked for. { $why }
+notifications-unread = Notifications gave an answer that cannot be read
+do-not-disturb = Do not disturb
+quiet-until = On until { $time }
+quiet-without-end = On until you turn it off
+quiet-by-schedule = On by its schedule, until { $time }
+quiet-by-its-schedule = On by its schedule
+quiet-while-full-screen = On while a window fills the screen
+quiet-schedule = On a schedule
+quiet-from = From
+quiet-to = to
+quiet-one-day = A schedule needs a day
+quiet-full-screen = While a window fills the screen
+kept-heading = Kept
+keep-notifications = Keep notifications
+keep-kept = For two weeks
+keep-session = Until I sign out
+keep-off = Not at all
+sender-apps = Apps
+sender-system = The system
+senders-none = Apps that send notifications show here.
+sender-shows = Notifications of { $name }
+show-banner = Banner
+show-center = Center only
+show-off = Off
+sender-critical = Even while I am not to be disturbed
+quick-tiles = Quick settings
+tile-quiet-spoken = Do not disturb, in the quick settings
+dark-theme = Dark theme
+tile-network = Network
 
 ## Clipboard
 
@@ -265,6 +301,14 @@ button-nothing = Does nothing
 do-nothing = Do nothing
 shield-note = Rows under a shield are the same for everyone on this computer, so a change asks for an administrator's password.
 
+power-heading = Power
+power-mode = Power mode
+mode-saver = Saver
+mode-balanced = Balanced
+mode-full = Full speed
+mode-denied = Only an administrator may change the power mode
+what-uses-power = What uses power...
+
 ## Taskbar
 
 taskbar = Taskbar
@@ -308,6 +352,52 @@ clock-seconds = Show seconds
 battery = Battery
 battery-percent = Show how full it is
 
+previews = Previews
+previews-show = Show the windows of an app when I rest on its button
+previews-off = Turn on the previews first
+preview-size = Size
+preview-size-spoken = Size of previews
+preview-medium = Medium
+preview-wait = Wait
+preview-peek = Show a window in its place when I rest on its preview
+desktops-button = Desktops button
+desktops-button-used = Once there are two desktops
+desktops-button-always = Always
+desktops-button-never = Never
+
+## Desktop
+
+desktop-page = Desktop
+desktop-page-words = icons shortcuts virtual desktops workspaces corner show desktop
+desktop-icons = Icons
+icons-show = Show icons on the desktop
+icons-hidden = Icons do not show
+desktop-apps-words = settings help terminal icon
+desktop-terminal = Terminal
+icon-order = Order
+order-mine = Where I put them
+order-name = Name
+order-kind = Kind
+icons-grid = Line up on a grid
+icons-arrange = Arrange by itself
+icons-one-press = Open with one press
+icons-on = On
+icons-drag = Drag an app from the Super menu to put it on the desktop.
+desktops-heading = Desktops
+desktops-together = Switch all screens together
+desktops-keep = Keep my desktops when I sign out
+# In a language written from the right this is the top right corner.
+corner = Top left corner
+corner-off = Does nothing
+corner-spread = Shows every window side by side
+corner-overview = Shows every desktop
+corner-desktop = Shows the desktop
+showing-desktop = Showing the desktop
+strip-shows = The end of the taskbar shows the desktop
+strip-look = Look through the windows by resting there
+strip-off = The end of the taskbar does not show the desktop
+change-the-wallpaper = Change the wallpaper...
+
 ## Super menu
 
 super-menu = Super menu
@@ -336,6 +426,28 @@ place-hidden = Not shown
 place-up = Move up
 place-down = Move down
 place-none = Select a place first
+
+## Window layouts
+
+layouts = Window layouts
+layouts-words = snap tile arrange windows alt tab switcher overview side by side
+snapping = Snapping
+snap-bar = Show the layouts at the top while I drag a window
+snap-picker = Show the layouts when I rest on the maximize button
+snap-assist = Offer my other windows for the free places
+snap-groups = Keep windows that lie side by side together
+snap-shake = Shake a window to minimize the others
+layouts-keys = { $keys } opens the layouts for the window in front.
+switching = Switching windows
+switch-windows-of = Windows of
+switch-this-desktop = This desktop
+switch-all-desktops = Every desktop
+switch-on = On
+switch-this-screen = The screen I am on
+show-minimized = Show minimized windows too
+side-by-side = Every window side by side
+show-minimized-side-by-side = Show minimized windows too, side by side
+show-titles = Show their titles
 
 ## Startup apps
 

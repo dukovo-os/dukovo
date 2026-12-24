@@ -15,6 +15,11 @@
 //! setting of the desktop's, but the formats of a person who chose none
 //! are those of the zone's country (ADR 1212), and the hours of the tint
 //! and of the theme are of its clock.
+//!
+//! The files of desktop.json(5), which are desktopd's, lie beside windowd's
+//! own. windowd reads which windows Alt+Tab goes through from them and
+//! nothing else, so that a change of anything else in them lays nothing here.
+//! desktopd says what is wrong in them.
 
 use std::collections::BTreeSet;
 use std::os::fd::BorrowedFd;
@@ -22,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use settings_file::desktop::Whose;
+use settings_file::desktop::{Desktop, Switcher, Whose};
 use settings_file::hours::WallClock;
 use settings_file::region::{self, Formats};
 use settings_file::windows::fixes;
@@ -85,6 +90,9 @@ pub struct Written {
     pub made: Result<(), String>,
 }
 
+/// The name of the files of desktop.json(5), beside windowd's own.
+const DESKTOP: &str = "desktop.json";
+
 /// The settings files, and what they were last found to hold.
 #[derive(Debug)]
 pub struct Files {
@@ -94,6 +102,10 @@ pub struct Files {
     localtime: PathBuf,
     /// The time zone database.
     zones: PathBuf,
+    /// The system's file of desktop.json(5) and the person's, and which
+    /// windows Alt+Tab goes through as they were last read.
+    desktop: (PathBuf, Option<PathBuf>),
+    switcher: Switcher,
     watched: Watched,
     /// What was wrong when the settings were last laid, which is said
     /// once and not at every change of another key.
@@ -126,14 +138,19 @@ impl Files {
         localtime: PathBuf,
         zones: PathBuf,
     ) -> Files {
-        let watched =
-            Watched::new([&*system].into_iter().chain(personal.as_deref()), [&*localtime]);
+        let beside = |file: &Path| file.with_file_name(DESKTOP);
+        let desktop = (beside(&system), personal.as_deref().map(beside));
+        let files = [&*system, &*desktop.0].into_iter();
+        let files = files.chain(personal.as_deref()).chain(desktop.1.as_deref());
+        let watched = Watched::new(files, [&*localtime]);
         let (wrong, fixed) = (BTreeSet::new(), BTreeSet::new());
         Files {
             system,
             personal: personal.map(Writer::new),
             localtime,
             zones,
+            desktop,
+            switcher: Switcher::default(),
             watched,
             wrong,
             fixed,
@@ -194,7 +211,17 @@ impl Files {
                 None => eprintln!("desktop: the time zone is none of the database's"),
             }
         }
-        again || !changed.is_empty()
+        let (system, own) = &self.desktop;
+        let is_the_desktops = |file: &PathBuf| file == system || Some(file) == own.as_ref();
+        let only_the_desktops = changed.iter().all(is_the_desktops);
+        again
+            || !only_the_desktops
+            || (!changed.is_empty() && self.read_switcher() != self.switcher)
+    }
+
+    /// Which windows Alt+Tab goes through, as desktop.json(5) has it.
+    fn read_switcher(&self) -> Switcher {
+        Desktop::read(&self.desktop.0, self.desktop.1.as_deref()).0.switcher
     }
 
     /// The settings as the files have them, with what was on at the
@@ -227,6 +254,8 @@ impl Files {
         locale.formats = Some(formats.tag());
         settings.locale = locale;
         settings.wall_clock = WallClock::of(&self.localtime);
+        self.switcher = self.read_switcher();
+        settings.switcher = self.switcher;
         (settings, wrong)
     }
 
@@ -359,6 +388,8 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    use settings_file::desktop::Reach;
+
     use super::*;
 
     /// The files of a test's own computer, gone with the test: the
@@ -455,6 +486,30 @@ mod tests {
         fs::write(place.own(), r#"{"pointer": {"speed": 0.5}}"#).unwrap();
         assert!(!changes(&mut files, 1 << 43));
         assert_eq!(files.due(), None);
+    }
+
+    #[test]
+    fn of_the_files_of_the_desktop_only_what_alt_tab_goes_through_is_laid() {
+        let place = Place::new("switcher");
+        let beside = |file: &str| Path::new(file).with_file_name(DESKTOP);
+        assert_eq!(beside(SYSTEM), Path::new(settings_file::desktop::SYSTEM));
+        assert_eq!(beside(crate::settings::PERSONAL), Path::new(settings_file::desktop::PERSONAL));
+        let mut files = place.files();
+        assert_eq!(files.read(None, &plain).0.switcher, Switcher::default());
+        let own = place.own().with_file_name(DESKTOP);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, r#"{"switcher": {"screens": "this", "minimized": false}}"#).unwrap();
+        assert!(changes(&mut files, 1 << 41));
+        let switcher = files.read(None, &plain).0.switcher;
+        assert_eq!((switcher.screens, switcher.minimized), (Reach::This, false));
+        // An icon that was put elsewhere is nothing to windowd.
+        let text = r#"{"switcher": {"screens": "this", "minimized": false},
+            "icons": {"size": 64}}"#;
+        fs::write(&own, text).unwrap();
+        assert!(!changes(&mut files, 1 << 42));
+        fs::write(&own, "{}").unwrap();
+        assert!(changes(&mut files, 1 << 43));
+        assert_eq!(files.read(None, &plain).0.switcher, Switcher::default());
     }
 
     #[test]

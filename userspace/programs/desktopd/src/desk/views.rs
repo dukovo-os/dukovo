@@ -20,7 +20,7 @@ use crate::search::Target;
 use crate::spread::Spread;
 use crate::spread::places::Direction;
 use crate::switcher::{self, Switcher};
-use crate::views::{Area, Entry, View, entries};
+use crate::views::{Area, Entry, View, entries, switched};
 
 /// What the person does in a view.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +91,12 @@ impl Desk {
         entries(&self.list.windows, &self.list.desktops, &self.apps)
     }
 
+    /// The windows that Alt+Tab's panel on `screen` has.
+    fn switched(&self, screen: ScreenId) -> Vec<Entry> {
+        let rule = &self.settings().switcher;
+        switched(&self.list.windows, &self.list.desktops, &self.apps, rule, screen)
+    }
+
     /// `screen` as the views lay the windows out on it, at the text size
     /// `text` as a factor.
     fn area(&self, screen: &Screen, text: f64) -> Area {
@@ -115,7 +121,7 @@ impl Desk {
         if matches!(self.view, Some(View::Switcher(_))) {
             return None;
         }
-        Switcher::open(key.screen, room, self.view_entries(), only_app, key.number)
+        Switcher::open(key.screen, room, self.switched(key.screen), only_app, key.number)
     }
 
     /// Spread for `key`, at the text size `text` as a factor; none while it
@@ -127,7 +133,9 @@ impl Desk {
         }
         let only_app = key.kind == ShellKeyKind::SpreadApp;
         let entries = self.view_entries();
-        Some(Spread::open(key.screen, &self.areas(text), &entries, only_app, text))
+        let mut spread = Spread::open(key.screen, &self.areas(text), &entries, only_app, text);
+        spread.set_minimized(self.settings().spread.minimized, &entries);
+        Some(spread)
     }
 
     /// The desktops of `screen`, once the window server told of them.
@@ -362,13 +370,21 @@ impl Desk {
             Some(View::Spread(spread)) => self.windows_found(spread.query(), cx.now()),
             _ => HashSet::new(),
         };
+        let switched = match &self.view {
+            Some(View::Switcher(switcher)) => self.switched(switcher.screen()),
+            _ => Vec::new(),
+        };
+        let minimized = self.settings().spread.minimized;
         let contents = match &self.view {
             Some(View::Overview(overview)) => self.contents(overview.screen()),
             _ => None,
         };
         match &mut self.view {
-            Some(View::Switcher(switcher)) => switcher.refresh(entries),
-            Some(View::Spread(spread)) => Desk::asks(spread.refresh(&entries, found), cx),
+            Some(View::Switcher(switcher)) => switcher.refresh(switched),
+            Some(View::Spread(spread)) => {
+                Desk::asks(spread.follow_minimized(minimized, &entries), cx);
+                Desk::asks(spread.refresh(&entries, found), cx);
+            }
             Some(View::Overview(overview)) => {
                 if let Some(contents) = contents {
                     Desk::asks(overview.refresh(contents), cx);

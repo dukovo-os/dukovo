@@ -6,7 +6,7 @@
 use dukui::Attributes;
 use dukui::prelude::*;
 use serde_json::{Value, json};
-use settings_file::desktop::{AreaIcon, Edge, SIZE_STEP, SIZES, TRANSPARENCIES};
+use settings_file::desktop::{AreaIcon, Edge, SIZE_STEP, SIZES, TRANSPARENCIES, WAITS};
 
 use super::{Group, Page};
 use crate::change::Edit;
@@ -17,6 +17,12 @@ use crate::store::{Store, StoreCommand};
 const WINDOWS: Key = Desktop("taskbar.windows");
 const SCREENS: Key = Desktop("taskbar.screens");
 const HIDDEN: Key = Desktop("taskbar.hidden_icons");
+const PREVIEWS: Key = Desktop("previews.show");
+
+/// Why the rows of the previews do nothing.
+fn no_previews(store: &Store) -> Option<Text> {
+    (!store.is_on(PREVIEWS)).then(|| t!("previews-off"))
+}
 
 pub(super) const PAGE: Page = Page {
     id: "taskbar",
@@ -83,6 +89,29 @@ fn rows() -> Vec<Row> {
                 ("always", t!("labels-always")),
             ],
         ),
+        choice(
+            Desktop("taskbar.desktops_button"),
+            t!("desktops-button"),
+            [
+                ("when-used", t!("desktops-button-used")),
+                ("always", t!("desktops-button-always")),
+                ("never", t!("desktops-button-never")),
+            ],
+        ),
+        heading(t!("previews")),
+        ticks([(PREVIEWS, t!("previews-show"))]),
+        choice(
+            Desktop("previews.size"),
+            t!("preview-size"),
+            [("small", t!("small")), ("medium", t!("preview-medium")), ("large", t!("large"))],
+        )
+        .spoken(t!("preview-size-spoken"))
+        .dimmed(no_previews),
+        slider(Desktop("previews.wait_ms"), t!("preview-wait"))
+            .whole(WAITS, 100)
+            .seconds()
+            .dimmed_as_above(no_previews),
+        ticks([(Desktop("previews.peek"), t!("preview-peek"))]).dimmed_as_above(no_previews),
         heading(t!("notification-area")),
         own("icons", [HIDDEN], Icons::new)
             .label(t!("icons"))

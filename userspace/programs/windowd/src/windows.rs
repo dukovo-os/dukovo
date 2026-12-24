@@ -36,7 +36,7 @@ pub mod layouts;
 mod shape;
 mod stack;
 mod stuck;
-pub use known::Known;
+pub use known::{Known, PutBack};
 pub mod resize;
 mod told;
 mod unseen;
@@ -348,6 +348,9 @@ pub struct Framed {
     /// Where it was before its screen's area changed, while it is
     /// where the change put it.
     came: Option<Came>,
+    /// Where it was before its screen's panels came where its title bar
+    /// was, while it is where it went out of their way ([`work`]).
+    aside: Option<work::Aside>,
     /// What the renderer knows the colour under the window's own
     /// pixels by: the black around a full-screen window whose program
     /// drew it smaller than its screen, or the line's colour under
@@ -905,6 +908,9 @@ pub struct Windows {
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
     desks: Desks,
+    /// Whether every screen goes to its desktop of the same place when one
+    /// does (windowd.json(5), `windows.desktops_together`).
+    pub together: bool,
     /// What the desktop's panels keep of each screen, by the screen's
     /// name ([`work`]): a screen they keep nothing of has no entry.
     reserved: BTreeMap<String, Reserved>,
@@ -1844,7 +1850,8 @@ impl Windows {
             window: window.clone(),
             at,
             layout,
-            minimized: known.is_some_and(|known| known.back && known.place.minimized),
+            minimized: known
+                .is_some_and(|known| known.back == PutBack::Whole && known.place.minimized),
             screen: screen.0.clone(),
             desk,
             title,
@@ -1859,6 +1866,7 @@ impl Windows {
             resize: None,
             home: None,
             came: None,
+            aside: None,
             ground: Id::new(),
             zoom: Zoom::ONE,
             drawn: layout,
@@ -2052,6 +2060,9 @@ impl Windows {
         if let Some(framed) = self.framed_mut(window) {
             framed.used = uses;
         }
+        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
+            Peer::of(&program).note_use();
+        }
         // A dialog stays in front of its window, which comes forward
         // with a dialog fastened to it.
         self.raise_family(window);
@@ -2122,7 +2133,7 @@ impl Windows {
         }
         let framed = &mut self.framed[index];
         // Where the person puts it is where it stays.
-        framed.home = None;
+        (framed.home, framed.aside) = (None, None);
         if framed.layout.shape == Shape::Maximized {
             framed.restore.at = Some(at);
             return;
@@ -2423,6 +2434,8 @@ impl Windows {
             }
         }
         framed.resize = Some(Resize::new(edge, framed.frame(), framed.window.geometry().size));
+        // The size the person gives it is the one it keeps.
+        framed.aside = None;
         true
     }
 

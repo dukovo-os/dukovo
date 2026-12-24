@@ -12,6 +12,9 @@
 //! `settings --search-list` prints for `search.json`. The tests of this
 //! module hold it to all of that.
 
+use std::path::Path;
+
+use ::notifications::Change;
 use dukui::{Text, t};
 use serde_json::Value;
 
@@ -23,9 +26,12 @@ mod added;
 mod clipboard;
 mod colors;
 mod date_time;
+mod desktop;
 mod display;
 mod keyboard;
+mod layouts;
 mod mouse;
+mod notifications;
 mod power;
 mod shortcuts;
 mod startup;
@@ -36,12 +42,15 @@ mod wallpaper;
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
     display::PAGE,
+    notifications::PAGE,
     clipboard::PAGE,
     power::PAGE,
     wallpaper::PAGE,
     colors::PAGE,
+    desktop::PAGE,
     taskbar::PAGE,
     super_menu::PAGE,
+    layouts::PAGE,
     mouse::PAGE,
     keyboard::PAGE,
     shortcuts::PAGE,
@@ -139,6 +148,21 @@ pub struct Page {
     /// screens that are plugged in, if they are known. None where nothing of
     /// theirs is in it.
     pub stays: Stays,
+    /// What of the page no settings file holds, which putting it back puts
+    /// back too.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// What of a page another program keeps.
+#[derive(Clone, Copy)]
+pub struct Elsewhere {
+    /// The words of the box that has what the person made put back too.
+    pub too: fn() -> Text,
+    /// Puts it back through the socket given, with what the person made if
+    /// the box is ticked, and gives what undoes it.
+    pub put_back: fn(&Path, bool) -> Result<Vec<Change>, Text>,
+    /// Makes those changes.
+    pub undo: fn(&Path, Vec<Change>) -> Result<(), Text>,
 }
 
 impl Page {
@@ -152,6 +176,7 @@ impl Page {
         rows: Vec::new,
         pins: &[],
         stays: |_, _, _, _| None,
+        elsewhere: None,
     };
 
     /// The page that `settings id` opens.

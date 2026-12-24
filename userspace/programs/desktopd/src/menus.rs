@@ -116,7 +116,9 @@ impl MenuName {
             MenuName::Taskbar => {
                 &["every-window", "desktop", "arrange", "locked", "hide", "icons", "settings"]
             }
-            MenuName::Desktop => &["view", "sort", "new", "terminal", "wallpaper", "display"],
+            MenuName::Desktop => {
+                &["view", "sort", "new", "terminal", "wallpaper", "display", "settings"]
+            }
         }
     }
 }
@@ -875,15 +877,27 @@ pub fn clock(desktop: &Desktop, rules: Rules, has_date: bool) -> Vec<Entry> {
 
 /// The menu of the strip at the taskbar's end.
 #[must_use]
-pub fn strip() -> Vec<Entry> {
-    joined([vec![show_desktop()]])
+pub fn strip(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
+    let on = desktop.taskbar.look_through;
+    let look = switch(t!("look-through"), on, Bar::LookThrough, desktop);
+    let settings = page("desktop-settings", t!("desktop-settings"), "desktop", rules);
+    joined([
+        iter::once(show_desktop()).chain(look).collect(),
+        settings.into_iter().collect::<Vec<_>>(),
+    ])
 }
 
 /// The menu of a desktop in the overview, at `place` of `count` on `screen`.
 /// Its row is `mirrored` in a language read from the right, where the place
 /// before is the one to the right.
 #[must_use]
-pub fn desktop(screen: ScreenId, place: u32, count: u32, mirrored: bool) -> Vec<Entry> {
+pub fn desktop(
+    screen: ScreenId,
+    place: u32,
+    count: u32,
+    mirrored: bool,
+    rules: Rules,
+) -> Vec<Entry> {
     let row = |act| Action::Row(screen, act);
     let before = place.checked_sub(1);
     let after = Some(place + 1).filter(|&after| after < count);
@@ -892,11 +906,17 @@ pub fn desktop(screen: ScreenId, place: u32, count: u32, mirrored: bool) -> Vec<
     let left = to_left.map(|to| moved("left", t!("move-left"), to));
     let right = to_right.map(|to| moved("right", t!("move-right"), to));
     let close = (count > 1).then(|| line("close", t!("close-it"), row(RowAct::Close(place))));
+    let wallpaper = page("wallpaper", t!("change-its-wallpaper"), "wallpaper", rules)
+        .map(|line| Line { icon: Some(Icon::Set("image-x-generic")), ..line });
     joined([
-        vec![
-            line("go", t!("go-to-it"), row(RowAct::Go(place))),
-            line("name", t!("name-it"), row(RowAct::Name(place))),
-        ],
+        [
+            Some(line("go", t!("go-to-it"), row(RowAct::Go(place)))),
+            Some(line("name", t!("name-it"), row(RowAct::Name(place)))),
+            wallpaper,
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         [left, right].into_iter().flatten().collect(),
         close.into_iter().collect(),
     ])
@@ -928,7 +948,13 @@ pub fn desktops(screen: ScreenId, names: Vec<Text>, shown: u32, most: usize) -> 
 /// one's show, which is `shown`, and the ways to be done with it and with
 /// `all` of theirs.
 #[must_use]
-pub fn notification(note: &Notification, sender: &str, shown: Show, all: Vec<u64>) -> Vec<Entry> {
+pub fn notification(
+    note: &Notification,
+    sender: &str,
+    shown: Show,
+    all: Vec<u64>,
+    rules: Rules,
+) -> Vec<Entry> {
     let ask = |id: &str, words: Text, ask: NoteAsk| line(id, words, Action::Notes(ask));
     let own = note.actions.iter().map(|action| {
         let icon = match action.does {
@@ -961,6 +987,20 @@ pub fn notification(note: &Notification, sender: &str, shown: Show, all: Vec<u64
     let remove = ask("remove", t!("remove-note"), NoteAsk::Remove(note.id));
     let all = ask("remove-all", t!("remove-all-of-app"), NoteAsk::Clear(all));
     menu.extend([remove, all].map(Entry::Line));
+    with_notification_settings(menu, rules)
+}
+
+/// The line that opens the page of notifications.
+#[must_use]
+pub fn notification_settings(rules: Rules) -> Option<Line> {
+    page("notification-settings", t!("notification-settings"), "notifications", rules)
+}
+
+/// `menu` with [`notification_settings`] as its last line.
+fn with_notification_settings(mut menu: Vec<Entry>, rules: Rules) -> Vec<Entry> {
+    if let Some(line) = notification_settings(rules) {
+        menu.extend([Entry::Separator, Entry::Line(line)]);
+    }
     menu
 }
 
@@ -984,13 +1024,13 @@ pub fn quiet(on: bool) -> Vec<Entry> {
 
 /// The menu of the bell while do not disturb is `on` or not.
 #[must_use]
-pub fn bell(on: bool) -> Vec<Entry> {
+pub fn bell(on: bool, rules: Rules) -> Vec<Entry> {
     let mut clear = line("clear-all", t!("clear-all"), Action::Notes(NoteAsk::ClearAll));
     clear.icon = Some(Icon::Set("list-remove"));
     let mut menu = vec![Entry::Heading(t!("do-not-disturb"))];
     menu.extend(quiet(on));
     menu.extend([Entry::Separator, Entry::Line(clear)]);
-    menu
+    with_notification_settings(menu, rules)
 }
 
 #[cfg(test)]

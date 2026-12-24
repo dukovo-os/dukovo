@@ -11,7 +11,8 @@
 //! closed or taken to another desktop leaves it; a minimized one stays. A
 //! group of one is none. A group is kept with the places of its windows
 //! ([`crate::places`], ADR 0848), so that it is there again after a
-//! sign-in.
+//! sign-in. Where the person wants no groups (windowd.json(5),
+//! `windows.groups`), no window is in one, and none is kept.
 
 use smithay::desktop::Window;
 
@@ -50,11 +51,13 @@ pub struct Groups<W = Window> {
     /// The numbers that groups of an earlier sign-in have now: that
     /// number, and the one here.
     restored: Vec<(u32, u32)>,
+    /// Whether the person wants none.
+    off: bool,
 }
 
 impl<W> Default for Groups<W> {
     fn default() -> Groups<W> {
-        Groups { members: Vec::new(), last: 0, restored: Vec::new() }
+        Groups { members: Vec::new(), last: 0, restored: Vec::new(), off: false }
     }
 }
 
@@ -100,12 +103,25 @@ impl<W: Clone + PartialEq> Groups<W> {
         self.members.retain(|member| !single.contains(&member.number));
     }
 
+    /// There are groups from now on, or not if `off`: those there are, are
+    /// none any more. Returns whether that is a change.
+    fn turn(&mut self, off: bool) -> bool {
+        if off {
+            self.members.clear();
+            self.restored.clear();
+        }
+        core::mem::replace(&mut self.off, off) != off
+    }
+
     /// `window` snapped to `zone` of a desktop whose splits are `splits`
     /// and whose other snapped windows are `neighbors`, the last used
     /// first. It joins their group, taking the place of those whose zones
     /// it overlaps; with no group there, it makes one with those beside
     /// it that show.
     fn enter(&mut self, window: W, zone: Zone, splits: Splits, neighbors: &[Neighbor<W>]) {
+        if self.off {
+            return;
+        }
         self.members.retain(|member| member.window != window);
         let group = neighbors.iter().map(|other| self.number(&other.window)).find(|n| *n > 0);
         if let Some(number) = group {
@@ -172,7 +188,7 @@ impl<W: Clone + PartialEq> Groups<W> {
     /// `window` shows again, and was in the group `saved` of an earlier
     /// sign-in.
     fn restore(&mut self, window: W, saved: u32) {
-        if saved == 0 {
+        if saved == 0 || self.off {
             return;
         }
         let known = self.restored.iter().find(|(old, _)| *old == saved).map(|(_, new)| *new);
@@ -206,6 +222,13 @@ impl Windows {
     /// Groups made from now on have numbers above `used`.
     pub fn number_groups_after(&mut self, used: u32) {
         self.groups.last = self.groups.last.max(used);
+    }
+
+    /// Whether windows that are snapped side by side are a group is `on`
+    /// from now on. Those that lie so already become one with the next that
+    /// snaps beside them. Returns whether that is a change.
+    pub fn group_snapped(&mut self, on: bool) -> bool {
+        self.groups.turn(!on)
     }
 
     /// The window at `index` was snapped by the person.
@@ -347,6 +370,22 @@ mod tests {
         let away = Neighbor { minimized: true, ..beside(1, LEFT) };
         enter(&mut groups, 2, RIGHT, &[away]);
         assert_eq!(numbers(&groups), [0; 4]);
+    }
+
+    #[test]
+    fn turned_off_there_is_no_group_and_on_again_the_next_snap_makes_one() {
+        let mut groups = Groups::default();
+        enter(&mut groups, 2, RIGHT, &[beside(1, LEFT)]);
+        groups.restore(3, 9);
+        assert!(groups.turn(true) && !groups.turn(true));
+        assert_eq!((numbers(&groups), groups.kept(&3)), ([0; 4], 0));
+        enter(&mut groups, 2, RIGHT, &[beside(1, LEFT)]);
+        groups.restore(3, 9);
+        assert_eq!((numbers(&groups), groups.kept(&3)), ([0; 4], 0));
+        assert!(groups.turn(false));
+        assert_eq!(numbers(&groups), [0; 4]);
+        enter(&mut groups, 2, RIGHT, &[beside(1, LEFT)]);
+        assert_eq!(numbers(&groups), [3, 3, 0, 0]);
     }
 
     #[test]

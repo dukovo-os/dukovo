@@ -50,6 +50,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use settings_file::desktop::Switcher;
 use smithay::backend::renderer::utils::{RendererSurfaceStateUserData, on_commit_buffer_handler};
 use smithay::desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree};
 use smithay::desktop::{
@@ -138,7 +139,7 @@ use crate::typed::Typed;
 use crate::windows::desks::Desk;
 use crate::windows::resize::answered;
 use crate::windows::zones::Fills;
-use crate::windows::{Known, Windows, elevated};
+use crate::windows::{Known, PutBack, Windows, elevated};
 
 /// The version of xdg-shell that has the toplevel's suspended state.
 const SUSPENDED_SINCE: u32 = 6;
@@ -238,6 +239,8 @@ pub struct Shell {
     pub pointer: CursorImageStatus,
     /// Which applications may draw a part of their title bars.
     pub title_bars: TitleBars,
+    /// Which windows Alt+Tab goes through.
+    pub switcher: Switcher,
     /// The applications the person chose that for from a window's menu,
     /// each with whether it may, until the choices are kept in the
     /// person's settings.
@@ -379,6 +382,7 @@ impl Shell {
             asked: Vec::new(),
             pointer: CursorImageStatus::default_named(),
             title_bars: TitleBars::default(),
+            switcher: Switcher::default(),
             chosen: Vec::new(),
             chose: Vec::new(),
             shook: None,
@@ -410,11 +414,19 @@ impl Shell {
     }
 
     /// Where the window `window`, which is known by a key, was before,
-    /// and whether it is put back as it was there: a window server
-    /// that was started again awaits it (ADR 0848).
-    fn before(&self, window: &Window) -> Option<(places::Place, bool)> {
+    /// and how much of that it is put back to: all of it if a window server
+    /// that was started again awaits it (ADR 0848), and its desktop if a
+    /// sign-in brings it.
+    fn before(&self, window: &Window) -> Option<(places::Place, PutBack)> {
         let key = places::key_of(window)?;
-        Some((self.places.of(&key)?.clone(), self.places.awaits(&key)))
+        let back = if self.places.awaits(&key) {
+            PutBack::Whole
+        } else if self.comes_with_sign_in(window) {
+            PutBack::ToDesk
+        } else {
+            PutBack::ToPlace
+        };
+        Some((self.places.of(&key)?.clone(), back))
     }
 
     /// The window whose own surface is `surface`, drawn or not yet.
@@ -583,6 +595,15 @@ impl Shell {
     /// Where the pointer is.
     pub fn pointer_at(&self) -> Point<f64, Logical> {
         self.seat.get_pointer().map_or_default(|pointer| pointer.current_location())
+    }
+
+    /// The screen the person is on: the one with the window they work in, or
+    /// with the pointer.
+    pub fn present_screen(&self) -> Option<&Output> {
+        let windows = &self.windows;
+        let works_on = self.active().and_then(|window| windows.main_screen(window));
+        let pointed = || windows.space.output_under(self.pointer_at()).next();
+        works_on.or_else(pointed).or_else(|| windows.space.outputs().next())
     }
 
     /// The window the person works in.
@@ -808,15 +829,49 @@ impl Shell {
     /// the window that had the keyboard keeps it if it still shows, on
     /// another screen.
     pub fn change_desks(&mut self, screen: &str, change: Desk, along: Option<&Window>) {
-        let count = self.windows.desks().row(screen).count();
-        let Some((moved, turned)) = self.windows.desk(screen, change, along) else { return };
-        self.desktopd.wallpapers.desks_moved(screen, count, moved);
-        self.changed.windows = true;
-        if turned {
+        if self.turn_desks(screen, change, along) {
             let last = self.windows.last_used_on(screen);
             let still = self.active.clone().filter(|window| self.windows.showing(window));
             self.focus(last.or(still).as_ref());
         }
+    }
+
+    /// Has the desktop at `desk` of the screen named `screen` show, if the
+    /// screen has it. The keyboard stays where it is.
+    pub fn show_desk(&mut self, screen: &str, desk: usize) {
+        self.turn_desks(screen, Desk::Show(desk), None);
+    }
+
+    /// Changes the desktops of the screen named `screen` as
+    /// [`Shell::change_desks`] does, and leaves the keyboard where it is.
+    /// Returns whether another one shows there.
+    ///
+    /// Every other screen then goes to the same place in its own row, or to
+    /// its last if it has fewer, where the person has them go together
+    /// (windowd.json(5), `windows.desktops_together`). Whatever has another
+    /// desktop show comes through here, so that none goes alone.
+    fn turn_desks(&mut self, screen: &str, change: Desk, along: Option<&Window>) -> bool {
+        let turned = self.turn_one(screen, change, along);
+        if turned && self.windows.together {
+            let place = self.windows.desks().row(screen).shown();
+            for (other, _) in self.windows.screens() {
+                if other != screen {
+                    let nearest = self.windows.desks().row(&other).nearest(place);
+                    self.turn_one(&other, Desk::Show(nearest), None);
+                }
+            }
+        }
+        turned
+    }
+
+    /// Changes the desktops of the one screen `screen`. Returns whether
+    /// another shows there.
+    fn turn_one(&mut self, screen: &str, change: Desk, along: Option<&Window>) -> bool {
+        let count = self.windows.desks().row(screen).count();
+        let Some((moved, turned)) = self.windows.desk(screen, change, along) else { return false };
+        self.desktopd.wallpapers.desks_moved(screen, count, moved);
+        self.changed.windows = true;
+        turned
     }
 
     /// Takes `window` off the screens, with its dialogs: an attached

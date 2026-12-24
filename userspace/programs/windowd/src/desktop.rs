@@ -14,6 +14,7 @@
 //! ([`crate::manager`]): what it does not keep reaches the program
 //! whose surface is under the pointer, or which has the keyboard.
 
+mod corner;
 mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
@@ -72,6 +73,7 @@ use crate::drives::swiping::Goes;
 use crate::drives::{HeldBy, looking};
 use crate::frame_clock;
 use crate::given_keys;
+use crate::hot_corner::HotCorner;
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
@@ -92,7 +94,7 @@ use crate::screen_picture::{self, Picturing};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
-use crate::settings::{Choice, Colors, Keys, Magnifying, Settings, Tint};
+use crate::settings::{Choice, Colors, CornerDoes, Keys, Magnifying, Settings, Tint};
 use crate::shell::Shell;
 use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::surfaces::keyboard::Key as TypedKey;
@@ -246,6 +248,10 @@ where
     /// Whether a frame of this desktop's has shown on a screen.
     showed: bool,
     manager: Manager,
+    /// The corner of a screen that the pointer is in, and what such a corner
+    /// does.
+    corner: HotCorner,
+    corner_does: CornerDoes,
     /// What is under the pointer.
     under: Under,
     /// The pointers the person chose.
@@ -451,6 +457,8 @@ where
             said: Vec::new(),
             showed: false,
             manager: Manager::default(),
+            corner: HotCorner::Away,
+            corner_does: CornerDoes::Nothing,
             under: Under::Nothing,
             pictures: Pointers::default(),
             own: Some(Shape::Default),
@@ -522,6 +530,12 @@ where
         self.manager.double_click_ns = double_click_ns;
         self.manager.snap_bar = settings.snap_bar;
         self.manager.shake = settings.shake;
+        self.corner_is_to(settings.corner);
+        self.manager.shows_layouts(&mut self.shell, settings.picker, settings.assist);
+        self.shell.changed.windows |= self.shell.windows.group_snapped(settings.groups);
+        self.shell.windows.together = settings.desktops_together;
+        self.shell.switcher = settings.switcher;
+        self.shell.places.keep_desks(settings.keep_desktops);
         self.shell.cards.set_double_click(double_click_ns);
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             // The ranges a setting is held to fit both.
@@ -739,11 +753,12 @@ where
     /// shows those that were there before where the file has them
     /// ([`crate::places`]). `again_at` is the time on the monotonic
     /// clock, for a window server that is started again in its desktop:
-    /// the screens' desktops are then as the file has them, and the
-    /// windows that were open are put back on theirs when they show
-    /// again (ADR 0848). It is asked before any window shows.
-    pub fn keep_places(&mut self, file: PathBuf, again_at: Option<u64>) {
-        let (places, wrong) = Places::read(file, again_at);
+    /// the windows that were open are put back when they show again
+    /// (ADR 0848). The screens' desktops are as the file has them if
+    /// `desks_stay`, which is the person's to say (windowd.json(5),
+    /// `windows.keep_desktops`). It is asked before any window shows.
+    pub fn keep_places(&mut self, file: PathBuf, again_at: Option<u64>, desks_stay: bool) {
+        let (places, wrong) = Places::read(file, again_at, desks_stay);
         self.shell.windows.set_desks(places.desks().clone());
         self.shell.windows.number_groups_after(places.highest_group());
         self.shell.places = places;
@@ -2593,6 +2608,7 @@ where
             self.shell.changed.windows |= self.shell.cards.point(&dress, at);
         }
         self.put(time_ns, nearest);
+        self.corner_hears(time_ns);
     }
 
     /// Puts the pointer at the place on a screen nearest to `at`, and
@@ -2997,7 +3013,8 @@ where
     }
 
     /// When the next frame is to be drawn, of a button's fade too, the
-    /// pointer has rested long enough on a button for what that shows, the
+    /// pointer has rested long enough on a button for what that shows, or in
+    /// the corner of a screen for what that does, the
     /// windows have stayed long enough for their places to be written, the
     /// windows that were open under the window server before are awaited no
     /// more, a notification's time is over, or the list of windows has
@@ -3011,6 +3028,7 @@ where
         let due = [
             self.screens.due(now_ns),
             self.manager.due(),
+            self.corner.due(),
             self.shell.answers.due(now_ns),
             self.shell.cards.due(now_ns),
             self.trial_due(),
@@ -3067,7 +3085,7 @@ where
         if self.shell.answers.tick(now_ns) | self.manager.rested(&mut self.shell, now_ns) {
             self.settle();
         }
-        if self.manager.hint(&self.shell, now_ns) {
+        if self.manager.hint(&self.shell, now_ns) | self.corner_step(now_ns) {
             self.settle();
         }
         // A fade is stepped by the frames that are drawn: while one

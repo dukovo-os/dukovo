@@ -75,6 +75,8 @@ pub enum Bar {
     Date(bool),
     /// `taskbar.seconds`.
     Seconds(bool),
+    /// `taskbar.look_through`.
+    LookThrough(bool),
 }
 
 impl Bar {
@@ -88,6 +90,7 @@ impl Bar {
             Bar::Hide(_) => "hide",
             Bar::Date(_) => "date",
             Bar::Seconds(_) => "seconds",
+            Bar::LookThrough(_) => "look_through",
         }
     }
 
@@ -98,7 +101,11 @@ impl Bar {
                 Edge::WORDS.iter().find(|(_, of)| *of == edge).map(|(word, _)| *word).into()
             }
             Bar::Size(size) => size.into(),
-            Bar::Locked(on) | Bar::Hide(on) | Bar::Date(on) | Bar::Seconds(on) => on.into(),
+            Bar::Locked(on)
+            | Bar::Hide(on)
+            | Bar::Date(on)
+            | Bar::Seconds(on)
+            | Bar::LookThrough(on) => on.into(),
         }
     }
 }

@@ -559,7 +559,20 @@ fn chooser(quick: &Quick, desk: &Desk) -> Vec<Element<NoteCommand>> {
         .width(Length::Fill)
         .key(tile.key())
     };
-    all.into_iter().enumerate().map(row).chain(said(quick, Asker::Settings)).collect()
+    let mut rows: Vec<_> = all.into_iter().enumerate().map(row).collect();
+    rows.extend(said(quick, Asker::Settings));
+    rows.extend(menus::notification_settings(desk.rules()).map(|line| link(line).key("settings")));
+    rows
+}
+
+/// A line that leads to a page of Settings, as a link.
+fn link(line: menus::Line) -> Element<NoteCommand> {
+    let words = line.words.clone();
+    let inside = crate::look::link(words.clone()).into_element();
+    plate(Face::Item, words, NoteCommand::Act(line))
+        .holds([row![spacer().width(Length::Fixed(2.0)), inside].spacing(0.0).width(Length::Fill)])
+        .width(Length::Fill)
+        .height(Length::Fixed(ARROW))
 }
 
 /// Until when do not disturb is on, and what turned it on.

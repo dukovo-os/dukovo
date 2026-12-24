@@ -569,6 +569,12 @@ impl Store {
             || self.bundles.iter().any(|bundle| bundle.id == id)
     }
 
+    /// Whether the app `id` is one of the system's own.
+    #[must_use]
+    pub fn is_systems(&self, id: &str) -> bool {
+        self.system_apps.iter().any(|system| system.id == id)
+    }
+
     /// Every app there is: the system's, the person's own and the installed
     /// ones, by name.
     #[must_use]

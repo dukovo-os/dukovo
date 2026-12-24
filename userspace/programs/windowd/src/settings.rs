@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use aids::settings::Access;
 use serde_json::{Map, Value, json};
-use settings_file::desktop::Whose;
+use settings_file::desktop::{Switcher, Whose};
 use settings_file::hours::{self, WallClock};
 use settings_file::keys::DesktopKeys;
 use settings_file::region::{Region, is_tag};
@@ -670,6 +670,31 @@ impl Default for Locking {
     }
 }
 
+/// What the pointer that is pushed into a corner of a screen does
+/// ([`crate::hot_corner`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CornerDoes {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// Shows every window side by side, as Super+W.
+    Spread,
+    /// Shows every desktop, as Super+Tab.
+    Overview,
+    /// Clears the desktop and brings the windows back, as Super+D.
+    Clear,
+}
+
+impl CornerDoes {
+    /// The word for each, as the file has them.
+    const WORDS: [(&str, CornerDoes); 4] = [
+        ("off", CornerDoes::Nothing),
+        ("spread", CornerDoes::Spread),
+        ("overview", CornerDoes::Overview),
+        ("desktop", CornerDoes::Clear),
+    ];
+}
+
 /// What the person has set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -732,6 +757,25 @@ pub struct Settings {
     /// Whether a window that is shaken has the others minimized
     /// ([`crate::shake`]).
     pub shake: bool,
+    /// Whether the pointer resting on a maximize button opens the layouts
+    /// ([`crate::picker`]).
+    pub picker: bool,
+    /// Whether the other windows are offered for the free zones after a snap
+    /// ([`crate::offers`]).
+    pub assist: bool,
+    /// Whether windows that are snapped side by side are a group.
+    pub groups: bool,
+    /// What the corner of a screen does.
+    pub corner: CornerDoes,
+    /// Whether every screen goes to its desktop of the same place when one
+    /// does.
+    pub desktops_together: bool,
+    /// Whether the desktops, and which of them a window is on, are kept for
+    /// the next sign-in ([`crate::places`]).
+    pub keep_desktops: bool,
+    /// Which windows Alt+Tab goes through: all that windowd follows of
+    /// desktop.json(5), since a quick Alt+Tab is its own to do ([`Files`]).
+    pub switcher: Switcher,
     /// The applications whose windows' contents show in no preview.
     pub hidden_previews: BTreeSet<String>,
     /// Whether the desktop has its shell: the program that shows the
@@ -775,6 +819,13 @@ impl Default for Settings {
             session: Locking::default(),
             snap_bar: true,
             shake: false,
+            picker: true,
+            assist: true,
+            groups: true,
+            corner: CornerDoes::Nothing,
+            desktops_together: false,
+            keep_desktops: true,
+            switcher: Switcher::default(),
             hidden_previews: BTreeSet::new(),
             shell: true,
             pads: Pads::default(),
@@ -1038,6 +1089,30 @@ impl Settings {
                     "windows.shake" => {
                         let shakes = reading.flag(&key, value);
                         self.shake = shakes.unwrap_or(self.shake);
+                    }
+                    "windows.picker" => {
+                        let opens = reading.flag(&key, value);
+                        self.picker = opens.unwrap_or(self.picker);
+                    }
+                    "windows.assist" => {
+                        let offers = reading.flag(&key, value);
+                        self.assist = offers.unwrap_or(self.assist);
+                    }
+                    "windows.groups" => {
+                        let groups = reading.flag(&key, value);
+                        self.groups = groups.unwrap_or(self.groups);
+                    }
+                    "windows.corner" => {
+                        let does = reading.word(&key, value, &CornerDoes::WORDS);
+                        self.corner = does.unwrap_or(self.corner);
+                    }
+                    "windows.desktops_together" => {
+                        let together = reading.flag(&key, value);
+                        self.desktops_together = together.unwrap_or(self.desktops_together);
+                    }
+                    "windows.keep_desktops" => {
+                        let keeps = reading.flag(&key, value);
+                        self.keep_desktops = keeps.unwrap_or(self.keep_desktops);
                     }
                     "previews.hidden" => {
                         hidden_apps(&mut reading, &key, value, &mut self.hidden_previews);
@@ -2381,6 +2456,29 @@ mod tests {
             laid(&[r#"{"windows": {"shake": true}}"#, r#"{"windows": {"shake": "no"}}"#]);
         assert!(settings.shake);
         assert_eq!(wrong, ["personal: `windows.shake` is \"no\", not true or false"]);
+    }
+
+    #[test]
+    fn what_windows_and_desktops_do_is_as_the_last_file_that_says_it_has_it() {
+        let built = Settings::default();
+        assert!(built.picker && built.assist && built.groups && built.keep_desktops);
+        assert!(!built.desktops_together && built.corner == CornerDoes::Nothing);
+        let system = r#"{"windows": {"picker": false, "assist": false, "groups": false,
+            "corner": "overview", "desktops_together": true, "keep_desktops": false}}"#;
+        let (settings, wrong) = laid(&[system]);
+        assert_eq!(wrong, [] as [&str; 0]);
+        assert!(!(settings.picker || settings.assist || settings.groups));
+        assert!(settings.desktops_together && !settings.keep_desktops);
+        assert_eq!(settings.corner, CornerDoes::Overview);
+        // A mistake costs its key alone, which stays as the system's has it.
+        let personal = r#"{"windows": {"picker": "no", "groups": true, "corner": "left"}}"#;
+        let (settings, wrong) = laid(&[system, personal]);
+        assert!(!settings.picker && settings.groups && settings.corner == CornerDoes::Overview);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+        for (word, does) in CornerDoes::WORDS {
+            let (settings, _) = laid(&[&format!(r#"{{"windows": {{"corner": "{word}"}}}}"#)]);
+            assert_eq!(settings.corner, does, "{word}");
+        }
     }
 
     #[test]

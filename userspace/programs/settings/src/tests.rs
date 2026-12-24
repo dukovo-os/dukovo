@@ -5,11 +5,14 @@
 //! of the test's own.
 
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use dukui::access::{Action, Role};
@@ -17,6 +20,10 @@ use dukui::prelude::{Scheme, Vector};
 use dukui::testing::{Direction, Ending, TestApp, Variants};
 use launchers::own::Own;
 use launchers::run::Command;
+use notifications::{
+    App, Change, Group as Sender, History, Minute, Quiet, Request, Schedule, Settings, Show,
+    Switch, Told, Why,
+};
 use serde_json::{Value, json};
 
 use crate::app;
@@ -344,7 +351,7 @@ fn back_and_forward_go_through_the_pages_that_were_looked_at() {
 fn a_search_finds_a_row_and_goes_to_it() {
     let mut stage = Stage::new();
     stage.app.press("Ctrl+F");
-    stage.app.type_text("sign out");
+    stage.app.type_text("power button");
     stage.app.settle();
     stage.app.press("Enter");
     stage.app.settle();
@@ -505,6 +512,8 @@ fn a_place_is_dragged_to_where_the_person_wants_it() {
 #[test]
 fn what_cannot_be_written_says_why_until_it_is_read() {
     let mut stage = Stage::with("{ no settings", "");
+    stage.app.resize(1040, 1100);
+    stage.app.settle();
     stage.app.click(Role::CheckBox, "Show seconds");
     stage.app.settle();
     let said = stage.app.find_containing(Role::Alert, "This change was not saved.").text();
@@ -631,7 +640,10 @@ fn asked(stage: &Stage) -> String {
 
 #[test]
 fn the_power_page_as_the_drawing_has_it() {
-    let mut stage = on_a_laptop("Power and lock", "exit 0");
+    let mut stage = on_page("Power and lock", "", |folder| {
+        laptop(folder, "exit 0");
+        sessiond(folder, true);
+    });
     stage.app.snapshot("power");
     stage.app.check_accessibility();
 }
@@ -1803,7 +1815,7 @@ fn a_row_that_is_not_there_when_it_is_gone_to_has_its_page_said() {
 #[test]
 fn a_search_takes_the_keyboard_to_the_row_it_finds() {
     let mut stage = Stage::new();
-    stage.search("sign out");
+    stage.search("power button");
     assert_eq!(stage.focused(), "Power button");
     // A row that the page draws itself too.
     stage.search("places");
@@ -2312,6 +2324,8 @@ fn with_area(desktop: &str, system: &str) -> Stage {
 fn a_box_of_an_icon_is_ticked_while_the_icon_shows_and_unknown_words_stay() {
     let hidden = r#"{"taskbar": {"hidden_icons": ["notifications", "battery"]}}"#;
     let mut stage = with_area(hidden, "");
+    stage.app.resize(1040, 1100);
+    stage.app.settle();
     assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
     assert!(stage.app.find(Role::CheckBox, "Volume").is_checked());
     assert!(!stage.app.find(Role::CheckBox, "Battery").is_checked());
@@ -2365,4 +2379,316 @@ fn a_program_whose_file_names_an_icon_that_there_is_not_shows_with_another() {
     stage.app.expect(Role::Button, "Back up photos");
     stage.go("Added by you");
     stage.app.expect(Role::Button, "Back up photos");
+}
+
+/// The system's launchers of the apps that the desktop page has boxes for.
+fn system_apps(folder: &Folder) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let to = folder.files().launchers.1;
+    fs::create_dir_all(&to).unwrap();
+    for name in ["settings.toml", "help.toml", "terminal.toml"] {
+        fs::copy(from.join(name), to.join(name)).unwrap();
+    }
+}
+
+/// A window on `page`, on files that have `desktop` for the person's
+/// desktop.json and what `prepare` puts there.
+fn on_page(page: &str, desktop: &str, prepare: impl FnOnce(&Folder)) -> Stage {
+    let folder = Folder::with(desktop, "");
+    system_apps(&folder);
+    prepare(&folder);
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go(page);
+    stage
+}
+
+/// Answers each line that comes on the socket at `path` with what `answer`
+/// makes of it, for as long as the test runs.
+fn served(path: &Path, mut answer: impl FnMut(&str) -> String + Send + 'static) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(path).unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_ok() && !line.is_empty() {
+                let said = answer(line.trim_end());
+                // A program that asked may be gone.
+                let _ = stream.write_all(format!("{said}\n").as_bytes());
+            }
+        }
+    });
+}
+
+/// A sessiond that has power modes, which the person may change if `may`,
+/// and what it was asked.
+fn sessiond(folder: &Folder, may: bool) -> Arc<Mutex<Vec<String>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    let mut profile = "balanced";
+    served(&folder.files().computer.sessiond, move |line| {
+        heard.lock().unwrap().push(line.to_owned());
+        match line.strip_prefix("power-mode ") {
+            Some("saver") => profile = "power-saver",
+            Some("full") => profile = "performance",
+            Some(_) => profile = "balanced",
+            None => return format!(r#"ok {{"profile":"{profile}","may_change":{may}}}"#),
+        }
+        "ok".to_owned()
+    });
+    asked
+}
+
+/// A notifyd that keeps `settings`, and what it was told to change.
+fn notifyd(folder: &Folder, settings: Settings) -> Arc<Mutex<(Settings, Vec<Change>)>> {
+    let kept = Arc::new(Mutex::new((settings, Vec::new())));
+    let held = Arc::clone(&kept);
+    served(&folder.files().computer.notifyd, move |line| {
+        let mut held = held.lock().unwrap();
+        let told = match serde_json::from_str(line).unwrap() {
+            Request::Settings => Told::Settings(Box::new(held.0.clone())),
+            Request::Set { change } => {
+                let (settings, changes) = &mut *held;
+                changes.push(change.clone());
+                let quiet = &mut settings.do_not_disturb;
+                match change {
+                    Change::DoNotDisturb(switch) => {
+                        let on = Quiet { why: Why::Person, until: None };
+                        quiet.now = (switch != Switch::Off).then_some(on);
+                    }
+                    Change::Schedule(hours) => quiet.schedule = hours,
+                    Change::FullScreen(on) => quiet.full_screen = on,
+                    Change::History(history) => settings.history = history,
+                    Change::Show { app, show } => {
+                        settings.apps.entry(app).or_default().show = Some(show);
+                    }
+                    Change::Critical { app, on } => {
+                        settings.apps.entry(app).or_default().critical = on;
+                    }
+                }
+                Told::Done
+            }
+            _ => Told::Error("not asked here".into()),
+        };
+        serde_json::to_string(&told).unwrap()
+    });
+    kept
+}
+
+/// Two senders, of which one may send what is critical.
+fn senders() -> Settings {
+    let mut settings = Settings::default();
+    let chosen = App { may_be_critical: true, ..App::default() };
+    settings.apps.insert(Sender::App("org.example.clock".into()), chosen);
+    let chosen = App { show: Some(Show::Center), ..App::default() };
+    settings.apps.insert(Sender::System, chosen);
+    let schedule = Schedule {
+        days: vec![1, 2, 3, 4, 5],
+        from: Minute::new(22, 0).unwrap(),
+        to: Minute::new(7, 0).unwrap(),
+    };
+    settings.do_not_disturb.schedule = Some(schedule);
+    settings
+}
+
+#[test]
+fn the_pages_of_the_desktop_and_of_notifications_as_they_are_drawn() {
+    let mut stage = on_page("Desktop", "", |_| {});
+    stage.app.snapshot("desktop");
+    stage.app.check_accessibility();
+    stage.go("Window layouts");
+    stage.app.snapshot("layouts");
+    stage.app.check_accessibility();
+    // One app runs on a thread at a time.
+    drop(stage);
+    let mut stage = on_page("Notifications", "", |folder| {
+        notifyd(folder, senders());
+    });
+    stage.app.resize(1040, 1000);
+    stage.app.settle();
+    stage.app.snapshot("notifications");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_box_puts_an_icon_last_or_takes_it_off_and_the_others_keep_place_and_name() {
+    let own = r#"{"icons": {"items": [
+        {"launcher": "terminal", "name": "Shell", "at": [2, 1], "mine": 1},
+        {"launcher": "settings"}]}}"#;
+    let mut stage = on_page("Desktop", own, |_| {});
+    let items = Key::Desktop("icons.items");
+    stage.app.click(Role::CheckBox, "Help");
+    stage.app.settle();
+    let shell = json!({"launcher": "terminal", "name": "Shell", "at": [2, 1], "mine": 1});
+    let settings = json!({"launcher": "settings"});
+    let help = json!({"launcher": "help"});
+    assert_eq!(stage.folder.has(items), Some(json!([shell, settings, help])));
+    stage.app.click(Role::CheckBox, "Settings");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(items), Some(json!([shell, help])));
+    // What the person made stays when the page is put back.
+    stage.app.click(Role::CheckBox, "Open with one press");
+    stage.app.settle();
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("icons.one_press")), None);
+    assert_eq!(stage.folder.has(items), Some(json!([shell, help])));
+}
+
+#[test]
+fn an_order_by_name_is_made_once_and_the_icons_lose_their_places() {
+    let own = r#"{"icons": {"arrange": true, "items": [
+        {"launcher": "terminal", "at": [2, 1]}, "settings", "help"]}}"#;
+    let mut stage = on_page("Desktop", own, |_| {});
+    stage.app.click(Role::ComboBox, "Order");
+    stage.app.click(Role::ListItem, "Name");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("icons.sort")), Some(json!("name")));
+    let items = stage.folder.has(Key::Desktop("icons.items")).unwrap();
+    let launchers: Vec<_> =
+        items.as_array().unwrap().iter().map(|item| item["launcher"].clone()).collect();
+    assert_eq!(launchers, ["help", "settings", "terminal"]);
+    assert!(items.as_array().unwrap().iter().all(|item| item.get("at").is_none()));
+    stage.app.click(Role::ComboBox, "Order");
+    stage.app.click(Role::ListItem, "Where I put them");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("icons.arrange")), Some(json!(false)));
+}
+
+#[test]
+fn the_rows_of_the_icons_are_dimmed_while_the_icons_do_not_show() {
+    let mut stage = on_page("Desktop", r#"{"icons": {"show": false}}"#, |_| {});
+    for (role, name) in [
+        (Role::CheckBox, "Help"),
+        (Role::Slider, "Size"),
+        (Role::ComboBox, "Order"),
+        (Role::CheckBox, "Line up on a grid"),
+        (Role::ComboBox, "On"),
+    ] {
+        assert!(!stage.app.find(role, name).is_enabled(), "{name}");
+    }
+    assert!(stage.app.find(Role::CheckBox, "Switch all screens together").is_enabled());
+}
+
+#[test]
+fn the_layouts_note_names_the_keys_as_the_person_has_them() {
+    let mut stage = on_page("Window layouts", "", |folder| {
+        let windows = folder.files().windows.1;
+        fs::write(windows, r#"{"keys": {"changed": {"layouts": "Super+G"}}}"#).unwrap();
+    });
+    stage.app.expect(Role::Label, "Super+G opens the layouts for the window in front.");
+}
+
+#[test]
+fn the_rows_of_the_previews_are_dimmed_while_there_are_none() {
+    let mut stage = on_page("Taskbar", r#"{"previews": {"show": false}}"#, |_| {});
+    stage.app.resize(1040, 1100);
+    stage.app.settle();
+    let peek = "Show a window in its place when I rest on its preview";
+    assert!(!stage.app.find(Role::CheckBox, peek).is_enabled());
+    assert!(!stage.app.find(Role::Slider, "Wait").is_enabled());
+}
+
+#[test]
+fn notifications_are_changed_at_notifyd_and_putting_back_leaves_the_apps_choices() {
+    let mut held = None;
+    let mut stage = on_page("Notifications", "", |folder| {
+        held = Some(notifyd(folder, senders()));
+    });
+    let held = held.unwrap();
+    stage.app.resize(1040, 1000);
+    stage.app.settle();
+    stage.app.click(Role::Switch, "Do not disturb");
+    stage.app.settle();
+    stage.app.click(Role::CheckBox, "While a window fills the screen");
+    stage.app.settle();
+    stage.app.click(Role::ComboBox, "Keep notifications");
+    stage.app.click(Role::ListItem, "Not at all");
+    stage.app.settle();
+    assert_eq!(
+        held.lock().unwrap().1,
+        [
+            Change::DoNotDisturb(Switch::On),
+            Change::FullScreen(false),
+            Change::History(History::Off),
+        ]
+    );
+    stage.app.expect(Role::Label, "On until you turn it off");
+    held.lock().unwrap().1.clear();
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Put back");
+    stage.app.settle();
+    {
+        let held = held.lock().unwrap();
+        let settings = &held.0;
+        assert_eq!(settings.do_not_disturb.schedule, None);
+        assert!(settings.do_not_disturb.full_screen && settings.do_not_disturb.now.is_some());
+        assert_eq!(settings.history, History::Kept);
+        assert_eq!(settings.apps[&Sender::System].show, Some(Show::Center));
+    }
+    stage.app.click(Role::Link, "Undo");
+    stage.app.settle();
+    assert_eq!(held.lock().unwrap().0.history, History::Off);
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    stage.app.click(Role::CheckBox, "And the apps' choices too");
+    stage.app.click(Role::Button, "Put back");
+    stage.app.settle();
+    assert_eq!(held.lock().unwrap().0.apps[&Sender::System].show, Some(Show::Banner));
+}
+
+#[test]
+fn without_notifyd_its_part_is_dimmed_and_it_is_asked_again() {
+    let mut stage = on_page("Notifications", "", |_| {});
+    let switch = stage.app.find(Role::Switch, "Do not disturb");
+    assert!(!switch.is_enabled());
+    assert!(switch.reason().starts_with("Notifications cannot be asked for."));
+    assert!(stage.app.find(Role::CheckBox, "Night light").is_enabled());
+    notifyd(&stage.folder, Settings::default());
+    stage.app.advance(Duration::from_secs(4));
+    stage.app.settle();
+    assert!(stage.app.find(Role::Switch, "Do not disturb").is_enabled());
+    stage.app.expect(Role::Label, "Apps that send notifications show here.");
+}
+
+#[test]
+fn the_power_mode_is_set_at_sessiond_and_what_uses_power_opens_a_terminal() {
+    let mut asked = None;
+    let mut stage = on_page("Power and lock", "", |folder| {
+        laptop(folder, "exit 0");
+        asked = Some(sessiond(folder, true));
+        let said = folder.path().join("terminal-said");
+        let terminal = folder.files().computer.terminal;
+        program(&terminal, &format!("echo \"$*\" > '{}'", said.display()));
+    });
+    stage.app.click(Role::RadioButton, "Saver");
+    stage.app.settle();
+    assert!(asked.unwrap().lock().unwrap().contains(&"power-mode saver".to_owned()));
+    assert!(stage.app.find(Role::RadioButton, "Saver").is_checked());
+    stage.app.click(Role::Link, "What uses power...");
+    stage.app.settle();
+    let said = stage.folder.path().join("terminal-said");
+    for _ in 0..500 {
+        if fs::read_to_string(&said).is_ok_and(|said| said.ends_with('\n')) {
+            break;
+        }
+        thread::yield_now();
+        process::Command::new("true").status().unwrap();
+    }
+    assert_eq!(fs::read_to_string(said).unwrap(), "--stay power usage\n");
+}
+
+#[test]
+fn a_person_who_may_not_change_the_power_mode_sees_it_dimmed_with_why() {
+    let mut stage = on_page("Power and lock", "", |folder| {
+        laptop(folder, "exit 0");
+        sessiond(folder, false);
+    });
+    let saver = stage.app.find(Role::RadioButton, "Saver");
+    assert!(!saver.is_enabled());
+    assert_eq!(saver.reason(), "Only an administrator may change the power mode");
 }

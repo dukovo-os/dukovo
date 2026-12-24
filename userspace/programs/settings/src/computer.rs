@@ -66,6 +66,12 @@ pub struct Computer {
     pub reader_settings: PathBuf,
     /// The system's pictures for the wallpaper.
     pub wallpapers: PathBuf,
+    /// sessiond(8)'s socket, which says and takes the power mode.
+    pub sessiond: PathBuf,
+    /// notifyd(8)'s socket.
+    pub notifyd: PathBuf,
+    /// terminal(1).
+    pub terminal: PathBuf,
 }
 
 impl Computer {
@@ -87,6 +93,9 @@ impl Computer {
             localtime: "/system/settings/localtime".into(),
             reader_settings: "/system/state/reader/reader.toml".into(),
             wallpapers: "/system/resources/wallpapers".into(),
+            sessiond: "/system/live/sessiond/socket".into(),
+            notifyd: notifications::SOCKET.into(),
+            terminal: "/system/commands/terminal".into(),
         }
     }
 
@@ -109,6 +118,9 @@ impl Computer {
             localtime: at("localtime"),
             reader_settings: at("reader.toml"),
             wallpapers: at("wallpapers"),
+            sessiond: at("sessiond.sock"),
+            notifyd: at("notifyd.sock"),
+            terminal: at("terminal"),
         }
     }
 }

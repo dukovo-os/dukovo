@@ -1047,7 +1047,10 @@ the steps itself: Alt let go before then shows the window they came to. A
 session that is locked or not in front, or a press that gives the keyboard
 to something else, ends the switch with nothing chosen. When desktopd ends
 or does not answer within a second, windowd's own list goes on at the same
-choice. A desktop without desktopd shows that list at the first press. Where
+choice. A desktop without desktopd shows that list at the first press. The
+windows are those that *switcher* in *desktop.json*(5) says, for desktopd's
+panel, a quick press and windowd's own list alike: windowd reads that much of
+the file, and leaves it to desktopd to say what is wrong in it. Where
 the person gave the switch other keys, their Ctrl, Alt or Super holds it as
 Alt does here.
 
@@ -1061,9 +1064,13 @@ A panel may reserve rows or columns at an edge of its screen, at most a
 third of the screen in each direction. What is left is the work area:
 maximized and snapped windows fill it or their part of it, a new window
 is in its middle, and dialogs, popups, the window menu, the list of
-windows and the notifications keep to it. When it changes, a window
-moves only if it fills a part of the screen or its title bar would be
-out of reach. A window that fills the screen has all of it.
+windows and the notifications keep to it. When it changes, the windows that
+fill a part of the screen follow. Any other moves only if its title bar or
+its buttons were in the work area and are no more: it goes into what is left
+by the least way, is asked to be smaller only if it is larger than that, and
+is where it was, as large as it was, once there is room again, unless the
+person moved or resized it meanwhile. A window that fills the screen has all
+of it.
 
 A panel that can have the keyboard has it from a press on it, or when
 desktopd asks for something the person did within the last second. The
@@ -1411,9 +1418,18 @@ the windows that were open. One of them that shows within that time
 is put back on its desktop, minimized if it was; it is given the
 keyboard only if it shows on the desktop the person is on. A window
 that was closed, and one that shows after the 30 seconds, shows where
-the person is, as in a desktop's first window server, which reads
-neither the rows nor which windows were open. The rows of at most 64
-screens are read.
+the person is. The rows of at most 64 screens are read.
+
+A desktop's first window server has the rows and the zones as they were too,
+and awaits no window. One of a program that the sign-in started (*desktop*(1),
+*STARTUP APPS*) shows on the desktop it was on, never minimized, until the
+person has used a window of that program or asked for it. Any other shows
+where the person is.
+
+With *windows.keep_desktops* off (*windowd.json*(5)) the file has none of the
+rows and the zones, and every window's desktop is the first. Both kinds of
+window server then have one desktop on each screen, with every window that is
+known again on it, at its place.
 
 # NOTIFICATIONS AND THE NOTICE
 
@@ -1957,6 +1973,10 @@ _/system/settings/keyboard_
 _/system/settings/windowd.json_, _~/.config/windowd.json_
 	The desktop's settings, the system's and the person's own
 	(*windowd.json*(5)).
+
+_/system/settings/desktop.json_, _~/.config/desktop.json_
+	Of the taskbar's settings only which windows *Alt+Tab* goes through
+	(*desktop.json*(5), *switcher*).
 
 _~/.config/windowd/themes/_, _/system/resources/themes/_
 	The person's themes and the system's (*windowd-theme*(5)). The

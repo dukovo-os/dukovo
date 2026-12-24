@@ -31,6 +31,9 @@ const SPREAD_MOST: usize = 64;
 /// How much of the picture behind the windows shows, of [`WHOLE`].
 const GROUND: u32 = 350;
 
+/// How much of a minimized window shows, as dimmed as its card in Alt+Tab.
+const DIMMED: u32 = 600;
+
 /// How much of a window shows that does not match what is typed.
 const FADED: u32 = 120;
 
@@ -75,13 +78,20 @@ pub struct Spread {
     rest: Option<(u64, (i32, i32))>,
     moved: bool,
     closing: bool,
+    /// Whether minimized windows are among them (`spread.minimized`).
+    minimized: bool,
 }
 
 /// The windows of `entries` that the board of `screen` shows.
-fn on_board(entries: &[Entry], screen: ScreenId, only: Option<&taskbar::Key>) -> Vec<Entry> {
+fn on_board(
+    entries: &[Entry],
+    screen: ScreenId,
+    only: Option<&taskbar::Key>,
+    minimized: bool,
+) -> Vec<Entry> {
     entries
         .iter()
-        .filter(|entry| entry.screen == screen && !entry.minimized)
+        .filter(|entry| entry.screen == screen && (minimized || !entry.minimized))
         .filter(|entry| only.is_none_or(|key| entry.key == *key))
         .take(SPREAD_MOST)
         .cloned()
@@ -105,8 +115,9 @@ pub(crate) fn arranged_places(room: Rect, entries: &[Entry], text: f64) -> Vec<R
 }
 
 /// What of `entry` moves a place, a label or what is over the window.
-fn shown(entry: &Entry) -> (u64, &str, &str, Rect, bool, bool) {
-    (entry.id, &entry.title, &entry.app, entry.place, entry.stuck, entry.private)
+fn shown(entry: &Entry) -> (u64, &str, &str, Rect, bool, bool, bool) {
+    let Entry { id, title, app, place, stuck, private, minimized, .. } = entry;
+    (*id, title, app, *place, *stuck, *private, *minimized)
 }
 
 impl Board {
@@ -168,7 +179,7 @@ impl Spread {
                     scene: false,
                     arrived: false,
                 };
-                board.set_entries(on_board(entries, area.screen, only.as_ref()), text);
+                board.set_entries(on_board(entries, area.screen, only.as_ref(), false), text);
                 board
             })
             .collect();
@@ -184,9 +195,31 @@ impl Spread {
             rest: None,
             moved: false,
             closing: false,
+            minimized: false,
         };
         spread.keep_choice();
         spread
+    }
+
+    /// Has minimized windows among them or not, of `entries`, before the
+    /// scenes begin.
+    pub fn set_minimized(&mut self, minimized: bool, entries: &[Entry]) {
+        self.minimized = minimized;
+        for board in &mut self.boards {
+            let now = on_board(entries, board.screen, self.only.as_ref(), minimized);
+            board.set_entries(now, self.text);
+        }
+        self.keep_choice();
+    }
+
+    /// The setting of the minimized windows is `minimized` while it is open:
+    /// the screens whose windows it changes are laid out again.
+    pub fn follow_minimized(&mut self, minimized: bool, entries: &[Entry]) -> Vec<ShellRequest> {
+        if self.closing || minimized == self.minimized {
+            return Vec::new();
+        }
+        self.set_minimized(minimized, entries);
+        self.commit(|_| true)
     }
 
     /// The screen with the field and the keyboard.
@@ -269,7 +302,11 @@ impl Spread {
         let targets = board.windows().map(|(entry, place)| SceneTarget {
             window: entry.id,
             place: board.area.target(place, self.text),
-            strength: if self.matches(entry.id) { WHOLE } else { FADED },
+            strength: match (self.matches(entry.id), entry.minimized) {
+                (false, _) => FADED,
+                (true, true) => DIMMED,
+                (true, false) => WHOLE,
+            },
         });
         SceneStep { targets: targets.collect(), front: None, ground: GROUND, duration_ms: MOVE_MS }
     }
@@ -440,7 +477,7 @@ impl Spread {
         let mut changed = Vec::new();
         for at in 0..self.boards.len() {
             let board = &self.boards[at];
-            let now = on_board(entries, board.screen, only.as_ref());
+            let now = on_board(entries, board.screen, only.as_ref(), self.minimized);
             let same = now.len() == board.entries.len()
                 && now.iter().all(|e| board.entries.iter().any(|old| shown(old) == shown(e)));
             let found_before = |id| before.as_ref().is_none_or(|found| found.contains(&id));

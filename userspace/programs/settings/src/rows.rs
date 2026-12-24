@@ -67,6 +67,13 @@ pub struct Row {
     there: Option<fn(&Store) -> bool>,
     /// Why one box of several is dimmed, and whose key that box has.
     dimmed_one: Option<(Key, Why)>,
+    /// Whether the reason for dimming is left to the row above to say.
+    unsaid: bool,
+    /// Whether a note or a link stands in the column of the controls.
+    beside: bool,
+    /// What a screen reader calls a box or a list whose words another on
+    /// the page has too.
+    spoken: Option<Text>,
 }
 
 /// Why a row is dimmed, by the settings as they are.
@@ -75,6 +82,8 @@ type Why = fn(&Store) -> Option<Text>;
 enum Kind {
     Heading(Text),
     Note(Text),
+    /// A note whose words follow the settings.
+    Said(fn(&Store) -> Text),
     /// Boxes to tick, or switches, side by side.
     Flags {
         flags: Vec<(Key, Text)>,
@@ -152,7 +161,17 @@ struct Own {
 }
 
 fn row(kind: Kind) -> Row {
-    Row { label: None, kind, words: Vec::new(), dimmed: None, there: None, dimmed_one: None }
+    Row {
+        label: None,
+        kind,
+        words: Vec::new(),
+        dimmed: None,
+        there: None,
+        dimmed_one: None,
+        unsaid: false,
+        beside: false,
+        spoken: None,
+    }
 }
 
 /// The words over the rows of one matter.
@@ -165,6 +184,12 @@ pub fn heading(words: Text) -> Row {
 #[must_use]
 pub fn note(words: Text) -> Row {
     row(Kind::Note(words))
+}
+
+/// A note whose words `say` makes of the settings.
+#[must_use]
+pub fn said_of(say: fn(&Store) -> Text) -> Row {
+    row(Kind::Said(say))
 }
 
 /// A switch for a key that is true or false, which says `words`.
@@ -302,6 +327,25 @@ impl Row {
         Row { dimmed: Some(why), ..self }
     }
 
+    /// Dimmed while `why` gives a reason, which a row above it says.
+    #[must_use]
+    pub fn dimmed_as_above(self, why: fn(&Store) -> Option<Text>) -> Row {
+        Row { unsaid: true, ..self.dimmed(why) }
+    }
+
+    /// A note or a link that stands in the column of the controls.
+    #[must_use]
+    pub fn beside(self) -> Row {
+        Row { beside: true, ..self }
+    }
+
+    /// Called `name` by a screen reader, where the words that show are
+    /// another control's too.
+    #[must_use]
+    pub fn spoken(self, name: Text) -> Row {
+        Row { spoken: Some(name), ..self }
+    }
+
     /// With the box of `key`, one of [`word_ticks`], dimmed while `why`
     /// gives a reason, which the row then says.
     #[must_use]
@@ -427,7 +471,7 @@ impl Row {
     #[must_use]
     pub fn keys(&self) -> Vec<Key> {
         match &self.kind {
-            Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } => Vec::new(),
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } => Vec::new(),
             Kind::Flags { flags, .. } => flags.iter().map(|(key, _)| *key).collect(),
             Kind::Choice { key, .. } | Kind::Faces { key, .. } => vec![*key],
             Kind::Slider(slide) => vec![slide.key],
@@ -456,7 +500,7 @@ impl Row {
     /// The words that a search shows for it, when it finds it.
     pub(crate) fn title(&self) -> Option<Text> {
         let first = match &self.kind {
-            Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } => return None,
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } => return None,
             Kind::Flags { flags, .. } => flags.first().map(|(_, words)| words.clone()),
             Kind::Words(flags) => flags.first().map(|(_, words, ..)| words.clone()),
             _ => None,
@@ -486,7 +530,9 @@ impl Row {
     #[cfg(test)]
     pub(crate) fn answers(&self) -> Vec<(Key, Value)> {
         match &self.kind {
-            Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } | Kind::Own(_) => Vec::new(),
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } | Kind::Own(_) => {
+                Vec::new()
+            }
             Kind::Flags { flags, .. } => {
                 let both = |(key, _): &(Key, Text)| [(*key, true.into()), (*key, false.into())];
                 flags.iter().flat_map(both).collect()
@@ -528,13 +574,16 @@ impl Row {
                 let style = TextStyle::body().weight(Weight::Semibold);
                 return title(words.clone(), style, 2).into_element();
             }
-            Kind::Note(words) => return text(words.clone()).caption().into_element(),
+            Kind::Note(words) => return self.placed(text(words.clone()).caption().into_element()),
+            Kind::Said(say) => {
+                return self.placed(text(say(store)).caption().into_element());
+            }
             Kind::Link { lead, words, page } => {
                 let lead = lead.clone().map(|lead| text(lead).into_element().key("lead"));
                 let end = lead.is_some().then(|| text(t!("sentence-end")));
                 let link = press(Face::Word, words.clone(), WindowCommand::Go(page));
                 let link = row![link, end].spacing(0.0).key("link");
-                return wrap(lead.into_iter().chain([link])).spacing(Space::Tight);
+                return self.placed(wrap(lead.into_iter().chain([link])).spacing(Space::Tight));
             }
             Kind::Own(own) => {
                 let own = (own.show)(owns).unwrap_or_else(Element::empty);
@@ -549,7 +598,9 @@ impl Row {
                     Some(label) => labeled_at_the_top(label, own),
                 };
             }
-            Kind::Flags { flags, switch } => shown_flags(flags, *switch, store, why.as_ref()),
+            Kind::Flags { flags, switch } => {
+                shown_flags(flags, *switch, store, why.as_ref(), self.spoken.as_ref())
+            }
             Kind::Choice { key, of, look } => {
                 self.shown_choice(*key, of, *look, store, why.as_ref())
             }
@@ -566,6 +617,7 @@ impl Row {
         // tip of what is dimmed.
         let fixed = self.keys().iter().any(|key| store.is_fixed(*key));
         let one = self.dimmed_one.and_then(|(_, why)| why(store));
+        let why = why.filter(|_| !self.unsaid);
         let said = if fixed { Some(t!("fixed")) } else { why.or(one) };
         let row = labeled(self.label.as_ref(), control);
         match said {
@@ -576,6 +628,11 @@ impl Row {
             }
             None => row,
         }
+    }
+
+    /// `element` where the row puts its note or link.
+    fn placed(&self, element: Element<WindowCommand>) -> Element<WindowCommand> {
+        if self.beside { labeled(None, element) } else { element }
     }
 
     fn shown_choice(
@@ -596,10 +653,11 @@ impl Row {
         let choice = dukui::choice(value, move |value: String| make(value.into()))
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
-        match look {
+        let choice = match look {
             Choose::Across => choice.segmented().id(key.name()),
             Choose::Box => choice.combo().id(key.name()).width(Length::Fixed(COMBO)),
-        }
+        };
+        spoken_as(choice, self.spoken.as_ref())
     }
 
     fn shown_faces(
@@ -681,14 +739,23 @@ fn shown_flags(
     switch: bool,
     store: &Store,
     why: Option<&Text>,
+    spoken: Option<&Text>,
 ) -> Element<WindowCommand> {
     let flags = flags.iter().map(|(key, words)| {
         let make = set(*key, words.clone(), why, false);
         let flag = toggle(store.is_on(*key), move |on| make(on.into()));
         let flag = if switch { flag.switch().id(key.name()) } else { flag.id(key.name()) };
-        flag.key(key.name()).min_height(TARGET)
+        spoken_as(flag.key(key.name()).min_height(TARGET), spoken)
     });
     wrap(flags).spacing(Space::Unrelated)
+}
+
+/// `element`, called `name` by a screen reader if it is given.
+fn spoken_as(element: Element<WindowCommand>, name: Option<&Text>) -> Element<WindowCommand> {
+    match name {
+        Some(name) => element.accessible_name(name.clone()),
+        None => element,
+    }
 }
 
 fn shown_words(

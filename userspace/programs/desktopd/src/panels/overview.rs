@@ -214,6 +214,7 @@ impl OverviewPanel {
             position(place),
             position(self.shown.contents().desktops.len()),
             self.mirrored.load(Ordering::Relaxed),
+            self.desk.get().rules(),
         );
         let element = item(shown, at(whole.size, false, inside))
             .context_menu(lines::menu(&self.desk.get(), menu, OverviewCommand::Act))
@@ -470,11 +471,15 @@ impl Component for OverviewPanel {
                 self.typed = Some(text.clone());
                 self.send(Input::Typed(text), cx);
             }
-            OverviewCommand::Act(line) => {
-                if let Some(Action::Row(_, act)) = line.action {
-                    self.send(Input::Do(act), cx);
+            OverviewCommand::Act(line) => match line.action {
+                Some(Action::Row(_, act)) => self.send(Input::Do(act), cx),
+                // The page opens under the overview, which goes first.
+                Some(action @ Action::Settings(_)) => {
+                    self.send(Input::Leave, cx);
+                    cx.send(&self.desk, DeskCommand::Do(action));
                 }
-            }
+                _ => {}
+            },
             OverviewCommand::Menu => self.menu(cx),
             OverviewCommand::Look => self.look(cx),
         }
