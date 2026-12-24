@@ -25,7 +25,7 @@
 mod around;
 pub mod edited;
 pub mod made;
-mod templates;
+pub mod templates;
 #[cfg(test)]
 mod tests;
 
