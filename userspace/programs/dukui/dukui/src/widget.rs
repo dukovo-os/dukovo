@@ -208,6 +208,13 @@ pub(crate) trait AnyWidget: Any {
         Focus::None
     }
 
+    /// Whether it takes the focus that it is given by name also while it is
+    /// no stop, as a list does whose rows are still to come: the keyboard is
+    /// in them once they are there.
+    fn awaits_focus(&self) -> bool {
+        false
+    }
+
     /// Whether it is a region of the window that F6 moves the focus to
     /// and from, as the bar at the window's foot is (section 11.5): the
     /// focus lands on its first stop. A split's panes are regions too.

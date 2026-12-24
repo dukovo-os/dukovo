@@ -879,7 +879,7 @@ impl WindowHost {
         for (instance, name) in app.runtime.take_focus_asks(self.root) {
             match named_path(&view, self.root, instance, &name, &mut Vec::new()) {
                 Some(path) => {
-                    if let Some(stop) = self.tree.stop_within(&path)
+                    if let Some(stop) = self.tree.asked_within(&path)
                         && !self.overlay_restores_focus(&stop)
                     {
                         self.ask_focus(stop);
