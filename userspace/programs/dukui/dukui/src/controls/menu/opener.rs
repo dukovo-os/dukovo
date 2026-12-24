@@ -1090,6 +1090,7 @@ impl ElementKind for ContextKind {
             kind: self.clone(),
             shell: Shell::default(),
             at: Rect::default(),
+            below: false,
             size: Size::default(),
             translations: Rc::clone(&cx.env.translations),
         })
@@ -1099,19 +1100,21 @@ impl ElementKind for ContextKind {
 struct ContextWidget {
     kind: ContextKind,
     shell: Shell,
-    /// The point the menu was asked at, from the widget's corner.
+    /// The point the menu was asked at, or what it was asked for by key,
+    /// from the widget's corner.
     at: Rect,
+    /// Whether the menu opens below `at`, or above it where there is no
+    /// room, as one asked by key does, and not at its corner.
+    below: bool,
     size: Size,
     translations: Rc<Translations>,
 }
 
 impl ContextWidget {
-    /// Where a menu asked by key opens: the bottom start corner of what
-    /// has the focus inside (a list's row), else of the element.
-    fn keyed_at(&self, cx: &EventCx<'_>) -> Point {
-        let place = cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size));
-        let x = if self.shell.rtl { place.right() } else { place.left() };
-        Point::new(x, place.bottom())
+    /// What a menu asked by key opens below: what has the focus inside (a
+    /// list's row), else the element.
+    fn keyed_at(&self, cx: &EventCx<'_>) -> Rect {
+        cx.target().unwrap_or_else(|| Rect::new(Point::default(), self.size))
     }
 }
 
@@ -1149,7 +1152,7 @@ impl AnyWidget for ContextWidget {
     }
 
     fn surface(&self) -> Option<Surface> {
-        self.shell.surface(Some(self.at), false)
+        self.shell.surface(Some(self.at), self.below)
     }
 
     fn opens_menu(&self) -> bool {
@@ -1176,7 +1179,7 @@ impl AnyWidget for ContextWidget {
                 if pointer.phase() == PointerPhase::Down
                     && pointer.button() == Some(PointerButton::Secondary) =>
             {
-                Some(pointer.position())
+                Some(Rect::new(pointer.position(), Size::default()))
             }
             Event::Key(key) if key.phase() == KeyPhase::Down => {
                 let held = key.modifiers();
@@ -1196,10 +1199,10 @@ impl AnyWidget for ContextWidget {
             Some(on_nothing) => pressed && on_nothing.get(),
             None => true,
         };
-        let Some(point) = asked.filter(|_| wanted && !self.kind.empty) else {
+        let Some(at) = asked.filter(|_| wanted && !self.kind.empty) else {
             return Handled::No;
         };
-        self.at = Rect::new(point, Size::default());
+        (self.at, self.below) = (at, !pressed);
         self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
         Handled::Yes
