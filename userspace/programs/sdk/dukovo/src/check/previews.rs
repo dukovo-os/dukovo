@@ -15,8 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use app_build::bundle::At;
 use app_build::project::{self, Project};
 use app_build::{Context, Error, Result};
-use app_watch::Problem;
 use app_watch::previews::{self, Answer, Question, Stop};
+use app_watch::{Level as Matters, Problem};
 use dukui_host::report::{self, Seen, Variant};
 use dukui_host::shown::{Allowed, Clock, LONG_WORDS, Shown};
 use dukui_platform::{Scheme, Size};
@@ -27,6 +27,7 @@ use super::{Finding, Level, SOURCE_MAX, Source, Spot, sources, spot_in};
 use crate::advice::Place;
 use crate::packages::{self, Part};
 use crate::preview::{programs, running, until_stopped};
+use crate::say::printable;
 use crate::{Env, outside, work};
 
 /// What every clock says, so that the same project has the same findings on
@@ -44,6 +45,9 @@ const PREVIEWS: &str = "previews";
 const TIMED_MOST: usize = 50;
 /// The previews a finding names. It counts the others.
 const NAMED_MOST: usize = 3;
+/// The longest name of a preview that is told, and of a rule, both of which
+/// a program gives that is the app's own.
+const NAME_MOST: usize = 100;
 
 /// A variant the previews are shown in, and how a finding says that it was
 /// seen in it.
@@ -129,15 +133,22 @@ pub fn look(env: &Env, project: &Project, ready: &work::Ready, timed: bool) -> R
     let mut languages: BTreeSet<String> = messages.into_iter().map(|m| m.language).collect();
     languages.remove(&Shown::default().language);
     let looks = looks(&languages);
-    let shown = until_stopped(|stop| show(env, &app, &resources, &looks, timed, stop))?;
+    let shown = until_stopped(|stop| show(env, &app, &resources, &looks, timed, stop));
+    // The line is gone before anything else is said, such as why it failed.
     env.say.progress("");
-    let shown = shown.ok_or_else(|| Error::new("the check was stopped"))?;
+    let shown = shown?.ok_or_else(|| Error::new("the check was stopped"))?;
     Ok(match shown {
         Ok((answers, openings)) => {
             Looked { findings: found(&mut files, &looks, &answers), count: answers.len(), openings }
         }
         Err(problems) => {
-            let findings = problems.iter().map(|problem| of_build(&app.folder, problem)).collect();
+            // The compiler's warnings come with its errors, and keep nothing
+            // from being built.
+            let findings = problems
+                .iter()
+                .filter(|problem| problem.level == Matters::Error)
+                .map(|problem| of_build(&app.folder, &app.package.workspace, problem))
+                .collect();
             Looked { findings, ..Looked::default() }
         }
     })
@@ -210,19 +221,21 @@ fn opening(answer: &Answer) -> Option<(String, Opening)> {
 }
 
 /// The finding of `problem`, which keeps the previews of the app in `folder`
-/// from being built.
-fn of_build(folder: &Path, problem: &Problem) -> Finding {
-    let mut finding = Finding::new(
-        Level::Error,
-        PREVIEWS,
-        format!("the previews do not build: {}", problem.message),
-    );
-    if let Some(file) = &problem.file {
-        finding.place = Some(Place::new(&below(folder, file), problem.line as usize));
-        finding.column = usize::try_from(problem.column).ok().filter(|column| *column > 0);
-        finding.code = Some(super::snippet(&problem.text)).filter(|code| !code.is_empty());
+/// from being built. It is at its place in a file of the `workspace`, or
+/// says which other file it is in.
+fn of_build(folder: &Path, workspace: &Path, problem: &Problem) -> Finding {
+    let of = |place: &str| {
+        let what = format!("the previews do not build: {place}{}", problem.message);
+        Finding::new(Level::Error, PREVIEWS, what)
+    };
+    let Some(file) = &problem.file else { return of("") };
+    if !file.starts_with(workspace) {
+        return of(&format!("{}:{}: ", file.display(), problem.line));
     }
-    finding
+    let code = Some(super::snippet(&problem.text)).filter(|code| !code.is_empty());
+    let column = usize::try_from(problem.column).ok().filter(|column| *column > 0);
+    let place = Place::new(&below(folder, file), problem.line as usize);
+    of("").found_at(Spot { place, column, code })
 }
 
 /// The path of `file` from `folder`, both whole: with `..` for a file of
@@ -233,6 +246,20 @@ fn below(folder: &Path, file: &Path) -> PathBuf {
     up.chain(file.components().skip(shared)).collect()
 }
 
+/// `path` without `.` and `..`. The compiler names a module that a `#[path]`
+/// leads to by all of its way there, as `src/ui/../logo.rs`.
+fn direct(path: &Path) -> PathBuf {
+    let mut direct = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => drop(direct.pop()),
+            _ => direct.push(part),
+        }
+    }
+    direct
+}
+
 /// A file with code of the developer's.
 struct File {
     /// Its path from the app's folder.
@@ -241,6 +268,15 @@ struct File {
     marks: Marks,
     /// It is one of the app's own `src/`.
     own: bool,
+}
+
+impl File {
+    /// The lines that allow what `line` made to break `rule`.
+    fn lets_through(&self, rule: &str, line: usize) -> Vec<usize> {
+        let allowed = self.marks.allowed.iter();
+        let here = allowed.filter(|allowed| allowed.rule == rule && allowed.of.contains(&line));
+        here.map(|allowed| allowed.line).collect()
+    }
 }
 
 /// The files that elements are made in, each read once.
@@ -270,7 +306,7 @@ impl<'a> Files<'a> {
 
     /// The file the compiler calls `name`, if it is the developer's.
     fn named(&mut self, name: &Path) -> Option<&File> {
-        let path = self.workspace.join(name);
+        let path = direct(&self.workspace.join(name));
         let (folder, workspace) = (self.folder, self.workspace);
         let read = || {
             if !path.starts_with(workspace) {
@@ -297,7 +333,12 @@ enum Which {
 struct Mistake {
     level: Level,
     what: String,
-    spot: Spot,
+    /// The preview and the variant that [`Self::what`] is of, by their
+    /// places: its colors, say, are those of one theme.
+    told: (usize, usize),
+    /// None for what no line of the developer's made, in a preview that is
+    /// in none of their files.
+    spot: Option<Spot>,
     /// The previews and the variants, by their places.
     previews: BTreeSet<usize>,
     looks: BTreeSet<usize>,
@@ -332,18 +373,16 @@ fn found(files: &mut Files<'_>, looks: &[Look], answers: &[Answer]) -> Vec<Findi
                     Some(made) => Some(made),
                     None => files.named(&preview.file).map(|file| (file, preview.line as usize)),
                 };
-                let Some((file, line)) = place else { continue };
-                let lets = file
-                    .marks
-                    .allowed
-                    .iter()
-                    .filter(|allowed| allowed.rule == wrong.rule && allowed.of.contains(&line));
-                let lets: Vec<_> = lets.map(|allowed| (file.file.clone(), allowed.line)).collect();
-                if !lets.is_empty() {
-                    used.extend(lets);
-                    continue;
+                let rule = printable(&wrong.rule, NAME_MOST);
+                if let Some((file, line)) = place {
+                    let lets = file.lets_through(&rule, line);
+                    if !lets.is_empty() {
+                        used.extend(lets.into_iter().map(|line| (file.file.clone(), line)));
+                        continue;
+                    }
                 }
-                let (at, rule) = (file.file.clone(), wrong.rule.clone());
+                let at = place.map_or_else(|| preview.file.clone(), |(file, _)| file.file.clone());
+                let line = place.map_or(preview.line as usize, |(_, line)| line);
                 let which = if is_made {
                     Which::Made { file: at, line, rule }
                 } else {
@@ -356,7 +395,8 @@ fn found(files: &mut Files<'_>, looks: &[Look], answers: &[Answer]) -> Vec<Findi
                 let mistake = mistakes.entry(which).or_insert_with(|| Mistake {
                     level,
                     what: wrong.what.clone(),
-                    spot: line_of(file, line),
+                    told: (number, look),
+                    spot: place.map(|(file, line)| line_of(file, line)),
                     previews: BTreeSet::new(),
                     looks: BTreeSet::new(),
                     counted: (number, look),
@@ -398,7 +438,9 @@ fn failed(name: &str, seen: &Seen, bears_the_rest: bool) -> Option<report::Findi
         rule: rule.into(),
         level: report::Level::Error,
         what,
-        short: why.clone(),
+        // What the program wrote last, below the first line, has numbers in
+        // it that are others in each variant.
+        short: why.lines().next().unwrap_or_default().into(),
         place: None,
         made: None,
     })
@@ -408,8 +450,10 @@ fn failed(name: &str, seen: &Seen, bears_the_rest: bool) -> Option<report::Findi
 /// has those that something does.
 fn unused(file: &File, used: &BTreeSet<(PathBuf, usize)>) -> Vec<Finding> {
     let idle = |line| !used.contains(&(file.file.clone(), line));
-    let allowed = file.marks.allowed.iter().filter(|allowed| idle(allowed.line));
+    // What was not built for the previews could break no rule in one.
+    let allowed = file.marks.allowed.iter().filter(|allowed| !allowed.is_under_cfg);
     allowed
+        .filter(|allowed| idle(allowed.line))
         .map(|allowed| {
             let what = format!("`{}` is allowed here, and no preview breaks it", allowed.rule);
             Finding::new(Level::Advice, "unused-allow", what)
@@ -424,7 +468,7 @@ impl Mistake {
     fn add(&mut self, at: (usize, usize), level: Level, what: &str) {
         // The first of the worst is the one that is told.
         if level == Level::Error && self.level == Level::Advice {
-            self.level = level;
+            (self.level, self.told) = (level, at);
             what.clone_into(&mut self.what);
         }
         self.previews.insert(at.0);
@@ -436,17 +480,26 @@ impl Mistake {
 
     fn finding(self, rule: String, looks: &[Look], answers: &[Answer]) -> Finding {
         let previews: Vec<_> =
-            self.previews.iter().map(|at| answers[*at].preview.name.clone()).collect();
-        let seen: Vec<_> = self.looks.iter().map(|at| &looks[*at]).collect();
+            first(self.told.0, &self.previews).map(|at| answers[at].preview.name.clone()).collect();
+        let seen: Vec<_> = first(self.told.1, &self.looks).map(|at| &looks[at]).collect();
         let words = words(&previews, &seen, seen.len() == looks.len(), self.most);
-        let mut finding = Finding::new(self.level, rule, self.what).found_at(self.spot);
+        let mut finding = Finding::new(self.level, rule, self.what);
+        if let Some(spot) = self.spot {
+            finding = finding.found_at(spot);
+        }
         finding.shows = Some(super::Shows {
             previews,
             variants: seen.iter().map(|look| look.variant.name.clone()).collect(),
-            words: super::printable(&words, super::MESSAGE_MAX),
+            words: printable(&words, super::MESSAGE_MAX),
         });
         finding
     }
+}
+
+/// `places` in their order, but for `told`, one of them, which comes first:
+/// it is what the finding tells of.
+fn first(told: usize, places: &BTreeSet<usize>) -> impl Iterator<Item = usize> {
+    std::iter::once(told).chain(places.iter().copied().filter(move |at| *at != told))
 }
 
 /// Where a mistake was seen, in a sentence: in `previews`, shown as `looks`,

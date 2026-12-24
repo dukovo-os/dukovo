@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::around::Around;
 use super::batch::{Batch, FORMAT, Head, Input};
@@ -36,13 +37,18 @@ pub(crate) enum Whose {
 }
 
 /// A command that ran.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     pub(crate) id: &'static str,
     /// The type of the component or the model it ran in.
     pub(crate) to: &'static str,
     pub(crate) whose: Whose,
+    pub(crate) via: Via,
     pub(crate) at: DateTime,
+    /// The command as the app's code writes it, cut short.
+    pub(crate) what: Box<str>,
+    /// How long its `run` took.
+    pub(crate) took: Duration,
 }
 
 impl Whose {
@@ -243,11 +249,20 @@ impl Past {
         self.lines.push(line);
     }
 
-    /// A command ran, which did what `did` says.
+    /// A command ran, which did what `did` says. One that the recording has
+    /// no room for is no step of it.
     pub(crate) fn step(&mut self, step: Step, did: impl FnOnce(&mut Check)) {
+        if self.full && self.player.is_none() {
+            return;
+        }
         self.check.add(step.id.as_bytes());
         did(&mut self.check);
         self.steps.push(step);
+    }
+
+    /// Whether the app has more of a past than a recording holds.
+    pub(crate) fn is_full(&self) -> bool {
+        self.full
     }
 
     /// How many commands the batch under way, or the last one, ran.
@@ -282,7 +297,8 @@ impl Past {
     }
 
     /// What was written down so far and the batch under way, for an app that
-    /// a command of that batch broke. It breaks again when it is played.
+    /// a command of that batch broke. It breaks again when it is played, so
+    /// that where its windows were scrolled to is not in it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn recording_of_broken(&self) -> Recording {
         let mut recording = self.recording(Left::default());

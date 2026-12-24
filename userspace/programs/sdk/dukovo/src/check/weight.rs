@@ -27,9 +27,9 @@ const BYTES_LEAST: u64 = 1_000_000;
 /// The same of the time a preview takes to open: a tenth, and what a person
 /// begins to notice, which is also far more than the same program differs by.
 const OPENING_LEAST: Duration = Duration::from_millis(100);
-/// The part that is what `dukovo` makes itself, and `dukovo check` does not
-/// have: the program, the licenses, the manifest and the signature.
-const MADE: [&str; 5] = ["bin", "licenses", "manifest.json", "commands", "signature"];
+/// The parts that `dukovo pack` makes itself, and `dukovo check` does not
+/// have. No folder of a project that is carried along has one of these names.
+const MADE: [&str; 3] = ["bin", "licenses", "manifest.json"];
 /// The most a record holds: a few hundred previews and parts.
 const RECORD_MOST: u64 = 1 << 20;
 /// How deep a bundle's folders are read, which `stage` has bounded before.
@@ -139,19 +139,24 @@ pub fn in_words(parts: &BTreeMap<String, u64>) -> String {
     parts.collect::<Vec<_>>().join(", ")
 }
 
-/// The number of this computer, which is made up when it is first asked for.
+/// The number of this computer, which is made up when it is first asked for,
+/// and again when its file does not hold one.
 ///
 /// # Errors
 ///
 /// If it cannot be kept.
 pub fn computer(env: &Env) -> Result<String> {
-    let path = env.home.data().join(COMPUTER);
-    if let Some(number) = outside::read_if_there(&path, 64)?.filter(|text| !text.is_empty()) {
+    let folder = env.home.data();
+    let path = folder.join(COMPUTER);
+    let is_number = |text: &String| u64::from_str_radix(text, 16).is_ok();
+    if let Some(number) = outside::read(&path, 16).ok().filter(is_number) {
         return Ok(number);
     }
     let mut bytes = [0; 8];
     getrandom::fill(&mut bytes).map_err(|why| Error::new(format!("random numbers: {why}")))?;
     let number = format!("{:016x}", u64::from_le_bytes(bytes));
+    // The folder is not there before the first SDK is.
+    std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
     outside::replace(&path, number.as_bytes())?;
     Ok(number)
 }
@@ -167,9 +172,12 @@ fn has_grown(before: u64, now: u64, least: u64) -> bool {
 #[must_use]
 pub fn grown(last: &Weight, parts: &BTreeMap<String, u64>, whole: bool) -> Option<Finding> {
     let is_compared = |part: &str| whole || !MADE.contains(&part);
-    let before: u64 =
-        last.parts.iter().filter(|(part, _)| is_compared(part)).map(|(_, bytes)| bytes).sum();
-    let now: u64 = parts.values().sum();
+    let sum = |parts: &BTreeMap<String, u64>| {
+        let compared = parts.iter().filter(|(part, _)| is_compared(part));
+        // A record may say anything.
+        compared.fold(0_u64, |sum, (_, bytes)| sum.saturating_add(*bytes))
+    };
+    let (before, now) = (sum(&last.parts), sum(parts));
     if !has_grown(before, now, BYTES_LEAST) {
         return None;
     }
@@ -260,6 +268,46 @@ mod tests {
         assert_eq!(grown(&last, &parts(&[("fonts", 2 * MB)]), false), None);
         let finding = grown(&last, &parts(&[("fonts", 5 * MB)]), false).unwrap();
         assert!(finding.message.starts_with("the app's own files have 5.0 MB now, 4.0 MB more"));
+    }
+
+    #[test]
+    fn what_a_build_makes_is_no_folder_that_a_project_carries_along() {
+        let parse = |folder: &str| {
+            let app = "id = \"org.example.notes\"\nname = \"Notes\"\nicon = \"\"\n";
+            let text = format!("{app}[files]\nfolders = [\"{folder}\"]\n");
+            app_build::bundle::Bundle::parse(&text)
+        };
+        assert_eq!(parse("commands").unwrap().folders, ["commands"]);
+        for made in MADE {
+            let why = parse(made).unwrap_err().message;
+            assert!(why.ends_with("none to carry along"), "{made}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_record_with_sizes_that_no_bundle_has_is_only_larger() {
+        let last = weight(&[("a", u64::MAX), ("b", u64::MAX)], 0);
+        assert_eq!(grown(&last, &parts(&[("a", 5 * MB)]), true), None);
+    }
+
+    #[test]
+    fn a_computer_keeps_its_number_and_makes_one_up_where_there_is_none_to_read() {
+        let folder = outside::Scratch::new("computer");
+        let home = folder.0.join("not-there-yet");
+        let env = Env {
+            say: crate::say::Say::uncolored(crate::say::Form::Quiet),
+            home: crate::home::Home::in_folder(&home),
+            here: folder.0.clone(),
+            package: None,
+        };
+        let number = computer(&env).unwrap();
+        assert_eq!((number.len(), computer(&env).unwrap()), (16, number.clone()));
+        for damaged in ["", "0123456789abcdef0", "\u{1b}[2J"] {
+            std::fs::write(home.join(COMPUTER), damaged).unwrap();
+            let another = computer(&env).unwrap();
+            assert_ne!(another, number);
+            assert_eq!(computer(&env).unwrap(), another);
+        }
     }
 
     #[test]

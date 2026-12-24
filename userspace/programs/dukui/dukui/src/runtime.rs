@@ -793,6 +793,9 @@ impl Runtime {
 
     /// How long until the app's copy expires, if one will.
     pub(crate) fn clipboard_expires_in(&mut self) -> Option<Duration> {
+        if self.is_still() {
+            return None;
+        }
         let now = (self.clock)();
         self.clipboard.expires_in(now)
     }
@@ -800,6 +803,9 @@ impl Runtime {
     /// How long until the person's local day ends, when a view that reads
     /// `system::today()` is built again.
     pub(crate) fn midnight_in(&mut self) -> Duration {
+        if self.is_still() {
+            return Duration::from_hours(24);
+        }
         time::settings::until_midnight((self.clock)())
     }
 
@@ -1808,6 +1814,7 @@ impl Runtime {
             self.build_views();
         }
         self.check_parts_shown_once();
+        self.record_batch_ended();
         if let Some(past) = &mut self.past {
             past.batch_ended();
         }
@@ -1847,6 +1854,9 @@ impl Runtime {
 
     /// Runs what waits in the input, each group an undo step of its own.
     fn run_input(&mut self) {
+        if self.is_still() {
+            self.let_app_be();
+        }
         while !self.play_is_over()
             && let Some(group) = self.input.pop_front()
         {
@@ -2692,9 +2702,7 @@ impl Runtime {
             touched: &touched,
             removed: &removed,
         };
-        if let Some(counted) = counted {
-            self.step_ended(counted, &ran, &inverses);
-        }
+        let step_number = counted.and_then(|counted| self.step_ended(counted, &ran, &inverses));
         self.called.ran(&chain, &ran);
         match &failed {
             None if view && !inverses.is_empty() => log::debug(format_args!(
@@ -2799,8 +2807,8 @@ impl Runtime {
         }
         self.after_run(to, ui);
         self.making.clear();
-        if let (Some(record), Some(ran)) = (&mut self.recorder, recorded) {
-            record.ended(ran);
+        if let Some(ran) = recorded {
+            self.record_ended(to, step_number, ran);
         }
     }
 

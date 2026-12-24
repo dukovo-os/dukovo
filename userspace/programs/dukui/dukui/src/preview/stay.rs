@@ -98,8 +98,8 @@ impl Stay {
         self.root.join("home")
     }
 
-    #[cfg(test)]
-    fn root(&self) -> &Path {
+    /// The folder they are below.
+    pub(super) fn root(&self) -> &Path {
         &self.root
     }
 }

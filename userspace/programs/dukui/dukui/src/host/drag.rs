@@ -313,8 +313,9 @@ fn effect(operation: DropOperation) -> DropEffect {
 impl WindowHost {
     /// The serial of each element with `.drag` from which no Cut, Copy or
     /// Move To command is reached by keyboard, in the view, a menu or a
-    /// shortcut, and what names it: every drag has such a twin (section
-    /// 16.4), which the accessibility check asks for.
+    /// shortcut, and what names it, or where it is in points: every drag
+    /// has such a twin (section 16.4), which the accessibility check asks
+    /// for.
     pub(crate) fn drags_without_twin<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -337,9 +338,15 @@ impl WindowHost {
             })
         });
         let named = |host: &mut Self, path: Vec<usize>| {
-            let name = host.tree.name_at(&path);
-            let name =
-                name.map_or_else(|| format!("the element at {path:?}"), |name| format!("{name:?}"));
+            let name = match host.tree.name_at(&path) {
+                Some(name) => format!("{name:?}"),
+                None => {
+                    let text_size = host.tree.env().text_size;
+                    let corner = host.tree.window_place(&path)?.origin;
+                    let points = |logical: f64| (logical * text_size).round();
+                    format!("the element at {},{}", points(corner.x), points(corner.y))
+                }
+            };
             Some((host.tree.serial_at(&path)?, name))
         };
         sources.into_iter().filter_map(|path| named(self, path)).collect()

@@ -102,7 +102,7 @@ impl Recording {
         Ok(recording)
     }
 
-    fn parse(text: &str) -> Result<Recording, String> {
+    pub(crate) fn parse(text: &str) -> Result<Recording, String> {
         let mut lines = text.lines();
         let head: Head = serde_json::from_str(lines.next().unwrap_or_default())
             .map_err(|_| "the file is no recording".to_owned())?;
@@ -133,6 +133,11 @@ impl Recording {
     ///
     /// When the file cannot be written.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        fs::write(path, self.text()?)
+    }
+
+    /// The text of the recording's file.
+    pub(crate) fn text(&self) -> io::Result<String> {
         let mut text = serde_json::to_string(&*self.head)?;
         for line in &self.batches {
             text.push('\n');
@@ -143,7 +148,22 @@ impl Recording {
             text.push_str(&serde_json::to_string(&self.left)?);
         }
         text.push('\n');
-        fs::write(path, text)
+        Ok(text)
+    }
+
+    /// The recording up to the step `step`, and what came at one moment with
+    /// it. What the windows showed is left out: that was at the end.
+    pub(crate) fn up_to(&self, step: usize) -> Recording {
+        let (mut steps, mut batches) = (0, Vec::new());
+        for (batch, line) in self.batches() {
+            // What runs nothing after the step is of the step after it.
+            if steps >= step {
+                break;
+            }
+            steps += batch.steps as usize;
+            batches.push(Arc::clone(line));
+        }
+        Recording { head: Arc::clone(&self.head), batches, steps, left: Left::default() }
     }
 
     /// How many commands the app ran.

@@ -326,6 +326,7 @@ where
     S: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let made = self.list.made;
         let (list, scrolling, drag) = self.list.into_parts();
         let source: Rc<dyn ListSource> = Rc::new(Rows { list });
         let kind = ListKind { source, scrolling, filled: None };
@@ -344,5 +345,6 @@ where
         let head = HeadKind::element(&self.shared, cells);
         let children = vec![head, rows];
         Element::new(Kind::Widget(Rc::new(TableKind { shared: self.shared })), children, false)
+            .made(made)
     }
 }

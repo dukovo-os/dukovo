@@ -93,6 +93,7 @@ pub(crate) use picture::{note_row, retry_button};
 pub use progress::{Bar, progress};
 pub use slider::{Slider, SliderValue, slider};
 pub use swatch::{Swatch, swatch};
+pub(crate) use tabs::tabs_among;
 pub use tabs::{Tab, tab, tabs};
 pub(crate) use text::WordsKind;
 pub use text::{Mark, Words, text};

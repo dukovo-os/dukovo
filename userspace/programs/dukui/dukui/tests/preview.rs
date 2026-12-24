@@ -113,6 +113,71 @@ fn uneasy() -> Uneasy {
     Uneasy { again: std::env::var_os("DUKUI_PREVIEW").is_some() }
 }
 
+/// Words beside work that no command tells the end of.
+struct Busy {
+    does: Work,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Work {
+    /// It waits for an answer that never comes.
+    Waits,
+    /// It draws an animation, this many frames of it.
+    Draws(u32),
+}
+
+#[derive(Commands)]
+enum BusyCommand {
+    /// The answer came.
+    #[command(internal)]
+    Answered,
+    /// The next frame of the animation is due.
+    #[command(internal)]
+    Drawn,
+}
+
+impl Component for Busy {
+    type Command = BusyCommand;
+
+    fn view(&self) -> Element<BusyCommand> {
+        text(Text::data("One moment")).into_element()
+    }
+
+    fn start(&self, cx: &mut Cx<Self>) {
+        if self.does == Work::Waits {
+            cx.spawn(std::future::pending::<()>(), |()| BusyCommand::Answered);
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<BusyCommand> {
+        let draws = matches!(self.does, Work::Draws(1..));
+        subscriptions![draws.then(|| dukui::frames(|_| BusyCommand::Drawn))]
+    }
+
+    fn run(&mut self, _command: BusyCommand, _cx: &mut Cx<Self>) {
+        if let Work::Draws(left) = &mut self.does {
+            *left -= 1;
+        }
+    }
+}
+
+#[dukui::preview]
+fn waiting() -> Busy {
+    Busy { does: Work::Waits }
+}
+
+/// An animation of two seconds.
+#[dukui::preview]
+fn drawing() -> Busy {
+    Busy { does: Work::Draws(120) }
+}
+
+/// One of an hour.
+#[dukui::preview]
+fn drawing_on() -> Busy {
+    Busy { does: Work::Draws(60 * 60 * 60) }
+}
+
 #[cfg(feature = "preview")]
 mod asked {
     use std::collections::BTreeMap;
@@ -124,11 +189,13 @@ mod asked {
     use std::time::Duration;
 
     use accesskit::{Action, ActionRequest, NodeId, TreeId};
-    use dukui_host::report::{Ask, HOME, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
+    use dukui_host::report::{Ask, Finding, HOME, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
     use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
     use dukui_host::wire::{Heard, Receiver, Say, Sender, Tell};
     use dukui_host::{Input, News, Room};
-    use dukui_platform::{Area, Button, Modifiers, PointerKind, Scheme, Size, WindowId};
+    use dukui_platform::{
+        Area, Button, Key, KeyEvent, Modifiers, PointerKind, Scheme, Size, WindowId,
+    };
 
     /// This program, asked `mode` of the preview tests named by `filter`.
     fn program(mode: &str, filter: &str) -> Command {
@@ -145,7 +212,9 @@ mod asked {
         let mut listed: Vec<Listed> = out.lines().filter_map(Listed::read).collect();
         listed.sort_by_key(|one| one.line);
         let names: Vec<&str> = listed.iter().map(|one| one.name.as_str()).collect();
-        assert_eq!(names, ["At seven", "The app itself", "Broken", "Uneasy"]);
+        let all =
+            ["At seven", "The app itself", "Broken", "Uneasy", "Waiting", "Drawing", "Drawing on"];
+        assert_eq!(names, all);
         assert_eq!(listed[0].test, "at_seven::dukui_preview");
         assert!(listed[0].file.ends_with("tests/preview.rs"), "{:?}", listed[0].file);
         assert!(!listed[0].golden);
@@ -165,13 +234,14 @@ mod asked {
             Live::begin(program(LIVE, test), shown, None)
         }
 
-        /// Starts `program`, which plays the recording in `plays`.
-        fn begin(mut program: Command, shown: &Shown, plays: Option<PathBuf>) -> Live {
+        /// Starts `program`, which plays the recording that `plays` tells
+        /// of.
+        fn begin(mut program: Command, shown: &Shown, plays: Option<Tell>) -> Live {
             let mut program = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let mut to = Sender::new(program.stdin.take().unwrap());
             let mut from = Receiver::new(BufReader::new(program.stdout.take().unwrap()));
-            if let Some(recording) = plays {
-                to.tell(&Tell::Play(recording)).unwrap();
+            if let Some(plays) = plays {
+                to.tell(&plays).unwrap();
             }
             let room = Room { width: 900, height: 700, scale: 1.0 };
             to.tell(&Tell::Input(Input::Room(room))).unwrap();
@@ -337,7 +407,7 @@ mod asked {
         });
         assert_eq!(steps, 2);
 
-        let mut new = Live::begin(whole(&home), &Shown::default(), Some(file.clone()));
+        let mut new = Live::begin(whole(&home), &Shown::default(), Some(Tell::Play(file.clone())));
         let played = new.until(|said| match said {
             Say::Played { .. } => Some(said.clone()),
             Say::News(News::Main { .. }) => panic!("it shows before the old one ended"),
@@ -354,7 +424,7 @@ mod asked {
         // A recording of another app is played by none.
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, text.replace("org.example.gate", "org.example.door")).unwrap();
-        let mut other = Live::begin(whole(&home), &Shown::default(), Some(file));
+        let mut other = Live::begin(whole(&home), &Shown::default(), Some(Tell::Play(file)));
         let (kept, why) = other.until(|said| match said {
             Say::Played { kept, stopped, .. } => Some((*kept, stopped.clone())),
             _ => None,
@@ -365,6 +435,92 @@ mod asked {
         other.to.tell(&read).unwrap();
         other.says("Count: 0");
         other.end();
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// The press of the key `letter`, the `code`th, with what is held.
+    fn key(letter: char, code: u32, modifiers: Modifiers) -> Tell {
+        Tell::Input(Input::Key(KeyEvent {
+            window: WindowId(1),
+            key: Key::Character(letter.to_string()),
+            code,
+            text: None,
+            latin: Some(letter),
+            pressed: true,
+            repeat: false,
+            modifiers,
+            time: Duration::ZERO,
+        }))
+    }
+
+    /// How far the app of `live` says that it was played.
+    fn played(live: &mut Live) -> Say {
+        live.until(|said| matches!(said, Say::Played { .. }).then(|| said.clone()))
+    }
+
+    #[test]
+    fn the_inspector_goes_back_in_time_in_a_window_of_its_own() {
+        let home = folder("past");
+        let read = Tell::Input(Input::Read(true));
+        let mut live = Live::begin(whole(&home), &Shown::default(), None);
+        live.to.tell(&read).unwrap();
+        let let_in = live.says("Let in");
+        live.press(let_in);
+        live.says("Count: 1");
+        live.press(let_in);
+        live.says("Count: 2");
+        let modifiers = Modifiers { control: true, shift: true, ..Modifiers::default() };
+        live.to.tell(&key('i', 23, modifiers)).unwrap();
+        let commands = live.says("Commands");
+        live.press(commands);
+        let back = live.says("Step Back");
+        live.press(back);
+        let asked = live.until(|said| match said {
+            Say::Past { file, step } => Some((file.clone(), *step)),
+            _ => None,
+        });
+        assert_eq!(asked.1, 1);
+
+        // The window shows a copy, which stands still where it was asked to.
+        let (file, step) = asked;
+        let plays = Tell::Past { file: file.clone(), step };
+        let mut past = Live::begin(whole(&home), &Shown::default(), Some(plays));
+        past.to.tell(&read).unwrap();
+        let let_in = past.says("Let in");
+        let one = Say::Played { kept: 1, steps: 2, stopped: None, differs: None };
+        assert_eq!(played(&mut past), one);
+        past.press(let_in);
+        past.to
+            .tell(&Tell::Shown(Box::new(Shown { scheme: Scheme::Light, ..Shown::default() })))
+            .unwrap();
+        past.end();
+
+        // The inspector says what the window tells of it, and has a test made.
+        let shows = Tell::PastShows { kept: 1, stopped: None, differs: Some(1) };
+        live.to.tell(&shows).unwrap();
+        live.says("After step 1, the app went another way than it did before.");
+        live.to.tell(&Tell::Input(Input::Read(false))).unwrap();
+        live.to.tell(&read).unwrap();
+        let test = live.says("Make a Test of This");
+        live.press(test);
+        let (test, step) = live.until(|said| match said {
+            Say::Test { file, step } => Some((file.clone(), *step)),
+            _ => None,
+        });
+        assert_eq!(step, 1);
+        let recorded = std::fs::read_to_string(test).unwrap();
+        assert!(recorded.contains("gate.let-in"), "{recorded}");
+        live.to.tell(&Tell::PastClosed).unwrap();
+        live.says("Step 2 of 2");
+        live.end();
+        assert!(!file.exists(), "nothing plays it any more");
+
+        // A recording that is of no use shows nothing, and says why.
+        std::fs::write(&file, "what is this?").unwrap();
+        let plays = Tell::Past { file, step: 1 };
+        let mut none = Live::begin(whole(&home), &Shown::default(), Some(plays));
+        assert!(matches!(played(&mut none), Say::Played { stopped: Some(_), .. }));
+        while none.from.heard().unwrap().is_some() {}
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -436,21 +592,21 @@ mod asked {
         }
     }
 
-    #[test]
-    fn a_finding_names_the_line_of_the_app_that_made_what_is_wrong() {
-        let out = folder("findings");
-        let test = "uneasy::dukui_preview";
+    /// What is wrong with the preview that `function` makes, in the dark.
+    fn findings_of(function: &str) -> Vec<Finding> {
+        let out = folder(function);
+        let test = format!("{function}::dukui_preview");
         let ask = Ask {
             out: out.clone(),
             variants: vec![variant("dark", Shown::default())],
-            previews: BTreeMap::from([(test.to_owned(), vec![0])]),
+            previews: BTreeMap::from([(test.clone(), vec![0])]),
             pictures: false,
             findings: true,
             at_once: 1,
         };
         let file = out.join("ask.json");
         ask.write(&file).unwrap();
-        let ran = program(file.to_str().unwrap(), test).output().unwrap();
+        let ran = program(file.to_str().unwrap(), &test).output().unwrap();
         std::fs::remove_dir_all(out).unwrap();
         let told = String::from_utf8(ran.stdout).unwrap();
         let seen = told.lines().filter_map(Told::read).find_map(|told| match told {
@@ -459,7 +615,26 @@ mod asked {
         });
         let seen = seen.expect("it was seen");
         assert_eq!(seen.failed, None);
-        let findings = seen.findings;
+        seen.findings
+    }
+
+    #[test]
+    fn a_window_that_waits_for_an_answer_is_at_rest() {
+        assert_eq!(findings_of("waiting"), []);
+    }
+
+    #[test]
+    fn an_animation_has_an_end() {
+        assert_eq!(findings_of("drawing"), []);
+        let found = findings_of("drawing_on");
+        let [restless] = &found[..] else { panic!("{found:?}") };
+        assert_eq!(restless.rule, "restless");
+        assert!(restless.what.contains("still drew an animation"), "{}", restless.what);
+    }
+
+    #[test]
+    fn a_finding_names_the_line_of_the_app_that_made_what_is_wrong() {
+        let findings = findings_of("uneasy");
         let rules: Vec<&str> = findings.iter().map(|found| found.rule.as_str()).collect();
         assert_eq!(rules, ["restless", "contrast"], "{findings:?}");
         let [restless, faint] = &findings[..] else { unreachable!() };

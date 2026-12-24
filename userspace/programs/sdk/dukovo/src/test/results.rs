@@ -9,8 +9,11 @@
 
 /// The most tests kept: an app has some hundreds at most.
 const CASES_MOST: usize = 10_000;
-/// The output of a failed test is cut after this many bytes.
-const OUTPUT_MOST: usize = 16 * 1024;
+/// How many bytes are kept of the start of what a failed test wrote, which
+/// says what is wrong, and as many of its end.
+const OUTPUT_KEPT: usize = 8 * 1024;
+/// What stands for the lines between the two.
+const LEFT_OUT: &str = "[the middle is left out]\n";
 
 /// How a test ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,11 +76,7 @@ impl Results {
             return None;
         }
         if let Some(case) = self.writing {
-            let output = &mut self.cases[case].output;
-            if output.len() + line.len() < OUTPUT_MOST {
-                output.push_str(line);
-                output.push('\n');
-            }
+            add(&mut self.cases[case].output, line);
             return None;
         }
         if let Some((name, said)) =
@@ -130,6 +129,26 @@ impl Results {
         timed.truncate(most);
         timed
     }
+}
+
+/// Adds `line` to `output`, of which only the start and the end are kept.
+fn add(output: &mut String, line: &str) {
+    output.push_str(&line[..line.floor_char_boundary(OUTPUT_KEPT / 2)]);
+    output.push('\n');
+    if output.len() <= 2 * OUTPUT_KEPT {
+        return;
+    }
+    let from = output.find(LEFT_OUT).unwrap_or_else(|| {
+        let start = &output[..output.floor_char_boundary(OUTPUT_KEPT)];
+        let from = start.rfind('\n').map_or(0, |end| end + 1);
+        output.insert_str(from, LEFT_OUT);
+        from
+    });
+    let from = from + LEFT_OUT.len();
+    let over = output.floor_char_boundary(output.len() - OUTPUT_KEPT).max(from);
+    // Whole lines go.
+    let to = output[over..].find('\n').map_or(output.len(), |end| over + end + 1);
+    output.drain(from..to);
 }
 
 /// The result `said` begins with, and the time behind it: `ok <0.012s>`,
@@ -266,6 +285,26 @@ test result: FAILED. 2 passed; 1 failed; 1 ignored; finished in 1.53s
         );
         assert_eq!(results.cases[1].output, "thread panicked at <src>\nok\n\n");
         assert_eq!(results.slowest(2), [("counter::tests::breaks", 1.5), ("noisy", 0.02)]);
+    }
+
+    #[test]
+    fn of_long_output_the_start_and_the_end_are_kept() {
+        let mut text = "test a ... FAILED\n---- a stdout ----\nit broke\n".to_owned();
+        for step in 0..2000 {
+            text.push_str(&format!("step {step} é\n"));
+        }
+        let output = &heard(&text).cases[0].output;
+        assert!(output.starts_with("it broke\nstep 0 é\n"), "{output}");
+        assert!(output.ends_with("\nstep 1998 é\nstep 1999 é\n"), "{output}");
+        assert_eq!(output.matches(LEFT_OUT).count(), 1);
+        assert!(output.len() <= 2 * OUTPUT_KEPT + LEFT_OUT.len(), "{}", output.len());
+        let whole = |line: &str| line.starts_with("step ") && line.ends_with(" é");
+        let broken: Vec<&str> = output.lines().skip(1).filter(|line| !whole(line)).collect();
+        assert_eq!(broken, [LEFT_OUT.trim_end()], "whole lines go");
+        // One line cannot take the room of all.
+        let long =
+            format!("test a ... FAILED\n---- a stdout ----\n{}\nthe end", "é".repeat(90_000));
+        assert!(heard(&long).cases[0].output.ends_with("é\nthe end\n"));
     }
 
     #[test]

@@ -12,15 +12,22 @@
 
 use std::path::PathBuf;
 
+#[cfg(not(target_os = "macos"))]
+use dukui_host::report::HOME;
 use dukui_host::shown::{Allowed, Shown};
 use dukui_host::window::{self, Show};
 use dukui_host::{Dress, Stage};
 use dukui_platform::{Size, WindowOptions};
 
-use super::{allow, named_fonts, no_window, shared_of};
 #[cfg(not(target_os = "macos"))]
-use crate::app::past::Asked;
+use super::stay::Stay;
+use super::{allow, named_fonts, no_window, shared_of};
 use crate::app::{App, Folders, opening_title};
+#[cfg(not(target_os = "macos"))]
+use crate::app::{
+    beside::{Copies, run_past},
+    past::Asked,
+};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
@@ -65,14 +72,27 @@ pub(crate) fn run(mut app: App) -> Result {
     settings::follow_computer();
     let id = app.id().to_owned();
     let failed = |error: std::io::Error| Error::new(format!("{id} cannot start"), error);
-    let stay = super::stay::Stay::new(None).map_err(failed)?;
+    // A copy that shows the app's past says so to the app that started it,
+    // which has the folders they share.
+    let is_past = Asked::is_past();
+    let says = is_past.then(sysapi::output::take).transpose().map_err(failed)?;
+    let shared = std::env::var_os(HOME).filter(|_| is_past).map(PathBuf::from);
+    let stay = Stay::new(shared).map_err(failed)?;
     let past = Asked::of(&app, &stay.data())?;
     past.begins(&mut app);
     let ran = window::show_beside(showing(&id, Dress::Dukovo), |stage| {
         let (mut host, windows, _) = super::alive::start(app, stage, &freely(), &stay)?;
         let failed = |error| Error::new(format!("{id} could not start"), error);
+        if past.records() && !is_past {
+            let home = Some((HOME, stay.root().to_owned()));
+            host.shows_beside(Copies::of_this_program(&stay.data(), host.waker(), home));
+        }
         past.opens(&mut host, windows, Request::default()).map_err(failed)?;
-        host.run().map_err(|error| stopped(&id, error))
+        let ran = match says {
+            Some(says) => run_past(&mut host, says),
+            None => host.run(),
+        };
+        ran.map_err(|error| stopped(&id, error))
     });
     ran.unwrap_or_else(|error| Err(not_shown(&id, &error)))
 }

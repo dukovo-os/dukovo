@@ -103,6 +103,7 @@ pub(super) fn started() -> News {
         id: "org.example.counter.dev".into(),
         name: "Counter".into(),
         version: "0.1.0".into(),
+        process: None,
     }
 }
 
@@ -252,7 +253,8 @@ fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
     let bench = Bench::new("run-options");
     let notes = bench.folder.path().join("a note.txt");
     std::fs::write(&notes, "text").unwrap();
-    let options = Options { fresh: true, release_id: true, open: vec![notes], words: &[] };
+    let options =
+        Options { fresh: true, release_id: true, open: vec![notes], ..Options::default() };
     let command = format!(
         "bundle develop {THERE_OF_APP} --news --fresh --open '{THERE_OF_APP}-open/a note.txt' \
          --release-id"
@@ -262,6 +264,65 @@ fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
     assert_eq!(bench.server.commands(), [command]);
     let sent = bench.server.path(&format!("{THERE_OF_APP}-open/a note.txt"));
     assert_eq!(std::fs::read_to_string(sent).unwrap(), "text");
+}
+
+#[test]
+fn an_app_is_asked_for_a_recording_when_its_next_version_follows() {
+    let given = |line: &str| {
+        let words: Vec<String> = line.split(' ').map(String::from).collect();
+        cli::read(COMMANDS, &words).unwrap().1
+    };
+    let bench = Bench::new("run-asks");
+    let asks = |line: &str, kind, goes_on| {
+        Options::of(&bench.env, &given(line)).unwrap().asks(kind, goes_on)
+    };
+    assert_eq!(asks("run --watch", Kind::App, false), ["DUKUI_RECORD=1"]);
+    assert_eq!(asks("run --watch", Kind::App, true), ["DUKUI_RECORD=next"]);
+    assert_eq!(asks("run --watch", Kind::Command, false), [""; 0]);
+    assert_eq!(asks("run", Kind::App, false), [""; 0]);
+}
+
+#[test]
+fn an_app_begins_with_the_recording_in_its_folder_or_says_why_not() {
+    let bench = Bench::new("run-replay");
+    let begins = Begins { recording: "a.recording".into(), to: Some(12) };
+    let options = Options { begins: Some(&begins), ..Options::default() };
+    let command = format!(
+        "env DUKUI_REPLAY=dukovo-replay.jsonl DUKUI_REPLAY_TO=12 bundle develop {THERE_OF_APP} \
+         --news"
+    );
+    let run = |played: &str, code, why| {
+        let text = format!("{played}\n");
+        let news = [started(), News::Err { text }, ended(code, why)];
+        let (ran, said) = bench.run(Kind::App, &options, &command, script(&news, 0));
+        (ran.map_err(|why| why.message), without_times(&said)[1].to_owned())
+    };
+    let (ran, said) = run(r#"dukovo-played: {"steps":12,"of":30}"#, 0, None);
+    assert_eq!((ran, said.as_str()), (Ok(None), "played   12 of 30 steps"));
+    let (ran, said) =
+        run(r#"dukovo-played: {"error":"it is a recording of org.example.mail"}"#, 1, None);
+    assert_eq!(ran, Err("the recording was not played".into()));
+    assert_eq!(said, "played   nothing: it is a recording of org.example.mail");
+    assert!(bench.reports().is_empty(), "the app is not at fault");
+    let (ran, said) = run("hello", 0, None);
+    assert_eq!(
+        (ran, said.as_str()),
+        (Err("the app ended and played no recording".into()), "hello")
+    );
+    // The step that broke the app breaks it again, which is what is wrong.
+    let (ran, _) = run("hello", 101, Some("panicked: two numbers are too many"));
+    assert_eq!(ran, Ok(Some(1)));
+    assert_eq!(bench.reports().len(), 1);
+}
+
+#[test]
+fn what_an_app_writes_is_its_own_where_nothing_was_asked_of_its_past() {
+    let bench = Bench::new("run-not-asked");
+    let text = "dukovo-played: {\"steps\":1,\"of\":1}\ndukovo-hears: SIGUSR1\n".to_owned();
+    let news = [started(), News::Err { text }, ended(0, None)];
+    let (_, said) = bench.run(Kind::App, &Options::default(), &plain_command(), script(&news, 0));
+    let said = &without_times(&said)[1..3];
+    assert_eq!(said, ["dukovo-played: {\"steps\":1,\"of\":1}", "dukovo-hears: SIGUSR1"]);
 }
 
 #[test]

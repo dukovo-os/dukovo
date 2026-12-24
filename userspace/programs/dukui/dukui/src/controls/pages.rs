@@ -50,7 +50,7 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::look::{Shown, Touch, button_face, control_height, from_start};
+use super::look::{Shown, Touch, button_face, control_height, face_ink, from_start};
 use super::text;
 use crate::access::{self, Action, Role};
 use crate::arg::CommandArg;
@@ -712,7 +712,7 @@ impl AnyWidget for NavWidget {
         button_face(cx, painter, bounds, face, false);
         let Some(laid) = &self.text else { return };
         let direction = cx.direction();
-        let color = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
+        let color = face_ink(cx, face, self.shown.available);
         // The chevron points the way the button goes: toward the start for
         // Back, and toward the end for Forward.
         let toward_start = (self.kind.way == Way::Back) == (direction == Direction::LeftToRight);

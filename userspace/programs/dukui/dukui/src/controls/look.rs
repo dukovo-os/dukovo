@@ -165,6 +165,23 @@ pub(crate) fn button_face(
     painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
 }
 
+/// The color of a button's own words on the `face` that [`button_face`]
+/// drew: fainter when the button is not `available`, and black on the
+/// pressed face of high contrast, which is yellow.
+pub(crate) fn face_ink(cx: &PaintCx<'_>, face: Face, available: bool) -> Color {
+    cx.color(match face {
+        Face::Pressed if cx.high_contrast() => dukui_tokens::Token::OnAccent,
+        _ if available => dukui_tokens::Token::Text,
+        _ => dukui_tokens::Token::Muted,
+    })
+}
+
+/// Paints what the app put on a button in place of its label, on the `face`
+/// that [`button_face`] drew, as [`face_ink`] has a label.
+pub(crate) fn paint_on_face(cx: &PaintCx<'_>, painter: &mut Painter<'_>, face: Face) {
+    cx.paint_children_of_item(cx.high_contrast() && face == Face::Pressed, painter);
+}
+
 /// Where a part of `width` that is `start` from the start edge of `bounds`
 /// sits, as its left edge: from the right in a region that reads right to
 /// left.

@@ -155,8 +155,8 @@ pub fn preview(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```ignore
 /// /// The app's name as its logo has it.
 /// #[dukui::allow(contrast, reason = "the name is in the title of the window too")]
-/// fn logo() -> Label {
-///     label(Text::data("notes")).color(BRAND)
+/// fn logo() -> Element<NotesCommand> {
+///     text(Text::data("notes")).opacity(0.6)
 /// }
 /// ```
 ///

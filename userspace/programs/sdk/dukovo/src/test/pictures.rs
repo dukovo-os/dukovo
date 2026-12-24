@@ -22,6 +22,8 @@ use crate::work;
 use super::results::Outcome;
 use super::{host_tests, plain, shown, tests_in_words};
 
+/// The variable with which a test writes its golden pictures.
+const BLESS: &str = "DUKUI_BLESS";
 /// How many pictures are named in one line.
 const NAMED_MOST: usize = 5;
 
@@ -39,10 +41,14 @@ pub fn accept(env: &Env, given: &Given, name: Option<&str>, action: bool) -> Res
         return Err(Error::new("a picture is taken by somebody who looked at it, and CI is set")
             .hint("Type this on your own computer, and commit the pictures."));
     }
+    // An empty name, as of a variable that is not set, begins every picture's.
+    let name = name.filter(|name| !name.is_empty());
     let ready = work::ready(env)?;
     let pictures = Pictures::of(&ready.package);
     forget(&pictures)?;
     let mut tests = ready.cargo().host("test");
+    // With it the tests would write every picture themselves.
+    tests.env_remove(BLESS);
     tests.envs([pictures.variable(), (PICTURES, KEEP.into())]);
     env.say.done("testing", "to see which pictures differ");
     let results = host_tests(tests, None, &given.rest, |results, line| {

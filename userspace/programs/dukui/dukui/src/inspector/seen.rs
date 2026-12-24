@@ -12,17 +12,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::steps::{Row, TimeLine};
 use super::switches::Switches;
-use crate::Text;
 use crate::layout::Rect;
+use crate::{FileRef, Text};
 
 /// A part of the inspector.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Panel {
     #[default]
     Elements,
-    Accessibility,
     Commands,
+    Accessibility,
     Frames,
     State,
     Memory,
@@ -33,8 +34,8 @@ pub(crate) enum Panel {
 impl Panel {
     pub(crate) const ALL: [Panel; 8] = [
         Panel::Elements,
-        Panel::Accessibility,
         Panel::Commands,
+        Panel::Accessibility,
         Panel::Frames,
         Panel::State,
         Panel::Memory,
@@ -185,6 +186,16 @@ pub(crate) struct Seen {
     /// What holds for the panel as a whole, over its lines.
     pub(crate) summary: Vec<Text>,
     pub(crate) outline: Outline,
+    /// The rows of the Commands panel, the newest last.
+    pub(crate) rows: Vec<Row>,
+    /// Whether what enters the app is written down, from its start.
+    pub(crate) recording: bool,
+    /// What the Commands panel shows of that, at its foot.
+    pub(crate) line: Option<TimeLine>,
+    /// What the host can do with that past.
+    pub(crate) beside: Can,
+    /// What went wrong as it was shown or saved.
+    pub(crate) trouble: Option<Text>,
     /// The line whose facts these are.
     pub(crate) chosen: Option<Key>,
     pub(crate) facts: Vec<Fact>,
@@ -206,8 +217,17 @@ impl PartialEq for Look {
     }
 }
 
+/// What the host can do with an app's past.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Can {
+    /// Show the app as it was, in a second window.
+    pub(crate) go: bool,
+    /// Have a test written into the app's project.
+    pub(crate) make_tests: bool,
+}
+
 /// What the inspector's window asks of the host.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ask {
     /// Shows another panel.
     Show(Panel),
@@ -221,6 +241,14 @@ pub(crate) enum Ask {
     Flash(bool),
     /// Forgets the commands that ran.
     Clear,
+    /// Shows the app as it was after the step of this number, in a second
+    /// window, or in none any more.
+    Go(Option<usize>),
+    /// Has a test written that begins after the step of this number.
+    MakeTest(usize),
+    /// Writes the app's recording into the file, up to the step of this
+    /// number, or all of it.
+    Save(FileRef, Option<usize>),
     /// Gives memory back at that level, as [`super::memory::LEVELS`]
     /// numbers it.
     Trim(u32),

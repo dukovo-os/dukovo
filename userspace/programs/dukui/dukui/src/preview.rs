@@ -23,6 +23,7 @@
 mod alive;
 #[cfg(all(feature = "window", not(target_os = "radix")))]
 pub mod native;
+mod past;
 mod stay;
 mod variants;
 

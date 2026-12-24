@@ -259,7 +259,8 @@ impl TestApp {
     /// and the file with the recording of them, and when `explore` leaves
     /// out an ID no command has.
     pub fn explore(&mut self, mut explore: Explore) {
-        if let Some(folder) = env::var_os(EXPLORED) {
+        // Steps that are given are the same with every seed.
+        if let Some(folder) = env::var_os(EXPLORED).filter(|_| explore.replay.is_none()) {
             say_so(folder.as_ref()).unwrap_or_else(|why| {
                 panic!("the test cannot say in {} that it explores: {why}", folder.display())
             });

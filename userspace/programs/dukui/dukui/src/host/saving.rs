@@ -425,6 +425,8 @@ impl<P: Platform> AppHost<P> {
             Some(name) => format!("{}:{name}", lasting.kind),
             None => lasting.kind.clone(),
         };
+        // One of the app's past has a place of its own on the screen.
+        let whole = if self.app.past.is_some() { format!("past {whole}") } else { whole };
         // Room is left for a number.
         let whole = if whole.len() > NAME_MOST - 10 { digest(whole.as_bytes()) } else { whole };
         let taken = |name: &String| {

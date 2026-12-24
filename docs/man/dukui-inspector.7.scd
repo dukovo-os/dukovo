@@ -31,8 +31,9 @@ element: the next press on the window chooses it, and *Escape* picks none.
 	its elements break, and how many announcements the app made.
 
 *Commands*
-	Each command that ran, the newest first, how it came, how long it ran,
-	and the views it built again, each with why.
+	Each step the app took, with its time, the component or model that ran
+	it, the command, what came with it and from whom, and what the chosen
+	one changed. Under them is the line of time.
 
 *Frames*
 	The window's last frames, with the time their views, layout and drawing
@@ -53,6 +54,24 @@ element: the next press on the window chooses it, and *Escape* picks none.
 *Switches*
 	The settings below.
 
+# LINE OF TIME
+
+The line at the foot of the Commands panel has one bar for each step the
+app took since it started. Dragging along it, the arrow keys, *Page Up*,
+*Page Down*, *Home* and *End* on it, and *Enter* on a step of the table go to
+a step: a second window shows the app as it was after it. That is another
+process of the same program, which plays the recording up to there and stands
+still. The app that runs is not touched.
+
+*Make a Test of This* has *dukovo*(1), where it runs the app, write a test
+into the project that plays the recording up to the step. *Save* writes the
+whole recording into a file, for *dukovo replay*. *Back to Now* closes the
+second window.
+
+A debug build is recorded from its start, in memory, unless
+*DUKUI_RECORD=0* is set. A release build has no line of time, for its commands
+are not built to be written down.
+
 # SWITCHES
 
 Each switch has the app show or run as if the system were set another way:
@@ -64,8 +83,10 @@ turned says why.
 
 # PRIVACY
 
-The inspector records only while it is open, and leaves its own window out
-of the record. A command is kept as its *Debug* text, cut short; a
+The panels keep what they show only while the inspector is open, and leave its
+own window out. A recording stays in the app's memory until it is saved, and
+holds no *Secret*. The file the second window plays is in the app's own data
+folder and goes with it. A command is kept as its *Debug* text, cut short; a
 *Secret* reads as _Secret(..)_, and other text in a command's arguments
 shows as it is. The Network panel keeps an address without its user, query
 and fragment. It does not see what an app sends without asking
@@ -73,4 +94,4 @@ and fragment. It does not see what an app sends without asking
 
 # SEE ALSO
 
-*dukui*(1), *dukui*(7), *dukui-commands*(5)
+*dukovo*(1), *dukui*(1), *dukui*(7), *dukui-commands*(5)

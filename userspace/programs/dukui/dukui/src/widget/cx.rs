@@ -616,6 +616,13 @@ impl PaintCx<'_> {
         PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
             .paint_child(index, painter);
     }
+
+    /// Paints every child as [`PaintCx::paint_child_of_item`] does.
+    pub(crate) fn paint_children_of_item(&self, selected: bool, painter: &mut Painter<'_>) {
+        for index in 0..self.children.len() {
+            self.paint_child_of_item(index, selected, painter);
+        }
+    }
 }
 
 /// What a widget's event asks of the window beyond its commands, which

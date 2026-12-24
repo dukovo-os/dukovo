@@ -635,8 +635,15 @@ dukui-chooser-kind-video = Videos
 dukui-chooser-kind-audio = Audio
 dukui-chooser-kind-captions = Captions
 
+# An app shown as it was, for its developer (section 24.4).
+dukui-past-title = { $title }: step { $step } of { $steps }
+# The time is one of the person's day, given in UTC.
+dukui-past-was = As it was at { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }.
+dukui-past-still = Nothing pressed here changes the app.
+
 # The inspector (section 24.1), which app developers read.
 dukui-inspector-title = Inspector
+dukui-inspector-title-of = Inspector: { $window }
 dukui-inspector-panels = Panel
 dukui-inspector-window = Window
 dukui-inspector-lines = Tree
@@ -655,7 +662,7 @@ dukui-inspector-switches = Switches
 
 dukui-inspector-no-elements = The window has not shown a view yet.
 dukui-inspector-no-accessibility = The window has nothing for a screen reader to read.
-dukui-inspector-no-commands = No command has run since the inspector opened.
+dukui-inspector-no-commands = No command has run yet.
 dukui-inspector-no-frames = The window has drawn no frame.
 dukui-inspector-no-state = The app holds nothing.
 dukui-inspector-no-memory = DukUI keeps nothing for the app.
@@ -696,12 +703,86 @@ dukui-inspector-announced = { $count ->
 }
 dukui-inspector-announced-often = Up to { $most } announcements came within a second, which is more than a screen reader can read.
 
-# Commands, and the views they built again.
-dukui-inspector-ran = { $via }, in { $to }, { $took }, { $views ->
-    [0] no view built again
-    [one] one view built again
-   *[other] { $views } views built again
+# Commands, what each changed, and the views they built again.
+dukui-inspector-column-time = Time
+dukui-inspector-column-place = Where
+dukui-inspector-column-command = Command
+dukui-inspector-column-with = With
+dukui-inspector-column-from = From
+# The time is one of the person's day, given in UTC.
+dukui-inspector-time = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
+dukui-inspector-view = a view
+dukui-inspector-from-person = you
+dukui-inspector-from-app = the app
+dukui-inspector-from-task = a task
+dukui-inspector-from-timer = a timer
+dukui-inspector-from-stream = a subscription
+dukui-inspector-from-frame = an animation
+dukui-inspector-from-system = the system
+dukui-inspector-changed = What this step changed
+dukui-inspector-choose-step = Choose a step to see what it changed.
+dukui-inspector-earlier = Ran before the inspector opened. What it changed was not watched.
+dukui-inspector-drawn = { $components }, { $took }
+dukui-inspector-none-drawn = Nothing
+dukui-inspector-drawn-and-left = { $drawn }. { $left }
+# $components: the first of them. $more: how many others there are.
+dukui-inspector-left-alone = { $more ->
+    [0] { $count ->
+        [one] { $components } was left alone
+       *[other] { $components } were left alone
+    }
+   *[other] { $components } and { $more } more were left alone
 }
+
+# What a field of a model was and is.
+dukui-inspector-kept = { $value }, unchanged
+dukui-inspector-became = { $was } became { $is }
+dukui-inspector-nothing = nothing
+dukui-inspector-count-became = { $was ->
+    [one] 1 item
+   *[other] { $was } items
+} became { $is }
+dukui-inspector-with = { $what }: { $which }
+dukui-inspector-item-added = { $item } at place { $place }
+dukui-inspector-item-removed = { $item } is gone from place { $place }
+dukui-inspector-item-became = { $was } at place { $place } became { $item }
+dukui-inspector-key-added = { $key } is new
+dukui-inspector-key-removed = { $key } is gone
+dukui-inspector-key-changed = { $key } is another
+
+# The line of time under the commands.
+dukui-inspector-recording = Recording
+dukui-inspector-not-recording = Not recording
+dukui-inspector-not-recorded = The app does not record what it does, so there is no going back in time.
+dukui-inspector-time-line = Line of time
+dukui-inspector-step = Step { $step } of { $steps }
+dukui-inspector-step-of = { $time }, { $command }
+dukui-inspector-step-says = Step { $step } of { $steps }, { $time }, { $command }
+dukui-inspector-no-steps = No step yet
+dukui-inspector-no-such-step = There is no such step.
+dukui-inspector-cannot-go = This app cannot be shown as it was.
+dukui-inspector-is-now = The app is shown as it is now.
+dukui-inspector-back = Step Back
+dukui-inspector-forward = Step Forward
+dukui-inspector-go-here = Go Here
+dukui-inspector-now = Back to Now
+dukui-inspector-copy = Copy the Command
+dukui-inspector-make-test = Make a Test of This
+dukui-inspector-save = Save…
+dukui-inspector-save-failed = The recording was not saved: { $why }.
+dukui-inspector-test-title = Save the Recording the Test Plays
+dukui-inspector-test-asked = dukovo writes the test, and says in its terminal where.
+dukui-inspector-test-copied = The test’s code is on the clipboard.
+dukui-inspector-legend-person = you
+dukui-inspector-legend-outside = tasks and timers
+dukui-inspector-legend-app = the app itself
+dukui-inspector-recorded-private = Recorded on this computer only. Secrets are left out.
+dukui-inspector-recorded-full = The recording is full. What came after this is not in it.
+dukui-inspector-beside-ended = The app could not be shown as it was: it ended first. The terminal says why.
+dukui-inspector-beside-not-started = The app could not be shown as it was: { $why }.
+dukui-inspector-beside-stopped = The app is shown as it was after step { $step }: { $why }.
+dukui-inspector-beside-differs = After step { $step }, the app went another way than it did before.
+dukui-inspector-beside-too-long = The recording is too long for a test. Save it, and keep the part that matters.
 dukui-inspector-first-built = Built for the first time
 dukui-inspector-via-app = sent by the app
 dukui-inspector-via-control = by a { $kind }
@@ -807,12 +888,10 @@ dukui-inspector-switch-saving = Power saving
 dukui-inspector-switch-network = Network
 dukui-inspector-switch-version = Built against DukUI
 dukui-inspector-switch-display = Display
-dukui-inspector-switch-record = Record
 dukui-inspector-switch-feature = { $name }
 dukui-inspector-no-window-color = The desktop mixes the window color, so an app cannot try another.
 dukui-inspector-no-versions = No behavior has changed since the first DukUI.
 dukui-inspector-no-display = Windows draw in standard color, so there is no wide-color or HDR display to try.
-dukui-inspector-no-record = DukUI cannot record and replay what an app does yet.
 dukui-inspector-option-light = Light
 dukui-inspector-option-dark = Dark
 dukui-inspector-option-contrast = High contrast
@@ -847,6 +926,8 @@ dukui-inspector-fact-component = Component
 dukui-inspector-fact-content = Content box
 dukui-inspector-fact-description = Description
 dukui-inspector-fact-drawing-took = Drawing
+dukui-inspector-fact-drawn = Drawn again
+dukui-inspector-fact-earlier = Changed
 dukui-inspector-fact-failed = Failed
 dukui-inspector-fact-frees-critical = Freed when memory is critical
 dukui-inspector-fact-frees-hidden = Freed when hidden

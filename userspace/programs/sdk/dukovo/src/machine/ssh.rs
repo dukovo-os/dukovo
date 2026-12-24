@@ -468,9 +468,50 @@ static STOPPING: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
 /// The thread that hears Ctrl+C, started once.
 static HEARING: OnceLock<()> = OnceLock::new();
 
-/// Hears Ctrl+C from here on: what it gives receives one `()` for each
-/// while it is kept. Once it is dropped, Ctrl+C ends `dukovo`, as it does
-/// before the first call.
+/// What asks `dukovo` to end: Ctrl+C, and where there are signals, SIGTERM.
+/// Programs that it runs in process groups of their own hear neither.
+struct AsksToEnd {
+    #[cfg(unix)]
+    signals: [(i32, tokio::signal::unix::Signal); 2],
+}
+
+impl AsksToEnd {
+    #[cfg(unix)]
+    fn hear() -> std::io::Result<AsksToEnd> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (interrupt, terminate) = (SignalKind::interrupt(), SignalKind::terminate());
+        let signals = [
+            (interrupt.as_raw_value(), signal(interrupt)?),
+            (terminate.as_raw_value(), signal(terminate)?),
+        ];
+        Ok(AsksToEnd { signals })
+    }
+
+    #[cfg(not(unix))]
+    fn hear() -> std::io::Result<AsksToEnd> {
+        Ok(AsksToEnd {})
+    }
+
+    /// Waits for the next, and gives its signal's number. None when no more
+    /// can come.
+    #[cfg(unix)]
+    async fn next(&mut self) -> Option<i32> {
+        let [(first, interrupts), (second, terminates)] = &mut self.signals;
+        tokio::select! {
+            heard = interrupts.recv() => heard.map(|()| *first),
+            heard = terminates.recv() => heard.map(|()| *second),
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn next(&mut self) -> Option<i32> {
+        tokio::signal::ctrl_c().await.ok().map(|()| 2)
+    }
+}
+
+/// Hears Ctrl+C from here on, and SIGTERM: what it gives receives one `()`
+/// for each while it is kept. Once it is dropped, both end `dukovo`, as they
+/// do before the first call.
 pub fn ctrl_c() -> Stop {
     let (sender, receiver) = mpsc::channel(2);
     *STOPPING.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
@@ -481,14 +522,15 @@ pub fn ctrl_c() -> Stop {
                 return;
             };
             runtime.block_on(async {
-                while tokio::signal::ctrl_c().await.is_ok() {
+                let Ok(mut asks) = AsksToEnd::hear() else { return };
+                while let Some(signal) = asks.next().await {
                     let running = STOPPING.lock().unwrap_or_else(PoisonError::into_inner);
                     let heard = running.as_ref().is_some_and(|sender| {
                         !matches!(sender.try_send(()), Err(mpsc::error::TrySendError::Closed(())))
                     });
                     if !heard {
-                        // 128 and SIGINT's number, as a shell says it.
-                        std::process::exit(130);
+                        // As a shell says it.
+                        std::process::exit(128 + signal);
                     }
                 }
             });

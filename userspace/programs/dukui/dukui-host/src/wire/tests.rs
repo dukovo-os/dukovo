@@ -59,6 +59,8 @@ fn what_the_person_does_comes_out_as_it_went_in() {
         })),
         Tell::Shown(Box::default()),
         Tell::Play("a file.dkr".into()),
+        Tell::Past { file: "a file.dkr".into(), step: 118 },
+        Tell::PastShows { kept: 117, stopped: Some("`AddNote` is gone".into()), differs: Some(3) },
         Tell::End,
     ];
     let bytes = written(|to| told.iter().try_for_each(|told| to.tell(told)));

@@ -159,6 +159,7 @@ impl<P: Platform> AppHost<P> {
             new_window: false,
             preferences: false,
             inspector: None,
+            past: None,
             switches: Switches::default(),
             machine: Machine::default(),
             #[cfg(feature = "testing")]
@@ -183,6 +184,8 @@ impl<P: Platform> AppHost<P> {
             serving: None,
             service: Service::default(),
             inspecting: None,
+            beside: None,
+            past_played: None,
             peeked: 0,
             #[cfg(feature = "testing")]
             selected: None,
@@ -275,6 +278,12 @@ impl<P: Platform> AppHost<P> {
         if context::take_windows_read() {
             self.app.runtime.rebuild_every_view(SystemValue::Windows);
         }
+    }
+
+    /// How many batches ran a command.
+    #[cfg(feature = "testing")]
+    pub(crate) fn batches(&self) -> u64 {
+        self.app.batches
     }
 
     /// Whether a component of a window that can be seen draws an animation
@@ -899,6 +908,10 @@ impl WindowHost {
     /// with none the window closes, unless it is a panel that stays on its
     /// screen, as the taskbar does.
     pub(super) fn ask_close<P: Platform>(&mut self, app: &mut Common<P>) {
+        if app.past_in(self.root).is_some() {
+            // The app's code runs no more.
+            return self.close(app);
+        }
         if let Some(view) = self.view.clone() {
             let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
             let reachable = self.reachable_from(app, &view, &focus);

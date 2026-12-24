@@ -87,7 +87,12 @@ impl Scene {
                 });
             }
             // They are about the program, and not of what it shows.
-            Say::Saved { .. } | Say::NotSaved(_) | Say::Played { .. } => {}
+            Say::Saved { .. }
+            | Say::NotSaved(_)
+            | Say::Played { .. }
+            | Say::Past { .. }
+            | Say::PastEnd
+            | Say::Test { .. } => {}
         }
         None
     }

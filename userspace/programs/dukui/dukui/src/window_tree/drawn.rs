@@ -8,20 +8,31 @@
 //! A clip that scrolls hides what a person can bring back. Any other clip,
 //! and the edge of the window, cuts off what is past it.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::panic::Location;
 
-use dukui_render::geometry::Rect;
+use dukui_render::geometry::{self, Point, Rect};
 
 use super::paint::clip_of;
-use super::{WindowTree, focus, window_place};
+use super::{WindowTree, access, focus, placed, window_place};
+use crate::collection::ListWidget;
+use crate::layout::PageTurn;
 use crate::reconcile::Retained;
 
 /// The kinds of element that scroll what they hold, by their names.
 const SCROLLS: [&str; 3] = ["scroll", "list", "table"];
 
-/// The kinds of element whose children are meant to cover each other.
-const STACKS: [&str; 2] = ["stack", "overlay"];
+/// The kinds of element whose children are meant to cover each other. The
+/// root of a window stacks the bar at its foot and its notices on the app's
+/// view.
+const STACKS: [&str; 3] = ["stack", "overlay", "root"];
+
+/// The kinds of element that show something and may have no words for it.
+const DRAWINGS: [&str; 7] = ["avatar", "canvas", "icon", "image", "meter", "progress", "swatch"];
+
+/// How far a side may lean and still be upright, in logical pixels.
+const SLACK: f64 = 1e-6;
 
 /// Where DukUI's own files are, as the compiler names them.
 const OWN: &str = file!().split_at(file!().len() - "window_tree/drawn.rs".len()).0;
@@ -47,6 +58,50 @@ impl WindowTree {
             });
         }
         paths
+    }
+
+    /// How much of what scrolls down its height leaves out, at most, in
+    /// logical pixels.
+    pub(crate) fn left_out(&mut self) -> f64 {
+        let mut left_out = 0.0_f64;
+        self.each_scroll(|_, scroll| left_out = left_out.max(scroll.left_out()));
+        self.each_list(|_, list| left_out = left_out.max(list.left_out()));
+        left_out
+    }
+
+    /// Has each thing that scrolls show another part of what it holds.
+    /// Returns whether one does.
+    pub(crate) fn turn_pages(&mut self, turn: PageTurn) -> bool {
+        let mut turned = Vec::new();
+        self.each_scroll(|path, scroll| {
+            if scroll.turn_page(turn) {
+                turned.push(path.to_vec());
+            }
+        });
+        self.each_list(|path, list| {
+            if list.turn_page(turn) {
+                turned.push(path.to_vec());
+            }
+        });
+        for path in &turned {
+            self.relayout_at(path);
+        }
+        !turned.is_empty()
+    }
+
+    /// Whether something that scrolls holds the element at `path`.
+    pub(crate) fn is_scrolled(&self, path: &[usize]) -> bool {
+        let mut around = (0..path.len()).filter_map(|depth| self.node(&path[..depth]));
+        around.any(|node| SCROLLS.contains(&node.name))
+    }
+
+    /// Whether an element shows that draws something with no words.
+    pub(crate) fn has_drawing(&self) -> bool {
+        let mut has = false;
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| has |= DRAWINGS.contains(&node.name));
+        }
+        has
     }
 
     /// The path of the element that the reader knows by each number: its
@@ -109,21 +164,44 @@ impl WindowTree {
     }
 
     /// Whether the elements at `one` and `other` are meant to be where the
-    /// other is: one holds the other, or what holds both stacks them.
+    /// other is: one holds the other, what holds both stacks them, or one
+    /// is the header at the top of a list, under which its rows scroll.
     pub(crate) fn may_cover(&self, one: &[usize], other: &[usize]) -> bool {
         let shared = one.iter().zip(other).take_while(|(one, other)| one == other).count();
-        shared == one.len()
-            || shared == other.len()
-            || self.node(&one[..shared]).is_some_and(|node| STACKS.contains(&node.name))
+        if shared == one.len() || shared == other.len() {
+            return true;
+        }
+        self.node(&one[..shared]).is_some_and(|node| {
+            let widget: Option<&dyn Any> = node.state.as_deref().map(|widget| widget as _);
+            let header = widget
+                .and_then(|widget| widget.downcast_ref::<ListWidget>())
+                .and_then(ListWidget::header_at_top);
+            STACKS.contains(&node.name)
+                || header.is_some_and(|at| one[shared] == at || other[shared] == at)
+        })
     }
 
-    /// Whether the tooltip of the element at `path`, or of one around it,
-    /// has all of `words`.
-    pub(crate) fn tooltip_says(&self, path: &[usize], words: &str) -> bool {
-        (0..=path.len()).filter_map(|depth| self.node(&path[..depth])).any(|node| {
-            let tooltip = node.modifiers.tooltip.as_ref();
-            tooltip.is_some_and(|tooltip| self.env.text(tooltip).contains(words))
-        })
+    /// Whether `one` and `other`, what shows of two elements, each with its
+    /// element's path, are beside each other or meet by no more than `hair`.
+    /// They are upright rectangles, and what shows of a turned element is in
+    /// a part of its own.
+    pub(crate) fn apart(
+        &self,
+        one: (&[usize], &Rect),
+        other: (&[usize], &Rect),
+        hair: f64,
+    ) -> bool {
+        let shape = |(path, part): (&[usize], &Rect)| {
+            let upright =
+                |[a, b, ..]: &[Point; 4]| (a.x - b.x).abs().min((a.y - b.y).abs()) < SLACK;
+            let element = self.root.as_ref().and_then(|root| placed(root, path));
+            element
+                .map(|(to_window, node)| access::corners(to_window, node.place))
+                .filter(|corners| !upright(corners))
+                .unwrap_or_else(|| access::corners(geometry::Transform::identity(), *part))
+        };
+        let (one, other) = (shape(one), shape(other));
+        between(&one, &other, hair) || between(&other, &one, hair)
     }
 
     /// Where the app's code made the element at `path`: DukUI makes the
@@ -149,4 +227,21 @@ impl WindowTree {
         let points = |logical: f64| (logical * self.env.text_size).round() as i32;
         [points(rect.left()), points(rect.top()), points(rect.width()), points(rect.height())]
     }
+}
+
+/// Whether a line along a side of `shape` runs between it and `other`, but
+/// for less than `hair` of them. Two shapes with straight sides are apart
+/// when one has such a side.
+fn between(shape: &[Point; 4], other: &[Point; 4], hair: f64) -> bool {
+    let [a, b, _, d] = shape;
+    [(a, b), (a, d)].into_iter().any(|(from, to)| {
+        let (x, y) = (from.y - to.y, to.x - from.x);
+        let length = x.hypot(y).max(SLACK);
+        let span = |corners: &[Point; 4]| {
+            let far = corners.map(|corner| (corner.x * x + corner.y * y) / length);
+            (far.into_iter().fold(f64::MAX, f64::min), far.into_iter().fold(f64::MIN, f64::max))
+        };
+        let ((low, high), (other_low, other_high)) = (span(shape), span(other));
+        high.min(other_high) - low.max(other_low) <= hair
+    })
 }

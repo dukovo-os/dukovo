@@ -38,7 +38,7 @@ pub struct List<T: Component, I, K = I, S = ()> {
     source: Source<T, T::Command, I, K, S>,
     scrolling: ScrollOptions,
     /// Where the app's code made it.
-    made: MadeAt,
+    pub(super) made: MadeAt,
 }
 
 /// A list of the items `items` gives, each described by `row`: both are
@@ -94,13 +94,7 @@ where
     sections
 }
 
-impl<T, I, K, S> List<T, I, K, S>
-where
-    T: Component,
-    I: Clone + PartialEq + 'static,
-    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
-    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
-{
+impl<T: Component, I, K, S> List<T, I, K, S> {
     /// Keys the items by `key_of`, for items that are not keys themselves:
     /// `.key_by(|note: &Note| note.id)`. It comes before the options that
     /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`,
@@ -142,7 +136,15 @@ where
         };
         List { source, scrolling: self.scrolling, made: self.made }
     }
+}
 
+impl<T, I, K, S> List<T, I, K, S>
+where
+    T: Component,
+    I: Clone + PartialEq + 'static,
+    K: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+    S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
+{
     /// Tells the app of a bug when `option`, one that folds sections, comes
     /// with no `.sections` before it, which leaves it nothing to fold.
     fn needs_sections(&self, option: &str) {
