@@ -20,14 +20,14 @@ mod asking;
 mod follow;
 mod mounts;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui::{Commands, Subscription, Text, t};
 use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 
-pub use asking::{ask, refused};
+pub use asking::{ask, ask_at, refused};
 pub(crate) use mounts::{Mounts, is_attached_at};
 
 use crate::menus::Goal;
@@ -220,14 +220,33 @@ impl Drive {
 static MADE: AtomicU64 = AtomicU64::new(0);
 
 /// What changed with the drives, for [`Drives::hear`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct News(Arc<[Drive]>);
+
+/// Where what is known of the drives comes from.
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// The file with the list that volumed writes.
+    pub list: PathBuf,
+    /// The number of the person who sees them, whom the program runs as.
+    pub me: u32,
+    /// What says how much room the drive has that a folder is on.
+    pub room: fn(&Path) -> Option<Room>,
+}
+
+impl Source {
+    /// The computer's drives, for the person with the number `me`.
+    #[must_use]
+    pub fn of_the_system(me: u32) -> Source {
+        Source { list: file_work::drives::PATH.into(), me, room: Room::at }
+    }
+}
 
 /// The drives, the main disk first.
 #[derive(Clone, Debug)]
 pub struct Drives {
     number: u64,
-    me: u32,
+    source: Source,
     all: Arc<[Drive]>,
 }
 
@@ -236,17 +255,23 @@ impl Drives {
     /// program runs as.
     #[must_use]
     pub fn new(me: u32) -> Drives {
-        let all = follow::read(Path::new(file_work::drives::PATH), me).into();
-        Drives { number: MADE.fetch_add(1, Ordering::Relaxed), me, all }
+        Drives::from_source(Source::of_the_system(me))
+    }
+
+    /// The drives as `source` has them.
+    #[must_use]
+    pub fn from_source(source: Source) -> Drives {
+        let all = follow::read(&source).into();
+        Drives { number: MADE.fetch_add(1, Ordering::Relaxed), source, all }
     }
 
     /// Tells the drives with their room, at first and whenever something
     /// about them changed, for [`Drives::hear`].
     #[must_use]
     pub fn news<C: Commands>(&self, make: impl Fn(News) -> C + 'static) -> Subscription<C> {
-        let me = self.me;
+        let source = self.source.clone();
         dukui::subscription::stream(("file-kit.drives", self.number), move || {
-            follow::start(file_work::drives::PATH.into(), me)
+            follow::start(source.clone())
         })
         .map(make)
     }
@@ -369,7 +394,7 @@ mod tests {
             Some(Room { free, total: 500_000_000_000 })
         };
         let all = seen(list, 1000, room, |uid| format!("dana{uid}").into()).into();
-        Drives { number: 0, me: 1000, all }
+        Drives { number: 0, source: Source::of_the_system(1000), all }
     }
 
     fn english(text: Option<&Text>) -> String {

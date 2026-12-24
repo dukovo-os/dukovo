@@ -7,7 +7,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use accounts::request::{Answer, Request};
 use dukui::{Text, t};
@@ -27,19 +27,28 @@ const ANSWER_MAX: u64 = 64 << 10;
 ///
 /// Why it was not done, for [`refused`].
 pub async fn ask(ask: Ask) -> Result<(), Refused> {
+    ask_at(accounts::SOCKET.into(), ask).await
+}
+
+/// The same, of the authd that listens at `socket`.
+///
+/// # Errors
+///
+/// As [`ask`].
+pub async fn ask_at(socket: PathBuf, ask: Ask) -> Result<(), Refused> {
     let (sender, answer) = oneshot::channel();
     // A thread of its own: it waits for minutes, and the threads that a
     // program shares for short work are few.
     let thread = std::thread::Builder::new().name("drive".to_owned());
     let started = thread.spawn(move || {
         // Whoever asked may be gone.
-        let _ = sender.send(ask_at(Path::new(accounts::SOCKET), &ask));
+        let _ = sender.send(done(&socket, &ask));
     });
     started.map_err(|why| Refused::Failed(why.to_string()))?;
     answer.await.unwrap_or_else(|_| Err(Refused::Failed(String::new())))
 }
 
-fn ask_at(socket: &Path, ask: &Ask) -> Result<(), Refused> {
+fn done(socket: &Path, ask: &Ask) -> Result<(), Refused> {
     let line = answer_of(socket, ask).map_err(|why| Refused::Failed(why.to_string()))?;
     match Answer::decode(line.trim_end_matches('\n')) {
         Answer::Done(_) => Ok(()),
@@ -122,7 +131,7 @@ mod tests {
             stream.write_all(answer.as_bytes()).unwrap();
             request
         });
-        let result = ask_at(Path::new(&socket), ask);
+        let result = done(Path::new(&socket), ask);
         (result, authd.join().unwrap())
     }
 
@@ -138,7 +147,7 @@ mod tests {
         assert_eq!(words, "Terminal is using SANDISK");
         assert!(matches!(asked("", &eject).0, Err(Refused::Failed(_))), "authd ended");
         assert_eq!(asked("no go away\n", &eject).0, Err(Refused::Failed("go away".into())));
-        let nobody = ask_at(Path::new("/nowhere/socket"), &eject);
+        let nobody = done(Path::new("/nowhere/socket"), &eject);
         assert!(matches!(nobody, Err(Refused::Failed(_))));
     }
 

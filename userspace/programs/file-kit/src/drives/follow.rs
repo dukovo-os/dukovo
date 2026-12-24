@@ -4,14 +4,14 @@
 //! The thread that follows the drives: it waits for volumed's list to change
 //! and asks the open drives for their room now and then.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_work::drives::List;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{Drive, News, Room, main_disk_alone, seen};
+use super::{Drive, News, Room, Source, main_disk_alone, seen};
 use crate::bell::Bell;
 use crate::following::{Following, Watching, Woken};
 
@@ -20,37 +20,33 @@ use crate::following::{Following, Watching, Woken};
 /// on sleeping.
 const ROOM_EVERY: Duration = Duration::from_secs(10);
 
-/// The drives in `list` as the account `me` sees them, but not their room.
-pub(super) fn read(list: &Path, me: u32) -> Vec<Drive> {
-    look(list, me, |_| None)
+/// The drives that `source` has, but not their room.
+pub(super) fn read(source: &Source) -> Vec<Drive> {
+    look(source, |_| None)
 }
 
-fn look(list: &Path, me: u32, room: impl Fn(&str) -> Option<Room>) -> Vec<Drive> {
+fn look(source: &Source, room: impl Fn(&str) -> Option<Room>) -> Vec<Drive> {
     // volumed has not written it yet, or never does: on a build machine.
-    let list = std::fs::read_to_string(list).ok().and_then(|text| List::read(&text).ok());
+    let list = std::fs::read_to_string(&source.list).ok().and_then(|text| List::read(&text).ok());
     let called = |uid: u32| {
         let user = sysapi::users::user_by_id(uid).ok().flatten();
         user.map_or_else(|| uid.to_string(), |user| user.name).into()
     };
-    seen(list.unwrap_or_else(main_disk_alone), me, room, called)
+    seen(list.unwrap_or_else(main_disk_alone), source.me, room, called)
 }
 
-fn room(path: &str) -> Option<Room> {
-    Room::at(Path::new(path))
-}
-
-/// Follows the list `list` for the account `me`.
-pub(super) fn start(list: PathBuf, me: u32) -> Following<News> {
-    Following::start("drives", move |bell, to| follow(&list, me, bell, to))
+/// Follows what `source` has.
+pub(super) fn start(source: Source) -> Following<News> {
+    Following::start("drives", move |bell, to| follow(&source, bell, to))
 }
 
 /// Tells the drives at first, and again when a person would see a
 /// difference, until nobody listens.
-fn follow(list: &Path, me: u32, bell: &Bell, to: &UnboundedSender<News>) {
-    let mut watching = Watching::new([list]);
+fn follow(source: &Source, bell: &Bell, to: &UnboundedSender<News>) {
+    let mut watching = Watching::new([source.list.as_path()]);
     let mut told: Option<Arc<[Drive]>> = None;
     loop {
-        let drives: Arc<[Drive]> = look(list, me, room).into();
+        let drives: Arc<[Drive]> = look(source, |path| (source.room)(Path::new(path))).into();
         if told.as_ref().is_none_or(|told| is_other(told, &drives)) {
             if to.send(News(Arc::clone(&drives))).is_err() {
                 return;
@@ -103,7 +99,7 @@ mod tests {
             scratch.write("new", &all.write());
             scratch.rename("new", "drives.json");
         };
-        let mut followed = start(list.into(), 1000);
+        let mut followed = start(Source { list: list.into(), ..Source::of_the_system(1000) });
         let mut names = || {
             let News(all) = next(&mut followed);
             assert!(all[0].room.is_some_and(|room| room.total > 0));
