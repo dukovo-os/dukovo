@@ -223,7 +223,9 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("help", true),
                 ("logs", false),
                 ("network", false),
-                ("settings", true), ("terminal", true), ("updates", false),
+                ("settings", true),
+                ("terminal", true),
+                ("updates", false),
             ]
         );
         for s in &read {
