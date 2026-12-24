@@ -5,7 +5,7 @@ use vello_common::fearless_simd::Level;
 
 use super::*;
 use crate::color::ColorSpace;
-use crate::geometry::{Circle, Line, Size};
+use crate::geometry::{Circle, Line, RoundedRect, Size};
 use crate::scene::Item;
 use crate::stroke::Cap;
 use crate::tiles::{CallingThread, Pixels, Renderer};
@@ -112,6 +112,7 @@ fn nested_clip_transform_and_opacity_restore_the_transform_and_balance_the_group
                 GroupKind::Clip(_) => "clip",
                 GroupKind::Layer { .. } => "layer",
                 GroupKind::Blur { .. } => "blur",
+                GroupKind::Moved { .. } => "moved",
             },
             Item::End => "end",
             Item::Shadow(..) => "shadow",
@@ -418,4 +419,85 @@ fn invisible_text_records_nothing() {
     let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
     painter.glyphs(&glyph_run(12.0), BLACK.with_alpha(0.0), Antialias::Gray);
     assert!(scene.is_empty());
+}
+
+/// A shadow, a blurred group, a clip, a gradient and a mask, 40 by 30 from
+/// `corner` on.
+fn draw_everything(painter: &mut Painter<'_>, corner: Point) {
+    let at = |x: f64, y: f64, width: f64, height: f64| {
+        Rect::new(Point::new(corner.x + x, corner.y + y), Size::new(width, height))
+    };
+    let blue = Color::hex("#336699");
+    painter.shadow(&at(4.0, 4.0, 30.0, 20.0), &Shadow::new(Vector::new(1.0, 2.0), 6.0, blue));
+    painter.blur(1.5, |painter| painter.fill(&at(10.0, 6.0, 8.0, 8.0), Color::hex("#CC3300")));
+    let round = RoundedRect::new(at(2.0, 2.0, 24.0, 24.0), 9.0);
+    let across = Gradient::linear(
+        Point::new(corner.x, corner.y),
+        Point::new(corner.x + 26.0, corner.y),
+        [(0.0, blue), (1.0, Color::hex("#FFEE88"))],
+    );
+    painter.clip(&round, |painter| {
+        painter.opacity(0.7, |painter| painter.fill(&at(0.0, 0.0, 40.0, 14.0), across));
+    });
+    painter.stroke(&round, blue, &StrokeStyle::new(1.5));
+}
+
+#[test]
+fn what_is_drawn_again_elsewhere_has_the_pixels_of_drawing_it_there() {
+    let drawn_in = |scale: f64, draw: &dyn Fn(&mut Painter<'_>)| {
+        let mut scene = Scene::new(scale);
+        let visible = Rect::new(Point::new(0.0, 0.0), Size::new(300.0, 300.0));
+        draw(&mut Painter::new(&mut scene, visible));
+        drawn(&scene, 300)
+    };
+    for scale in [1.0, 1.5] {
+        // Across the edges of the renderer's tiles, and moved twice.
+        let place = Point::new(108.0, 160.0);
+        let there = drawn_in(scale, &|painter| draw_everything(painter, place));
+        let again = drawn_in(scale, &|painter| {
+            let first = Point::new(8.0, 4.0);
+            let mut apart = Scene::new(scale);
+            let mut early = Painter::new(&mut apart, painter.visible());
+            let at = |corner| Rect::new(corner, Size::new(150.0, 100.0));
+            let kept = early.keep(at(first), |painter| draw_everything(painter, first));
+            let second = Point::new(20.0, 40.0);
+            let kept = early.keep(at(second), |painter| assert!(painter.draw_again(&kept, second)));
+            assert!(painter.draw_again(&kept, place));
+        });
+        assert!(there == again, "at {scale}");
+    }
+}
+
+#[test]
+fn what_would_look_other_than_before_is_not_drawn_again() {
+    let mut scene = Scene::new(1.0);
+    let visible = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 100.0));
+    let mut painter = Painter::new(&mut scene, visible);
+    let corner = Point::new(10.0, 10.0);
+    let place = Rect::new(corner, Size::new(150.0, 100.0));
+    let drawn = painter.keep(place, |painter| draw_everything(painter, corner));
+    assert!(painter.draw_again(&drawn, corner));
+    assert!(painter.draw_again(&drawn, Point::new(10.0 + 1e-9, 12.0)));
+    assert!(!painter.draw_again(&drawn, Point::new(10.5, 10.0)), "a part of a pixel");
+    painter.transform(Transform::scale(2.0), |painter| {
+        assert!(!painter.draw_again(&drawn, corner), "at another scale");
+    });
+    painter.opacity(0.5, |painter| {
+        assert!(!painter.draw_again(&drawn, corner), "where LCD text is gray");
+    });
+}
+
+#[test]
+fn what_is_kept_is_drawn_whole_however_little_of_it_is_in_view() {
+    let mut scene = Scene::new(1.0);
+    let visible = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 100.0));
+    let mut painter = Painter::new(&mut scene, visible);
+    painter.transform(Transform::translate(Vector::new(50.0, 0.0)), |painter| {
+        let place = Rect::new(Point::new(40.0, 90.0), Size::new(80.0, 30.0));
+        painter.keep(place, |painter| {
+            let seen = painter.visible();
+            assert_eq!(seen, Rect::from_points(Point::new(-50.0, 0.0), Point::new(120.0, 120.0)));
+        });
+        assert_eq!(painter.visible().right(), 50.0, "and only while it is drawn");
+    });
 }

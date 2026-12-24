@@ -67,6 +67,27 @@ pub(crate) struct PaintWalk<'e> {
     pub(crate) motion: &'e MotionBook,
     /// How far down the window lies over its own frame, in logical pixels.
     pub(crate) over_frame: f64,
+    /// Whether an item in which nothing changed may draw again what it drew
+    /// before ([`super::drawings`]).
+    pub(crate) repeats: bool,
+}
+
+impl PaintWalk<'_> {
+    /// How many layers were made so far, of each kind.
+    pub(super) fn layers_made(&self) -> [usize; 3] {
+        [
+            self.layers.map_or(0, |layers| layers.borrow().len()),
+            self.elements.map_or(0, |elements| elements.layers.borrow().len()),
+            self.over.map_or(0, |over| over.borrow().len()),
+        ]
+    }
+
+    /// Counts `place` as drawn, for the elements lifted before it.
+    pub(super) fn passed(&self, place: Rect) {
+        if let Some(elements) = self.elements {
+            elements.drawn(place);
+        }
+    }
 }
 
 /// The elements one paint lifts into layers of their own, and where the
@@ -148,9 +169,7 @@ pub(crate) fn paint_node(
     if lift(walk, node, around) {
         return;
     }
-    if let Some(elements) = walk.elements {
-        elements.drawn(node.place);
-    }
+    walk.passed(node.place);
     let transform = motion::transform(node, walk.motion.now);
     let flat = transform.is_some()
         || motion::opacity(node, walk.motion.now).is_some()

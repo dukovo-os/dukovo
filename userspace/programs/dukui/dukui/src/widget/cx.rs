@@ -39,6 +39,7 @@ use crate::render::ScrollLayer;
 use crate::standard::Standard;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
+use crate::window_tree::drawings::paint_or_repeat;
 use crate::window_tree::env::{Direction, Env, Inherited};
 use crate::window_tree::paint::{self as painting, PaintWalk};
 use crate::window_tree::pass::{self, Measure, Pass};
@@ -557,9 +558,10 @@ impl PaintCx<'_> {
         self.children.len()
     }
 
-    /// Where child `index` is in the window, if the last layout placed it.
+    /// Where child `index` is in the window, if there is one and the last
+    /// layout placed it.
     pub(crate) fn child_place(&self, index: usize) -> Option<Rect> {
-        let child = &self.children[index];
+        let child = self.children.get(index)?;
         child.laid.placed.then_some(child.place)
     }
 
@@ -653,6 +655,24 @@ impl PaintCx<'_> {
         let on_selected = selected || self.inherited.on_selected;
         PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
             .paint_child(index, painter);
+    }
+
+    /// Paints child `index` as [`PaintCx::paint_child_of_item`] does, or
+    /// draws again what it drew before, while nothing in it changes: what
+    /// the items of a list hold, most of which stay as they are when the
+    /// list is painted.
+    pub(crate) fn repeat_child_of_item(
+        &self,
+        index: usize,
+        selected: bool,
+        painter: &mut Painter<'_>,
+    ) {
+        let child = &self.children[index];
+        if child.laid.placed {
+            let on_selected = selected || self.inherited.on_selected;
+            let inherited = Inherited { on_selected, ..self.inherited };
+            paint_or_repeat(self.walk, child, painter, inherited);
+        }
     }
 }
 

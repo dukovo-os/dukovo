@@ -35,6 +35,7 @@ use crate::key::ElementKey;
 use crate::log;
 use crate::modifiers::Modifiers;
 use crate::widget::{AnyWidget, Dirty};
+use crate::window_tree::drawings::Drawing;
 use crate::window_tree::motion::NodeMotion;
 use crate::window_tree::pass::Laid;
 
@@ -88,6 +89,8 @@ pub(crate) struct Retained {
     /// What it last showed and the motions that run on it, while it has
     /// `.animate(..)` or `.transition(..)`.
     pub(crate) motion: Option<Box<NodeMotion>>,
+    /// What its last paint drew, where it was one that keeps it.
+    pub(crate) drawing: Drawing,
 }
 
 impl Retained {
@@ -115,6 +118,7 @@ impl Retained {
             dirty: Dirty::ALL,
             laid: Laid::default(),
             motion: None,
+            drawing: Drawing::default(),
         }
     }
 

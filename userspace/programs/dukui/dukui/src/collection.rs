@@ -63,6 +63,8 @@ mod rename_shapes_tests;
 #[cfg(all(test, feature = "testing"))]
 mod rename_tests;
 #[cfg(all(test, feature = "testing"))]
+mod repeat_tests;
+#[cfg(all(test, feature = "testing"))]
 mod scrolling_tests;
 #[cfg(all(test, feature = "testing"))]
 mod sizing_tests;

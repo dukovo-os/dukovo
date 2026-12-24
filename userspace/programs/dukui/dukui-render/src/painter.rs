@@ -23,7 +23,9 @@ use crate::geometry::{Path, Point, Rect, Shape, Transform, Vector};
 use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
-use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
+use crate::scene::{
+    BlendMode, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow as SceneShadow,
+};
 use crate::stroke::{self, Outlines, StrokeStyle};
 
 /// The widest a stroke's flattening may stray from the true outline, in
@@ -113,6 +115,17 @@ impl Shadow {
     }
 }
 
+/// What [`Painter::keep`] saw drawn, in device pixels.
+#[derive(Clone, Debug)]
+pub struct Drawn {
+    items: Box<[Item]>,
+    /// The way to the device from the corner of what was drawn, as the
+    /// coefficients of a matrix; the last two are where the corner was.
+    space: [f64; 6],
+    /// Whether its glyphs had to be gray.
+    grays: bool,
+}
+
 /// Records shapes, paints and groups into a scene.
 ///
 /// ```
@@ -148,21 +161,7 @@ impl<'a> Painter<'a> {
         let Some(inverse) = self.transform.inverse() else {
             return self.visible;
         };
-        let corners = [
-            Point::new(self.visible.left(), self.visible.top()),
-            Point::new(self.visible.right(), self.visible.top()),
-            Point::new(self.visible.right(), self.visible.bottom()),
-            Point::new(self.visible.left(), self.visible.bottom()),
-        ]
-        .map(|corner| inverse.apply(corner));
-        let [first, rest @ ..] = corners;
-        let (low, high) = rest.iter().fold((first, first), |(low, high), p| {
-            (
-                Point::new(low.x.min(p.x), low.y.min(p.y)),
-                Point::new(high.x.max(p.x), high.y.max(p.y)),
-            )
-        });
-        Rect::from_points(low, high)
+        moved(&inverse, &self.visible)
     }
 
     /// Device pixels to a logical pixel.
@@ -349,6 +348,44 @@ impl<'a> Painter<'a> {
         });
     }
 
+    /// Calls `f` to draw something that lies at `place`, and keeps what it
+    /// drew, for [`Painter::draw_again`]: all of it, so that `f` sees the
+    /// whole of `place` in view, wherever it is now.
+    pub fn keep(&mut self, place: Rect, f: impl FnOnce(&mut Painter<'_>)) -> Drawn {
+        let space = self.space(place.origin);
+        let grays = self.scene.grays_glyphs();
+        let in_view = self.visible;
+        self.visible = in_view.union(&moved(&self.transform, &place));
+        self.scene.begin(GroupKind::Moved { by: (0, 0) });
+        let start = self.scene.len();
+        f(self);
+        let items = self.scene.since(start);
+        self.scene.end();
+        self.visible = in_view;
+        Drawn { items, space, grays }
+    }
+
+    /// Draws `drawn` again with its corner at `corner`, without the work of
+    /// making it. Returns whether it did: not where it would look other than
+    /// drawn anew, as at another scale or a part of a pixel further.
+    pub fn draw_again(&mut self, drawn: &Drawn, corner: Point) -> bool {
+        let now = self.space(corner);
+        let by = [4, 5].map(|at| whole(now[at] - drawn.space[at]));
+        let ([Some(across), Some(down)], true) =
+            (by, now[..4] == drawn.space[..4] && self.scene.grays_glyphs() == drawn.grays)
+        else {
+            return false;
+        };
+        self.scene.again(&drawn.items, (across, down));
+        true
+    }
+
+    /// The way from the painter's space, moved to `corner`, to the device.
+    fn space(&self, corner: Point) -> [f64; 6] {
+        let to = Transform::translate(Vector::new(corner.x, corner.y)).then(&self.device());
+        to.to_kurbo().as_coeffs()
+    }
+
     /// The transform from the painter's space to device pixels.
     fn device(&self) -> Transform {
         self.transform.then(&Transform::scale(self.scene.scale()))
@@ -470,6 +507,34 @@ const LARGEST_CACHED: f32 = 256.0;
 /// `fraction` held from 0 to 1, where not a number is 0.
 fn held(fraction: f32) -> f32 {
     if fraction > 0.0 { fraction.min(1.0) } else { 0.0 }
+}
+
+/// The rectangle around `rect` as `transform` moves it.
+fn moved(transform: &Transform, rect: &Rect) -> Rect {
+    let corners = [
+        Point::new(rect.left(), rect.top()),
+        Point::new(rect.right(), rect.top()),
+        Point::new(rect.right(), rect.bottom()),
+        Point::new(rect.left(), rect.bottom()),
+    ]
+    .map(|corner| transform.apply(corner));
+    let [first, rest @ ..] = corners;
+    let (low, high) = rest.iter().fold((first, first), |(low, high), p| {
+        (Point::new(low.x.min(p.x), low.y.min(p.y)), Point::new(high.x.max(p.x), high.y.max(p.y)))
+    });
+    Rect::from_points(low, high)
+}
+
+/// `distance` as whole device pixels, if it is that but for the rounding of
+/// the sums it comes from.
+fn whole(distance: f64) -> Option<i32> {
+    const ROUNDING: f64 = 1e-6;
+    const FARTHEST: f64 = (i32::MAX / 4) as f64;
+    let nearest = distance.round();
+    // In range after the check, so the cast is exact.
+    #[expect(clippy::cast_possible_truncation, reason = "checked to be in i32's range")]
+    let whole = |nearest: f64| nearest as i32;
+    ((distance - nearest).abs() < ROUNDING && nearest.abs() < FARTHEST).then(|| whole(nearest))
 }
 
 fn clamped(channels: [f32; 4]) -> [f32; 4] {

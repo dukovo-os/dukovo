@@ -36,6 +36,10 @@ const RING_LAYER: u64 = 1 << 62;
 /// How thick the line under a row is.
 const RULE: f64 = 1.0;
 
+/// How far past its place a row may draw, as the ring around a button in it
+/// that has the focus does.
+const REACH: f64 = 8.0;
+
 impl ListWidget {
     /// Draws everything into the window's scene.
     pub(super) fn paint_flat(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -122,11 +126,22 @@ impl ListWidget {
             Some(child) == self.pinned
                 || (layered && matches!(self.shown.get(child), Some(Entry::Header(_))))
         };
+        // The layer has the rows that scroll into view, and the window's
+        // scene those in view.
+        let view = cx.bounds().outset(REACH);
+        let cells = self.source.grid().is_some();
         for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
-            cx.paint_child_of_item(child, selected(child), painter);
-            if let Some(place) = cx.child_place(child) {
-                self.paint_checks(cx, painter, child, place);
+            let Some(place) = cx.child_place(child) else { continue };
+            if !layered && place.intersect(&view).is_none() {
+                continue;
             }
+            // Each cell of a grid's row repeats what it holds by itself.
+            if cells {
+                cx.paint_child_of_item(child, selected(child), painter);
+            } else {
+                cx.repeat_child_of_item(child, selected(child), painter);
+            }
+            self.paint_checks(cx, painter, child, place);
         }
         if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)
