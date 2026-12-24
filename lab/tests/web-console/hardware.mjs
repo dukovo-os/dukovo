@@ -400,8 +400,13 @@ async function machineAsAnswered(t, page, access, inventory = null) {
   if (named.length > 0 && isText(show.chassis)) ensure(facts.Model.includes(show.chassis.trim().toLowerCase()), `${where} does not say the chassis ${show.chassis}: ${facts.Model}`);
 
   const processor = show.processor ?? {};
-  if (isText(processor.model)) ensure(facts.Processor?.includes(processor.model.trim()), `${where} says ${JSON.stringify(facts.Processor)} of the processor, not ${processor.model}`);
-  if (processor.cores > 0) ensure(facts.Processor?.includes(counted(processor.cores, "core")), `${where} does not say ${counted(processor.cores, "core")}: ${facts.Processor}`);
+  const several = processor.sockets > 1;
+  const words = facts[several ? "Processors" : "Processor"];
+  if (isText(processor.model)) ensure(words?.includes(`${several ? `${processor.sockets} × ` : ""}${processor.model.trim()}`), `${where} says ${JSON.stringify(words)} of the processor, not ${processor.model}`);
+  if (processor.cores > 0) {
+    const cores = several ? `${counted(Math.round(processor.cores / processor.sockets), "core")} each` : counted(processor.cores, "core");
+    ensure(words?.includes(cores), `${where} does not say ${cores}: ${words}`);
+  }
 
   memoryAsAnswered(facts, show, inventory, access);
 

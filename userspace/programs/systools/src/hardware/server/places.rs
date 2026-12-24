@@ -14,9 +14,11 @@
 //!
 //! A network card says its PCI address in `/kernel/class/net/NAME/card`
 //! (`bus 0000:3b:00.0`); its ports are named by the order of their
-//! functions: `Slot 2, port 1`.
+//! functions, `Slot 2, port 1`, or by the maker's own name where each has
+//! one, `Integrated NIC 2`.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::fs;
 
 use serde::Serialize;
@@ -133,17 +135,21 @@ fn cards_on<'a>(cards: &'a [Card], key: &str) -> Vec<&'a Card> {
     found
 }
 
+/// The port of `card`, which sits at `label`.
+fn port_at(label: String, card: &Card) -> Port {
+    Port {
+        name: card.name.clone(),
+        label,
+        link: card.link,
+        speed_mbps: card.speed,
+        most_mbps: None,
+    }
+}
+
 /// Gives the ports of `on`, named `name, port N` by their order.
 fn ports_of(name: &str, on: &[&Card], ports: &mut Vec<Port>) -> Vec<String> {
-    for (index, card) in on.iter().enumerate() {
-        ports.push(Port {
-            name: card.name.clone(),
-            label: format!("{name}, port {}", index + 1),
-            link: card.link,
-            speed_mbps: card.speed,
-            most_mbps: None,
-        });
-    }
+    let numbered = on.iter().enumerate();
+    ports.extend(numbered.map(|(at, card)| port_at(format!("{name}, port {}", at + 1), card)));
     on.iter().map(|card| card.name.clone()).collect()
 }
 
@@ -185,19 +191,39 @@ pub(crate) fn gather(sources: &Sources) -> Places {
 
 /// Where each network card sits, by its name, as [`gather`] labels it but
 /// with the port its PCI function, which stays when another card of the
-/// same device has no driver.
+/// same device has no driver. A port with a name of its own keeps it.
 pub(crate) fn card_labels(sources: &Sources) -> Vec<(String, String)> {
     let cards = cards(sources);
     let label = |port: Port| {
         let card = cards.iter().find(|card| card.name == port.name)?;
-        let place = port.label.rsplit_once(", port ")?.0;
-        Some((port.name, format!("{place}, port {}", function_of(&card.address) + 1)))
+        let label = match port.label.rsplit_once(", port ") {
+            Some((place, _)) => format!("{place}, port {}", function_of(&card.address) + 1),
+            None => port.label,
+        };
+        Some((port.name, label))
     };
     gather(sources).ports.into_iter().filter_map(label).collect()
 }
 
+/// Whether the maker names each of the ports `on` one device apart: its
+/// functions, with their names in `named`, have a name each, and no port is
+/// without one or shares it.
+fn are_named_apart(named: &[(&Function, String)], on: &[&Card]) -> bool {
+    let names: BTreeSet<&str> = named.iter().map(|(_, name)| name.as_str()).collect();
+    let ports: BTreeSet<&str> = on.iter().map(|card| card.address.as_str()).collect();
+    let has_name =
+        |address: &&str| named.iter().any(|(function, _)| function.address() == *address);
+    named.len() > 1
+        && names.len() == named.len()
+        && ports.len() == on.len()
+        && ports.iter().all(has_name)
+}
+
 /// Adds the onboard devices that have network ports, or are network
-/// controllers, to `places`. A device a slot holds is not one.
+/// controllers, to `places`. A device a slot holds is not one. Where the
+/// maker names the ports of a device apart (`Integrated NIC 1` and
+/// `Integrated NIC 2`, as the numbers beside the jacks have it), each is an
+/// entry, and its port has that name alone.
 fn onboard(
     sources: &Sources,
     functions: &[Function],
@@ -210,27 +236,42 @@ fn onboard(
         let text =
             fs::read_to_string(sources.at(lspci::DEVICES).join(function.address()).join("label"))
                 .ok()?;
-        Some(text.trim().to_string()).filter(|label| !label.is_empty())
+        Some(card_label(text.trim())).filter(|label| !label.is_empty())
     };
+    let is_network = |function: &Function| {
+        function.base_class() == 0x02 || cards.iter().any(|card| card.address == function.address())
+    };
+    let network: Vec<&Function> = functions.iter().filter(|at| is_network(at)).collect();
     let mut seen: Vec<String> = Vec::new();
-    for function in functions {
-        let address = function.address();
-        let key = device_of(&address).to_string();
+    for function in &network {
+        let key = device_of(&function.address()).to_string();
         if taken.contains(&key) || seen.contains(&key) {
             continue;
         }
-        let Some(label) = label_of(function) else { continue };
-        seen.push(key.clone());
+        let named: Vec<(&Function, String)> = network
+            .iter()
+            .filter(|function| device_of(&function.address()) == key)
+            .filter_map(|function| Some((*function, label_of(function)?)))
+            .collect();
         let on = cards_on(cards, &key);
-        if on.is_empty() && function.base_class() != 0x02 {
-            continue;
+        seen.push(key);
+        if are_named_apart(&named, &on) {
+            for (function, name) in named {
+                let card = on.iter().find(|card| card.address == function.address());
+                places.ports.extend(card.map(|card| port_at(name.clone(), card)));
+                places.onboard.push(Onboard {
+                    device: pci_name(function, names),
+                    ports: card.map(|card| card.name.clone()).into_iter().collect(),
+                    name,
+                });
+            }
+        } else if let Some((function, name)) = named.into_iter().next() {
+            places.onboard.push(Onboard {
+                device: pci_name(function, names),
+                ports: ports_of(&name, &on, &mut places.ports),
+                name,
+            });
         }
-        let name = card_label(&label);
-        places.onboard.push(Onboard {
-            device: pci_name(function, names),
-            ports: ports_of(&name, &on, &mut places.ports),
-            name,
-        });
     }
 }
 
@@ -340,6 +381,91 @@ mod tests {
                 "Integrated NIC 1, port 4"
             ]
         );
+    }
+
+    /// Puts a function at `address` into `machine`: an Intel `device` of
+    /// `class` that the firmware calls `label`.
+    fn put_function(machine: &Machine, address: &str, device: &str, class: &str, label: &str) {
+        let function = format!("kernel/bus/pci/devices/{address}");
+        machine.put(&format!("{function}/vendor"), "0x8086\n");
+        machine.put(&format!("{function}/device"), &format!("{device}\n"));
+        machine.put(&format!("{function}/class"), &format!("{class}\n"));
+        machine.put(&format!("{function}/label"), &format!("{label}\n"));
+    }
+
+    /// Puts the network card `card` on the function at `address`.
+    fn put_card(machine: &Machine, card: &str, address: &str) {
+        let text = format!("driver radix-intel-net\nbus {address}\n");
+        machine.put(&format!("kernel/class/net/{card}/card"), &text);
+    }
+
+    /// The R740's own ports: two of an X710 and two of an I350, which its
+    /// firmware counts through.
+    #[test]
+    fn onboard_ports_that_the_maker_names_apart_have_those_names() {
+        let machine = Machine::new();
+        let ports = [
+            ("0000:01:00.0", "0x1521", "Integrated NIC 3", "net0"),
+            ("0000:01:00.1", "0x1521", "Integrated NIC 4", "net1"),
+            ("0000:19:00.0", "0x1572", "Integrated NIC 1", "net2"),
+            ("0000:19:00.1", "0x1572", "Integrated NIC 2", "net3"),
+        ];
+        for (address, device, label, card) in ports {
+            put_function(&machine, address, device, "0x020000", label);
+            put_card(&machine, card, address);
+        }
+        let sources = machine.sources();
+        let places = gather(&sources);
+        let onboard: Vec<(&str, &[String])> =
+            places.onboard.iter().map(|card| (card.name.as_str(), &card.ports[..])).collect();
+        assert_eq!(
+            onboard,
+            [
+                ("Integrated NIC 3", &["net0".to_string()][..]),
+                ("Integrated NIC 4", &["net1".to_string()][..]),
+                ("Integrated NIC 1", &["net2".to_string()][..]),
+                ("Integrated NIC 2", &["net3".to_string()][..]),
+            ]
+        );
+        let expected = ports.map(|(_, _, label, card)| (card.to_string(), label.to_string()));
+        assert_eq!(card_labels(&sources), expected);
+        let labels: Vec<(String, String)> =
+            places.ports.into_iter().map(|port| (port.name, port.label)).collect();
+        assert_eq!(labels, expected);
+    }
+
+    #[test]
+    fn a_port_the_maker_gives_no_name_keeps_its_device_one_card() {
+        let machine = Machine::new();
+        put_function(&machine, "0000:19:00.0", "0x1572", "0x020000", "Integrated NIC 1");
+        put_function(&machine, "0000:19:00.1", "0x1572", "0x020000", "Integrated NIC 2");
+        put_function(&machine, "0000:19:00.2", "0x1572", "0x020000", "");
+        for (card, address) in
+            [("net0", "0000:19:00.0"), ("net1", "0000:19:00.1"), ("net2", "0000:19:00.2")]
+        {
+            put_card(&machine, card, address);
+        }
+        let places = gather(&machine.sources());
+        assert_eq!(places.onboard.len(), 1);
+        let labels: Vec<&str> = places.ports.iter().map(|port| port.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Integrated NIC 1, port 1", "Integrated NIC 1, port 2", "Integrated NIC 1, port 3"]
+        );
+    }
+
+    /// A chipset's functions share a device: its sound comes before its
+    /// network controller.
+    #[test]
+    fn a_network_port_has_no_name_of_another_function_of_its_device() {
+        let machine = Machine::new();
+        put_function(&machine, "0000:00:1f.3", "0xa170", "0x040300", "Onboard Sound");
+        put_function(&machine, "0000:00:1f.6", "0x15b7", "0x020000", "Onboard LAN");
+        put_card(&machine, "net0", "0000:00:1f.6");
+        let places = gather(&machine.sources());
+        assert_eq!(places.onboard.len(), 1);
+        assert_eq!(places.onboard[0].name, "Onboard LAN");
+        assert_eq!(places.ports[0].label, "Onboard LAN, port 1");
     }
 
     #[test]

@@ -1169,12 +1169,15 @@ list with nothing in it.
 	function the firmware names (_/kernel/bus/pci/devices_), without the
 	port number the maker adds to it (*Integrated NIC 1 Port 1-1* is the
 	card *Integrated NIC 1*), its _device_ and its _ports_. The
-	functions of one device are one card.
+	functions of one device are one card, unless the firmware names
+	each of them apart, as *Integrated NIC 1* and *Integrated NIC 2*:
+	then each is an entry of its own.
 
 *ports*
 	Each network port that is in a slot or onboard, by name: its _label_,
 	_Slot 2, port 1_ or _Integrated NIC 1, port 3_, numbered in the
-	order of its card's functions, whether it has a _link_, its
+	order of its card's functions, or the firmware's name alone where
+	it names each port, _Integrated NIC 2_; whether it has a _link_, its
 	_speed_mbps_, and _most_mbps_, the most its card does. No file the
 	kernel shows says the most, so it is _null_.
 

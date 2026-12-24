@@ -34,7 +34,7 @@ expect = "storage raid: "
 [[step]]
 run = "storage raid events --json"
 exit = 1
-expect = "--json goes with raid"
+expect = "--json does not go with this command"
 [[step]]
 run = "storage raid volumes"
 exit = 1
