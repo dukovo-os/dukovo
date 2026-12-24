@@ -12,7 +12,7 @@ use radix_abi::event_queue::{
     QueueEvent, QueueFilter, QueueFlags, USER_AND, USER_CONTROL, USER_COPY, USER_FLAGS, USER_OR,
     USER_TRIGGER,
 };
-use radix_abi::process::{ClockKind, EXEC_VERSION, ExecHeader, PollEvents};
+use radix_abi::process::{ClockKind, EXEC_MAX, EXEC_VERSION, ExecHeader, PollEvents};
 use radix_abi::signal::{
     ActionFlags, IGNORE, SIGCHLD, SIGCONT, SIGINT, SIGKILL, SIGNALS, SIGRTMIN, SIGSEGV, SIGSTOP,
     SIGTERM, SIGTSTP, SIGUSR1,
@@ -235,6 +235,12 @@ fn exec_blocks_are_checked() {
     assert_eq!(Block::read(&bytes[..4]).err(), Some(BlockError::Malformed));
     let empty = block(&[], &[], &[]);
     assert_eq!(Block::read(&empty).unwrap().args().count(), 0);
+    // The shortest strings fill the block before there are too many.
+    let count = (EXEC_MAX as usize - ExecHeader::SIZE) / 2;
+    let full = block(&vec!["a"; count], &[], &[]);
+    assert_eq!(Block::read(&full).unwrap().args().count(), count);
+    let over = block(&vec!["a"; count + 1], &[], &[]);
+    assert_eq!(Block::read(&over).err(), Some(BlockError::TooLong));
 }
 
 #[test]
