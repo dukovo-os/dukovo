@@ -427,6 +427,11 @@ pub const WALLPAPERS_DIR: &str = "system/resources/wallpapers";
 pub const TEMPLATES: &str = "userspace/templates";
 pub const TEMPLATES_DIR: &str = "system/resources/templates";
 
+/// The list of kinds of files (types(5), ADR 0760), and where in the boot
+/// archive it goes.
+pub const TYPES: &str = "userspace/types";
+pub const TYPES_DIR: &str = "system/resources/types";
+
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
 /// `/system/settings` (spark(8)).
@@ -782,6 +787,7 @@ pub const HOST_TESTED: &[&str] = &[
     "docd",
     "file-job",
     "file-kit",
+    "file-types",
     "file-work",
     "font-index",
     "game-kit",
@@ -1022,6 +1028,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     install_tree(ctx, LAUNCHERS, LAUNCHERS_DIR, &[], &mut files)?;
     install_tree(ctx, WALLPAPERS, WALLPAPERS_DIR, &[], &mut files)?;
     install_tree(ctx, TEMPLATES, TEMPLATES_DIR, &[], &mut files)?;
+    install_tree(ctx, TYPES, TYPES_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;

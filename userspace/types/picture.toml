@@ -1,0 +1,818 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Pictures (types(5)).
+
+icon = "image-x-generic"
+
+# ---- Photos and pictures of the web ----
+
+[[kind]]
+type = "image/jpeg"
+words = "JPEG picture"
+also = ["image/jpg", "image/pjpeg"]
+endings = ["jpg", "jpeg", "jpe", "jfif"]
+bytes = ["ff d8 ff"]
+
+[[kind]]
+type = "image/png"
+words = "PNG picture"
+endings = ["png"]
+bytes = ["89 'PNG' 0d 0a 1a 0a"]
+
+[[kind]]
+type = "image/apng"
+words = "Animated PNG picture"
+also = ["image/vnd.mozilla.apng"]
+endings = ["apng"]
+
+[[kind]]
+type = "image/gif"
+words = "GIF picture"
+endings = ["gif"]
+bytes = ["'GIF87a'", "'GIF89a'"]
+
+[[kind]]
+type = "image/webp"
+words = "WebP picture"
+endings = ["webp"]
+bytes = ["'RIFF' @8 'WEBP'"]
+
+[[kind]]
+type = "image/avif"
+words = "AVIF picture"
+endings = ["avif"]
+bytes = ["@4 'ftypavif'", "@4 'ftypavis'"]
+
+[[kind]]
+type = "image/heic"
+words = "HEIC picture"
+endings = ["heic"]
+bytes = ["@4 'ftypheic'", "@4 'ftypheix'"]
+
+[[kind]]
+type = "image/heif"
+words = "HEIF picture"
+endings = ["heif", "hif"]
+bytes = ["@4 'ftypmif1'"]
+
+[[kind]]
+type = "image/heic-sequence"
+words = "HEIC picture sequence"
+endings = ["heics"]
+bytes = ["@4 'ftyphevc'", "@4 'ftyphevx'"]
+
+[[kind]]
+type = "image/heif-sequence"
+words = "HEIF picture sequence"
+endings = ["heifs"]
+bytes = ["@4 'ftypmsf1'"]
+
+[[kind]]
+type = "image/jxl"
+words = "JPEG XL picture"
+endings = ["jxl"]
+bytes = ["ff 0a", "00 00 00 0c 'JXL ' 0d 0a 87 0a"]
+
+[[kind]]
+type = "image/tiff"
+words = "TIFF picture"
+also = ["image/tiff-fx"]
+endings = ["tif", "tiff"]
+bytes = ["'II' 2a 00", "'MM' 00 2a", "'II' 2b 00 08 00", "'MM' 00 2b 00 08"]
+
+[[kind]]
+type = "image/bmp"
+words = "Bitmap picture"
+also = ["image/x-bmp", "image/x-ms-bmp"]
+endings = ["bmp", "dib"]
+bytes = ["'BM' @6 00 00 00 00"]
+
+[[kind]]
+type = "image/x-qoi"
+words = "QOI picture"
+also = ["image/qoi"]
+endings = ["qoi"]
+bytes = ["'qoif'"]
+
+[[kind]]
+type = "image/jp2"
+words = "JPEG 2000 picture"
+also = ["image/jpeg2000"]
+endings = ["jp2"]
+bytes = ["00 00 00 0c 'jP  ' 0d 0a 87 0a @20 'jp2 '"]
+
+[[kind]]
+type = "image/jpx"
+words = "JPEG 2000 extended picture"
+endings = ["jpx", "jpf"]
+bytes = ["00 00 00 0c 'jP  ' 0d 0a 87 0a @20 'jpx '"]
+
+[[kind]]
+type = "image/x-jp2-codestream"
+words = "JPEG 2000 code stream"
+also = ["image/j2c"]
+endings = ["j2k", "j2c", "jpc"]
+bytes = ["ff 4f ff 51"]
+
+[[kind]]
+type = "image/jxr"
+words = "JPEG XR picture"
+also = ["image/vnd.ms-photo"]
+endings = ["jxr", "wdp", "hdp"]
+bytes = ["'II' bc 01"]
+
+[[kind]]
+type = "image/jls"
+words = "JPEG-LS picture"
+endings = ["jls"]
+bytes = ["ff d8 ff f7"]
+
+[[kind]]
+type = "image/x-mpo"
+words = "Stereo picture (MPO)"
+also = ["image/mpo"]
+endings = ["mpo"]
+
+[[kind]]
+type = "image/x-jps"
+words = "Stereo picture (JPS)"
+endings = ["jps"]
+
+[[kind]]
+type = "image/bpg"
+words = "BPG picture"
+endings = ["bpg"]
+bytes = ["'BPG' fb"]
+
+[[kind]]
+type = "image/flif"
+words = "FLIF picture"
+endings = ["flif"]
+bytes = ["'FLIF'"]
+
+[[kind]]
+type = "video/x-mng"
+words = "MNG animation"
+endings = ["mng"]
+bytes = ["8a 'MNG' 0d 0a 1a 0a"]
+
+[[kind]]
+type = "image/x-jng"
+words = "JNG picture"
+endings = ["jng"]
+bytes = ["8b 'JNG' 0d 0a 1a 0a"]
+
+# ---- Cameras' raw pictures ----
+
+[[kind]]
+type = "image/x-adobe-dng"
+words = "Digital Negative picture"
+icon = "image-raw"
+endings = ["dng"]
+
+[[kind]]
+type = "image/x-canon-cr2"
+words = "Canon raw picture (CR2)"
+icon = "image-raw"
+endings = ["cr2"]
+bytes = ["'II' 2a 00 .. .. .. .. 'CR' 02"]
+
+[[kind]]
+type = "image/x-canon-cr3"
+words = "Canon raw picture (CR3)"
+icon = "image-raw"
+endings = ["cr3"]
+bytes = ["@4 'ftypcrx '"]
+
+[[kind]]
+type = "image/x-canon-crw"
+words = "Canon raw picture (CRW)"
+icon = "image-raw"
+endings = ["crw"]
+bytes = ["'II' 1a 00 00 00 'HEAPCCDR'"]
+
+[[kind]]
+type = "image/x-nikon-nef"
+words = "Nikon raw picture"
+icon = "image-raw"
+endings = ["nef"]
+
+[[kind]]
+type = "image/x-nikon-nrw"
+words = "Nikon compact raw picture"
+icon = "image-raw"
+endings = ["nrw"]
+
+[[kind]]
+type = "image/x-sony-arw"
+words = "Sony raw picture"
+icon = "image-raw"
+endings = ["arw"]
+
+[[kind]]
+type = "image/x-sony-sr2"
+words = "Sony raw picture (SR2)"
+icon = "image-raw"
+endings = ["sr2"]
+
+[[kind]]
+type = "image/x-sony-srf"
+words = "Sony raw picture (SRF)"
+icon = "image-raw"
+endings = ["srf"]
+
+[[kind]]
+type = "image/x-fuji-raf"
+words = "Fujifilm raw picture"
+icon = "image-raw"
+endings = ["raf"]
+bytes = ["'FUJIFILMCCD-RAW'"]
+
+[[kind]]
+type = "image/x-olympus-orf"
+words = "Olympus raw picture"
+icon = "image-raw"
+endings = ["orf"]
+bytes = ["'IIRO'", "'IIRS'", "'MMOR'"]
+
+[[kind]]
+type = "image/x-panasonic-rw2"
+words = "Panasonic raw picture"
+icon = "image-raw"
+endings = ["rw2"]
+bytes = ["'IIU' 00"]
+
+[[kind]]
+type = "image/x-leica-rwl"
+words = "Leica raw picture"
+icon = "image-raw"
+endings = ["rwl"]
+
+[[kind]]
+type = "image/x-pentax-pef"
+words = "Pentax raw picture"
+icon = "image-raw"
+endings = ["pef"]
+
+[[kind]]
+type = "image/x-samsung-srw"
+words = "Samsung raw picture"
+icon = "image-raw"
+endings = ["srw"]
+
+[[kind]]
+type = "image/x-sigma-x3f"
+words = "Sigma raw picture"
+icon = "image-raw"
+endings = ["x3f"]
+bytes = ["'FOVb'"]
+
+[[kind]]
+type = "image/x-hasselblad-3fr"
+words = "Hasselblad raw picture"
+icon = "image-raw"
+endings = ["3fr"]
+
+[[kind]]
+type = "image/x-hasselblad-fff"
+words = "Hasselblad Imacon raw picture"
+icon = "image-raw"
+endings = ["fff"]
+
+[[kind]]
+type = "image/x-phaseone-iiq"
+words = "Phase One raw picture"
+icon = "image-raw"
+endings = ["iiq"]
+
+[[kind]]
+type = "image/x-leaf-mos"
+words = "Leaf raw picture"
+icon = "image-raw"
+endings = ["mos"]
+
+[[kind]]
+type = "image/x-mamiya-mef"
+words = "Mamiya raw picture"
+icon = "image-raw"
+endings = ["mef"]
+
+[[kind]]
+type = "image/x-minolta-mrw"
+words = "Minolta raw picture"
+icon = "image-raw"
+endings = ["mrw"]
+bytes = ["00 'MRM'"]
+
+[[kind]]
+type = "image/x-kodak-dcr"
+words = "Kodak raw picture (DCR)"
+icon = "image-raw"
+endings = ["dcr"]
+
+[[kind]]
+type = "image/x-kodak-kdc"
+words = "Kodak raw picture (KDC)"
+icon = "image-raw"
+endings = ["kdc"]
+
+[[kind]]
+type = "image/x-kodak-k25"
+words = "Kodak DC25 raw picture"
+icon = "image-raw"
+endings = ["k25"]
+
+[[kind]]
+type = "image/x-epson-erf"
+words = "Epson raw picture"
+icon = "image-raw"
+endings = ["erf"]
+
+[[kind]]
+type = "image/x-casio-bay"
+words = "Casio raw picture"
+icon = "image-raw"
+endings = ["bay"]
+
+[[kind]]
+type = "image/x-gopro-gpr"
+words = "GoPro raw picture"
+icon = "image-raw"
+endings = ["gpr"]
+
+[[kind]]
+type = "image/x-raw"
+words = "Raw picture"
+icon = "image-raw"
+endings = ["raw"]
+
+# ---- Pictures with layers, of paint programs ----
+
+[[kind]]
+type = "image/vnd.adobe.photoshop"
+words = "Photoshop picture"
+also = ["image/x-psd", "application/x-photoshop"]
+endings = ["psd"]
+bytes = ["'8BPS' 00 01"]
+
+[[kind]]
+type = "image/x-psb"
+words = "Large Photoshop picture"
+endings = ["psb"]
+bytes = ["'8BPS' 00 02"]
+
+[[kind]]
+type = "image/x-xcf"
+words = "GIMP picture"
+endings = ["xcf"]
+bytes = ["'gimp xcf '"]
+
+[[kind]]
+type = "application/x-krita"
+words = "Krita picture"
+endings = ["kra", "krz"]
+bytes = ["'PK' 03 04 @30 'mimetypeapplication/x-krita'"]
+
+[[kind]]
+type = "image/openraster"
+words = "OpenRaster picture"
+endings = ["ora"]
+bytes = ["'PK' 03 04 @30 'mimetypeimage/openraster'"]
+
+[[kind]]
+type = "image/x-paintnet"
+words = "Paint.NET picture"
+endings = ["pdn"]
+bytes = ["'PDN3'"]
+
+[[kind]]
+type = "image/x-paintshoppro"
+words = "PaintShop Pro picture"
+endings = ["pspimage", "psp"]
+bytes = ["'Paint Shop Pro Image File' 0a 1a"]
+
+[[kind]]
+type = "image/x-clip-studio"
+words = "Clip Studio Paint picture"
+endings = ["clip"]
+bytes = ["'CSFCHUNK'"]
+
+[[kind]]
+type = "image/x-procreate"
+words = "Procreate picture"
+endings = ["procreate"]
+
+[[kind]]
+type = "image/x-aseprite"
+words = "Aseprite sprite"
+endings = ["aseprite", "ase"]
+bytes = ["@4 e0 a5"]
+
+[[kind]]
+type = "image/x-affinity-photo"
+words = "Affinity Photo picture"
+endings = ["afphoto"]
+
+[[kind]]
+type = "image/x-pixelmator"
+words = "Pixelmator picture"
+endings = ["pxm"]
+
+[[kind]]
+type = "image/x-sai"
+words = "PaintTool SAI picture"
+endings = ["sai", "sai2"]
+
+# ---- Drawings and vector pictures ----
+
+[[kind]]
+type = "image/svg+xml"
+words = "SVG drawing"
+also = ["image/svg"]
+icon = "image-svg-xml"
+parent = "text/xml"
+endings = ["svg"]
+text = ["<svg", "<!doctype svg"]
+
+[[kind]]
+type = "image/svg+xml-compressed"
+words = "Compressed SVG drawing"
+icon = "image-svg-xml"
+endings = ["svgz"]
+
+[[kind]]
+type = "application/illustrator"
+words = "Illustrator drawing"
+also = ["application/vnd.adobe.illustrator"]
+endings = ["ai"]
+
+[[kind]]
+type = "image/x-eps"
+words = "Encapsulated PostScript drawing"
+also = ["application/eps"]
+endings = ["eps", "epsf", "epsi"]
+bytes = ["'%!PS-Adobe-3.0 EPSF'", "'%!PS-Adobe-2.0 EPSF'", "c5 d0 d3 c6"]
+
+[[kind]]
+type = "image/wmf"
+words = "Windows Metafile drawing"
+also = ["image/x-wmf"]
+endings = ["wmf"]
+bytes = ["d7 cd c6 9a"]
+
+[[kind]]
+type = "image/emf"
+words = "Enhanced Metafile drawing"
+also = ["image/x-emf"]
+endings = ["emf"]
+bytes = ["01 00 00 00 @40 ' EMF'"]
+
+[[kind]]
+type = "image/x-emz"
+words = "Compressed Metafile drawing"
+endings = ["emz", "wmz"]
+
+[[kind]]
+type = "image/cgm"
+words = "CGM drawing"
+endings = ["cgm"]
+
+[[kind]]
+type = "application/vnd.corel-draw"
+words = "CorelDRAW drawing"
+also = ["application/x-coreldraw"]
+endings = ["cdr"]
+
+[[kind]]
+type = "image/x-affinity-designer"
+words = "Affinity Designer drawing"
+endings = ["afdesign"]
+
+[[kind]]
+type = "image/x-sketch"
+words = "Sketch drawing"
+endings = ["sketch"]
+
+[[kind]]
+type = "application/x-xfig"
+words = "Xfig drawing"
+also = ["image/x-xfig"]
+endings = ["fig"]
+bytes = ["'#FIG '"]
+
+[[kind]]
+type = "application/vnd.hp-hpgl"
+words = "Plotter drawing (HPGL)"
+parent = "text/plain"
+endings = ["hpgl"]
+
+[[kind]]
+type = "image/x-lottie"
+words = "Lottie animation"
+endings = ["lottie"]
+
+[[kind]]
+type = "application/x-tgsticker"
+words = "Telegram animated sticker"
+endings = ["tgs"]
+
+[[kind]]
+type = "application/inkml+xml"
+words = "Digital ink drawing"
+parent = "text/xml"
+endings = ["ink", "inkml"]
+text = ["<ink "]
+
+# ---- Icons and pointers ----
+
+[[kind]]
+type = "image/vnd.microsoft.icon"
+words = "Windows icon"
+also = ["image/x-icon"]
+endings = ["ico"]
+bytes = ["00 00 01 00"]
+
+[[kind]]
+type = "image/x-win-bitmap"
+words = "Windows pointer"
+endings = ["cur"]
+bytes = ["00 00 02 00 01 00"]
+
+[[kind]]
+type = "application/x-navi-animation"
+words = "Animated Windows pointer"
+endings = ["ani"]
+bytes = ["'RIFF' @8 'ACON'"]
+
+[[kind]]
+type = "image/x-icns"
+words = "Mac icon"
+also = ["image/icns"]
+endings = ["icns"]
+bytes = ["'icns'"]
+
+[[kind]]
+type = "image/x-xcursor"
+words = "X pointer"
+endings = ["xcursor"]
+bytes = ["'Xcur'"]
+
+# ---- Textures and high dynamic range ----
+
+[[kind]]
+type = "image/x-exr"
+words = "OpenEXR picture"
+also = ["image/aces"]
+endings = ["exr"]
+bytes = ["76 2f 31 01"]
+
+[[kind]]
+type = "image/vnd.radiance"
+words = "Radiance HDR picture"
+also = ["image/x-hdr"]
+endings = ["hdr", "rgbe"]
+bytes = ["'#?RADIANCE'", "'#?RGBE'"]
+
+[[kind]]
+type = "image/x-pfm"
+words = "Portable float map picture"
+endings = ["pfm"]
+bytes = ["'PF' 0a", "'Pf' 0a"]
+
+[[kind]]
+type = "image/x-dds"
+words = "DirectDraw texture"
+also = ["image/vnd.ms-dds"]
+endings = ["dds"]
+bytes = ["'DDS '"]
+
+[[kind]]
+type = "image/ktx"
+words = "Khronos texture"
+endings = ["ktx"]
+bytes = ["ab 'KTX 11' bb 0d 0a 1a 0a"]
+
+[[kind]]
+type = "image/ktx2"
+words = "Khronos texture (KTX2)"
+endings = ["ktx2"]
+bytes = ["ab 'KTX 20' bb 0d 0a 1a 0a"]
+
+[[kind]]
+type = "image/x-astc"
+words = "ASTC texture"
+endings = ["astc"]
+bytes = ["13 ab a1 5c"]
+
+[[kind]]
+type = "image/x-pvr"
+words = "PowerVR texture"
+endings = ["pvr"]
+bytes = ["'PVR' 03"]
+
+[[kind]]
+type = "image/x-basis"
+words = "Basis Universal texture"
+endings = ["basis"]
+
+[[kind]]
+type = "image/vnd.valve.source.texture"
+words = "Valve texture"
+endings = ["vtf"]
+bytes = ["'VTF' 00"]
+
+[[kind]]
+type = "image/x-blp"
+words = "Blizzard texture"
+endings = ["blp"]
+bytes = ["'BLP1'", "'BLP2'"]
+
+[[kind]]
+type = "image/x-tga"
+words = "Targa picture"
+also = ["image/x-targa"]
+endings = ["tga", "icb", "vda"]
+
+# ---- Film, science and medicine ----
+
+[[kind]]
+type = "image/x-dpx"
+words = "DPX film frame"
+also = ["image/dpx"]
+endings = ["dpx"]
+bytes = ["'SDPX'", "'XPDS'"]
+
+[[kind]]
+type = "image/x-cineon"
+words = "Cineon film frame"
+endings = ["cin"]
+bytes = ["80 2a 5f d7"]
+
+[[kind]]
+type = "application/dicom"
+words = "Medical picture (DICOM)"
+endings = ["dcm", "dicom"]
+bytes = ["@128 'DICM'"]
+
+[[kind]]
+type = "application/x-nifti"
+words = "Brain scan (NIfTI)"
+endings = ["nii"]
+bytes = ["@344 'n+1' 00", "@344 'ni1' 00"]
+
+[[kind]]
+type = "application/x-nrrd"
+words = "NRRD volume picture"
+endings = ["nrrd", "nhdr"]
+bytes = ["'NRRD000'"]
+
+[[kind]]
+type = "image/x-mrc"
+words = "Electron microscope picture (MRC)"
+endings = ["mrc", "mrcs"]
+bytes = ["@208 'MAP '"]
+
+[[kind]]
+type = "image/fits"
+words = "Astronomy picture (FITS)"
+also = ["application/fits", "image/x-fits"]
+endings = ["fits", "fit", "fts"]
+bytes = ["'SIMPLE  ='"]
+
+[[kind]]
+type = "application/x-xisf"
+words = "Astronomy picture (XISF)"
+endings = ["xisf"]
+bytes = ["'XISF0100'"]
+
+[[kind]]
+type = "image/x-ser"
+words = "Planetary camera recording (SER)"
+endings = ["ser"]
+bytes = ["'LUCAM-RECORDER'"]
+
+# ---- Portable and X pictures ----
+
+[[kind]]
+type = "image/x-portable-bitmap"
+words = "Portable bitmap picture"
+endings = ["pbm"]
+bytes = ["'P1' 0a", "'P4' 0a"]
+
+[[kind]]
+type = "image/x-portable-graymap"
+words = "Portable graymap picture"
+endings = ["pgm"]
+bytes = ["'P2' 0a", "'P5' 0a"]
+
+[[kind]]
+type = "image/x-portable-pixmap"
+words = "Portable pixmap picture"
+endings = ["ppm"]
+bytes = ["'P3' 0a", "'P6' 0a"]
+
+[[kind]]
+type = "image/x-portable-anymap"
+words = "Portable anymap picture"
+endings = ["pnm"]
+
+[[kind]]
+type = "image/x-portable-arbitrarymap"
+words = "Portable arbitrary map picture"
+endings = ["pam"]
+bytes = ["'P7' 0a"]
+
+[[kind]]
+type = "image/x-xbitmap"
+words = "X bitmap picture"
+parent = "text/plain"
+endings = ["xbm"]
+
+[[kind]]
+type = "image/x-xpixmap"
+words = "X pixmap picture"
+parent = "text/plain"
+endings = ["xpm"]
+bytes = ["'/* XPM */'"]
+
+[[kind]]
+type = "image/x-xwindowdump"
+words = "X window dump picture"
+endings = ["xwd"]
+
+[[kind]]
+type = "image/x-farbfeld"
+words = "Farbfeld picture"
+endings = ["ff"]
+bytes = ["'farbfeld'"]
+
+[[kind]]
+type = "image/x-miff"
+words = "ImageMagick picture"
+endings = ["miff"]
+bytes = ["'id=ImageMagick'"]
+
+# ---- Old formats ----
+
+[[kind]]
+type = "image/vnd.zbrush.pcx"
+words = "PCX picture"
+also = ["image/x-pcx"]
+endings = ["pcx"]
+bytes = ["0a 05 01", "0a 02 01", "0a 03 01"]
+
+[[kind]]
+type = "image/x-dcx"
+words = "Multipage PCX picture"
+endings = ["dcx"]
+bytes = ["b1 68 de 3a"]
+
+[[kind]]
+type = "image/x-ilbm"
+words = "Amiga picture"
+endings = ["iff", "ilbm", "lbm"]
+bytes = ["'FORM' @8 'ILBM'", "'FORM' @8 'PBM '"]
+
+[[kind]]
+type = "image/x-sgi"
+words = "Silicon Graphics picture"
+endings = ["sgi", "rgb", "rgba", "bw"]
+bytes = ["01 da"]
+
+[[kind]]
+type = "image/x-sun-raster"
+words = "Sun raster picture"
+also = ["image/x-cmu-raster"]
+endings = ["ras", "sun"]
+bytes = ["59 a6 6a 95"]
+
+[[kind]]
+type = "image/x-pict"
+words = "Mac picture (PICT)"
+endings = ["pict", "pct", "pic"]
+
+[[kind]]
+type = "image/x-macpaint"
+words = "MacPaint picture"
+endings = ["mac", "pntg"]
+
+[[kind]]
+type = "image/x-photo-cd"
+words = "Kodak Photo CD picture"
+endings = ["pcd"]
+
+[[kind]]
+type = "image/vnd.wap.wbmp"
+words = "Wireless bitmap picture"
+endings = ["wbmp"]
+
+[[kind]]
+type = "image/x-degas"
+words = "Atari DEGAS picture"
+endings = ["pi1", "pi2", "pi3"]
+
+[[kind]]
+type = "image/x-koala"
+words = "Commodore 64 Koala picture"
+endings = ["koa", "kla"]
