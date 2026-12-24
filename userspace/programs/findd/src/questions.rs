@@ -8,15 +8,14 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use file_work::{is_plain, join, lines};
+use file_work::{is_plain, join};
 use finding::ask::{Answer, Done, Find, Inside, MOST, Row};
 use finding::class::Class;
 use finding::lines::{Line, Sought as SoughtInside, Wanted};
 use finding::order::Why;
 use finding::question::Question;
-use finding::walk::{Inside as ReadsInside, walk};
+use finding::walk::{self, Inside as ReadsInside, say_rows};
 
 use crate::inside::{ForWalk, Reads};
 use crate::rules::{Enters, Rules};
@@ -26,9 +25,6 @@ use crate::store::{Id, Result, Store};
 /// How many files are read again at the most to see whether words in quotes
 /// follow each other in them.
 const PROVED_MOST: usize = 500;
-
-/// How often it is said how far a walk is.
-const SAYS_EVERY: Duration = Duration::from_millis(100);
 
 /// Where the answers go. It breaks once nobody waits for them any more.
 pub type Say<'a> = dyn FnMut(Answer) -> ControlFlow<()> + 'a;
@@ -144,7 +140,8 @@ impl Asker<'_> {
             }
         }
         for folder in unknown {
-            if self.walk(&folder, find, now, &mut done, say).is_break() {
+            let inside = &mut ForWalk(self.reads);
+            if walk::answer(&folder, find, now, inside, &mut done, say).is_break() {
                 break;
             }
         }
@@ -237,48 +234,6 @@ impl Asker<'_> {
         wanted.held(&text).is_some_and(|held| held & missing == missing)
     }
 
-    fn walk(
-        &self,
-        folder: &str,
-        find: &Find,
-        now: i64,
-        done: &mut Done,
-        say: &mut Say<'_>,
-    ) -> ControlFlow<()> {
-        done.walked.push(folder.to_owned());
-        let mut said = Instant::now();
-        let mut inside = ForWalk(self.reads);
-        let inside: Option<&mut dyn ReadsInside> =
-            if find.inside == Inside::All { Some(&mut inside) } else { None };
-        let mut left = u64::from(find.most);
-        let mut found = 0;
-        let mut ends = ControlFlow::Continue(());
-        let near = walk(folder, &find.question, now, inside, &mut |step| {
-            found += step.rows.len() as u64;
-            let mut rows = step.rows;
-            rows.truncate(usize::try_from(left).unwrap_or(usize::MAX));
-            left -= rows.len() as u64;
-            if !rows.is_empty() || said.elapsed() >= SAYS_EVERY {
-                said = Instant::now();
-                ends = say_rows(rows, say);
-                if ends.is_continue() {
-                    ends = say(Answer::Looking { folder: folder.to_owned(), seen: step.seen });
-                }
-            }
-            ends
-        });
-        done.found += found;
-        ends?;
-        // A folder that cannot be read has nothing to find in it.
-        let mut near = near.unwrap_or_default();
-        if done.found > 0 {
-            // What fits was found elsewhere.
-            near.clear();
-        }
-        done.found += near.len() as u64;
-        say_rows(near, say)
-    }
-
     /// The line of the file at `path` that has the `wanted` words.
     #[must_use]
     pub fn line(&self, wanted: &Wanted, path: &Path) -> Option<Line> {
@@ -286,11 +241,6 @@ impl Asker<'_> {
         let text = ReadsInside::text(&mut ForWalk(self.reads), path, name)?;
         wanted.line(&text)
     }
-}
-
-/// Says `rows`, in as many answers as they need.
-fn say_rows(rows: Vec<Row>, say: &mut Say<'_>) -> ControlFlow<()> {
-    lines::grouped(rows, Row::bytes).into_iter().try_for_each(|rows| say(Answer::Found(rows)))
 }
 
 /// Makes the rows of things that were found.

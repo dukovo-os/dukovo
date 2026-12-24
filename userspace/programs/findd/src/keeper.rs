@@ -28,11 +28,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use finding::ask::{Does, Status, Waits};
+use finding::text::{TEXT_MOST, open};
 use sysapi::poll::{PollFd, poll_until};
 use sysapi::process::{Policy, set_policy};
 
 use crate::bell::Told;
-use crate::inside::{Read, TEXT_MOST, open, words};
+use crate::inside::{Read, words};
 use crate::power::Power;
 use crate::report::report;
 use crate::rules::{Enters, Rules};

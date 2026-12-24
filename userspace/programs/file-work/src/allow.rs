@@ -52,6 +52,19 @@ pub fn folder(uid: u32) -> String {
     format!("/system/live/authd/files/{uid}")
 }
 
+/// The folder of the folders in which the services of files keep what can be
+/// made again, [`state`].
+pub const STATE: &str = "/system/state/files";
+
+/// The folder of the account `uid` for what the services of its files keep
+/// and can make again: the index of findd(8) and small pictures. authd makes
+/// it, for that account alone, at the sign-in, and takes it away with the
+/// account. It is in no app's view and in no snapshot.
+#[must_use]
+pub fn state(uid: u32) -> String {
+    format!("{STATE}/{uid}")
+}
+
 /// A socket by which programs of a person reach their docd. authd makes them
 /// all, starts docd at the first connection to any, and gives them all to
 /// docd when it asks to [`Asked::Serve`]. Which one a program came by says
@@ -64,11 +77,14 @@ pub enum Socket {
     /// For confined apps, the only one in their view. It is in a folder of
     /// its own, which the runner attaches there.
     Apps,
+    /// For the person's programs that are in no sandbox and look for files.
+    /// docd starts findd(8) and gives it this one.
+    Find,
 }
 
 impl Socket {
     /// Every socket, in the order in which docd gets them.
-    pub const ALL: [Socket; 2] = [Socket::Files, Socket::Apps];
+    pub const ALL: [Socket; 3] = [Socket::Files, Socket::Apps, Socket::Find];
 
     /// Its path for the account `uid`.
     #[must_use]
@@ -76,6 +92,7 @@ impl Socket {
         let folder = folder(uid);
         match self {
             Socket::Files => crate::join(&folder, "files"),
+            Socket::Find => crate::join(&folder, "find"),
             Socket::Apps => crate::join(&apps_folder(uid), "files"),
         }
     }

@@ -11,6 +11,7 @@
 pub mod authd;
 pub mod bundled;
 pub mod desk;
+pub mod finder;
 pub mod history;
 pub mod jobs;
 pub mod outbox;

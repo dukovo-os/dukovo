@@ -14,11 +14,11 @@ use std::fs::{self, DirEntry, Metadata};
 use std::io;
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use file_work::join;
+use file_work::{join, lines};
 
-use crate::ask::Row;
+use crate::ask::{Answer, Done, Find, Inside as ReadsInside, Row};
 use crate::class::Class;
 use crate::lines::Wanted;
 use crate::names::Names;
@@ -99,6 +99,58 @@ pub fn walk<'a>(
             }
         };
     }
+}
+
+/// How often it is said how far a walk is.
+const SAYS_EVERY: Duration = Duration::from_millis(100);
+
+/// Answers `find` for one `folder` that is in no index, by a [`walk`]
+/// through it, and counts in `done` what it found. `say` breaks once nobody
+/// waits for the answers any more.
+pub fn answer(
+    folder: &str,
+    find: &Find,
+    now: i64,
+    inside: &mut dyn Inside,
+    done: &mut Done,
+    say: &mut dyn FnMut(Answer) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    done.walked.push(folder.to_owned());
+    let reads = find.inside == ReadsInside::All;
+    let inside: Option<&mut dyn Inside> = if reads { Some(inside) } else { None };
+    let (mut left, mut found) = (find.most as usize, 0);
+    let mut said = Instant::now();
+    let mut ends = ControlFlow::Continue(());
+    let near = walk(folder, &find.question, now, inside, &mut |step| {
+        found += step.rows.len() as u64;
+        let mut rows = step.rows;
+        rows.truncate(left);
+        left -= rows.len();
+        if !rows.is_empty() || said.elapsed() >= SAYS_EVERY {
+            said = Instant::now();
+            ends = say_rows(rows, say);
+            if ends.is_continue() {
+                ends = say(Answer::Looking { folder: folder.to_owned(), seen: step.seen });
+            }
+        }
+        ends
+    });
+    done.found += found;
+    ends?;
+    // What nearly fits is of use only where nothing does.
+    match near {
+        Ok(near) if done.found == 0 => {
+            done.found += near.len() as u64;
+            say_rows(near, say)
+        }
+        // A folder that cannot be read has nothing to find in it.
+        _ => ControlFlow::Continue(()),
+    }
+}
+
+/// Says `rows`, in as many answers as they need.
+pub fn say_rows(rows: Vec<Row>, say: &mut dyn FnMut(Answer) -> ControlFlow<()>) -> ControlFlow<()> {
+    lines::grouped(rows, Row::bytes).into_iter().try_for_each(|rows| say(Answer::Found(rows)))
 }
 
 struct Walk<'a> {

@@ -92,6 +92,7 @@ use accounts::request::{
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
 use accounts::{DISABLED, Group, Password, Table, User, shown};
+use file_work::allow;
 use radix_abi::names;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::{self, Caught};
@@ -3257,11 +3258,11 @@ impl Authd {
         guest::forget_notifications(user.uid);
         console::removed(name);
         self.console.account_gone(name);
-        // Its own /tmp goes with it (ADR 0255), and its apps', and what it
-        // allowed AI clients; its sign-in records stay, root's to read.
+        // Its own /tmp goes with it (ADR 0255), and its apps', what it
+        // allowed AI clients, and the index of its files; its sign-in records stay, root's to read.
         // What its apps keep (ADR 1099) goes as its home does, by
         // `user remove`.
-        for place in [signin::TMP, signin::APPS_TMP, ai_store::FOLDER] {
+        for place in [signin::TMP, signin::APPS_TMP, ai_store::FOLDER, allow::STATE] {
             let folder = format!("{place}/{}", user.uid);
             if let Err(err) = fs::remove_dir_all(&folder)
                 && err.kind() != io::ErrorKind::NotFound
@@ -4715,6 +4716,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let dir = Path::new(accounts::SOCKET).parent().unwrap_or(Path::new("/"));
     own_dir(&dir.to_string_lossy(), 0o755)?;
     own_dir(file_service::FOLDER, 0o755)?;
+    // Each account goes through it to its own folder there.
+    own_dir(allow::STATE, 0o711)?;
     record_boot();
     let _ = fs::remove_file(accounts::SOCKET);
     let listener =

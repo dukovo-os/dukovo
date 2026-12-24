@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use docd::authd::Authd;
 use docd::bundled::Bundled;
+use docd::finder::findd;
 use docd::outside::{Apps, Given, Outside};
 use docd::process::file_job;
 use docd::report::{report, report_faults};
@@ -62,6 +63,7 @@ fn given() -> io::Result<Given> {
             Ok((process, net::peer_user(stream)?))
         },
         apps: Apps { keep: lineage::keep, name: Box::new(name) },
+        finds: findd,
     })
 }
 

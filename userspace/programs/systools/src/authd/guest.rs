@@ -43,6 +43,7 @@ use accounts::request::{self, Answer, Request};
 use accounts::screens::{Ended, ScreenEvent};
 use accounts::signins;
 use accounts::{Group, Password, Table, User, guest};
+use file_work::allow;
 use radix_abi::process::LoginKind;
 use radix_abi::resource_domain;
 
@@ -234,7 +235,8 @@ pub(super) enum Step {
     /// [`WIPING`].
     MoveData(String),
     /// Start the child that deletes what waits in [`WIPING`], and the
-    /// last number's `/tmp`, runtime folder and [`ai_store`].
+    /// last number's `/tmp`, runtime folder, [`ai_store`] and
+    /// [`allow::state`].
     Erase,
     /// Drop the keyring held in memory for the last number, and any
     /// file of it.
@@ -624,7 +626,8 @@ fn start_eraser(numbers: &[u32]) -> io::Result<i32> {
 
 /// What `authd --erase` deletes for `numbers`, with `waiting`, the
 /// folders in [`WIPING`]: those, and each number's `/tmp` and runtime
-/// folder, what it allowed AI clients, and what an app that started as the
+/// folder, what it allowed AI clients, what the services of its files kept,
+/// and what an app that started as the
 /// session ended may have been given a folder for since. Only a number of
 /// the guests' block is taken, and nothing of a number in `running`, whose
 /// processes run on (a session from before authd started again is taken
@@ -642,14 +645,15 @@ fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32
         paths.push(format!("{}/{number}", signin::APPS_TMP));
         paths.push(format!("{}/{number}", signin::RUN));
         paths.push(format!("{}/{number}", ai_store::FOLDER));
+        paths.push(allow::state(*number));
         paths.push(format!("{}/{number}", accounts::APP_DATA));
     }
     paths
 }
 
 /// `authd --erase [NUMBER...]`: deletes what waits in [`WIPING`], and
-/// the `/tmp`, runtime folder and [`ai_store`] of each guest's NUMBER, as
-/// authd's child, so that authd itself never waits for it.
+/// the `/tmp`, runtime folder, [`ai_store`] and [`allow::state`] of each
+/// guest's NUMBER, as authd's child, so that authd itself never waits for it.
 pub(super) fn erase(args: &mut Args) -> Result<i32, Fail> {
     let mut numbers = Vec::new();
     while let Some(arg) = args.next()? {
@@ -1238,6 +1242,7 @@ pub(super) mod tests {
                 "/system/live/bundled/tmp/59001",
                 "/system/live/authd/run/59001",
                 "/system/state/actionsd/59001",
+                "/system/state/files/59001",
                 "/users/.app-data/59001",
             ]
         );

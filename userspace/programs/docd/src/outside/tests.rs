@@ -83,6 +83,7 @@ impl Computer {
             start: Box::new(job_on_a_thread),
             peer: |stream| Ok((7, net::peer_user(stream)?)),
             apps: Apps { keep: |_| Ok(()), name: Box::new(|_| Ok(None)) },
+            finds: |_| Err(io::ErrorKind::NotFound.into()),
         };
         self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
     }
@@ -168,7 +169,7 @@ fn play_authd(
         let Ok(Request::Files { ref asked, .. }) = Request::decode(&bytes[..len]) else { panic!() };
         match serde_json::from_str(asked).unwrap() {
             AskedOfAuthd::Serve => {
-                let listeners = ["files", "apps"].map(|name| {
+                let listeners = ["files", "apps", "find"].map(|name| {
                     let _ = fs::remove_file(folder.join(name));
                     UnixListener::bind(folder.join(name)).unwrap()
                 });

@@ -37,6 +37,7 @@ use sysapi::poll::{PollFd, poll};
 
 use crate::authd::{AsRoot, Authd, Line};
 use crate::desk::Conn;
+use crate::finder::{self, Starts};
 use crate::jobs::Order;
 use crate::outbox::Outbox;
 use crate::process::{Process, Processes, Start, attend, thread};
@@ -83,6 +84,8 @@ pub struct Given {
     pub peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
     /// How apps are told apart.
     pub apps: Apps,
+    /// Starts the process that finds files.
+    pub finds: Starts,
 }
 
 /// How the apps that connect are told apart.
@@ -134,6 +137,7 @@ pub struct Outside {
     authd: Authd,
     peer: fn(&UnixStream) -> io::Result<(u32, u32)>,
     apps: Arc<Apps>,
+    finds: Starts,
     events: Receiver<Event>,
     /// For the threads.
     to: SyncSender<Event>,
@@ -177,7 +181,7 @@ impl Outside {
     ///
     /// Why it cannot go on.
     pub fn new(given: Given) -> io::Result<Outside> {
-        let Given { person, state, trash, authd, start, peer, apps } = given;
+        let Given { person, state, trash, authd, start, peer, apps, finds } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
         let (records, cut_off) = match opened(&state.join("jobs")) {
             Ok((records, cut_off)) => (Some(records), cut_off),
@@ -205,6 +209,7 @@ impl Outside {
             authd,
             peer,
             apps: Arc::new(apps),
+            finds,
             events,
             to,
             heard: VecDeque::new(),
@@ -336,7 +341,7 @@ impl Outside {
         let mut serves = Vec::new();
         for (socket, listener) in listeners {
             let (here, there) = UnixStream::pair()?;
-            let (to, apps) = (self.to.clone(), self.apps.clone());
+            let (to, apps, finds) = (self.to.clone(), self.apps.clone(), self.finds);
             thread("socket", move || match socket {
                 Socket::Files => accept(&listener, &there, &to, |_| None),
                 Socket::Apps => {
@@ -344,6 +349,11 @@ impl Outside {
                         report(&format!("no app can be told from another: {why}"));
                     }
                     accept(&listener, &there, &to, |stream| Some(named(&apps, stream)));
+                }
+                Socket::Find => {
+                    if let Err(why) = finder::keep(&listener, &there, finds) {
+                        report(&format!("files are found without an index: {why}"));
+                    }
                 }
             })?;
             serves.push(here);

@@ -32,7 +32,7 @@ use file_work::allow::{self, Asked, END_SECONDS, Refused, Running, Socket, Told}
 use file_work::lines;
 use radix_abi::process::LoginKind;
 
-use super::{Authd, Files, Peer, guest, runs, screens};
+use super::{Authd, Files, Peer, ai_store, guest, runs, screens};
 use crate::proc::{self, Process};
 use crate::{signin, util};
 
@@ -347,6 +347,11 @@ impl Authd {
         if !user.is_person() || rescue::is_rescue() || self.file_services.of.contains_key(&user.uid)
         {
             return;
+        }
+        if let Err(err) = ai_store::make_own(Path::new(allow::STATE), user) {
+            // Their files are found without an index, only slower.
+            let folder = allow::state(user.uid);
+            eprintln!("authd: cannot make {folder}: {}", util::strip_os_error(&err));
         }
         match bind(user) {
             Ok(listeners) => {

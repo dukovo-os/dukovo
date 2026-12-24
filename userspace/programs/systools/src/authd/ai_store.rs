@@ -46,6 +46,12 @@ fn make_in(folder: &Path, user: &User) -> io::Result<String> {
     make(folder)?;
     // As it is for whoever made it before: root's alone.
     fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    make_own(folder, user)
+}
+
+/// Makes the folder of `user`'s in `folder`, which is there and root's, for
+/// them alone, when it is missing: its path.
+pub(super) fn make_own(folder: &Path, user: &User) -> io::Result<String> {
     let own = folder.join(user.uid.to_string());
     if make(&own)? {
         std::os::unix::fs::chown(&own, Some(user.uid), Some(user.gid))?;
