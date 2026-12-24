@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 use std::{io, iter, thread};
@@ -876,13 +876,13 @@ impl Desk {
         let at = usize::try_from(place).ok().and_then(|place| place.checked_sub(1));
         let own = at.and_then(|at| self.windows.keys().own().get(at)?.clone());
         if let Some(own) = own {
-            self.start_app(&own.launcher, own.task, How::Person, "", cx);
+            self.start_app(&own.launcher, own.task, None, How::Person, "", cx);
         }
     }
 
     fn press(&mut self, button: &Button, how: Press, cx: &mut ModelCx<Desk>) {
         match taskbar::press(button, how) {
-            Deed::Start { app, how } => self.start_app(&app, None, how, "", cx),
+            Deed::Start { app, how } => self.start_app(&app, None, None, how, "", cx),
             Deed::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             Deed::Minimize(window) => cx.ask_shell(ShellRequest::Minimize(window)),
             Deed::Nothing => {}
@@ -893,6 +893,8 @@ impl Desk {
         &mut self,
         app: &str,
         task: Option<String>,
+        // The window server takes it in Phase 26's own version.
+        _folder: Option<PathBuf>,
         how: How,
         typed: &str,
         cx: &mut ModelCx<Desk>,
@@ -914,7 +916,7 @@ impl Desk {
     fn act(&mut self, action: Action, cx: &mut ModelCx<Desk>) {
         let done = match action {
             Action::Start { app, task, how } => {
-                self.start_app(&app, task, how, "", cx);
+                self.start_app(&app, task, None, how, "", cx);
                 Ok(())
             }
             Action::Pin(pins, id) => self.preferences.pin(pins, &id),
@@ -944,8 +946,8 @@ impl Desk {
             }
             Action::Session(ask) => self.ask(ask, cx),
             Action::Files(opens) => {
-                let (task, _) = opens.start();
-                self.start_app(ATLAS, task, How::Person, "", cx);
+                let (task, folder) = opens.start();
+                self.start_app(ATLAS, task, folder, How::Person, "", cx);
                 Ok(())
             }
             Action::Startup(id, on) => self.preferences.start_at_sign_in(&id, on),
@@ -954,7 +956,7 @@ impl Desk {
                 Ok(())
             }
             Action::Settings(page) => {
-                self.start_app("settings", Some(page), How::Person, "", cx);
+                self.start_app("settings", Some(page), None, How::Person, "", cx);
                 Ok(())
             }
             // The panels open what shows these, and copy.
@@ -1344,7 +1346,7 @@ impl Model for Desk {
                 }
             }
             DeskCommand::Open { app, task, how, typed } => {
-                self.start_app(&app, task, how, &typed, cx);
+                self.start_app(&app, task, None, how, &typed, cx);
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             DeskCommand::Do(action) => self.act(action, cx),
