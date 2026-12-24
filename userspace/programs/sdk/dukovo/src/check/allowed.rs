@@ -19,6 +19,9 @@ pub(super) struct Allowed {
     pub(super) line: usize,
     /// The lines of the function, with its attributes.
     pub(super) of: RangeInclusive<usize>,
+    /// A `cfg` stands on the function or around it, so that the previews may
+    /// be built without it.
+    pub(super) is_under_cfg: bool,
 }
 
 /// What a Rust file says of its previews.
@@ -36,8 +39,15 @@ pub(super) fn marks(text: &str) -> Marks {
     let mut marks = Marks::default();
     // Reading a whole file by its tokens takes far longer than this.
     if text.contains("preview") || text.contains("allow") {
-        read(text.parse().unwrap_or_default(), &mut marks);
+        // Kept in a list and not in calls, so that no depth of brackets in a
+        // file takes all of the stack.
+        let mut pending = vec![(text.parse().unwrap_or_default(), false)];
+        while let Some((tokens, is_under_cfg)) = pending.pop() {
+            read(tokens, is_under_cfg, &mut marks, &mut pending);
+        }
         marks.allowed.sort_by_key(|allowed| allowed.line);
+        // The reader keeps each text for the lines of its tokens.
+        proc_macro2::extra::invalidate_current_thread_spans();
     }
     marks
 }
@@ -49,11 +59,19 @@ struct Above {
     first: Option<usize>,
     /// The rules it lets through, each with its line.
     rules: Vec<(String, usize)>,
+    /// One is a `cfg`.
+    has_cfg: bool,
 }
 
-fn read(tokens: TokenStream, marks: &mut Marks) {
+/// Reads the marks in `tokens` but for those inside its brackets, which it
+/// adds to `pending`, each with whether a `cfg` stands around them.
+fn read(
+    tokens: TokenStream,
+    is_under_cfg: bool,
+    marks: &mut Marks,
+    pending: &mut Vec<(TokenStream, bool)>,
+) {
     let mut above = Above::default();
-    let mut before = None;
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         match &token {
@@ -65,6 +83,7 @@ fn read(tokens: TokenStream, marks: &mut Marks) {
                     match attribute(group.stream()) {
                         Attribute::Allows(rule) => above.rules.push((rule, line)),
                         Attribute::Preview => marks.previews = true,
+                        Attribute::Cfg => above.has_cfg = true,
                         Attribute::Other => {}
                     }
                 }
@@ -72,27 +91,29 @@ fn read(tokens: TokenStream, marks: &mut Marks) {
             // It had no body.
             TokenTree::Punct(end) if end.as_char() == ';' => above = Above::default(),
             TokenTree::Group(group) => {
-                if group.delimiter() == Delimiter::Brace && !is_of_a_type(before.as_ref()) {
-                    let Above { first, rules } = std::mem::take(&mut above);
+                let is_under_cfg = is_under_cfg || above.has_cfg;
+                if group.delimiter() == Delimiter::Brace && !is_in_a_type(tokens.peek()) {
+                    let Above { first, rules, .. } = std::mem::take(&mut above);
                     let end = group.span_close().end().line;
                     marks.allowed.extend(rules.into_iter().map(|(rule, line)| Allowed {
                         rule,
                         line,
                         of: first.unwrap_or(line)..=end,
+                        is_under_cfg,
                     }));
                 }
-                read(group.stream(), marks);
+                pending.push((group.stream(), is_under_cfg));
             }
             _ => {}
         }
-        before = Some(token);
     }
 }
 
-/// Whether braces after `before` are a number in a type, as in `[u8; N]`'s
-/// `Few<{ N + 1 }>`, and no body.
-fn is_of_a_type(before: Option<&TokenTree>) -> bool {
-    matches!(before, Some(TokenTree::Punct(sign)) if matches!(sign.as_char(), '<' | ',' | '='))
+/// Whether braces before `next` are a number in a type, as in `Few<{ N + 1
+/// }>`, and no body. What is before them does not tell: a `where` often ends
+/// in a comma.
+fn is_in_a_type(next: Option<&TokenTree>) -> bool {
+    matches!(next, Some(TokenTree::Punct(sign)) if matches!(sign.as_char(), '>' | ','))
 }
 
 enum Attribute {
@@ -100,6 +121,9 @@ enum Attribute {
     Allows(String),
     /// `dukui::preview`, by whatever name its module is known.
     Preview,
+    /// A `cfg` that is not always so where the previews are built, as
+    /// `cfg(test)` is.
+    Cfg,
     Other,
 }
 
@@ -122,6 +146,7 @@ fn attribute(tokens: TokenStream) -> Attribute {
         (Some("preview"), _) => Attribute::Preview,
         // One alone is Rust's own.
         (Some("allow"), Some(given)) if path.len() > 1 => Attribute::Allows(rule(given)),
+        (Some("cfg"), Some(given)) if given.to_string() != "test" => Attribute::Cfg,
         _ => Attribute::Other,
     }
 }
@@ -171,6 +196,52 @@ impl Editor {
         let wanted = [("contrast", 5, 3..=13), ("cut-words", 6, 3..=13), ("overlap", 18, 18..=20)];
         assert_eq!(allowed(text), wanted.map(|(rule, line, of)| (rule.to_string(), line, of)));
         assert!(!marks(text).previews);
+    }
+
+    #[test]
+    fn a_body_is_known_after_a_where_that_ends_in_a_comma() {
+        let text = "#[dukui::allow(contrast, reason = \"the logo\")]
+fn logo<T, const N: usize>(name: T) -> Few<{ N + 1 }, T>
+where
+    T: Into<Text>,
+{
+    few(name)
+}
+
+fn plain() {}
+";
+        assert_eq!(allowed(text), [("contrast".to_string(), 1, 1..=7)]);
+    }
+
+    #[test]
+    fn a_function_that_the_previews_may_lack_is_known() {
+        let allows = "#[dukui::allow(overlap, reason = \"a badge\")] fn a() {}";
+        for (text, is_under_cfg) in [
+            (allows.to_string(), false),
+            (format!("#[cfg(target_os = \"radix\")]\n{allows}"), true),
+            (format!("#[cfg(not(test))]\nmod b {{ impl C {{ {allows} }} }}"), true),
+            (format!("#[cfg(test)]\nmod b {{ {allows} }}"), false),
+            (format!("#[cfg(unix)]\nfn b() {{}}\n{allows}"), false),
+        ] {
+            let found: Vec<_> = marks(&text).allowed.iter().map(|a| a.is_under_cfg).collect();
+            assert_eq!(found, [is_under_cfg], "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_are_those_of_the_compiler_whatever_ends_them_and_stands_in_them() {
+        let text = "// ä\u{2028}ö\r\nconst A: &str = \"é\r\n\t\";\r\n\t#[dukui::allow(names, reason = \
+                    \"日本\")]\r\n\tfn a() {\r\n\t}\r\n";
+        assert_eq!(allowed(text), [("names".to_string(), 4, 4..=6)]);
+        assert_eq!(text.lines().nth(3).map(|line| line.contains("allow")), Some(true));
+    }
+
+    #[test]
+    fn brackets_within_brackets_take_no_stack() {
+        let depth = 200_000;
+        let inside = "#[dukui::preview] fn a() {}";
+        let text = format!("{}{inside}{}", "{".repeat(depth), "}".repeat(depth));
+        assert!(marks(&text).previews);
     }
 
     #[test]

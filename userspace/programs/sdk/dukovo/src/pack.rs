@@ -198,8 +198,8 @@ impl Built {
 }
 
 /// Checks the app at hand, builds it with `profile` and makes its bundle's
-/// folder, in `target/dukovo/` as `purpose` names it. Its manifest is also written to
-/// `target/dukovo/manifest.json`, for the developer to read.
+/// folder, in `target/dukovo/` as `purpose` names it. Its manifest is also
+/// written to `target/dukovo/manifest.json`, for the developer to read.
 ///
 /// # Errors
 ///
@@ -369,11 +369,13 @@ pub fn metadata(cargo: &mut std::process::Command) -> Result<Value> {
 fn pack(env: &Env, given: &Given) -> Result<()> {
     let staged = stage_app(env, Profile::Release, For::Pack)?;
     let (id, version) = (&staged.project.bundle.id, staged.project.version()?);
+    let openings = staged.openings;
     let weight = Weight {
         version: version.to_string(),
         parts: Weight::of_bundle(&staged.folder)?,
-        computer: check::computer(env)?,
-        openings: staged.openings,
+        // An app without previews has no times that are of a computer.
+        computer: if openings.is_empty() { String::new() } else { check::computer(env)? },
+        openings,
     };
     if let Some(last) = Weight::last(&staged.builds, id) {
         let mut heavier: Vec<_> = check::grown(&last, &weight.parts, true).into_iter().collect();
