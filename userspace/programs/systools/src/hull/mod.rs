@@ -37,6 +37,7 @@ mod cli;
 mod commands;
 mod config;
 mod cpuset;
+mod ending;
 mod exec;
 mod features;
 mod flaws;

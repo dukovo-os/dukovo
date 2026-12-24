@@ -36,7 +36,8 @@
 }
 @container (max-width: 51.4rem) {
   .al .btn, .al input:not([type="checkbox"], [type="radio"]), .al select, .al summary, .al .check, .al-item a { min-height: 3.143rem; }
-  .al summary, .al .check, .al-item a { display: flex; align-items: center; }
+  .al .check, .al-item a { display: flex; align-items: center; }
+  .al summary { padding: .9rem 0; }
   .al-item { flex-wrap: wrap; }
   .al-item > .btns { flex: 1 1 100%; justify-content: stretch; }
   .al-item > .btns .btn { flex: 1; }

@@ -18,12 +18,16 @@
 //! checkpoint goes to a file in her checkpoints folder and is restored under
 //! a new name, a checkpoints folder owned by root is refused (CTR-111), and
 //! so are copies of the file whose dumps ask for a mount of /system, a hook
-//! or another secret.
+//! or another secret. A restore that a signal stops leaves nothing in the
+//! work folder.
 //!
 //! The second, through elevate, does the reads and changes on root's store,
 //! shows that a root container whose bound folder was swapped for a link to
 //! /system/settings is refused at its next start, and adds, starts, reads and
-//! removes a service made by `service add --container`.
+//! removes a service made by `service add --container`, which does not start
+//! once it is removed. A service with a folder in a home folder is refused as
+//! it is asked for, and one with a folder of alice's in /shared starts, and is
+//! refused at its next start once the folder is a link to /system/settings.
 //!
 //! Every command runs under `timeout`, so that a hang fails by its step's
 //! name. Each check says what it measured on the serial log, `containers-cli:
@@ -39,7 +43,7 @@ const ROOT_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-cli",
-    about: "containers lists, inspects, measures, logs, follows, starts, stops, pauses, renames and removes a person's containers and, through elevate, root's, with JSON answers, changed false for a change that changes nothing, CTR IDs on errors, environment values left out of inspect, secrets from standard input byte for byte and none left by a failed run, checkpoints to and from the caller's checkpoints folder, a folder of another owner and crafted archives refused, a secret kept while a restored copy has it, a root bind swapped for a link refused at the next start, a person's and a root container, each with a volume, through a checkpoint file, and a service that service add --container writes, service starts and service remove takes away (ADRs 1152 and 1156)",
+    about: "containers lists, inspects, measures, logs, follows, starts, stops, pauses, renames and removes a person's containers and, through elevate, root's, with JSON answers, changed false for a change that changes nothing, CTR IDs on errors, environment values left out of inspect, secrets from standard input byte for byte and none left by a failed run, checkpoints to and from the caller's checkpoints folder, a folder of another owner and crafted archives refused, a secret kept while a restored copy has it, a root bind swapped for a link refused at the next start, a person's and a root container, each with a volume, through a checkpoint file, and a service that service add --container writes, service starts and service remove takes away for good, one with a folder in a home folder refused as it is asked for, and one whose folder was swapped for a link refused at its next start (ADRs 1152 and 1156)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -425,12 +429,36 @@ ask ck-restart containers restart cck2 --json
 did ck-restart
 run ck-secret podman exec cck2 printenv KEEP
 check ck-secret-kept '^kept$' "$out/ck-secret.out"
+# The first digits of an ID name no container, where Podman takes them.
+run id-short sh -c 'containers stop "$(podman inspect --format "{{.Id}}" cck2 | cut -c1-3)" --json'
+refuses id-short-refused CTR-103
+run id-start sh -c 'containers inspect "$(podman inspect --format "{{.Id}}" cck2 | cut -c1-12)" --json'
+exits id-start 0
 ask ck-remove2 containers remove cck2 --force --json
 did ck-remove2
 run ck-secrets podman secret ls --format '{{.Name}}'
 lacks ck-secret-gone '^cck-KEEP$' "$out/ck-secrets.out"
 run craft-clean podman secret rm other
 exits craft-clean 0
+
+# A restore that a signal stops while it copies the file, as the stop of a
+# task in the web console does, takes its copy away.
+seconds=300
+spec="{\"image\": \"$alpine\", \"name\": \"cbig\", \"command\": [\"sh\", \"-c\", \"trap exit TERM; head -c 200000000 /dev/urandom > /big; touch /written; while :; do sleep 1; done\"]}"
+ask stop-run containers run --spec "$spec" --json
+did stop-run
+waits stop-written 300 podman exec cbig test -e /written
+ask stop-file containers checkpoint cbig --to-file --json
+exits stop-file 0
+file=$(jq -r .file "$out/stop-file.json")
+work="$HOME/checkpoints/.work"
+run stop-restore sh -c 'containers restore --from-file "$1" --name cbig2 & for n in $(seq 1 200); do [ -n "$(ls -A "$2")" ] && break; sleep 0.05; done; kill -TERM $!; wait $!' sh "$file" "$work"
+exits stop-restore 1
+check stop-words 'stopped by a signal' "$out/stop-restore.out"
+equals stop-work-empty '' "$(ls -A "$work" 2>&1)"
+run stop-clean podman rm -f -t 2 cbig
+exits stop-clean 0
+rm -f "$file"
 
 round own '' "$HOME/checkpoints"
 "#;
@@ -509,6 +537,63 @@ run web-state-kept elevate test -d /system/state/services/web
 exits web-state-kept 0
 run web-port-closed curl -s -m 5 http://127.0.0.1:8082/
 if [ "$code" != 0 ]; then pass web-stopped "exit $code"; else fail web-stopped "the port still answers"; fi
+# Nothing starts a service whose file is gone, which Spark knew.
+run web-start-gone elevate service web start
+if [ "$code" != 0 ]; then pass web-not-started "exit $code"; else fail web-not-started "a removed service started"; fi
+check web-gone-words 'no service is called web' "$out/web-start-gone.out"
+
+# A service reaches nothing in a home folder, so one is refused as it is
+# asked for.
+mkdir -p "$HOME/site"
+spec="{\"image\": \"$nginx\", \"ports\": [{\"host\": 8082, \"container\": 80, \"protocol\": \"tcp\"}], \"folders\": [{\"source\": \"$HOME/site\", \"target\": \"/usr/share/nginx/html\", \"read_only\": true}]}"
+run home-dry elevate service add web --container --spec "$spec" --dry-run --json
+refuses home-refused CTR-110
+check home-named "$HOME lets only" "$out/home-dry.out"
+rmdir "$HOME/site"
+
+# A service with a folder of alice's, in the image it left, starts, and is
+# refused at its next start once the folder is a link to /system/settings.
+me=$(id -un)
+run folder-top elevate mkdir -p /shared/csite
+exits folder-top 0
+run folder-owner elevate chown "$me" /shared/csite
+exits folder-owner 0
+mkdir -p /shared/csite/html
+echo from-alice > /shared/csite/html/index.html
+spec="{\"image\": \"$nginx\", \"ports\": [{\"host\": 8082, \"container\": 80, \"protocol\": \"tcp\"}], \"folders\": [{\"source\": \"/shared/csite/html\", \"target\": \"/usr/share/nginx/html\", \"read_only\": true}]}"
+ask folder-add elevate service add web --container --spec "$spec" --json
+did folder-add
+run folder-file elevate cat "$file"
+check folder-asker "^asker = \"$me\"\$" "$out/folder-file.out"
+seconds=300
+run folder-start elevate service web start
+exits folder-start 0
+waits folder-fetch 600 curl -s -m 5 http://127.0.0.1:8082/
+check folder-page '^from-alice$' "$out/folder-fetch.out"
+run folder-stop elevate service web stop
+exits folder-stop 0
+mv /shared/csite/html /shared/csite/html.real
+ln -s /system/settings /shared/csite/html
+run folder-swapped elevate service web start
+if [ "$code" != 0 ]; then pass folder-refused "exit $code"; else fail folder-refused "the service started over the link"; fi
+check folder-named '/shared/csite/html is a symbolic link' "$out/folder-swapped.out"
+rm /shared/csite/html
+mv /shared/csite/html.real /shared/csite/html
+run folder-back elevate service web start
+exits folder-back 0
+ask folder-remove elevate service remove web --forget --json
+did folder-remove
+run folder-clean elevate rm -rf /shared/csite
+exits folder-clean 0
+
+# A network is named by its whole name: Podman would take the first digits
+# of its ID for it.
+seconds=60
+ask net-ids elevate containers networks --json
+exits net-ids 0
+short=$(jq -r '.[] | select(.name == "podman") | .id[0:2]' "$out/net-ids.json")
+run net-short elevate containers network remove "$short" --json
+refuses net-short-refused CTR-103
 "#;
 
 /// Writes the case's two scripts into `staged`, the folder of the disk of

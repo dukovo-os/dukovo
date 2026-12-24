@@ -16,6 +16,17 @@
 //! and macOS hosts. Apps reach its types through `dukui`.
 #![forbid(unsafe_code)]
 
+/// Runs a statement in measuring builds alone, so that no other build pays
+/// for a count.
+macro_rules! measure {
+    ($counted:expr) => {
+        #[cfg(feature = "measure")]
+        {
+            $counted;
+        }
+    };
+}
+
 pub mod color;
 pub mod compose;
 pub mod damage;
@@ -29,8 +40,11 @@ pub mod gradient;
 pub mod icon;
 pub mod image;
 pub mod layer;
+#[cfg(feature = "measure")]
+pub mod measure;
 pub mod motion;
 pub mod painter;
 pub mod scene;
 pub mod stroke;
 pub mod tiles;
+pub mod tuning;

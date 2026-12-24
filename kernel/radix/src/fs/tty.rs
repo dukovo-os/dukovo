@@ -45,6 +45,14 @@
 //! goes, and the terminal hangs up as when a master goes
 //! ([`Tty::line_gone`]).
 //!
+//! A terminal has an owner and a mode, as Linux's devpts gives its nodes
+//! (ADR 0066): a pseudo-terminal is its maker's, mode 0600, so that nobody
+//! else opens it by its name and reads what is typed there. Either side
+//! changes them, and a program that made it for someone else, as sshd(8)
+//! does for who signs in, has it given to them. A PC's own serial ports
+//! and a virtio console's are root's until someone signs in there; a port
+//! on USB is for whoever plugged it in, anyone's.
+//!
 //! Lock order: a terminal's state, then the process tree. Signals are sent
 //! with neither held.
 
@@ -63,8 +71,11 @@ use radix_mm::Kmalloc;
 use radix_sync::Mutex;
 use radix_tty::numbers::{self, Place};
 use radix_tty::{Ldisc, Received, Ring, Settings, TERMIOS_SIZE, termios_size};
+use radix_vfs::owners::OwnerRecord;
 use radix_vfs::synthetic::FixedDir;
-use radix_vfs::{In, KArc, Kind, Node, NodeRef, Out, Stat, mem, next_id};
+use radix_vfs::{
+    Access, AccessChange, In, KArc, Kind, Node, NodeRef, Out, Setting, Stat, mem, next_id,
+};
 
 use crate::Arch;
 use crate::sched::{self, wait};
@@ -73,6 +84,8 @@ use crate::user::posix::poll::Polled;
 use crate::user::posix::signal::{Restart, interrupted};
 use crate::user::posix::{self, poll};
 use crate::user::process::ProcessRef;
+
+use super::shm::RecordCell;
 
 /// A terminal, shared.
 pub type TtyRef = KArc<Tty>;
@@ -92,6 +105,13 @@ const WRITE_ROOM: usize = 256;
 /// ([`numbers::may_make`]).
 const MAX_PTYS: usize = 256;
 
+/// The mode of a terminal that is its owner's alone. Linux adds the write
+/// bit of its `tty` group, which Dukovo has none of.
+pub const OWN_MODE: u16 = 0o600;
+
+/// The mode of a terminal anyone may open: a serial port on USB.
+pub const SHARED_MODE: u16 = 0o666;
+
 /// How many pseudo-terminals the machine has, in all its folders.
 static PTYS: AtomicUsize = AtomicUsize::new(0);
 
@@ -104,6 +124,11 @@ pub struct Tty {
     instance: Option<InstanceRef>,
     /// The node number `/devices/pts/N` shows.
     id: u64,
+    /// Whose it is and who may open it, which its node and both its sides
+    /// show and change.
+    access: Mutex<Access>,
+    /// What it shows of that through a user map (ADR 0632).
+    record: RecordCell,
     state: Mutex<State>,
     /// Whether `poll` finds the terminal side readable, how many bytes a
     /// read could take, whether typing would be taken, and whether output
@@ -230,6 +255,24 @@ impl Tty {
     /// Whether the terminal side was opened and is open no more.
     fn closed(&self) -> bool {
         self.opened.load(Ordering::Acquire) && self.slaves.load(Ordering::Acquire) == 0
+    }
+
+    /// Whose it is, and its mode.
+    fn access(&self) -> Access {
+        *self.access.lock()
+    }
+
+    fn set_access(&self, change: &AccessChange) {
+        let mut access = self.access.lock();
+        *access = change.apply(*access);
+    }
+
+    /// What it shows through a user map. The record says what a node is
+    /// too, and one that says a device opens for nobody through a map: that
+    /// is for the devices of a container's image, and a terminal is one its
+    /// folder made.
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.record.shown().map(|record| OwnerRecord { kind: None, ..record })
     }
 
     /// Its node's number, which names it in a checkpoint's records.
@@ -963,6 +1006,27 @@ impl Node for Handle {
         Kind::CharDevice
     }
 
+    fn access(&self) -> Access {
+        self.tty.access()
+    }
+
+    fn set_access(&self, change: &AccessChange) -> radix_vfs::Result<()> {
+        self.tty.set_access(change);
+        Ok(())
+    }
+
+    fn set_attribute(&self, name: &[u8], value: &[u8], how: Setting) -> radix_vfs::Result<()> {
+        self.tty.record.set(name, value, how)
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.tty.owner_record()
+    }
+
+    fn made_by_open(&self) -> bool {
+        self.master
+    }
+
     // The kernel's own reads and writes (a ring's) go through
     // `user::files`, which knows the caller; through the node they fail.
     fn read(&self, _offset: u64, _out: &mut dyn Out) -> radix_vfs::Result<usize> {
@@ -1014,6 +1078,23 @@ impl Node for Entry {
 
     fn kind(&self) -> Kind {
         Kind::CharDevice
+    }
+
+    fn access(&self) -> Access {
+        self.tty.access()
+    }
+
+    fn set_access(&self, change: &AccessChange) -> radix_vfs::Result<()> {
+        self.tty.set_access(change);
+        Ok(())
+    }
+
+    fn set_attribute(&self, name: &[u8], value: &[u8], how: Setting) -> radix_vfs::Result<()> {
+        self.tty.record.set(name, value, how)
+    }
+
+    fn owner_record(&self) -> Option<OwnerRecord> {
+        self.tty.owner_record()
     }
 
     fn open(&self, _want: u16) -> radix_vfs::Result<Option<NodeRef>> {
@@ -1113,6 +1194,15 @@ fn put_at(
     Ok(())
 }
 
+/// Whose a pseudo-terminal made by the running program is: the name it acts
+/// for, as a file it makes is, and root's with none.
+fn makers() -> Access {
+    let thread = sched::current();
+    let name = thread.as_ref().and_then(|thread| thread.user()).map(|user| user.process.identity());
+    let (owner, group) = name.map_or((0, 0), |name| (name.user, name.group));
+    Access { owner, group, mode: OWN_MODE }
+}
+
 /// Makes a pseudo-terminal in `instance`, with the lowest free number, and
 /// its entry in the folder.
 fn make(instance: &InstanceRef) -> radix_vfs::Result<TtyRef> {
@@ -1136,6 +1226,8 @@ fn make(instance: &InstanceRef) -> radix_vfs::Result<TtyRef> {
         number: AtomicU32::new(number as u32),
         instance: Some(instance.clone()),
         id: next_id(),
+        access: Mutex::new(makers()),
+        record: RecordCell::new(),
         state: Mutex::new(State {
             ldisc,
             output: Ring::new(output),
@@ -1377,12 +1469,13 @@ pub const LINE_CFLAG: u32 = 0o15 | 0o60 | 0o200 | 0o2000 | 0o4000;
 /// its node `/devices/{name}`, with the control flags `cflag` and the
 /// speed they name (as [`LINE_CFLAG`] for a USB adapter; a PC's serial
 /// port keeps the line it already runs at, 115200 baud or its `console=`
-/// line, ADRs 0318 and 0480); `wake(argument)`
-/// wakes the driver whenever the terminal changes. The driver lets go of
-/// it with [`Tty::line_gone`].
+/// line, ADRs 0318 and 0480), root's with the mode `mode`;
+/// `wake(argument)` wakes the driver whenever the terminal changes. The
+/// driver lets go of it with [`Tty::line_gone`].
 pub fn make_line(
     name: &str,
     cflag: u32,
+    mode: u16,
     wake: fn(usize),
     argument: usize,
 ) -> radix_vfs::Result<TtyRef> {
@@ -1391,26 +1484,28 @@ pub fn make_line(
     let speed = cflag & radix_tty::line::cflag::CBAUD;
     settings.ispeed = speed;
     settings.ospeed = speed;
-    make_line_with(name, settings, wake, argument)
+    make_line_with(name, settings, mode, wake, argument)
 }
 
 /// [`make_line`] for a line that carries bytes as they are
 /// ([`Settings::raw`]), as a program that speaks a protocol on it wants:
 /// a virtio console's port (ADR 0327), which on Linux is no terminal at
-/// all. A program may still change its settings.
+/// all. A program may still change its settings. It is root's alone, as
+/// Linux's are: what speaks on it speaks for the machine.
 pub fn make_raw_line(
     name: &str,
     cflag: u32,
     wake: fn(usize),
     argument: usize,
 ) -> radix_vfs::Result<TtyRef> {
-    make_line_with(name, Settings::raw(cflag), wake, argument)
+    make_line_with(name, Settings::raw(cflag), OWN_MODE, wake, argument)
 }
 
 /// [`make_line`], with the terminal's first `settings`.
 fn make_line_with(
     name: &str,
     settings: Settings,
+    mode: u16,
     wake: fn(usize),
     argument: usize,
 ) -> radix_vfs::Result<TtyRef> {
@@ -1424,6 +1519,8 @@ fn make_line_with(
         number: AtomicU32::new(u32::MAX),
         instance: None,
         id: next_id(),
+        access: Mutex::new(Access { owner: 0, group: 0, mode }),
+        record: RecordCell::new(),
         state: Mutex::new(State {
             ldisc,
             output: Ring::new(output),

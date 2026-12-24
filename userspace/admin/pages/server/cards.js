@@ -33,9 +33,13 @@ export function makeCard(id, name) {
   };
 }
 
-/** A button: `onclick` runs with it when it is pressed; `kind` is `default`, `danger`, `small` or `link small`. */
-export function button(label, onclick, kind = '') {
-  const one = h('button', { class: `btn${kind ? ` ${kind}` : ''}`, type: 'button' }, label);
+/**
+ * A button: `onclick` runs with it when it is pressed; `kind` is `default`,
+ * `danger`, `small` or `link small`. `focus` is the key a card drawn again
+ * finds it by, for one that is in a card's body.
+ */
+export function button(label, onclick, kind = '', focus = null) {
+  const one = h('button', { class: `btn${kind ? ` ${kind}` : ''}`, type: 'button', 'data-focus': focus }, label);
   one.addEventListener('click', () => onclick(one));
   return one;
 }

@@ -154,6 +154,7 @@ pub const KEYS: &[&str] = &[
     "container.environment",
     "container.network",
     "container.pull",
+    "container.asker",
 ];
 
 /// The keys of service_version 2 (ADR 0470), which a file of version 1
@@ -1443,7 +1444,9 @@ restart = "on-failure"
 # with :ro to keep it from changing them, each SOURCE a place of
 # files.read (with :ro) or files.read-write, or the name of a volume; its
 # environment; its network, "default", "none" or one that `podman network
-# create` made; and when Podman pulls the image: missing, always or never.
+# create` made; when Podman pulls the image: missing, always or never; and
+# the person who asked for it, without whom any folder on the way to a
+# SOURCE may be anyone's, and with whom only root's and theirs.
 # container.image = "docker.io/library/nginx:1.29.3"
 # container.command = ["nginx", "-g", "daemon off;"]
 # container.publish = ["8080:80"]
@@ -1451,6 +1454,7 @@ restart = "on-failure"
 # container.environment = { NGINX_PORT = "80" }
 # container.network = "default"
 # container.pull = "missing"
+# container.asker = "alice"
 # When Spark starts it once enabled: at-boot, or on-connection, at the
 # first connection to one of its sockets. A socket is a [[sockets]]
 # table of the sockets Spark makes and holds, which it passes to the

@@ -41,15 +41,15 @@ for each crash, whether a record was made of it or not.
 A record is little-endian and holds, in order:
 
 *the header*
-	The magic *RADIXCRS*, the version of the format (1), the record's
+	The magic *RADIXCRS*, the version of the format (2), the record's
 	size, how many records were dropped before it, the signal and its
 	*si_code*, the address that faulted, the process and thread numbers,
 	the user and group IDs, the numbers of up to four ancestors
 	(the parent first, and 0 after the last), the time of day in
 	nanoseconds (0 when it is not known) and the time since boot in
-	nanoseconds, the thread's name of 16 bytes, the name of the process's
-	resource domain, up to 23 bytes, which for a service's processes is
-	the service's own name (*radix-scheduling*(7)), the path the program was
+	nanoseconds, the thread's name of 16 bytes, the path of the process's
+	resource domain, up to 32 bytes, which for a service's processes is
+	_services/NAME_ (*radix-scheduling*(7)), the path the program was
 	started by, up to 104 bytes, cut at its end and marked so when it is
 	longer, and the program counter, stack pointer and frame pointer.
 

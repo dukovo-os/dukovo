@@ -68,11 +68,11 @@
 //! that cannot be polled so sleeps at once ([`Controller::POLLED`]).
 //!
 //! A request the device fails ends in an I/O error, which the log tells
-//! of, with what the controller said of it, for at most
-//! [`FAILURES_LOGGED`] requests of a disk in each 5 s. One it hands back to
-//! go again (another request's error stopped it, or the link was reset)
-//! goes again, up to [`TRIES`] times in all. A controller an error stopped
-//! is restarted by one of the threads waiting for it: that thread takes
+//! of, with what the controller said of it, for as many requests of a disk
+//! as [`radix_klog::Limit`] lets through. One it hands back to go again
+//! (another request's error stopped it, or the link was reset) goes again,
+//! up to [`TRIES`] times in all. A controller an error stopped is
+//! restarted by one of the threads waiting for it: that thread takes
 //! every lane's part out of its lock, so that it can sleep while the
 //! controller recovers, and puts them back; the interrupt handlers leave
 //! the disk alone meanwhile. A request unanswered for [`TIMEOUT_NS`] has
@@ -93,7 +93,7 @@ use radix_block::{
     SelfTestState, Stats, Write,
 };
 use radix_hal::{Cpu, CpuLocal, Devices, PciAddress, Timer};
-use radix_klog::{TextBuf, warn};
+use radix_klog::{Limit, TextBuf, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sched::HaltPoll;
 use radix_sync::SpinLock;
@@ -118,11 +118,6 @@ pub const TRIES: u32 = 5;
 /// How long a request may go unanswered before the controller is reset:
 /// the time Linux gives SCSI and ATA disks.
 pub const TIMEOUT_NS: u64 = 30_000_000_000;
-/// How many of a disk's failed requests the log tells of in each
-/// [`FAILURE_WINDOW_NS`]: Linux's limit on its own messages, so that a
-/// dying disk does not drown the log.
-pub const FAILURES_LOGGED: u32 = 10;
-const FAILURE_WINDOW_NS: u64 = 5_000_000_000;
 
 const FREE: u8 = 0;
 /// Taken by a request that is not in flight: between its tries.
@@ -217,12 +212,27 @@ pub enum Outcome {
     Retry,
 }
 
+/// Whether the device took a request ([`Controller::submit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Submitted {
+    /// It is in flight.
+    Started,
+    /// It finds no room now, and nothing of it is kept: it waits for a
+    /// completion to leave some.
+    NoRoom,
+}
+
 /// What the queue needs of a disk's driver, in each of its lanes. Every
 /// method but [`Controller::recover`] and [`Controller::reset`] runs
 /// with the lane's lock held and interrupts off, and must not wait.
 pub trait Controller: Send + Sized {
-    /// Whether `op` with `segments` buffers finds room now.
-    fn room(&self, op: Op, segments: usize) -> bool;
+    /// Whether `op` with `segments` buffers finds room now. A driver whose
+    /// disks share their adapter's queue leaves this out: the lane's lock is
+    /// the disk's own, so another disk may take the room before
+    /// [`Controller::submit`] does, which says so itself.
+    fn room(&self, _op: Op, _segments: usize) -> bool {
+        true
+    }
 
     /// Whether the device takes `op` only with nothing else in flight.
     fn alone(&self, _op: Op) -> bool {
@@ -232,7 +242,9 @@ pub trait Controller: Send + Sized {
     /// Starts `request` as the lane's `slot`. With `more`, another
     /// request follows at once: the controller may wait to tell the
     /// device until one comes without it, or until [`Controller::kick`].
-    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<(), Error>;
+    /// A request that finds no room is not an error: it goes again when a
+    /// completion wakes the lane ([`Disk::collect`], [`Disk::wake_room`]).
+    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<Submitted, Error>;
 
     /// Tells the device of the requests [`Controller::submit`] held back.
     fn kick(&mut self) {}
@@ -454,9 +466,8 @@ pub struct Disk<C> {
     attention: AtomicBool,
     /// A thread has the controller out to recover or reset it.
     recovering: AtomicBool,
-    /// When the log's present window of failures began, and how many it
-    /// told of since ([`FAILURES_LOGGED`]).
-    failures: SpinLock<(u64, u32)>,
+    /// The limit on the failures the log tells of.
+    failures: Limit,
     info: Info,
     /// The most segments a request of a raw transfer takes: the
     /// controller's own limit, not [`MAX_SEGMENTS`].
@@ -527,7 +538,7 @@ impl<C: Controller> Disk<C> {
             shares: SpinLock::new(Shares::new(SHARE_DEPTH)?),
             attention: AtomicBool::new(false),
             recovering: AtomicBool::new(false),
-            failures: SpinLock::new((0, 0)),
+            failures: Limit::new(),
             info: Info { max_segments: radix_block::MAX_FRAMES, ..info },
             raw_segments: info.max_segments.max(1),
             write_cache,
@@ -870,12 +881,13 @@ impl<C: Controller> Disk<C> {
     /// pages, of rank `rank`, while a domain has a disk I/O weight other
     /// than the default (ADR 0476): up to [`SHARE_DEPTH`] go at once, and
     /// those that wait go by rank, then in proportion to their domains'
-    /// weights ([`Shares`]), at the rank the request is lent while it
-    /// waits ([`lent_rank`]). The wait counts in the domain's wait time.
-    /// Returns the turn, to give back once the request is done
-    /// ([`Disk::turn_done`]); `None` when the request goes as it comes:
-    /// no domain has a weight, or the shares of [`radix_block::share::SHARES`]
-    /// domains wait already.
+    /// weights, level by level down the tree ([`Shares`]), at the rank the
+    /// request is lent while it waits ([`lent_rank`]). The wait counts in
+    /// the domain's wait time. Returns the turn, to give back once the
+    /// request is done ([`Disk::turn_done`]); `None` when the request goes
+    /// as it comes: no domain has a weight, or all of
+    /// [`radix_block::share::SHARES`] are in use and none is for a domain
+    /// above it.
     fn take_turn(&self, rank: usize, pages: u64) -> Option<Ticket> {
         if !domains::io_weighted() {
             return None;
@@ -884,8 +896,7 @@ impl<C: Controller> Disk<C> {
         let domain = me.domain();
         let start = sched::now_ns();
         let mut rank = lent_rank(rank, start);
-        let mut ticket =
-            self.shares.lock_irq().arrive(domain.id(), rank as u8, domain.flat_io_weight())?;
+        let mut ticket = self.shares.lock_irq().arrive(domain.io_path(), rank as u8)?;
         let cost = Shares::cost(pages, self.info.rotational);
         let mut waited = false;
         let turn = loop {
@@ -911,7 +922,7 @@ impl<C: Controller> Disk<C> {
                 rank = lent;
                 let mut shares = self.shares.lock_irq();
                 shares.leave(ticket);
-                let next = shares.arrive(domain.id(), rank as u8, domain.flat_io_weight());
+                let next = shares.arrive(domain.io_path(), rank as u8);
                 drop(shares);
                 // Its leaving may let another go.
                 wait::wake_all(self.shares_key());
@@ -1026,8 +1037,9 @@ impl<C: Controller> Disk<C> {
                         this.requests.iter().position(|r| r.load(Ordering::Acquire) == FREE)
                     });
                     if let Some(slot) = free {
-                        if controller.room(request.op, request.data.len()) {
-                            controller.submit(slot as u8, request, more)?;
+                        if controller.room(request.op, request.data.len())
+                            && controller.submit(slot as u8, request, more)? == Submitted::Started
+                        {
                             this.requests[slot].store(PENDING, Ordering::Release);
                             break Some(slot);
                         }
@@ -1324,19 +1336,10 @@ impl<C: Controller> Disk<C> {
     }
 
     /// Tells the log of `request`, in `slot` of `lane`, which failed
-    /// after `tries` tries, unless it has told of [`FAILURES_LOGGED`]
-    /// already in this window.
+    /// after `tries` tries, unless it has told of too many just before.
     fn failed(&self, lane: usize, slot: usize, request: &Request<'_>, tries: u32) {
-        let now = sched::now_ns();
-        {
-            let mut window = self.failures.lock();
-            if now.saturating_sub(window.0) >= FAILURE_WINDOW_NS {
-                *window = (now, 0);
-            }
-            if window.1 >= FAILURES_LOGGED {
-                return;
-            }
-            window.1 += 1;
+        if !self.failures.take(sched::now_ns()) {
+            return;
         }
         let why = self.lanes[lane]
             .queue

@@ -49,7 +49,8 @@ ID.record the hash of the profile's key and the day it came:
                                UTC}. A body that is not exactly the
                                format dukovo-hardware-profile 1 is 422,
                                naming the field. A key that has a
-                               profile gets that one's answer.
+                               profile gets that one's answer, whatever
+                               the body.
     DELETE /v1/profiles/<id>   with Profile-Key: 204; 403 for another
                                key, 404 for no such profile.
     GET    /v1/profiles/totals.json
@@ -496,14 +497,21 @@ class Profiles:
         with open(self.store.path(f"profiles/{profile_id}.json"), "rb") as saved:
             return saved.read()
 
+    def of_key(self, key_hash):
+        """The ID and record of the profile this key has, or None."""
+        for profile_id in self.ids():
+            record = self.record(profile_id)
+            if record["key_hash"] == key_hash:
+                return profile_id, record
+        return None
+
     def add(self, body, key_hash):
         """The ID and record of the profile this key has, which is `body`
         unless it had one."""
         with LOCK:
-            for profile_id in self.ids():
-                record = self.record(profile_id)
-                if record["key_hash"] == key_hash:
-                    return profile_id, record
+            found = self.of_key(key_hash)
+            if found:
+                return found
             profile_id = os.urandom(16).hex()
             record = {"key_hash": key_hash, "day": today().isoformat()}
             os.makedirs(self.store.path("profiles"), exist_ok=True)
@@ -639,11 +647,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.body_taken = len(body)
         if len(body) != length:
             return self.refuse(400, "the body is not as long as its Content-Length")
-        try:
-            check_profile(body)
-        except Refused as why:
-            return self.refuse(422, str(why)[:200])
-        profile_id, record = self.server.profiles.add(body, key_hash)
+        # The key comes before the body, as at reports.dukovo.org.
+        found = self.server.profiles.of_key(key_hash)
+        if not found:
+            try:
+                check_profile(body)
+            except Refused as why:
+                return self.refuse(422, str(why)[:200])
+        profile_id, record = found or self.server.profiles.add(body, key_hash)
         say(f"profile received: {length} bytes")
         self.reply(201, {"id": profile_id, "counted_from": counted_from(record)})
 

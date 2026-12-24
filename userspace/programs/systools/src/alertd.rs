@@ -44,7 +44,7 @@ pub(crate) mod push;
 mod services;
 pub(crate) mod settings;
 mod socket;
-mod state;
+pub(crate) mod state;
 pub(crate) mod text;
 pub(crate) mod trouble;
 mod webhook;

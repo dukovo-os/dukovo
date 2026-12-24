@@ -68,7 +68,8 @@ pub struct Mfi {
 }
 
 impl Mfi {
-    /// Brings the firmware to ready and gives it its reply queue.
+    /// Brings the firmware to ready and gives it its reply queue, which it
+    /// has once [`Mfi::started`] says so.
     pub fn new(
         regs: Registers,
         alloc: &mut dyn FnMut(usize) -> Option<Dma>,
@@ -138,12 +139,17 @@ impl Mfi {
             slots: Slots::new(commands),
         };
         mfi.post(mfi.state.phys() + init as u64, frame::header::SIZE + frame::init::QI_SIZE);
+        Ok(mfi)
+    }
+
+    /// Waits for the firmware to take its reply queue.
+    pub fn started(&self, wait: &mut dyn FnMut(u32)) -> Result<(), Error> {
         let mut waited = 0;
         loop {
             device_barrier();
-            let (status, _) = frame::read_status(&mfi.state, init);
+            let (status, _) = frame::read_status(&self.state, state::INIT);
             if status == frame::status::OK {
-                return Ok(mfi);
+                return Ok(());
             }
             if status != frame::PENDING {
                 return Err(Error::Device("its firmware refused its reply queue"));
@@ -294,6 +300,11 @@ impl Mfi {
             answer.take_sense(&self.sense, usize::from(slot) * SENSE_STRIDE, sense_len);
             return Some((slot, answer));
         }
+    }
+
+    /// Takes back a command in flight that will not end: its slot.
+    pub fn take_back(&mut self) -> Option<u16> {
+        self.slots.take_back()
     }
 
     /// Stops the controller and drops every command in flight.

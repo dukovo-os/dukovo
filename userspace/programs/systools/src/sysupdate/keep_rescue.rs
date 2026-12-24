@@ -11,18 +11,22 @@
 //! and reinstalls, this year's release from Rescue, not the one it was
 //! installed with.
 //!
-//! The write runs at idle disk priority, after the start has settled, and
-//! only while [`HOLDS`] names an older version than the one that runs, or
-//! none; a firmware set staged alone changes no version and writes
-//! nothing, and a rollback leaves Rescue on the newer release, which
-//! proved itself. The new copy is written beside the one there, which
-//! goes only once the new one has been read back. A partition without
-//! room for both, as a 512 MiB one has not for a large release, takes the
-//! new copy in place of the old once the running slot has read back
-//! against the signed list, so that only a write to the partition can
-//! fail on the way: for the minute that takes it holds no Rescue, and the
-//! slots are untouched. A partition without room even for that, and one
-//! whose write fails, end with UPD-102, and the next start tries again.
+//! The write runs at idle disk priority and the lowest processor
+//! priority, after the start has settled, and only while [`HOLDS`] names
+//! an older version than the one that runs, or none; a firmware set staged
+//! alone changes no version and writes nothing, and a rollback leaves
+//! Rescue on the newer release, which proved itself. The new copy is
+//! written beside the one there, which goes only once the new one has been
+//! read back. The room it needs is known once the release's files have
+//! been packed (ADR 0939), which [`rescue::needed`] does first, with
+//! nothing written: it reads the running slot back against the signed
+//! list, and finds whether the release's startup image names the archive
+//! they make. So a partition
+//! without room for both copies takes the new one in place of the old, as
+//! only a write to the partition can then fail on the way: for the minute
+//! that takes it holds no Rescue, and the slots are untouched. A partition
+//! without room even for that, and one whose write fails, end with
+//! UPD-102, and the next start tries again.
 //!
 //! The metadata is the release's own, which a stage keeps in [`KEPT`] as
 //! a repository: from the update server, what the TUF client kept as it
@@ -257,6 +261,9 @@ fn write(root: &Root, version: &str) -> Result<(), Fail> {
             "the kernel did not put this write at idle disk priority; it goes on at the usual",
         );
     }
+    // And packing the files takes no processor from what people run. A
+    // process that may not lower itself packs them at its own level.
+    let _ = sysapi::process::set_priority(sysapi::process::Who::Process(0), 19);
     let trusted = std::fs::read(TRUSTED_ROOT).map_err(|err| util::failed(&TRUSTED_ROOT, err))?;
     let partitions = place::partitions(root)?;
     // A Rescue of this release, as the installer writes, needs only the
@@ -272,10 +279,12 @@ fn write(root: &Root, version: &str) -> Result<(), Fail> {
     let (repo, published) = metadata(&version, &trusted)?;
     let slot = root.slot(root.running);
     let file = |entry: &Entry| slot.join(&entry.path);
-    let read_back = || stage::check(&slot, &published.release).map_err(|why| why.message);
+    let needed = rescue::needed(&published.release, &file).map_err(|why| {
+        fail(format!("Rescue is left as it was: {why}; the next start tries again (UPD-102)"))
+    })?;
     let mut problems = Vec::new();
     for name in partitions {
-        match write_on(&name, &repo, &published, &trusted, &file, &read_back) {
+        match write_on(&name, &repo, &published, &trusted, &file, needed) {
             Ok(Some(written)) => stage::say(&format!(
                 "Rescue on {name} holds Dukovo {version} now: {} files of {} MiB, each matching \
                  the signed list",
@@ -335,17 +344,17 @@ fn metadata(version: &str, trusted: &[u8]) -> Result<(PathBuf, Published), Fail>
     Ok((laid.to_path_buf(), published))
 }
 
-/// Writes Rescue of `published` on the EFI system partition `name`,
-/// mounted for the while: beside the copy there, or in its place, after
-/// `read_back` has read the files back, when there is no room for both.
-/// `None` if it holds that release's signed list already.
+/// Writes Rescue of `published`, which needs `needed` bytes, on the EFI
+/// system partition `name`, mounted for the while: beside the copy there,
+/// or in its place when there is no room for both. `None` if it holds that
+/// release's signed list already.
 fn write_on(
     name: &str,
     repo: &Path,
     published: &Published,
     trusted: &[u8],
     file: &dyn Fn(&Entry) -> PathBuf,
-    read_back: &dyn Fn() -> Result<(), String>,
+    needed: u64,
 ) -> Result<Option<Written>, String> {
     let release = &published.release;
     on_partition(name, |at| {
@@ -359,7 +368,6 @@ fn write_on(
         // written, and one a switch cut short left behind a whole Rescue.
         let left = if current.exists() { size_of(&at.join(rescue::OLD)) } else { 0 };
         let free = space.available + size_of(&at.join(rescue::NEW)) + left;
-        let needed = rescue::needed(release);
         if free >= needed {
             if left > 0 {
                 stage::say(&format!(
@@ -380,11 +388,10 @@ fn write_on(
             ));
         }
         stage::say(&format!(
-            "{name} has no room for the new copy beside the one there: once the running slot has \
-             read back against the signed list, it takes the new one in its place, and for the \
+            "{name} has no room for the new copy beside the one there: the running slot has read \
+             back against the signed list, so it takes the new one in its place, and for the \
              minute that takes it holds no Rescue"
         ));
-        read_back()?;
         rescue::replace(at, repo, release, file).map(Some)
     })
 }

@@ -21,6 +21,11 @@
 //! most [`MAX_LINK`] bytes, is in its header); hard links and devices are
 //! refused.
 //!
+//! A file can be packed ([`Kind::Packed`], ADR 0939): its bytes are then in
+//! the archive in compressed pieces. Rescue's archive packs its files, so
+//! that a whole release fits on the EFI system partition; `tar` lists such
+//! an archive but does not unpack those.
+//!
 //! With the `write` feature, [`write::Writer`] makes archives, for `ob`
 //! and the tests.
 
@@ -29,6 +34,9 @@
 
 use core::fmt;
 
+pub use packed::{PIECE, Packed, Piece};
+
+mod packed;
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "write"))]
@@ -61,9 +69,11 @@ const PREFIX: (usize, usize) = (345, 155);
 
 /// What an entry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// A regular file.
+pub enum Kind<'a> {
+    /// A regular file, whose bytes are [`Entry::data`].
     File,
+    /// A regular file whose bytes are in the archive in compressed pieces.
+    Packed(Packed<'a>),
     /// A directory.
     Directory,
     /// A symbolic link: its data is the path it points to.
@@ -75,13 +85,13 @@ pub enum Kind {
 pub struct Entry<'a> {
     path: Path<'a>,
     /// What it is.
-    pub kind: Kind,
+    pub kind: Kind<'a>,
     /// Its permission bits.
     pub mode: u32,
     /// When it was last changed, in seconds since 1970.
     pub mtime: u64,
-    /// Its contents: empty for a directory, and the path it points to
-    /// for a symbolic link (never empty, UTF-8, without NULs).
+    /// Its contents: empty for a directory and a packed file, and the path
+    /// it points to for a symbolic link (never empty, UTF-8, without NULs).
     pub data: &'a [u8],
 }
 
@@ -89,6 +99,15 @@ impl<'a> Entry<'a> {
     /// Its path, relative to the archive's root.
     pub fn path(&self) -> Path<'a> {
         self.path
+    }
+
+    /// The bytes it holds for who reads it: a packed file's own, not those
+    /// it takes in the archive.
+    pub fn size(&self) -> u64 {
+        match self.kind {
+            Kind::Packed(packed) => packed.size(),
+            _ => self.data.len() as u64,
+        }
     }
 }
 
@@ -165,6 +184,8 @@ pub enum Error {
     Unsupported,
     /// A symbolic link's target is empty or not UTF-8.
     BadLink,
+    /// A packed file's table does not describe its pieces.
+    BadPacking,
     /// More than [`MAX_ENTRIES`] entries.
     TooMany,
 }
@@ -182,6 +203,7 @@ impl fmt::Display for Error {
                 "an entry is a hard link or a device, not a file, directory or symbolic link"
             }
             Error::BadLink => "a symbolic link's target is empty or not UTF-8",
+            Error::BadPacking => "a packed file's table does not describe its pieces",
             Error::TooMany => "the archive has too many entries",
         })
     }
@@ -276,12 +298,6 @@ impl<'a> Archive<'a> {
         if &field(header, MAGIC)[..5] != b"ustar" {
             return Err(Error::NotUstar);
         }
-        let kind = match header[TYPE] {
-            b'0' | 0 => Kind::File,
-            b'5' => Kind::Directory,
-            b'2' => Kind::Symlink,
-            _ => return Err(Error::Unsupported),
-        };
         let size = number(field(header, SIZE))?;
         let mode = number(field(header, MODE))?;
         let mtime = number(field(header, MTIME))?;
@@ -289,20 +305,26 @@ impl<'a> Archive<'a> {
         check_path(&path)?;
         let size = usize::try_from(size).map_err(|_| Error::Truncated)?;
         let start = at + BLOCK;
-        let data = match kind {
-            Kind::File => {
-                let end = start.checked_add(size).ok_or(Error::Truncated)?;
-                self.bytes.get(start..end).ok_or(Error::Truncated)?
+        let stored = || {
+            let end = start.checked_add(size).ok_or(Error::Truncated)?;
+            self.bytes.get(start..end).ok_or(Error::Truncated)
+        };
+        let (kind, data): (Kind<'a>, &'a [u8]) = match header[TYPE] {
+            b'0' | 0 => (Kind::File, stored()?),
+            packed::PACKED => {
+                let unpacked = number(field(header, packed::UNPACKED))?;
+                (Kind::Packed(Packed::new(unpacked, stored()?)?), &[])
             }
-            Kind::Directory | Kind::Symlink if size != 0 => return Err(Error::BadNumber),
-            Kind::Directory => &[],
-            Kind::Symlink => {
+            b'5' | b'2' if size != 0 => return Err(Error::BadNumber),
+            b'5' => (Kind::Directory, &[]),
+            b'2' => {
                 let target = text(field(header, LINK)).map_err(|_| Error::BadLink)?;
                 if target.is_empty() {
                     return Err(Error::BadLink);
                 }
-                target.as_bytes()
+                (Kind::Symlink, target.as_bytes())
             }
+            _ => return Err(Error::Unsupported),
         };
         let next = start + size.div_ceil(BLOCK) * BLOCK;
         if next > self.bytes.len() {

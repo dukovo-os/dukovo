@@ -25,11 +25,12 @@
 //! for it is in `LIVE/hull`, and its log lines are in the service's log.
 //! Stopping it ends the container, and the script prints the seconds the
 //! stop took, from which the margin of ADR 0646 is set, and starts it
-//! again. A second service, `ctr-acct`, runs as alice's account: its first
-//! start, which finds no image, makes its folders hers, alice loads the
-//! image into its storage with the options and environment of the service,
-//! and its start answers at 127.0.0.1:8081, its `podman ps` shows
-//! the container service-ctr-acct, and its stop ends it. Enabling ctr-web
+//! again. A second service, `ctr-acct`, runs as alice's account: a read of
+//! its containers before its first start, and that start, which finds no
+//! image, make its folders hers, alice loads the image into its storage with
+//! the options and environment of the service, and its start answers at
+//! 127.0.0.1:8081, its `podman ps` and `containers --service` show the
+//! container service-ctr-acct, and its stop ends it. Enabling ctr-web
 //! has Spark start it at boot. The test then forwards a port of the host to
 //! the card and fetches the page from the host, where the firewall lets in
 //! what a running service listens on, powers the machine off, boots it
@@ -71,7 +72,7 @@ const EARLY_SECONDS: u64 = 300;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-service",
-    about: "A container is a Spark service (ADR 0646): with Podman installed for everyone, nginx loaded into the service's own storage and a service file with a [container] that has pull never and port 8080 published and listened on, service check passes it and refuses a file whose publish port network.listen does not name, with the setting, the port and what to add; before Podman is installed service start fails with the words that say to install it; service start runs the container as service-ctr-web, whose page answers at 127.0.0.1 and from the host through the card, whose output is in the service's log and whose Hull state is in its live folder, and service stop takes the seconds it prints; a second service that runs as an account has its folders made as that account's, runs its container as service-ctr-acct, answers and stops; enabled, ctr-web comes back after a reboot of the machine from the same disks with no one signed in",
+    about: "A container is a Spark service (ADR 0646): with Podman installed for everyone, nginx loaded into the service's own storage and a service file with a [container] that has pull never and port 8080 published and listened on, service check passes it and refuses a file whose publish port network.listen does not name, with the setting, the port and what to add; before Podman is installed service start fails with the words that say to install it; service start runs the container as service-ctr-web, whose page answers at 127.0.0.1 and from the host through the card, whose output is in the service's log and whose Hull state is in its live folder, and service stop takes the seconds it prints; a second service that runs as an account has its folders made as that account's, though containers --service reads them first, runs its container as service-ctr-acct, answers and stops; enabled, ctr-web comes back after a reboot of the machine from the same disks with no one signed in",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -255,11 +256,18 @@ exits acct-install 0
 run acct-check elevate service check ctr-acct
 exits acct-check 0
 check acct-check '^/system/settings/spark/services/ctr-acct.toml: ok(;|$)' "$out/acct-check.out"
+# Its containers are read before it ever started: Podman runs as alice for it,
+# so nothing of root's is left for its first start to find.
+run acct-early elevate containers --service ctr-acct list --json
+exits acct-early 0
 run acct-first elevate service ctr-acct start
 waits acct-first-ended 120 sh -c "elevate service ctr-acct status -n 0 | grep -E 'Active: (inactive|failed)'"
 run acct-owners elevate stat -c %U "$astate" "$astate/tmp" /system/live/services/alice /system/live/services/alice/containers "$alive"
 exits acct-owners 0
 equals acct-owners-alice "alice alice alice alice alice" "$(grep -v '^exit-status' "$out/acct-owners.out" | tr '\n' ' ' | sed 's/ $//')"
+run acct-stores elevate stat -c %U "$astate/storage" "$alive/storage" "$alive/libpod"
+exits acct-stores 0
+equals acct-stores-alice "alice alice alice" "$(grep -v '^exit-status' "$out/acct-stores.out" | tr '\n' ' ' | sed 's/ $//')"
 seconds=900
 run acct-load env $aenv podman $aoptions load -i "$disk/nginx.tar"
 exits acct-load 0
@@ -273,6 +281,18 @@ seconds=120
 run acct-ps env $aenv podman $aoptions ps --format '{{.Names}}'
 exits acct-ps 0
 check acct-ps '^service-ctr-acct$' "$out/acct-ps.out"
+run acct-inspect elevate containers --service ctr-acct inspect service-ctr-acct --json
+exits acct-inspect 0
+check acct-inspected '"name":"service-ctr-acct"' "$out/acct-inspect.out"
+run acct-stats elevate containers --service ctr-acct stats --json
+exits acct-stats 0
+check acct-measured '"memory_bytes":[1-9]' "$out/acct-stats.out"
+# The image's packages are read before the list of known flaws, which is not
+# kept here.
+acct_image=$(sed -n 's/.*"image_id":"\([0-9a-f]*\)".*/\1/p' "$out/acct-inspect.out")
+run acct-flaws elevate containers --service ctr-acct image flaws "$acct_image" --kept --json
+exits acct-flaws 1
+check acct-flaws-read 'no list of known flaws is kept' "$out/acct-flaws.out"
 run acct-status elevate service ctr-acct status -n 0
 exits acct-status 0
 check acct-runs "Runs: .*--runroot $alive/storage" "$out/acct-status.out"

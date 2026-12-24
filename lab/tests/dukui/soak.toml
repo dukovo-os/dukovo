@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# DukUI after an hour of use: the rows of typing, scrolling, pointing and
+# rest, round after round in one desktop on the machine's own screen
+# (`dukui-speed desktop for=3600`). The window server's memory, the
+# wake-ups at rest and the times to respond of the last round are each at
+# most 5 percent over the second round's; what grew is named in the log.
+# Skipped as dukui/speed is.
+about = "An hour of typing, scrolling and pointing in DukUI's apps: the window server's memory, the wake-ups at rest and the frame times at the end are within 5 percent of those of the second round"
+time = "90m"
+# The rounds are written to a file, so the console is quiet for the hour.
+stall = "off"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+run = "hardware screens --json"
+expect = '"plugged":true'
+or_skip = "needs a machine with a screen plugged in"
+[[step]]
+run = "rm -rf dukui-speed"
+[[step]]
+host = "sh {here}/../services/copy-program.sh dukui-speed {machine} {machine-port:22}"
+expect = "copied: dukui-speed"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+type = "dukui-speed/dukui-speed desktop for=3600 timed typing scroll hover idle >soak.report 2>&1; echo \"soak ended\"\": $?\"\n"
+[[step]]
+screen = "soak ended: "
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+
+[[step]]
+run = "cat soak.report"
+expect = ["SPEED-DONE", "SPEED-SOAK kept"]
+[[step]]
+run = "sh -c 'rm -rf dukui-speed soak.report'"

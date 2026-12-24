@@ -91,12 +91,15 @@ impl Properties {
             }
             return;
         }
+        if step == Step::GoesOn {
+            return;
+        }
         let pending = self.work.pending.remove(at);
         match step {
             Step::Ended(end) => self.ended(pending, &end, cx),
             Step::Refused(failure) => self.refused(&failure),
             Step::Lost => self.trouble = Some(t!("atlas-work-lost")),
-            Step::Job(_) => {}
+            Step::Job(_) | Step::GoesOn => {}
         }
         self.read_again(cx);
     }

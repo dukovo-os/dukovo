@@ -7,7 +7,7 @@
 //! empties, and leaves a [`Sink`] there for the answers. No asker waits for
 //! the thread, and the thread for no asker.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,7 +24,7 @@ use crate::bell::Bell;
 
 /// What is given to who asked.
 pub(super) enum Sink {
-    Steps(UnboundedSender<Step>),
+    Steps(Steps),
     Said(oneshot::Sender<Result<(), Failure>>),
     Clashes(Gathered<Clash>),
     Left(Gathered<Left>),
@@ -32,6 +32,13 @@ pub(super) enum Sink {
     Look(Vec<Entry>, oneshot::Sender<Result<Vec<Entry>, NoLook>>),
     Jobs(Vec<Row>, UnboundedSender<JobsNews>),
     Back(UnboundedSender<Back>),
+}
+
+/// Who is told the steps of some work.
+pub(super) struct Steps {
+    to: UnboundedSender<Step>,
+    /// The number of its job, until it was told that this goes on.
+    job: Option<u64>,
 }
 
 /// Rows that come in groups, and where they go once all are there.
@@ -86,7 +93,7 @@ impl Client {
     /// Asks `ask` for work, and gives its steps.
     pub(super) fn steps(&self, ask: Ask) -> Told<Step> {
         let (sender, answers) = unbounded_channel();
-        self.request(ask, Sink::Steps(sender));
+        self.request(ask, Sink::Steps(Steps { to: sender, job: None }));
         // Work goes on without who asked for it, so nothing is closed.
         Told { answers, dropped: None }
     }
@@ -256,11 +263,21 @@ impl Sink {
         matches!(self, Sink::Jobs(..) | Sink::Back(_))
     }
 
+    /// Tells who asked for work that its job goes on, if it is among those
+    /// `under_way` and they were not told yet.
+    pub(super) fn tell_going(&mut self, under_way: &HashSet<u64>) {
+        if let Sink::Steps(Steps { to, job }) = self
+            && job.take_if(|job| under_way.contains(job)).is_some()
+        {
+            let _ = to.send(Step::GoesOn);
+        }
+    }
+
     /// Tells who asked that it is not done, and why.
     pub(super) fn refuse(self, failure: Failure) {
         // One who no longer listens has nothing to be told.
         match self {
-            Sink::Steps(to) => drop(to.send(Step::Refused(failure))),
+            Sink::Steps(steps) => drop(steps.to.send(Step::Refused(failure))),
             Sink::Said(to) => drop(to.send(Err(failure))),
             Sink::Clashes((_, to)) => drop(to.send(Err(failure))),
             Sink::Left((_, to)) => drop(to.send(Err(failure))),
@@ -273,7 +290,7 @@ impl Sink {
     /// Tells who asked that docd ended before it answered.
     pub(super) fn lose(self) {
         match self {
-            Sink::Steps(to) => drop(to.send(Step::Lost)),
+            Sink::Steps(steps) => drop(steps.to.send(Step::Lost)),
             sink => sink.refuse(Failure::NoService),
         }
     }
@@ -282,11 +299,13 @@ impl Sink {
     pub(super) fn take(self, answer: Answer) -> Option<Sink> {
         match (self, answer) {
             (sink, Answer::Refused(refusal)) => sink.refuse(Failure::Refused(refusal)),
-            (Sink::Steps(to), Answer::Job(job)) => {
+            (Sink::Steps(Steps { to, .. }), Answer::Job(job)) => {
                 let _ = to.send(Step::Job(job));
-                return Some(Sink::Steps(to));
+                return Some(Sink::Steps(Steps { to, job: Some(job) }));
             }
-            (Sink::Steps(to), Answer::Ended(end)) => drop(to.send(Step::Ended(end))),
+            (Sink::Steps(steps), Answer::Ended(end)) => {
+                drop(steps.to.send(Step::Ended(end)));
+            }
             (Sink::Said(to), Answer::Ok) => drop(to.send(Ok(()))),
             (Sink::Clashes(rows), Answer::Clashes(group)) => {
                 return gather(rows, group).map(Sink::Clashes);

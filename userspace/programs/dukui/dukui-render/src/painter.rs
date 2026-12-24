@@ -19,14 +19,14 @@ use vello_common::paint::{self, ImageSource};
 use vello_common::peniko::{self, Extend, Fill as FillRule, ImageQuality, ImageSampler};
 
 use crate::color::Color;
-use crate::geometry::{Path, Point, Rect, Shape, Transform, Vector};
+use crate::geometry::{Path, Point, Rect, Shape, Size, Transform, Vector};
 use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
 use crate::scene::{
     BlendMode, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow as SceneShadow,
 };
-use crate::stroke::{self, Outlines, StrokeStyle};
+use crate::stroke::{self, Expanded, StrokeStyle};
 
 /// The widest a stroke's flattening may stray from the true outline, in
 /// device pixels.
@@ -155,6 +155,28 @@ impl<'a> Painter<'a> {
         Self { scene, visible, transform: Transform::identity() }
     }
 
+    /// How many things its scene holds so far, which tells whether what was
+    /// called in between drew anything. A group that draws nothing is left
+    /// out as it ends.
+    #[must_use]
+    pub fn drawn(&self) -> usize {
+        self.scene.drawn()
+    }
+
+    /// The rectangle, in the scene's logical pixels, that holds what was
+    /// drawn since the scene held `start` things, `start` being what
+    /// [`drawn`](Self::drawn) said then.
+    #[must_use]
+    pub fn extent_from(&self, start: usize) -> Rect {
+        let extent = self.scene.extent_from(start);
+        let scale = self.scene.scale();
+        let pixels = |count: i32| f64::from(count) / scale;
+        Rect::new(
+            Point::new(pixels(extent.x0), pixels(extent.y0)),
+            Size::new(pixels(extent.x1 - extent.x0), pixels(extent.y1 - extent.y0)),
+        )
+    }
+
     /// The part in view, in logical pixels of the painter's current space.
     #[must_use]
     pub fn visible(&self) -> Rect {
@@ -245,34 +267,17 @@ impl<'a> Painter<'a> {
 
     /// Strokes the outline of `shape` with `paint` in the style `style`.
     pub fn stroke(&mut self, shape: &impl Shape, paint: impl Into<Paint>, style: &StrokeStyle) {
-        let (paint, path) = (paint.into(), shape.to_path());
-        self.stroke_within(&paint, style, |tolerance, device| {
-            map_path(&stroke::stroke(&path.to_kurbo(), style, tolerance), device)
-        });
+        self.stroke_kept(shape, paint, style, None);
     }
 
-    /// Strokes `path` as [`Painter::stroke`] does, with the outlines kept in
-    /// `outlines`, which are of this path and this style.
+    /// As [`stroke`](Self::stroke), with what the stroke was expanded to in
+    /// `kept`, which is of this shape and this style alone.
     pub(crate) fn stroke_kept(
         &mut self,
-        path: &Path,
-        paint: &Paint,
+        shape: &impl Shape,
+        paint: impl Into<Paint>,
         style: &StrokeStyle,
-        outlines: &Outlines,
-    ) {
-        self.stroke_within(paint, style, |tolerance, device| {
-            map_path(&outlines.within(tolerance, || path.to_kurbo(), style), device)
-        });
-    }
-
-    /// Fills what `outline` gives for a stroke in `style`: its outline in
-    /// device pixels, from how far it may stray from the true one in the
-    /// space drawn in and the way from there to the device.
-    fn stroke_within(
-        &mut self,
-        paint: &Paint,
-        style: &StrokeStyle,
-        outline: impl FnOnce(f64, &Transform) -> BezPath,
+        kept: Option<&Expanded>,
     ) {
         if !style.draws() {
             return;
@@ -283,11 +288,19 @@ impl<'a> Painter<'a> {
         if !(largest > 0.0 && largest.is_finite()) {
             return;
         }
-        let Some(brush) = self.brush(paint) else {
+        let Some(brush) = self.brush(&paint.into()) else {
             return;
         };
-        let outline = outline(STROKE_TOLERANCE / largest, &self.device());
-        let geometry = Geometry::Path(Arc::new(outline));
+        if let Some(band) = shape.band(style) {
+            let geometry = geometry(&band, &self.device());
+            self.scene.fill(Fill { geometry, rule: FillRule::EvenOdd, brush });
+            return;
+        }
+        let expand =
+            |tolerance| Arc::new(stroke::stroke(&shape.to_path().to_kurbo(), style, tolerance));
+        let tolerance = STROKE_TOLERANCE / largest;
+        let outline = kept.map_or_else(|| expand(tolerance), |kept| kept.get(tolerance, expand));
+        let geometry = Geometry::Path(Arc::new(map_path(&outline, &self.device())));
         self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
     }
 
@@ -412,8 +425,8 @@ impl<'a> Painter<'a> {
             Paint::Gradient(gradient) => {
                 let stops: Vec<(f32, AlphaColor<Srgb>)> = gradient
                     .ramp()
-                    .into_iter()
-                    .map(|(offset, color)| (offset, AlphaColor::new(clamped(color))))
+                    .iter()
+                    .map(|&(offset, color)| (offset, AlphaColor::new(clamped(color))))
                     .collect();
                 if stops.is_empty() {
                     return None;

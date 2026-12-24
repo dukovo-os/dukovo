@@ -33,7 +33,8 @@
 //! (`space`), lists its `lo` and a link for each place (`eth0`, `eth1`,
 //! and so on) from the space's `links` and `places`, and its routes, with
 //! their metrics, from the `net/route` and `net/ipv6_route` of a process
-//! in it.
+//! in it: the one that asks where it is, as a program may have moved to
+//! another space since it made the socket, else any that is.
 //! A program that had CAP_NET_ADMIN when it made the socket may also add
 //! and take away an address of `lo` (RTM_NEWADDR, RTM_DELADDR) and bring
 //! `lo` up or down (RTM_NEWLINK with IFF_UP), through the space; any
@@ -72,7 +73,7 @@ pub use self::socket::checkpoint::{DumpRecord, OriginRecord, SocketRecord, Space
 
 use self::machine::{Hardware, Machine};
 use self::socket::{Caller, NlAddress, Table};
-use self::space::{Space, SpaceMachine, Spaces};
+use self::space::{KernelSpace, Space, SpaceMachine, Spaces};
 
 /// The kernel's folder of network interfaces, and of their counts and
 /// routes, and its folder of processes, whose `net` shows the network of
@@ -132,6 +133,10 @@ pub fn id_of(node: u64) -> Option<u64> {
 /// the filesystem's (`fs`).
 pub const NODE_BASE: u64 = 1 << 62;
 
+/// What gives the id of the network space of a process from its machine
+/// number: none for one in the machine's network, or that has gone.
+type SpaceOf = Box<dyn Fn(u64) -> Option<u64> + Send + Sync>;
+
 /// Every netlink socket linuxd serves.
 pub struct Netlinks {
     files: Box<dyn SocketFiles>,
@@ -140,6 +145,8 @@ pub struct Netlinks {
     /// The kernel's folder of processes, which a socket in a space reads
     /// its routes from.
     processes: PathBuf,
+    /// The space each process is in.
+    space_of: SpaceOf,
     table: Mutex<Table>,
     /// The network spaces the sockets keep, which they share
     /// ([`Spaces`]).
@@ -160,17 +167,32 @@ impl Netlinks {
             files,
             machine,
             processes: PathBuf::from(PROCESSES),
+            space_of: Box::new(|pid| Some(KernelSpace::of_process(pid).ok()??.id())),
             table: Mutex::new(Table::default()),
             spaces: Mutex::new(Spaces::default()),
         }
     }
 
     /// The same, with the routes of a space read from the processes in
-    /// the folder `processes` instead of the kernel's.
+    /// the folder `processes` instead of the kernel's, each in the space
+    /// whose id `space_of` gives.
     #[must_use]
-    pub fn with_processes(mut self, processes: impl Into<PathBuf>) -> Netlinks {
-        self.processes = processes.into();
+    pub fn with_processes(mut self, processes: impl Into<PathBuf>, space_of: SpaceOf) -> Netlinks {
+        (self.processes, self.space_of) = (processes.into(), space_of);
         self
+    }
+
+    /// The folder of the network files of a process in `space`: one of
+    /// `likely` if it is, else the first there is. With none, a folder that
+    /// is not there, which has no routes and no counts.
+    fn files_of(&self, space: &dyn Space, likely: [u64; 2]) -> PathBuf {
+        let inside = |&process: &u64| process != 0 && (self.space_of)(process) == Some(space.id());
+        let any = || {
+            let names = std::fs::read_dir(&self.processes).ok()?;
+            names.filter_map(|name| name.ok()?.file_name().to_str()?.parse().ok()).find(inside)
+        };
+        let process = likely.into_iter().find(inside).or_else(any).unwrap_or(0);
+        self.processes.join(process.to_string()).join("net")
     }
 
     /// The table, whose operations never leave it half changed, so a
@@ -299,15 +321,22 @@ impl Netlinks {
             // The network is read with the table free, since a file can
             // be slow: the socket's space, or the machine's if it was
             // made in none.
-            let replies = match &prepared.sender.space {
-                Some(space) => {
-                    let net = self.processes.join(prepared.process.to_string()).join("net");
-                    let network = SpaceMachine::new(&**space, net);
-                    answer::replies(&datagram, &prepared.sender, &network)
+            let sender = &prepared.sender;
+            let mut delivered = Ok(());
+            let deliver = |reply| {
+                if delivered.is_ok() {
+                    delivered = self.table().deliver(id, reply);
                 }
-                None => answer::replies(&datagram, &prepared.sender, &*self.machine),
             };
-            self.table().deliver(id, replies)?;
+            match &sender.space {
+                Some(space) => {
+                    let files = self.files_of(&**space, prepared.processes);
+                    let network = SpaceMachine::new(&**space, &files);
+                    answer::answer(&datagram, sender, &network, deliver);
+                }
+                None => answer::answer(&datagram, sender, &*self.machine, deliver),
+            }
+            delivered?;
         }
         Ok(datagram.len())
     }

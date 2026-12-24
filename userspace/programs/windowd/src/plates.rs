@@ -80,6 +80,8 @@ pub struct Plate {
     /// What the renderer knows its color by, and the line around it.
     fill: Id,
     line: Id,
+    /// The same of each side of the line around the window's small picture.
+    sides: [Id; 4],
     /// The title that `picture` shows, and the zoom of the screen it was
     /// drawn for, if it was.
     drawn: Option<(String, Zoom)>,
@@ -89,7 +91,8 @@ pub struct Plate {
 
 impl Default for Plate {
     fn default() -> Plate {
-        Plate { fill: Id::new(), line: Id::new(), drawn: None, picture: None }
+        let sides = std::array::from_fn(|_| Id::new());
+        Plate { fill: Id::new(), line: Id::new(), sides, drawn: None, picture: None }
     }
 }
 
@@ -112,6 +115,12 @@ impl Plate {
     /// What the renderer knows its color by, and the line around it.
     pub fn ids(&self) -> (&Id, &Id) {
         (&self.fill, &self.line)
+    }
+
+    /// What the renderer knows the sides of the line by that is around the
+    /// window's small picture, where it rests in a view.
+    pub fn sides(&self) -> &[Id; 4] {
+        &self.sides
     }
 
     /// Its title, from the corner of the letters.

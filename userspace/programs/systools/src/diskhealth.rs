@@ -51,7 +51,7 @@ use crate::sys::{self, SYS};
 use crate::util::{self, Fail};
 
 /// Where the kernel lists the disks and partitions (radix-sysfs(5)).
-const BLOCKS: &str = "/kernel/block";
+pub(crate) const BLOCKS: &str = "/kernel/block";
 /// How long `--watch` waits between looks. A look reads the whole record
 /// and the temperature with it, so each look is the same work.
 const WATCH_EVERY: Duration = Duration::from_mins(10);

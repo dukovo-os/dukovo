@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use dukui_platform::{Button, CursorShape, PointerKind};
 
@@ -138,6 +139,7 @@ impl Component for Photos {
     fn view(&self) -> Element<PhotoCommand> {
         let kinds = [DataKind::Text, DataKind::own::<u64>()];
         let album = text(Text::verbatim("Album"))
+            .tooltip(Text::verbatim("Photos to share"))
             .drop(&kinds, PhotoCommand::Album)
             .operations(&self.album_supports)
             .accepts(Photos::can_drop);
@@ -349,6 +351,19 @@ fn hold_over(app: &mut TestApp, to: (Role, &str)) -> (f64, f64) {
     app.pointer(PointerKind::Move, at, Modifiers::NONE);
     app.settle();
     at
+}
+
+#[test]
+fn no_tooltip_shows_while_something_is_dragged() {
+    let mut app = TestApp::showing(Photos::default());
+    let at = hold_over(&mut app, ALBUM);
+    app.advance(Duration::from_secs(1));
+    assert!(app.surfaces().is_empty(), "what the drop does is said, not what the album is");
+    app.pointer(primary(false), at, Modifiers::NONE);
+    app.settle();
+    app.hover(ALBUM.0, ALBUM.1);
+    app.advance(Duration::from_secs(1));
+    assert_eq!(app.surfaces().len(), 1, "it is pointed at again");
 }
 
 #[test]

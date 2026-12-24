@@ -15,32 +15,30 @@
 //!
 //! - a critical alert for each error that was not corrected (recoverable
 //!   or fatal) and each error of the firmware's record from before this
-//!   start (BERT), once, with the key `ras:<number>`;
+//!   start (BERT), with the key `ras:<start>:<number>`;
+//! - a critical alert when the kernel counts more errors that were not
+//!   corrected than the record has lines for, as it can when many came
+//!   at once or before metricsd looked, with the key
+//!   `ras:<start>:unlisted:<how many>`;
 //! - a warning for a memory device that has as many corrected errors in a
-//!   day as `dimm_corrected_per_day` says, from the record's times (or
-//!   its counts, scaled, when the record dropped older lines), cleared
-//!   when it falls under three quarters of that.
+//!   day as `dimm_corrected_per_day` says ([`busy_dimms`]), cleared when
+//!   it falls under three quarters of that.
 //!
-//! The number of the last error that was alerted is kept in `ras-seen`
-//! in metricsd's state folder, with the start it belongs to, so that a
-//! restart of metricsd does not alert again for what it had. A new start
-//! numbers the errors from 1 again, which the start time tells.
+//! `<start>` is the mark of this start of the machine
+//! ([`ledger::boot_mark`]): the errors are numbered from 1 at each start,
+//! and alertd keeps an alert across starts, so without it the next
+//! start's first error would pass for one it has told of. A restart of
+//! metricsd raises the same keys again from the record, which alertd
+//! tells nobody of.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::ledger;
 use super::sample::{Snapshot, named};
 use crate::alerts::protocol::{About, Alert, Severity, key_part};
-use crate::hardware::errors::{Busy, busy_dimms};
+use crate::hardware::errors::{Busy, DeviceErrors, busy_dimms, kept_errors};
 use crate::hardware::ras::{Error, Record};
-
-/// The file in the state folder that holds the last error alerted.
-const SEEN: &str = "ras-seen";
-
-/// Two start times this far apart, in seconds, are the same start: the
-/// time is worked out from the clock, which may be set.
-const SAME_START: i64 = 120;
 
 /// How many error alerts are kept in the set, the newest.
 const KEPT: usize = 20;
@@ -75,30 +73,20 @@ pub fn levels(before: Option<&Snapshot>, now: &Snapshot, row: &mut Vec<(String, 
     }
 }
 
-/// The last error alerted, and the start it was in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Seen {
-    /// The start time, in seconds since 1970.
-    start: i64,
-    seq: u64,
-}
-
-impl Seen {
-    fn parse(text: &str) -> Option<Seen> {
-        let mut words = text.split_whitespace();
-        let start = words.next()?.parse().ok()?;
-        let seq = words.next()?.parse().ok()?;
-        Some(Seen { start, seq })
-    }
-}
-
 /// What metricsd keeps of the hardware errors from one step to the next.
 #[derive(Debug, Default)]
 pub struct Watch {
-    /// Where the last error alerted is kept; none keeps it nowhere.
-    file: Option<PathBuf>,
-    seen: Option<Seen>,
-    loaded: bool,
+    /// metricsd's state folder and live folder; none has no history and
+    /// takes the boot time for the start's mark.
+    folders: Option<(PathBuf, PathBuf)>,
+    /// The mark of this start, once asked.
+    start: Option<i64>,
+    /// The number of the last line of the record that was looked at.
+    seen: u64,
+    /// How many errors that were not corrected the lines looked at stand
+    /// for, and how many of those the counts have besides were told of.
+    listed: u64,
+    unlisted: u64,
     /// The alerts of the errors this service saw, the oldest first.
     errors: Vec<Alert>,
     /// The memory devices that have a warning now.
@@ -106,33 +94,11 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Keeps the last error alerted in the state folder `dir`.
-    pub fn keep_in(&mut self, dir: &Path) {
-        self.file = Some(dir.join(SEEN));
-        self.loaded = false;
-    }
-
-    fn load(&mut self) {
-        if !std::mem::replace(&mut self.loaded, true) {
-            self.seen = self
-                .file
-                .as_ref()
-                .and_then(|file| fs::read_to_string(file).ok())
-                .and_then(|text| Seen::parse(&text));
-        }
-    }
-
-    /// Keeps `seen`. A folder that does not take it costs only a repeat
-    /// of the alerts after a restart.
-    fn keep(&self, seen: Seen) {
-        let Some(file) = &self.file else { return };
-        if let Some(dir) = file.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let temporary = file.with_extension("new");
-        if fs::write(&temporary, format!("{} {}\n", seen.start, seen.seq)).is_ok() {
-            let _ = fs::rename(temporary, file);
-        }
+    /// Reads the history and the ledger in the state folder `state`, and
+    /// the start's mark in the live folder `live`.
+    pub fn keep_in(&mut self, state: &Path, live: &Path) {
+        self.folders = Some((state.into(), live.into()));
+        self.start = None;
     }
 
     /// The alerts the reading shows, with `line` corrected errors of a
@@ -142,44 +108,54 @@ impl Watch {
         if !record.counted && record.errors.is_empty() {
             return self.errors.clone();
         }
-        self.load();
-        let start = i64::try_from(snapshot.boot_time_ns / 1_000_000_000).unwrap_or(0);
-        let highest = record.errors.iter().map(|error| error.seq).max().unwrap_or(0);
-        // Where the errors were numbered from: the last alerted of this
-        // start, or none; and a number above all there are is another
-        // start's.
-        let last = match self.seen {
-            Some(seen) if (seen.start - start).abs() <= SAME_START && seen.seq <= highest => {
-                seen.seq
-            }
-            _ => 0,
-        };
+        let folders = &self.folders;
+        let start = *self.start.get_or_insert_with(|| {
+            let boot = i64::try_from(snapshot.boot_time_ns).unwrap_or(0);
+            folders.as_ref().map_or(boot, |(_, live)| ledger::boot_mark(live, boot))
+        });
+        let last = self.seen;
         for error in record.errors.iter().filter(|error| error.seq > last) {
-            if error.severity.serious() || error.before_this_boot() {
-                self.errors.push(error_alert(error));
+            if error.severity.serious() {
+                self.listed += error.count;
             }
+            if error.severity.serious() || error.before_this_boot() {
+                self.errors.push(error_alert(start, error));
+            }
+            self.seen = self.seen.max(error.seq);
+        }
+        let by_severity = &record.counts.by_severity;
+        let counted = by_severity.recoverable + by_severity.fatal;
+        let unlisted = counted.saturating_sub(self.listed);
+        if unlisted > self.unlisted {
+            self.errors.push(unlisted_alert(start, unlisted, unlisted - self.unlisted));
+            self.unlisted = unlisted;
         }
         let excess = self.errors.len().saturating_sub(KEPT);
         self.errors.drain(..excess);
-        if highest > last {
-            let seen = Seen { start, seq: highest };
-            self.seen = Some(seen);
-            self.keep(seen);
-        }
         let uptime = snapshot.monotonic_ns as f64 / 1e9;
+        let kept = match &self.folders {
+            Some((state, _)) if !record.counts.dimms.is_empty() => kept_errors(state, snapshot.at),
+            _ => DeviceErrors::new(),
+        };
         let mut alerts = self.errors.clone();
-        alerts.extend(self.dimm_alerts(record, uptime, line));
+        alerts.extend(self.dimm_alerts(record, uptime, line, &kept));
         alerts
     }
 
     /// The warnings of the memory devices.
-    fn dimm_alerts(&mut self, record: &Record, uptime: f64, line: u32) -> Vec<Alert> {
+    fn dimm_alerts(
+        &mut self,
+        record: &Record,
+        uptime: f64,
+        line: u32,
+        kept: &DeviceErrors,
+    ) -> Vec<Alert> {
         let line = u64::from(line);
         // A device that has a warning keeps it down to three quarters of
         // the line, so that a count at the line does not raise and clear
         // it as the day slides.
         let low = (line * 3 / 4).max(1);
-        let busy: Vec<Busy> = busy_dimms(record, uptime, low)
+        let busy: Vec<Busy> = busy_dimms(record, uptime, low, kept)
             .into_iter()
             .filter(|busy| busy.errors >= line || self.warned.contains(&busy.name))
             .collect();
@@ -190,7 +166,7 @@ impl Watch {
 
 /// The critical alert of an error that was not corrected, or came before
 /// this start.
-fn error_alert(error: &Error) -> Alert {
+fn error_alert(start: i64, error: &Error) -> Alert {
     let part = if error.part.is_empty() { error.source.as_str() } else { error.part.as_str() };
     let title = if error.before_this_boot() {
         format!(
@@ -205,18 +181,29 @@ fn error_alert(error: &Error) -> Alert {
         "`hardware errors` lists it with the others the kernel heard of. Back up what matters; \
          replace the part if it reports again. ({ERROR})"
     );
-    Alert::new(format!("ras:{}", error.seq), Severity::Critical, &title, &detail)
+    Alert::new(format!("ras:{start}:{}", error.seq), Severity::Critical, &title, &detail)
         .about(About::Hardware)
+}
+
+/// The critical alert of `more` errors that were not corrected and have
+/// no line in the record, the `unlisted`th of them the last.
+fn unlisted_alert(start: i64, unlisted: u64, more: u64) -> Alert {
+    let errors = if more == 1 { "error" } else { "errors" };
+    let title = format!("{more} hardware {errors} that the machine did not correct");
+    let detail = format!(
+        "The record no longer lists what they were, as many came at once; `hardware errors` \
+         counts them. Back up what matters, and watch for the errors that follow. ({ERROR})"
+    );
+    let key = format!("ras:{start}:unlisted:{unlisted}");
+    Alert::new(key, Severity::Critical, &title, &detail).about(About::Hardware)
 }
 
 /// The warning of a memory device with many corrected errors in a day.
 fn dimm_alert(busy: &Busy) -> Alert {
-    let how = if busy.estimated {
-        format!("about {} corrected errors a day", busy.errors)
-    } else {
-        format!("{} corrected errors in the last 24 hours", busy.errors)
-    };
-    let title = format!("Memory device {} had {how}", busy.name);
+    let title = format!(
+        "Memory device {} had {} corrected errors in the last 24 hours",
+        busy.name, busy.errors
+    );
     let detail = format!(
         "Memory that needs correcting is often starting to fail. Run Test the memory from the \
          start menu, and replace the module if the errors keep coming; `hardware errors` shows \
@@ -229,8 +216,11 @@ fn dimm_alert(busy: &Busy) -> Alert {
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
+    use std::fs;
 
     use super::*;
+    use crate::alertd::state::State;
+    use crate::alerts::protocol::State as Told;
 
     const COUNTS: &str = "corrected 5\nuncorrected 0\nrecorded 2\ndropped 0\ndimm 0x1100 DIMM_A1 \
                           16384M corrected 5 uncorrected 0\ndimm 0x1101 DIMM_B1 16384M corrected \
@@ -252,8 +242,30 @@ mod tests {
         dir
     }
 
-    fn keys(alerts: &[Alert]) -> Vec<&str> {
-        alerts.iter().map(|alert| alert.key.as_str()).collect()
+    /// The keys of `alerts`, without the start's mark.
+    fn keys(alerts: &[Alert]) -> Vec<String> {
+        let short = |key: &str| {
+            let mut words: Vec<&str> = key.split(':').collect();
+            if words[0] == "ras" {
+                words.remove(1);
+            }
+            words.join(":")
+        };
+        alerts.iter().map(|alert| short(&alert.key)).collect()
+    }
+
+    /// A watch whose state and live folders are in `dir`.
+    fn watch(dir: &Path) -> Watch {
+        let mut watch = Watch::default();
+        watch.keep_in(&dir.join("state"), &dir.join("live"));
+        watch
+    }
+
+    /// What alertd would tell of when metricsd gives it `alerts`.
+    fn told(alertd: &mut State, alerts: Vec<Alert>) -> Vec<String> {
+        let changes = alertd.set("metricsd", alerts, 0).unwrap();
+        let raised = changes.into_iter().filter(|change| change.state == Told::Raised);
+        keys(&raised.map(|change| change.alert).collect::<Vec<_>>())
     }
 
     const FATAL: &str = "1 12.345 bert fatal pcie x1 - PCIe 0000:3b:00.0: PCIe error: bad\n";
@@ -323,8 +335,7 @@ mod tests {
     #[test]
     fn an_uncorrected_error_and_a_bert_error_are_critical_alerts_about_hardware_once() {
         let dir = folder("once");
-        let mut watch = Watch::default();
-        watch.keep_in(&dir);
+        let mut watch = watch(&dir);
         let text = format!("{FATAL}{RECOVERABLE}{CORRECTED}");
         let alerts = watch.alerts(&snapshot(&text, Some(COUNTS), 1000, 100), 24);
         assert_eq!(keys(&alerts), ["ras:1", "ras:2"]);
@@ -358,53 +369,57 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_does_not_alert_again_for_what_it_had_but_for_what_is_new() {
+    fn a_restart_of_metricsd_tells_nobody_again_but_of_what_is_new() {
         let dir = folder("restart");
+        let mut alertd = State::default();
         let text = format!("{FATAL}{RECOVERABLE}");
-        let mut first = Watch::default();
-        first.keep_in(&dir);
-        assert_eq!(first.alerts(&snapshot(&text, Some(COUNTS), 1000, 100), 24).len(), 2);
-        assert_eq!(fs::read_to_string(dir.join(SEEN)).unwrap(), "1000 2\n");
-        // metricsd starts again in the same start of the machine; the
-        // start time is read a few seconds differently.
-        let mut second = Watch::default();
-        second.keep_in(&dir);
+        let first = watch(&dir).alerts(&snapshot(&text, Some(COUNTS), 1000, 100), 24);
+        assert_eq!(told(&mut alertd, first), ["ras:1", "ras:2"]);
+        // The clock was set, which moves the start time by an hour.
         let more = format!("{text}5 300.000 mce fatal processor x1 - CPU 1 bank 2: dead\n");
-        let alerts = second.alerts(&snapshot(&more, Some(COUNTS), 1003, 400), 24);
-        assert_eq!(keys(&alerts), ["ras:5"]);
+        let second = watch(&dir).alerts(&snapshot(&more, Some(COUNTS), 4600, 400), 24);
+        assert_eq!(keys(&second), ["ras:1", "ras:2", "ras:5"]);
+        assert_eq!(told(&mut alertd, second), ["ras:5"]);
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn a_new_start_of_the_machine_numbers_the_errors_from_1_again() {
-        let dir = folder("boot");
-        let text = format!("{FATAL}{RECOVERABLE}");
-        let mut first = Watch::default();
-        first.keep_in(&dir);
-        first.alerts(&snapshot(&text, Some(COUNTS), 1000, 100), 24);
-        // The machine started an hour later and has one error, number 1.
-        let mut second = Watch::default();
-        second.keep_in(&dir);
-        let alerts = second.alerts(
-            &snapshot(RECOVERABLE.replace("2 ", "1 ").as_str(), Some(COUNTS), 4600, 30),
-            24,
-        );
-        assert_eq!(keys(&alerts), ["ras:1"]);
-        assert_eq!(fs::read_to_string(dir.join(SEEN)).unwrap(), "4600 1\n");
-        let _ = fs::remove_dir_all(dir);
+    fn the_next_starts_first_error_is_told_though_it_has_the_same_number() {
+        for later in [1000 + 1000, 1000 + 60] {
+            let dir = folder("boot");
+            let mut alertd = State::default();
+            let first = watch(&dir).alerts(&snapshot(FATAL, Some(COUNTS), 1000, 30), 24);
+            assert_eq!(told(&mut alertd, first), ["ras:1"]);
+            // A start empties the live folder.
+            fs::remove_dir_all(dir.join("live")).unwrap();
+            let second = watch(&dir).alerts(&snapshot(FATAL, Some(COUNTS), later, 30), 24);
+            assert_eq!(told(&mut alertd, second), ["ras:1"], "{later}");
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
-    fn a_state_file_that_does_not_read_or_write_is_no_trouble() {
-        let dir = folder("broken");
-        fs::write(dir.join(SEEN), "garbage").unwrap();
+    fn errors_counted_without_a_line_are_an_alert_each_time_there_are_more() {
+        let counts =
+            |recoverable: u64| format!("severity recoverable {recoverable}\nseverity fatal 0\n");
         let mut watch = Watch::default();
-        watch.keep_in(&dir);
-        assert_eq!(watch.alerts(&snapshot(FATAL, Some(COUNTS), 1000, 100), 24).len(), 1);
-        // A folder that cannot be made.
-        let mut nowhere = Watch::default();
-        nowhere.keep_in(&dir.join(SEEN).join("below"));
-        assert_eq!(nowhere.alerts(&snapshot(FATAL, Some(COUNTS), 1000, 100), 24).len(), 1);
+        let mut at = |lines: &str, recoverable| {
+            watch.alerts(&snapshot(lines, Some(&counts(recoverable)), 1000, 100), 24)
+        };
+        assert_eq!(keys(&at(RECOVERABLE, 1)), ["ras:2"]);
+        let pushed_out = at(CORRECTED, 3);
+        assert_eq!(keys(&pushed_out), ["ras:2", "ras:unlisted:2"]);
+        assert_eq!(pushed_out[1].title, "2 hardware errors that the machine did not correct");
+        assert!(pushed_out[1].invalid().is_none());
+        assert_eq!(at(CORRECTED, 3), pushed_out);
+        assert_eq!(keys(&at(CORRECTED, 4)), ["ras:2", "ras:unlisted:2", "ras:unlisted:3"]);
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_mark_still_has_alerts() {
+        let dir = folder("broken");
+        fs::write(dir.join("live"), "in the way").unwrap();
+        assert_eq!(watch(&dir).alerts(&snapshot(FATAL, Some(COUNTS), 1000, 100), 24).len(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -417,8 +432,8 @@ mod tests {
         });
         let alerts = watch.alerts(&snapshot(&text, Some(COUNTS), 1000, 100), 24);
         assert_eq!(alerts.len(), 20);
-        assert_eq!(alerts[0].key, "ras:11");
-        assert_eq!(alerts[19].key, "ras:30");
+        assert_eq!(keys(&alerts)[0], "ras:11");
+        assert_eq!(keys(&alerts)[19], "ras:30");
     }
 
     fn corrected_lines(handle: &str, times: u64, start: f64) -> String {
@@ -461,22 +476,16 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_moves_the_line_and_an_estimate_says_it_is_one() {
-        let mut watch = Watch::default();
-        let counts = "corrected 480\nuncorrected 0\nrecorded 480\ndropped 224\ndimm 0x1100 \
-                      DIMM_A1 16384M corrected 480 uncorrected 0\n";
-        let two_days = 2 * 86_400;
-        let alerts = watch.alerts(&snapshot("", Some(counts), 1000, two_days), 24);
-        assert_eq!(alerts.len(), 1);
-        assert_eq!(alerts[0].title, "Memory device DIMM_A1 had about 240 corrected errors a day");
+    fn a_setting_moves_the_line() {
         let mut lax = Watch::default();
-        assert!(lax.alerts(&snapshot("", Some(counts), 1000, two_days), 500).is_empty());
+        let text = corrected_lines("0x1100", 30, 100.0);
+        assert_eq!(lax.alerts(&snapshot(&text, Some(COUNTS), 1000, 500), 24).len(), 1);
+        assert!(lax.alerts(&snapshot(&text, Some(COUNTS), 1000, 500), 500).is_empty());
     }
 
     #[test]
     fn the_key_of_a_device_is_one_alertd_takes() {
-        let busy =
-            Busy { name: "Bank 0 DIMM 3/A+".into(), handle: Some(1), errors: 30, estimated: false };
+        let busy = Busy { name: "Bank 0 DIMM 3/A+".into(), handle: Some(1), errors: 30 };
         let alert = dimm_alert(&busy);
         assert_eq!(alert.key, "ras-dimm:bank-0-dimm-3/a-");
         assert!(alert.invalid().is_none());
