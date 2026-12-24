@@ -66,6 +66,8 @@ fn tell(mut desktop: UnixStream) -> io::Result<()> {
         lines.push(b'\n');
     }
     Deadline::new(&desktop, WAIT)?.write_all(&lines)?;
+    // The deadline left the socket one that does not wait.
+    desktop.set_nonblocking(false)?;
     let mut asked = [0; 512];
     while desktop.read(&mut asked)? > 0 {}
     Ok(())
@@ -120,6 +122,8 @@ mod tests {
             }
             assert_eq!(of.len(), SENDERS);
             assert!(of.values().all(|&of| of == KEPT / SENDERS));
+            let more = desktop.read(Some(Duration::from_millis(200))).unwrap();
+            assert!(more.is_none(), "the connection stays, with nothing more to say");
         }
         std::fs::remove_file(socket).unwrap();
     }

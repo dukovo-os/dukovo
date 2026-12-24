@@ -291,6 +291,7 @@ fn alt_tab(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
 fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     wait_for_second(STARTS_AT);
     stage.start_shell()?;
+    wait_at_rest(stage)?;
     let mut window = stage.open(MOVES, &[])?;
     for _ in 1..PREVIEWED {
         let before = stage.windows(MOVES);
