@@ -1950,6 +1950,11 @@ _target/userspace/_).
 	When the kit cannot be built, *ob* says why and the performance tests
 	skip. A *--linux* given after _command_ is passed on instead.
 
+	Once *ob twins* was run in this checkout (_.cache/linux-twins_ is
+	there), also make the toolkit comparison's kit in _out/lab-twins_
+	and pass it with *--kit* _twins=DIR_. With *--no-build*, the kit
+	already in _out_ is used.
+
 	For *run* and *ui*, also make the browser kit that the web console's
 	tests drive pages with (ADR 0510), in _out/lab-browsers_, and pass it
 	with *--browsers*: Playwright and axe-core at the versions that
@@ -2040,9 +2045,9 @@ _target/userspace/_).
 	console's test of adding an app, and names its folder,
 	_out/lab-catalog_, in *DUKOVO_LAB_CATALOG*. A test that needs one
 	skips when the folder is not named, as with *--image*. It also builds
-	the test programs the image does not hold, as *dukui-test*, and names
-	their folder, _out/lab/programs_, in *DUKOVO_LAB_PROGRAMS*, for the
-	tests that copy one onto the machine. It also makes
+	the test programs the image does not hold, those DukUI's speed is
+	measured with, and names their folder, _out/lab/programs_, in
+	*DUKOVO_LAB_PROGRAMS*, for the tests that copy them onto the machine. It also makes
 	the archives of the images the container tests pull, alpine, nginx
 	and postgres, from the boot tests' fixtures, and names their folder,
 	_out/lab/images_, in *DUKOVO_LAB_IMAGES*: a machine on the lab
@@ -2066,6 +2071,14 @@ _target/userspace/_).
 		The lab's password, as *image --lab* takes it.
 
 *bench* [*--gate* [*--defer-close*]] [*--public* _file_] [*--linux-kernel* _file_] [*--runs* _n_] [*--no-linux*] [*--instructions*] [*--display*] [*--desktop*] [*--shell*] [*--scaling*] [*--from* _file_] [*--summary* _file_] [*--debug* | *--release*]
+
+*bench* *--dukui* [*--gate* [*--main* _file_] | *--bless* [*--why* _text_] | *--runs* _n_ | *--frames*] [*--summary* _file_] [*--debug* | *--release*] [_row_...]
+
+*bench* *--dukui* *--timed* [*--summary* _file_] [*--debug* | *--release*] [_row_...]
+
+*bench* *--dukui* *--since* _tag_ [*--summary* _file_]
+
+*bench* *--dukui* *--keep* _label_ _log_...
 	Measure what system calls, IPC round trips, context switches, fresh
 	pages, TLB shootdowns, memory copies, files, POSIX calls, changes of
 	a screen's picture and a mouse's motions cost on Radix, next to
@@ -2280,6 +2293,41 @@ _target/userspace/_).
 		*--summary*'s file. It takes *--runs*, *--no-linux*,
 		*--linux-kernel* and *--summary*.
 
+	*--dukui*
+		Count what each step of DukUI's apps costs instead (ADR 1050):
+		a key typed, a list scrolled, an app started. The test image
+		boots on one CPU under QEMU's instruction counting, with a
+		screen of 1280 by 800, and *dukui-speed* runs each row in the
+		window server there. The report goes to _out/bench/dukui.md_
+		and the counts, in the budgets' form, to
+		_out/bench/dukui-counts.toml_. With rows named, only those run.
+		*--gate* fails when a count is over its budget in
+		_userspace/programs/dukui/dukui-speed/budgets.toml_, and with
+		*--main* _file_, the _dukui-counts.toml_ of a run on main,
+		passes what main already is over by itself. *--bless* writes the
+		counts as the budgets, and needs *--why* _text_ to raise one.
+		*--runs* _n_ boots _n_ times and says how far each count spreads.
+		*--frames* lists every frame of the steps, with when each part of
+		it was done, in _out/bench/dukui-frames.txt_. CI runs
+		*ob bench --dukui --gate* for a change to what the rows run.
+
+		*--timed* measures the rows by the clock instead, in a virtual
+		machine under KVM on 4 CPUs, with a screen of 1920 by 1080 and
+		with one of 3840 by 2160 at scale 2. The report,
+		_out/bench/dukui-timed.md_, has the two beside each other, with
+		times in milliseconds. Nothing is gated, and without KVM it
+		refuses to run.
+
+		*--since* _tag_ measures nothing: it says how each budget moved
+		since the release _tag_, which rows came and went, and why
+		budgets were raised, from the budgets file as git has it. Then
+		it says how the lab's numbers did, those of _docs/dukui/speed_.
+
+		*--keep* _label_ _log_... measures nothing: it writes what the
+		logs of the lab's runs on one machine say into
+		_docs/dukui/speed/label.json_, with this checkout's version and
+		commit, so run it in a checkout of what they measured.
+
 	*--desktop*
 		Measure the desktop's everyday work alone (ADR 0724): a second
 		with nothing moving, a frame of a window drawn anew, a key on
@@ -2339,6 +2387,53 @@ _target/userspace/_).
 
 	*--debug*, *--release*
 		As for *build*.
+
+*twins* [*--quick*] [*--framebuffer*] [*--rows* _row_,...] [*--toolkits* _name_,...] [*--linux-kernel* _file_]
+
+*twins* *--kit* _dir_
+
+*twins* *--pins*
+	The toolkit comparison: the counter, Notes and the editor written in
+	GTK 4, Qt 6 Widgets and Electron (_tools/twins_), each drawing on the
+	CPU under labwc, with the timed rows of *bench* *--dukui* played on
+	them on Linux. Puts a tree together from packages of Ubuntu 26.04,
+	pinned in _tools/xtask/src/linux_twins.pins_, and Electron's release,
+	pinned too, into _.cache/linux-twins_, and builds the GTK and Qt twins
+	against it with the host's compiler. It takes *dpkg-deb*, *unzip*,
+	*gzip*, *make*, *pkg-config*, a C and a C++ compiler,
+	*glib-compile-schemas* and *depmod*, and fetches about 500 MB the first time. The tree boots as an
+	initramfs on the pinned Linux kernel of *bench*, whose init is
+	_tools/linux-bench_; _tools/twins/drive_ makes a keyboard and a
+	pointer through _/dev/uinput_, puts *wire-times* between each twin and
+	labwc, and prints a line for each number, such as
+	_SPEED typing.gtk wire_median 1200000 ns_, or _SPEED-FAILED_ with the
+	reason for a row that could not be measured. Without *--kit* it then
+	runs in QEMU with 4 CPUs, 4 GB and a virtio screen of 1920 by 1080,
+	and keeps the console in _out/twins/serial.log_. Without KVM the
+	numbers are of the emulator and mean nothing.
+
+	*--quick*
+		A few steps of each row, small files and short rests, to see
+		that every row runs.
+
+	*--framebuffer*
+		Boot with UEFI on a standard VGA card with no driver but the
+		firmware's framebuffer, as a lab machine's screen is.
+
+	*--rows* _row_,..., *--toolkits* _name_,...
+		Only these rows, or these toolkits (_gtk_, _qt_, _electron_).
+
+	*--linux-kernel* _file_
+		Boot this kernel instead of the pinned one, with its modules
+		as *bench* finds them.
+
+	*--kit* _dir_
+		Only make the folder that *dukovo-lab* boots: the kernel, the
+		initramfs and _kit.toml_.
+
+	*--pins*
+		Make the pinned list again from the names in
+		_tools/xtask/src/linux_twins.names_ and the archive's index.
 
 *soak* [*--hours* _n_] [*--summary* _file_] [*--debug* | *--release*]
 	Run an installed system under a mixed load for hours or days, and

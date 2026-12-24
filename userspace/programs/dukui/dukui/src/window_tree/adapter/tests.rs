@@ -18,6 +18,9 @@ use crate::layout::{Point, Rect, Size};
 use crate::window_tree::access::AccessNode;
 use crate::window_tree::env::Env;
 
+/// The size of the tests' window.
+const SIZE: Size = Size { width: 320.0, height: 200.0 };
+
 /// Every role of DukUI's.
 const ROLES: [Role; 58] = [
     Role::Window,
@@ -114,7 +117,7 @@ fn run(text: &str) -> TextRun {
 /// The headless platform after a reader listening to its window was sent
 /// the whole tree `nodes` make, with the focus on `focus`.
 fn read(nodes: &[AccessNode], focus: Option<u32>) -> (Headless, WindowId) {
-    let update = Adapter::new().update(nodes, "Notes", focus, &Env::for_tests());
+    let update = Adapter::new().update(nodes, ("Notes", SIZE), focus, &Env::for_tests());
     let mut platform = Headless::default();
     let window = platform
         .open(&WindowOptions {
@@ -252,7 +255,7 @@ fn a_button_s_content_is_its_value_joined_in_reading_order() {
     calendar.read_content_as_value();
     calendar.set_value_parts(vec![Text::verbatim("Calendar"), Text::verbatim("10:42 AM")]);
     let nodes = [leaf(2, calendar)];
-    let update = Adapter::new().update(&nodes, "Notes", None, &Env::for_tests()).unwrap();
+    let update = Adapter::new().update(&nodes, ("Notes", SIZE), None, &Env::for_tests()).unwrap();
     let (_, sent) = update.nodes.iter().find(|(id, _)| *id == NodeId(2)).unwrap();
     assert_eq!(sent.value(), Some("Calendar, 10:42 AM"));
     let (platform, window) = read(&nodes, None);
@@ -270,7 +273,7 @@ fn a_line_of_more_than_255_characters_goes_in_runs_that_lead_on() {
     field.add_text_run(run(&long));
     field.add_text_run(run("b"));
     let nodes = [leaf(2, field)];
-    let update = Adapter::new().update(&nodes, "Notes", None, &Env::for_tests()).unwrap();
+    let update = Adapter::new().update(&nodes, ("Notes", SIZE), None, &Env::for_tests()).unwrap();
     let sent = |index| {
         let id = run_id(2, index);
         update.nodes.iter().find(|(sent, _)| *sent == id).map(|(_, node)| node).unwrap()
@@ -293,7 +296,7 @@ fn a_character_of_more_than_255_bytes_is_cut_between_its_code_points() {
     let mut field = with_role(Role::TextField);
     field.add_text_run(TextRun { character_ends: vec![marked.len()], ..run(&marked) });
     let update =
-        Adapter::new().update(&[leaf(2, field)], "Notes", None, &Env::for_tests()).unwrap();
+        Adapter::new().update(&[leaf(2, field)], ("Notes", SIZE), None, &Env::for_tests()).unwrap();
     let (_, sent) = update.nodes.iter().find(|(id, _)| *id == run_id(2, 0)).unwrap();
     assert_eq!(sent.character_lengths(), [255, 146]);
     assert_eq!(sent.value(), Some(marked.as_str()));
@@ -306,8 +309,9 @@ fn a_text_controls_selection_reaches_the_reader_as_places_in_its_runs() {
         field.add_text_run(run("héllo "));
         field.add_text_run(run("wörld"));
         field.set_text_selection(anchor, head);
-        let update =
-            Adapter::new().update(&[leaf(2, field)], "Notes", None, &Env::for_tests()).unwrap();
+        let update = Adapter::new()
+            .update(&[leaf(2, field)], ("Notes", SIZE), None, &Env::for_tests())
+            .unwrap();
         let (_, sent) = update.nodes.iter().find(|(id, _)| *id == NodeId(2)).unwrap();
         sent.text_selection().copied()
     };
@@ -335,7 +339,9 @@ fn a_reader_s_selection_is_the_bytes_of_the_text_it_covers() {
     let mut other = with_role(Role::TextField);
     other.add_text_run(run("other"));
     let mut adapter = Adapter::new();
-    adapter.update(&[leaf(2, field), leaf(3, other)], "Notes", None, &Env::for_tests()).unwrap();
+    adapter
+        .update(&[leaf(2, field), leaf(3, other)], ("Notes", SIZE), None, &Env::for_tests())
+        .unwrap();
     let at = |run, character_index| TextPosition { node: run, character_index };
     let selection = |anchor, focus| TextSelection { anchor, focus };
     let field = NodeId(2);
@@ -397,7 +403,7 @@ fn what_is_said_is_a_live_node_as_urgent_as_asked() {
     ] {
         let mut adapter = Adapter::new();
         adapter.say("Disk full".to_owned(), politeness);
-        let update = adapter.update(&[], "Editor", None, &Env::for_tests()).unwrap();
+        let update = adapter.update(&[], ("Editor", SIZE), None, &Env::for_tests()).unwrap();
         let (_, said) = update.nodes.iter().find(|(id, _)| *id == super::SAID).unwrap();
         assert_eq!(said.live(), Some(live));
         assert_eq!(said.label(), Some("Disk full"));

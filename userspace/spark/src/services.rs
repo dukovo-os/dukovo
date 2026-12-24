@@ -133,6 +133,12 @@ pub struct Spec {
     pub folders: Vec<String>,
     /// The container it runs, with Podman: its file's `[container]`.
     pub container: Option<show::Container>,
+    /// The places among `places` that its container mounts, which are
+    /// opened by [`Rule::Container`](manifest::way::Rule).
+    pub mounted: Vec<String>,
+    /// The person its container was asked for by, if its file names one:
+    /// the only account beside root that the places in `mounted` may be.
+    pub asker: Option<String>,
     /// The folder its view attaches at `/system/state/hull`, in place of
     /// the machine's, for a container service without an account.
     pub hull_state: Option<String>,
@@ -233,7 +239,10 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
     environment.extend(service::container_environment(name, &file));
     let mut places = file.permissions.places();
     let mut folders = Vec::new();
-    if file.container.is_some() {
+    let mut mounted = Vec::new();
+    if let Some(container) = &file.container {
+        mounted = places.iter().map(|place| place.path.clone()).collect();
+        mounted.retain(|path| container.mounts(path));
         places = service::join_places(places, service::container_places(name, account));
         folders = service::container_folders(name, account);
     }
@@ -286,6 +295,8 @@ pub fn parse(name: &str, text: &str, over: Option<&Override>) -> Result<Spec, St
             image: container.image.clone(),
             ports: container.publish.iter().map(ToString::to_string).collect(),
         }),
+        mounted,
+        asker: file.container.and_then(|container| container.asker),
         hull_state,
         mounts: file.permissions.files.mount.clone(),
         whole_tree: file.permissions.runs_with_your_access,

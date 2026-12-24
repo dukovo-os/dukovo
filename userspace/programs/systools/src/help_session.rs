@@ -1052,6 +1052,7 @@ mod tests {
         Interface {
             name: name.into(),
             index: 1,
+            made: 1,
             mtu: 1500,
             mac: String::new(),
             loopback,

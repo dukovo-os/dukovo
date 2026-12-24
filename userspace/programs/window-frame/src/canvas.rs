@@ -184,19 +184,51 @@ pub struct Line {
     pub to: (f32, f32),
 }
 
-impl Line {
-    /// Whether the point (`x`, `y`) is in the stroke of `width` along
-    /// the line, which ends square at both ends.
-    fn covers(&self, width: f32, x: f32, y: f32) -> bool {
-        let along = (self.to.0 - self.from.0, self.to.1 - self.from.1);
-        let length = along.0.hypot(along.1);
-        if length == 0.0 {
-            return false;
-        }
+/// The stroke along a line, which ends square at both ends.
+struct Stroke {
+    from: (f32, f32),
+    /// One pixel along the line.
+    along: (f32, f32),
+    length: f32,
+    /// How far from the line the stroke reaches on each side.
+    aside: f32,
+}
+
+impl Stroke {
+    /// The stroke of `width` along `line`, or none along a line of no
+    /// length.
+    fn of(line: &Line, width: f32) -> Option<Stroke> {
+        let across = (line.to.0 - line.from.0, line.to.1 - line.from.1);
+        let length = across.0.hypot(across.1);
+        (length > 0.0).then(|| Stroke {
+            from: line.from,
+            along: (across.0 / length, across.1 / length),
+            length,
+            aside: width / 2.0,
+        })
+    }
+
+    /// How far the point (`x`, `y`) is along the line from its start, and
+    /// how far beside it.
+    fn at(&self, x: f32, y: f32) -> (f32, f32) {
         let to_point = (x - self.from.0, y - self.from.1);
-        let forward = (to_point.0 * along.0 + to_point.1 * along.1) / length;
-        let aside = (to_point.0 * along.1 - to_point.1 * along.0) / length;
-        (0.0..=length).contains(&forward) && aside.abs() <= width / 2.0
+        let forward = to_point.0 * self.along.0 + to_point.1 * self.along.1;
+        let aside = to_point.0 * self.along.1 - to_point.1 * self.along.0;
+        (forward, aside.abs())
+    }
+
+    /// Whether the point (`x`, `y`) is in it.
+    fn covers(&self, x: f32, y: f32) -> bool {
+        let (forward, aside) = self.at(x, y);
+        (0.0..=self.length).contains(&forward) && aside <= self.aside
+    }
+
+    /// Whether a pixel whose middle is (`x`, `y`) may lie in it in part:
+    /// none of a pixel is further from its middle than its corners.
+    fn meets(&self, x: f32, y: f32) -> bool {
+        const CORNER: f32 = core::f32::consts::FRAC_1_SQRT_2;
+        let (forward, aside) = self.at(x, y);
+        (-CORNER..=self.length + CORNER).contains(&forward) && aside <= self.aside + CORNER
     }
 }
 
@@ -384,8 +416,20 @@ impl<'a> Canvas<'a> {
         if from >= to || y < self.rect.y || y >= self.rect.bottom() {
             return;
         }
-        for pixel in self.run(y, from, to).as_chunks_mut::<PIXEL>().0 {
-            blend(pixel, colour, 255);
+        let pixels = self.run(y, from, to).as_chunks_mut::<PIXEL>().0;
+        if colour.cover == u8::MAX {
+            pixels.fill([colour.blue, colour.green, colour.red, u8::MAX]);
+            return;
+        }
+        // Most of a row is one color, over which the mix is one too.
+        let mut last = ([0; PIXEL], [0; PIXEL]);
+        blend(&mut last.1, colour, 255);
+        for pixel in pixels {
+            if *pixel != last.0 {
+                last = (*pixel, *pixel);
+                blend(&mut last.1, colour, 255);
+            }
+            *pixel = last.1;
         }
     }
 
@@ -555,12 +599,14 @@ impl<'a> Canvas<'a> {
 
     /// Puts `colour` over each pixel that lies no further than `reach`
     /// from one of `points`, by how many of the pixel's samples
-    /// `inside` holds.
+    /// `inside` holds. A pixel of which `meets`, asked of its middle, says
+    /// that it lies wholly outside is not sampled.
     fn sampled(
         &mut self,
         points: impl Iterator<Item = (f32, f32)>,
         reach: f32,
         colour: Colour,
+        meets: impl Fn(f32, f32) -> bool,
         inside: impl Fn(f32, f32) -> bool,
     ) {
         let (mut left, mut top, mut right, mut bottom) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -581,6 +627,9 @@ impl<'a> Canvas<'a> {
         let step = 1.0 / SAMPLES as f32;
         for y in drawn.y..drawn.bottom() {
             for x in drawn.x..drawn.right() {
+                if !meets(x as f32 + 0.5, y as f32 + 0.5) {
+                    continue;
+                }
                 let mut held = 0;
                 for sample in 0..SAMPLES * SAMPLES {
                     let at_x = x as f32 + ((sample % SAMPLES) as f32 + 0.5) * step;
@@ -596,8 +645,10 @@ impl<'a> Canvas<'a> {
     /// where two strokes cross, the colour is put once.
     pub fn stroke(&mut self, lines: &[Line], width: f32, colour: Colour) {
         let ends = lines.iter().flat_map(|line| [line.from, line.to]);
-        self.sampled(ends, width / 2.0, colour, |x, y| {
-            lines.iter().any(|line| line.covers(width, x, y))
+        let strokes: Vec<_> = lines.iter().filter_map(|line| Stroke::of(line, width)).collect();
+        let meets = |x: f32, y: f32| strokes.iter().any(|stroke| stroke.meets(x, y));
+        self.sampled(ends, width / 2.0, colour, meets, |x, y| {
+            strokes.iter().any(|stroke| stroke.covers(x, y))
         });
     }
 
@@ -606,12 +657,18 @@ impl<'a> Canvas<'a> {
     /// point is in it when it is on the same side of every edge.
     pub fn shape(&mut self, corners: &[(f32, f32)], colour: Colour) {
         let edges = || corners.iter().zip(corners.iter().cycle().skip(1));
-        self.sampled(corners.iter().copied(), 0.0, colour, |x, y| {
-            let side = |(from, to): (&(f32, f32), &(f32, f32))| {
-                (to.0 - from.0) * (y - from.1) - (to.1 - from.1) * (x - from.0)
-            };
-            edges().all(|edge| side(edge) >= 0.0) || edges().all(|edge| side(edge) <= 0.0)
-        });
+        self.sampled(
+            corners.iter().copied(),
+            0.0,
+            colour,
+            |_, _| true,
+            |x, y| {
+                let side = |(from, to): (&(f32, f32), &(f32, f32))| {
+                    (to.0 - from.0) * (y - from.1) - (to.1 - from.1) * (x - from.0)
+                };
+                edges().all(|edge| side(edge) >= 0.0) || edges().all(|edge| side(edge) <= 0.0)
+            },
+        );
     }
 
     /// Puts `colour` over the pixels of `rect`, each by its own byte

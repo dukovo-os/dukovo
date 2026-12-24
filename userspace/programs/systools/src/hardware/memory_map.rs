@@ -15,6 +15,7 @@
 //! `/kernel/devices/system/node` for what each processor has, and
 //! `/system/state/metrics/errors-by-day.json`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 
@@ -23,6 +24,7 @@ use radix_smbios::{Entry, Table, kind};
 use serde::Serialize;
 
 use super::processors::ledger_file;
+use super::ras::device_name;
 use super::topology::Topology;
 use crate::admin_about::{Sources, dmi};
 use crate::args::Args;
@@ -70,6 +72,8 @@ struct Module {
 #[derive(Clone, Debug)]
 struct Listed {
     locator: String,
+    /// The name its errors are kept by ([`device_name`]).
+    name: String,
     module: Option<Module>,
 }
 
@@ -135,25 +139,54 @@ fn listed(tables: &Tables) -> Vec<Listed> {
         let text = s?.to_string().trim().to_string();
         Some(text).filter(|text| !text.is_empty())
     };
-    table
+    let devices: Vec<(u16, MemoryDevice<'_>, bool)> = table
         .of(kind::MEMORY_DEVICE)
         .filter_map(|structure| {
             // Bit 13 of the type detail says the module is registered.
             let registered = structure.word(0x13).is_some_and(|detail| detail & 0x2000 != 0);
-            Some((MemoryDevice::parse(&structure)?, registered))
+            Some((structure.handle, MemoryDevice::parse(&structure)?, registered))
         })
+        .collect();
+    // The kernel counts the populated devices, so only their locators
+    // make a name shared.
+    let shared = |locator: &str| {
+        let populated = devices.iter().filter(|(_, device, _)| device.is_present());
+        populated.filter(|(_, device, _)| text(device.locator).as_deref() == Some(locator)).count()
+            > 1
+    };
+    devices
+        .iter()
         .enumerate()
-        .map(|(at, (device, registered))| Listed {
-            locator: text(device.locator).unwrap_or_else(|| format!("Slot {}", at + 1)),
-            module: device.is_present().then(|| Module {
-                bytes: device.size,
-                kind: memory::kind_name(device.kind).to_string(),
-                speed: device.configured_speed.or(device.speed),
-                registered,
-                maker: text(device.manufacturer),
-                part: text(device.part_number),
-                serial: text(device.serial),
-            }),
+        .map(|(at, (handle, device, registered))| {
+            let told = text(device.locator);
+            let shared = told.as_deref().is_some_and(shared);
+            Listed {
+                name: device_name(told.as_deref(), u32::from(*handle), shared),
+                locator: told.unwrap_or_else(|| format!("Slot {}", at + 1)),
+                module: device.is_present().then(|| Module {
+                    bytes: device.size,
+                    kind: memory::kind_name(device.kind).to_string(),
+                    speed: device.configured_speed.or(device.speed),
+                    registered: *registered,
+                    maker: text(device.manufacturer),
+                    part: text(device.part_number),
+                    serial: text(device.serial),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// What tells each memory module of the `tables` from another one in its
+/// slot, by the name its errors are kept by: its part and serial number,
+/// where the tables say either.
+pub(crate) fn modules(tables: &Tables) -> BTreeMap<String, String> {
+    listed(tables)
+        .into_iter()
+        .filter_map(|listed| {
+            let module = listed.module?;
+            let told: Vec<String> = [module.part, module.serial].into_iter().flatten().collect();
+            (!told.is_empty()).then(|| (format!("dimm:{}", listed.name), told.join(" ")))
         })
         .collect()
 }
@@ -330,9 +363,9 @@ pub(super) fn advise(sources: &Sources, tables: &Tables) -> Option<Vec<Advice>> 
         .then(|| advise_parts(&topology, board.as_ref()))
 }
 
-/// The errors of the slot named `locator` over the `days`.
-fn errors(ledger: Option<&Ledger>, locator: &str, days: &[String]) -> Option<Errors> {
-    let part = ledger?.parts.get(&format!("dimm:{locator}"));
+/// The errors of the slot whose device is named `name` over the `days`.
+fn errors(ledger: Option<&Ledger>, name: &str, days: &[String]) -> Option<Errors> {
+    let part = ledger?.parts.get(&format!("dimm:{name}"));
     let of = |day: &String| part.and_then(|p| p.days.get(day)).copied().unwrap_or([0, 0]);
     let counts: Vec<[u64; 2]> = days.iter().map(of).collect();
     let corrected: Vec<u64> = counts.iter().map(|c| c[0]).collect();
@@ -355,7 +388,7 @@ struct Parts<'a> {
 impl Parts<'_> {
     fn slot(&self, listed: &Listed, channel: Option<usize>, row: Option<usize>) -> Slot {
         Slot {
-            errors: errors(self.ledger, &listed.locator, &self.days),
+            errors: errors(self.ledger, &listed.name, &self.days),
             slot: listed.locator.clone(),
             channel,
             row,
@@ -559,9 +592,13 @@ mod tests {
     fn tables(filled: &[&str]) -> Tables {
         let mut structures = Vec::new();
         for letter in LETTERS {
-            for number in 1..=12 {
+            for number in 1..=12_u8 {
                 let name = format!("{letter}{number}");
-                structures.extend(device(&name, filled.contains(&name.as_str())));
+                let mut one = device(&name, filled.contains(&name.as_str()));
+                // Its handle, apart from every other device's.
+                one[2] = number + if letter == 'B' { 12 } else { 0 };
+                one[3] = 0x11;
+                structures.extend(one);
             }
         }
         structures.extend([127, 4, 0, 0, 0, 0]);
@@ -591,6 +628,21 @@ mod tests {
 
     fn words(map: &Map) -> Vec<(Option<&str>, &str)> {
         map.advice.iter().map(|a| (a.problem, a.words.as_str())).collect()
+    }
+
+    #[test]
+    fn a_module_is_told_apart_by_its_serial_number_and_twins_by_their_handles() {
+        let told = modules(&tables(&["A1", "B1"]));
+        let names: Vec<&str> = told.keys().map(String::as_str).collect();
+        assert_eq!(names, ["dimm:A1", "dimm:B1"]);
+        assert_eq!(told["dimm:A1"], "MADE-UP-0001");
+        // A locator that two devices have, as two processors' slots may.
+        let mut two = tables(&["A1", "A2"]);
+        let at = two.structures.windows(3).position(|w| w == b"A2\0").unwrap();
+        two.structures[at + 1] = b'1';
+        let names: Vec<String> = modules(&two).into_keys().collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.iter().all(|name| name.starts_with("dimm:A1 (0x")), "{names:?}");
     }
 
     #[test]
@@ -682,7 +734,7 @@ mod tests {
     #[test]
     fn slot_names_that_count_processors_from_0_are_numbered_from_1() {
         let slots: Vec<Listed> = ["P0_DIMM_A", "P1_DIMM_A"]
-            .map(|name| Listed { locator: name.into(), module: None })
+            .map(|name| Listed { locator: name.into(), name: name.into(), module: None })
             .into();
         let topology = Topology::default();
         let parts = Parts { slots: &slots, topology: &topology, ledger: None, days: Vec::new() };

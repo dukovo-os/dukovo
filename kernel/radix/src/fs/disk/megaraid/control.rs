@@ -161,9 +161,9 @@ impl Adapter {
                     }
                 }
             }
-            Change::Power { disk, on: false } => marks.spun_down.insert(*disk),
+            Change::Power { disk, on: false, .. } => marks.spun_down.insert(*disk),
             // The firmware spins up a disk it is to use.
-            Change::Power { disk, on: true }
+            Change::Power { disk, on: true, .. }
             | Change::Disk { disk, .. }
             | Change::Spare { disk, .. } => marks.spun_down.remove(*disk),
             Change::Create(create) => {
@@ -202,7 +202,7 @@ impl Adapter {
                     answer.write_str("-")?;
                 }
             }
-            Change::Disk { disk, to: To::Jbod } => {
+            Change::Disk { disk, to: To::Jbod, .. } => {
                 write!(answer, "\tos={}", or_dash(self.name_of(Target::Disk(*disk)).as_ref()))?;
             }
             _ => {}

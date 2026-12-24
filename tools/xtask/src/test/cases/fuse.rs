@@ -10,7 +10,9 @@
 //! gives it the names capability, `--names`) is refused a private file,
 //! by the owners and modes the program gives, and what it makes is that
 //! user's; a set-ID bit is never shown
-//! and a device node opens nothing; unmounting ends the program's loop;
+//! and a device node opens nothing; while it holds back a read, threads that
+//! wait on words of the file's memory keep no other program from waking its
+//! own; unmounting ends the program's loop;
 //! and a mount whose program has gone fails its calls as not connected.
 
 use super::super::*;
@@ -43,6 +45,7 @@ const PARTS: &[&str] = &[
     "fuse-test: permissions: ",
     "fuse-test: nosuid: ",
     "fuse-test: nodev: ",
+    "fuse-test: slow: ",
     "fuse-test: unmount: ",
     "fuse-test: lost: ",
 ];

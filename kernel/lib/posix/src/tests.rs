@@ -18,6 +18,7 @@ use radix_abi::signal::{
     SIGTERM, SIGTSTP, SIGUSR1,
 };
 
+use crate::claims::Claims;
 use crate::clocks::ClockOffsets;
 use crate::exec::{Block, BlockError, Shebang, Stack, aux, shebang};
 use crate::ipc::{
@@ -27,6 +28,7 @@ use crate::ipc::{
 use crate::numbers::{LEVEL_MAX, NUMBER_LIMIT, Numbers, NumbersError, level_below};
 use crate::signal::{self, Action, ActionError, Actions, Disposition, Info, Pending};
 use crate::status::{self, Ended};
+use crate::timers::{Counted, DROPPED_NS, Look, Taken, Timer};
 use crate::tree::{Exit, Found, Life, Reaps, Tree, TreeError, WaitFor, Which};
 use crate::watch::{self, Asks, Invalid, State, Then};
 
@@ -815,16 +817,31 @@ fn groups_and_sessions_follow_posix() {
     // session or its resource domain; tracing: only its descendants.
     let same = |_: &u64, _: &u64| true;
     let apart = |_: &u64, _: &u64| false;
-    assert!(tree.may_signal(10, 12, same, apart) && tree.may_signal(11, 10, same, apart));
+    let any = |_: &u64, _: &u64, _: bool| true;
+    assert!(tree.may_signal(10, 12, same, apart, any) && tree.may_signal(11, 10, same, apart, any));
     // 12 has a session of its own now: its sibling reaches it only when
     // they share a domain, as a service's processes do.
-    assert!(!tree.may_signal(12, 11, same, apart) && !tree.may_signal(11, 12, same, apart));
-    assert!(tree.may_signal(12, 11, same, same) && tree.may_signal(11, 12, same, same));
+    assert!(
+        !tree.may_signal(12, 11, same, apart, any) && !tree.may_signal(11, 12, same, apart, any)
+    );
+    assert!(tree.may_signal(12, 11, same, same, any) && tree.may_signal(11, 12, same, same, any));
     let user = |pid: &u64| if *pid == 11 { 1000 } else { 0 };
     let users = |a: &u64, b: &u64| user(a) == user(b);
-    assert!(!tree.may_signal(11, 10, users, apart) && tree.may_signal(10, 11, users, apart));
+    assert!(
+        !tree.may_signal(11, 10, users, apart, any) && tree.may_signal(10, 11, users, apart, any)
+    );
     // A shared domain does not reach another user's processes.
-    assert!(!tree.may_signal(11, 10, users, same) && !tree.may_signal(12, 11, users, same));
+    assert!(
+        !tree.may_signal(11, 10, users, same, any) && !tree.may_signal(12, 11, users, same, any)
+    );
+    // What the user maps refuse no other rule gives, but to the process
+    // itself; they are told whether the two share a session.
+    let refuse = |_: &u64, _: &u64, _: bool| false;
+    assert!(!tree.may_signal(10, 12, same, same, refuse), "nor a child");
+    assert!(tree.may_signal(10, 10, same, same, refuse));
+    let in_session = |_: &u64, _: &u64, same_session: bool| same_session;
+    assert!(tree.may_signal(10, 11, same, same, in_session));
+    assert!(!tree.may_signal(12, 11, same, same, in_session));
     assert!(tree.may_trace(10, 12) && !tree.may_trace(11, 10) && !tree.may_trace(11, 12));
     let mut named = Vec::new();
     assert_eq!(tree.targets(10, 10, -11, &mut |m| named.push(m.pid)), 1);
@@ -1619,6 +1636,36 @@ proptest! {
         let said = state.ready(filter, events);
         prop_assert_eq!(said, state.report(added.ident, filter, events).is_some());
     }
+
+    /// A report that is taken back leaves the watch as it was, to be
+    /// reported again just so, whatever its options.
+    #[test]
+    fn a_report_taken_back_comes_again(
+        filter in prop::sample::select(vec![QueueFilter::Read, QueueFilter::Poll, QueueFilter::User]),
+        options in prop::sample::select(vec![
+            QueueFlags::NONE,
+            QueueFlags::CLEAR,
+            QueueFlags::ONESHOT,
+            QueueFlags::DISPATCH,
+            QueueFlags::CLEAR.union(QueueFlags::DISPATCH),
+        ]),
+        flags in 0u32..1 << 24,
+        data in any::<i64>(),
+    ) {
+        let with = QueueFlags::ADD.union(options);
+        let added = if filter == QueueFilter::User {
+            user_change(with, USER_TRIGGER | USER_COPY | flags, data)
+        } else {
+            QueueEvent { fflags: 1, ..change(DESCRIPTOR, filter, with) }
+        };
+        let mut state = State::added(&added, filter);
+        let before = state;
+        let reported = state.report(added.ident, filter, PollEvents::READABLE);
+        let (event, _) = reported.unwrap();
+        state.take_back(filter, &event);
+        prop_assert_eq!(state, before);
+        prop_assert_eq!(state.report(added.ident, filter, PollEvents::READABLE), reported);
+    }
 }
 
 #[test]
@@ -1893,4 +1940,115 @@ fn an_error_event_is_the_change_with_the_error_flag_and_the_status_in_data() {
     // A receipt for a change that worked says 0, and the status is a bit pattern.
     assert_eq!(watch::error_event(&failed, 0).data, 0);
     assert_eq!(watch::error_event(&failed, u64::MAX).data, -1);
+}
+
+#[test]
+fn a_timer_files_expiries_stop_the_looks_until_they_are_read() {
+    // Set to expire every nanosecond from 100 on.
+    let mut timer = Counted { expires: Some(100), interval_ns: 1, ..Counted::default() };
+    assert_eq!(timer.look(99), (false, Some(100)));
+    // The first expiry is told of, and the next one's time given; the next
+    // look finds the count not read and asks for no other.
+    assert_eq!(timer.look(100), (true, Some(101)));
+    assert_eq!(timer.look(101), (false, None));
+    assert_eq!(timer.look(1_000), (false, None));
+    assert!(timer.readable());
+    // The read counts what was missed from the clock, and the thread looks
+    // again.
+    assert_eq!(timer.take(1_099), (Taken::Ticks(1_000), Some(1_100)));
+    assert_eq!(timer.look(1_099), (false, Some(1_100)));
+    assert_eq!(timer.look(1_100), (true, Some(1_101)));
+    // A read with nothing to take changes nothing: the thread has its time.
+    let mut slow = Counted { expires: Some(100), interval_ns: 50, ..Counted::default() };
+    assert_eq!(slow.take(99), (Taken::Nothing, None));
+    // One read before the next expiry never stops the looks.
+    for at in [100, 150, 200] {
+        assert_eq!(slow.look(at), (true, Some(at + 50)));
+        assert_eq!(slow.take(at + 1), (Taken::Ticks(1), Some(at + 50)));
+    }
+    // Set to expire once.
+    let mut once = Counted { expires: Some(7), ..Counted::default() };
+    assert_eq!(once.look(8), (true, None));
+    assert_eq!(once.look(9), (false, None));
+    assert_eq!(once.take(9), (Taken::Ticks(1), None));
+    assert_eq!((once.take(10), once.left(10)), ((Taken::Nothing, None), (0, 0)));
+}
+
+#[test]
+fn a_cancelled_timer_file_says_so_once_and_is_looked_at_again() {
+    let mut timer =
+        Counted { expires: Some(100), interval_ns: 10, cancel_on_set: true, ..Counted::default() };
+    assert_eq!(timer.look(100), (true, Some(110)));
+    timer.cancelled = true;
+    assert_eq!(timer.look(125), (false, None));
+    assert_eq!(timer.take(125), (Taken::Cancelled, Some(130)));
+    assert!(!timer.readable());
+    assert_eq!(timer.look(130), (true, Some(140)));
+}
+
+#[test]
+fn a_real_interval_timer_waits_for_its_signal_to_be_taken() {
+    let mut timer = Timer { expires: 100, interval: 1 };
+    assert_eq!(timer.look(99, false), Look::At(100));
+    assert_eq!(timer.look(100, false), Look::Fire);
+    // Its signal is pending: due again and again, it asks for no look.
+    assert_eq!(timer.look(101, true), Look::Held);
+    assert_eq!(timer.look(5_000, true), Look::Held);
+    // Taken, it goes on after now, what it missed counting once.
+    assert_eq!(timer.taken(5_000), Some(5_001));
+    assert_eq!(timer.look(5_000, false), Look::At(5_001));
+    // Taken before the next expiry, nothing changes.
+    assert_eq!((timer.taken(5_000), timer.expires), (None, 5_001));
+    // Ignored, or dropped while pending, it goes on no sooner than the
+    // floor.
+    assert_eq!(timer.look(5_001, false), Look::Fire);
+    assert_eq!(timer.dropped(5_001), Some(5_001 + DROPPED_NS));
+    let mut late = Timer { expires: 100, interval: 10 };
+    assert_eq!(late.dropped(200), Some(200 + DROPPED_NS));
+    let mut far = Timer { expires: 9 * DROPPED_NS, interval: 10 };
+    assert_eq!(far.dropped(200), Some(9 * DROPPED_NS));
+    // One that expires once fires whatever is pending, and is off.
+    let mut once = Timer { expires: 100, interval: 0 };
+    assert_eq!((once.look(100, true), once), (Look::Fire, Timer::OFF));
+    assert_eq!(
+        (once.look(101, false), once.dropped(101), once.taken(101)),
+        (Look::Off, None, None)
+    );
+}
+
+#[test]
+fn a_claimed_slot_is_one_calls_until_it_gives_it_up() {
+    let mut claims = Claims::new_in(Global);
+    assert_eq!(claims.among(0), 0);
+    assert_eq!(claims.claim(20), Ok(true));
+    assert_eq!(claims.claim(83), Ok(true));
+    assert_eq!(claims.claim(20), Ok(false), "another call has it");
+    assert_eq!(claims.among(0), 1 << 20);
+    assert_eq!(claims.among(20), 1 | 1 << 63);
+    assert_eq!(claims.among(21), 1 << 62);
+    assert_eq!(claims.among(84), 0);
+    claims.give_up(20);
+    assert_eq!(claims.among(20), 1 << 63);
+    assert_eq!(claims.claim(20), Ok(true));
+    // One that nobody has is given up for nothing.
+    claims.give_up(21);
+    claims.give_up(83);
+    claims.give_up(20);
+    assert_eq!(claims.among(20), 0);
+}
+
+#[test]
+fn calls_that_name_a_slot_share_it_but_not_with_a_new_descriptor() {
+    let mut claims = Claims::new_in(Global);
+    assert_eq!(claims.claim(20), Ok(true));
+    assert_eq!(claims.claim_named(20), Ok(false), "it is to be a new descriptor");
+    claims.give_up(20);
+    assert_eq!(claims.claim_named(20), Ok(true));
+    assert_eq!(claims.claim_named(20), Ok(true));
+    assert_eq!(claims.claim(20), Ok(false));
+    claims.give_up(20);
+    assert_eq!(claims.among(20), 1, "the other call has it still");
+    assert_eq!(claims.claim(20), Ok(false));
+    claims.give_up(20);
+    assert_eq!(claims.claim(20), Ok(true));
 }

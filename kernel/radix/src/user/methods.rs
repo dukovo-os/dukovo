@@ -700,6 +700,7 @@ fn checkpoint_method(
                 return Err(error(Kernel::WrongKind));
             }
             file.at.writable().map_err(crate::fs::status)?;
+            super::files::changes_contents(&file)?;
             // Whole runs only.
             let most = checkpoint::RECORDS_MAX / PageRun::SIZE * PageRun::SIZE;
             let mut runs = kernel_buffer(a.runs.len, most)?;

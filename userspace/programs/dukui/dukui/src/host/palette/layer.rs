@@ -23,6 +23,7 @@ use dukui_tokens::Token;
 
 use crate::Text;
 use crate::access::{self, Role, State};
+use crate::bar::FOOT;
 use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
@@ -194,8 +195,8 @@ impl AnyWidget for RootWidget {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
     /// The notice takes its height from the window's foot, or its top. The
-    /// app has the rest, with the dock over its own foot, and each surface's
-    /// layer the whole window.
+    /// app has the rest, with the dock floating over the middle of its own
+    /// foot, and each surface's layer the whole window.
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
             if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }
@@ -217,8 +218,8 @@ impl AnyWidget for RootWidget {
         let (top, notice_top) = if self.on_top { (notice.height, 0.0) } else { (0.0, rest) };
         cx.place(0, Point::new(0.0, top), Size::new(size.width, rest));
         if cx.len() > DOCK {
-            let at = Point::new(size.width - dock.width, top + rest - dock.height);
-            cx.place(DOCK, at, dock);
+            let across = ((size.width - dock.width) / 2.0).round();
+            cx.place(DOCK, Point::new(across, top + rest - dock.height - FOOT), dock);
         }
         if cx.len() > NOTICE {
             cx.place(NOTICE, Point::new(size.width - notice.width, notice_top), notice);

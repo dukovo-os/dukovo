@@ -57,7 +57,9 @@ its own tables of call numbers, and Hull must not ship it.
   snapshot of the parent's folder (an empty subvolume for the first
   layer), and snapshotted read-only to its name when its archive is
   unpacked; a failure removes the partial folder, and one found left by
-  an interrupted run is removed and built again.
+  an interrupted run is removed and built again. A run holds a flock(2)
+  on `DIR/layers` from its first layer to its last, so that two runs
+  never fill one partial folder.
 - **A container's folder.** `DIR/containers/<id>` is a writable snapshot
   of an image's top layer, which `hull create` uses as `root.path`. Its
   removal is `store.remove_subvolume`, which Btrfs fails with `EBUSY`
@@ -83,10 +85,17 @@ written exactly:
   `uid:gid:mode:type` in the form containers/storage writes. Where an
   archive has no entry for the root folder of the first layer, the root
   gets 0, 0 and 0755.
-- Extended attributes are kept, from the pax `SCHILY.xattr.` records, and
-  so is `security.capability` as given, which a container's exec reads
-  (ADR 0632). `security.selinux` is not copied, as containers/storage
-  does not copy it and Dukovo has no SELinux labels.
+- Extended attributes are kept, from the pax `SCHILY.xattr.` records.
+  `security.selinux` is not copied, as containers/storage does not copy
+  it and Dukovo has no SELinux labels, and POSIX access lists are not,
+  as they would change the forced mode and name the container's ids.
+  The kernel keeps the `security.` and `trusted.` names from everyone
+  but root (ADR 0214), so root's layers keep them,
+  `security.capability` among them, which a container's exec reads (ADR
+  0632), and a person's go without them: such a file has no
+  capabilities, as rootless containers/storage leaves it.
+- A folder that an entry's path goes through and no entry makes gets the
+  record `0:0:0755:dir`.
 - `.wh.NAME` removes `NAME` from the snapshot, and `.wh..wh..opq` empties
   the folder of what the layers below put in it and keeps what this layer
   makes in it. Other names that start `.wh..wh.` are the names Docker's
@@ -101,7 +110,9 @@ written exactly:
   changes the folder's own.
 - The tar reader reads ustar with GNU long names and links and the pax
   extended headers (long names, big numbers, times) that Docker, Buildah
-  and Podman write. It refuses a sparse file. It goes entry by entry and
+  and Podman write. Of several pax headers before an entry the last
+  counts. It refuses a sparse file, GNU's or pax's, and a size past
+  2^63 - 1. It goes entry by entry and
   never holds a file's bytes. The gzip reader is deflate over the
   miniz_oxide crate and the zstd reader the zstd crate; neither checks its
   own checksum, as the blob's digest and the diff id cover every byte.
@@ -117,11 +128,16 @@ machine.
   (`SCMP_ARCH_X86_64`, and `SCMP_ARCH_X86` and `SCMP_ARCH_X32` when
   listed; the names of other architectures are ignored, as Dukovo has no
   other ABI); `flags` (`SECCOMP_FILTER_FLAG_LOG` and `SPEC_ALLOW`,
-  returned for `exec_filter`'s flags, ADR 0634; `TSYNC` is read and
+  given to `exec_filter` with the program, ADR 0634; `TSYNC` is read and
   ignored, as a Linux program here has one thread; any other is refused);
   and `syscalls`, each with `names`, `action`, `errnoRet` and `args`
   (`index`, `value`, `valueTwo` and `op`: `SCMP_CMP_NE`, `LT`, `LE`,
-  `EQ`, `GE`, `GT` and `MASKED_EQ`). A field the specification does not
+  `EQ`, `GE`, `GT` and `MASKED_EQ`). An entry that tests one argument
+  twice is a rule for each of its tests, any of which decides: libseccomp
+  compares an argument once in a rule at most (seccomp_rule_add(3)), so
+  runc adds such an entry's tests one by one (`matchCall` in its
+  `libcontainer/seccomp/seccomp_linux.go`), and profiles are written for
+  that. A field the specification does not
   have, such as Podman's `archMap`, is ignored. A value it does not allow
   is refused with the name of the field.
 - **Refused.** `listenerPath`, `listenerMetadata`, `SCMP_ACT_NOTIFY` and

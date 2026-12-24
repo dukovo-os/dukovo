@@ -48,7 +48,7 @@ use crate::args::{Arg, Args};
 use crate::hull::assemble::Spaces;
 use crate::hull::assemble::kernel::Kernel;
 use crate::hull_dns::control;
-use crate::hull_dns::files::{Directory, Entry};
+use crate::hull_dns::files::{self as dns, Directory, Entry};
 use crate::util::{self, Fail, usage};
 use setup::Names;
 use types::{CreateConfig, Failure, Options};
@@ -306,16 +306,8 @@ struct Files {
 }
 
 impl Names for Files {
-    fn add(
-        &mut self,
-        network: &str,
-        segment: &str,
-        subnets: &[String],
-        gateways: &[IpAddr],
-        servers: &[IpAddr],
-        entry: Entry,
-    ) -> Result<(), String> {
-        self.directory.add(network, segment, subnets, gateways, servers, entry).map_err(|error| {
+    fn add(&mut self, network: &dns::Network, entry: Entry) -> Result<(), String> {
+        self.directory.add(network, entry).map_err(|error| {
             format!("{}: {}", self.directory.path().display(), util::strip_os_error(&error))
         })
     }

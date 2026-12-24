@@ -23,7 +23,7 @@
 
 /* The bars of the problems a day. */
 .rel-bars .bar { fill: var(--accent); }
-.rel-numbers summary { cursor: pointer; padding: .286rem 0; color: var(--link); }
+.rel-numbers summary { color: var(--link); }
 .rel-numbers .tbl-box { margin-top: .571rem; }
 
 /* The table of events: a row for each kind, a column for each day or month. */

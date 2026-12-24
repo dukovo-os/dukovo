@@ -187,7 +187,9 @@ interface event_queue = 0x0034 version 2 {
     ///
     /// Fails with interrupted if a signal comes while it waits, with
     /// bad_address if `changes` or `events` cannot be read or written,
-    /// and with invalid_argument if `count` is more than CHANGES_MAX.
+    /// and with invalid_argument if `count` is more than CHANGES_MAX. If
+    /// `events` cannot be written after some were, it returns those, and
+    /// the next `wait` reports the others.
     /// Making changes needs the write right, and waiting for events the
     /// read right. (Since Phase 17, ADR 0353.)
     method wait = 1 (changes: addr, count: u32, events: addr, capacity: u32, base: u32,

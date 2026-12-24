@@ -76,7 +76,8 @@ the rules of Linux's `kernel/seccomp.c` for chains, threads, `fork` and
 - **Installing** follows Linux's order of checks, so that a program that
   probes what the kernel has learns what it would on Linux: unknown flags
   EINVAL, the record EFAULT, the length EINVAL, no `no_new_privs` EACCES
-  (no Linux program holds CAP_SYS_ADMIN on Dukovo), the program EFAULT,
+  but for a process with CAP_SYS_ADMIN in the user map it is in, as no
+  process in none holds it (ADR 0632), the program EFAULT,
   ENOMEM or EINVAL, a thread in strict mode EINVAL, a chain past 32,768
   instructions ENOMEM. With `TSYNC` every thread of the process takes the
   new chain and `no_new_privs`, under the process's thread list lock,

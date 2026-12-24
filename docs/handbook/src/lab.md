@@ -296,11 +296,12 @@ lab` packs from the same tree, and names to the lab in
 `DUKOVO_LAB_BUNDLES`. A host step copies one onto the machine over SSH
 (`lab/tests/services/copy-bundle.sh`), and the test installs it for
 everyone; nginx and Python come from the lab's catalog instead, as the
-next paragraph says. A test program the image does not hold, such as
-`dukui-test`, is built for Dukovo by `./ob lab` into the folder named in
-`DUKOVO_LAB_PROGRAMS`, and a host step copies it into the lab account's
-home (`lab/tests/services/copy-program.sh`); without the folder the step
-exits with 77 and the test skips. `services/nginx` has nginx serve the lab PC over HTTP and
+next paragraph says. Test programs the image does not hold, such as
+those DukUI's speed is measured with (the folder `dukui-speed`), are built
+for Dukovo by `./ob lab` into the folder named in `DUKOVO_LAB_PROGRAMS`,
+and a host step copies them into the lab account's home
+(`lab/tests/services/copy-program.sh`); without the folder the step exits
+with 77 and the test skips. `services/nginx` has nginx serve the lab PC over HTTP and
 HTTPS, and reload its settings while the lab PC keeps requests coming,
 `services/valkey` has the lab PC store 40,000 keys in Valkey, with
 a client of its own in Python, and find them all after a restart, and
@@ -566,6 +567,10 @@ Before it starts, the machine needs:
   cabled straight to two of the lab PC's, which have no address there. The
   tests set the lab PC's ends up and put them back, so its account needs
   `sudo` without a password; they are skipped where any of this is missing.
+- For `storage/hot-swap`, a disk with no partitions, which nothing uses, in
+  a bay whose disk may be taken out while the machine runs, such as an NVMe
+  disk in a hot-plug slot; it is skipped where there is none. **What is on it
+  is lost.**
 - For the last two tests of the preset, a person at the machine. The test
   blinks the light of the bay it means and waits fifteen minutes for the disk
   to go.
