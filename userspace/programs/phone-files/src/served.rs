@@ -441,10 +441,6 @@ impl<P: Pipe + Send + 'static> Files for Served<P> {
         u32::try_from(data.len()).map_err(|_| libc::EINVAL)
     }
 
-    fn flush(&mut self, handle: u64) -> Result<(), Errno> {
-        self.sync(handle)
-    }
-
     fn sync(&mut self, handle: u64) -> Result<(), Errno> {
         if !self.opened(handle)?.writes {
             return Ok(());
