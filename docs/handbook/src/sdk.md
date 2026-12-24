@@ -83,9 +83,15 @@ Where the app means it so, let that one place through and say why:
 fn faint_name(&self) -> Element<EditorCommand> {
 ```
 
-The check says so when the line is needed no more. dukovo-check(7) has
-every rule, why it matters and how to put it right. `dukovo pack` looks for
-the same, and does not pack an app with an error.
+The check says so when the line is needed no more.
+
+It also names a call that asks the clock or chance by itself, as
+`Instant::now()` does: `dukovo run --watch` and `dukovo replay` bring the
+app back by its recording, which has only what `cx.now()` and `cx.random()`
+gave.
+
+dukovo-check(7) has every rule, why it matters and how to put it right.
+`dukovo pack` looks for the same, and does not pack an app with an error.
 
 ## Your Rust stays as it is
 

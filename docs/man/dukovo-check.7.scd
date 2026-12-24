@@ -193,6 +193,9 @@ reason does not compile.
 	Nothing breaks a rule any more where it is allowed. Take the line away,
 	or write the preview that shows what it is for. (Advice.)
 
+One rule of the project is allowed in the same way: *unrecorded*, for what
+the function calls.
+
 # RULES OF THE PROJECT
 
 *bundle*, *project*, *manifest*, *files*, *icon*
@@ -214,6 +217,22 @@ reason does not compile.
 	command that the code has and the _commands_ folder lacks is advice:
 	*dukovo test* writes the folder. What else is wrong with a command is
 	told by the rules of *dukui-commands*(5), by their own names.
+
+*unrecorded*
+	A function asks the clock or chance by itself, as with *Instant::now()*
+	or *rand::random()*. *dukovo run --watch* and *dukovo replay* bring the
+	app to where it stood by running its commands again. What *cx* gave it
+	then is in the recording; what it asks elsewhere has another answer now,
+	and the app may go another way. (Advice.)
+
+	Use *cx.now()*, *cx.random()* and *cx.new_id()*, and in a view
+	*dukui::system::now()*. A test can set those, too. Looked at are the
+	methods of a component or a model, every function that takes a *Cx* or a
+	*ModelCx*, and what these call in the same file. What a task or a thread
+	asks is right: its result comes in as a command, which is recorded.
+
+	Where the answer changes nothing in the app, as in a line of its log,
+	allow it on the function.
 
 *words*
 	The app shows words that are in no Fluent file, a message is
