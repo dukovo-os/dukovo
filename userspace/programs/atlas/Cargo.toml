@@ -11,6 +11,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The accounts and groups, and a file's access list, for its properties.
+accounts = { path = "../accounts" }
+acl = { path = "../acl" }
 # The window, its lists and menus, and the widget API for what only Atlas
 # draws: its tabs, its round buttons and the steps of its address.
 dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
@@ -18,10 +21,19 @@ dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
 file-kit = { path = "../file-kit" }
 # The words between the programs that work on files.
 file-work = { path = "../file-work" }
+# The libc crate with its Radix module, which ob patches in from the
+# rust-std port (ADR 0070), for the number of a failed call.
+libc = "0.2.191"
+# The manifest of an app's folder, which its properties say.
+manifest = { path = "../manifest", features = ["bundle"] }
 settings-file = { path = "../settings-file" }
+# RustCrypto's SHA-256 (MIT OR Apache-2.0), the checksum of a file.
+sha2 = { version = "0.10.9", default-features = false }
 sysapi = { path = "../sysapi" }
 
 [dev-dependencies]
+# What a docd that a test plays hears and answers.
+serde_json = "1.0.140"
 # Windows driven without a window server, with golden pictures.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
 

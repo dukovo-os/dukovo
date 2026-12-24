@@ -186,3 +186,194 @@ atlas-reply-eject = Eject
 atlas-reply-eject-when-done = Eject when done
 atlas-reply-stop-and-eject = Stop and eject
 atlas-reply-empty-and-eject = Empty it and eject
+
+## The window Properties.
+atlas-properties-title = Properties of { $name }
+atlas-properties-title-items = Properties of { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+atlas-properties-items = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+atlas-properties-at-once = Changes are made at once.
+atlas-properties-gone = It is not there any more
+atlas-properties-taken-out = The drive was taken out
+atlas-properties-close = Close
+# A choice or box with no words of its own beside it is named by what is around
+# it.
+atlas-properties-show = Pages
+atlas-properties-level = { "" }
+atlas-properties-bit = { "" }
+atlas-properties-pick = { "" }
+atlas-properties-everyone = For
+atlas-properties-show-target = Show what it points to
+atlas-properties-add-person = Add a person or group…
+atlas-properties-add = Add
+atlas-properties-cancel = Cancel
+atlas-properties-run = May be run as a program
+atlas-properties-inside = Use for everything inside
+atlas-properties-eject = Eject
+atlas-properties-eject-now = Eject
+atlas-properties-eject-when-done = Eject when done
+atlas-properties-stop-and-eject = Stop and eject
+atlas-properties-empty-and-eject = Empty it and eject
+atlas-properties-empty-now = Empty
+atlas-properties-show-program = Show { $program }
+    .title = Show the program
+# General.
+atlas-properties-name = Name
+atlas-properties-name-long = A drive's name can have { $most } bytes at most
+atlas-properties-kind = Kind
+atlas-properties-kind-format = { $kind }, { $format }
+atlas-properties-version = Version
+atlas-properties-publisher = Publisher
+atlas-properties-leads = Leads to
+atlas-properties-change = Change…
+atlas-properties-there-label = There
+atlas-properties-there = Yes
+atlas-properties-there-not = No, it is not there
+atlas-properties-there-folder = { $count ->
+    [one] Yes, a folder with { $count } item
+   *[other] Yes, a folder with { $count } items
+}
+atlas-properties-trash-link-folder = Moving the link to the Trash leaves the folder where it is.
+atlas-properties-trash-link = Moving the link to the Trash leaves what it points to where it is.
+atlas-properties-in = In
+atlas-properties-size = Size
+atlas-properties-on-drive = On the drive
+atlas-properties-in-files = { $count ->
+    [one] { $size } in { $count } file
+   *[other] { $size } in { $count } files
+}
+atlas-properties-counting-in = { $count ->
+    [one] { $size } in { $count } file, counting…
+   *[other] { $size } in { $count } files, counting…
+}
+atlas-properties-at-least-in = { $count ->
+    [one] At least { $size } in { $count } file
+   *[other] At least { $size } in { $count } files
+}
+atlas-properties-made = Made
+atlas-properties-changed = Changed
+atlas-properties-opened = Opened
+atlas-properties-between = { $first } to { $last }
+atlas-properties-checksum = Checksum
+atlas-properties-count-it = Count it
+atlas-properties-counting = Counting the checksum
+atlas-properties-copy = Copy
+atlas-properties-same = The same as the one you copied
+atlas-properties-unread = It could not be read: { $why }
+atlas-properties-from = Came from
+atlas-properties-from-host = { $host } on { $day }
+atlas-properties-from-network = The network on { $day }
+atlas-properties-forget-this = Forget this
+atlas-properties-not-forgot = Where it came from could not be forgotten: { $why }
+atlas-properties-not-done = Not changed: { $why }
+atlas-properties-mixed = Mixed
+atlas-properties-goes-to-all = { $count ->
+    [one] What you change here goes to it.
+   *[other] What you change here goes to all { $count }.
+}
+atlas-properties-list = { $all }, { $next }
+atlas-properties-pictures = { $count ->
+    [one] { $count } picture
+   *[other] { $count } pictures
+}
+atlas-properties-documents = { $count ->
+    [one] { $count } document
+   *[other] { $count } documents
+}
+atlas-properties-songs = { $count ->
+    [one] { $count } song
+   *[other] { $count } songs
+}
+atlas-properties-videos = { $count ->
+    [one] { $count } video
+   *[other] { $count } videos
+}
+atlas-properties-folders = { $count ->
+    [one] { $count } folder
+   *[other] { $count } folders
+}
+atlas-properties-other-files = { $count ->
+    [one] { $count } other file
+   *[other] { $count } other files
+}
+atlas-properties-may-all = { $may ->
+    [change] can change all of them
+    [look] can look at all of them
+   *[nothing] cannot open them
+}
+# Who may use it.
+atlas-properties-you = You
+atlas-properties-says = { $may ->
+    [change] can change { $what ->
+        [folder] this folder.
+        [many] all of them.
+       *[file] this file.
+    }
+    [look] can look at { $what ->
+        [many] them.
+       *[file] it.
+    }
+    [nothing] cannot open { $what ->
+        [many] them.
+       *[file] it.
+    }
+   *[mixed] may do different things with them.
+}
+atlas-properties-others-say = { $may ->
+    [change] Others can change { $what ->
+        [many] them.
+       *[file] it.
+    }
+    [look] Others can look at { $what ->
+        [many] them.
+       *[file] it.
+    }
+    [nothing] Others cannot open { $what ->
+        [many] them.
+       *[file] it.
+    }
+   *[mixed] Others may do different things with them.
+}
+atlas-properties-people-in = People in { $group }
+atlas-properties-owner = Owner
+atlas-properties-person = Person on this computer
+atlas-properties-group = { $count ->
+    [one] Group, { $count } person
+   *[other] Group, { $count } people
+}
+atlas-properties-group-bits = Group
+atlas-properties-everyone-else = Everyone else
+atlas-properties-on-computer = on this computer
+atlas-properties-nobody-to-add = Everybody is in the list already
+atlas-properties-add-who = Who is to be added?
+atlas-properties-link-rights = A link has no rights of its own: what it points to has them.
+atlas-properties-no-rights = This drive keeps no rights for single files.
+atlas-properties-detailed-rights = Detailed rights
+atlas-properties-read-bit = Read
+atlas-properties-write-bit = Write
+atlas-properties-run-bit = Run
+atlas-properties-others = Others
+atlas-properties-bit-name = { $who }: { $right }
+# A drive.
+atlas-properties-made-by = Made by
+atlas-properties-used = Used
+atlas-properties-free = Free
+atlas-properties-its-trash = Its Trash
+atlas-properties-empty = Empty it…
+atlas-properties-files = Files
+atlas-properties-up-to = up to { $size } each
+atlas-properties-for = For
+atlas-properties-me = Only me
+atlas-properties-everyone-here = Everyone here
+# The pages, and what a line of the list may do.
+properties-page-general = General
+properties-page-rights = Who may use it
+properties-level-change = Can change
+properties-level-look = Can look
+properties-level-nothing = Nothing
+properties-level-mixed = Mixed
