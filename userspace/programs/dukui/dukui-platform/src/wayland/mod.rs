@@ -38,6 +38,7 @@ mod access;
 mod activation;
 mod clipboard;
 mod desk;
+mod every_key;
 mod pointer;
 mod popup;
 mod present;
@@ -75,7 +76,7 @@ use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
     AppActions, Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject,
-    PowerTold, Session as SessionObject, SessionTold, ShortcutTold,
+    PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -85,7 +86,7 @@ use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
     Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
@@ -164,6 +165,7 @@ struct Told {
     data: clipboard::Data,
     primary: primary::Data,
     text_input: text_input::TextInput,
+    every_key: every_key::EveryKey,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -182,6 +184,9 @@ struct Told {
     shortcuts: Option<GlobalShortcuts>,
     /// The machine's power, bound when the window server offered it.
     power: Option<PowerObject>,
+    /// What says what the app's taskbar button shows, bound when the window
+    /// server offered it.
+    taskbar: Option<Taskbar>,
     /// What the app asks for actionsd through, bound when the window server
     /// offered it.
     app_actions: Option<AppActions>,
@@ -364,6 +369,7 @@ impl Link {
             }
             self.present_here()?;
             self.stage = Stage::Ready;
+            self.told.screens.listed = true;
         }
         Ok(self.is_ready())
     }
@@ -664,14 +670,18 @@ impl Platform for Wayland {
             presenter.forget(window);
         }
         let told = &mut link.told;
-        if told.keyboard.focus == Some(window) {
-            told.keyboard.left();
-        }
+        let gets_keyboard = told.close_with_keyboard(window);
         if told.pointer.over == Some(window) {
             told.pointer.over = None;
         }
         told.text_input.forget(window);
+        told.every_key.forget(window);
         told.close_window(window);
+        // The window server has read that the window is gone once it answers
+        // this, and has said who has the keyboard then.
+        told.keyboard.after_popup = gets_keyboard
+            .map(|parent| (parent, link.connection.display().sync(&link.queue.handle(), Settles)))
+            .or(told.keyboard.after_popup.take());
     }
 
     fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
@@ -768,6 +778,10 @@ impl Platform for Wayland {
         self.ask(|link| link.told.set_text_input(window, state))
     }
 
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.hold_keys(window, holds, &link.queue.handle()))
+    }
+
     fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
         self.ask(|link| link.told.limit(window, limits))
     }
@@ -778,6 +792,18 @@ impl Platform for Wayland {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.ask(|link| link.told.hint(window, hints))
+    }
+
+    fn set_progress(&mut self, window: WindowId, done: Option<f64>) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.show_progress(window, done))
+    }
+
+    fn set_badge(&mut self, count: u32) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.count_on_button(count))
+    }
+
+    fn request_attention(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_for_person(window))
     }
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
@@ -803,6 +829,14 @@ impl Platform for Wayland {
         self.ask(|link| link.told.set_spots(window, spots))
     }
 
+    fn set_pictures(
+        &mut self,
+        window: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.set_pictures(window, pictures))
+    }
+
     fn propose_shortcut(
         &mut self,
         command: &str,
@@ -822,6 +856,10 @@ impl Platform for Wayland {
 
     fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
         self.ask(|link| link.told.place_panel(window, place))
+    }
+
+    fn set_manner(&mut self, window: WindowId, manner: PanelManner) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.set_manner(window, manner))
     }
 
     fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {
@@ -986,6 +1024,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 told.primary.manager = Some(registry.bind(name, 1, handle, ()));
             }
             // Version 2 only moves where the cursor rectangle applies.
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                told.every_key.manager = Some(registry.bind(name, 1, handle, ()));
+            }
             "zwp_text_input_manager_v3" => {
                 told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
             }
@@ -999,6 +1040,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     SessionObject::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+            "dukovo_taskbar_v1" => {
+                let global = (name, version);
+                told.taskbar = Taskbar::bind(&connection.backend(), &registry.id(), global).ok();
+            }
             // A connection that is gone is found when it is read: a
             // look that could not be asked for is not a failure of its
             // own.
@@ -1051,6 +1096,26 @@ impl Dispatch<wl_callback::WlCallback, ()> for Told {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             told.answered = true;
+        }
+    }
+}
+
+/// A round trip after which it is known where the keyboard went
+/// ([`Told::keyboard_settled`]).
+#[derive(Debug)]
+struct Settles;
+
+impl Dispatch<wl_callback::WlCallback, Settles> for Told {
+    fn event(
+        told: &mut Told,
+        callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &Settles,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            told.keyboard_settled(callback);
         }
     }
 }

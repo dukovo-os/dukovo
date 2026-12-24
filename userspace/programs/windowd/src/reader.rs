@@ -37,7 +37,8 @@ use crate::access::Described;
 use crate::clients::{self, Peer, Serves};
 use crate::shell::{Shell, app_of};
 use crate::shell_protocol::surfaces::Surfaces;
-use crate::windows::zones::{Fills, Level, Side, Zone};
+use crate::windows::layouts::Layout;
+use crate::windows::zones::{Fills, Level, Place, Side, Zone};
 use crate::windows::{Framed, Windows};
 use display::loan::reader::{Rows, Screen, Shape, Speech, TEXT_MAX};
 use reading::tree::{Say, Update};
@@ -150,6 +151,35 @@ pub fn zone_name(zone: Zone) -> &'static str {
         Zone::Quarter(Side::Right, Level::Upper) => "top right quarter",
         Zone::Quarter(Side::Left, Level::Lower) => "bottom left quarter",
         Zone::Quarter(Side::Right, Level::Lower) => "bottom right quarter",
+        Zone::Third(Place::Left) => "left third",
+        Zone::Third(Place::Middle) => "middle third",
+        Zone::Third(Place::Right) => "right third",
+    }
+}
+
+/// The name of `layout`, as it is said.
+fn layout_name(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Halves => "two halves",
+        Layout::TwoThirds => "two thirds and one third",
+        Layout::Columns => "three columns",
+        Layout::Quarters => "four quarters",
+        Layout::Stacked => "one large and two stacked",
+        Layout::Middle => "a wide middle and two sides",
+    }
+}
+
+/// Where `zone` lies in a layout, as it is said: how large it is, the
+/// layout's name says.
+fn place_name(zone: Zone) -> &'static str {
+    match zone {
+        Zone::Half(Side::Left) | Zone::Third(Place::Left) => "left",
+        Zone::Half(Side::Right) | Zone::Third(Place::Right) => "right",
+        Zone::Third(Place::Middle) => "middle",
+        Zone::Quarter(Side::Left, Level::Upper) => "top left",
+        Zone::Quarter(Side::Right, Level::Upper) => "top right",
+        Zone::Quarter(Side::Left, Level::Lower) => "bottom left",
+        Zone::Quarter(Side::Right, Level::Lower) => "bottom right",
     }
 }
 
@@ -324,6 +354,14 @@ impl Reader {
     pub fn did(&mut self, words: &str) {
         if self.listens() {
             self.did.push(words.to_owned());
+        }
+    }
+
+    /// `words` are said at once, in place of what waits to be, if a reader
+    /// listens.
+    pub fn say_now(&mut self, words: &str) {
+        if self.listens() {
+            self.say(Speech::Now(words.to_owned()));
         }
     }
 
@@ -520,7 +558,7 @@ impl Reader {
         // that the numbers follow the order the windows came in.
         for framed in all.iter().rev() {
             let Some(toplevel) = framed.window.toplevel() else { continue };
-            let (title, program) = (framed.title().to_owned(), app_of(toplevel));
+            let (title, program) = (framed.title_shown().into_owned(), app_of(toplevel));
             let shape = shape_of(windows, framed);
             let kind = match clients::kind_of(toplevel.wl_surface()) {
                 Some(clients::Kind::App(_)) => Kind::App,

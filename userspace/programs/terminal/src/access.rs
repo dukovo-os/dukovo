@@ -26,6 +26,7 @@ use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use reading::tree::{Node, Role, Say, State, Update};
 use window_protocols::accessibility::UPDATE_MOST;
+use window_protocols::shell::Progress;
 
 use crate::tab::Heard;
 
@@ -77,12 +78,14 @@ enum Scan {
 }
 
 /// What a tab's program names for a screen reader (`OSC 7700`, ADR
-/// 0325), found in what the program writes.
+/// 0325) and how far it says it is (`OSC 9;4`), found in what the program
+/// writes.
 ///
-/// The terminal's screen takes no notice of the sequence, so the bytes
-/// are scanned for it here: for that one command, for the modes that
-/// leave the alternate screen, and for a full reset. Everything else
-/// is passed over.
+/// The terminal's screen takes no notice of these sequences, so the bytes
+/// are scanned for them here: for those two commands, for a shell's marks
+/// of a command's end and of its prompt (`OSC 133`), for the modes that
+/// leave the alternate screen, and for a full reset. Everything else is
+/// passed over.
 #[derive(Debug, Default)]
 pub struct Names {
     scan: Scan,
@@ -92,12 +95,19 @@ pub struct Names {
     /// name until it leaves the alternate screen, as a full-screen
     /// program does as it ends, or resets the terminal.
     itself: bool,
+    /// How far the program says it is, and how much of 1000 is done.
+    progress: (Progress, u32),
 }
 
 impl Names {
     /// Whether the program names what it shows itself.
     pub fn itself(&self) -> bool {
         self.itself
+    }
+
+    /// How far the program says it is, and how much of 1000 is done.
+    pub fn progress(&self) -> (Progress, u32) {
+        self.progress
     }
 
     /// What the program named since this was last asked.
@@ -169,6 +179,7 @@ impl Names {
             // A full reset.
             b'c' => {
                 (self.named, self.itself) = (None, false);
+                self.progress = (Progress::None, 0);
                 Scan::Text
             }
             _ => Scan::Text,
@@ -177,6 +188,14 @@ impl Names {
 
     /// The operating system command `command` ended.
     fn command(&mut self, command: &[u8]) -> Scan {
+        if let Some(said) = command.strip_prefix(b"9;4;") {
+            self.progress = progress_said(said, self.progress.1).unwrap_or(self.progress);
+        }
+        // A command is done, or the shell waits at its prompt: a program
+        // that was interrupted never says that it is no further.
+        if matches!(command.strip_prefix(b"133;"), Some([b'A' | b'D'] | [b'A' | b'D', b';', ..])) {
+            self.progress = (Progress::None, 0);
+        }
         let text = match command.strip_prefix(b"7700") {
             Some([]) => Some(&[][..]),
             Some([b';', text @ ..]) => Some(text),
@@ -200,6 +219,25 @@ impl Names {
             self.itself = false;
         }
     }
+}
+
+/// What the parameters `said` of an `OSC 9;4` sequence, a state and a
+/// percentage, say of a program that was `done` of 1000; none for a state
+/// that is not one. A failure or a pause without a percentage is of what
+/// was done.
+fn progress_said(said: &[u8], done: u32) -> Option<(Progress, u32)> {
+    let mut parts = std::str::from_utf8(said).ok()?.split(';');
+    let state = parts.next()?;
+    let percent = parts.next().and_then(|percent| percent.parse::<u32>().ok());
+    let kind = match state {
+        "0" => return Some((Progress::None, 0)),
+        "1" => Progress::Normal,
+        "2" => Progress::Failed,
+        "3" => return Some((Progress::Busy, 0)),
+        "4" => Progress::Paused,
+        _ => return None,
+    };
+    Some((kind, percent.map_or(done, |percent| percent.min(100) * 10)))
 }
 
 /// The rows of a screen as text, and where its cursor is.
@@ -829,5 +867,38 @@ mod tests {
         assert!(update.nodes.is_empty());
         assert_eq!(update.say[0].text, "English");
         assert!(described.update(named(&["Language", "> Deutsch"], Some(" "))).is_none());
+    }
+
+    fn said(bytes: &[u8]) -> (Progress, u32) {
+        let mut names = Names::default();
+        names.hear(bytes);
+        names.progress()
+    }
+
+    #[test]
+    fn osc_9_4_says_how_far_a_program_is_in_each_of_its_states() {
+        assert_eq!(said(b"\x1b]9;4;1;40\x07"), (Progress::Normal, 400));
+        assert_eq!(said(b"\x1b]9;4;2;100\x1b\\"), (Progress::Failed, 1000));
+        assert_eq!(said(b"\x1b]9;4;3\x07"), (Progress::Busy, 0));
+        assert_eq!(said(b"\x1b]9;4;4;250\x07"), (Progress::Paused, 1000));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;4;0;0\x07"), (Progress::None, 0));
+    }
+
+    #[test]
+    fn a_program_s_progress_ends_where_the_shell_marks_its_end_or_a_prompt() {
+        for mark in ["133;D;130", "133;D", "133;A", "133;A;k=i"] {
+            let bytes = format!("\x1b]9;4;1;40\x07\x1b]{mark}\x1b\\");
+            assert_eq!(said(bytes.as_bytes()), (Progress::None, 0), "{mark}");
+        }
+        // The command's start and the typed line's say nothing of the end.
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]133;C\x07\x1b]133;B\x07"), (Progress::Normal, 400));
+    }
+
+    #[test]
+    fn a_pause_without_a_percentage_keeps_what_was_done_and_a_wrong_state_changes_nothing() {
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;4;4\x07"), (Progress::Paused, 400));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;4;7;90\x07"), (Progress::Normal, 400));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1b]9;done\x07"), (Progress::Normal, 400));
+        assert_eq!(said(b"\x1b]9;4;1;40\x07\x1bc"), (Progress::None, 0));
     }
 }

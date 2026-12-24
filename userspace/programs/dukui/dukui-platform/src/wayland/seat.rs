@@ -20,7 +20,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
 
-use wayland_client::protocol::wl_keyboard;
+use wayland_client::protocol::{wl_callback, wl_keyboard};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_v1;
 use xkbcommon::xkb;
@@ -117,6 +117,10 @@ pub(super) struct Keyboard {
     held: Option<Held>,
     /// The window that has the keyboard.
     pub(super) focus: Option<WindowId>,
+    /// The window that a popup had the keyboard for as it closed, until the
+    /// window server says who has it now, and the round trip that ends the
+    /// wait: nothing is said of a keyboard that leaves a closed surface.
+    pub(super) after_popup: Option<(WindowId, wl_callback::WlCallback)>,
     /// The time of the key event that comes next, from the window
     /// server's input timestamps.
     pub(super) time: Option<Duration>,
@@ -147,6 +151,7 @@ impl Default for Keyboard {
             delay: REPEAT_DELAY,
             held: None,
             focus: None,
+            after_popup: None,
             time: None,
             object: None,
             times: None,
@@ -281,6 +286,7 @@ impl Keyboard {
     pub(super) fn left(&mut self) {
         self.held = None;
         self.focus = None;
+        self.after_popup = None;
     }
 
     /// When the held key is next pressed again.
@@ -352,10 +358,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 told.keyboard.repeat_info(rate, delay);
             }
             wl_keyboard::Event::Enter { surface, .. } => {
-                told.keyboard.left();
-                if let Some(window) = surface.data::<WindowId>().copied() {
-                    told.keyboard.focus = Some(window);
-                    told.events.push_back(Event::Focus { window, focused: true });
+                let window = surface.data::<WindowId>().copied();
+                // One that closed meanwhile has it no more.
+                if let Some(window) = window.filter(|window| told.windows.contains_key(window)) {
+                    told.keyboard_entered(window);
                 }
             }
             wl_keyboard::Event::Leave { .. } => told.lose_keyboard(),
@@ -382,22 +388,62 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
 }
 
 impl Told {
-    /// The window that had the keyboard has it no more.
+    /// The window `window` closes, and with it goes the keyboard if it has
+    /// it: from a popup to its parent, which it returns, unless the window
+    /// server gives it to another program's window. A round trip that begins
+    /// after `window` is gone tells ([`Keyboard::after_popup`]).
+    pub(super) fn close_with_keyboard(&mut self, window: WindowId) -> Option<WindowId> {
+        let waits = self.keyboard.after_popup.as_ref().is_some_and(|(parent, _)| *parent == window);
+        if self.keyboard.focus != Some(window) && !waits {
+            return None;
+        }
+        self.keyboard.left();
+        self.popup_parent(window)
+    }
+
+    /// The window server answered `asked`. If a popup closed with the
+    /// keyboard before it and no window of the app's was given it since, it
+    /// left the app.
+    pub(super) fn keyboard_settled(&mut self, asked: &wl_callback::WlCallback) {
+        let after = &mut self.keyboard.after_popup;
+        if after.as_ref().is_some_and(|(_, last)| last == asked) {
+            let window = after.take().map(|(window, _)| window);
+            self.events.extend(window.map(|window| Event::Focus { window, focused: false }));
+        }
+    }
+
+    /// The window server gave the window `window` the keyboard. A popup's
+    /// parent that still waits to hear where the keyboard went, and is
+    /// another window, lost it.
+    fn keyboard_entered(&mut self, window: WindowId) {
+        let waiting = self.keyboard.after_popup.as_ref().map(|(parent, _)| *parent);
+        if let Some(parent) = waiting.filter(|parent| *parent != window) {
+            self.events.push_back(Event::Focus { window: parent, focused: false });
+        }
+        self.keyboard.left();
+        self.keyboard.focus = Some(window);
+        self.events.push_back(Event::Focus { window, focused: true });
+    }
+
+    /// The window that had the keyboard has it no more. If that was a popup
+    /// that closed meanwhile, its parent still waits to hear who has it.
     pub(super) fn lose_keyboard(&mut self) {
         self.primary.keyboard_left();
         if let Some(window) = self.keyboard.focus {
             self.events.push_back(Event::Focus { window, focused: false });
+            self.keyboard.left();
         }
-        self.keyboard.left();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::os::unix::net::UnixStream;
 
     use sysapi::memory::MemoryFile;
 
+    use super::super::Settles;
     use super::*;
 
     const KEY_A: u32 = 30;
@@ -434,6 +480,59 @@ mod tests {
 
     fn press(keyboard: &mut Keyboard, code: u32, now: Instant) -> KeyEvent {
         keyboard.key(code, true, STARTED, now).unwrap()
+    }
+
+    /// Round trips that no window server answers.
+    fn round_trips<const N: usize>() -> [wl_callback::WlCallback; N] {
+        let (ours, _) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(ours).unwrap();
+        let handle = connection.new_event_queue::<Told>().handle();
+        std::array::from_fn(|_| connection.display().sync(&handle, Settles))
+    }
+
+    #[test]
+    fn a_popup_that_closes_with_the_keyboard_took_it_from_its_window_unless_that_is_given_it() {
+        let [submenu, menu] = round_trips();
+        let mut told = Told::default();
+        told.keyboard.after_popup = Some((WINDOW, menu.clone()));
+        told.keyboard_settled(&submenu);
+        assert!(told.events.is_empty(), "the menu closed after it");
+        told.keyboard_settled(&menu);
+        assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: false }]);
+
+        told.events.clear();
+        told.keyboard.after_popup = Some((WINDOW, menu.clone()));
+        told.keyboard.left();
+        told.keyboard_settled(&menu);
+        assert!(told.events.is_empty(), "it has the keyboard again");
+    }
+
+    #[test]
+    fn a_keyboard_that_leaves_a_popup_that_closed_is_not_yet_its_window_s_nor_another_s() {
+        let [menu] = round_trips();
+        let mut told = Told::default();
+        told.keyboard.after_popup = Some((WINDOW, menu.clone()));
+        told.lose_keyboard();
+        assert!(told.events.is_empty(), "who has it is not said");
+        told.keyboard_settled(&menu);
+        assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: false }]);
+    }
+
+    #[test]
+    fn a_popup_s_parent_hears_it_lost_the_keyboard_that_another_of_the_app_s_windows_got() {
+        let [menu, _] = round_trips();
+        let other = WindowId(WINDOW.0 + 1);
+        let gained = |window| Event::Focus { window, focused: true };
+        let mut told = Told::default();
+        told.keyboard.after_popup = Some((WINDOW, menu.clone()));
+        told.keyboard_entered(other);
+        told.keyboard_settled(&menu);
+        assert_eq!(told.events, [Event::Focus { window: WINDOW, focused: false }, gained(other)]);
+
+        told.events.clear();
+        told.keyboard.after_popup = Some((WINDOW, menu));
+        told.keyboard_entered(WINDOW);
+        assert_eq!(told.events, [gained(WINDOW)]);
     }
 
     #[test]

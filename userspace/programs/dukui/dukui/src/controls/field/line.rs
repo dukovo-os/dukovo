@@ -266,6 +266,7 @@ pub struct Field<C, G, V> {
     value: V,
     command: G,
     look: Look,
+    mono: bool,
     placeholder: Option<Text>,
     content: Content,
     capitalize: Option<Capitalize>,
@@ -274,6 +275,7 @@ pub struct Field<C, G, V> {
     max_length: Option<usize>,
     submit: Option<Act>,
     cancel: Option<Act>,
+    selected: bool,
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
@@ -385,6 +387,7 @@ where
         value,
         command,
         look,
+        mono: false,
         placeholder: None,
         content,
         capitalize: None,
@@ -393,6 +396,7 @@ where
         max_length: None,
         submit: None,
         cancel: None,
+        selected: false,
         focus: None,
         error: None,
         suggestions: None,
@@ -402,10 +406,26 @@ where
 }
 
 impl<C, G: Commands, V: Value> Field<C, G, V> {
+    /// Has all of the value selected when the field opens, so that typing
+    /// replaces it, as for a name that is being changed.
+    #[must_use]
+    pub fn selected(mut self) -> Field<C, G, V> {
+        self.selected = true;
+        self
+    }
+
     /// Shows `text`, in the placeholder's color, while the field is empty.
     #[must_use]
     pub fn placeholder(mut self, text: impl Into<Text>) -> Field<C, G, V> {
         self.placeholder = Some(text.into());
+        self
+    }
+
+    /// Shows the text in the mono family, for a field that holds a command
+    /// or code. A field keeps the face it was first shown with.
+    #[must_use]
+    pub fn mono(mut self) -> Field<C, G, V> {
+        self.mono = true;
         self
     }
 
@@ -564,6 +584,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             shown: Act::new(Rc::new(self.command), route),
             edits: Edits::Sent(Rc::new(send)),
             look: self.look,
+            mono: self.mono,
             placeholder: self.placeholder,
             content: self.content,
             capitalize: self.capitalize,
@@ -572,6 +593,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             max_length: self.max_length,
             submit: self.submit,
             cancel: self.cancel,
+            selected: self.selected,
             focus: self.focus,
             error: self.error,
             numbers: None,
@@ -599,6 +621,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) shown: Act,
     pub(super) edits: Edits<V>,
     pub(super) look: Look,
+    /// Whether its text is in the mono family.
+    pub(super) mono: bool,
     pub(super) placeholder: Option<Text>,
     pub(super) content: Content,
     pub(super) capitalize: Option<Capitalize>,
@@ -607,6 +631,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) max_length: Option<usize>,
     pub(super) submit: Option<Act>,
     pub(super) cancel: Option<Act>,
+    /// Whether all of the value is selected when it opens.
+    pub(super) selected: bool,
     /// The commands for the focus gained and lost.
     pub(super) focus: Option<(Act, Act)>,
     pub(super) error: Option<Text>,
@@ -614,6 +640,13 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) numbers: Option<Rc<dyn Numbers>>,
     /// The method that makes the suggestions the field lists.
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
+}
+
+impl<V: Value> LineKind<V> {
+    /// The style of the text in the field.
+    fn style(&self) -> TextStyle {
+        if self.mono { TextStyle::mono() } else { TextStyle::body() }
+    }
 }
 
 impl<V: Value> ElementKind for LineKind<V> {
@@ -658,6 +691,7 @@ impl LineKind<String> {
             shown: Act::new(Rc::new(Standard::Rename), Route::Own),
             edits: Edits::Drafted,
             look: Look::Line,
+            mono: false,
             placeholder: None,
             content: Content::Text,
             capitalize: None,
@@ -666,6 +700,7 @@ impl LineKind<String> {
             max_length: None,
             submit: None,
             cancel: None,
+            selected: false,
             focus: None,
             error: refusal,
             numbers: None,
@@ -752,7 +787,7 @@ impl<V: Value> LineWidget<V> {
             Some(numbers) => numbers.show(&kind.value.mirror(), &env.translations),
             None => value.mirror(),
         };
-        let input = Input::new(env.shaper.clone(), TextStyle::body(), env.device_scale());
+        let input = Input::new(env.shaper.clone(), kind.style(), env.device_scale());
         let mut widget = LineWidget {
             kind,
             value,
@@ -776,7 +811,7 @@ impl<V: Value> LineWidget<V> {
         };
         widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
-        if matches!(widget.kind.edits, Edits::Drafted) {
+        if widget.kind.selected || matches!(widget.kind.edits, Edits::Drafted) {
             // A name opens selected, so typing replaces it.
             let all = vec![Selection::new(0, widget.text.len())];
             widget.input.editing.select(all, &widget.text);
@@ -1129,7 +1164,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let line = cx.line("Ag", &TextStyle::body(), None).size().height;
+        let line = cx.line("Ag", &self.kind.style(), None).size().height;
         let width = room.fit(Size::new(NATURAL_WIDTH, 0.0)).width;
         let direction = cx.inherited.direction;
         let area = self.kind.look == Look::Area;

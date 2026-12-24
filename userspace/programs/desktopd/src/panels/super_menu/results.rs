@@ -32,24 +32,27 @@ const ACTION: f64 = 27.0;
 pub(super) fn app_of(hit: &Hit) -> Option<&str> {
     match &hit.target {
         Target::App(app) | Target::Task { app, .. } => Some(app),
-        Target::Window(_) | Target::Action(_) | Target::Sum(_) => None,
+        Target::Window(_) | Target::Action(_) | Target::Sum(_) | Target::Setting(_) => None,
     }
 }
 
 /// Whether `hit` has a menu: what the session does has none, nor has a sum.
 pub(super) fn has_menu(hit: &Hit) -> bool {
-    !matches!(hit.target, Target::Action(_) | Target::Sum(_))
+    !matches!(hit.target, Target::Action(_) | Target::Sum(_) | Target::Setting(_))
 }
 
 /// The icon of what the session does, or the desktop.
 fn icon_of_action(action: crate::search::Action) -> &'static str {
-    use crate::search::Action::{DarkTheme, Lock, Restart, ShutDown, SignOut, Sleep, SwitchUser};
+    use crate::search::Action::{
+        DarkTheme, Lock, Restart, Run, ShutDown, SignOut, Sleep, SwitchUser,
+    };
     match action {
         Lock => "lock",
         SwitchUser => "system-users",
         SignOut => "go-next",
         Restart => "view-refresh",
         DarkTheme => "paint",
+        Run => "terminal",
         Sleep | ShutDown => "computer",
     }
 }
@@ -61,6 +64,14 @@ fn large_style() -> TextStyle {
 
 fn picture<C: Commands>(name: &'static str, size: f64) -> Element<C> {
     icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
+}
+
+/// The folder that the app `id` runs from, if its developer runs it from
+/// one: what tells it from the installed app of its name.
+fn folder_of(desk: &Desk, id: &str) -> Option<Text> {
+    let developed = desk.apps().get(id)?.launcher.developed.as_ref()?;
+    let folder = launchers::from_home(&developed.folder, &desk.places().home);
+    (!folder.is_empty()).then(|| Text::data(&folder))
 }
 
 /// The heading over a group, in small capitals.
@@ -83,7 +94,7 @@ impl SuperMenu {
         let desk = self.desk.get();
         let name = |id: &str| desk.apps().get(id).map(|app| Text::data(&app.launcher.name));
         match &hit.target {
-            Target::App(_) => Some(t!("an-app")),
+            Target::App(id) => Some(folder_of(&desk, id).unwrap_or_else(|| t!("an-app"))),
             Target::Task { app, .. } => name(app),
             Target::Window(id) => {
                 let window = desk.windows().iter().find(|window| window.id == *id)?;
@@ -93,6 +104,7 @@ impl SuperMenu {
                 Some(if desk.dark() { t!("dark-on") } else { t!("dark-off") })
             }
             Target::Action(_) => None,
+            Target::Setting(id) => desk.page(id).map(|page| Text::data(&page.group)),
             Target::Sum(_) => Some(t!("sum-hint")),
         }
     }
@@ -100,6 +112,10 @@ impl SuperMenu {
     /// What the reader calls `row`.
     pub(super) fn result_name(&self, row: &Row) -> Text {
         let name = Text::data(&row.hit.name);
+        // Its group alone does not say that it is a page.
+        if let Target::Setting(_) = row.hit.target {
+            return t!("result-setting", name = name);
+        }
         match self.kind(&row.hit) {
             Some(kind) => t!("result", name = name, kind = kind),
             None => name,
@@ -112,6 +128,7 @@ impl SuperMenu {
         match &hit.target {
             Target::Action(action) => picture(icon_of_action(*action), size),
             Target::Sum(_) => picture("accessories-calculator", size),
+            Target::Setting(_) => super::super::app_icon(&desk, Some(menus::SETTINGS), side, size),
             Target::Window(id) => {
                 let window = desk.windows().iter().find(|window| window.id == *id);
                 let app = window.and_then(|window| window.launcher.as_deref());
@@ -216,7 +233,7 @@ impl SuperMenu {
             Target::App(app) | Target::Task { app, .. } => {
                 menus::app(app, desk.apps(), desk.settings(), desk.rules())
             }
-            Target::Action(_) | Target::Sum(_) => Vec::new(),
+            Target::Action(_) | Target::Sum(_) | Target::Setting(_) => Vec::new(),
         };
         let element = plate
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
@@ -252,11 +269,13 @@ impl SuperMenu {
         let desk = self.desk.get();
         let Some(app) = desk.apps().get(id) else { return centered([]) };
         let of = &app.launcher;
-        let kind = if of.version.is_empty() {
-            t!("an-app")
-        } else {
-            t!("an-app-of-version", version = Text::data(&of.version))
-        };
+        let kind = folder_of(&desk, id).unwrap_or_else(|| {
+            if of.version.is_empty() {
+                t!("an-app")
+            } else {
+                t!("an-app-of-version", version = Text::data(&of.version))
+            }
+        });
         let summary = text(Text::data(&of.summary)).caption().max_lines(2);
         let actions = self.actions.iter().enumerate().map(|(at, line)| self.action(at, line));
         let actions = dukui::col(actions).spacing(1.0).width(Length::Fill);
@@ -285,7 +304,7 @@ impl SuperMenu {
         // The app is large above, so a task of it says that it is more.
         let icon = match line.icon {
             Some(Icon::Set(icon)) => icon,
-            Some(Icon::App(_)) | None => "list-add",
+            Some(Icon::App(_) | Icon::Own(_)) | None => "list-add",
         };
         let inside = row![beside(8.0), picture(icon, 18.0), beside(9.0), name, beside(8.0)];
         self.plate(Face::Item, &item, line.words.clone())

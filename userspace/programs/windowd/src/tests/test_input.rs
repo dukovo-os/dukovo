@@ -17,12 +17,14 @@ use std::time::{Duration, Instant};
 
 use dukui_driver::{Driver, Error};
 use input::abi::{
-    BTN_LEFT, BTN_RIGHT, KEY_A, KEY_B, KEY_F2, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_TAB,
+    BTN_LEFT, BTN_RIGHT, KEY_A, KEY_B, KEY_D, KEY_F2, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
+    KEY_LEFTSHIFT, KEY_RIGHT, KEY_TAB,
 };
 use window_protocols::client::{TreeSaid, WindowSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
 use window_test::{Heard, PowerState, PowerTold};
 
+use super::desks::{SUPER_CTRL, chord};
 use super::{PATIENCE, PERSON, Program, World, middle};
 use crate::clients::{Kind, Who};
 use crate::keys::Chord;
@@ -581,6 +583,32 @@ fn a_tree_that_was_coming_is_none_once_its_window_goes_or_is_described_no_more()
         assert_eq!(wait_for(&mut world, &answered).unwrap(), None, "{what}");
         assert_eq!(world.desktop.trees_held(), 0, "{what}");
     }
+}
+
+/// So a look for something in every window does not wait for one behind the
+/// others.
+#[test]
+fn a_window_that_nobody_can_see_has_no_tree_until_its_program_sent_one() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    // From this version on a program is told that nobody can see it.
+    world.ask(&program, |client| client.speak_xdg_shell_of(6).unwrap());
+    world.show(&program, (320, 200), 7);
+    world.ask(&program, |client| client.describe().unwrap());
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    let tester = start(&mut world);
+    windows_of(&mut world, &tester, 1);
+    assert_eq!(tree_of(&mut world, &tester, 1).unwrap(), None);
+    // It goes on another desktop too while the answer is awaited.
+    chord(&mut world, &SUPER_CTRL, KEY_LEFT);
+    let answered = asks_tree(&tester, 1);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+    chord(&mut world, &SUPER_CTRL, KEY_RIGHT);
+    assert_eq!(wait_for(&mut world, &answered).unwrap(), None);
+    // What it sent is there, whether it shows or not.
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    world.settle();
+    assert!(tree_of(&mut world, &tester, 1).unwrap().is_some());
 }
 
 #[test]

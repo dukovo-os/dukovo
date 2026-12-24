@@ -15,6 +15,8 @@ login - sign in at a console
 
 *login --screen*
 
+*login --run* _folder_ [*--terminal*] [*--administrator*] *--* _command_ [_argument_...]
+
 # DESCRIPTION
 
 *login* signs people in at Dukovo's consoles (ADR 0250). *consoled*(8)
@@ -222,6 +224,16 @@ status 0. It ends too if authd ends it with the session.
 *--no-command*
 	With *--screen*, start nothing and wait for the session's end.
 	authd passes it when it starts the session's terminal itself.
+
+*--run* _folder_
+	Start one _command_ of the person's own in their screen session: go to
+	_folder_, or to their home when it is empty, find the program on their
+	_PATH_ and become it, all as the person. No shell reads the command.
+	With *--terminal* it runs in a terminal's window that stays once it
+	ended (*terminal*(1), *--stay*), and with *--administrator* there too,
+	through *elevate*(8). Why a command does not start is said on the
+	descriptor that authd gives it, which closes when it does. authd passes
+	it for *screen-run* (*authd*(8)).
 
 *--session*
 	Run as a session's first process, as above. authd passes it.

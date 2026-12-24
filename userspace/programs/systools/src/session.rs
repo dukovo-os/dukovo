@@ -36,8 +36,8 @@ const NOT_RUNNING: &str = "sessiond is not running (service status sessiond tell
 
 /// What the usage line says.
 const USAGE: &str = "usage: session [lock | switch | sign-out | list [--json] | end NUMBER | start \
-                     NAME [-- COMMAND...] | auto NAME|off | follow | guest on | guest off [--now] | \
-                     settings ...]";
+                     NAME [-- COMMAND...] | auto NAME|off | follow | reader [on|off] | guest on | \
+                     guest off [--now] | settings ...]";
 
 /// The longest request sessiond reads, with its newline.
 const LINE_MOST: usize = 256;
@@ -68,6 +68,8 @@ enum Command {
     Start { name: String, command: Vec<String> },
     /// Say each change of the sessions as it comes.
     Follow,
+    /// Whether the screen reader is on, or turn it on or off.
+    Reader(Option<bool>),
 }
 
 impl Command {
@@ -89,6 +91,9 @@ impl Command {
             },
             ["end"] => Err("end needs the session's number".to_string()),
             ["follow"] => Ok(Command::Follow),
+            ["reader"] => Ok(Command::Reader(None)),
+            ["reader", "on"] => Ok(Command::Reader(Some(true))),
+            ["reader", "off"] => Ok(Command::Reader(Some(false))),
             ["start"] | ["start", "--", ..] => Err("start needs an account's name".to_string()),
             ["start", name] => Command::start(name, &[]),
             ["start", name, "--", ref command @ ..] if !command.is_empty() => {
@@ -137,6 +142,9 @@ impl Command {
                 .collect::<Vec<_>>()
                 .join("\t"),
             Command::Follow => "follow".to_string(),
+            Command::Reader(None) => "reader".to_string(),
+            Command::Reader(Some(true)) => "reader on".to_string(),
+            Command::Reader(Some(false)) => "reader off".to_string(),
         }
     }
 }
@@ -249,6 +257,20 @@ pub(crate) fn tell(request: &str) -> Result<bool, Fail> {
         Some(mut reader) => answer_of(&mut reader).map(|_| true),
         None => Ok(false),
     }
+}
+
+/// Whether this program runs in a session at the screens. Without sessiond
+/// there is none.
+pub(crate) fn is_at_the_screens() -> Result<bool, Fail> {
+    match try_send("state")? {
+        Some(mut reader) => Ok(is_screen(&answer_of(&mut reader)?)),
+        None => Ok(false),
+    }
+}
+
+/// Whether `state`, the text of a `state` answer, names a session.
+fn is_screen(state: &str) -> bool {
+    state.starts_with("screen ")
 }
 
 /// Sends sessiond `request`, and gives the connection to read its answer.
@@ -387,7 +409,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 print!("{}", table(&entries, |seconds| util::local_time(seconds, TIME_FORMAT)));
             }
         }
-        Command::State => println!("{}", ask(&command.request())?),
+        Command::State | Command::Reader(_) => println!("{}", ask(&command.request())?),
         Command::Start { .. } => println!("screen session {}", ask(&command.request())?),
         Command::Follow | Command::Lock | Command::Switch | Command::SignOut | Command::End(_) => {
             let text = ask(&command.request())?;
@@ -408,6 +430,12 @@ mod tests {
     }
 
     #[test]
+    fn only_a_session_at_the_screens_is_one() {
+        assert!(is_screen("screen 41 front") && is_screen("screen 41 locked"));
+        assert!(!is_screen("not a screen session") && !is_screen(""));
+    }
+
+    #[test]
     fn commands_and_their_requests() {
         let request = |line: &str| Command::parse(&words(line)).unwrap().request();
         assert_eq!(request(""), "state");
@@ -419,6 +447,9 @@ mod tests {
         assert_eq!(request("end 12"), "end 12");
         assert_eq!(Command::parse(&words("list --json")), Ok(Command::List { json: true }));
         assert_eq!(request("follow"), "follow");
+        assert_eq!(request("reader"), "reader");
+        assert_eq!(request("reader on"), "reader on");
+        assert_eq!(request("reader off"), "reader off");
         assert_eq!(request("start ana"), "start ana");
         assert_eq!(request("start ana -- terminal --title x"), "start ana\tterminal\t--title\tx");
     }
@@ -461,7 +492,17 @@ mod tests {
 
     #[test]
     fn wrong_arguments_are_refused() {
-        for line in ["lock now", "list -j", "end", "end x", "end -1", "end 1 2", "end +3", "stop"] {
+        for line in [
+            "lock now",
+            "list -j",
+            "end",
+            "end x",
+            "end -1",
+            "end 1 2",
+            "end +3",
+            "stop",
+            "reader loud",
+        ] {
             assert!(Command::parse(&words(line)).is_err(), "{line}");
         }
         assert!(Command::parse(&words("end 007")).is_err());

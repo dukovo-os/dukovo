@@ -20,13 +20,13 @@ pub(super) const ROWS: &[Row] = &[
     Row {
         name: "redraw",
         about: "Space changes every pixel of a window",
-        play: Play::Steps { counted: None, timed: Some(Pace::timed(200)), wire: None, set: redraw },
+        play: Play::Steps { counted: None, timed: Some(Pace::slow(200)), wire: None, set: redraw },
     },
     Row {
         name: "redraw_split",
         about: "the same, the frame split as on four CPUs",
         play: Play::Steps {
-            counted: Some(Pace::counted(50)),
+            counted: Some(Pace::slow(50)),
             timed: None,
             wire: None,
             set: redraw_split,

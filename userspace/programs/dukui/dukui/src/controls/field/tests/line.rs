@@ -11,6 +11,7 @@ use crate::access::Role;
 use crate::clipboard::ClipboardData;
 use crate::controls::field::input::LAID_OUT;
 use crate::testing::TestApp;
+use crate::{Component, Cx, Element, IntoElement, text_field};
 use dukui_platform::ContentPurpose;
 
 fn name_is(app: &mut TestApp) -> String {
@@ -238,6 +239,14 @@ fn a_double_click_selects_a_word() {
     app.type_text("Ada");
     app.double_click(Role::TextField, "Name");
     assert_eq!(node(&mut app, Role::TextField, "Name").selection, Some([0, 0, 0, 3]));
+}
+
+#[test]
+fn a_field_made_selected_opens_with_all_of_its_value_selected() {
+    let account = Account { name: "Ada".into(), name_selected: true, ..Account::default() };
+    let mut app = showing(account);
+    app.type_text("Grace");
+    assert_eq!(name_is(&mut app), "Grace");
 }
 
 #[test]
@@ -515,4 +524,33 @@ fn the_note_on_a_paste_cut_short_goes_as_the_clear_button_empties_the_field() {
     app.tap_at((f64::from(x + width - 10), f64::from(y + plain / 2)));
     assert_eq!(app.find(Role::SearchField, "Search accounts").value(), "");
     assert_eq!(tall(&mut app), plain, "the note stayed");
+}
+
+/// A field for a command.
+struct Typed(String);
+
+impl Component for Typed {
+    type Command = Command;
+
+    fn view(&self) -> Element<Command> {
+        text_field(&self.0, Command::SetName).mono().into_element()
+    }
+
+    fn run(&mut self, command: Command, _: &mut Cx<Typed>) {
+        if let Command::SetName(name) = command {
+            self.0 = name;
+        }
+    }
+}
+
+#[test]
+fn every_letter_is_as_wide_as_another_in_a_field_for_a_command() {
+    let after = |typed: &str| {
+        let mut app = TestApp::showing(Typed(String::new()));
+        app.click(Role::TextField, "Name");
+        app.type_text(typed);
+        app.caret().expect("the field has the keyboard").left()
+    };
+    assert_eq!(after("iiii"), after("mmmm"));
+    assert!(after("iiiii") > after("iiii"));
 }

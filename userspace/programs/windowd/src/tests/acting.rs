@@ -24,7 +24,7 @@ fn listed(world: &World) -> Vec<String> {
 
 /// The mark's words, and its area.
 fn mark(world: &World) -> Option<(String, Rectangle<i32, Logical>)> {
-    world.desktop.status().map(|status| (status.words(), status.area()))
+    world.desktop.status().first().map(|status| (status.words(), status.area()))
 }
 
 /// Presses the middle of `area`, and lets go there.

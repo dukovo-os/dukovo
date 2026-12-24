@@ -1213,6 +1213,8 @@ fn a_mount_whose_disk_is_gone_unmounts_though_its_sync_fails() {
     assert_eq!(vfs.unmount(&K, &root, "stick"), Err(Error::Io));
     assert_eq!(vfs.lose(|source| source == "sdb"), 0);
     assert_eq!(vfs.lose(|source| source == "sdb1"), 1);
+    // It held nothing that the disk had not seen.
+    vfs.mounts(|mount| assert!(!mount.is_cut_short()));
     vfs.unmount(&K, &root, "stick").unwrap();
     assert_eq!(vfs.lose(|source| source == "sdb1"), 0);
     vfs.remove(&K, &root, "stick").unwrap();
@@ -1267,6 +1269,18 @@ fn powering_off_syncs_changes_the_writeback_thread_leaves_for_later() {
     vfs.sync_all().unwrap();
     assert_eq!(waiting.syncs.load(Ordering::Relaxed), 1);
     vfs.unmount(&K, &root, "data").unwrap();
+}
+
+#[test]
+fn a_mount_is_cut_short_once_its_disk_is_gone_with_changes_it_never_saw() {
+    let vfs = vfs();
+    let root = vfs.root();
+    vfs.make_directory(&K, &root, "stick", DIR).unwrap();
+    let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs: AtomicUsize::new(0) }).unwrap();
+    let mount = vfs.mount(&K, &root, "stick", waiting, "sdb1", false).unwrap();
+    assert!(!mount.is_cut_short());
+    vfs.lose(|source| source == "sdb1");
+    assert!(mount.is_cut_short());
 }
 
 #[test]
@@ -3424,6 +3438,43 @@ fn a_file_read_only_in_a_view_gets_no_name_where_the_view_writes() {
     // Its owner links it where nothing holds it to reading.
     vfs.link(&ALICE, &root, "settings/desktop", &ALICE, &root, "scratch/mine", false).unwrap();
     assert_eq!(vfs.stat(&K, &root, "settings/desktop").unwrap().links, 2);
+}
+
+/// Nothing is moved into, out of or over what a view shows for reading
+/// alone, though one filesystem holds both sides.
+#[test]
+fn a_rename_needs_both_places_of_a_view_to_take_writes() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for folder in ["launchers", "launchers/kept", "scratch", "scratch/folder"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    write(&vfs, &root, "launchers/editor", b"hers").unwrap();
+    write(&vfs, &root, "scratch/mine", b"planted").unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach(&view, "launchers", &place("launchers"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "scratch", &place("scratch"), &ALICE, RW).unwrap();
+    for (from, to) in [
+        ("scratch/mine", "launchers/new"),
+        ("scratch/mine", "launchers/editor"),
+        ("scratch/mine", "launchers/kept/new"),
+        ("scratch/folder", "launchers/folder"),
+        ("scratch/folder", "launchers/kept"),
+        ("launchers/editor", "scratch/theirs"),
+        ("launchers/editor", "launchers/other"),
+    ] {
+        assert_eq!(
+            vfs.rename(&ALICE, &view, from, &ALICE, &view, to),
+            Err(Error::ReadOnly),
+            "{from} to {to}"
+        );
+    }
+    assert_eq!(read_all(&vfs.resolve(&K, &root, "launchers/editor").unwrap().node), b"hers");
+    assert!(vfs.resolve(&K, &root, "launchers/new").is_err());
+    // Where the view writes, and outside of it, a rename goes on as before.
+    vfs.rename(&ALICE, &view, "scratch/mine", &ALICE, &view, "scratch/folder/mine").unwrap();
+    vfs.rename(&ALICE, &root, "scratch/folder/mine", &ALICE, &root, "launchers/new").unwrap();
 }
 
 /// An access list's attribute value, from (tag, perm, id) entries.

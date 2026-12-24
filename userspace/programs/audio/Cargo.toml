@@ -14,6 +14,9 @@ publish.workspace = true
 # The MD5 of a FLAC file's samples, which its STREAMINFO holds (ADR
 # 0447): RustCrypto's (Apache-2.0 OR MIT), which accounts has too.
 md-5 = "0.11.0"
+# The state audiod(8) writes for the desktop.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
 
 [lints]
 workspace = true

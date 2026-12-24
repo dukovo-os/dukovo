@@ -143,6 +143,9 @@ enum Shape {
     Seek,
     /// A slider whose command cannot run.
     Muffled,
+    /// The volume in steps of 2 from 0 to 200, whose page is five steps,
+    /// with a mark at 75 and words at its ends.
+    Marked,
 }
 
 struct Mixer {
@@ -172,6 +175,7 @@ impl Component for Mixer {
                 .range(Duration::ZERO..=Duration::from_secs(240))
                 .into_element(),
             Shape::Muffled => slider(self.volume, Gauge::Muffle).range(0.0..=10.0).into_element(),
+            Shape::Marked => marked(self.volume),
         };
         col![shown].into_element()
     }
@@ -206,6 +210,21 @@ impl Component for Mixer {
             _ => CommandState::available(),
         }
     }
+}
+
+/// A slider at `volume` with all that a view can add to one.
+fn marked(volume: f64) -> Element<Gauge> {
+    slider(volume, Gauge::Volume)
+        .range(0.0..=200.0)
+        .step(2.0)
+        .page(10.0)
+        .mark(75.0)
+        .ends(Text::verbatim("Quiet"), Text::verbatim("Loud"))
+        .said(|volume| {
+            let words = if volume == 75.0 { "as built" } else { "changed" };
+            Text::data(&format!("{volume}, {words}"))
+        })
+        .into_element()
 }
 
 /// The value the reader gives the slider named `name`.
@@ -837,4 +856,52 @@ fn golden_images_of_a_slider_with_its_tip() {
     app.resize(240, 90);
     app.press("PageUp");
     app.snapshot_in("slider-tip", crate::testing::Variants::ALL);
+}
+
+#[test]
+fn a_page_of_the_view_replaces_the_tenth_of_the_range() {
+    let mut app = focused(Shape::Marked);
+    app.press("PageUp");
+    assert_eq!(value(&mut app, "Volume"), "60, changed");
+    app.press("PageDown");
+    app.press("Down");
+    assert_eq!(value(&mut app, "Volume"), "48, changed");
+}
+
+/// A window with the slider of `marked` at 50, and the middle of its thumb
+/// at a value, of a track that has the words' room at both ends.
+fn marked_window() -> (WindowTree, impl Fn(f64) -> Point) {
+    let mut window = WindowTree::new(Env::for_tests());
+    window.show(&element(marked(50.0)).node);
+    window.layout(Size::new(400.0, 100.0));
+    let place = place(&window);
+    let track = Rect::new(
+        Point::new(place.left() + 52.0, place.top()),
+        Size::new(place.width() - 104.0, place.height()),
+    );
+    (window, move |value| thumb_at(track, value / 200.0))
+}
+
+#[test]
+fn a_thumb_dragged_near_the_mark_catches_on_it_and_goes_on_past_it() {
+    let (mut window, at) = marked_window();
+    window.event(&pointer(PointerPhase::Down, at(50.0)));
+    let near_it = at(75.0) + dukui_render::geometry::Vector::new(3.0, 0.0);
+    assert_eq!(held(&mut window, &pointer(PointerPhase::Move, near_it)), [(75.0, true)]);
+    assert_eq!(held(&mut window, &pointer(PointerPhase::Move, at(90.0))), [(90.0, true)]);
+}
+
+#[test]
+fn a_mark_outside_the_range_is_none() {
+    let slider: super::Slider<Gauge, _, _> =
+        slider(5.0, Gauge::Volume).range(0.0..=10.0).mark(11.0);
+    assert_eq!(slider.spanned().mark, None);
+}
+
+#[cfg(feature = "testing")]
+#[test]
+fn a_slider_with_a_mark_and_words_in_its_variants() {
+    let mut app = TestApp::showing(Mixer::new(Shape::Marked));
+    app.resize(360, 60);
+    app.snapshot_in("slider-mark", crate::testing::Variants::ALL);
 }

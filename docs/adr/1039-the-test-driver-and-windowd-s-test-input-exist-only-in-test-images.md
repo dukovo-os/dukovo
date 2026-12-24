@@ -53,7 +53,9 @@ one of those is closed.
   given, and not the windowd of the image. With `WINDOWD_TEST_DESKTOPD`
   in its environment it has desktopd too (ADR 1201), as only a screen
   session's window server has otherwise: no signal reaches a program of
-  a screen session, so a test ends desktopd at a console.
+  a screen session, so a test ends desktopd at a console. The variable is
+  `1` for the installed desktopd or holds the path of another, which the
+  speed gate brings (ADR 1050).
 - **Only the person's own programs are offered it.** A program in a
   bundle's sandbox is offered what any app is, and no way to press keys
   for the person.

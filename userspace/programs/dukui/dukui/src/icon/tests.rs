@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use dukui_render::tiles::{CallingThread, Pixels, Renderer};
 
-use super::{decorative, icon};
+use super::{decorative, decorative_or, icon};
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
 use crate::layout::{Length, Size};
@@ -128,6 +128,13 @@ fn a_later_view_with_another_name_draws_the_other_icon() {
     window.show(&other.node);
     window.layout(Size::new(48.0, 48.0));
     assert_ne!(pixels(&mut window, 48), before);
+}
+
+#[test]
+fn a_name_from_a_file_that_the_set_lacks_draws_the_other_icon() {
+    let drawn = |view: E| pixels(&mut shown(Env::for_tests(), &view, 16.0, 16.0), 16);
+    assert_eq!(drawn(decorative_or("no-such-icon", "folder")), drawn(decorative("folder")));
+    assert_eq!(drawn(decorative_or("go-home", "folder")), drawn(decorative("go-home")));
 }
 
 #[test]

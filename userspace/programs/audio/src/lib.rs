@@ -16,6 +16,8 @@
 //!   its loudness, which the boot test and the lab check the sound with.
 //! - [`settings`] reads and writes audio.toml(5), the output, volume and
 //!   mute that audiod(8) keeps.
+//! - [`state`] is the sound as it is now, for the desktop: the volume and
+//!   the outputs there are.
 //! - [`cd`] reads a music CD's table of contents and CD-Text, as a drive
 //!   gives them, and [`flac`] writes FLAC files, lossless, and reads them
 //!   back: audiocd(1) rips a music CD's tracks to them (ADR 0447).
@@ -31,6 +33,7 @@ pub mod detect;
 pub mod flac;
 pub mod resample;
 pub mod settings;
+pub mod state;
 pub mod tone;
 pub mod wav;
 

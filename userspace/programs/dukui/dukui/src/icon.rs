@@ -70,15 +70,31 @@ pub fn decorative<C>(name: &str) -> Element<C> {
     element(name, None)
 }
 
+/// The icon called `name`, which only decorates, or the one called `other`
+/// where the set has none of that name: for a name that a file of the
+/// person's gives, where a misspelling is no fault of the app's.
+///
+/// # Panics
+///
+/// In a debug build, when the set has neither.
+#[must_use]
+#[track_caller]
+pub fn decorative_or<C>(name: &str, other: &'static str) -> Element<C> {
+    let kind = IconKind { name: name.to_owned(), other: Some(other), description: None };
+    Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+}
+
 #[track_caller]
 fn element<C>(name: &str, description: Option<Text>) -> Element<C> {
-    let kind = IconKind { name: name.to_owned(), description };
+    let kind = IconKind { name: name.to_owned(), other: None, description };
     Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
 }
 
 #[derive(Clone)]
 struct IconKind {
     name: String,
+    /// The one drawn where the set lacks `name`.
+    other: Option<&'static str>,
     description: Option<Text>,
 }
 
@@ -99,7 +115,8 @@ struct IconWidget {
 impl IconWidget {
     /// The icon, or in a debug build a panic that says where the set is.
     fn icon<'e>(&self, env: &'e Env) -> Option<&'e Icon> {
-        let found = env.icons.get(&self.kind.name);
+        let other = || self.kind.other.and_then(|other| env.icons.get(other));
+        let found = env.icons.get(&self.kind.name).or_else(other);
         assert!(
             found.is_some() || !cfg!(debug_assertions),
             "there is no icon called `{}` in the icon set at {}",
@@ -114,7 +131,7 @@ impl AnyWidget for IconWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn std::any::Any = element;
         let Some(kind) = element.downcast_ref::<IconKind>() else { return };
-        if kind.name != self.kind.name {
+        if kind.name != self.kind.name || kind.other != self.kind.other {
             cx.relayout();
         } else if kind.description != self.kind.description {
             cx.accessibility_changed();

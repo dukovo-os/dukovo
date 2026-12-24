@@ -1,21 +1,36 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The panels: the taskbar of each screen, and what opens over it. Each is
-//! a component that reads the one [`Desk`], and sends it what was pressed.
+//! The panels: the taskbar of each screen, what opens over it, and the
+//! desktop under the windows. Each is a component that reads the one
+//! [`Desk`], and sends it what was pressed.
 //!
 //! What opens another panel is [`acts::act`]'s to do, and the menus of a
 //! right press are drawn from their lines by [`lines::menu`], so that a
-//! thing has the same menu wherever it stands.
+//! thing has the same menu wherever it stands. Where one opens that belongs
+//! to the taskbar is [`lay::place`]'s to say.
 
 mod acts;
+mod banners;
+mod center;
+mod copies;
+mod desktop;
 mod dialog;
+mod edit;
+mod lay;
 mod leave;
 mod lines;
+mod lists;
 mod notice;
+mod overview;
+mod previews;
 mod remove;
+mod run;
+mod spread;
 mod super_menu;
+mod switcher;
 mod taskbar;
+mod views;
 
 use dukui::drag::{DataKind, DragData};
 use dukui::prelude::*;
@@ -24,10 +39,9 @@ use dukui::{icon, image};
 
 use crate::desk::Desk;
 use crate::icons::Side;
+use crate::notes::Notes;
 use crate::pictures::Own;
-
-/// How tall the taskbar is, in the points of the screen.
-const BAR: f64 = 40.0;
+use crate::quick::Quick;
 
 /// The room between a panel's frame and what is in it.
 const EDGE: f64 = 8.0;
@@ -39,7 +53,18 @@ const ID: &str = "org.dukovo.desktop";
 /// it.
 #[must_use]
 pub fn desktop(desk: Desk) -> App {
-    App::new(ID).model(desk).shell(|screen| taskbar::on(screen.id))
+    let quick = Quick::of_desk(&desk);
+    let windows = vec![
+        "/system/settings/windowd.json".into(),
+        desk.places().home.join(".config/windowd.json"),
+    ];
+    let updates = desk.person().administrator;
+    App::new(ID)
+        .model(desk)
+        .model(quick)
+        .model(Notes::new(windows, updates))
+        .shell(|screen| taskbar::on(screen.id))
+        .shell(|screen| desktop::on(screen.id))
 }
 
 /// `length` in the points of a screen, which the person's text size does
@@ -59,6 +84,7 @@ fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         keyboard: PanelKeyboard::OnDemand,
         backdrop: Backdrop::None,
         dismiss: false,
+        lent: false,
     }
 }
 
@@ -87,13 +113,20 @@ fn portrait<C>(desk: &Desk) -> Element<C> {
 /// The icon of a plain program, in the system's set.
 const PLAIN: &str = "application-x-executable";
 
-/// The icon of the app `id`, `size` across, or the plain program's.
-fn app_icon<C>(desk: &Desk, id: Option<&str>, side: Side, size: f64) -> Element<C> {
+/// The icon of the app `id`, `size` across, or the plain program's, which
+/// for a launcher of the person's own is the terminal's. One that runs from
+/// its developer's folder has the wrench on it, whatever its icon is.
+fn app_icon<C: Commands>(desk: &Desk, id: Option<&str>, side: Side, size: f64) -> Element<C> {
     let square = Length::Fixed(size);
-    match id.and_then(|id| desk.icons().get(id, side)) {
+    let icon = match id.and_then(|id| desk.icons().get(id, side)) {
         Some(icon) => image::decorative(icon.image.clone()).width(square).height(square),
-        None => icon::decorative(PLAIN).width(square).height(square),
-    }
+        None => {
+            let own = id.is_some_and(|id| launchers::own::file_of(id).is_some());
+            let plain = if own { "utilities-terminal" } else { PLAIN };
+            icon::decorative(plain).width(square).height(square)
+        }
+    };
+    if id.is_some_and(launchers::is_developed) { app_icon::developed(icon, size) } else { icon }
 }
 
 /// An app on its way to a place among the pins, from a button of the

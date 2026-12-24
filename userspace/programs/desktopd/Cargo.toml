@@ -11,10 +11,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The notifications, as notifyd(8) gives them.
+notifications = { path = "../notifications" }
+# The sticks, cards and discs that are plugged in.
+volumes = { path = "../volumes" }
 # The line sessiond answers with, which is authd's.
 accounts = { path = "../accounts" }
+# An app's icon, and the wrench on one in the making.
+app-icon = { path = "../app-icon" }
 # The volume and mute, as audio.toml(5) keeps them.
 audio = { path = "../audio" }
+# The keys of the desktop as the person has them, for its menus and tips.
+desktop-keys = { path = "../desktop-keys" }
 # The panels, their widgets and the glass they are drawn on.
 dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
 # Pictures' files, decoded as DukUI's programs decode them.
@@ -30,6 +38,8 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 libc = "0.2.191"
 # bundled(8)'s lists and the system's own launchers.
 launchers = { path = "../launchers" }
+# How a line is split into a program and its arguments.
+nukesh = { path = "../nukesh" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
 # The wallpaper's settings (desktop.json(5)).

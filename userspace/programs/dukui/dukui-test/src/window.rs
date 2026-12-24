@@ -11,7 +11,8 @@
 //! later one says nothing.
 
 use dukui_platform::{
-    Event, Frame, Key, KeyEvent, Named, Platform, PlatformError, Size, WindowId, WindowOptions,
+    Content, Event, Frame, Key, KeyEvent, Named, Offer, Platform, PlatformError, Size, WindowId,
+    WindowOptions,
 };
 
 use crate::told::Told;
@@ -24,6 +25,13 @@ const SIZE: Size = Size { width: 320, height: 200 };
 
 /// The color of the window until a test tells it another, as 0xRRGGBB.
 const FIRST_COLOR: u32 = 0x40_4040;
+
+/// What the window copies as a secret: a line, so that a program that reads
+/// lines has all of it if it is ever pasted.
+const SECRET: &str = "dukui-test-secret\n";
+
+/// The kind the secret is copied as.
+const TEXT: &str = "text/plain;charset=utf-8";
 
 /// The window `name` and what it knows of itself.
 #[derive(Debug)]
@@ -46,6 +54,9 @@ pub struct TestWindow {
     /// what the frames before it showed and the window server may show
     /// only the newest of those that came within one refresh.
     saying: Vec<(u64, Said)>,
+    /// The next key has the window copy its secret: the window server takes
+    /// a copy only right after a key.
+    copies: bool,
     /// Whether a frame has been handed over yet.
     drawn: bool,
     over: bool,
@@ -96,6 +107,7 @@ impl TestWindow {
             owed: false,
             configured: false,
             saying: Vec::new(),
+            copies: false,
             drawn: false,
             over: false,
         })
@@ -138,7 +150,7 @@ impl TestWindow {
     ///
     /// # Errors
     ///
-    /// When the window server is gone.
+    /// When the window server is gone or has no clipboard.
     pub fn heard(
         &mut self,
         platform: &mut impl Platform,
@@ -164,6 +176,11 @@ impl TestWindow {
                 if window == self.id =>
             {
                 said.push(format!("key {} {}", self.name, key_name(&key)));
+                if core::mem::take(&mut self.copies) {
+                    let secret = Content { mime: TEXT.to_owned(), bytes: SECRET.as_bytes().into() };
+                    platform.clipboard().set(Offer { contents: vec![secret], sensitive: true })?;
+                    said.push(format!("secret {}", self.name));
+                }
             }
             Event::Close(window) if window == self.id => said.extend(self.close(platform)),
             _ => {}
@@ -189,6 +206,10 @@ impl TestWindow {
                 self.saying.retain(|(_, said)| !matches!(said, Said::Color(_)));
                 self.saying.push((self.frame + 1, Said::Color(rgb)));
                 self.draw(platform)?;
+                Ok(Vec::new())
+            }
+            Told::Secret => {
+                self.copies = true;
                 Ok(Vec::new())
             }
             // The window of this mode draws no timeline.
@@ -362,6 +383,20 @@ mod tests {
             said.extend(window.heard(&mut platform, event).unwrap());
         }
         assert_eq!(said, ["key one a", "key one pagedown", "key one f5"]);
+    }
+
+    #[test]
+    fn a_secret_is_copied_as_one_at_the_next_key_and_no_key_after_it() {
+        let (mut platform, mut window, _) = opened();
+        let id = window.id;
+        let press = || key(id, Key::Character("s".into()), true, false);
+        assert!(window.told(&mut platform, Told::Secret).unwrap().is_empty());
+        assert_eq!(platform.memory_clipboard().contents(), None);
+        assert_eq!(window.heard(&mut platform, press()).unwrap(), ["key one s", "secret one"]);
+        let copied = platform.memory_clipboard().contents().unwrap();
+        assert!(copied.sensitive);
+        assert_eq!(copied.bytes(TEXT).as_deref(), Some(SECRET.as_bytes()));
+        assert_eq!(window.heard(&mut platform, press()).unwrap(), ["key one s"]);
     }
 
     #[test]

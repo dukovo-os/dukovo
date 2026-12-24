@@ -10,6 +10,11 @@
 //! and repeats a request does nothing twice, and none of its timers raises
 //! a window or closes one.
 //!
+//! A step of the wheel has no serial. Over a surface of the desktop's it
+//! lets one request alone, to go to another desktop of a screen
+//! ([`Shell::person_scrolled`](crate::shell::Shell::person_scrolled)):
+//! nothing is lost by a desktop too many, and nothing else is reached by it.
+//!
 //! An act of the screen reader's, which it does only for a key of the
 //! person's, reaches the desktop as no input event. Its serial is
 //! [`ACT`], good once for each act.

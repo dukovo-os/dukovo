@@ -65,6 +65,8 @@ enum Later {
     Fails,
     /// By a `later` task that panics.
     Panics,
+    /// Nothing at all: the press is not to be dragged.
+    Nothing,
 }
 
 thread_local! {
@@ -80,6 +82,8 @@ struct Photos {
     source_allows: Vec<DropOperation>,
     album_supports: Vec<DropOperation>,
     album_accepts: bool,
+    /// Whether the album is outlined under a drag.
+    album_marked: bool,
     later: Later,
     /// How many times the `later` task ran.
     made: Arc<AtomicUsize>,
@@ -91,6 +95,7 @@ impl Default for Photos {
             source_allows: DropOperation::ALL.to_vec(),
             album_supports: DropOperation::ALL.to_vec(),
             album_accepts: true,
+            album_marked: true,
             later: Later::No,
             made: Arc::default(),
         }
@@ -103,6 +108,7 @@ impl Photos {
         let later = self.later;
         let data = match later {
             Later::No => DragData::text("sunset"),
+            Later::Nothing => return DragData::nothing(),
             Later::Made | Later::Fails | Later::Panics => {
                 DragData::later(&[DataKind::Text], move || {
                     made.fetch_add(1, Ordering::SeqCst);
@@ -131,12 +137,13 @@ impl Component for Photos {
 
     fn view(&self) -> Element<PhotoCommand> {
         let kinds = [DataKind::Text, DataKind::own::<u64>()];
+        let album = text(Text::verbatim("Album"))
+            .drop(&kinds, PhotoCommand::Album)
+            .operations(&self.album_supports)
+            .accepts(Photos::can_drop);
         row![
             text(Text::verbatim("Photo")).drag(Photos::drag_photo),
-            text(Text::verbatim("Album"))
-                .drop(&kinds, PhotoCommand::Album)
-                .operations(&self.album_supports)
-                .accepts(Photos::can_drop),
+            if self.album_marked { album } else { album.drop_unmarked() },
             text(Text::verbatim("Trash")).drop(&kinds, PhotoCommand::Trash),
             text(Text::verbatim("Nowhere")),
             // A target the reader has no name for, 40 by 20 after the
@@ -196,6 +203,14 @@ fn a_drop_serves_the_data_once_to_the_target_alone_and_tells_the_source() {
     assert_eq!(data.place::<u64, ()>(), Place::End);
     assert_eq!(told(), [Some(DropOperation::Move)]);
     assert_eq!(app.drag_outcome(), Some(Some(DropOperation::Move)));
+}
+
+#[test]
+fn a_press_that_offers_nothing_never_becomes_a_drag() {
+    let mut app = TestApp::showing(Photos { later: Later::Nothing, ..Photos::default() });
+    app.drag(PHOTO, ALBUM);
+    assert_eq!(app.drag_outcome(), None);
+    assert!(sent().is_empty(), "nothing is dropped and nothing is done: {:?}", sent());
 }
 
 #[test]
@@ -373,6 +388,17 @@ fn the_pointer_shape_is_the_default_again_after_a_drop() {
     let mut app = TestApp::showing(Photos::default());
     app.drag(PHOTO, ALBUM);
     assert_eq!(app.pointer_shape(), Some(CursorShape::Default));
+}
+
+#[test]
+fn a_target_is_outlined_under_a_drag_unless_it_is_unmarked() {
+    for album_marked in [true, false] {
+        let mut app = TestApp::showing(Photos { album_marked, ..Photos::default() });
+        let at = hold_over(&mut app, ALBUM);
+        assert_eq!(app.drop_highlight().is_some(), album_marked);
+        app.pointer(primary(false), at, Modifiers::NONE);
+        assert_eq!(app.drag_outcome(), Some(Some(DropOperation::Move)), "it takes the drop");
+    }
 }
 
 #[test]

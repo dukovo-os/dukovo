@@ -58,7 +58,7 @@ pub(crate) use cx::{Dirty, Effect};
     expect(unused_imports, reason = "the rating example's golden images name it")
 )]
 pub(crate) use custom::Widget;
-pub use dukui_platform::Edge;
+pub use dukui_platform::{Edge, Key, Modifiers, Named};
 pub use event::{
     Composition, Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture,
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase,
@@ -243,6 +243,21 @@ pub(crate) trait AnyWidget: Any {
 
     /// Whether it takes `key` before the focused widget within it does.
     fn wants_first(&self, _key: &KeyEvent) -> bool {
+        false
+    }
+
+    /// Whether it waits for a key now and, while it has the focus, takes
+    /// every key before any shortcut, menu or surface of the window's does,
+    /// and with them those the window server has for itself. It is sent the
+    /// keys alone, and nothing around it is.
+    fn holds_keys(&self) -> bool {
+        false
+    }
+
+    /// Whether it hears the pointer over it and the keyboard in it also
+    /// where a widget within it takes the event
+    /// (`dukui::widget::Widget::overhears`).
+    fn overhears(&self) -> bool {
         false
     }
 

@@ -67,6 +67,7 @@ enum Prefs {
     Shade(Shade),
     Zone(String),
     Faces(Vec<Face>),
+    Ink(u32),
 }
 
 impl Commands for Prefs {
@@ -79,6 +80,7 @@ impl Commands for Prefs {
             Prefs::Shade(_) => "prefs.shade",
             Prefs::Zone(_) => "prefs.zone",
             Prefs::Faces(_) => "prefs.faces",
+            Prefs::Ink(_) => "prefs.ink",
         }
     }
 
@@ -97,6 +99,7 @@ impl Commands for Prefs {
             Prefs::Shade(_) => Text::message_in("prefs-shade", "prefs-shade = Color\n"),
             Prefs::Zone(_) => Text::message_in("prefs-zone", "prefs-zone = Time zone\n"),
             Prefs::Faces(_) => Text::message_in("prefs-faces", "prefs-faces = Text style\n"),
+            Prefs::Ink(_) => Text::message_in("prefs-ink", "prefs-ink = Ink\n"),
         })
     }
 }
@@ -223,7 +226,7 @@ impl Component for Form {
             Prefs::Shade(shade) => self.shade = shade,
             Prefs::Zone(zone) => self.zone = zone,
             Prefs::Faces(faces) => self.faces = faces,
-            Prefs::Before | Prefs::After => {}
+            Prefs::Before | Prefs::After | Prefs::Ink(_) => {}
         }
     }
 
@@ -871,4 +874,49 @@ fn a_choice_reads_in_english_where_the_app_has_no_translation() {
     let label = |lid: Lid| crate::arg::Choices::label(&lid);
     let said = Translations::new(&["fr-FR"], &Catalog::new()).format(&label(Lid::Sleep));
     assert_eq!(said, "Sleep");
+}
+
+impl SetsValue<u32> for Prefs {
+    fn with_value(self, value: u32) -> Prefs {
+        match self {
+            Prefs::Ink(_) => Prefs::Ink(value),
+            other => panic!("{other:?} has no ink"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inks(u32);
+
+impl Component for Inks {
+    type Command = Prefs;
+
+    fn view(&self) -> Element<Prefs> {
+        let inks = choice(self.0, Prefs::Ink)
+            .of([0, 1, 2])
+            .label(|ink| Text::verbatim(["Black", "Red", "Blue"][*ink as usize]))
+            .drawn(|_| crate::text(Text::verbatim("drawn words")).into_element());
+        col![button(Prefs::Before), inks, button(Prefs::After)].into_element()
+    }
+
+    fn run(&mut self, command: Prefs, _: &mut Cx<Inks>) {
+        if let Prefs::Ink(ink) = command {
+            self.0 = ink;
+        }
+    }
+}
+
+#[test]
+fn drawn_items_are_one_radio_group_and_one_stop_whose_arrows_choose() {
+    let mut app = TestApp::showing(Inks(1));
+    app.expect(Role::RadioGroup, "Ink");
+    assert!(app.find(Role::RadioButton, "Red").is_checked());
+    app.expect_none(Role::Label, "drawn words");
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "Red", "Tab lands on the chosen item");
+    app.press("Right");
+    assert_eq!(focused(&mut app), "Blue");
+    assert!(app.find(Role::RadioButton, "Blue").is_checked());
+    app.press("Tab");
+    assert_eq!(focused(&mut app), "After");
 }

@@ -144,7 +144,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         is asked for its tree and has yet to send it, as it is just
         after a test binds, the answer waits until the tree comes, or
         is none if the window goes or its program stops describing it
-        first.
+        first. It is none too, and does not wait, for a window that
+        nobody can see, as one behind another, whose program sends
+        nothing until it shows.
       </description>
       <arg name="number" type="uint"/>
     </request>

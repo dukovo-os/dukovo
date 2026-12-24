@@ -23,13 +23,13 @@ use std::time::Duration;
 use crate::Text;
 
 pub(crate) use date::DATETIME;
-pub use date::{DateStyle, Width, date, month_year, time, weekday};
+pub use date::{DateStyle, Width, date, month_day, month_year, time, time_with_seconds, weekday};
 pub(crate) use list::LIST;
 pub use list::list;
 pub(crate) use locale::{locale_of, written_in};
 pub use name::{NameStyle, PersonName, person_name};
 pub(crate) use number::render as render_number;
-pub use number::{bytes, decimal_point, number, percent};
+pub use number::{bytes, decimal_point, in_words, number, percent};
 pub use relative::relative;
 
 const SECONDS_IN_MINUTE: u64 = 60;

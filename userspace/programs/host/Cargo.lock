@@ -274,6 +274,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-icon"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "launchers",
+ "libc",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "appendlist"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -415,6 +426,8 @@ name = "audio"
 version = "1.0.0-alpha.1"
 dependencies = [
  "md-5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1015,6 +1028,7 @@ dependencies = [
  "display",
  "keymap",
  "libc",
+ "notifications",
  "radix-abi",
  "radix-display",
  "radix-fbcon",
@@ -1594,6 +1608,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-keys"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "window-protocols",
+]
+
+[[package]]
 name = "desktop-reader"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1611,7 +1632,9 @@ name = "desktopd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "app-icon",
  "audio",
+ "desktop-keys",
  "dukui",
  "dukui-render",
  "icu_casemap",
@@ -1621,11 +1644,14 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
+ "notifications",
+ "nukesh",
  "serde",
  "serde_json",
  "settings-file",
  "supplies",
  "sysapi",
+ "volumes",
  "window-protocols",
 ]
 
@@ -1849,6 +1875,7 @@ dependencies = [
  "jiff",
  "keymap",
  "manifest",
+ "notifications",
  "reading",
  "ropey",
  "screen-colors",
@@ -1954,11 +1981,13 @@ dependencies = [
 name = "dukui-speed"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktopd",
  "display",
  "dukui",
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "launchers",
  "libc",
  "serde_json",
  "sysapi",
@@ -3899,6 +3928,9 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -4301,6 +4333,17 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "notifications"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sysapi",
 ]
 
 [[package]]
@@ -6457,24 +6500,47 @@ dependencies = [
  "display",
  "input",
  "keymap",
+ "launchers",
  "libc",
  "png",
  "radix-abi",
  "screen-loan",
  "serde_json",
  "session-screens",
+ "settings-file",
  "spark-api",
  "supplies",
  "sysapi",
  "toml 0.9.12+spec-1.1.0",
+ "volumes",
  "window-frame",
  "window-pointers",
+]
+
+[[package]]
+name = "settings"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "app-icon",
+ "desktop-keys",
+ "dukui",
+ "icu_normalizer",
+ "input",
+ "keymap",
+ "launchers",
+ "libc",
+ "nukesh",
+ "serde_json",
+ "settings-file",
+ "sysapi",
 ]
 
 [[package]]
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
+ "jiff",
  "libc",
  "serde_json",
  "sysapi",
@@ -7162,6 +7228,7 @@ dependencies = [
  "mdns-sd",
  "miniz_oxide 0.9.1",
  "netproto",
+ "notifications",
  "object",
  "qrcodegen",
  "radix-abi",
@@ -7186,6 +7253,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "smoltcp",
  "socket2",
@@ -7201,6 +7269,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tuf",
+ "volumes",
  "x509-cert",
  "zstd",
 ]
@@ -7803,6 +7872,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "volumes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "vte"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8122,6 +8199,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
  "consent",
+ "desktop-keys",
  "desktop-reader",
  "display",
  "display-pattern",
@@ -8132,6 +8210,9 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "manifest",
+ "notifications",
+ "png",
  "radix-abi",
  "radix-display",
  "reading",

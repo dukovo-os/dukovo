@@ -53,7 +53,7 @@ mod guard_popup_tests;
 mod guard_tests;
 mod input;
 mod inspecting;
-mod keys;
+pub(crate) mod keys;
 #[cfg(test)]
 mod list_coast_tests;
 mod lists;
@@ -67,6 +67,8 @@ mod notices;
 mod notifications;
 mod opening;
 mod palette;
+#[cfg(any(test, feature = "shell"))]
+mod pictures;
 mod plan;
 mod popup;
 mod power;
@@ -83,6 +85,7 @@ mod shortcuts;
 mod sizes;
 mod spots;
 mod surfaces;
+mod taskbar;
 #[cfg(test)]
 mod tests;
 mod text_input;
@@ -216,6 +219,8 @@ pub(crate) struct AppHost<P: Platform> {
     own: Option<OwnWindows>,
     /// What the desktop has beside other apps, for desktopd(8).
     desktop: Option<desktop::Desktop>,
+    /// What the window server was told of the app's taskbar button.
+    told_taskbar: taskbar::Told,
     /// What it keeps to save its windows.
     saving: saving::Saving,
     /// While there is no window server: since when, and when to look for
@@ -359,6 +364,10 @@ pub(crate) struct WindowHost {
     /// Where the platform was last told the focus and the text cursor
     /// are, for a magnifier, and on which of the window's surfaces.
     spots: (WindowId, dukui_platform::Spots),
+    /// The pictures of windows and desktops that the platform was last told
+    /// the window shows, which only a panel has.
+    #[cfg(any(test, feature = "shell"))]
+    pictures: Vec<dukui_platform::shell::Pictured>,
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
     /// The drag under way, and the drops waiting for their data.
@@ -512,6 +521,8 @@ impl WindowHost {
             pointer_layer: None,
             typing: text_input::Typing::default(),
             spots: (id, dukui_platform::Spots::default()),
+            #[cfg(any(test, feature = "shell"))]
+            pictures: Vec::new(),
             pastes: Vec::new(),
             drag: drag::Drag::default(),
             dock: dock::Dock::default(),
@@ -661,6 +672,9 @@ impl WindowHost {
             self.focus_moved(app);
             self.plan_frame(app, now);
         }
+        // Laying out may have closed the menu that held the pointer.
+        self.hover_again(app);
+        self.plan_frame(app, now);
         self.plan_animation(app, now);
         if self.due.is_none() {
             // Input that changed nothing is answered by no frame.
@@ -668,7 +682,10 @@ impl WindowHost {
         }
         self.describe(app);
         self.tell_text_input(app);
+        self.tell_held_keys(app);
         self.tell_spots(app);
+        #[cfg(any(test, feature = "shell"))]
+        self.tell_pictures(app);
     }
 
     /// Plans the next frame, from `now`, if the window wants one and none
@@ -718,6 +735,10 @@ impl WindowHost {
         match event {
             Event::Configure { size, state, scale, serial, .. } => {
                 self.configured(app, size, state, scale, serial);
+            }
+            Event::Room { size, .. } => {
+                self.sizes.room = Some(size);
+                self.take_first_size(app);
             }
             // A panel's screen is gone, whatever its Close command does.
             Event::Close(_) if self.panel.is_some() => self.close(app),
@@ -786,6 +807,7 @@ impl WindowHost {
             | Event::Power { .. }
             | Event::Sleep
             | Event::Wake
+            | Event::ScreensChanged
             | Event::Shell(_) => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
@@ -1065,10 +1087,12 @@ impl WindowHost {
         // A surface a widget shows is laid out in the window to learn its
         // size, then opened.
         if self.sync_surfaces(app) {
+            self.tell_focus_within(app);
             relaid |= self.tree.layout(size);
         }
         self.open_surfaces(app);
         self.give_focus_back();
+        self.return_lent_keyboard(app);
         self.behind_dialog(app);
         self.run_chosen_standard(app);
         self.run_chosen_details(app);
@@ -1509,11 +1533,6 @@ impl WindowHost {
     /// Whether the window is still open.
     pub(crate) fn is_open(&self) -> bool {
         self.open
-    }
-
-    /// The progress the window's view shows on its taskbar entry.
-    pub(crate) fn taskbar_progress(&self) -> Option<f64> {
-        self.mods.progress
     }
 
     /// When the next frame starts to be built, if one is wanted.

@@ -4,16 +4,24 @@
 //! desktopd's panels (`dukovo_shell_surface_v1`, ADR 1202): when one
 //! shows and where, what it is told, and what ends a desktopd that
 //! breaks the protocol. What is over and under a panel, the keyboard,
-//! the popups, what a panel keeps free of windows and the pictures
-//! behind the windows have files of their own.
+//! the popups, what a panel keeps free of windows, one that slides away and
+//! the pictures behind the windows have files of their own.
 
 mod any;
+mod driven;
+mod hiding;
 mod keyboard;
 mod layers;
 mod pictures;
 mod popups;
+mod private;
+mod scenes;
 mod seen;
 mod spoken;
+mod swiped;
+mod switched;
+mod thumbnails;
+mod wheel;
 mod work_area;
 
 use std::os::unix::net::UnixStream;

@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The notifications the desktop shows: what notifyd(8) sends
+//! The notifications windowd shows itself: what notifyd(8) sends
 //! (ADR 0845).
 //!
 //! windowd follows notifyd as consoled(8) does: over one connection, on
 //! which notifyd writes each notification as a line of JSON when it
 //! comes. Those from before the desktop started are not asked for.
+//! Whether windowd shows them or leaves them to desktopd(8) is the
+//! banners' ([`crate::banners`]).
 //!
 //! Every program of every account may send notifyd a notification, and
 //! notifyd sends a follower its own account's and the system's (ADR
@@ -14,7 +16,8 @@
 //! looks at each line itself: it shows those whose sender the kernel
 //! said acted for the person's account or for root's. A line that does
 //! not say whose it is is not shown, so another person's program cannot
-//! put words on this person's screens.
+//! put words on this person's screens. What shows as a banner at all is
+//! notifyd's to say, which knows the person's choices and do not disturb.
 //!
 //! The connection is made at once or not at all and is read without
 //! waiting, so a notifyd that is away or slow never holds the desktop
@@ -26,17 +29,10 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
-/// The socket notifyd answers on.
-pub const SOCKET: &str = "/system/live/notify/socket";
-
-/// The request to be sent every notification from now on, and none of
-/// those notifyd keeps.
-const FOLLOW: &[u8] = b"{\"ask\":\"list\",\"count\":0,\"follow\":true}\n";
-
-/// The most bytes of a line from notifyd; a longer one is not read.
-const LINE_MAX: usize = 64 * 1024;
+use notifications::{
+    BODY_MAX, Item, Lines, List, NAME_MAX, Notification, ROOT, Request, SECONDS_MAX, SOCKET,
+    TITLE_MAX, Told, Urgency, clean,
+};
 
 /// How many times the connection is read before the desktop sees to
 /// what else waits: what is left is read at the next wait.
@@ -47,19 +43,17 @@ const READS_MOST: usize = 16;
 const RETRY_NS: u64 = 5_000_000_000;
 const RETRY_MOST_NS: u64 = 60_000_000_000;
 
-/// The most letters of a sender's name, of a title and of a body that
-/// are kept, which are notifyd's own limits, and the most seconds a
-/// sender may say.
-const NAME_MAX: usize = 64;
-const TITLE_MAX: usize = 120;
-const BODY_MAX: usize = 1000;
-const SECONDS_MAX: u64 = 60;
+/// The most characters of who sent a notification: a program's name, and
+/// the name it says it goes by in parentheses.
+const FROM_MAX: usize = 2 * NAME_MAX + 3;
 
 /// A notification as the desktop shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
-    /// Who sent it: the program's name as the kernel has it, then the
-    /// name the program said it goes by, if that is another.
+    /// notifyd's number for it, or none for one of windowd's own.
+    pub id: Option<u64>,
+    /// Who sent it: the app, or the program's name as the kernel has it,
+    /// then the name the program said it goes by, if that is another.
     pub from: String,
     /// Its title.
     pub title: String,
@@ -72,45 +66,54 @@ pub struct Notice {
     pub seconds: Option<u32>,
 }
 
-/// `text` with every control character as `?`, but a newline if
-/// `newlines`, and no more than `most` letters of it: nothing a sender
-/// wrote reaches the screen as anything but letters.
-fn clean(text: &str, most: usize, newlines: bool) -> String {
-    let shown = |letter: char| match letter {
-        '\n' if newlines => '\n',
-        letter if letter.is_control() => '?',
-        letter => letter,
-    };
-    text.chars().take(most).map(shown).collect()
-}
-
 impl Notice {
-    /// The notification `line` is, a line of notifyd's, if it is one
-    /// the desktop of the person of number `own` shows.
-    fn read(line: &[u8], own: u32) -> Option<Notice> {
-        let said: Value = serde_json::from_slice(line).ok()?;
-        let user = said.get("user")?.as_u64()?;
-        if user != u64::from(own) && user != 0 {
-            return None;
-        }
-        let words = |key: &str| said.get(key).and_then(Value::as_str).unwrap_or_default();
-        let (name, app) =
-            (clean(words("name"), NAME_MAX, false), clean(words("app"), NAME_MAX, false));
-        let title = clean(words("title"), TITLE_MAX, false);
-        if title.is_empty() {
-            return None;
-        }
-        let from = if app.is_empty() || app == name { name } else { format!("{name} ({app})") };
-        let timed = said.get("timed").and_then(Value::as_bool).unwrap_or(false);
-        let seconds = said.get("seconds").and_then(Value::as_u64).filter(|_| timed);
-        Some(Notice {
-            from,
+    /// What the desktop of the person of number `own` shows of `note`, if
+    /// it shows as a banner there. notifyd cleans and cuts what a sender
+    /// wrote, and it is done here too: nothing reaches the screen as
+    /// anything but letters.
+    fn of(note: &Notification, own: u32) -> Option<Notice> {
+        let its = note.user.is_some_and(|user| user == own || user == ROOT);
+        let title = clean(&note.title, TITLE_MAX, false);
+        (its && note.banner && !title.is_empty()).then(|| Notice {
+            id: Some(note.id),
+            from: clean(&note.from(), FROM_MAX, false),
             title,
-            body: clean(words("body"), BODY_MAX, true),
-            critical: words("urgency") == "critical",
-            seconds: seconds.map(|seconds| seconds.min(SECONDS_MAX) as u32),
+            body: clean(&note.body, BODY_MAX, true),
+            critical: note.urgency == Urgency::Critical,
+            seconds: note.timed.then_some(note.seconds.min(SECONDS_MAX)),
         })
     }
+}
+
+/// What notifyd told that the desktop acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    /// A notification came, or what takes the place of the one with its
+    /// number.
+    Came(Notice),
+    /// Those of these numbers are gone.
+    Gone(Vec<u64>),
+}
+
+impl News {
+    /// What the line `line` of notifyd's tells the desktop of the person
+    /// of number `own`, if anything.
+    fn read(line: &[u8], own: u32) -> Option<News> {
+        match serde_json::from_slice(line) {
+            Ok(Told::Notification(note)) => Notice::of(&note, own).map(News::Came),
+            Ok(Told::Gone(ids)) => Some(News::Gone(ids)),
+            Ok(_) => None,
+            // A list has its notifications as they are.
+            Err(_) => Notice::of(&serde_json::from_slice(line).ok()?, own).map(News::Came),
+        }
+    }
+}
+
+/// The line that asks for every notification from now on, and none of
+/// those notifyd keeps.
+fn follow() -> io::Result<String> {
+    let list = Request::List(List { count: Some(0), follow: true });
+    Ok(serde_json::to_string(&list)? + "\n")
 }
 
 /// windowd's connection to notifyd.
@@ -120,11 +123,8 @@ pub struct Notices {
     /// The number of the desktop's person.
     own: u32,
     stream: Option<UnixStream>,
-    /// A line read in part.
-    pending: Vec<u8>,
-    /// Whether what comes up to the next line's end is the rest of a
-    /// line that was too long.
-    skipping: bool,
+    /// What came of a line that is not whole.
+    lines: Lines,
     /// When notifyd is tried again, on the monotonic clock, while it is
     /// away.
     retry_at: Option<u64>,
@@ -148,8 +148,7 @@ impl Notices {
             socket: socket.to_owned(),
             own,
             stream: None,
-            pending: Vec::new(),
-            skipping: false,
+            lines: Lines::default(),
             retry_at: Some(now_ns),
             retry_in: RETRY_NS,
             said_away: false,
@@ -172,7 +171,7 @@ impl Notices {
             return;
         }
         let connected = sysapi::net::connect_now(&self.socket).and_then(|mut stream| {
-            stream.write_all(FOLLOW)?;
+            stream.write_all(follow()?.as_bytes())?;
             Ok(stream)
         });
         match connected {
@@ -194,44 +193,45 @@ impl Notices {
             self.said_away = true;
         }
         (self.stream, self.retry_at) = (None, Some(now_ns + self.retry_in));
-        self.pending.clear();
-        self.skipping = false;
+        self.lines = Lines::default();
     }
 
-    /// Reads what notifyd wrote. Returns the notifications the desktop
-    /// shows, in the order they came.
-    pub fn read(&mut self, now_ns: u64) -> Vec<Notice> {
-        let mut notices = Vec::new();
+    /// Reads what notifyd wrote. Returns what the desktop acts on, in the
+    /// order it came.
+    pub fn read(&mut self, now_ns: u64) -> Vec<News> {
+        let mut news = Vec::new();
         let mut buffer = [0u8; 4096];
         for _ in 0..READS_MOST {
             let Some(stream) = self.stream.as_mut() else { break };
             match stream.read(&mut buffer) {
                 Ok(0) => self.away(now_ns, &"it closed the connection"),
-                Ok(read) => notices.extend(self.take(&buffer[..read])),
+                Ok(read) => {
+                    if let Err(error) = self.take(&buffer[..read], &mut news) {
+                        self.away(now_ns, &error);
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => self.away(now_ns, &error),
             }
         }
-        notices
+        news
     }
 
-    /// Takes in `bytes` from notifyd. Returns the notifications of the
-    /// lines that are whole now.
-    fn take(&mut self, bytes: &[u8]) -> Vec<Notice> {
-        let mut notices = Vec::new();
-        self.pending.extend_from_slice(bytes);
-        while let Some(end) = self.pending.iter().position(|&byte| byte == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
-            if !core::mem::take(&mut self.skipping) {
-                notices.extend(Notice::read(&line, self.own));
+    /// Takes in `bytes` from notifyd, and adds to `news` what the lines
+    /// say that are whole with them.
+    ///
+    /// # Errors
+    ///
+    /// When a line is longer than any of notifyd's.
+    fn take(&mut self, bytes: &[u8], news: &mut Vec<News>) -> io::Result<()> {
+        self.lines.push(bytes);
+        while let Some(item) = self.lines.take_next()? {
+            if let Item::Line(line) = item {
+                news.extend(News::read(&line, self.own));
             }
         }
-        if self.pending.len() > LINE_MAX {
-            self.pending.clear();
-            self.skipping = true;
-        }
-        notices
+        Ok(())
     }
 }
 
@@ -243,102 +243,125 @@ mod tests {
 
     const OWN: u32 = 1000;
 
-    fn notices() -> Notices {
-        Notices::at(Path::new("/nowhere"), OWN, 0)
+    /// The notification that `line` has the desktop of `own` show.
+    fn came(line: &str, own: u32) -> Option<Notice> {
+        match News::read(line.as_bytes(), own)? {
+            News::Came(notice) => Some(notice),
+            News::Gone(ids) => panic!("{ids:?} are gone"),
+        }
+    }
+
+    /// The titles of those that came.
+    fn titles(news: &[News]) -> Vec<&str> {
+        let titles = news.iter().map(|news| match news {
+            News::Came(notice) => notice.title.as_str(),
+            News::Gone(_) => "gone",
+        });
+        titles.collect()
     }
 
     #[test]
     fn a_line_of_notifyd_s_is_read_as_what_the_desktop_shows() {
-        let line = br#"{"id":4,"time":"t","process":57,"name":"notify-send","user":1000,"app":"backup","urgency":"normal","title":"Backup done","body":"3 disks\ncopied","seconds":8}"#;
-        let notice = Notice::read(line, OWN).unwrap();
+        let line = r#"{"id":4,"time":"t","process":57,"name":"notify-send","user":1000,"app":"backup","urgency":"normal","title":"Backup done","body":"3 disks\ncopied","seconds":8,"banner":true}"#;
         let shown = Notice {
+            id: Some(4),
             from: "notify-send (backup)".into(),
             title: "Backup done".into(),
             body: "3 disks\ncopied".into(),
             critical: false,
             seconds: None,
         };
-        assert_eq!(notice, shown);
+        assert_eq!(came(line, OWN).as_ref(), Some(&shown));
+        // As one that is told, and not listed.
+        assert_eq!(came(&format!(r#"{{"notification":{line}}}"#), OWN), Some(shown));
         // The sender's own time, if it said one, and no more than a
         // minute of it.
-        let timed = br#"{"name":"backup","user":1000,"title":"Done","seconds":20,"timed":true}"#;
-        let notice = Notice::read(timed, OWN).unwrap();
+        let timed = r#"{"name":"backup","user":1000,"title":"Done","seconds":20,"timed":true,"banner":true}"#;
+        let notice = came(timed, OWN).unwrap();
         assert_eq!((notice.from.as_str(), notice.seconds), ("backup", Some(20)));
-        let long = br#"{"name":"backup","user":1000,"title":"Done","seconds":9000,"timed":true}"#;
-        assert_eq!(Notice::read(long, OWN).unwrap().seconds, Some(60));
+        let long = timed.replace("20", "9000");
+        assert_eq!(came(&long, OWN).unwrap().seconds, Some(60));
         // A critical one, and a name the program goes by that is its
-        // own.
-        let critical = br#"{"name":"powerd","user":0,"app":"powerd","urgency":"critical","title":"Battery low","seconds":0}"#;
-        let notice = Notice::read(critical, OWN).unwrap();
+        // own. An app is called by its bundle.
+        let critical = r#"{"name":"powerd","user":0,"app":"powerd","urgency":"critical","title":"Battery low","seconds":0,"banner":true}"#;
+        let notice = came(critical, OWN).unwrap();
         assert_eq!((notice.from.as_str(), notice.critical, notice.seconds), ("powerd", true, None));
+        let app =
+            r#"{"name":"mail","bundle":"org.example.mail","user":1000,"title":"Hi","banner":true}"#;
+        assert_eq!(came(app, OWN).unwrap().from, "org.example.mail");
         // What is no notification, or has no title, is none.
         for wrong in [
-            &b"not json"[..],
-            b"[]",
-            br#"{"user":1000,"name":"x"}"#,
-            br#"{"user":1000,"name":"x","title":""}"#,
+            "not json",
+            "[]",
+            r#""ready""#,
+            r#"{"user":1000,"name":"x","banner":true}"#,
+            r#"{"user":1000,"name":"x","title":"","banner":true}"#,
         ] {
-            assert_eq!(Notice::read(wrong, OWN), None, "{}", String::from_utf8_lossy(wrong));
+            assert_eq!(News::read(wrong.as_bytes(), OWN), None, "{wrong}");
         }
+        assert_eq!(News::read(br#"{"gone":[4,7]}"#, OWN), Some(News::Gone(vec![4, 7])));
+    }
+
+    #[test]
+    fn what_notifyd_keeps_from_the_banners_does_not_show() {
+        let line = r#"{"id":4,"name":"x","user":1000,"title":"Hello","banner":false}"#;
+        assert_eq!(came(line, OWN), None);
+        assert!(came(&line.replace("false", "true"), OWN).is_some());
     }
 
     #[test]
     fn the_person_s_own_and_the_system_s_show_and_no_one_else_s() {
-        let line = |user: &str| format!(r#"{{"name":"x"{user},"title":"Hello"}}"#);
-        assert!(Notice::read(line(r#","user":1000"#).as_bytes(), OWN).is_some());
-        assert!(Notice::read(line(r#","user":0"#).as_bytes(), OWN).is_some());
-        assert!(Notice::read(line(r#","user":1001"#).as_bytes(), OWN).is_none());
+        let shows = |user: &str, own: u32| {
+            came(&format!(r#"{{"name":"x"{user},"title":"Hello","banner":true}}"#), own).is_some()
+        };
+        assert!(shows(r#","user":1000"#, OWN));
+        assert!(shows(r#","user":0"#, OWN));
+        assert!(!shows(r#","user":1001"#, OWN));
         // One that does not say whose it is, or says it as no number
         // of an account, is no one's.
-        assert!(Notice::read(line("").as_bytes(), OWN).is_none());
-        assert!(Notice::read(line(r#","user":"1000""#).as_bytes(), OWN).is_none());
-        assert!(Notice::read(line(r#","user":-1"#).as_bytes(), OWN).is_none());
-        assert!(Notice::read(line(r#","user":null"#).as_bytes(), OWN).is_none());
+        assert!(!shows("", OWN));
+        assert!(!shows(r#","user":"1000""#, OWN));
+        assert!(!shows(r#","user":-1"#, OWN));
+        assert!(!shows(r#","user":null"#, OWN));
         // Root's own desktop shows root's.
-        assert!(Notice::read(line(r#","user":0"#).as_bytes(), 0).is_some());
-        assert!(Notice::read(line(r#","user":1000"#).as_bytes(), 0).is_none());
+        assert!(shows(r#","user":0"#, 0));
+        assert!(!shows(r#","user":1000"#, 0));
     }
 
     #[test]
     fn nothing_but_letters_reaches_the_screen_and_no_more_than_notifyd_keeps() {
-        let line = br#"{"name":"a\u001b[2Jb","user":1000,"app":"c\td","title":"e\nf\u0007","body":"g\u001b\nh\ri"}"#;
-        let notice = Notice::read(line, OWN).unwrap();
-        assert_eq!(notice.from, "a?[2Jb (c?d)");
-        assert_eq!(notice.title, "e?f?");
-        assert_eq!(notice.body, "g?\nh?i");
+        let line = r#"{"name":"a\u001b[2Jb","user":1000,"app":"c\td","title":"e\nf\u0007","body":"g\u001b\nh\ri","banner":true}"#;
+        let notice = came(line, OWN).unwrap();
+        assert_eq!(notice.from, "a?[2Jb (c d)");
+        assert_eq!(notice.title, "e f?");
+        assert_eq!(notice.body, "g?\nhi");
         let long = format!(
-            r#"{{"name":"{}","user":1000,"title":"{}","body":"{}"}}"#,
+            r#"{{"name":"{}","user":1000,"title":"{}","body":"{}","banner":true}}"#,
             "n".repeat(200),
             "t".repeat(500),
             "é".repeat(5000)
         );
-        let notice = Notice::read(long.as_bytes(), OWN).unwrap();
-        assert_eq!(notice.from.chars().count(), 64);
+        let notice = came(&long, OWN).unwrap();
+        assert_eq!(notice.from.chars().count(), FROM_MAX);
         assert_eq!(notice.title.chars().count(), 120);
         assert_eq!(notice.body.chars().count(), 1000);
     }
 
     #[test]
-    fn lines_are_taken_whole_however_they_come_and_one_too_long_is_left_out() {
-        let mut notices = notices();
-        let line = br#"{"name":"backup","user":1000,"title":"One"}"#;
-        assert_eq!(notices.take(&line[..10]), []);
-        assert_eq!(notices.take(&line[10..]), []);
-        let more = b"\nnot json\n{\"name\":\"backup\",\"user\":1000,\"title\":\"Two\"}\n{\"name\"";
-        let titles: Vec<String> =
-            notices.take(more).into_iter().map(|notice| notice.title).collect();
-        assert_eq!(titles, ["One", "Two"]);
-        assert_eq!(notices.pending, b"{\"name\"");
-        // A line longer than any of notifyd's is dropped to its end,
-        // and its end is not taken for a line of its own.
+    fn lines_are_taken_whole_however_they_come_and_one_too_long_ends_the_connection() {
         let mut notices = Notices::at(Path::new("/nowhere"), OWN, 0);
-        let filler = vec![b'x'; LINE_MAX + 1];
-        assert_eq!(notices.take(&filler), []);
-        assert!(notices.pending.is_empty() && notices.skipping);
-        let rest = b"\"}{\"name\":\"evil\",\"user\":0,\"title\":\"Hidden\"}\n{\"name\":\"ok\",\"user\":0,\"title\":\"Next\"}\n";
-        let titles: Vec<String> =
-            notices.take(rest).into_iter().map(|notice| notice.title).collect();
-        assert_eq!(titles, ["Next"]);
+        let mut take = |bytes: &[u8]| {
+            let mut news = Vec::new();
+            notices.take(bytes, &mut news).map(|()| news)
+        };
+        let line = br#"{"name":"backup","user":1000,"title":"One","banner":true}"#;
+        assert_eq!(take(&line[..10]).unwrap(), []);
+        assert_eq!(take(&line[10..]).unwrap(), []);
+        let more = b"\nnot json\n{\"name\":\"backup\",\"user\":1000,\"title\":\"Two\",\"banner\":true}\n{\"name\"";
+        assert_eq!(titles(&take(more).unwrap()), ["One", "Two"]);
+        // Nothing after a line longer than any of notifyd's can be told
+        // apart.
+        assert!(take(&vec![b'x'; notifications::LINE_MAX + 1]).is_err());
     }
 
     #[test]
@@ -369,9 +392,10 @@ mod tests {
         let (mut notifyd, _) = listener.accept().unwrap();
         let mut asked = [0u8; 64];
         let read = notifyd.read(&mut asked).unwrap();
-        assert_eq!(&asked[..read], FOLLOW);
+        assert_eq!(&asked[..read], b"{\"ask\":\"list\",\"count\":0,\"follow\":true}\n");
         assert_eq!(notices.read(now), []);
-        notifyd.write_all(b"{\"name\":\"backup\",\"user\":1000,\"title\":\"Done\"}\n").unwrap();
+        let line = b"{\"name\":\"backup\",\"user\":1000,\"title\":\"Done\",\"banner\":true}\n";
+        notifyd.write_all(line).unwrap();
         assert_eq!(notices.read(now).len(), 1);
         // It goes away: tried again after five seconds, as at first. A
         // test beside this one that starts a program holds a copy of

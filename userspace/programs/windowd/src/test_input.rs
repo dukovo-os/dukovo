@@ -52,6 +52,7 @@ use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
 use smithay::desktop::Window;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
@@ -263,10 +264,14 @@ impl TestInput {
         }
     }
 
-    /// Whether the whole tree of the window `number` is coming.
+    /// Whether the whole tree of the window `number` is coming. A program
+    /// sends it with a frame, and draws none for a window that it is told
+    /// nobody can see.
     fn coming(&self, number: u32) -> bool {
         let known = self.known.iter().find(|known| known.number == number);
-        known.is_some_and(|known| Accessible::of(&known.window).tree_coming())
+        known.is_some_and(|known| {
+            Accessible::of(&known.window).tree_coming() && !is_suspended(&known.window)
+        })
     }
 
     /// Answers each request held for a tree that is no longer coming.
@@ -521,6 +526,13 @@ impl TestInput {
 /// The global, and each test's object: they keep nothing.
 #[derive(Debug)]
 struct Global;
+
+/// Whether the program of `window` is told that nobody can see it.
+fn is_suspended(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Suspended))
+    })
+}
 
 /// Offers the test input on `display`, to the person's own programs.
 /// The global stays for as long as the display does.

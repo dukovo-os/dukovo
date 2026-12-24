@@ -9,7 +9,7 @@ terminal - shells in the tabs of a window of the desktop
 
 # SYNOPSIS
 
-*terminal* [_command_ [_argument_...]]
+*terminal* [*--stay*] [_command_ [_argument_...]]
 
 *terminal* *--help* | *--version*
 
@@ -20,6 +20,12 @@ shell in it, on a terminal of its own. Each tab of the window is a
 shell of its own. With a _command_, the first tab runs that in place of
 the shell; a tab closes when what it runs ends, a window with its last
 tab, and terminal with its last window.
+
+With *--stay*, before the _command_, the first tab does not close by
+itself, so that what a program prints and ends can be read: it says the
+exit status that the program ended with, or the signal that ended it, and
+closes at a key. The desktop's Run box starts a command that only prints
+this way (*desktopd*(8)).
 
 It is a program of the system, _/system/commands/terminal_, in every
 Dukovo, and is updated with it (ADR 1063). It runs with your access, as
@@ -114,7 +120,7 @@ These keys are terminal's own, and no program in a tab gets them:
 *Ctrl+Shift+C*, *Ctrl+Insert*
 	Copies what is selected.
 
-*Ctrl+V*, *Ctrl+Shift+V*, *Shift+Insert*
+*Ctrl+V*, *Ctrl+Shift+V*, *Shift+Insert*, the Paste key
 	Pastes.
 
 *Shift+PageUp*, *Shift+PageDown*
@@ -178,6 +184,24 @@ program in a tab may put text on it (OSC 52) and never reads it. micro
 and lazygit of the catalog copy this way (ADR 0892): what is copied in
 them is pasted anywhere in the desktop, and what was copied elsewhere
 is pasted into them with *Ctrl+V*, as typed.
+
+# THE TASKBAR
+
+A program says how far it is with *ESC ] 9 ; 4 ;* _state_ *;* _percent_
+*ST*, or ended by *BEL*, and the window's button on the taskbar shows it
+(*desktopd*(8)). _state_ is 0 for none, 1 for going on, 2 for failed, 3
+for busy, with how far not known, and 4 for paused. _percent_ is from 0
+to 100; a failure or a pause without one is of what was done. The button
+shows what the tab in front says, or else what another tab says.
+
+What a program said is cleared when the shell marks the end of a command
+or its prompt (_ESC ] 133 ;_ *D* or *A*), as *nukesh*(1) does unless its
+marks are turned off, so that an interrupted program leaves nothing on
+the button. With a shell that marks neither, it stays until a program
+says 0, the terminal is reset or the tab closes.
+
+A bell in any tab, while the window has not the keyboard, has the button
+ask for the person until the window has it.
 
 # SCREEN READER
 

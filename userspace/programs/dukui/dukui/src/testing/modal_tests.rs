@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use dukui_platform::{Event as PlatformEvent, KeyEvent, Named, Role as Shell, WindowId};
 use dukui_render::geometry::Size;
+use dukui_render::golden;
+use dukui_render::tiles::{CallingThread, Renderer};
 
 use crate::access::{self, Role};
 use crate::dialog::dialog;
@@ -668,6 +670,124 @@ fn the_keyboard_moving_from_the_window_to_its_popup_stays_in_the_app() {
     platform.push(PlatformEvent::Focus { window: popup, focused: true });
     app.show();
     assert!(app.engine().host.shown().tree().env().access_keys_shown(), "Alt is still held");
+}
+
+#[test]
+fn the_focus_ring_hides_while_the_keyboard_is_in_another_program() {
+    reset();
+    let mut app = TestApp::showing(Asking { asking: false });
+    app.press("Tab");
+    let window = app.engine().window();
+    let ring = |app: &TestApp| app.engine().host.shown().tree().ring_shown();
+    assert!(ring(&app));
+    app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused: false });
+    app.show();
+    assert!(!ring(&app));
+    app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused: true });
+    app.show();
+    assert!(ring(&app), "it is where it was");
+}
+
+/// A button with a menu beside another.
+struct Two;
+
+impl Component for Two {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let one = button(Cmd::Keep).context_menu(crate::context_menu![menu::item(Cmd::Pick)]);
+        // The menu does not reach the other.
+        crate::row![one, button(Cmd::Save)].spacing(400.0).into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Two>) {}
+}
+
+#[test]
+fn the_ring_hides_when_the_keyboard_that_a_menu_had_leaves_the_app_as_the_menu_closes() {
+    reset();
+    let mut app = TestApp::showing(Two);
+    let ring = |app: &TestApp| app.engine().host.shown().tree().ring_shown();
+    let focus = |app: &mut TestApp, window, focused| {
+        app.engine_mut().host.platform_mut().push(PlatformEvent::Focus { window, focused });
+        app.show();
+    };
+    app.press("Tab");
+    app.press("Shift+Tab");
+    let window = app.engine().window();
+    for back in [true, false] {
+        app.press("Shift+F10");
+        let menu = app.surfaces()[0].0;
+        focus(&mut app, window, false);
+        focus(&mut app, menu, true);
+        app.press("Escape");
+        assert!(app.surfaces().is_empty());
+        // The menu's surface is gone, and nothing tells of it.
+        focus(&mut app, window, back);
+        assert_eq!(ring(&app), back);
+    }
+}
+
+#[test]
+fn nothing_else_under_an_open_context_menu_is_lit() {
+    reset();
+    let mut app = TestApp::showing(Two);
+    let lit = |app: &TestApp| app.engine().host.shown().hovered();
+    app.hover(Role::Button, "Save");
+    let other = lit(&app);
+    app.right_click(Role::Button, "Keep");
+    let pressed = lit(&app);
+    assert_ne!(pressed, other);
+    app.hover(Role::Button, "Save");
+    assert_eq!(lit(&app), pressed, "a press there would only close the menu");
+    app.hover(Role::MenuItem, "Pick");
+    assert!(![&other, &pressed].contains(&&lit(&app)));
+    app.press("Escape");
+    app.hover(Role::Button, "Save");
+    assert_eq!(lit(&app), other);
+}
+
+#[test]
+fn what_an_open_menu_lit_stays_painted_lit_until_the_last_menu_closes() {
+    reset();
+    let mut app = TestApp::showing(Two);
+    let lit = |app: &TestApp| app.engine().host.shown().hovered();
+    let painted = |app: &mut TestApp| {
+        // Long enough for a hover to fade in or out, too short for a tooltip.
+        app.advance(Duration::from_millis(200));
+        let (scene, (width, height)) = app.scene();
+        golden::draw(&scene, width, height, &Renderer::new(), &CallingThread).data
+    };
+    app.hover(Role::Button, "Save");
+    let other = lit(&app);
+    app.right_click(Role::Button, "Keep");
+    let opened = painted(&mut app);
+    app.hover(Role::Button, "Save");
+    assert!(painted(&mut app) == opened, "the pressed button stays as the menu found it");
+    app.press("Escape");
+    assert_eq!(lit(&app), other, "lit anew where the pointer lies, with no move");
+
+    app.right_click(Role::Button, "Keep");
+    app.leave_at((1.0, 1.0));
+    app.press("Escape");
+    assert!(lit(&app).is_empty(), "the pointer is elsewhere");
+}
+
+#[test]
+fn no_tooltip_opens_under_a_menu_that_a_key_opened_where_the_pointer_rests() {
+    reset();
+    let mut app = TestApp::showing(Two);
+    app.press("Tab");
+    app.press("Shift+Tab");
+    app.hover(Role::Button, "Keep");
+    app.press("Shift+F10");
+    let menu = app.surfaces();
+    assert_eq!(menu.len(), 1);
+    app.advance(Duration::from_secs(3));
+    assert_eq!(app.surfaces(), menu, "Escape is the menu's");
+    app.press("Escape");
+    app.advance(Duration::from_secs(3));
+    assert_eq!(app.surfaces().len(), 1, "the tooltip has its turn");
 }
 
 #[test]
