@@ -114,7 +114,7 @@ impl ListWidget {
         };
         let from_start = at.x - self.inset;
         let between = (self.across.step - self.across.width).max(0.0);
-        let nearest = ((from_start + between / 2.0) / self.across.step.max(1.0)).max(0.0) as usize;
+        let nearest = self.across.nearest(from_start + between / 2.0);
         let cell = nearest.min(grid.held(snapshot, row).checked_sub(1)?);
         let (item, place) = (self.source.item_of(snapshot, row, cell), self.item_place(row, cell)?);
         let spot = |before: bool| if before { Spot::Before(item) } else { self.after_item(item) };

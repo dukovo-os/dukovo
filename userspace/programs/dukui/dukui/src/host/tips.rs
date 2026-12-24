@@ -12,8 +12,9 @@
 //! for a tooltip and 700 ms for a card, at once for the next tooltip while
 //! one shows or within 500 ms of one leaving). A tip leaves 100 ms (a card
 //! 300 ms) after the pointer and the focus leave its element, a press hides
-//! it until the pointer or the focus is on another element, and Escape
-//! closes it and does nothing else, but over a menu, which it closes too.
+//! it until the pointer or the focus is on another element, as a key does
+//! with a tooltip the pointer brought, and Escape closes it and does
+//! nothing else, but over a menu, which it closes too.
 //! A tip is a popup that never has the keyboard. A tooltip takes no pointer
 //! either, which goes through it to the window; a card takes the pointer,
 //! so the person moves into it and uses its controls, and it stays while
@@ -313,6 +314,21 @@ impl WindowHost {
             // does, waits its whole rest.
             self.tips.gone = None;
             self.lay_out(app);
+        }
+    }
+
+    /// A key hides the tooltip the resting pointer brought, or would
+    /// bring, as a press does: it would lie over what the person types or
+    /// opens. The focus keeps the tooltip it brought, and a card stays until
+    /// the pointer leaves it.
+    pub(super) fn tip_typed<P: Platform>(&mut self, app: &mut Common<P>) {
+        let shown = self.tips.shown.as_ref().map(|shown| (&shown.element, &shown.tip));
+        let target = self.tips.target.as_ref().map(|target| (&target.element, &target.tip));
+        let Some((element, tip)) = shown.or(target) else { return };
+        let focused = self.tree.focus().filter(|_| self.tree.ring_shown());
+        let has_focus = focused.and_then(|path| self.tree.node_ref(path)).as_ref() == Some(element);
+        if !tip.is_card() && !has_focus {
+            self.tip_pressed(app);
         }
     }
 

@@ -391,16 +391,28 @@ mod two_folders {
     }
 
     #[test]
-    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+    fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");
-        app.resize(440, 480);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Size");
-        app.expect_none(Role::ColumnHeader, "Kind");
-        app.resize(1280, 760);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Kind");
+        app.expect(Role::Row, "anna.txt");
+        for (width, shown) in [
+            // One of two folders side by side.
+            (480, &["Changed", "Size"][..]),
+            // The largest text on a small screen.
+            (360, &[]),
+            (1280, &["Changed", "Kind", "Size"]),
+        ] {
+            app.resize(width, 480);
+            app.settle();
+            app.expect(Role::ColumnHeader, "Name");
+            for column in ["Changed", "Kind", "Size"] {
+                if shown.contains(&column) {
+                    app.expect(Role::ColumnHeader, column);
+                } else {
+                    app.expect_none(Role::ColumnHeader, column);
+                }
+            }
+        }
     }
 }
 
@@ -536,6 +548,26 @@ mod by_the_keys {
         app.press("Enter");
         app.settle();
         assert_eq!(title(&mut app), "work");
+    }
+
+    #[test]
+    fn a_name_that_is_near_the_one_typed_is_a_link_to_its_folder() {
+        let home = home();
+        let mut app = atlas_of(home.common(), Where::Folder(home.path("music")));
+        app.press("ctrl+l");
+        app.type_text("~/documents/worj");
+        app.press("Enter");
+        app.settle();
+        let said = app.announcements().pop().unwrap().text;
+        assert!(
+            said.starts_with("There is no “worj” in Documents. Did you mean “work”?"),
+            "{said}"
+        );
+        app.press("Tab");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+        app.expect_none(Role::Button, "Did you mean work?");
     }
 
     #[test]

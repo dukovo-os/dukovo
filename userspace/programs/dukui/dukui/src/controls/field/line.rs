@@ -283,8 +283,6 @@ pub struct Field<C, G, V> {
     suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     tab_completes: bool,
-    /// Whether the list of the suggestions says the error.
-    error_in_list: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -406,7 +404,6 @@ where
         error: None,
         suggestions: None,
         tab_completes: false,
-        error_in_list: false,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -522,16 +519,6 @@ impl<C, G: Commands> Field<C, G, String> {
         self
     }
 
-    /// Has the list of the suggestions say what `.error(..)` says, above
-    /// them, in place of a line under the field that would take room: for a
-    /// field in a bar. The list opens as the error arrives, so that the
-    /// method can suggest what the person may have meant.
-    #[must_use]
-    pub fn error_in_list(mut self) -> Field<C, G, String> {
-        self.error_in_list = true;
-        self
-    }
-
     /// Has Tab write the suggestion that is lit, or the first one, into the
     /// field and stay there, as a shell completes a path. With no list open
     /// Tab goes on to the next control.
@@ -616,7 +603,6 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             numbers: None,
             suggestions: self.suggestions,
             tab_completes: self.tab_completes,
-            error_in_list: self.error_in_list,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -660,8 +646,6 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
     /// Whether Tab writes a suggestion into the field.
     pub(super) tab_completes: bool,
-    /// Whether the list of the suggestions says the error.
-    pub(super) error_in_list: bool,
 }
 
 impl<V: Value> ElementKind for LineKind<V> {
@@ -935,8 +919,7 @@ impl<V: Value> LineWidget<V> {
     /// the field.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes = Vec::new();
-        let elsewhere = self.drafts() || self.kind.error_in_list;
-        let error = self.kind.error.as_ref().filter(|_| !elsewhere);
+        let error = self.kind.error.as_ref().filter(|_| !self.drafts());
         if let Some(error) = error.or(self.refusal.as_ref()) {
             notes.push((env.text(error), NoteKind::Error));
         }
@@ -1110,11 +1093,6 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             && let Some(error) = &kind.error
         {
             cx.announce(error.clone());
-        }
-        if self.kind.error_in_list
-            && let Some(suggesting) = &mut self.suggesting
-        {
-            suggesting.refuse(kind.error.clone(), &self.text);
         }
         let relayout = value_changed
             || rewritten
@@ -1462,7 +1440,7 @@ impl<V: Value> LineWidget<V> {
             // Enter with no suggestion lit submits the text, which ends the
             // person's use of the list.
             Key::Named(Named::Enter) if plain && suggesting.lit().is_none() => {
-                suggesting.submitted();
+                suggesting.close();
                 cx.repaint();
                 None
             }

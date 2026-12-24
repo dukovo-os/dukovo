@@ -830,11 +830,11 @@ where
             }
             Gesture::All => Some((self.all_keys(held), selection.anchor().cloned())),
             Gesture::Others => {
-                let others = self.all_keys(held);
-                Some((
-                    others.iter().filter(|key| !selection.contains(key)).cloned().collect(),
-                    None,
-                ))
+                let all = self.all_keys(held);
+                let others = all.iter().filter(|key| !selection.contains(key)).cloned().collect();
+                // The start stays, though it is not selected now, as that of
+                // an item taken out does: the keyboard goes on from there.
+                Some((others, selection.anchor().or_else(|| selection.first()).cloned()))
             }
             Gesture::Nothing => Some((Keys::new(), None)),
             Gesture::Collapse { folder, end } => {
@@ -1035,8 +1035,8 @@ where
 
     fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
         let (selection, _) = self.selection.as_ref()?;
-        let held = Self::held(snapshot)?;
-        self.positions(held).get(selection.anchor()?).copied()
+        let anchor = selection.anchor()?;
+        self.positions(Self::held(snapshot)?).get(anchor).copied()
     }
 
     fn selection_start(&self) -> Option<ElementKey> {

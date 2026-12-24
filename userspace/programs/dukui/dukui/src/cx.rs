@@ -247,9 +247,11 @@ pub(crate) type MakeAnswer = Box<dyn FnOnce(Result<Box<dyn Any>, Text>) -> Box<d
 #[derive(Debug)]
 pub(crate) enum UiCall {
     Focus(ElementKey),
+    /// As near as it takes, or to the top of the list.
     Reveal {
         list: ElementKey,
         key: ElementKey,
+        to_top: bool,
     },
     /// To the edge of the scroll itself, or with none so far that the
     /// element shows in what scrolls around it.
@@ -1023,9 +1025,23 @@ impl<T: Component> Cx<T> {
         N: Hash + Eq + fmt::Debug + 'static,
         K: Hash + Eq + fmt::Debug + 'static,
     {
-        self.core
-            .ui
-            .push(UiCall::Reveal { list: ElementKey::new(list), key: ElementKey::new(key) });
+        self.reveal_row(ElementKey::new(list), ElementKey::new(key), false);
+    }
+
+    /// Scrolls the list named `list` as [`Cx::reveal`] does, but so that the
+    /// row of `key` is the first in view, or as near to that as the end of
+    /// the list allows: for a list that is to look as the person left it, or
+    /// that takes the place of another list of the same items.
+    pub fn scroll_to_row<N, K>(&mut self, list: N, key: K)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+        K: Hash + Eq + fmt::Debug + 'static,
+    {
+        self.reveal_row(ElementKey::new(list), ElementKey::new(key), true);
+    }
+
+    fn reveal_row(&mut self, list: ElementKey, key: ElementKey, to_top: bool) {
+        self.core.ui.push(UiCall::Reveal { list, key, to_top });
     }
 
     /// Scrolls the scroll or the list named `name` to `edge`, in the

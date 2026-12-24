@@ -30,10 +30,13 @@ pub fn icons(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let points = pane.view().icon_points();
     let size = f64::from(points);
     let cells = move |atlas: &Atlas, key: &Name| cell(atlas, id, key, size);
-    let across = if points <= BESIDE { size + NAME } else { UNDER.max(size + 16.0) };
-    let grid = grid_list(move |atlas: &Atlas| atlas.keys(id), cells)
-        .columns(GridColumns::Spread(across))
-        .gap(Space::Tight);
+    let across = if points <= BESIDE {
+        GridColumns::Fill(size + NAME)
+    } else {
+        GridColumns::Spread(UNDER.max(size + 16.0))
+    };
+    let grid =
+        grid_list(move |atlas: &Atlas| atlas.keys(id), cells).columns(across).gap(Space::Tight);
     let grid = files!(grid, atlas, pane).inset(Space::Related);
     grouped!(grid, pane.own())
 }

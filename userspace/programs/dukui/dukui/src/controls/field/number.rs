@@ -439,7 +439,6 @@ impl LineKind<String> {
             numbers: Some(numbers),
             suggestions: None,
             tab_completes: false,
-            error_in_list: false,
         }
     }
 }

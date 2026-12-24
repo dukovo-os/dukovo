@@ -419,15 +419,38 @@ impl WindowTree {
         let Some(root) = &self.root else { return stops };
         gather(root, &mut Vec::new(), &self.focus.remembered, &mut stops);
         // A surface's stops are its own: Tab goes round the surface that
-        // has the focus, and the window's round passes its surfaces by.
+        // has the focus, and the window's round passes its surfaces by, but
+        // for those that leave the keyboard alone. Each of these comes after
+        // the widget it is about.
         if let Some(first) = self.surfaces_from {
+            for (layer, about) in &self.beside {
+                let Some(about) = find_serial(root, *about) else { continue };
+                let own: Vec<Stop> =
+                    stops.extract_if(.., |stop| stop.whole.first() == Some(layer)).collect();
+                let of = |stop: &Stop| stop.whole.starts_with(&about);
+                let at = stops.iter().rposition(of).map_or(stops.len(), |at| at + 1);
+                stops.splice(at..at, own);
+            }
             // With a modal dialog open, the round is never the window's.
-            let surface_of = |path: &[usize]| path.first().copied().filter(|index| *index >= first);
+            let surface_of = |path: &[usize]| self.round_of(path.first().copied()?, first);
             let within = self.focus.path.as_deref().filter(|path| !self.is_behind(path));
             let within = within.and_then(surface_of).or(self.modal);
             stops.retain(|stop| surface_of(&stop.whole) == within);
         }
         stops
+    }
+
+    /// The surface whose round of stops the root's child `layer` is in,
+    /// where those from `first` on are surfaces; none for the window's.
+    fn round_of(&self, layer: usize, first: usize) -> Option<usize> {
+        let mut layer = layer;
+        // What leaves the keyboard alone may be about a widget in another
+        // that does, each opened before the next.
+        while let Some((_, about)) = self.beside.iter().find(|(beside, _)| *beside == layer) {
+            let about = find_serial(self.root.as_ref()?, *about)?;
+            layer = about.first().copied().filter(|of| *of < layer)?;
+        }
+        (layer >= first).then_some(layer)
     }
 
     /// Notes `path` as the focused item of every group above it.
@@ -538,6 +561,11 @@ impl WindowTree {
     /// come.
     pub(crate) fn asked_within(&self, path: &[usize]) -> Option<Vec<usize>> {
         first_of(node_at(self.root.as_ref()?, path)?, path, takes_asked)
+    }
+
+    /// Which way the widget at `path` reads.
+    pub(crate) fn direction_at(&self, path: &[usize]) -> Direction {
+        self.retained(path).map_or_default(|node| node.laid.direction)
     }
 
     pub(super) fn retained(&self, path: &[usize]) -> Option<&Retained> {

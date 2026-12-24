@@ -53,6 +53,8 @@ use crate::window_tree::env::Direction;
 const ROW: f64 = 25.0;
 /// Room around the items, inside the menu's edge.
 const PAD: f64 = 4.0;
+/// How much of an item that cannot run shows, as of a button that cannot.
+const DIMMED: f32 = 0.6;
 /// The room before a label for a check mark, a dot or an icon.
 const MARK: f64 = 24.0;
 
@@ -670,11 +672,17 @@ impl AnyWidget for ItemWidget {
             return;
         }
         paint_rule(painter);
-        let ink = cx.color(match &self.kind.spec {
-            Spec::Heading(_) => Token::Instruction,
-            _ if self.shown.available => Token::Text,
-            _ => Token::Muted,
-        });
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
+        let muted = match cx.color(Token::Muted) {
+            // In high contrast the muted color is that of the text.
+            muted if cx.high_contrast() => muted.with_alpha(dim),
+            muted => muted,
+        };
+        let ink = match &self.kind.spec {
+            Spec::Heading(_) => cx.color(Token::Instruction),
+            _ if self.shown.available => cx.color(Token::Text),
+            _ => muted,
+        };
         // The mark before the label.
         let mark = Rect::new(
             Point::new(
@@ -687,6 +695,10 @@ impl AnyWidget for ItemWidget {
             Point::new(from_start(bounds, direction, INSET / 2.0, MARK), bounds.top()),
             Size::new(MARK, bounds.height()),
         );
+        let paint_icon_at = |painter: &mut Painter<'_>, icon: &str| {
+            let place = in_the_middle(slot, ICON);
+            painter.opacity(dim, |painter| paint_icon(cx, painter, icon, place));
+        };
         match &self.kind.spec {
             Spec::Command { check: Check::Mark(true), .. } => {
                 let (x, y) = (mark.left(), mark.top());
@@ -705,21 +717,19 @@ impl AnyWidget for ItemWidget {
             // place a mark would have.
             Spec::Command { check: Check::None, act, .. } => {
                 if let Some(icon) = act.command.attributes().icon {
-                    paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
+                    paint_icon_at(painter, icon);
                 }
             }
             Spec::Command { check: Check::Picture(image), .. }
             | Spec::Submenu { mark: Some(Mark::Picture(image)), .. }
             | Spec::Lazy { mark: Some(Mark::Picture(image)), .. } => {
-                painter.image(image, in_the_middle(slot, ICON));
+                painter.opacity(dim, |painter| painter.image(image, in_the_middle(slot, ICON)));
             }
             Spec::Submenu { mark: Some(Mark::Icon(icon)), .. }
-            | Spec::Lazy { mark: Some(Mark::Icon(icon)), .. } => {
-                paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
-            }
+            | Spec::Lazy { mark: Some(Mark::Icon(icon)), .. } => paint_icon_at(painter, icon),
             Spec::Standard { standard, .. } => {
                 if let Some(icon) = standard.attributes().icon {
-                    paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
+                    paint_icon_at(painter, icon);
                 }
             }
             _ => {}
@@ -759,7 +769,6 @@ impl AnyWidget for ItemWidget {
             let far = (bounds.width() - end - hint.size().width).max(0.0);
             let x = from_start(bounds, direction, far, hint.size().width);
             let top = bounds.top() + ((bounds.height() - hint.size().height) / 2.0).round();
-            let muted = cx.color(Token::Muted);
             hint.paint(painter, Point::new(x, top), muted, Antialias::Gray);
         }
     }

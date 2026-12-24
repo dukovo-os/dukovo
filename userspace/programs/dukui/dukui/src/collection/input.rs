@@ -205,10 +205,7 @@ impl ListWidget {
     /// Moves the keyboard's row by `step`: selecting it alone, extending
     /// the selection to it with Shift, or neither with Ctrl.
     pub(super) fn step(&mut self, cx: &mut EventCx<'_>, step: Step, held: Modifiers) -> Handled {
-        let from = self
-            .cursor
-            .or_else(|| self.selection_start())
-            .and_then(|entry| self.entries.index_of(self.folded_into(entry)));
+        let from = self.keyboard_entry().and_then(|entry| self.entries.index_of(entry));
         self.step_from(cx, from, step, held)
     }
 
@@ -269,7 +266,8 @@ impl ListWidget {
     }
 
     /// The row that the keys act on: the keyboard's, or the header of the
-    /// section that it is in while that is folded.
+    /// section that it is in while that is folded. None while nothing is
+    /// chosen and no key or press has made one the keyboard's.
     pub(super) fn keyboard_entry(&self) -> Option<Entry> {
         self.cursor.map(|entry| self.folded_into(entry))
     }
@@ -279,20 +277,6 @@ impl ListWidget {
     fn folded_into(&self, entry: Entry) -> Entry {
         let (Entry::Item(row), None) = (entry, self.entries.index_of(entry)) else { return entry };
         self.entries.section_of(row).map_or(entry, Entry::Header)
-    }
-
-    /// The row the arrows start from while none has the keyboard: the one
-    /// of the selection's anchor, or else of its first item, as after the
-    /// app restored or set the selection.
-    pub(super) fn selection_start(&mut self) -> Option<Entry> {
-        let snapshot = self.snapshot.as_ref()?;
-        let item = self
-            .source
-            .anchor(snapshot)
-            .or_else(|| self.source.selected_indices(snapshot).first().copied())?;
-        let row = self.source.row_of(snapshot, item)?;
-        self.cell = self.source.grid().map_or(0, |grid| grid.cell_of(snapshot, item));
-        Some(Entry::Item(row))
     }
 
     /// Sends the selection's change `gesture` asks for, if it changes it.

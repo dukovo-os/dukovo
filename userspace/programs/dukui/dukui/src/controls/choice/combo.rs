@@ -442,7 +442,7 @@ impl AnyWidget for ComboWidget {
             (Edge::BottomLeft, Edge::BottomRight)
         };
         Some(Surface {
-            content: list(self.name.clone(), self.how_many(), None, rows, self.across),
+            content: list(self.name.clone(), self.how_many(), rows, self.across),
             version: self.version,
             kind: SurfaceKind::Popup {
                 anchor: None,

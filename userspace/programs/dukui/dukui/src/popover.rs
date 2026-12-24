@@ -16,6 +16,7 @@ use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
+use dukui_render::color::Color;
 use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::stroke::StrokeStyle;
 use dukui_tokens::Token;
@@ -59,13 +60,16 @@ pub(crate) struct Popover {
     pub(crate) arrow: bool,
     /// Whether it takes the keyboard, and a press outside closes it.
     pub(crate) grab: bool,
+    /// The color of its edge.
+    pub(crate) edge: Token,
 }
 
 impl Popover {
     /// A popover of `content`, below its element with an arrow, which takes
     /// the keyboard and whose dismissal sends `dismiss`.
     pub(crate) fn new(content: Rc<Node>, dismiss: Act) -> Popover {
-        Popover { content, dismiss, placement: Edge::Bottom, arrow: true, grab: true }
+        let (placement, edge) = (Edge::Bottom, Token::Control);
+        Popover { content, dismiss, placement, arrow: true, grab: true, edge }
     }
 
     /// The popover of `content` while `open` is true, whose dismissal
@@ -87,6 +91,7 @@ impl PartialEq for Popover {
             && self.placement == other.placement
             && self.arrow == other.arrow
             && self.grab == other.grab
+            && self.edge == other.edge
     }
 }
 
@@ -97,6 +102,7 @@ impl fmt::Debug for Popover {
             .field("placement", &self.placement)
             .field("arrow", &self.arrow)
             .field("grab", &self.grab)
+            .field("edge", &self.edge)
             .finish_non_exhaustive()
     }
 }
@@ -175,8 +181,8 @@ pub(crate) enum Ground {
     /// A hover card's: the tip tokens, with room for controls.
     Card,
     /// A popover's: the menu's ground, with an arrow on the side that
-    /// faces the element when it has one.
-    Panel { toward: Option<Edge> },
+    /// faces the element when it has one, and its edge in `edge`.
+    Panel { toward: Option<Edge>, edge: Token },
 }
 
 /// `content` in a bubble on `ground`.
@@ -248,7 +254,7 @@ impl BubbleWidget {
     /// flipped from the side asked for.
     fn arrow(&self) -> Option<Edge> {
         match self.bubble.ground {
-            Ground::Panel { toward } => toward.map(|asked| self.placed.map_or(asked, facing)),
+            Ground::Panel { toward, .. } => toward.map(|asked| self.placed.map_or(asked, facing)),
             _ => None,
         }
     }
@@ -320,12 +326,12 @@ impl AnyWidget for BubbleWidget {
                 painter.fill(&shape, fill);
                 painter.stroke(&edge, cx.color(Token::Control), &line);
             }
-            Ground::Panel { .. } => {
-                let ground = cx.color(Token::Pane);
+            Ground::Panel { edge: color, .. } => {
+                let (ground, color) = (cx.color(Token::Pane), cx.color(color));
                 painter.fill(&shape, ground);
-                painter.stroke(&edge, cx.color(Token::Control), &line);
+                painter.stroke(&edge, color, &line);
                 if let Some(side) = self.arrow() {
-                    paint_arrow(cx, painter, body, side, ground);
+                    paint_arrow(painter, body, side, (ground, color));
                 }
             }
         }
@@ -352,14 +358,9 @@ impl AnyWidget for BubbleWidget {
     }
 }
 
-/// Draws the arrow on `side` of `body`, in the middle of it.
-fn paint_arrow(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    body: Rect,
-    side: Edge,
-    ground: dukui_render::color::Color,
-) {
+/// Draws the arrow on `side` of `body`, in the middle of it, on `ground`
+/// with an edge of `color`.
+fn paint_arrow(painter: &mut Painter<'_>, body: Rect, side: Edge, (ground, color): (Color, Color)) {
     let half = ARROW_BASE / 2.0;
     let middle = body.center();
     let (base_a, base_b, tip) = match side {
@@ -396,5 +397,5 @@ fn paint_arrow(
         },
         ground,
     );
-    painter.stroke(&path, cx.color(Token::Control), &StrokeStyle::new(1.0));
+    painter.stroke(&path, color, &StrokeStyle::new(1.0));
 }

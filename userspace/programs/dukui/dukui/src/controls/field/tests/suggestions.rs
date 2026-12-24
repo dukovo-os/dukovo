@@ -561,24 +561,13 @@ fn golden_images_of_a_combo_field_closed_and_with_its_suggestions_open() {
     });
 }
 
-/// What is said of an address that leads nowhere, in more than one line.
-const ASTRAY: &str = "There is no page dcos on this site. Did you mean the pages of docs?";
-
-/// A plain field for an address, which Tab completes and whose list says
-/// that an address leads nowhere, before another control.
-struct Bar {
-    mail: Mail,
-    wrong: bool,
-}
+/// A plain field for an address, which Tab completes, before another
+/// control.
+struct Bar(Mail);
 
 impl Bar {
-    fn new() -> Bar {
-        Bar { mail: Mail::new(), wrong: false }
-    }
-
-    /// For an address that leads nowhere, the one that was meant.
     fn addresses(&self, query: &str) -> Vec<Suggestion<Cmd>> {
-        self.mail.addresses(if self.wrong { "https://dukovo.org/do" } else { query })
+        self.0.addresses(query)
     }
 }
 
@@ -586,28 +575,22 @@ impl Component for Bar {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        let wrong = self.wrong.then(|| Text::verbatim(ASTRAY));
-        let field = text_field(&self.mail.address, Cmd::SetAddress);
+        let field = text_field(&self.0.address, Cmd::SetAddress);
         let field = field.suggestions(Bar::addresses).tab_completes().on_submit(Cmd::Submit);
-        col![field.error(wrong).error_in_list(), button(Cmd::Grow)].into_element()
+        col![field, button(Cmd::Grow)].into_element()
     }
 
     fn run(&mut self, command: Cmd, _cx: &mut Cx<Bar>) {
         RAN.with_borrow_mut(|ran| ran.push(command.clone()));
-        match command {
-            Cmd::SetAddress(address) => {
-                self.mail.address = address;
-                self.wrong = false;
-            }
-            Cmd::Submit => self.wrong = !self.mail.address.ends_with('/'),
-            _ => {}
+        if let Cmd::SetAddress(address) = command {
+            self.0.address = address;
         }
     }
 }
 
 #[test]
 fn tab_writes_the_first_suggestion_into_a_field_that_it_completes() {
-    let mut app = TestApp::showing(Bar::new());
+    let mut app = TestApp::showing(Bar(Mail::new()));
     app.click(Role::TextField, "Address");
     app.type_text("https://dukovo.org/d");
     app.expect(Role::ListItem, "https://dukovo.org/docs/");
@@ -621,7 +604,7 @@ fn tab_writes_the_first_suggestion_into_a_field_that_it_completes() {
 
 #[test]
 fn tab_writes_the_suggestion_that_is_lit() {
-    let mut app = TestApp::showing(Bar::new());
+    let mut app = TestApp::showing(Bar(Mail::new()));
     app.click(Role::TextField, "Address");
     app.type_text("https://dukovo.org/d");
     app.press("Down");
@@ -630,44 +613,12 @@ fn tab_writes_the_suggestion_that_is_lit() {
     assert_eq!(app.find(Role::TextField, "Address").value(), "https://dukovo.org/download/");
 }
 
-/// The bar once an address was typed that leads nowhere.
-fn astray() -> TestApp {
-    let mut app = TestApp::showing(Bar::new());
-    app.resize(380, 220);
+#[test]
+fn golden_image_of_suggestions_that_name_the_key_that_takes_the_first() {
+    let mut app = TestApp::showing(Bar(Mail::new()));
+    app.resize(380, 180);
     app.click(Role::TextField, "Address");
-    app.type_text("https://dukovo.org/dcos");
-    app.press("Enter");
+    app.type_text("https://dukovo.org/d");
     app.settle();
-    app
-}
-
-#[test]
-fn a_list_says_what_is_wrong_with_the_text_and_what_may_be_meant() {
-    let mut app = astray();
-    assert!(announced(&mut app).iter().any(|said| said == ASTRAY));
-    let field = app.find(Role::TextField, "Address");
-    assert_eq!(field.description(), ASTRAY);
-    app.expect(Role::List, "Address");
-    app.expect(Role::ListItem, "https://dukovo.org/docs/");
-    app.press("Enter");
-    app.expect(Role::ListItem, "https://dukovo.org/docs/");
-    assert_eq!(app.focused().map(|found| found.text()).as_deref(), Some("Address"));
-    app.press("Tab");
-    assert_eq!(app.find(Role::TextField, "Address").value(), "https://dukovo.org/docs/");
-    assert_eq!(app.find(Role::TextField, "Address").description(), "");
-}
-
-#[test]
-fn escape_closes_what_the_list_says_is_wrong() {
-    let mut app = astray();
-    app.press("Escape");
-    app.expect_none(Role::List, "Address");
-    app.type_text("/");
-    app.press("Enter");
-    app.expect_none(Role::List, "Address");
-}
-
-#[test]
-fn golden_images_of_a_list_that_says_what_is_wrong() {
-    astray().snapshot_in("suggestions-refused", crate::testing::Variants::ALL);
+    app.snapshot("suggestions-tab");
 }
