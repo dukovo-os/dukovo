@@ -24,13 +24,16 @@ impl Scratch {
         let folder = format!("dukovo-page-{name}-{}", std::process::id());
         let scratch = Scratch(std::env::temp_dir().join(folder));
         let _ = std::fs::remove_dir_all(&scratch.0);
-        scratch.write("Cargo.toml", "[package]\nname = \"notes\"\nversion = \"1.3.0\"\n\
-                       edition = \"2024\"\nlicense = \"MIT\"\nauthors = [\"Alex\"]\n");
+        scratch.write(
+            "Cargo.toml",
+            "[package]\nname = \"notes\"\nversion = \"1.3.0\"\n\
+                       edition = \"2024\"\nlicense = \"MIT\"\nauthors = [\"Alex\"]\n",
+        );
         scratch.write("src/main.rs", "fn main() {}\n");
         scratch.write("icon.svg", ICON);
         scratch.write(
             "bundle.toml",
-            &format!(
+            format!(
                 "id = \"org.example.notes\"\nname = \"Notes\"\n\
                  summary = \"Write it down, find it again\"\npublisher = \"Alex\"\n\
                  icon = \"icon.svg\"\nsdk = \"1.0\"\n{more}"
@@ -55,7 +58,10 @@ impl Scratch {
         let manifest = stage::manifest(&project, &crate::check::defaults(), None, &|_| {}).unwrap();
         self.write("made/manifest.json", manifest);
         self.write("made/bin/notes", "#!/bin/sh\n");
-        self.write(&format!("made/{}", project.icon_path().unwrap()), std::fs::read(self.0.join("icon.svg")).unwrap());
+        self.write(
+            &format!("made/{}", project.icon_path().unwrap()),
+            std::fs::read(self.0.join("icon.svg")).unwrap(),
+        );
         let file = self.0.join("notes.dkv");
         let id = &project.bundle.id;
         crate::pack::sign_and_pack(&self.0.join("made"), id, &key(), &file).unwrap();
@@ -148,7 +154,9 @@ fn nothing_that_is_in_it_runs_or_leads_elsewhere() {
     let mut withdrawn = version("1.2.0", None);
     withdrawn.withdrawn = Some(bad.into());
     let page = scratch.page(&[version("1.3.0", Some(bad)), withdrawn], Some(&folder), None);
-    for refused in ["<script", "<img src=x", "javascript:", "example.org/b.png", "<!--/about--></p>"] {
+    for refused in
+        ["<script", "<img src=x", "javascript:", "example.org/b.png", "<!--/about--></p>"]
+    {
         assert!(!page.contains(refused), "{refused} is in {page}");
     }
     assert_eq!(page.matches("<!--/about-->").count(), 1);

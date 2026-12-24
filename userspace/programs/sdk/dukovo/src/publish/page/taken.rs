@@ -71,8 +71,7 @@ fn taken(
         }
         None => return Ok(None),
     };
-    let shown =
-        Shown { scale: SCALE, clock: Clock::From(check::CLOCK.into()), ..Shown::default() };
+    let shown = Shown { scale: SCALE, clock: Clock::From(check::CLOCK.into()), ..Shown::default() };
     let question = Question {
         variants: vec![Variant { name: "page".into(), shown }],
         pictures: true,

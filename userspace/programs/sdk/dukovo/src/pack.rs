@@ -32,9 +32,9 @@ use crate::check::{self, Weight};
 use crate::cli::{Command, Given, Group, flag};
 use crate::outside;
 use crate::packages::{self, Part};
+use crate::publish::page;
 use crate::say::{Tone, size_in_words};
 use crate::times;
-use crate::publish::page;
 use crate::{key, work};
 
 /// The time written in a packed bundle without `SOURCE_DATE_EPOCH`: the

@@ -26,8 +26,8 @@ use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::packages;
 use crate::permissions;
-use crate::say::{Say, Tone, shown_path, wrap};
 use crate::publish::note::Note;
+use crate::say::{Say, Tone, shown_path, wrap};
 use crate::times;
 use crate::work;
 
@@ -285,12 +285,9 @@ fn lines(say: Say, row: &Row) -> String {
         State::Good => Tone::Good,
         State::NotUsed => Tone::Faint,
         State::Broken => Tone::Bad,
-        State::Missing
-        | State::Old
-        | State::Slow
-        | State::Low
-        | State::NoCopy
-        | State::Ends => Tone::Notice,
+        State::Missing | State::Old | State::Slow | State::Low | State::NoCopy | State::Ends => {
+            Tone::Notice
+        }
     };
     let word = row.state.word();
     let space = " ".repeat(STATE_COLUMN.saturating_sub(word.len()));

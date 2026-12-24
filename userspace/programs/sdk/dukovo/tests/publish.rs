@@ -383,13 +383,19 @@ fn an_old_version_that_people_get_again_comes_from_its_release() {
         desk.dukovo(&["publish"]);
     }
     let files = desk.there(&["ls-tree", "-r", "--name-only", "gh-pages"]);
-    let packages = files.lines().filter(|file| file.ends_with(".dkv")).count();
+    let packages = files.matches(".dkv\n").count();
     assert_eq!(packages, 4, "the newest three and the one of the button: {files}");
     for minor in [4, 3, 2] {
         let version = format!("1.{minor}.0");
         desk.dukovo(&["publish", "--withdraw", &version, "--because", "It is broken."]);
     }
-    let button = desk.command("git").arg("--git-dir").arg(desk.at("dunes.git")).args(["show", "gh-pages:dunes.dkv"]).output().unwrap();
+    let button = desk
+        .command("git")
+        .arg("--git-dir")
+        .arg(desk.at("dunes.git"))
+        .args(["show", "gh-pages:dunes.dkv"])
+        .output()
+        .unwrap();
     let released = fs::read(desk.at("github/releases/v1.1.0/files/dunes-1.1.0.dkv")).unwrap();
     assert!(button.stdout == released, "the button gives 1.1.0");
 }
@@ -406,7 +412,10 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
 
     let refused = desk.job(&["publish", "--built", &built]);
     let why = all(&refused);
-    assert!(!refused.status.success() && why.contains("the tag v1.0.0 is not at this commit"), "{why}");
+    assert!(
+        !refused.status.success() && why.contains("the tag v1.0.0 is not at this commit"),
+        "{why}"
+    );
     desk.git(&["tag", "v1.0.0"]);
     let refused = desk.job(&["publish"]);
     let why = all(&refused);

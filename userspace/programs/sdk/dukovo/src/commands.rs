@@ -12,8 +12,8 @@ use crate::cli::{Command, EVERYWHERE, Flag, Group, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, doctor, key, machine, outside, pack, packages, permissions, preview, publish,
-    replay, run, test, words, work,
+    check, completions, doctor, key, machine, outside, pack, packages, permissions, preview,
+    publish, replay, run, test, words, work,
 };
 
 /// The first line of the list.
@@ -231,6 +231,7 @@ Look closer
   replay FILE      go back through a recording
 Hand it out
   pack             one signed file
+  publish          a page with updates, from your own site
 The kit
   machine          test machines and Dukovo computers
   sdk              versions of the SDK

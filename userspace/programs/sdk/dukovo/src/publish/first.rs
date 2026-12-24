@@ -26,7 +26,9 @@ use crate::{key, outside, permissions};
 /// be written.
 pub fn set_up(env: &Env, project: &Project, git: &Git) -> Result<()> {
     let lines = |to: &str, address: &str| {
-        format!("[publish]\nto = \"{to}\"\naddress = \"{address}\"\nkey = \"THE PUBLIC HALF OF YOUR KEY\"")
+        format!(
+            "[publish]\nto = \"{to}\"\naddress = \"{address}\"\nkey = \"THE PUBLIC HALF OF YOUR KEY\""
+        )
     };
     let missing = || {
         Error::new("bundle.toml does not say where the app is published").hint(format!(

@@ -195,7 +195,8 @@ pub fn get(env: &Env) -> Result<Key> {
 /// If a key cannot be read or made.
 pub fn of_app(env: &Env, project: &Project) -> Result<Key> {
     let Some(publish) = &project.bundle.publish else { return get(env) };
-    if let Some(key) = named_in(&folder(env), &PublicKey::decode(&publish.key).map_err(Error::new)?)?
+    if let Some(key) =
+        named_in(&folder(env), &PublicKey::decode(&publish.key).map_err(Error::new)?)?
     {
         return Ok(key);
     }
@@ -216,18 +217,21 @@ pub fn of_app(env: &Env, project: &Project) -> Result<Key> {
 pub fn to_publish(env: &Env, given: Option<&str>, wanted: &PublicKey) -> Result<SecretKey> {
     let (named, secret) = if let Some(file) = given {
         let path = env.here.join(file);
-        let text =
-            text_of(&path)?.ok_or_else(|| Error::new(format!("{} is not there", path.display())))?;
+        let text = text_of(&path)?
+            .ok_or_else(|| Error::new(format!("{} is not there", path.display())))?;
         (path.display().to_string(), opened(&path.display().to_string(), &text, None)?)
     } else if let Some(text) = variable(KEY_VARIABLE) {
         let password = variable(PASSWORD_VARIABLE);
         (KEY_VARIABLE.into(), opened(KEY_VARIABLE, &text, password.as_deref().map(String::as_str))?)
     } else {
         return named_in(&folder(env), wanted)?.map(|key| key.secret).ok_or_else(|| {
-            Error::new(format!("the key bundle.toml names, {}, is not on this computer", wanted.encoded()))
-                .hint(
-                    "`dukovo key use FILE` takes it from a copy, and `--key FILE` signs with it once.",
-                )
+            Error::new(format!(
+                "the key bundle.toml names, {}, is not on this computer",
+                wanted.encoded()
+            ))
+            .hint(
+                "`dukovo key use FILE` takes it from a copy, and `--key FILE` signs with it once.",
+            )
         });
     };
     if secret.public() != *wanted {

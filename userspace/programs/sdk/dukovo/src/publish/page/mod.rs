@@ -112,8 +112,10 @@ impl Bundle {
         })?;
         let icon = match &manifest.icon {
             Some(path) => {
-                let kind = if path.0.ends_with(".png") { "image/png" } else { "image/svg+xml" };
-                Some(held(kind, &small(&path.0, ICON_MOST)?))
+                let bytes = small(&path.0, ICON_MOST)?;
+                let kind =
+                    if bytes.starts_with(b"\x89PNG") { "image/png" } else { "image/svg+xml" };
+                Some(held(kind, &bytes))
             }
             None => None,
         };
@@ -149,14 +151,13 @@ impl Page<'_> {
             None => app.summary.as_deref().unwrap_or_default(),
         };
         let kept = match pictures {
-            Some(folder) => {
-                [pictures::html(folder, name)?, about(&self.project.folder, summary)?]
-            }
+            Some(folder) => [pictures::html(folder, name)?, about(&self.project.folder, summary)?],
             None => KEPT.map(|part| old.and_then(|old| part_of(old, part)).unwrap_or_default()),
         };
 
         let icon = bundle.as_ref().and_then(|bundle| bundle.icon.as_deref());
-        let mut out = String::from("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+        let mut out =
+            String::from("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
         let (name_text, summary_text) = (escaped(name), escaped(summary));
         // Writing to a string does not fail.
         let _ = writeln!(out, "<meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\">");
@@ -215,10 +216,8 @@ impl Page<'_> {
         let summary = summary.trim_end();
         let ends = summary.is_empty() || summary.ends_with(['.', '!', '?', '…']);
         let stop = if ends { "" } else { "." };
-        let _ = writeln!(
-            out,
-            "<div class=\"what\"><h1>{name}</h1>\n<p>{summary}{stop}{by}</p></div>"
-        );
+        let _ =
+            writeln!(out, "<div class=\"what\"><h1>{name}</h1>\n<p>{summary}{stop}{by}</p></div>");
         match self.newest {
             Some((version, package)) => {
                 let _ = writeln!(
@@ -241,7 +240,9 @@ impl Page<'_> {
             let _ = writeln!(out, "<section>\n<h2>New in {}</h2>", escaped(&version.version));
             match &version.notes {
                 Some(notes) => out.push_str(&words::html(notes)),
-                None if self.versions.len() == 1 => out.push_str("<p>This is its first version.</p>\n"),
+                None if self.versions.len() == 1 => {
+                    out.push_str("<p>This is its first version.</p>\n");
+                }
                 None => out.push_str("<p>Its developer says nothing of what is new.</p>\n"),
             }
         } else {
@@ -325,7 +326,11 @@ fn about(folder: &Path, summary: &str) -> Result<String> {
         }
     };
     let html = html.trim();
-    Ok(if html.is_empty() { String::new() } else { format!("<div class=\"about\">\n{html}\n</div>") })
+    Ok(if html.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"about\">\n{html}\n</div>")
+    })
 }
 
 /// The styles that show each icon.
@@ -364,9 +369,7 @@ fn may(out: &mut String, manifest: &Manifest) {
         reaches_files |= name.starts_with("files.");
         reaches_all |= name == YOUR_ACCESS;
         let phrase = match permissions::find(name) {
-            Some(found) => {
-                permissions::phrase(found, Some(request), &permissions::words(request))
-            }
+            Some(found) => permissions::phrase(found, Some(request), &permissions::words(request)),
             None => name.to_string(),
         };
         let mut letters = phrase.chars();

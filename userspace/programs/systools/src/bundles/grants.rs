@@ -22,8 +22,8 @@
 
 use std::collections::BTreeMap;
 
-pub use manifest::bundle::permissions::{YOUR_ACCESS, phrase, words};
 use manifest::bundle::permissions::{self, Permission, Takes, Tier};
+pub use manifest::bundle::permissions::{YOUR_ACCESS, phrase, words};
 use manifest::bundle::{Need, Request as Asked};
 
 use super::minisign::PublicKey;

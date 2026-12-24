@@ -49,7 +49,9 @@ pub fn move_key(env: &Env, _: &Given) -> Result<()> {
     let name = &project.bundle.name;
     let new = key::on_this_computer(env)?.filter(|key| key.public != old);
     let question = match &new {
-        Some(new) => format!("Move {name} from the key {} to {}?", key::short(&old), key::short(&new.public)),
+        Some(new) => {
+            format!("Move {name} from the key {} to {}?", key::short(&old), key::short(&new.public))
+        }
         None => format!(
             "Move {name} from the key {} to a new one, which signs your next apps too? The old one \
              is kept beside it.",
@@ -98,7 +100,9 @@ pub fn move_key(env: &Env, _: &Given) -> Result<()> {
             .hint("Run `dukovo publish --renew` on this computer before anybody publishes.")
     })?;
     if publish_is_on_github(&folder)? {
-        env.say.lines("If the repository has your key as a secret, give it the new one: dukovo key github");
+        env.say.lines(
+            "If the repository has your key as a secret, give it the new one: dukovo key github",
+        );
     }
     Ok(())
 }

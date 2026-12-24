@@ -27,8 +27,6 @@ pub mod page;
 mod parcel;
 mod place;
 mod site;
-#[cfg(test)]
-mod tests;
 
 use std::path::{Path, PathBuf};
 
@@ -70,13 +68,21 @@ pub const PUBLISH: Command = Command {
            A version can be withdrawn, and never replaced. Computers that have the app look\n\
            once a day. The feed they read is good for 30 days: publish or --renew before.",
     flags: &[
-        flag("notes", Some("FILE"), "what is new, instead of CHANGELOG.md's section or the tag's words"),
+        flag(
+            "notes",
+            Some("FILE"),
+            "what is new, instead of CHANGELOG.md's section or the tag's words",
+        ),
         flag("test", None, "a version for a few people to try, at test/ below the address"),
         flag("withdraw", Some("VERSION"), "take a version back"),
         flag("because", Some("WORDS"), "why it is withdrawn, for the people who have it"),
         flag("harmful", None, "the withdrawn version does harm: computers stop it at once"),
         flag("renew", None, "sign the feed again, for the next 30 days"),
-        flag("built", Some("FOLDER"), "publish the package another job of CI built, tested and packed"),
+        flag(
+            "built",
+            Some("FOLDER"),
+            "publish the package another job of CI built, tested and packed",
+        ),
         flag("key", Some("FILE"), "sign with the key in this file"),
     ],
     words: &[],
@@ -148,8 +154,10 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     let commit = commit_of(&git, &project, &publish, built.as_deref())?;
     if is_a_job() && !is_test && !git.has_tag_here(&tag_of(&version))? {
         return Err(Error::new(format!("the tag {} is not at this commit", tag_of(&version)))
-            .hint("The tag says which version is published, and bundle.toml or Cargo.toml has the \
-                   same: git tag it once both agree."));
+            .hint(
+                "The tag says which version is published, and bundle.toml or Cargo.toml has the \
+                   same: git tag it once both agree.",
+            ));
     }
 
     let mut site = Site::open(env, given.value("key"), project, publish, Some(&git), "")?;
@@ -169,8 +177,11 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     if let Some(last) = &last
         && compare_versions(site.version()?, &last.version).is_le()
     {
-        return Err(Error::new(format!("{version} is not higher than {}, the last one", last.version))
-            .hint("Give the app a higher version."));
+        return Err(Error::new(format!(
+            "{version} is not higher than {}, the last one",
+            last.version
+        ))
+        .hint("Give the app a higher version."));
     }
     let compared = match &last {
         Some(last) => format!("{} is higher than {}", site.version()?, last.version),
@@ -181,7 +192,10 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
         && let Place::GitHub(pages) = &site.place
         && !pages.has_commit(&commit)?
     {
-        if !env.say.agree(&format!("{} does not have this commit yet. Push it?", pages.repository))? {
+        if !env
+            .say
+            .agree(&format!("{} does not have this commit yet. Push it?", pages.repository))?
+        {
             return Err(Error::new("GitHub makes a release of a commit it has").hint("git push"));
         }
         pages.push()?;
@@ -218,7 +232,13 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
 
     let now = std::fs::read_to_string(bundle.join(dkv::MANIFEST))
         .context(|| "reading the manifest".to_string())?;
-    asks(env, &site.project, last.as_ref().map(|last| last.version.as_str()), before.as_deref(), &now)?;
+    asks(
+        env,
+        &site.project,
+        last.as_ref().map(|last| last.version.as_str()),
+        before.as_deref(),
+        &now,
+    )?;
     let notes = news::of_version(
         env,
         &site.project.folder,
@@ -418,11 +438,15 @@ fn withdraw(env: &Env, given: &Given, folder: &Path, version: &str) -> Result<()
     }
     if site.listed(version).is_none() {
         let known: Vec<_> = site.versions().into_iter().map(|version| version.version).collect();
-        let error = Error::new(format!("there is no version {} at {}", printable(version, 60), site.address()));
-        return Err(match known.is_empty() {
-            true => error,
-            false => error.hint(format!("There is {}.", git::named(&known))),
-        });
+        let error = Error::new(format!(
+            "there is no version {} at {}",
+            printable(version, 60),
+            site.address()
+        ));
+        if known.is_empty() {
+            return Err(error);
+        }
+        return Err(error.hint(format!("There is {}.", git::named(&known))));
     }
     let kind = if given.has("harmful") { "malicious" } else { "broken" };
     let withdrawal = Withdrawal {

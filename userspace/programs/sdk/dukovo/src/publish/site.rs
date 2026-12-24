@@ -17,7 +17,7 @@ use dkv::rollover;
 
 use super::github::Release;
 use super::note::Note;
-use super::place::{Below, Change, Place};
+use super::place::{Below, Beside, Change, Place};
 use super::{TEST, git::Git, is_a_job, page, tag_of};
 use crate::Env;
 use crate::say::{Tone, shown_path};
@@ -151,8 +151,11 @@ impl Site {
             )
         })?;
         key::find(env, |public| *public == from)?.ok_or_else(|| {
-            Error::new(format!("the feed is still signed with {}, which is not here", from.encoded()))
-                .hint("Run `dukovo publish --renew` once on the computer that has both keys.")
+            Error::new(format!(
+                "the feed is still signed with {}, which is not here",
+                from.encoded()
+            ))
+            .hint("Run `dukovo publish --renew` once on the computer that has both keys.")
         })
     }
 
@@ -238,9 +241,8 @@ impl Site {
         let folder = outside::beside(&std::env::temp_dir().join("dukovo-release"));
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
         let name = crate::pack::file_name(&self.project, &version.version);
-        let bytes = pages
-            .from_release(&tag_of(&version.version), &name, &folder)
-            .and_then(|()| {
+        let bytes =
+            pages.fetch_released(&tag_of(&version.version), &name, &folder).and_then(|()| {
                 let file = folder.join(&name);
                 std::fs::read(&file).context(|| format!("reading {}", file.display()))
             });
@@ -287,13 +289,12 @@ impl Site {
         let now = i64::try_from(times::now()).unwrap_or(i64::MAX);
         let term = Term { now, days: DAYS, kept: KEPT };
         let is_renewal = changes.add.is_empty() && changes.withdraw.is_empty();
-        let made = bundle_feed::make(self.feed.as_ref(), changes, &keys, term).map_err(Error::new)?;
+        let made =
+            bundle_feed::make(self.feed.as_ref(), changes, &keys, term).map_err(Error::new)?;
         // From here on the versions are those of the new feed.
         let old = self.feed.replace(made.feed.clone());
-        let (files, gone) = if is_renewal { (Vec::new(), Vec::new()) } else {
-            self.beside(&made, pictures)?
-        };
-        let change = Change { below: self.below, made: &made, files, gone, why: why.to_string() };
+        let beside = if is_renewal { Beside::default() } else { self.beside(&made, pictures)? };
+        let change = Change { below: self.below, made: &made, beside, why: why.to_string() };
         if let Err(error) = self.place.put(&change) {
             self.feed = old;
             return Err(error);
@@ -313,13 +314,9 @@ impl Site {
 
     /// The files beside the feed that `made` holds, and those that go: the
     /// newest version under the app's own name, and the page.
-    fn beside(
-        &self,
-        made: &bundle_feed::Made,
-        pictures: Option<&Path>,
-    ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>)> {
+    fn beside(&self, made: &bundle_feed::Made, pictures: Option<&Path>) -> Result<Beside> {
         let name = format!("{}.{}", self.project.program(), dkv::EXTENSION);
-        let (mut files, mut gone) = (Vec::new(), Vec::new());
+        let mut beside = Beside::default();
         let newest = self.newest();
         let bytes = match &newest {
             None => None,
@@ -343,15 +340,17 @@ impl Site {
                 versions: &self.versions(),
                 is_test: self.below == TEST,
             };
-            files.push((page::FILE.to_string(), page.html(pictures, old.as_deref())?.into_bytes()));
+            beside
+                .files
+                .push((page::FILE.to_string(), page.html(pictures, old.as_deref())?.into_bytes()));
         } else {
-            gone.push(page::FILE.to_string());
+            beside.gone.push(page::FILE.to_string());
         }
         match bytes {
-            Some(bytes) => files.push((name, bytes)),
-            None => gone.push(name),
+            Some(bytes) => beside.files.push((name, bytes)),
+            None => beside.gone.push(name),
         }
-        Ok((files, gone))
+        Ok(beside)
     }
 
     /// Makes the release of `version` on GitHub, where the place is there.
@@ -441,7 +440,8 @@ impl Site {
                 return Ok(true);
             }
             if began.elapsed() > SERVED_WITHIN {
-                let text = format!("GitHub does not serve {address} yet; it may take a while longer");
+                let text =
+                    format!("GitHub does not serve {address} yet; it may take a while longer");
                 env.say.news(Tone::Notice, "note", &text, &[]);
                 return Ok(false);
             }

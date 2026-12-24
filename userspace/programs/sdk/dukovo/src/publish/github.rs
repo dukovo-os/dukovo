@@ -146,13 +146,10 @@ fn below(repository: &str, address: &str, domain: Option<&str>) -> Result<String
         Some("") => Ok(String::new()),
         Some(folder) => Ok(format!("{folder}/")),
         None => {
-            let served = domain.map_or_else(
-                || usual_address(repository),
-                |domain| format!("https://{domain}/"),
-            );
-            Err(Error::new(format!("{address} is not where GitHub serves {repository}")).hint(
-                format!("Its pages are at {served}: say so as `address` in bundle.toml."),
-            ))
+            let served = domain
+                .map_or_else(|| usual_address(repository), |domain| format!("https://{domain}/"));
+            Err(Error::new(format!("{address} is not where GitHub serves {repository}"))
+                .hint(format!("Its pages are at {served}: say so as `address` in bundle.toml.")))
         }
     }
 }
@@ -258,10 +255,10 @@ impl GitHub {
         files.retain(|path, _| {
             path.strip_prefix(&below).is_none_or(|path| {
                 (!is_a_feeds(path) || change.made.keep.contains(path))
-                    && !change.gone.iter().any(|gone| gone == path)
+                    && !change.beside.gone.iter().any(|gone| gone == path)
             })
         });
-        for (path, bytes) in change.files.iter().chain(&change.made.put) {
+        for (path, bytes) in change.beside.files.iter().chain(&change.made.put) {
             if bytes.len() as u64 > FILE_MOST {
                 let size = crate::say::size_in_words(bytes.len() as u64);
                 return Err(Error::new(format!(
@@ -303,7 +300,7 @@ impl GitHub {
 
     /// Runs `gh`, and says whether what it asked for is there. GitHub says
     /// 404 of what is not, and 422 of a commit it has never seen.
-    fn there(&self, gh: &mut Command) -> Result<bool> {
+    fn there(gh: &mut Command) -> Result<bool> {
         let said = git::output("gh", gh, None)?;
         if said.status.success() {
             return Ok(true);
@@ -332,7 +329,7 @@ impl GitHub {
     /// If GitHub cannot be asked.
     pub fn has_commit(&self, commit: &str) -> Result<bool> {
         let path = format!("repos/{}/commits/{commit}", self.repository);
-        self.there(&mut self.gh(["api", "--silent", &path]))
+        GitHub::there(&mut self.gh(["api", "--silent", &path]))
     }
 
     /// Pushes what the work tree is at to the repository.
@@ -355,7 +352,7 @@ impl GitHub {
     /// If GitHub cannot be asked.
     pub fn has_pages(&self) -> Result<bool> {
         let path = format!("repos/{}/pages", self.repository);
-        self.there(&mut self.gh(["api", "--silent", &path]))
+        GitHub::there(&mut self.gh(["api", "--silent", &path]))
     }
 
     /// Turns the repository's pages on, from the branch [`BRANCH`].
@@ -438,7 +435,7 @@ impl GitHub {
     /// # Errors
     ///
     /// If it is not there.
-    pub fn from_release(&self, tag: &str, name: &str, folder: &Path) -> Result<()> {
+    pub fn fetch_released(&self, tag: &str, name: &str, folder: &Path) -> Result<()> {
         let repository = self.repository.as_str();
         let mut gh = self.gh(["release", "download", tag, "--repo", repository]);
         gh.args(["--pattern", name, "--clobber", "--dir"]).arg(folder);

@@ -138,12 +138,7 @@ pub const LIST: &[Permission] = &[
     defined("display", "Show windows", AtInstall, Nothing),
     defined("clipboard.read", "Read the clipboard while not in front", FirstUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),
-    defined(
-        YOUR_ACCESS,
-        "Run with everything you can reach, without a sandbox",
-        Warning,
-        Nothing,
-    ),
+    defined(YOUR_ACCESS, "Run with everything you can reach, without a sandbox", Warning, Nothing),
     defined("admin.users", "Administer accounts", Admin, Nothing),
     defined("admin.services", "Administer services", Admin, Nothing),
     defined("admin.network", "Administer the network", Admin, Nothing),

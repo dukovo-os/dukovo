@@ -56,12 +56,10 @@ pub fn output(name: &str, command: &mut Command, input: Option<&[u8]>) -> Result
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context(starting)
-        .map_err(|error| error.hint(format!("Is {name} installed? `dukovo doctor` says how.")))?;
+    let mut child =
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(starting).map_err(
+            |error| error.hint(format!("Is {name} installed? `dukovo doctor` says how.")),
+        )?;
     let Some((mut pipe, bytes)) = child.stdin.take().zip(input) else {
         return child.wait_with_output().context(starting);
     };

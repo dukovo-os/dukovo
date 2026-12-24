@@ -31,12 +31,19 @@ pub struct Change<'a> {
     pub below: &'a str,
     /// The feed, signed anew.
     pub made: &'a Made,
-    /// The files beside it, each by its path.
-    pub files: Vec<(String, Vec<u8>)>,
-    /// Those beside it that go.
-    pub gone: Vec<String>,
+    /// The files beside it.
+    pub beside: Beside,
     /// What was done, in a line.
     pub why: String,
+}
+
+/// What of the files beside a feed changes.
+#[derive(Default)]
+pub struct Beside {
+    /// Those that are put there, each by its path.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Those that go.
+    pub gone: Vec<String>,
 }
 
 impl Place {
@@ -68,10 +75,10 @@ impl Place {
         };
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
         Folder(&folder).take(change.made).map_err(Error::new)?;
-        for (path, bytes) in &change.files {
+        for (path, bytes) in &change.beside.files {
             outside::replace(&folder.join(path), bytes)?;
         }
-        for path in &change.gone {
+        for path in &change.beside.gone {
             let file = folder.join(path);
             if file.exists() {
                 std::fs::remove_file(&file).context(|| format!("removing {}", file.display()))?;

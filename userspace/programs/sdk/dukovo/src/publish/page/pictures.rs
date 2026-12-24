@@ -65,7 +65,11 @@ pub fn html(folder: &Path, app: &str) -> Result<String> {
     for picture in listed.iter().take(SHOWN_MOST) {
         let is_name = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
         if !picture.file.bytes().all(is_name) || picture.file.starts_with('.') {
-            return Err(Error::new(format!("{}: {:?} is no file's name", list.display(), picture.file)));
+            return Err(Error::new(format!(
+                "{}: {:?} is no file's name",
+                list.display(),
+                picture.file
+            )));
         }
         let path = folder.join(&picture.file);
         let bytes = outside::read_bytes(&path, PICTURE_MOST)?;

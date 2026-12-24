@@ -198,6 +198,13 @@ key = "RWS4kT9e2FqaQbVf0c6uYyq2mA3nqk1ZrQm0dS2Xb7YxQf9KpLhT8e3W"
 	_false_ where *dukovo* is to make no page of the app, for a site that
 	has one; the file and the feed are put there all the same.
 
+The page is one file, _index.html_, with no script and nothing from
+elsewhere, light or dark as the reader has it. It has the name, icon and
+summary, the previews marked *#[dukui::preview(page)]*, up to four, what
+the app may do with your reasons, what is new, every version and the key.
+The words between are those of _page.md_ beside _bundle.toml_, which are
+Markdown, or else the first paragraph of _README.md_.
+
 The app updates from there, so the manifest's *update* is made of
 *address* and *key*, and *update* has no place beside *publish*. Both are
 in every version people have: move them only as *dukovo*(1) says.

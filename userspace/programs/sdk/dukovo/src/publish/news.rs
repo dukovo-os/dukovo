@@ -54,9 +54,7 @@ pub fn of_version(
         return checked(&words, "the tag's words");
     }
     match git {
-        Some(git) if !is_first && !env.say.is_agreed() && !env.say.is_json() => {
-            typed(git, version)
-        }
+        Some(git) if !is_first && !env.say.is_agreed() && !env.say.is_json() => typed(git, version),
         _ => Ok(None),
     }
 }
@@ -116,7 +114,8 @@ fn typed(git: &Git, version: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     let editor = git.editor()?;
-    let file = std::env::temp_dir().join(format!("dukovo-new-in-{version}-{}.md", std::process::id()));
+    let file =
+        std::env::temp_dir().join(format!("dukovo-new-in-{version}-{}.md", std::process::id()));
     let text = format!(
         "\n\n{BELOW}\n# What is new in {version}, for the people who have the app: a line or two\n\
          # above this one, for its page and beside the update. None is fine too.\n"
@@ -177,7 +176,10 @@ mod tests {
 
     #[test]
     fn words_that_a_feed_would_not_take_are_refused_with_their_place() {
-        assert_eq!(checked(" \r\n A line.\r\nAnother.\n", "x").unwrap().unwrap(), "A line.\nAnother.");
+        assert_eq!(
+            checked(" \r\n A line.\r\nAnother.\n", "x").unwrap().unwrap(),
+            "A line.\nAnother."
+        );
         assert_eq!(checked("\n", "x").unwrap(), None);
         let said = checked(&"a".repeat(NOTES_MAX + 1), CHANGELOG).unwrap_err();
         assert!(said.message.contains("CHANGELOG.md"), "{said}");

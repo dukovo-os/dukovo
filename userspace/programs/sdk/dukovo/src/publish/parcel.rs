@@ -40,10 +40,10 @@ pub fn open(built: &Path, project: &Project, folder: &Path) -> Result<()> {
     let file = std::fs::File::open(&package).context(reading)?;
     dkv::signed::unpack(&file, Some(&mut FolderTarget(folder)))
         .map_err(|why| Error::new(format!("{}: {why}", package.display())))?;
-    hold_to(project, folder)
-        .map_err(|why| Error::new(format!("{} {why}", package.display())).hint(
-            "Build the package from the commit that is checked out here, with `dukovo pack`.",
-        ))
+    hold_to(project, folder).map_err(|why| {
+        Error::new(format!("{} {why}", package.display()))
+            .hint("Build the package from the commit that is checked out here, with `dukovo pack`.")
+    })
 }
 
 /// The package in `built`.
@@ -70,7 +70,8 @@ fn package_in(built: &Path) -> Result<PathBuf> {
 /// other but its program, an icon of the system's set and the licenses of
 /// what it is made of.
 fn hold_to(project: &Project, folder: &Path) -> std::result::Result<(), String> {
-    let read = |path: PathBuf| std::fs::read(&path).map_err(|why| format!("{}: {why}", path.display()));
+    let read =
+        |path: PathBuf| std::fs::read(&path).map_err(|why| format!("{}: {why}", path.display()));
     let wanted = manifest_of(project).map_err(|error| error.message)?;
     if read(folder.join(dkv::MANIFEST))? != wanted.as_bytes() {
         return Err("has another manifest than the project makes".into());
@@ -84,11 +85,10 @@ fn hold_to(project: &Project, folder: &Path) -> std::result::Result<(), String> 
     }
     let program = format!("bin/{}", project.program());
     let icon = project.icon_path();
-    let others: BTreeSet<&str> =
-        [dkv::MANIFEST, SBOM, LIST, SIGNATURE, LICENSES, program.as_str()]
-            .into_iter()
-            .chain(icon.as_deref())
-            .collect();
+    let others: BTreeSet<&str> = [dkv::MANIFEST, SBOM, LIST, SIGNATURE, LICENSES, program.as_str()]
+        .into_iter()
+        .chain(icon.as_deref())
+        .collect();
     for (path, _, _) in dkv::signed::folder_files(folder)? {
         if !own.contains_key(&path) && !others.contains(path.as_str()) {
             return Err(format!("has {path}, which the project does not"));

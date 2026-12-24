@@ -191,7 +191,8 @@ mod tests {
         let program =
             Program { path: "no-such-program".into(), project: ".".into(), resources: None };
         let (name, file) = ("Quick".to_owned(), "src/main.rs".into());
-        let preview = Listed { test: test.to_owned(), name, file, line: 1, golden: false, page: false };
+        let preview =
+            Listed { test: test.to_owned(), name, file, line: 1, golden: false, page: false };
         grid.ask(program, preview, |_, _| ());
     }
 
