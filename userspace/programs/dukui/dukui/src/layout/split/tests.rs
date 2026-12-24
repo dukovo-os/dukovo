@@ -136,7 +136,7 @@ fn width_of(app: &mut TestApp, name: &str) -> i32 {
 }
 
 fn spec(min: f64, width: Length) -> PaneSpec {
-    PaneSpec { min, width, collapsible: false, title: None }
+    PaneSpec { min, width, fits: false, collapsible: false, title: None }
 }
 
 #[test]
@@ -168,6 +168,13 @@ fn stored_widths_that_fill_the_room_give_the_last_pane_the_slack() {
 }
 
 #[test]
+fn room_left_over_goes_to_the_last_pane_that_fills_before_one_of_a_fixed_width() {
+    let specs = [spec(0.0, Length::Fill), spec(0.0, Length::Fixed(50.0))];
+    let stored = Sizes { wanted: vec![Some(100.0), Some(60.0)], ..Sizes::default() };
+    assert_eq!(distribute(301.0, &specs, &stored), [240.0, 60.0]);
+}
+
+#[test]
 fn a_narrow_room_takes_the_width_from_the_last_pane_first_down_to_its_smallest() {
     let specs = [spec(50.0, Length::Fixed(100.0)), spec(40.0, Length::Fixed(100.0))];
     assert_eq!(distribute(131.0, &specs, &Sizes::default()), [90.0, 40.0]);
@@ -184,15 +191,15 @@ fn a_collapsed_pane_is_a_rail_and_its_neighbor_takes_the_room() {
 
 #[test]
 fn a_handle_moves_within_both_panes_smallest_widths_and_says_how_far_it_was_pushed() {
-    let specs = [spec(80.0, Length::Fill), spec(120.0, Length::Fill)];
+    let least = [80.0, 120.0];
     let mut stored = Sizes { laid: vec![100.0, 200.0], ..Sizes::default() };
-    assert_eq!(stored.moved(&specs, 0, 30.0), 0.0);
+    assert_eq!(stored.moved(&least, 0, 30.0), 0.0);
     assert_eq!(stored.wanted, [Some(130.0), Some(170.0)]);
     stored.laid = vec![130.0, 170.0];
-    assert_eq!(stored.moved(&specs, 0, 100.0), 50.0, "120 is the right pane's smallest width");
+    assert_eq!(stored.moved(&least, 0, 100.0), 50.0, "120 is the right pane's smallest width");
     assert_eq!(stored.wanted, [Some(180.0), Some(120.0)]);
     stored.laid = vec![180.0, 120.0];
-    assert_eq!(stored.moved(&specs, 0, -150.0), -50.0);
+    assert_eq!(stored.moved(&least, 0, -150.0), -50.0);
     assert_eq!(stored.wanted, [Some(80.0), Some(220.0)]);
 }
 

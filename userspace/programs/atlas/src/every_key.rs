@@ -35,8 +35,8 @@ const FIND: f64 = 260.0;
 pub struct EveryKey {
     /// What is typed to find a key or a command.
     find: String,
-    /// The rows that are left, by the commands they are of.
-    found: Option<Vec<Does>>,
+    /// The lines that are left: the group of each, and its place in it.
+    found: Option<Vec<(Group, usize)>>,
 }
 
 /// What can be done in the window.
@@ -129,7 +129,8 @@ impl Group {
     }
 }
 
-/// One line of the window: a command, or a few that belong together.
+/// One line of the window: a command, or a few that belong together, or none
+/// for what typing does.
 #[derive(Debug)]
 struct Row {
     words: Text,
@@ -193,6 +194,9 @@ fn rows(group: Group) -> Vec<Row> {
             None => rows.push(Row { words, commands: vec![does] }),
         }
     }
+    if group == Group::Going {
+        rows.push(Row { words: t!("atlas-keys-to-name"), commands: Vec::new() });
+    }
     rows
 }
 
@@ -220,6 +224,8 @@ impl Row {
                     self.keys().last().and_then(|key| key.rsplit('+').next()).unwrap_or_default();
                 let to = text(t!("atlas-keys-to")).caption().into_element();
                 vec![cap(first).key(0), to.key(1), cap(last).key(2)]
+            } else if self.commands.is_empty() {
+                vec![self::cap(t!("atlas-keys-letter"))]
             } else {
                 self.keys().enumerate().map(|(at, key)| cap(key).key(at)).collect()
             };
@@ -312,24 +318,25 @@ impl EveryKey {
 
     /// The lines of `group` that fit what was typed.
     fn shown(&self, group: Group) -> Vec<Row> {
-        let mut rows = rows(group);
-        if let Some(found) = &self.found {
-            rows.retain(|row| row.commands.iter().any(|does| found.contains(does)));
-        }
-        rows
+        let rows = rows(group).into_iter().enumerate();
+        let left = |at| self.found.as_ref().is_none_or(|found| found.contains(&(group, at)));
+        rows.filter(|(at, _)| left(*at)).map(|(_, row)| row).collect()
     }
 
-    /// The commands whose line has `find` in it, in its words or its keys.
-    fn search(find: &str, words_of: impl Fn(&Text) -> String) -> Vec<Does> {
-        let groups = COLUMNS.iter().flatten();
-        let fitting = groups.flat_map(|&group| rows(group)).filter(|row| {
+    /// The lines that have `find` in them, in their words or their keys.
+    fn search(find: &str, words_of: impl Fn(&Text) -> String) -> Vec<(Group, usize)> {
+        let fits = |row: &Row| {
             let own = row.commands.iter().map(own_words);
             let said: Vec<String> =
                 own.chain([row.words.clone()]).map(|words| words_of(&words)).collect();
             let keys: Vec<&str> = row.keys().collect();
             fits(find, &said, &keys)
-        });
-        fitting.flat_map(|row| row.commands).collect()
+        };
+        let in_group = |&group: &Group| {
+            let rows = rows(group).into_iter().enumerate();
+            rows.filter(|(_, row)| fits(row)).map(move |(at, _)| (group, at)).collect::<Vec<_>>()
+        };
+        COLUMNS.iter().flatten().flat_map(in_group).collect()
     }
 
     fn columns(&self) -> Element<KeysCommand> {
@@ -437,6 +444,7 @@ mod tests {
         app.expect(Role::Heading, "Every key in Atlas");
         app.expect(Role::Label, "The folder above");
         app.expect(Role::Label, "Cut, copy, paste");
+        app.expect(Role::Label, "Go to a name");
         app.click(Role::TextField, "Find a key or a command");
         app.type_text("paste");
         app.expect(Role::Label, "Cut, copy, paste");

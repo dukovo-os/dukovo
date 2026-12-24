@@ -70,3 +70,15 @@ fn the_free_room_is_asked_for_again_whenever_somebody_looks_at_the_drives() {
     });
     told_after("the person came back", TestApp::go_and_come_back);
 }
+
+#[test]
+fn the_top_of_the_main_disk_has_its_room_in_the_line_under_its_name() {
+    let room = |_: &Path| Some(Room { free: 198_000_000_000, total: 476_000_000_000 });
+    let home = home();
+    let list = home.path("drives.json").into();
+    let common = home.common().with_drives(Drives::from_source(Source { list, me: 0, room }));
+    let mut app = atlas_of(common, Where::Folder("/".into()));
+    app.find_containing(Role::Label, "items · 198 GB free of 476 GB");
+    app.expect(Role::ColumnHeader, "Kind");
+    app.expect_none(Role::ColumnHeader, "Changed");
+}

@@ -167,6 +167,25 @@ impl LayoutCx<'_> {
         pass::place(self.pass, &mut self.children[index], origin, size, self.inherited);
     }
 
+    /// Where the first element within child `index`, which has its place,
+    /// that `wanted` names is: from the widget's start corner, as the place
+    /// of a child is given.
+    pub(crate) fn place_within(
+        &self,
+        index: usize,
+        wanted: impl Fn(&Modifiers) -> bool,
+    ) -> Option<Rect> {
+        let child = self.children.get(index)?;
+        let outer = child.laid.relative;
+        let around = self.inherited.direction;
+        let mut place = pass::place_within(child, outer, around, &wanted)?;
+        if around == Direction::RightToLeft {
+            // Within the child, places count from its left edge.
+            place.origin.x = outer.left() + outer.right() - place.right();
+        }
+        Some(place)
+    }
+
     /// How many children the widget holds.
     #[cfg_attr(
         not(feature = "unstable-widget-api"),
@@ -731,7 +750,7 @@ pub(crate) enum Effect {
     Confirmed(bool),
     /// The person pressed the button of the bar at the window's foot.
     BarPressed,
-    /// The person pressed the undo bar's close mark.
+    /// The person pressed the bar's close mark.
     BarClosed,
     /// The person pressed a button of a notice of DukUI's.
     NoticeAnswered(crate::host::NoticeAnswer),

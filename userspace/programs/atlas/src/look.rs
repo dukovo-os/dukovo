@@ -8,6 +8,7 @@
 mod column;
 mod ground;
 mod inset;
+mod pairs;
 mod press;
 mod room;
 mod sign;
@@ -22,6 +23,7 @@ use dukui::style::{Color, Gradient};
 pub use column::{Column, column};
 pub use ground::{Ground, ground};
 pub use inset::Inset;
+pub use pairs::pairs;
 pub use press::{Face, Press, press};
 pub use room::room;
 pub use sign::{Sign, sign};

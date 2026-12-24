@@ -47,16 +47,19 @@ pub fn sum(path: &str, mut go_on: impl FnMut(f64) -> bool) -> io::Result<Option<
     Ok(Some(sum))
 }
 
-/// Whether `text`, as somebody copied it, is the sum `sum`: in either case,
+/// The sum in `text`, as somebody copied it, written as [`sum`] writes one:
 /// alone or with the name of the file behind it, as sha256sum(1) writes it.
+/// None in any other text.
 #[must_use]
-pub fn fits(text: &str, sum: &str) -> bool {
-    text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case(sum))
+pub fn copied(text: &str) -> Option<String> {
+    let word = text.split_whitespace().next()?;
+    let is_sum = word.len() == 64 && word.bytes().all(|byte| byte.is_ascii_hexdigit());
+    is_sum.then(|| word.to_ascii_lowercase())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PIECE, fits, sum};
+    use super::{PIECE, copied, sum};
     use crate::scratch::Scratch;
 
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -88,10 +91,11 @@ mod tests {
     }
 
     #[test]
-    fn what_was_copied_fits_in_either_case_and_with_a_name() {
-        assert!(fits(ABC, ABC));
-        assert!(fits(&format!("  {}  abc\n", ABC.to_uppercase()), ABC));
-        assert!(!fits("ba78", ABC));
-        assert!(!fits("", ABC));
+    fn a_sum_that_was_copied_is_read_in_either_case_and_with_a_name() {
+        assert_eq!(copied(ABC).as_deref(), Some(ABC));
+        assert_eq!(copied(&format!("  {}  abc\n", ABC.to_uppercase())).as_deref(), Some(ABC));
+        for other in ["ba78", "", &"g".repeat(64), &"a".repeat(65)] {
+            assert_eq!(copied(other), None, "{other}");
+        }
     }
 }

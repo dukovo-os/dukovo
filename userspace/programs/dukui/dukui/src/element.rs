@@ -917,11 +917,20 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.panel_manner = Some(manner))
     }
 
+    /// Has the window's notes, which `cx.offer_undo` and `cx.show_note`
+    /// show, stand over the middle of this element's foot in place of the
+    /// window's, where they would cover what an app always shows there.
+    #[track_caller]
+    fn holds_notes(self) -> Element<C> {
+        self.into_element().modified(|m| m.holds_notes = true)
+    }
+
     /// Draws no focus ring around the element, which shows by itself that
     /// it has the keyboard: one at the edge of the screen, where the ring
-    /// would be cut off, or a search field whose keys choose among what it
-    /// found.
-    #[cfg(any(test, feature = "shell"))]
+    /// would be cut off, a search field whose keys choose among what it
+    /// found, or a field in a bar no higher than itself, whose own border
+    /// says it.
+    #[track_caller]
     fn own_focus_ring(self) -> Element<C> {
         self.into_element().modified(|m| m.own_ring = true)
     }

@@ -12,7 +12,7 @@ use dukui_render::color::Color;
 use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::gradient::Gradient;
 use dukui_render::painter::Shadow;
-use dukui_render::stroke::StrokeStyle;
+use dukui_render::stroke::{Cap, StrokeStyle};
 use dukui_text::Laid;
 use dukui_tokens::Resolved;
 
@@ -200,6 +200,22 @@ pub(crate) fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, name: &str
     } else {
         painter.icon(icon, place);
     }
+}
+
+/// Draws the cross that closes, clears or takes away, `reach` to each side
+/// of `middle`, with lines `width` wide.
+pub(crate) fn paint_cross(
+    painter: &mut Painter<'_>,
+    middle: Point,
+    (reach, width): (f64, f64),
+    ink: Color,
+) {
+    let mut cross = Path::new();
+    cross.move_to(Point::new(middle.x - reach, middle.y - reach));
+    cross.line_to(Point::new(middle.x + reach, middle.y + reach));
+    cross.move_to(Point::new(middle.x - reach, middle.y + reach));
+    cross.line_to(Point::new(middle.x + reach, middle.y - reach));
+    painter.stroke(&cross, ink, &StrokeStyle::new(width).cap(Cap::Round));
 }
 
 /// Draws the ground of a tooltip in `rect`, which what lies over the view

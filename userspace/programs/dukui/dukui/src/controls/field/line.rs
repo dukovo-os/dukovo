@@ -35,7 +35,9 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{Shown, control_height, from_start, same_act, spoken_shortcut};
+use super::super::look::{
+    Shown, control_height, from_start, paint_cross, same_act, spoken_shortcut,
+};
 use super::draft::DraftSteps;
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
@@ -1356,7 +1358,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
-        self.suggesting.as_ref()?.surface(name, self.size.width, self.rtl)
+        let tab = self.kind.tab_completes;
+        self.suggesting.as_ref()?.surface(name, self.size.width, tab, self.rtl)
     }
 
     fn suggestions_ask(&self) -> Option<SuggestionsAsk> {
@@ -1666,12 +1669,7 @@ impl<V: Value> LineWidget<V> {
         if let Some(button) = self.button(Part::Clear, direction) {
             let at = Point::new(outer.left() + button.left() + button.width() / 2.0, middle);
             let held = if self.held == Some(Part::Clear) { cx.color(Token::Text) } else { ink };
-            let mut cross = Path::new();
-            cross.move_to(Point::new(at.x - 3.0, at.y - 3.0));
-            cross.line_to(Point::new(at.x + 3.0, at.y + 3.0));
-            cross.move_to(Point::new(at.x - 3.0, at.y + 3.0));
-            cross.line_to(Point::new(at.x + 3.0, at.y - 3.0));
-            painter.stroke(&cross, held, &style);
+            paint_cross(painter, at, (3.0, 1.5), held);
         }
     }
 

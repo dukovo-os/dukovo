@@ -202,7 +202,7 @@ does! {
     /// Pastes into the folder chosen.
     PasteInto, "paste-into", Some("edit-paste"), [];
     /// Makes links to what was copied.
-    PasteLink, "paste-link", Some("emblem-symbolic-link"), [];
+    PasteLink, "paste-link", Some("insert-link"), [];
     /// Copies the path as text.
     CopyPath, "copy-path", None, ["Ctrl+Shift+C"];
     /// Copies to a folder that a window asks for.
@@ -216,7 +216,7 @@ does! {
     /// Makes a copy beside it.
     Duplicate, "duplicate", None, ["Ctrl+D"];
     /// Makes a link beside it.
-    MakeLink, "make-link", Some("emblem-symbolic-link"), [];
+    MakeLink, "make-link", Some("insert-link"), [];
 
     /// Makes a folder.
     NewFolder, "new-folder", Some("folder-new"), ["Ctrl+Shift+N"];

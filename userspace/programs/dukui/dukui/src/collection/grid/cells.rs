@@ -219,11 +219,12 @@ impl AnyWidget for CellWidget {
         }
         let lead = if self.kind.checks { CHECK_ROOM } else { 0.0 };
         let rest = (width - lead).max(0.0);
-        let least = if self.kind.fills { rest } else { 0.0 };
-        let content = cx.measure(
-            0,
-            Constraints { min: Size::new(least, 0.0), max: Size::new(rest, f64::INFINITY) },
-        );
+        // What fills its column is as tall as the row too, as cards beside
+        // each other are.
+        let least =
+            if self.kind.fills { Size::new(rest, room.min.height) } else { Size::default() };
+        let content =
+            cx.measure(0, Constraints { min: least, max: Size::new(rest, f64::INFINITY) });
         let start = lead + ((rest - content.width) / 2.0).max(0.0);
         cx.place(0, Point::new(start, 0.0), content);
         let size = room.fit(Size::new(width, content.height));

@@ -13,7 +13,7 @@
 //! it.
 
 mod block;
-mod clashes;
+pub mod clashes;
 mod command;
 mod details;
 mod left;
@@ -53,9 +53,6 @@ struct Note {
     left: LeftOut,
     /// Whether a second try at what it left out stands for it already.
     tried: bool,
-    /// Whether the window that asks about its names was opened for the names
-    /// it waits with now.
-    asked: bool,
 }
 
 /// The window with the work under way.
@@ -134,8 +131,10 @@ impl WorkWindow {
         }
     }
 
-    /// Asks about the names of `row`, or for what it left out, once it is
-    /// time.
+    /// Asks for what the job of `row` left out, once it ended. The names it
+    /// waits for an answer about are asked about by the window that the work
+    /// was asked for in: a question that opened from here, where nobody did
+    /// anything, would open behind this window.
     fn follow_job(&mut self, row: &Row, cx: &mut Cx<WorkWindow>) {
         let job = row.doing.id;
         let note = self.notes.entry(job).or_default();
@@ -143,11 +142,6 @@ impl WorkWindow {
             note.speed.rest();
         }
         match row.state {
-            State::Clashes(count) if !note.asked => {
-                note.asked = true;
-                self.ask_about_names(job, count, cx);
-            }
-            State::Clashes(_) => {}
             State::Ended(_) if row.left > 0 && note.left.is_unasked() => {
                 note.left = LeftOut::Reading;
                 let docd = self.docd.clone();
@@ -155,7 +149,7 @@ impl WorkWindow {
                     WorkCommand::Left(job, left)
                 });
             }
-            _ => note.asked = false,
+            _ => {}
         }
     }
 
@@ -205,6 +199,7 @@ impl WorkWindow {
     /// docd told something of the second try at what `job` left out.
     fn tried_again(&mut self, job: u64, step: Step, cx: &mut Cx<WorkWindow>) {
         match step {
+            Step::Names { job, count } => self.ask_about_names(job, count, cx),
             // The new job stands for what was left: the old row has said its
             // part. A job tells its end after its number.
             Step::Job(_) | Step::GoesOn | Step::Ended(_) => {

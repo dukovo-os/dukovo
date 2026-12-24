@@ -40,6 +40,10 @@ use crate::element::Act;
 use crate::text::Text;
 use crate::widget::{Edge, KeyEvent, KeyPhase, PopupEvent, Surface, SurfaceKind};
 
+/// The least width of the list under a wide field, as one in a bar is: it is
+/// as wide as a narrower field, and as what it lists.
+const WIDE: f64 = 360.0;
+
 /// The most suggestions a list shows, whatever the method gave.
 pub(crate) const MOST: usize = 50;
 
@@ -428,11 +432,13 @@ impl Suggesting {
 
     /// The surface the list shows under the field named `name`, `across`
     /// wide: it hangs from the edge the field starts at, and takes
-    /// neither the keyboard nor the focus.
-    pub(crate) fn surface(&self, name: Text, across: f64, rtl: bool) -> Option<Surface> {
+    /// neither the keyboard nor the focus. `tab` says that Tab takes the
+    /// suggestion the keys are on, or the first.
+    pub(crate) fn surface(&self, name: Text, across: f64, tab: bool, rtl: bool) -> Option<Surface> {
         if !self.showing() {
             return None;
         }
+        let taken = self.light.unwrap_or(0);
         let rows = self
             .items
             .iter()
@@ -445,6 +451,7 @@ impl Suggesting {
                 lit: self.light == Some(at),
                 held: false,
                 place: Some((at + 1, self.items.len())),
+                key: (tab && at == taken).then_some("Tab"),
             })
             .collect();
         let how_many = Text::message("dukui-suggestions-count").arg("count", self.items.len());
@@ -454,7 +461,7 @@ impl Suggesting {
             (Edge::BottomLeft, Edge::BottomRight)
         };
         Some(Surface {
-            content: list(name, how_many, rows, across),
+            content: list(name, how_many, rows, across.min(WIDE)),
             version: self.version,
             kind: SurfaceKind::Popup {
                 anchor: None,

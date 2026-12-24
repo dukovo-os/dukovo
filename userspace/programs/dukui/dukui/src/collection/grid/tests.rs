@@ -7,12 +7,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::grid_list;
+use super::{GridColumns, grid_list};
 use crate::access::Role;
+use crate::layout::Length;
 use crate::testing::{Direction, Modifiers, TestApp};
 use crate::{
     Attributes, Commands, Component, Element, IntoElement, Keys, MarkKind, ScrollMark, Selection,
-    SelectionChange, Text, Visible, text,
+    SelectionChange, Text, Visible, button, text,
 };
 
 thread_local! {
@@ -165,6 +166,57 @@ fn cells_fill_a_row_from_its_start_and_the_next_row_below() {
     assert!(((two.0 - one.0) - (three.0 - two.0)).abs() <= 1, "the columns are equally wide");
     assert_eq!(four.0, one.0, "the fourth cell starts the next row");
     assert!(four.1 > one.1);
+}
+
+struct Cards {
+    ids: Keys<u32>,
+}
+
+impl Cards {
+    fn ids(&self) -> Keys<u32> {
+        self.ids.clone()
+    }
+}
+
+/// A card that is a button, and the second card of three lines of text.
+// A grid calls its cell with the item by reference, which a number is.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn card(_: &Cards, id: &u32) -> Element<Icon> {
+    if *id == 2 {
+        return text(Text::verbatim("Card\nof\nthree")).into_element();
+    }
+    button(Icon::Hide(*id)).accessible_name(Text::verbatim("Hide")).height(Length::Fill)
+}
+
+impl Component for Cards {
+    type Command = Icon;
+
+    fn view(&self) -> Element<Icon> {
+        grid_list(Cards::ids, card)
+            .columns(GridColumns::Fill(100.0))
+            .row_name(|_: &Cards, id: &u32| Text::from(format!("Card {id}")))
+            .accessible_name(Text::verbatim("Cards"))
+    }
+
+    fn run(&mut self, command: Icon, _cx: &mut crate::Cx<Cards>) {
+        if let Icon::Hide(hidden) = command {
+            self.ids = self.ids.iter().copied().filter(|id| *id != hidden).collect();
+        }
+    }
+}
+
+#[test]
+fn a_card_that_fills_its_column_is_as_tall_as_the_tallest_beside_it() {
+    let mut app = TestApp::showing(Cards { ids: (1..=3).collect() });
+    app.resize(400, 300);
+    let place = app.find(Role::GridCell, "Card 1").place();
+    let [x, y, width, height] = place.expect("the cell shows");
+    assert!(height > 40, "the row is three lines high: {height}");
+    let foot = (f64::from(x + width / 2), f64::from(y + height - 3));
+    app.press_at(foot);
+    app.release_at(foot);
+    app.expect_none(Role::GridCell, "Card 1");
+    app.expect(Role::GridCell, "Card 3");
 }
 
 #[test]

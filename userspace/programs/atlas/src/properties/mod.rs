@@ -62,6 +62,12 @@ pub enum Of {
     Folder(String),
 }
 
+/// How large the window opens, in points: the same for whatever it is about,
+/// as a window opens where and as large as the last of its kind was left.
+const SIZE: (f64, f64) = (460.0, 560.0);
+/// How small it can be made.
+const LEAST: (f64, f64) = (360.0, 320.0);
+
 /// What the window is about, as it follows it.
 #[derive(Clone, Debug, PartialEq)]
 enum Subject {
@@ -87,13 +93,8 @@ enum Sum {
     Idle,
     /// It is counted, this share of it so far.
     Counting(f64),
-    /// It is this, and whether the clipboard holds the same.
-    Done {
-        /// The SHA-256.
-        sum: String,
-        /// Whether what was copied before is this sum.
-        copied: bool,
-    },
+    /// The SHA-256 is this.
+    Done(String),
     /// The file could not be read.
     Failed(Text),
 }
@@ -142,6 +143,8 @@ pub struct Properties {
     /// The folders that [`Properties::inside`] was counted for.
     counted: Vec<file_work::plan::Seen>,
     sum: Sum,
+    /// The sum that was on the clipboard as this one was asked for.
+    copied: Option<String>,
     detailed: bool,
     /// Whether changes to a folder's rights go to all in it too.
     everything_inside: bool,
@@ -283,8 +286,7 @@ impl Properties {
         let docd = common.get().docd().clone();
         let accounts = Accounts { passwd: accounts::PASSWD.into(), group: accounts::GROUP.into() };
         let properties = Properties::new(common, of, now, docd, sysapi::process::uid(), accounts);
-        let (width, height) = properties.size();
-        Window::new(properties).size(width, height).min_size(360.0, 320.0)
+        Window::new(properties).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
     }
 
     fn new(
@@ -319,21 +321,13 @@ impl Properties {
             inside: None,
             counted: Vec::new(),
             sum: Sum::Idle,
+            copied: None,
             detailed: false,
             everything_inside: false,
             work: work::Work::default(),
             trouble: None,
             front: None,
             ejecting: false,
-        }
-    }
-
-    /// How large the window is at first.
-    fn size(&self) -> (f64, f64) {
-        match &self.subject {
-            Subject::Drive(_) => (400.0, 520.0),
-            Subject::Files(paths) if paths.len() > 1 => (400.0, 430.0),
-            Subject::Files(_) => (460.0, 560.0),
         }
     }
 
@@ -576,13 +570,13 @@ impl Component for Properties {
                     self.sum = Sum::Counting(share as f64 / 1000.0);
                 }
             }
-            PropertiesCommand::Summed(done) => self.summed(done, cx),
+            PropertiesCommand::Summed(done) => self.summed(done),
             PropertiesCommand::CopySum => {
-                if let Sum::Done { sum, .. } = &self.sum {
+                if let Sum::Done(sum) = &self.sum {
                     cx.copy(ClipboardData::text(sum.clone()));
                 }
             }
-            PropertiesCommand::Pasted(pasted) => self.compare(pasted),
+            PropertiesCommand::Pasted(pasted) => self.was_copied(pasted),
             PropertiesCommand::Counted(inside) => self.inside = Some(inside),
             PropertiesCommand::Forget => self.forget(cx),
             PropertiesCommand::Forgot(done) => {

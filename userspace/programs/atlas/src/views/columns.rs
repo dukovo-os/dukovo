@@ -40,10 +40,15 @@ pub fn offered(at: &Where) -> &'static [Column] {
     }
 }
 
-/// How wide `column` is before anybody changed it.
+/// How wide `column` is at the place `at` before anybody changed it.
 #[must_use]
-pub fn width(column: Column) -> Length {
+pub fn width(column: Column, at: &Where) -> Length {
+    // What the folders at the top of the main disk are for is a line of
+    // words, and their names are short.
+    let is_main_disk = matches!(at, Where::Folder(path) if path == "/");
     Length::Fixed(match column {
+        Column::Name if is_main_disk => 250.0,
+        Column::Kind if is_main_disk => return Length::Fill,
         // The name has what the others leave.
         Column::Name => return Length::Fill,
         Column::Changed | Column::Made | Column::Deleted => 136.0,

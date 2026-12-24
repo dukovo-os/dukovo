@@ -612,3 +612,13 @@ fn tab_writes_the_suggestion_that_is_lit() {
     app.press("Tab");
     assert_eq!(app.find(Role::TextField, "Address").value(), "https://dukovo.org/download/");
 }
+
+#[test]
+fn golden_image_of_suggestions_that_name_the_key_that_takes_the_first() {
+    let mut app = TestApp::showing(Bar(Mail::new()));
+    app.resize(380, 180);
+    app.click(Role::TextField, "Address");
+    app.type_text("https://dukovo.org/d");
+    app.settle();
+    app.snapshot("suggestions-tab");
+}

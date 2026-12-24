@@ -89,7 +89,8 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         .context_menu(orders)
 }
 
-/// "11 items · 2.1 GB · on Main disk", or what is chosen of them.
+/// "11 items · 2.1 GB · on Main disk", or what is chosen of them. The top of
+/// a drive says how much room that has, as its name stands over it.
 fn line(atlas: &Atlas, pane: &Pane) -> Text {
     let common = atlas.common.get();
     let Some(rows) = pane.rows() else {
@@ -110,6 +111,9 @@ fn line(atlas: &Atlas, pane: &Pane) -> Text {
             }
             None => t!("atlas-line-chosen", count = all(&count), chosen = chosen),
         };
+    }
+    if let Some(drive) = pane.path().and_then(|path| common.top_of_drive(path)) {
+        return t!("atlas-line-room", count = all(&count), room = drive.line(units));
     }
     let on = pane.path().map(|path| common.places().drive_words(path));
     match (count.whole, on) {

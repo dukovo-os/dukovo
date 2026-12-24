@@ -107,6 +107,10 @@ const COLUMNS: [Column; 4] = [Column::Name, Column::Changed, Column::Kind, Colum
 const TRASH_COLUMNS: [Column; 5] =
     [Column::Name, Column::Deleted, Column::From, Column::Size, Column::Goes];
 
+/// The columns of the top of the main disk, whose folders are told by what
+/// they are for.
+const MAIN_DISK_COLUMNS: [Column; 2] = [Column::Name, Column::Kind];
+
 /// The view of the place `at` until the person changes it there.
 #[must_use]
 pub fn first(at: &Where, files: &Files, places: &Places) -> View {
@@ -125,6 +129,9 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
             Some(Place::Downloads) => {
                 let newest = Order { groups: Groups::Day, ..order.sorted_by(Column::Changed) };
                 view(Look::Details, newest)
+            }
+            Some(Place::MainDisk) => {
+                View { columns: MAIN_DISK_COLUMNS.to_vec(), ..view(Look::Details, order) }
             }
             _ => plain,
         },
@@ -473,8 +480,11 @@ mod tests {
         let downloads = first(&at("/users/dana/downloads"), &files, &places());
         assert_eq!((downloads.order.by, downloads.order.down), (Column::Changed, true));
         assert_eq!(downloads.order.groups, Groups::Day);
+        let main_disk = first(&at("/"), &files, &places());
+        assert_eq!(main_disk.columns, [Column::Name, Column::Kind], "its folders tell what for");
         files.view.same = true;
         assert_eq!(looks(&files, "/users/dana/pictures"), files.view.default);
+        assert_eq!(first(&at("/"), &files, &places()).columns, COLUMNS);
         let trash = first(&Where::Trash, &files, &places());
         assert!(trash.columns.contains(&Column::From), "the Trash has columns of its own");
         assert_eq!((trash.order.by, trash.order.folders_first), (Column::Deleted, false));

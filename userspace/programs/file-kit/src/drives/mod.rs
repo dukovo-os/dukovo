@@ -189,7 +189,7 @@ impl Drive {
             return t!("file-kit-drive-in-use", name = names::shown(other).into_owned());
         }
         match (self.said.state, self.room) {
-            (State::Locked, _) => t!("file-kit-drive-locked"),
+            (State::Locked, _) => t!("file-kit-drive-locked", size = size(self.said.size)),
             (State::Unreadable, _) => t!("file-kit-drive-unreadable"),
             (State::ReadOnly | State::Asleep, _) => {
                 t!("file-kit-drive-read-only", size = size(self.said.size))
@@ -448,7 +448,7 @@ mod tests {
         ]);
         let line = |name| scratch::said(&drives.get(name).unwrap().line(Units::Thousand));
         let note = |name| english(drives.get(name).unwrap().note().as_ref());
-        assert_eq!(line("SHUT"), "Locked");
+        assert_eq!(line("SHUT"), "32 GB, locked with BitLocker");
         assert_eq!(line("FILM"), "32 GB, can only be read");
         assert!(note("WINDOWS").starts_with("Windows left this drive asleep"));
         assert!(note("NEW").starts_with("Dukovo cannot read this drive"));

@@ -34,7 +34,8 @@ const LEAST: (f64, f64) = (360.0, 180.0);
 
 /// The window on the `count` names that the job `job` found taken. There is
 /// one for each job.
-pub(super) fn window(common: Shared<Common>, docd: Docd, job: u64, count: u64) -> Window<Clashes> {
+#[must_use]
+pub fn window(common: Shared<Common>, docd: Docd, job: u64, count: u64) -> Window<Clashes> {
     let size = if count == 1 { SMALL } else { SIZE };
     let clashes = Clashes {
         common,
@@ -61,7 +62,7 @@ enum Found {
 
 /// What a row offers for its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandArg)]
-pub(super) enum RowChoice {
+pub enum RowChoice {
     /// The file that is there makes way.
     Replace,
     /// The new one gets another name.
@@ -91,7 +92,7 @@ impl From<Choice> for RowChoice {
 }
 
 /// The window on the names of one job.
-pub(super) struct Clashes {
+pub struct Clashes {
     common: Shared<Common>,
     docd: Docd,
     job: u64,
@@ -104,7 +105,7 @@ pub(super) struct Clashes {
 
 /// What reaches the window.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum ClashCommand {
+pub enum ClashCommand {
     /// The names were read, or were not.
     Found(Result<Vec<Clash>, Failure>),
     /// The names were found whose two files hold the same.

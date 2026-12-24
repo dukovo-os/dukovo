@@ -30,7 +30,8 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let id = pane.list();
     let layout = columns::layout(pane.view(), pane.place(), &atlas.kept.get());
     let columns = columns::offered(pane.place()).iter().enumerate();
-    let columns = columns.map(|(at, &column)| described(id, column, at));
+    let columns = columns
+        .map(|(at, &column)| described(id, column, at).width(columns::width(column, pane.place())));
     let table = table(move |atlas: &Atlas| atlas.keys(id), columns)
         .sort(pane.view().order.sorts(), move |sorts| says(id, OnList::Sorted(sorts)))
         .single_sort()
@@ -48,7 +49,7 @@ fn described(id: ListId, column: Column, at: usize) -> dukui::TableColumn<Atlas,
     let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)
     });
-    let described = described.id(column).sort_key(column).width(columns::width(column));
+    let described = described.id(column).sort_key(column);
     let turn = if column == Column::Kind { 1 } else { 20 - at as u32 };
     match column {
         Column::Name => described.required().least_width(NAME),

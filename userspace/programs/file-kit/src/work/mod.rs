@@ -79,6 +79,16 @@ pub enum Step {
     /// here as well as in the list so that what opens for it opens for the
     /// person who asked, in front of what they see.
     GoesOn,
+    /// The job waits for an answer about names that are taken where they go.
+    /// Comes after [`Step::GoesOn`] and for the same reason, each time that
+    /// the job begins to wait: the question opens in front of the window
+    /// with the work.
+    Names {
+        /// The job's number.
+        job: u64,
+        /// How many names it is about.
+        count: u64,
+    },
     /// It ended, and this is how. Nothing follows.
     Ended(Box<End>),
     /// It was not done. Nothing follows.

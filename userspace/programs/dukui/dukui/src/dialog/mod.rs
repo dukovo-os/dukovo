@@ -39,7 +39,8 @@ pub(crate) use host::{Open, hosting, open_of, showing, shows_dialog};
 pub(crate) use parts::{Press, own_button};
 
 /// How wide a dialog's content is, in logical pixels, where its window
-/// has room: a measure its text reads well at. In a narrower window it is
+/// has room and [`Dialog::width`] says nothing else: a measure its text
+/// reads well at. In a narrower window it is
 /// as wide as the window lets the dialog be (`host::surfaces`), as a fixed
 /// length never passes its room.
 const WIDTH: f64 = 380.0;
@@ -70,6 +71,7 @@ pub struct Dialog<C> {
     footer: Option<Text>,
     cancel: Option<Act>,
     cancel_words: Option<Text>,
+    width: f64,
 }
 
 /// A dialog that holds any `content`, usually a part kept in an `Option`
@@ -101,6 +103,7 @@ impl<C> Dialog<C> {
             footer: None,
             cancel: None,
             cancel_words: None,
+            width: WIDTH,
         }
     }
 
@@ -153,6 +156,15 @@ impl<C> Dialog<C> {
     #[must_use]
     pub fn cancel_words(mut self, words: impl Into<Text>) -> Dialog<C> {
         self.cancel_words = Some(words.into());
+        self
+    }
+
+    /// How wide the content is, in logical pixels, where the window has room:
+    /// for a dialog with a list or a table in it, whose rows need more than
+    /// text does.
+    #[must_use]
+    pub fn width(mut self, width: f64) -> Dialog<C> {
+        self.width = width;
         self
     }
 
@@ -268,8 +280,8 @@ impl<C> Dialog<C> {
         if let Some(footer) = self.footer {
             shown.push(text(footer).caption().into_element());
         }
-        let content =
-            arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fixed(WIDTH));
+        let width = Length::Fixed(self.width);
+        let content = arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(width);
         let default = in_row.map(|at| vec![0, row_at, at]);
         let kind = frame::FrameKind { name, task, enter, default };
         Open { content: frame::framed(kind, content).node, dismissal }
