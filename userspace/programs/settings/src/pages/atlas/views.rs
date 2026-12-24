@@ -82,8 +82,8 @@ impl Forgets {
     }
 }
 
-/// Opens the folder `folder` in Atlas, which makes it first if the person
-/// has no templates yet.
+/// Opens `folder` in Atlas, and makes it first if the person has no templates
+/// yet.
 fn open(launchers: &Path, folder: &Path) -> Result<(), String> {
     fs::create_dir_all(folder).map_err(|why| why.to_string())?;
     start::atlas(launchers, Shows::Files, folder)
@@ -106,6 +106,7 @@ impl Component for Forgets {
         match command {
             ViewsCommand::Forget => {
                 let places = self.places();
+                self.trouble = None;
                 let forget = move || Views::read(&places).forget().write();
                 cx.spawn_blocking(forget, ViewsCommand::Forgot);
             }
@@ -118,6 +119,7 @@ impl Component for Forgets {
             ViewsCommand::Templates => {
                 let folder = PathBuf::from(templates::folder(&self.places()));
                 let launchers = self.store.get().launchers().to_owned();
+                self.trouble = None;
                 cx.spawn_blocking(move || open(&launchers, &folder), ViewsCommand::Opened);
             }
             ViewsCommand::Opened(Ok(())) => {}

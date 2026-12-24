@@ -376,8 +376,8 @@ impl Component for Sidebar {
             SidebarCommand::Remove if picked != Some(Group::Favorites) => {
                 CommandState::unavailable(t!("favorite-none"))
             }
-            // Which folders are new is known once all are.
-            SidebarCommand::Join(_) if !self.is_read() => {
+            // The folders are noted one by one, so all have to be known.
+            _ if keys.contains(&ORDER) && !self.is_read() => {
                 CommandState::unavailable(t!("sidebar-reading"))
             }
             _ => CommandState::available(),
