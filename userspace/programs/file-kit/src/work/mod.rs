@@ -19,13 +19,15 @@
 //! show it. A window that goes away in between stops nothing. The list of all
 //! jobs ([`Docd::jobs`], [`Jobs`]) and what can be undone ([`Docd::back`]) are
 //! followed the same way, once for a program. What docd knows of apps and the
-//! files in their hands ([`Docd::open`]) is asked for one at a time.
+//! files in their hands ([`Docd::open`]) is asked for one at a time, and so is
+//! what is inside a file ([`Docd::preview`]).
 //!
 //! When nothing that is asked is done, `log docd` says what docd made of it.
 
 mod apps;
 mod asked;
 mod client;
+mod inside;
 pub mod jobs;
 #[cfg(test)]
 pub(crate) mod played;
@@ -54,6 +56,8 @@ pub use apps::Starts;
 pub use asked::{Asked, Then, Working};
 pub(crate) use client::NoLook;
 use client::{Client, Dropped};
+pub(crate) use inside::Asking;
+pub use inside::{Inside, Shown};
 pub use jobs::{Jobs, JobsNews};
 pub use thrown::Thrown;
 

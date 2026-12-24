@@ -21,6 +21,7 @@
 //!   [`asked`]: what the desktop has Atlas do with files.
 //! - [`search`]: what a window looks for, where, and how far that is.
 //! - [`earlier`]: files and folders as they were.
+//! - [`pictures`]: the small pictures of files that views show.
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
@@ -52,6 +53,7 @@ pub mod naming;
 pub mod opening;
 pub mod order;
 pub mod paste;
+pub mod pictures;
 pub mod places;
 #[cfg(test)]
 mod scratch;

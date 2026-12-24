@@ -9,17 +9,20 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use file_work::apps::{self, Choosing, Manage};
 use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
+use file_work::inside::Nothing;
 use file_work::is_in;
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::apps::{Parts, Starts};
+use super::inside::Gathering;
 use super::thread::Thread;
 use super::{Failure, JobsNews, Step, Told};
 use crate::bell::Bell;
@@ -37,6 +40,7 @@ pub(super) enum Sink {
     App(Parts, oneshot::Sender<Result<apps::Answer, Failure>>),
     Choosing(UnboundedSender<Choosing>),
     Starts(UnboundedSender<Starts>),
+    Inside(Box<Gathering>),
 }
 
 /// Who is told the steps of some work.
@@ -191,7 +195,7 @@ impl Client {
 
     /// Hands a request to the thread, which begins with the first one, and
     /// gives its number.
-    fn request(&self, ask: Ask, sink: Sink) -> u32 {
+    pub(super) fn request(&self, ask: Ask, sink: Sink) -> u32 {
         let (ask, items) = in_lines(ask);
         let mut queue = locked(&self.queue);
         let id = queue.next;
@@ -212,6 +216,11 @@ impl Client {
         id
     }
 
+    /// Where docd listens.
+    pub(super) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     fn start(&self) -> io::Result<Arc<Bell>> {
         let bell = Arc::new(Bell::new()?);
         let thread = Thread::new(self.socket.clone(), Arc::clone(&self.queue), Arc::clone(&bell));
@@ -219,7 +228,8 @@ impl Client {
         Ok(bell)
     }
 
-    fn dropped(&self, id: u32) -> Dropped {
+    /// Takes back the request `id` once it is let go of, if it is not over.
+    pub(super) fn dropped(&self, id: u32) -> Dropped {
         Dropped { id, queue: Arc::clone(&self.queue) }
     }
 }
@@ -318,6 +328,7 @@ impl Sink {
             Sink::Trash((_, to)) => drop(to.send(Err(failure))),
             Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(failure)))),
             Sink::App(_, to) => drop(to.send(Err(failure))),
+            Sink::Inside(gathering) => gathering.end(Nothing::Busy),
             // What is followed says nothing more.
             Sink::Jobs(..) | Sink::Back(_) | Sink::Choosing(_) | Sink::Starts(_) => {}
         }
@@ -331,8 +342,9 @@ impl Sink {
         }
     }
 
-    /// Takes an answer. Gives itself back while more may come.
-    pub(super) fn take(self, answer: Answer) -> Option<Sink> {
+    /// Takes an answer and what came beside it. Gives itself back while more
+    /// may come.
+    pub(super) fn take(self, answer: Answer, beside: Vec<OwnedFd>) -> Option<Sink> {
         match (self, answer) {
             (sink, Answer::Refused(refusal)) => sink.refuse(Failure::Refused(refusal)),
             (Sink::Steps(steps), Answer::Job(job)) => {
@@ -368,6 +380,9 @@ impl Sink {
                 Some(apps::Answer::Refused(why)) => drop(to.send(Err(Failure::App(why)))),
                 Some(answer) => drop(to.send(Ok(answer))),
             },
+            (Sink::Inside(gathering), Answer::Inside(answer)) => {
+                return gathering.take(answer, beside).map(|more| Sink::Inside(Box::new(more)));
+            }
             // Anything else than what to choose says that nobody waits.
             (Sink::Choosing(to), Answer::App(apps::Answer::Choosing(choosing))) => {
                 let _ = to.send(*choosing);
