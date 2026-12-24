@@ -5,11 +5,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Random numbers
 
-This note describes the Radix kernel's random number generator: where
-its seed comes from, how it makes output, and how it is tested. The
-decisions are ADR 0022 and, for virtual machines taken up from a
-snapshot, ADR 1253; the user-facing description is the *RANDOM NUMBERS*
-section of `dukovo-boot(7)`.
+This note describes the Radix kernel's random number generator as of
+Phase 2: where its seed comes from, how it makes output, and how it is
+tested. The decision is ADR 0022; the user-facing description is the
+*RANDOM NUMBERS* section of `dukovo-boot(7)`.
 
 ## Crates
 
@@ -17,10 +16,7 @@ section of `dukovo-boot(7)`.
 kernel/lib/random       radix-random: ChaCha20, BLAKE2s, the generator, the
                         entropy pool, health tests; host and property tests
 kernel/arch/x86_64      random.rs: RDSEED, RDRAND and timing jitter; seeds
-                        the generator before KASLR and prints the boot line;
-                        generation.rs: the host's number for this run
-kernel/lib/uacpi        generation.rs: the number's address, from ACPI
-kernel/radix            acpi/generation.rs: finds the device
+                        the generator before KASLR and prints the boot line
 ```
 
 `radix-random` is architecture-independent, `#![forbid(unsafe_code)]`,
@@ -112,52 +108,6 @@ was mixed in too, and more input to the hash can only add to the seed,
 never take from it. The verdict changes what the line claims, not the
 seed.
 
-## A machine taken up from a snapshot
-
-A virtual machine that is taken up from a snapshot has its memory as it
-was, and in it the generators' keys. Two machines taken up from one
-snapshot would give the same numbers: the same session keys, the same
-file names, the same places in memory.
-
-The host tells such machines apart. Its virtual ACPI device with the
-`_CID` `VM_Gen_Counter` or `VMGENCTR`, the VM Generation ID, has an `ADDR`
-that names 16 bytes of the machine's memory, and the host writes another
-number there before the CPUs of a machine that was taken up run again. The
-kernel finds the device once uACPI runs (`acpi::generation`). It takes the
-address only if one range of the memory map that the firmware keeps for
-itself holds all 16 bytes (`radix_hal::boot::firmware_keeps`), and maps
-them for good.
-
-`Shared::notice` (`radix-random`) reads the 16 bytes each time before the
-kernel's generator or a CPU's own makes numbers, and compares them with
-the ones it was last seeded with. When they differ, it hashes the number,
-four words each of `RDSEED` and `RDRAND` and the time-stamp counter into a
-seed, takes the generator's lock, and seeds it unless another CPU has done
-so for the same number. The per-CPU generators then take new keys, as
-after any seeding, and throw away the rest of their batches. The number
-is remembered last, so a CPU that finds it remembered finds the seeding
-done as well.
-
-The comparison costs two loads from memory that is nearly always in the
-cache. A machine without the device pays one load and one branch. The
-device's notification is not used: an interrupt comes after the machine
-runs, and numbers made before it would be the snapshot's.
-
-The number itself is no secret, and need not be. The keys in the snapshot
-are secret already, and any number that differs is enough to part two
-machines that share them. A snapshot whose file somebody else can read has
-no secret keys; there `RDSEED` and `RDRAND` are what the new seed rests
-on.
-
-## What programs write
-
-What a program writes to `/devices/random` or `/devices/urandom` is
-hashed into the generator's key, up to 4 KiB for each write, as on Linux.
-It needs no privilege. The new key is a hash of the old one and what was
-written, so nobody can make the numbers easier to guess by it, and it is
-never counted as a source. A machine without the VM Generation ID can be
-parted from its copies this way by whatever takes it up.
-
 ## Output
 
 `Generator::fill` runs ChaCha20 (RFC 8439 layout, nonce zero) under the
@@ -176,14 +126,9 @@ drawn with `below`.
 
 - The spin lock does not mask interrupts, so interrupt handlers must not
   use the generator.
-- The generator is seeded at boot and when the machine was taken up from
-  a snapshot. Reseeding from fresh entropy at other times, including
-  interrupt timings, is still to come.
-- Only numbers made after a machine was taken up differ from its copies'.
-  What was drawn before the snapshot stays the same in each: the places of
-  running programs in memory, a server's host key, the state of a
-  generator that a program keeps for itself. A request that was under way
-  when the snapshot was made may give the same number in each too.
+- The generator is seeded once per boot. Reseeding from fresh entropy,
+  including interrupt timings, is still to come; the per-CPU generators
+  already follow a reseed.
 - The health tests catch broken sources, not predictable ones; nothing
   estimates entropy.
 - The jitter limit of half the samples is our own choice, and it is
@@ -200,12 +145,7 @@ BLAKE2s against RFC 7693 and Python's `hashlib` around the block size, and
 the generator's first two requests after a fixed seed against OpenSSL's
 ChaCha20; property tests check that hashing in pieces matches hashing the
 whole, that generators seeded alike agree and any change of seed changes
-the output, and that successive requests do not repeat. Tests with a
-number of their own in place of the host's check that two machines from
-one snapshot give different numbers and that without a new number they
-would not, that a number that stays seeds nothing, and that CPUs that
-notice a new one at once seed once and all follow. The boot test
-`sdk-machine` takes one snapshot up twice. Every boot test
+the output, and that successive requests do not repeat. Every boot test
 checks the `Random:` line. On CPUs that have `RDSEED` and `RDRAND`, both
 must pass. Timing jitter must pass under TCG, where the counter always
 varies enough. Under KVM it may fail, provided the line says so, because

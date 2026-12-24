@@ -94,10 +94,6 @@ struct State {
     interrupts: u64,
     /// Its `blk_size`, 512 if 0.
     blk_size: u32,
-    /// Its serial number, 20 bytes; empty when it gives none.
-    serial: Vec<u8>,
-    /// Whether it leaves its requests waiting.
-    asleep: bool,
 }
 
 /// The device's BAR: the common configuration, the device configuration
@@ -186,15 +182,6 @@ impl Device {
                 chain.push((0, 0, false));
                 chain.push((status_addr, 1, true));
             }
-            if kind == 8 && !s.serial.is_empty() {
-                let (addr, len, writes) = chain[1];
-                assert!(chain.len() == 3 && writes && len == 20, "the spec's buffer for it");
-                fake_memory_write(addr, &s.serial);
-                written = len;
-                chain.clear();
-                chain.push((0, 0, false));
-                chain.push((status_addr, 1, true));
-            }
             for &(addr, len, writes) in &chain[1..chain.len() - 1] {
                 let len = len as usize;
                 if offset + len > s.disk.len() {
@@ -216,7 +203,7 @@ impl Device {
             }
             if kind == 4 {
                 s.flushes += 1;
-            } else if !matches!(kind, 0 | 1 | 8 | 11) || (kind == 8 && s.serial.is_empty()) {
+            } else if kind != 0 && kind != 1 && kind != 11 {
                 status = 2;
             }
             fake_memory_write(status_addr, &[status]);
@@ -299,9 +286,7 @@ impl Registers for Device {
             0x3000 => {
                 assert!(s.enabled && s.status & status::DRIVER_OK != 0, "notified before ready");
                 s.doorbells += 1;
-                if !s.asleep {
-                    Device::serve(&mut s);
-                }
+                Device::serve(&mut s);
             }
             _ => {}
         }
@@ -466,40 +451,6 @@ fn reads_and_writes_sectors_zero_copy() {
 }
 
 #[test]
-fn a_device_gives_its_serial_number_or_none() {
-    let (device, mut blk) = setup(FEATURES);
-    let serial = *b"dukovo-setup\0\0\0\0\0\0\0\0";
-    device.state.lock().unwrap().serial = serial.to_vec();
-    assert_eq!(blk.serial(&mut |_| panic!("answered at once")), Some(serial));
-    // The requests after it have the queue to themselves.
-    let buffer = Dma::fake(4096);
-    let token = blk.submit(Op::Read, 0, &[(buffer.phys(), 512)]).unwrap();
-    assert_eq!(wait(&mut blk, token), Outcome::Done);
-
-    let (_, mut blk) = setup(FEATURES);
-    assert_eq!(blk.serial(&mut |_| panic!("answered at once")), None);
-}
-
-#[test]
-fn a_serial_number_that_comes_too_late_is_passed_over() {
-    let (device, mut blk) = setup(FEATURES);
-    device.state.lock().unwrap().asleep = true;
-    let mut waited = 0;
-    assert_eq!(blk.serial(&mut |us| waited += u64::from(us)), None);
-    assert_eq!(waited, 1_000_000, "one second and no more");
-    {
-        let mut s = device.state.lock().unwrap();
-        s.asleep = false;
-        s.serial = std::vec![b'x'; 20];
-        Device::serve(&mut s);
-    }
-    let buffer = Dma::fake(4096);
-    let token = blk.submit(Op::Read, 0, &[(buffer.phys(), 512)]).unwrap();
-    assert_eq!(wait(&mut blk, token), Outcome::Done, "the read's end, not the late answer's");
-    assert_eq!(blk.complete(), None);
-}
-
-#[test]
 fn discards_when_the_device_does() {
     let (_, mut blk) = setup(FEATURES);
     assert_eq!(blk.info().discard_sectors, 0);
@@ -540,7 +491,6 @@ fn refuses_requests_outside_the_disk_or_limits() {
     assert_eq!(blk.submit(Op::Read, 0, &[(p, 100)]), Err(Error::BadRequest));
     assert_eq!(blk.submit(Op::Read, 0, &[]), Err(Error::BadRequest));
     assert_eq!(blk.submit(Op::Flush, 0, &[(p, 512)]), Err(Error::BadRequest));
-    assert_eq!(blk.submit(Op::Serial, 0, &[(p, 512)]), Err(Error::BadRequest));
     let nine = [(p, 512u32); 9];
     assert_eq!(blk.submit(Op::Read, 0, &nine), Err(Error::BadRequest), "seg_max is 8");
     assert!(blk.complete().is_none());

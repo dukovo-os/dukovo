@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What differs between the counters that the three hosts packed.
+name: SDK why
+
+on:
+  push:
+    branches: [claude/project-thread-h8coh2]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  why:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sdk-counter-*
+          path: counters
+          run-id: 51490692072
+          github-token: ${{ github.token }}
+      - run: |
+          cat > why.py <<'END'
+          import hashlib, subprocess, sys, zipfile
+          names = {k: f"counters/sdk-counter-{k}/counter.dkv" for k in ("Linux", "macOS", "Windows")}
+          zips = {k: zipfile.ZipFile(p) for k, p in names.items()}
+          entries = {k: {i.filename: (i, z.read(i)) for i in z.infolist()} for k, z in zips.items()}
+          order = {k: [i.filename for i in z.infolist()] for k, z in zips.items()}
+          print("same order of entries:", order["Linux"] == order["macOS"] == order["Windows"])
+          allnames = sorted(set().union(*order.values()))
+          differ = []
+          for n in allnames:
+              h = {k: (hashlib.sha256(e[n][1]).hexdigest()[:12], len(e[n][1]), oct(e[n][0].external_attr >> 16)) if n in e else None for k, e in entries.items()}
+              if len(set(h.values())) > 1:
+                  differ.append(n); print("DIFF", n, h)
+          print(len(allnames), "entries,", len(differ), "differ")
+          for n in differ:
+              a = {k: e[n][1] for k, e in entries.items() if n in e}
+              if a["Linux"][:4] != b"\x7fELF":
+                  for k in ("macOS", "Windows"):
+                      la, lb = a["Linux"].decode("utf8", "replace").splitlines(), a[k].decode("utf8", "replace").splitlines()
+                      d = [(x, y) for x, y in zip(la, lb) if x != y]
+                      print(n, k, len(la), len(lb), "lines differ:", len(d))
+                      for x, y in d[:12]: print("  L", x[:200]); print("  "+k[0], y[:200])
+                  continue
+              for k, b in a.items(): open(f"{k}.elf", "wb").write(b)
+          def sections(k):
+              out = subprocess.run(["readelf", "-SW", f"{k}.elf"], capture_output=True, text=True).stdout
+              r = {}
+              for l in out.splitlines():
+                  l = l.replace("[ ", "[")
+                  p = l.split()
+                  if p and p[0].startswith("[") and p[0] != "[Nr]" and len(p) > 6 and p[1].startswith("."):
+                      r[p[1]] = (int(p[3], 16), int(p[4], 16), int(p[5], 16), p[2])
+              return r
+          S = {k: sections(k) for k in names}
+          D = {k: open(f"{k}.elf", "rb").read() for k in names}
+          print("--- sections")
+          for s in S["Linux"]:
+              row = []
+              for k in names:
+                  if s in S[k]:
+                      ad, off, size, ty = S[k][s]
+                      row.append((k[0], hex(ad), size, hashlib.sha256(D[k][off:off+size]).hexdigest()[:8] if ty != "NOBITS" else "-"))
+                  else: row.append((k[0], None))
+              print(s, row)
+          import re
+          def strs(k): return set(re.findall(rb"[\x20-\x7e]{8,}", D[k]))
+          T = {k: strs(k) for k in names}
+          for k in ("macOS", "Windows"):
+              print("--- strings only in Linux against", k)
+              for x in sorted(T["Linux"] - T[k])[:60]: print("  L", x[:220])
+              for x in sorted(T[k] - T["Linux"])[:60]: print("  "+k[0], x[:220])
+          def fdes(k):
+              out = subprocess.run(["readelf", "--debug-dump=frames", f"{k}.elf"], capture_output=True, text=True).stdout
+              r = []
+              for m in re.finditer(r"pc=([0-9a-f]+)\.\.([0-9a-f]+)", out):
+                  r.append((int(m[1], 16), int(m[2], 16) - int(m[1], 16)))
+              return sorted(r)
+          F = {k: fdes(k) for k in names}
+          for k in ("macOS", "Windows"):
+              a, b = [s for _, s in F["Linux"]], [s for _, s in F[k]]
+              first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+              print("--- functions", k, len(a), len(b), "first of another size:", first, "same sizes as a set:", sorted(a) == sorted(b))
+              from collections import Counter
+              ca, cb = Counter(a), Counter(b)
+              print("  sizes only in Linux", sorted((ca - cb).elements())[:80]); print("  sizes only there", sorted((cb - ca).elements())[:80])
+          sy = {k: subprocess.run(f"nm -S --defined-only {k}.elf | awk '{{print $2, $4}}' | sort | head -200000", shell=True, capture_output=True, text=True).stdout for k in names}
+          print("symbols:", {k: len(v.splitlines()) for k, v in sy.items()})
+          for k in ("macOS", "Windows"):
+              a, b = set(sy["Linux"].splitlines()), set(sy[k].splitlines())
+              for x in sorted(a - b)[:40]: print("  L", x[:200])
+              for x in sorted(b - a)[:40]: print("  "+k[0], x[:200])
+          END
+          python3 why.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-why
+          path: counters
