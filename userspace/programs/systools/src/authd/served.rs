@@ -12,13 +12,15 @@
 //! has something, and fails the calls that the last one took with it if it
 //! did not end in peace.
 //!
-//! An authd that is started again makes new folders. A server of the last
-//! one's goes on for the views that have it, and ends with the last of them.
+//! An authd that is started again makes new folders, for the views that are
+//! built from then on. The last one's server of `/network` goes on for the
+//! views that have it and ends with them, without the person's keyring. That
+//! of `/phones` ends, so that its phones can be given again.
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::io::{self, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitStatus;
@@ -35,6 +37,7 @@ use super::{Authd, Files, guest};
 use crate::sys::SYS;
 use crate::{signin, util};
 
+mod asked;
 mod connection;
 mod phones;
 
@@ -49,6 +52,9 @@ const REST_MAX: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct ServedFolders {
     of: BTreeMap<(u32, Folder), Served>,
+    /// The readers of SSH keys that run, by their processes, each with its
+    /// person's account.
+    readers: BTreeMap<i32, u32>,
     pub(super) phones: phones::Phones,
 }
 
@@ -74,6 +80,11 @@ struct Server {
     link: UnixStream,
     /// Until when it has to have ended, once it was told to.
     ends: Option<Instant>,
+    /// Whether what it says is listened to, and the part of a question that
+    /// came with the descriptor of it.
+    is_heard: bool,
+    heard: Vec<u8>,
+    given: Vec<OwnedFd>,
 }
 
 /// What of a folder authd waits on.
@@ -83,12 +94,51 @@ pub(super) enum Waits {
     Connection,
     /// A program that connects to its socket.
     Socket,
+    /// A question of its server's.
+    Link,
+}
+
+/// Whom a server runs as.
+struct Account {
+    names: u32,
+    user: User,
+    groups: Vec<u32>,
+    domain: Option<u32>,
+}
+
+impl Account {
+    fn whom(&self) -> signin::served::Whom<'_> {
+        signin::served::Whom {
+            names: self.names,
+            user: &self.user,
+            groups: &self.groups,
+            domain: self.domain,
+        }
+    }
 }
 
 impl Server {
+    /// The server of `folder` that is `process`, started `now`, with authd's
+    /// end of its link.
+    fn new(process: i32, link: UnixStream, folder: Folder, now: Instant) -> Server {
+        Server {
+            process,
+            started: now,
+            link,
+            ends: None,
+            is_heard: folder == Folder::Network,
+            heard: Vec::new(),
+            given: Vec::new(),
+        }
+    }
+
     /// Tells it `what`. One that does not take it is of no use.
     fn tell(&self, what: &Told) {
-        if lines::write(&mut &self.link, what).is_err() {
+        let mut line = Vec::new();
+        let told = lines::write(&mut line, what).and_then(|()| (&self.link).write_all(&line));
+        // It can hold a password.
+        accounts::wipe(&mut line);
+        if told.is_err() {
             self.kill();
         }
     }
@@ -190,14 +240,16 @@ impl ServedFolders {
     /// What authd waits on now, in order. While a folder rests its calls
     /// are taken all the same, to fail them.
     pub(super) fn waiting(&self) -> Vec<((u32, Folder), Waits, BorrowedFd<'_>)> {
-        let idle = self.of.iter().filter(|(_, served)| served.server.is_none());
-        idle.flat_map(|(&which, served)| {
+        let all = self.of.iter().flat_map(|(&which, served)| {
+            if let Some(server) = &served.server {
+                let link = server.is_heard.then(|| (which, Waits::Link, server.link.as_fd()));
+                return [link, None];
+            }
             let listener = served.listener.as_ref().filter(|_| served.rest.is_none());
             let socket = listener.map(|listener| (which, Waits::Socket, listener.as_fd()));
             [Some((which, Waits::Connection, served.connection.as_fd())), socket]
-        })
-        .flatten()
-        .collect()
+        });
+        all.flatten().collect()
     }
 }
 
@@ -235,8 +287,11 @@ impl Authd {
         users.iter().for_each(|user| self.open_served_folders(user));
     }
 
-    /// Something came for the folder `which` while it has no server.
+    /// Something came that authd waited on for the folder `which`.
     pub(super) fn served_folder_asked(&mut self, which: (u32, Folder), waits: Waits, now: Instant) {
+        if waits == Waits::Link {
+            return self.network_server_asked(which.0);
+        }
         let Some(served) = self.served.of.get_mut(&which) else { return };
         if waits == Waits::Connection && served.rests(now) {
             if let Err(err) = connection::fail_waiting(&served.connection) {
@@ -257,7 +312,7 @@ impl Authd {
             Ok((process, link)) => {
                 eprintln!("authd: started the server of {path} for {person}, process {process}");
                 served.servers += 1;
-                served.server = Some(Server { process, started: now, link, ends: None });
+                served.server = Some(Server::new(process, link, which.1, now));
             }
             Err(why) => {
                 eprintln!("authd: {path} has no server for {person}: {why}");
@@ -268,25 +323,28 @@ impl Authd {
         }
     }
 
-    fn started_server(&mut self, which: (u32, Folder)) -> Result<(i32, UnixStream), String> {
-        let (uid, folder) = which;
-        let served = self.served.of.get(&which).ok_or("the folder is gone")?;
-        let listener = served.listener.as_ref().ok_or("it has no socket")?;
+    /// Whom a server of the account `uid` runs as.
+    fn server_account(&mut self, uid: u32) -> Result<Account, String> {
         let names = self.names.ok_or("authd holds no names capability")?;
         let files = Files::read()?;
         let user = files.users.entries().find(|user| user.uid == uid);
         let user = user.ok_or_else(|| format!("user {uid} has no account"))?;
         let domain = self.people.of(user);
+        Ok(Account { names, user: user.clone(), groups: guest::other_groups(&files, user), domain })
+    }
+
+    fn started_server(&mut self, which: (u32, Folder)) -> Result<(i32, UnixStream), String> {
+        let (uid, folder) = which;
+        let account = self.server_account(uid)?;
+        let served = self.served.of.get(&which).ok_or("the folder is gone")?;
+        let listener = served.listener.as_ref().ok_or("it has no socket")?;
         let failed = |err: io::Error| util::strip_os_error(&err);
         let (link, theirs) = UnixStream::pair().map_err(failed)?;
         // A server that does not read what it is told holds authd up at
         // nothing.
         link.set_nonblocking(true).map_err(failed)?;
         let process = signin::served::start(&signin::served::Start {
-            names,
-            user,
-            groups: &guest::other_groups(&files, user),
-            domain,
+            whom: account.whom(),
             folder,
             before: served.servers,
             connection: served.connection.as_fd(),
@@ -299,6 +357,12 @@ impl Authd {
 
     /// Whether the process that ended was a server of authd's.
     pub(super) fn server_ended(&mut self, process: i32, ended: ExitStatus, now: Instant) -> bool {
+        if let Some(uid) = self.served.readers.remove(&process) {
+            if !ended.success() {
+                eprintln!("authd: the reader of the SSH keys of user {uid} ended: {ended}");
+            }
+            return true;
+        }
         let is_it = |served: &Served| served.server.as_ref().is_some_and(|s| s.process == process);
         let Some((&which, served)) = self.served.of.iter_mut().find(|(_, served)| is_it(served))
         else {

@@ -434,6 +434,12 @@ on it at every boot. Each folder is named for what it holds:
 :< the kernel's view of the hardware and its settings (*radix-sysfs*(5))
 |  _/volumes_
 :< a tmpfs: disks, USB sticks and SD cards, one directory each
+|  _/network_
+:< in a person's sessions, the folders of other computers that they
+   connected to (*remote-files*(8)): each person has their own
+|  _/phones_
+:< in a person's sessions, their phones and cameras that are plugged in
+   (*phone-files*(8))
 
 Unix's names for these are symbolic links in the root, for Unix
 programs, scripts and people: _/bin_ and _/sbin_ lead to

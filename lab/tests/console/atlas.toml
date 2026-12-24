@@ -121,6 +121,12 @@ run = "rm -rf /users/lab/lab-atlas"
 run = "sh -c 'echo \"$(ls /phones | wc -l) phones\"; ps -C phone-files -o user=,comm='"
 expect = ["0 phones", "lab", "phone-files"]
 
+# /network, whose server starts in the same way. No computer was connected to:
+# what one shows is the boot test's, atlas-network.
+[[step]]
+run = "sh -c 'echo \"$(ls /network | wc -l) places\"; ps -C remote-files -o user=,comm='"
+expect = ["0 places", "lab", "remote-files"]
+
 # Off again: the next start is the text console's.
 [[step]]
 run = "sh /users/lab/graphical-sign-in.sh off"

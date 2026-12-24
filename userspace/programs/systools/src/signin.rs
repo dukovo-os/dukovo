@@ -1462,7 +1462,7 @@ struct Late {
     places: Vec<(String, &'static str)>,
     beside: Option<u64>,
     folder: Option<String>,
-    serves: Option<file_work::served::Folder>,
+    serves: Option<served::Serves>,
 }
 
 /// A program to start as a person.
@@ -1569,8 +1569,8 @@ fn launch_then(
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given
-    } else if let Some(folder) = late.serves {
-        served::build_view([root, stamped, view, scratch], folder, &user.home)
+    } else if let Some(serves) = late.serves {
+        served::build_view([root, stamped, view, scratch], serves, &user.home)
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given
