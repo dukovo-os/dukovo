@@ -21,7 +21,8 @@ use dukui_render::kept::{FOLDER, KEEP, Kept, Kind, PICTURES, VARIANTS};
 use dukui_render::picture::Picture;
 pub use dukui_render::picture::{Differs, Place};
 
-use crate::previews::{End, Program, SILENT_MOST, Stop};
+use crate::Folder;
+use crate::previews::{self, End, Program, SILENT_MOST, Stop};
 
 /// More pictures than any app has.
 const PICTURES_MOST: usize = 10_000;
@@ -204,11 +205,13 @@ impl Pictures {
         stop: &Stop,
     ) -> io::Result<Option<Looked>> {
         self.forget_of(Kind::Pictures)?;
+        let folder = Folder::new("dukovo-pictures")?;
         let mut variables = self.variables();
         variables.push((PICTURES, KEEP.into()));
+        variables.extend(previews::temporary_in(folder.path()));
         let mut whole = true;
-        for (program, previews) in programs {
-            let golden = previews.iter().filter(|one| one.golden).map(|one| one.test.as_str());
+        for (program, listed) in programs {
+            let golden = listed.iter().filter(|one| one.golden).map(|one| one.test.as_str());
             let words: Vec<&str> = ["--exact"].into_iter().chain(golden).collect();
             // Without a name, every test would run.
             if words.len() == 1 {
@@ -235,8 +238,12 @@ impl Difference {
         let folder = self.before.parent().unwrap_or(Path::new(""));
         fs::create_dir_all(folder)?;
         let part = self.before.with_extension("png.part");
-        fs::copy(&self.now, &part)?;
-        fs::rename(&part, &self.before)?;
+        let taken = fs::copy(&self.now, &part).and_then(|_| fs::rename(&part, &self.before));
+        if taken.is_err() {
+            // The project is left as it was. The first error says why.
+            let _ = fs::remove_file(&part);
+        }
+        taken?;
         self.leave()
     }
 

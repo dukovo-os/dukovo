@@ -35,6 +35,10 @@ const SAVES_MOST: Duration = Duration::from_secs(2);
 /// How long the next one has to do it again: a hundred times what the
 /// longest recordings take.
 const PLAYS_MOST: Duration = Duration::from_secs(20);
+/// How long the last one has to end, more than it needs to be killed. Another
+/// program that it started may hold its pipe, by which its end is heard, for
+/// as long as that one runs.
+const LEAVES_MOST: Duration = Duration::from_secs(4);
 /// How much of what the person does waits for the next program.
 const HELD_MOST: usize = 1000;
 
@@ -302,20 +306,26 @@ impl<S: Starts> Screen<S> {
     pub fn show(&mut self, which: Which, anew: bool, now: Instant) {
         let same = |front: &Side<S::Runs>| front.which.test == which.test;
         let goes_on = !anew && self.front.as_ref().is_some_and(same);
+        // It is written down once: a second time would be into the file that
+        // the next program reads.
+        let is_saving = |next: &&Next<S::Runs>| next.step == Step::Saves;
+        let saves = self.next.as_ref().filter(is_saving).and_then(|next| next.until);
         self.keeps = None;
         if !goes_on {
             self.held.clear();
         }
         self.begin(which, goes_on);
         let Some(next) = &mut self.next else { return };
-        let Some(front) = self.front.as_ref().filter(|_| goes_on) else { return self.leave() };
+        let Some(front) = self.front.as_ref().filter(|_| goes_on) else { return self.leave(now) };
         if self.recorded {
             self.play(now);
+        } else if saves.is_some() {
+            (next.step, next.until) = (Step::Saves, saves);
         } else if front.runs.is_some() {
             front.tell(Tell::Save(self.starts.recording()));
             (next.step, next.until) = (Step::Saves, Some(now + SAVES_MOST));
         } else {
-            self.leave();
+            self.leave(now);
         }
     }
 
@@ -359,9 +369,9 @@ impl<S: Starts> Screen<S> {
 
     /// Has the program that shows end. The next one shows itself once it
     /// has, or at once if it takes nothing from it.
-    fn leave(&mut self) {
+    fn leave(&mut self, now: Instant) {
         let Some(next) = &mut self.next else { return };
-        (next.step, next.until) = (Step::Leaves, None);
+        (next.step, next.until) = (Step::Leaves, Some(now + LEAVES_MOST));
         let waits = self.front.as_mut().is_some_and(|front| {
             front.runs = None;
             next.goes_on && !front.ended
@@ -381,24 +391,24 @@ impl<S: Starts> Screen<S> {
         });
         // There is room for its first picture.
         next.side.tell(Tell::Painted);
-        next.step = Step::Opens;
+        (next.step, next.until) = (Step::Opens, None);
     }
 
     /// Has the next program begin as the app does, since what was done is
     /// `lost`.
-    fn forget(&mut self, lost: Lost) {
+    fn forget(&mut self, lost: Lost, now: Instant) {
         self.recorded = false;
         self.keeps = Some(Kept::Nothing(lost));
-        self.leave();
+        self.leave(now);
     }
 
     /// Starts the next program again, which cannot do what was done.
-    fn begin_again(&mut self, lost: Lost) {
+    fn begin_again(&mut self, lost: Lost, now: Instant) {
         let Some(Next { side: Side { which, .. }, goes_on, .. }) = self.next.take() else {
             return;
         };
         self.begin(which, goes_on);
-        self.forget(lost);
+        self.forget(lost, now);
     }
 
     /// The next program has a picture, and is the one that shows.
@@ -423,7 +433,7 @@ impl<S: Starts> Screen<S> {
     /// be done for it.
     pub fn hear(&mut self, number: u64, heard: Heard, now: Instant) -> Option<Errand> {
         if self.next.as_ref().is_some_and(|next| next.side.number == number) {
-            self.hear_next(heard)
+            self.hear_next(heard, now)
         } else if self.number() == Some(number) {
             self.hear_front(heard, now)
         } else {
@@ -486,7 +496,7 @@ impl<S: Starts> Screen<S> {
                 self.play(now);
             }
             Heard::Said(Say::NotSaved(why)) if step == Some(Step::Saves) => {
-                self.forget(Lost::NotSaved(cut(&why)));
+                self.forget(Lost::NotSaved(cut(&why)), now);
             }
             // The app of the next build takes the place of this one.
             Heard::Said(Say::Past { file, step }) => {
@@ -504,7 +514,7 @@ impl<S: Starts> Screen<S> {
                 front.scene.question = None;
                 let by_itself = front.runs.take().is_some();
                 match step {
-                    Some(Step::Saves) => self.forget(Lost::Ended(ended)),
+                    Some(Step::Saves) => self.forget(Lost::Ended(ended), now),
                     Some(Step::Leaves) => self.open(),
                     Some(Step::Plays | Step::Opens) => {}
                     None if by_itself && ended.good => self.fail(Trouble::Closed),
@@ -516,7 +526,7 @@ impl<S: Starts> Screen<S> {
         None
     }
 
-    fn hear_next(&mut self, heard: Heard) -> Option<Errand> {
+    fn hear_next(&mut self, heard: Heard, now: Instant) -> Option<Errand> {
         let next = self.next.as_mut()?;
         match heard {
             Heard::Painted(painted) => {
@@ -538,11 +548,11 @@ impl<S: Starts> Screen<S> {
                     }
                     (_, differs) => differs.map(|after| Kept::Otherwise { after }),
                 };
-                self.leave();
+                self.leave(now);
             }
             Heard::Said(said) => return next.side.scene.hear(said),
             Heard::Ended(ended) if next.step == Step::Plays => {
-                self.begin_again(Lost::Ended(ended));
+                self.begin_again(Lost::Ended(ended), now);
             }
             // It showed nothing, however it ended.
             Heard::Ended(ended) => self.fail(Trouble::Ended(ended)),
@@ -566,9 +576,10 @@ impl<S: Starts> Screen<S> {
             return;
         }
         match next.step {
-            Step::Saves => self.forget(Lost::Hangs),
-            Step::Plays => self.begin_again(Lost::Endless),
-            Step::Leaves | Step::Opens => {}
+            Step::Saves => self.forget(Lost::Hangs, now),
+            Step::Plays => self.begin_again(Lost::Endless, now),
+            Step::Leaves => self.open(),
+            Step::Opens => {}
         }
     }
 

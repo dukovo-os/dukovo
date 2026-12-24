@@ -69,6 +69,7 @@ preview-is-largest = It is as large as it gets.
 preview-shows-whole = All of it shows.
 preview-is-real-size = It has its real size.
 preview-is-gone = There is no preview with this name any more.
+preview-compares = The pictures are being compared.
 
 preview-printed-title = What it printed
 preview-printed-nothing = It printed nothing.

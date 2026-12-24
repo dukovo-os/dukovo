@@ -19,6 +19,7 @@
 
 pub mod alive;
 mod files;
+mod folder;
 mod inputs;
 mod job;
 mod kept;
@@ -43,6 +44,7 @@ use app_build::cargo::{Cargo, Package};
 use app_build::kit::Kit;
 use serde::{Deserialize, Serialize};
 
+pub use folder::Folder;
 pub use job::in_a_group;
 pub use once::{Built, build_once};
 pub use opening::Opening;

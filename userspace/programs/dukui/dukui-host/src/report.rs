@@ -216,12 +216,23 @@ fn read<T: DeserializeOwned>(line: &str, begins: &str) -> Option<T> {
     serde_json::from_str(json.trim_end()).ok()
 }
 
+/// Whether `path` is modules and a function as Rust names them, of which
+/// some are as `r#type`.
+fn is_path_of_code(path: &str) -> bool {
+    let is_name = |name: &str| {
+        let letter = |one: char| one.is_alphanumeric() || one == '_' || one == '#';
+        !name.is_empty() && name.chars().all(letter)
+    };
+    path.split("::").all(is_name)
+}
+
 impl Listed {
     /// The preview that `line` of a test program's output names, if it names
-    /// one.
+    /// one. Its pictures' files are named with its test ([`stem`]), which is
+    /// to lead to no other folder.
     #[must_use]
     pub fn read(line: &str) -> Option<Listed> {
-        read(line, LISTED)
+        read(line, LISTED).filter(|listed: &Listed| is_path_of_code(&listed.test))
     }
 
     /// The line that names this preview.
@@ -254,6 +265,18 @@ mod tests {
         assert_eq!(Listed::read(&line), Some(listed()));
         assert_eq!(Listed::read("running 3 tests"), None);
         assert_eq!(Listed::read(&format!("{LISTED}{{}}")), None);
+    }
+
+    #[test]
+    fn a_preview_whose_pictures_would_be_in_another_folder_is_none() {
+        let read = |test: &str| {
+            let listed = Listed { test: format!("{test}{TEST}"), ..listed() };
+            Listed::read(&listed.line().unwrap()).is_some()
+        };
+        assert!(read("notes") && read("notes::r#type") && read("bücher::größe_2"));
+        for test in ["../notes", "/notes", "a::../b", "C:\\notes", "a:b", "a\nb", "a::", ""] {
+            assert!(!read(test), "{test}");
+        }
     }
 
     #[test]

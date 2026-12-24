@@ -18,10 +18,11 @@ use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use std::{fs, io, thread};
+use std::{io, thread};
 
 use dukui_host::report::{self, Ask, Listed, Seen, Told, Variant};
 
+use crate::Folder;
 use crate::job;
 
 /// How long a program may tell nothing while it shows previews. One that
@@ -32,12 +33,15 @@ pub(crate) const SILENT_MOST: Duration = Duration::from_secs(40);
 const PREVIEWS_MOST: usize = 10_000;
 /// How many of the last lines a program wrote are told when it ended.
 const WORDS_MOST: usize = 5;
-/// How many folders of one process are tried before there is no place for
-/// another.
-const FOLDERS_MOST: u32 = 1000;
 /// The variables that name the folder for what is temporary: Unix has the
 /// first, and Windows looks for the others in turn.
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
+
+/// The variables with which a program keeps in `folder` what is temporary:
+/// a preview that is ended leaves the home it was given.
+pub(crate) fn temporary_in(folder: &Path) -> impl Iterator<Item = (&'static str, OsString)> {
+    TEMP.into_iter().map(|name| (name, folder.into()))
+}
 
 /// A program of an app's for this computer, mostly a test program.
 #[derive(Clone, Debug)]
@@ -183,14 +187,14 @@ fn ask_within(
     stop: &Stop,
     seen: impl FnMut(&Listed, &Seen),
 ) -> io::Result<Option<Answers>> {
-    let folder = Folder::new()?;
+    let folder = Folder::new("dukovo-previews")?;
     let mut asking = Asking {
         program,
         previews,
         question,
         stop,
         silent_most,
-        folder: &folder.0,
+        folder: folder.path(),
         there: BTreeMap::new(),
         seen,
     };
@@ -396,8 +400,7 @@ impl Program {
 
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
     /// what they are to do, as [`Self::run`] does. What the program keeps for
-    /// a while goes to the folder `temp`, if there is one: a preview that is
-    /// ended leaves the home it was given.
+    /// a while goes to the folder `temp`, if there is one.
     fn previews(
         &self,
         mode: OsString,
@@ -409,9 +412,7 @@ impl Program {
     ) -> io::Result<End> {
         let words = [report::TEST, "--nocapture", "--test-threads", &threads.to_string()];
         let mut variables = vec![(report::MODE, mode)];
-        if let Some(temp) = temp {
-            variables.extend(TEMP.map(|name| (name, temp.into())));
-        }
+        variables.extend(temp.into_iter().flat_map(temporary_in));
         self.run(&words, &variables, silent_most, stop, heard)
     }
 
@@ -481,38 +482,6 @@ impl Program {
 /// How many threads show previews at a time.
 fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
-}
-
-/// A folder of an [`ask`]'s own, which goes with this.
-#[derive(Debug)]
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> io::Result<Folder> {
-        let mut number = 0;
-        loop {
-            let name = format!("dukovo-previews-{}-{number}", std::process::id());
-            let path = std::env::temp_dir().join(name);
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Folder(path)),
-                // It is another ask's, or was left by a process that had
-                // this one's number.
-                Err(error)
-                    if error.kind() == io::ErrorKind::AlreadyExists && number < FOLDERS_MOST =>
-                {
-                    number += 1;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        // What stays is in the folder for what is temporary.
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 #[cfg(test)]

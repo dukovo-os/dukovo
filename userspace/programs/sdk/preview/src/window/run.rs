@@ -329,6 +329,12 @@ impl<S: Starts + 'static> Window<S> {
                 let now = self.fitted().map(|fitted| fitted.zoom);
                 needs(now != Some(REAL_SIZE), t!("preview-is-real-size"))
             }
+            // The pictures that show are gone, and others come.
+            Does::Take(_) | Does::Leave(_) | Does::TakeAll | Does::TakeAllOfPreview
+                if self.session.golden().is_looking() =>
+            {
+                CommandState::unavailable(t!("preview-compares"))
+            }
             Does::TakeAll | Does::TakeAllOfPreview => {
                 needs(!self.names().is_empty(), t!("differences-none"))
             }

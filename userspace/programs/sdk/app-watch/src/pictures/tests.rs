@@ -7,6 +7,9 @@
 use super::*;
 use crate::testing::{Scratch, package_of};
 
+/// What a preview that does not open leaves of what it keeps for a while.
+const LEFT: &str = "app-watch-left-by-a-golden-preview";
+
 /// Previews that draw nothing and leave what one that differs leaves.
 mod stand_ins {
     use std::env;
@@ -41,7 +44,10 @@ mod stand_ins {
         #[test]
         fn dukui_preview() {
             super::leaves("breaks", 9);
-            assert!(std::env::var_os(super::PICTURES).is_none(), "it does not open");
+            if std::env::var_os(super::PICTURES).is_some() {
+                std::fs::write(std::env::temp_dir().join(super::super::LEFT), "").unwrap();
+                panic!("it does not open");
+            }
         }
     }
 }
@@ -118,6 +124,21 @@ fn a_picture_is_taken_or_left_and_is_gone_from_the_list() {
 }
 
 #[test]
+fn a_picture_that_cannot_be_written_leaves_the_project_as_it_was() {
+    let folder = Scratch::new("pictures-refused");
+    let pictures = Pictures::of(&package_of(&folder));
+    leave(&folder, Kind::Pictures, "notes", "editor", 2);
+    // A folder has the picture's name, so nothing can take its place.
+    folder.write("tests/pictures/editor.png/a", "");
+    let differing = pictures.differing().unwrap();
+    assert!(differing[0].take().is_err());
+    let here = fs::read_dir(folder.at("tests/pictures")).unwrap();
+    let names: Vec<_> = here.map(|one| one.unwrap().file_name()).collect();
+    assert_eq!(names, ["editor.png"]);
+    assert!(differing[0].now.is_file(), "it can be taken later");
+}
+
+#[test]
 fn a_picture_is_of_the_preview_and_the_variant_that_its_name_says() {
     let previews = [listed("notes"), listed("notes::light"), listed("editor::long_titles")];
     let of = |name: &str| {
@@ -168,6 +189,7 @@ fn a_program_is_asked_for_the_pictures_of_its_golden_previews_alone() {
     let looked = look(&[&[here("breaks")], &[here("editor")]]).unwrap();
     assert!(!looked.whole, "a preview that does not open was not compared");
     assert_eq!(names_of(&looked.differing), [("breaks", new()), ("editor", new())]);
+    assert!(!std::env::temp_dir().join(LEFT).exists(), "it went with the folder it was given");
     stop.stop();
     assert_eq!(look(&[&[here("editor")]]), None);
 }

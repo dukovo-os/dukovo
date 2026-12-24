@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use app_build::bundle::Bundle;
 use app_build::recorded::{self, RECORDING_MOST};
@@ -25,7 +26,14 @@ use super::Window;
 use super::command::PreviewCommand;
 use super::editor::Spot;
 use super::viewing::View;
+use crate::session::grid;
+use crate::session::scene::cut;
 use crate::session::screen::Starts;
+use crate::session::work::{AtWork, Work};
+
+/// How long a writing of many pictures that is stopped is waited for as the
+/// window closes. Its program is ended, and its folder is cleared away.
+const STOPS_MOST: Duration = Duration::from_secs(2);
 
 /// A picture on its way into a file.
 pub enum Picture {
@@ -33,6 +41,8 @@ pub enum Picture {
     Drawn(Image),
     /// The bytes of its PNG.
     Written(Arc<[u8]>),
+    /// The file it is in.
+    Kept(PathBuf),
 }
 
 impl Picture {
@@ -44,6 +54,7 @@ impl Picture {
                 Ok(bytes.into())
             }
             Picture::Written(bytes) => Ok(Arc::clone(bytes)),
+            Picture::Kept(file) => grid::read(file).map_err(|error| error.to_string()),
         }
     }
 }
@@ -68,8 +79,7 @@ impl<S: Starts + 'static> Window<S> {
             }
             View::Differences => {
                 let chosen = self.chosen_difference()?;
-                let bytes = fs::read(&chosen.now).ok()?;
-                Some((format!("{}.png", chosen.name), Picture::Written(bytes.into())))
+                Some((format!("{}.png", chosen.name), Picture::Kept(chosen.now.clone())))
             }
         }
     }
@@ -82,7 +92,11 @@ impl<S: Starts + 'static> Window<S> {
     }
 
     pub(super) fn save_into(&mut self, file: FileRef, cx: &mut Cx<Self>) {
-        let Some((_, picture)) = self.picture() else { return };
+        let Some((_, picture)) = self.picture() else {
+            // It went while its file was chosen.
+            cx.show_note(t!("preview-has-no-picture"));
+            return;
+        };
         let write = move || {
             let name = file.name();
             let written = match picture.bytes() {
@@ -119,13 +133,15 @@ impl<S: Starts + 'static> Window<S> {
             }
             programs.retain(|(_, listed)| !listed.is_empty());
         }
-        let stop = Stop::default();
-        // The one before, if it still writes, is not wanted any more.
-        self.writing = Writing(Some(stop.clone()));
+        let (stop, work) = self.writing.begin();
         cx.show_note(t!("files-writing"));
-        let write = move || match write_all(&programs, &folder, &stop) {
-            Ok(count) => Ok(t!("files-all-written", count = count, name = folder.name())),
-            Err(reason) => Err(t!("files-not-all-written", reason = reason)),
+        let write = move || {
+            let written = write_all(&programs, &folder, &stop);
+            drop(work);
+            match written {
+                Ok(count) => Ok(t!("files-all-written", count = count, name = folder.name())),
+                Err(reason) => Err(t!("files-not-all-written", reason = reason)),
+            }
         };
         cx.spawn_blocking(write, PreviewCommand::Done);
     }
@@ -153,16 +169,28 @@ impl<S: Starts + 'static> Window<S> {
     }
 }
 
-/// Ends the writing of many pictures when another takes its place, or the
-/// window closes.
+/// The writing of many pictures, which ends when another takes its place or
+/// the window closes.
 #[derive(Default)]
-pub struct Writing(Option<Stop>);
+pub struct Writing {
+    stop: Stop,
+    works: AtWork,
+}
+
+impl Writing {
+    /// Another begins, and the one before is not wanted any more. Gives what
+    /// ends it, and what says that it goes on.
+    fn begin(&mut self) -> (Stop, Work) {
+        self.stop.stop();
+        self.stop = Stop::default();
+        (self.stop.clone(), self.works.begin())
+    }
+}
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        if let Some(stop) = &self.0 {
-            stop.stop();
-        }
+        self.stop.stop();
+        self.works.wait(STOPS_MOST);
     }
 }
 
@@ -189,7 +217,8 @@ fn test_in(
 }
 
 /// Writes the pictures of `programs` into `folder`, each as it is made, and
-/// gives how many there are.
+/// gives how many there are. What could not be made is said once the others
+/// are written.
 fn write_all(
     programs: &[(Program, Vec<Listed>)],
     folder: &FileRef,
@@ -202,10 +231,22 @@ fn write_all(
         in_turn: false,
     };
     let (mut count, mut wrong) = (0, None);
+    // How many could not be made, and why the first was not.
+    let (mut failed, mut why) = (0, None);
     for (program, listed) in programs {
         let answered = previews::ask(program, listed, &question, stop, |listed, seen| {
-            let Some(picture) = seen.picture.as_ref().filter(|_| wrong.is_none()) else { return };
+            if wrong.is_some() {
+                return;
+            }
             let name = format!("{}-{}.png", stem(&listed.test), seen.variant);
+            let Some(picture) = &seen.picture else {
+                failed += 1;
+                why.get_or_insert_with(|| {
+                    let why = seen.failed.as_deref().unwrap_or("it gave no picture");
+                    format!("{name}: {}", cut(why))
+                });
+                return;
+            };
             match write(picture, folder, &name) {
                 Ok(()) => count += 1,
                 Err(reason) => {
@@ -218,16 +259,20 @@ fn write_all(
             return Err(reason);
         }
         if answered.map_err(|error| error.to_string())?.is_none() {
-            break;
+            return Err("others are written in their place".to_owned());
         }
     }
-    Ok(count)
+    match why {
+        None => Ok(count),
+        Some(why) if failed == 1 => Err(why),
+        Some(why) => Err(format!("{failed} could not be made, the first of them {why}")),
+    }
 }
 
 /// Writes the picture in the file `from` into `folder` under `name`, where
 /// it takes the place of one that is there.
 fn write(from: &Path, folder: &FileRef, name: &str) -> Result<(), String> {
-    let bytes = fs::read(from).map_err(|error| error.to_string())?;
+    let bytes = grid::read(from).map_err(|error| error.to_string())?;
     let written = RelativePath::new(name)
         .and_then(|path| folder.child_blocking(&path))
         .or_else(|_| folder.create_blocking(name))
@@ -235,7 +280,8 @@ fn write(from: &Path, folder: &FileRef, name: &str) -> Result<(), String> {
     written.map_err(|error| format!("{name}: {}", error.reason().in_english()))
 }
 
-/// Starts `dukovo preview` in `folder`, whose window is one of its own.
+/// Starts `dukovo preview` in `folder`, whose window is one of its own. It is
+/// given no terminal, which it may outlive: that it failed is said here.
 fn preview(dukovo: &Path, folder: &Path) -> Result<(), String> {
     if !folder.join("bundle.toml").is_file() {
         return Err("it has no bundle.toml, which every app has".to_owned());
@@ -245,7 +291,14 @@ fn preview(dukovo: &Path, folder: &Path) -> Result<(), String> {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     app_watch::in_a_group(&mut command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let waits = thread::Builder::new().name("another-app".into()).spawn(move || child.wait());
+    let folder = folder.to_owned();
+    let waits = move || {
+        if let Some(ended) = child.wait().ok().filter(|ended| !ended.success()) {
+            let folder = folder.display();
+            eprintln!("The window of {folder} failed ({ended}). `dukovo preview` there says why.");
+        }
+    };
+    let waits = thread::Builder::new().name("another-app".into()).spawn(waits);
     waits.map(drop).map_err(|error| error.to_string())
 }
 
@@ -309,6 +362,53 @@ mod tests {
         app.write("steps", &long);
         assert!(test_in(&app.0, "notes", &recording, 13).is_err());
         assert_eq!(fs::read_to_string(&main).unwrap(), written, "the project is as it was");
+    }
+
+    #[test]
+    fn pictures_that_cannot_be_made_are_said_and_a_writing_that_ends_too_soon_too() {
+        let folder = Folder::new("all");
+        let path = std::env::current_exe().unwrap();
+        let program = Program { path, project: folder.0.clone(), resources: None };
+        let listed = Listed {
+            test: format!("gone{}", dukui_host::report::TEST),
+            name: "Gone".into(),
+            file: "src/main.rs".into(),
+            line: 1,
+            golden: false,
+        };
+        let (programs, into) = ([(program, vec![listed])], FileRef::at(&folder.0));
+        let mut writing = Writing::default();
+        let (stop, _work) = writing.begin();
+        let why = write_all(&programs, &into, &stop).unwrap_err();
+        assert!(why.starts_with("9 could not be made, the first of them gone-"), "{why}");
+        writing.begin();
+        let why = write_all(&programs, &into, &stop).unwrap_err();
+        assert_eq!(why, "others are written in their place");
+    }
+
+    #[test]
+    fn a_window_that_closes_waits_for_the_pictures_that_it_stopped() {
+        let mut writing = Writing::default();
+        let (stop, work) = writing.begin();
+        let over = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(5));
+                over.store(true, std::sync::atomic::Ordering::Relaxed);
+                drop((stop, work));
+            });
+            drop(writing);
+            assert!(over.load(std::sync::atomic::Ordering::Relaxed));
+        });
+    }
+
+    #[test]
+    fn a_picture_that_is_kept_is_read_as_it_is_written_or_says_why_not() {
+        let folder = Folder::new("kept");
+        let file = folder.write("a.png", "a picture");
+        assert_eq!(&*Picture::Kept(file.clone()).bytes().unwrap(), b"a picture");
+        fs::remove_file(&file).unwrap();
+        assert!(Picture::Kept(file).bytes().is_err());
     }
 
     #[test]

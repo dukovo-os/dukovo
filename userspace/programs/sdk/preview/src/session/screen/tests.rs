@@ -291,8 +291,8 @@ fn a_program_that_hangs_is_given_up_after_a_while() {
     assert_eq!(rig.screen.step(), Some(Step::Saves));
     rig.screen.time(late);
     assert_eq!(rig.screen.step(), Some(Step::Leaves));
-    assert_eq!(rig.screen.wakes_at(), None);
     rig.ends(1, false);
+    assert_eq!(rig.screen.wakes_at(), None);
     rig.paints(2, 8);
     assert_eq!(rig.screen.kept(), Some(&Kept::Nothing(Lost::Hangs)));
 
@@ -304,6 +304,33 @@ fn a_program_that_hangs_is_given_up_after_a_while() {
     rig.ends(2, true);
     rig.paints(4, 9);
     assert_eq!(rig.screen.kept(), Some(&Kept::Nothing(Lost::Endless)));
+}
+
+#[test]
+fn a_program_whose_end_is_never_heard_is_not_waited_for_without_end() {
+    let mut rig = Rig::playing();
+    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
+    rig.asked();
+    let until = rig.screen.wakes_at().unwrap();
+    assert_eq!(until, rig.now + LEAVES_MOST);
+    rig.screen.time(until);
+    assert_eq!(rig.asked(), [told(2, Tell::TakeOver), told(2, Tell::Painted)]);
+    rig.paints(2, 8);
+    assert_eq!((rig.color(), rig.screen.wakes_at()), (8, None));
+}
+
+#[test]
+fn what_was_done_is_written_down_once_though_a_second_build_ends_meanwhile() {
+    let mut rig = Rig::showing();
+    rig.build("quick");
+    let until = rig.screen.wakes_at();
+    rig.asked();
+    rig.now += Duration::from_secs(1);
+    rig.build("quick");
+    assert_eq!(rig.asked(), [(2, Asked::Dropped), (3, started("quick", false))]);
+    assert_eq!(rig.screen.wakes_at(), until, "it has no more time for it");
+    rig.says(1, Say::Saved { steps: 9 });
+    assert_eq!(rig.asked(), [told(3, Tell::Play("steps".into())), shown(3)]);
 }
 
 #[test]
