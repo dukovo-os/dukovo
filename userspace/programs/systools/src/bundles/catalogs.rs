@@ -1544,7 +1544,8 @@ mod tests {
     /// `dir/site`, with the rollouts of `plans` signed too when `rolled`;
     /// its address and the root it starts from.
     fn catalog_with(dir: &Path, plans: Option<&mut Plans>) -> (String, Vec<u8>) {
-        use catalog_repo::keys::{KeyFile, Signers, from_minisign, minisign_key};
+        use bundle_feed::{tuf_key, tuf_signer};
+        use catalog_repo::keys::{KeyFile, Signers};
         let secret = dkv::minisign::SecretKey::generate(&[11u8; 40]).unwrap();
         let repo = catalog_repo::Repo::new(&dir.join("repository"));
         let roles = catalog_repo::ROLES.iter().map(|r| (*r).to_string()).collect();
@@ -1552,11 +1553,11 @@ mod tests {
             name: "publisher".into(),
             roles,
             yubikey: None,
-            key: minisign_key(&secret.public()),
+            key: tuf_key(&secret.public()),
         };
         key.write(&repo.keys_dir()).unwrap();
         let mut signers = Signers::default();
-        signers.add(from_minisign(&secret).unwrap());
+        signers.add(tuf_signer(&secret).unwrap());
         repo.sign_root(&signers, 365).unwrap();
         let files = [bundle_file(dir, "1.0.0"), bundle_file(dir, "1.1.0")];
         let changes = repo.changes(&files, &[], &[], None).unwrap();
@@ -1645,10 +1646,10 @@ mod tests {
     /// Signs the wheels in `dir/wheels` into the catalog of [`catalog_with`],
     /// less those of `remove`, and publishes it again.
     fn sign_wheels(dir: &Path, remove: &[String]) {
-        use catalog_repo::keys::{Signers, from_minisign};
+        use catalog_repo::keys::Signers;
         let secret = dkv::minisign::SecretKey::generate(&[11u8; 40]).unwrap();
         let mut signers = Signers::default();
-        signers.add(from_minisign(&secret).unwrap());
+        signers.add(bundle_feed::tuf_signer(&secret).unwrap());
         let repo = catalog_repo::Repo::new(&dir.join("repository"));
         let wheels = dir.join("wheels");
         let python =

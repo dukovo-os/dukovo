@@ -7447,7 +7447,7 @@ fi
 
 /// Makes a [`FEED_FILES`] disk, almanac 1.0.0's file, and what the host
 /// serves of almanac's feed (ADR 0390), in out/test/bundle-feed: `serve`,
-/// which QEMU runs; `feed`, the feed's repository, which `bundle feed`
+/// which QEMU runs; `feed`, the folder of the feed, which `bundle feed`
 /// signed with the build key twice, listing 1.0.0 and 1.1.0, and
 /// `site/almanac`, what it serves; and in `feeds`, what the test serves
 /// in its place: `old`, as the feed was signed the first time; `rebuilt`,
