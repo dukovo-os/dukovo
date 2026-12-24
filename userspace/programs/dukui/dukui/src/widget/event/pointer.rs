@@ -409,7 +409,8 @@ impl PointerEvent {
     #[must_use]
     pub fn to_platform(&self) -> Option<dukui_platform::PointerKind> {
         use dukui_platform::PointerKind as Platform;
-        let press = |pressed| Some(Platform::Button { button: self.button?.to_platform(), pressed });
+        let press =
+            |pressed| Some(Platform::Button { button: self.button?.to_platform(), pressed });
         match self.phase {
             PointerPhase::Enter => Some(Platform::Enter),
             PointerPhase::Move => Some(Platform::Move),

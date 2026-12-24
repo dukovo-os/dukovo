@@ -534,6 +534,11 @@ impl MenuArg {
         MenuArg(MenuInner::Method(source))
     }
 
+    /// A menu of `items`.
+    pub(crate) fn of(items: Rc<Vec<Spec>>) -> MenuArg {
+        MenuArg(MenuInner::Items(items))
+    }
+
     fn entries(&self) -> Entries {
         match &self.0 {
             MenuInner::Items(items) => Entries::Items(Rc::clone(items)),
@@ -781,7 +786,9 @@ impl AnyWidget for ButtonWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        let least = cx.token_size("control-size.button-width");
+        // A flat one is as wide as its words, as a bar's other commands are.
+        let button = cx.token_size("control-size.button-width");
+        let least = if self.kind.flat { 0.0 } else { button };
         if self.label.is_empty() {
             self.label = cx.env().text(&self.kind.label);
         }

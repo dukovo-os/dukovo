@@ -53,7 +53,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use access::{PIECE_MOST, WHOLE_MOST, as_read};
+pub use access::{AsRead, PIECE_MOST, WHOLE_MOST, as_read};
 pub use clipboard::{Clipboard, Content, Offer};
 pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};

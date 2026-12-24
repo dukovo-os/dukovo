@@ -2349,6 +2349,7 @@ dependencies = [
  "futures-core",
  "gif",
  "http",
+ "iana-time-zone",
  "icu_casemap",
  "icu_collator",
  "icu_datetime",

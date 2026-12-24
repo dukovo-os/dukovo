@@ -284,8 +284,12 @@ impl FileRef {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The path as it was last seen, without reading anything.
-    pub(crate) fn path(&self) -> PathBuf {
+    /// The path as it was last seen, without reading anything: for another
+    /// program that the app starts and that knows files by their paths. The
+    /// app itself keeps the `FileRef`, which follows the file when it is
+    /// moved.
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
         let at = self.state().at.clone();
         match at {
             At::Path(path) => path,

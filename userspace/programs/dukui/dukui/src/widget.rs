@@ -74,6 +74,8 @@ pub(crate) use value::value_command;
 pub use value::{Probe, value_command};
 
 pub use crate::controls::look::{Look, LookState};
+#[cfg(feature = "unstable-widget-api")]
+pub use crate::i18n::direction_of;
 pub use crate::window_tree::env::Direction;
 
 use crate::CommandState;

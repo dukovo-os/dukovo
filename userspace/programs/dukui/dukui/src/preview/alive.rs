@@ -37,6 +37,7 @@ use crate::launch::Request;
 use crate::permission::{PermissionKind, PermissionState};
 use crate::recording::{Played, Recording};
 use crate::rng::Rng;
+use crate::time::settings;
 use crate::window_tree::env::Direction;
 use crate::{DateTime, log};
 
@@ -55,6 +56,7 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
         return Ok(());
     }
     let stay = Stay::new(std::env::var_os(HOME).map(PathBuf::from))?;
+    settings::follow_computer();
     let stage = Stage::new(Dress::Dukovo, first.shown.look());
     let desk = stage.desk();
     let painting = serve::paint_into(&desk, named_fonts(), to)?;
