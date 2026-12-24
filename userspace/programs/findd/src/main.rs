@@ -15,6 +15,7 @@ use std::sync::Arc;
 use findd::inside::Plain;
 use findd::keeper::Times;
 use findd::power::Places;
+use findd::recent::recent;
 use findd::report::{report, report_faults};
 use findd::service::{Given, place, serve, socket};
 use findd::shared::Shared;
@@ -35,7 +36,9 @@ fn find() -> io::Result<()> {
         power: Places::default(),
         times: Times::default(),
     };
-    let shared = Shared::new(place(uid), given.rules(), Box::new(Plain), Box::new(Vec::new));
+    let docd = file_work::allow::socket(uid);
+    let recent = Box::new(move || recent(&docd));
+    let shared = Shared::new(place(uid), given.rules(), Box::new(Plain), recent);
     serve(&socket, &starter, &given, &Arc::new(shared))
 }
 

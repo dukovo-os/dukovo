@@ -12,6 +12,7 @@ pub mod inside;
 pub mod keeper;
 pub mod power;
 pub mod questions;
+pub mod recent;
 pub mod report;
 pub mod rules;
 pub mod service;
