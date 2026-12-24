@@ -9,7 +9,9 @@
 //! list's source from the one `list` makes: it describes a row as its
 //! cells, each the item the app described, and turns the rows' places into
 //! the items' (`rows.rs`). The list widget keeps the cell the keyboard is
-//! on (`keys.rs`), and a row lays its cells in equal columns (`cells.rs`).
+//! on (`keys.rs`), and a row lays its cells in equal columns (`cells.rs`),
+//! or stands as a column beside the next one where the items run down the
+//! view and the grid scrolls sideways (`sideways.rs`).
 //! When an item is selected and not the one under the pointer, read
 //! `source.rs`: a row never shows a selection, each cell does.
 
@@ -17,6 +19,9 @@ mod cells;
 mod columns;
 mod keys;
 mod rows;
+mod sideways;
+#[cfg(all(test, feature = "testing"))]
+mod sideways_tests;
 mod source;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
@@ -39,6 +44,7 @@ use source::Cells;
 
 pub(super) use columns::Across;
 pub use columns::{GridColumns, GridFlow};
+pub(super) use sideways::Sideways;
 
 /// How many cells a row holds until `.columns` says another number.
 const DEFAULT_COLUMNS: GridColumns = GridColumns::Count(4);
@@ -63,6 +69,12 @@ impl Shape {
     pub(super) fn across(&self, room: f64, tokens: &Resolved) -> Across {
         Across::of(self.columns, self.gap.px(tokens), room)
     }
+
+    /// Whether what a cell shows is laid out over the whole cell, as a name
+    /// beside its icon is, rather than in the middle of it.
+    fn cells_fill(&self) -> bool {
+        matches!(self.columns, GridColumns::Fill(_)) || self.flow == GridFlow::Down
+    }
 }
 
 /// What a grid adds to a list whose rows hold several items.
@@ -73,6 +85,10 @@ pub(crate) trait Grid {
     /// The items of `snapshot` in rows of `cells` cells; none when they
     /// are so already.
     fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot>;
+
+    /// Whether the rows of `snapshot` are columns side by side, each filled
+    /// down as far as the view is tall.
+    fn sideways(&self, snapshot: &Snapshot) -> bool;
 
     /// How many items the row `row` of `snapshot` holds.
     fn held(&self, snapshot: &Snapshot, row: usize) -> usize;

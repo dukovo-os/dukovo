@@ -91,6 +91,14 @@ impl Across {
         }
     }
 
+    /// As many cells `height` tall as fit in `room`, `gap` apart, for a
+    /// column that is filled down: at least one.
+    pub(in super::super) fn stacked(height: f64, gap: f64, room: f64) -> Across {
+        let step = (height + gap).max(LEAST);
+        let count = (((room.max(0.0) + gap + SLACK) / step) as usize).max(1);
+        Across { count, width: height, step, gap }
+    }
+
     /// Where the cell `cell` starts, from the first one's start.
     pub(in super::super) fn start(&self, cell: usize) -> f64 {
         self.step * cell as f64
@@ -159,6 +167,13 @@ mod tests {
             assert_eq!((across.count, across.width), (1, 80.0), "{columns:?}");
         }
         assert_eq!(Across::of(GridColumns::Spread(120.0), 5.0, 0.0).at(0.0), None);
+    }
+
+    #[test]
+    fn a_column_holds_the_cells_that_fit_whole_in_its_height() {
+        let stacked = |room: f64| Across::stacked(24.0, 6.0, room).count;
+        assert_eq!([84.0, 83.0, 0.0].map(stacked), [3, 2, 1]);
+        assert_eq!(Across::stacked(24.0, 6.0, 84.0).start(2), 60.0);
     }
 
     #[test]

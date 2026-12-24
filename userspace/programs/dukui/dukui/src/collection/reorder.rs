@@ -108,10 +108,11 @@ impl ListWidget {
     /// line drawn there.
     fn between_cells(&self, point: Point) -> Option<(Spot, Rect)> {
         let (snapshot, grid) = (self.snapshot.as_ref()?, self.source.grid()?);
-        let Some(Entry::Item(row)) = self.entry_at(point.y) else {
+        let at = self.read_from_start(point);
+        let Some(Entry::Item(row)) = self.entry_at(at.y) else {
             return self.drop_spot(point, false);
         };
-        let from_start = self.read_from_start(point).x - self.inset;
+        let from_start = at.x - self.inset;
         let between = (self.across.step - self.across.width).max(0.0);
         let nearest = ((from_start + between / 2.0) / self.across.step.max(1.0)).max(0.0) as usize;
         let cell = nearest.min(grid.held(snapshot, row).checked_sub(1)?);
@@ -152,7 +153,7 @@ impl ListWidget {
 
     /// The section the item `item` is in, in a list or a grid with
     /// sections.
-    fn section_of_item(&self, item: usize) -> Option<usize> {
+    pub(super) fn section_of_item(&self, item: usize) -> Option<usize> {
         let row = self.source.row_of(self.snapshot.as_ref()?, item)?;
         self.entries.section_of(row)
     }
@@ -168,7 +169,7 @@ impl ListWidget {
 
     /// The items of the section of `item`, or all of them where there are
     /// no sections.
-    fn items_beside(&self, item: usize) -> Range<usize> {
+    pub(super) fn items_beside(&self, item: usize) -> Range<usize> {
         let Some(snapshot) = &self.snapshot else { return 0..0 };
         let Some(section) = self.section_of_item(item) else {
             return 0..self.source.items(snapshot);

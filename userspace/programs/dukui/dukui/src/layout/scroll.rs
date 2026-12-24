@@ -422,18 +422,19 @@ impl AnyWidget for ScrollWidget {
             cx.relayout();
         }
         let mut delta = scroll.delta();
+        if cx.direction() == Direction::RightToLeft {
+            delta.x = -delta.x;
+        }
         match self.axes {
             Axes::Down => delta.x = 0.0,
-            // A wheel turns only down, and moves a scroll that runs across.
+            // A wheel turns only down, and moves a scroll that runs across
+            // on from where it starts, on whichever side that is.
             // The lists a following scroll holds side by side would hand it
             // the wheel at their ends, and it would run sideways.
             Axes::Across if delta.x == 0.0 && self.follow.is_some() => return Handled::No,
             Axes::Across if delta.x == 0.0 => delta = Vector::new(delta.y, 0.0),
             Axes::Across => delta.y = 0.0,
             Axes::Both => {}
-        }
-        if cx.direction() == Direction::RightToLeft {
-            delta.x = -delta.x;
         }
         if self.axes == Axes::Down {
             return self.scrolled_down(cx, scroll, delta.y);

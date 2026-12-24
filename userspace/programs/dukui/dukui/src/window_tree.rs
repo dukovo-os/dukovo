@@ -33,6 +33,7 @@
 pub(crate) mod access;
 mod adapter;
 mod columns;
+pub(crate) mod drawings;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
@@ -512,11 +513,23 @@ impl WindowTree {
         true
     }
 
+    /// Has the next paint draw everything anew, for a test of what is
+    /// drawn again as it was ([`drawings`]).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn mark_whole(&mut self) {
+        if let Some(root) = &mut self.root {
+            mark_each(root, Dirty { paint: true, ..Dirty::default() });
+        }
+    }
+
     /// Records the window, its ground and its widgets, into a scene at the
     /// window's device scale.
     pub(crate) fn paint(&mut self) -> Scene {
         self.motion.start_leaving(self.motion.now);
         self.motion.keep_held_flat();
+        if let Some(root) = &mut self.root {
+            drawings::forget_changed(root);
+        }
         let (scene, layers, lifting, over_rows) = self.paint_walk();
         let covered = lifting.covered();
         let (mut scene, layers, lifting, over_rows) = if covered.is_empty() {
@@ -590,6 +603,7 @@ impl WindowTree {
                 over: self.layered.then_some(&over),
                 motion: &self.motion,
                 over_frame: self.over_frame,
+                repeats: true,
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }
@@ -1731,15 +1745,20 @@ fn mark_path(root: &mut Retained, path: &[usize], dirty: Dirty) {
     }
 }
 
-/// Marks everything in `node`'s subtree to be done again.
 /// What of `modifiers` the node's subtree inherits (`Inherited::inside`).
 fn passes_down(modifiers: &Modifiers) -> (Option<Scheme>, bool, Option<ControlSize>) {
     (modifiers.scheme, modifiers.keep_direction, modifiers.control_size)
 }
 
+/// Marks everything in `node`'s subtree to be done again.
 fn mark_all(node: &mut Retained) {
-    node.dirty = Dirty::ALL;
-    node.children.iter_mut().for_each(mark_all);
+    mark_each(node, Dirty::ALL);
+}
+
+/// Marks each node of `node`'s subtree with `dirty`.
+fn mark_each(node: &mut Retained, dirty: Dirty) {
+    node.dirty.merge(dirty);
+    node.children.iter_mut().for_each(|child| mark_each(child, dirty));
 }
 
 /// Clears a bit of `node`'s subtree's dirty marks.

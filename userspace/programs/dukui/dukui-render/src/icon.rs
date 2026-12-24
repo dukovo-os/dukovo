@@ -36,7 +36,7 @@ use crate::color::{Color, ColorSpace};
 use crate::geometry::{Path, Point, Transform, Vector};
 use crate::gradient::Gradient;
 use crate::painter::{Paint, Painter};
-use crate::stroke::{Cap, Join, StrokeStyle};
+use crate::stroke::{Cap, Join, Outlines, StrokeStyle};
 
 /// Where the system's icon set is installed.
 pub const SYSTEM_ICONS: &str = "/system/resources/icons";
@@ -386,6 +386,8 @@ enum Fill {
 struct Stroke {
     style: StrokeStyle,
     paint: Paint,
+    /// The outlines of the shape in this style.
+    outlines: Outlines,
 }
 
 impl Group {
@@ -468,7 +470,7 @@ impl Shape {
 
     fn draw_stroke(&self, painter: &mut Painter<'_>) {
         if let Some(stroke) = &self.stroke {
-            painter.stroke(&self.path, stroke.paint.clone(), &stroke.style);
+            painter.stroke_kept(&self.path, &stroke.paint, &stroke.style, &stroke.outlines);
         }
     }
 }
@@ -522,7 +524,7 @@ impl Stroke {
             let dashes: Vec<f64> = dashes.iter().copied().map(f64::from).collect();
             style = style.dashes(&dashes).dash_offset(f64::from(source.dashoffset()));
         }
-        Ok(Stroke { style, paint })
+        Ok(Stroke { style, paint, outlines: Outlines::default() })
     }
 }
 

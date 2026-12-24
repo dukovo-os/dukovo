@@ -104,7 +104,8 @@ fn the_pointing_icons_are_marked_and_the_others_are_not() {
             "edit-undo",
             "folder-copy",
             "go-next",
-            "go-previous"
+            "go-previous",
+            "sidebar-pane"
         ]
     );
 }

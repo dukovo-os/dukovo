@@ -57,17 +57,27 @@ pub(crate) enum Step {
     End,
 }
 
-/// Where Alt+Up (`up`) or Alt+Down moves the items `moved`, which are in
-/// the list's order and lie in the sections `sections_of` says, among
-/// `count` items, `section` giving each section's items: one place past
-/// the first or the last of them, within their section unless `across`.
-/// None where they cannot move, as at the section's first or last place,
-/// or when they lie in two sections.
+/// Which way Alt and an arrow move items.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Way {
+    /// Toward the first item, or else toward the last.
+    pub(crate) back: bool,
+    /// How many places: one, or in a grid as many as a row of it holds.
+    pub(crate) by: usize,
+    /// Whether they may go on into another section.
+    pub(crate) across: bool,
+}
+
+/// Where Alt and an arrow move the items `moved`, which are in the list's
+/// order and lie in the sections `sections_of` says, among `count` items,
+/// `section` giving each section's items: as many places past the first or
+/// the last of them as the way says, or as many as there are, within their
+/// section unless they may leave it. None where they cannot move, as at the
+/// section's first or last place, or when they lie in two sections.
 pub(crate) fn step(
     moved: &[usize],
     count: usize,
-    up: bool,
-    across: bool,
+    Way { back, by, across }: Way,
     section_of: &dyn Fn(usize) -> Option<usize>,
     section: &dyn Fn(usize) -> Range<usize>,
 ) -> Option<Step> {
@@ -77,10 +87,11 @@ pub(crate) fn step(
         return None;
     }
     let within = home.map_or(0..count, section);
-    if up {
+    if back {
         if first > within.start {
-            // The rows go before the row above the first of them.
-            return Some(Step::Before(first - 1));
+            // The rows go before the row above the first of them, or as far
+            // back as there is one.
+            return Some(Step::Before(first.saturating_sub(by).max(within.start)));
         }
         // At the top of its section, a move across goes to the end of the
         // section above.
@@ -90,7 +101,7 @@ pub(crate) fn step(
     if last + 1 < within.end {
         // The rows go after the row below the last of them: before the one
         // after that, or to the end of the section or the list.
-        let after = last + 2;
+        let after = last + 1 + by;
         return Some(if after < within.end {
             Step::Before(after)
         } else {
@@ -123,7 +134,9 @@ mod tests {
 
     #[test]
     fn rows_move_one_place_up_or_down_in_a_list_without_sections() {
-        let step = |moved: &[usize], up| step(moved, 5, up, false, &unsectioned, &section);
+        let step = |moved: &[usize], back| {
+            step(moved, 5, Way { back, by: 1, across: false }, &unsectioned, &section)
+        };
         assert_eq!(step(&[2], true), Some(Step::Before(1)));
         assert_eq!(step(&[0], true), None, "the first row goes no higher");
         assert_eq!(step(&[1, 2], false), Some(Step::Before(4)));
@@ -132,8 +145,22 @@ mod tests {
     }
 
     #[test]
+    fn a_move_by_a_grid_s_row_goes_as_far_as_there_are_places() {
+        let step = |moved: &[usize], back| {
+            step(moved, 8, Way { back, by: 3, across: false }, &unsectioned, &section)
+        };
+        assert_eq!(step(&[4], true), Some(Step::Before(1)));
+        assert_eq!(step(&[2], true), Some(Step::Before(0)), "less than a row from the first");
+        assert_eq!(step(&[1, 2], false), Some(Step::Before(6)));
+        assert_eq!(step(&[4], false), Some(Step::End));
+        assert_eq!(step(&[7], false), None);
+    }
+
+    #[test]
     fn a_move_stops_at_its_section_s_first_and_last_place() {
-        let step = |moved: &[usize], up| step(moved, 6, up, false, &of, &section);
+        let step = |moved: &[usize], back| {
+            step(moved, 6, Way { back, by: 1, across: false }, &of, &section)
+        };
         assert_eq!(step(&[3], true), None);
         assert_eq!(step(&[1], false), Some(Step::EndOf(0)));
         assert_eq!(step(&[2], false), None);
@@ -142,7 +169,9 @@ mod tests {
 
     #[test]
     fn a_move_across_sections_goes_to_the_end_of_the_one_above_or_the_top_of_the_one_below() {
-        let step = |moved: &[usize], up| step(moved, 6, up, true, &of, &section);
+        let step = |moved: &[usize], back| {
+            step(moved, 6, Way { back, by: 1, across: true }, &of, &section)
+        };
         assert_eq!(step(&[3], true), Some(Step::EndOf(0)));
         assert_eq!(step(&[0], true), None, "nothing above the first section");
         assert_eq!(step(&[2], false), Some(Step::Before(3)));

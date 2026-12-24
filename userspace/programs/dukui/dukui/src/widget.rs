@@ -59,6 +59,7 @@ pub(crate) use cx::{Dirty, DraftEnd, Effect};
 )]
 pub(crate) use custom::Widget;
 pub use dukui_platform::Edge;
+pub(crate) use event::notch;
 pub use event::{
     Composition, Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture,
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase,
