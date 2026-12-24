@@ -5,7 +5,7 @@
 //! (`commands-not-recorded`, dukui-commands(5)).
 //!
 //! The files are written by the tests `#[derive(Commands)]` generates, so
-//! an app built before its first `cargo test` would offer AI clients and
+//! an app built before its first `dukovo test` would offer AI clients and
 //! scripts nothing, with no sign of why. Its Rust sources are the one other
 //! place that says it has commands.
 
@@ -43,8 +43,8 @@ pub(super) fn check(
         "commands-not-recorded",
         format!(
             "{source} derives `Commands` and {shown}/ has no file of them, so the bundle offers \
-             no command to scripts or AI clients. Run `cargo test` in the app's folder, which \
-             writes the files (`DUKUI_BLESS=1 cargo test` where `CI` is set), and build again."
+             no command to scripts or AI clients. Run `dukovo test` in the app's folder, which \
+             writes the files (`DUKUI_BLESS=1 dukovo test` where `CI` is set), and build again."
         ),
     ));
     Ok(true)

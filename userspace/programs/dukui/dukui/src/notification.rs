@@ -320,6 +320,13 @@ pub(crate) enum NotifyCall {
     Withdraw(NotificationKey),
 }
 
+/// Its name in a built program tells `dukovo` that the program posts
+/// notifications, which needs the permission to (`app_build::facts`).
+#[inline(never)]
+fn dukovo_posts_notifications() {
+    std::hint::black_box(());
+}
+
 macro_rules! calls {
     ($owner:ident, $bound:ident) => {
         impl<T: $bound> $owner<T> {
@@ -327,6 +334,7 @@ macro_rules! calls {
             /// component or model, as the person's own, and one with the
             /// key of an earlier notification replaces it.
             pub fn notify(&mut self, notification: Notification<T::Command>) {
+                dukovo_posts_notifications();
                 self.core.notices.push(NotifyCall::Post(Box::new(notification.notice)));
             }
 
