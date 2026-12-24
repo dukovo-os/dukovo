@@ -144,8 +144,15 @@ pub fn read(mut rest: &[u8], page: &mut Page) -> Result<Meta, Nothing> {
                     b"rdblquote" => put('”', group, page, &mut words),
                     b"bullet" => put('•', group, page, &mut words),
                     b"info" => group.into = Into::Info,
-                    b"title" if group.into == Into::Info => group.into = Into::Title,
-                    b"author" if group.into == Into::Info => group.into = Into::Author,
+                    // One said again takes the place of the first.
+                    b"title" if group.into == Into::Info => {
+                        words.title.clear();
+                        group.into = Into::Title;
+                    }
+                    b"author" if group.into == Into::Info => {
+                        words.author.clear();
+                        group.into = Into::Author;
+                    }
                     b"fonttbl" | b"colortbl" | b"stylesheet" | b"pict" | b"object" | b"header"
                     | b"footer" | b"footnote" | b"fldinst" | b"listtable" | b"operator"
                     | b"company" | b"subject" | b"keywords" => group.into = Into::Nowhere,

@@ -549,6 +549,10 @@ impl Reader for Members {
         } else {
             What::File
         };
+        // A link's bytes are its target, which the thing already has.
+        if matches!(what, What::Link(_)) {
+            self.open = Some(Box::new(io::empty()));
+        }
         Ok(Some(Thing {
             path: entry.path.clone(),
             unicode: entry.unicode,
