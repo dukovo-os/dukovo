@@ -19,6 +19,7 @@ acl = { path = "../acl" }
 dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
 # What a folder holds, the menus, the client of docd and files.json.
 file-kit = { path = "../file-kit" }
+file-types = { path = "../file-types" }
 # The words between the programs that work on files.
 file-work = { path = "../file-work" }
 # The libc crate with its Radix module, which ob patches in from the

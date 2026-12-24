@@ -47,8 +47,8 @@ pub struct Access {
     /// Whether an access list lets others at it whom its rights do not
     /// name.
     pub shared: bool,
-    /// Whether it came from the network and is a program or a script, which
-    /// nobody allowed to run yet.
+    /// Whether it came from elsewhere and is a program or a script, about
+    /// which somebody is asked before it first runs (ADR 1228).
     pub downloaded: bool,
 }
 

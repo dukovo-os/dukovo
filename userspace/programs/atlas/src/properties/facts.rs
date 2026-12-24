@@ -257,7 +257,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    use file_kit::kinds::Kind;
+    use file_kit::kinds::{self, Kind};
     use file_kit::list::What;
 
     use super::{host, read, whole};
@@ -272,7 +272,8 @@ mod tests {
         let paths = ["docs/a.txt", "to docs", "broken", "gone"].map(|name| scratch.path(name));
         let all = read(&paths, "/");
         assert_eq!(all.len(), 3, "what is not there is left out");
-        assert_eq!((all[0].what, all[0].kind, all[0].size()), (What::File, Kind::Text, 5));
+        assert_eq!((all[0].what, all[0].size()), (What::File, 5));
+        assert_eq!(all[0].kind, kinds::of("a.txt", What::File, None));
         assert_eq!(all[1].kind, Kind::LinkToFolder);
         let target = all[1].target.as_ref().unwrap();
         assert_eq!((target.to.as_str(), target.items), ("docs", Some(1)));

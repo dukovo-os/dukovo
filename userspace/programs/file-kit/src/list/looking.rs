@@ -13,6 +13,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use file_types::marks::{self, Origin};
 use file_work::plan::{Moment, Seen};
 use libc::mode_t;
 use sysapi::dir::{Dir, c_name};
@@ -27,11 +28,6 @@ use crate::names::{self, Name};
 pub(super) const HIDDEN: &str = ".hidden";
 /// The most bytes of it that are read.
 const HIDDEN_MAX: u64 = 1 << 20;
-
-/// The attribute with the address a file was downloaded from.
-const ORIGIN: &str = "user.xdg.origin.url";
-/// The one with the zone it came from, as Windows writes it.
-const ZONE: &str = "user.Zone.Identifier";
 
 /// A folder that is open, with its path.
 pub(super) struct At {
@@ -173,8 +169,6 @@ pub(super) fn access(at: &At, name: &str, what: What, facts: &Facts) -> Access {
         }
         None => what,
     };
-    let has = |attribute| at.dir.xattr_at(name, attribute).is_ok();
-    let runs = facts.mode & kinds::RUNS != 0;
     let acts = what == What::File && kinds::of(name, what, Some(facts)).is_run();
     Access {
         may: may(&path, what),
@@ -182,8 +176,14 @@ pub(super) fn access(at: &At, name: &str, what: What, facts: &Facts) -> Access {
             .dir
             .xattr_at(name, acl::ACCESS)
             .is_ok_and(|value| acl::Acl::from_value(&value).is_some_and(|acl| acl.has_named())),
-        downloaded: acts && !runs && (has(ORIGIN) || has(ZONE)),
+        downloaded: acts && origin(at, name).is_some_and(|origin| origin.asks_first()),
     }
+}
+
+/// Where the file `name` in `at` came from, if it has a mark of that.
+fn origin(at: &At, name: &str) -> Option<Origin> {
+    let mark = |attribute| at.dir.xattr_at(name, attribute).ok();
+    Origin::of_values(mark(marks::URL).as_deref(), mark(marks::ZONE).as_deref())
 }
 
 /// What the person may do with the `what` at `path`.
