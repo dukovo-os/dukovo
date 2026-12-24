@@ -91,8 +91,17 @@ fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// Alice signs in at her tile, and her window server's desktopd draws the
 /// desktop: her session's number and desktopd's process.
 pub(super) fn alice_has_a_desktop(vm: &mut Vm) -> Result<(u64, u64), String> {
+    has_a_desktop(vm, alice_in_front)
+}
+
+/// Has alice sign in as `signs_in` does, and waits for her desktop: the
+/// numbers of her session and of her desktopd's process.
+pub(super) fn has_a_desktop(
+    vm: &mut Vm,
+    signs_in: fn(&mut Vm) -> Result<u64, String>,
+) -> Result<(u64, u64), String> {
     let from = vm.cursor;
-    let alice = alice_in_front(vm)?;
+    let alice = signs_in(vm)?;
     let front = std::mem::replace(&mut vm.cursor, from);
     let (desktopd, _) = drawn(vm, None)?;
     vm.cursor = vm.cursor.max(front);

@@ -35,7 +35,9 @@ one of those is closed.
   moves the pointer to a place of the desktop, presses and releases
   buttons, turns a wheel and scrolls by distances as two fingers on a
   touchpad do. It also says what powers the machine and whether it
-  saves power, which the programs then hear. It is told of
+  saves power, which the programs then hear. It may ask how the screens'
+  frames came: how many were drawn, how many came late and how long the
+  longest took. It is told of
   each toplevel window by a number, with its app ID and title, of each
   window that closes and of the window that has the keyboard, each batch
   ending in `done`. The window server does the input through the calls a

@@ -190,8 +190,9 @@ impl Taskbar {
             .holds([content, badge(button.badge)])
             .width(fixed(long))
             .height(fixed(f64::from(laid.row.size)));
-        // An app with windows shows their previews in place of a tip.
-        if !button.open() {
+        // An app with windows shows their previews in place of a tip, where
+        // resting shows them.
+        if !button.open() || !desk.settings().previews.show {
             element = element.tooltip(tip(slot, desk.keys()));
         }
         // On the plate itself, not on the menu around it: a press that the

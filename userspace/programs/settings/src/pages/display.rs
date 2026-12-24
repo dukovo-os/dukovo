@@ -16,11 +16,10 @@
 
 use std::time::Duration;
 
-use dukui::Attributes;
-use dukui::Weight;
 use dukui::layout::{Point, Rect, Size};
 use dukui::prelude::*;
 use dukui::time::Time;
+use dukui::{Attributes, TextAlign, Weight};
 use serde_json::{Value, json};
 use settings_file::screens::{Area, ModeSet, Turn, kept};
 
@@ -30,6 +29,7 @@ use crate::change::Edit;
 use crate::host::{self, Screen};
 use crate::key::Key::{self, Desktop, Windows};
 use crate::look::title;
+use crate::numbers;
 use crate::rows::{Row, heading, own, slider};
 use crate::store::{Changes, Store, StoreCommand};
 
@@ -57,6 +57,10 @@ const NUMBER: f64 = 58.0;
 /// How long a scale stays as it is before it is written, so that a slider
 /// that is dragged does not rescale the desktop under the pointer.
 const REST: Duration = Duration::from_millis(200);
+
+/// How wide the note beside the pictures of the screens is, and the
+/// button under it.
+const NOTE: f64 = 200.0;
 
 /// What is left free around the pictures in their box, the most a point of
 /// the box is of the desktop's, and how near in the box an edge is put in
@@ -120,7 +124,8 @@ fn rows() -> Vec<Row> {
         heading(t!("your-screens")),
         own("screens", [SCREENS, LAYOUTS, MAIN], Screens::new)
             .words(t!("your-screens"))
-            .words(t!("screens-page-words")),
+            .words(t!("screens-page-words"))
+            .words(t!("numbers-words")),
         heading(t!("comfort")),
         own("brightness", [], Brightness::new).label(t!("brightness")).only_with(has_backlight),
         own("night-light", [NIGHT, FROM, TO], Night::new)
@@ -143,17 +148,9 @@ fn labeled<C: Commands>(label: Option<Text>, control: impl IntoElement<C>) -> El
         .align(Align::Center)
 }
 
-/// A slider beside the field of its number, which `unit` stands in.
-fn with_field<C: Commands>(
-    track: Element<C>,
-    field: impl IntoElement<C>,
-    unit: Text,
-) -> Element<C> {
-    let side = Element::empty().width(Length::Fixed(8.0));
-    let field = field
-        .into_element()
-        .description(t!("type-number"))
-        .overlay(row![text(unit), side].spacing(0.0), Anchor::End);
+/// A slider beside the field of its number.
+fn with_field<C: Commands>(track: Element<C>, field: impl IntoElement<C>) -> Element<C> {
+    let field = field.into_element().description(t!("type-number"));
     row![track.width(Length::Fill), field.width(Length::Fixed(NUMBER))]
         .spacing(10.0)
         .align(Align::Center)
@@ -264,6 +261,9 @@ pub(crate) enum ScreensCommand {
     Rested,
     Mode(String),
     Turn(String),
+    /// Have each screen show its number.
+    Identify,
+    Identified(Result<(), Text>),
 }
 
 impl Commands for ScreensCommand {
@@ -285,6 +285,8 @@ impl Commands for ScreensCommand {
             ScreensCommand::Rested => "display.rested",
             ScreensCommand::Mode(_) => "display.mode",
             ScreensCommand::Turn(_) => "display.turn",
+            ScreensCommand::Identify => "display.identify",
+            ScreensCommand::Identified(_) => "display.identified",
         }
     }
 
@@ -294,7 +296,8 @@ impl Commands for ScreensCommand {
             | ScreensCommand::Main(_)
             | ScreensCommand::Scale(_)
             | ScreensCommand::Mode(_)
-            | ScreensCommand::Turn(_) => Attributes::new(),
+            | ScreensCommand::Turn(_)
+            | ScreensCommand::Identify => Attributes::new(),
             _ => Attributes::new().internal(),
         }
     }
@@ -306,6 +309,7 @@ impl Commands for ScreensCommand {
             ScreensCommand::Scale(_) => Some(t!("size-of-everything")),
             ScreensCommand::Mode(_) => Some(t!("resolution")),
             ScreensCommand::Turn(_) => Some(t!("turned")),
+            ScreensCommand::Identify => Some(t!("show-numbers")),
             _ => None,
         }
     }
@@ -367,6 +371,8 @@ struct Screens {
     /// A scale that is not written yet: of which screen, in percent, and
     /// when it is.
     scaling: Option<(String, u32, DateTime)>,
+    /// Why the screens did not show their numbers when last asked.
+    unshown: Option<Text>,
 }
 
 /// How many inches a screen is across, as `15.6` or `27`.
@@ -435,6 +441,7 @@ impl Screens {
             picked: None,
             dragged: None,
             scaling: None,
+            unshown: None,
         }
     }
 
@@ -503,6 +510,34 @@ impl Screens {
         Board { cards: cards.collect() }.element()
     }
 
+    /// The note of how the pictures are moved, and under it the button
+    /// that has the screens show which is which.
+    fn beside(&self, placed: &[Placed]) -> Element<ScreensCommand> {
+        let note = text(t!("drag-screens")).caption().width(Length::Fixed(NOTE));
+        let mut beside = vec![note.into_element().key("how")];
+        if used(placed).len() > 1 {
+            let numbers =
+                button(ScreensCommand::Identify).id("show-numbers").width(Length::Fixed(NOTE));
+            beside.push(numbers.into_element().key("numbers"));
+        }
+        if let Some(why) = self.unshown.clone() {
+            let why = text(t!("numbers-failed", why = why)).caption().width(Length::Fixed(NOTE));
+            beside.push(why.into_element().key("unshown"));
+        }
+        col(beside).spacing(10.0)
+    }
+
+    /// Has each screen in use show the number its picture has.
+    fn identify(&self, cx: &mut Cx<Screens>) {
+        let placed = self.placed();
+        let numbered = placed.iter().zip(1..).filter(|(one, _)| one.used);
+        let numbers: Vec<(String, u32)> =
+            numbered.map(|(one, number)| (one.screen.key.clone(), number)).collect();
+        let socket = self.store.get().computer().window_server.clone();
+        let work = move || numbers::show(&socket, &numbers, numbers::PATIENCE);
+        cx.spawn_blocking(work, ScreensCommand::Identified);
+    }
+
     /// What is set of the screen `at`.
     fn settings(&self, placed: &[Placed], at: usize) -> Vec<Element<ScreensCommand>> {
         let one = &placed[at];
@@ -563,10 +598,10 @@ impl Screens {
             .id("scale");
         let field =
             number_field(share(percent), |value: f64| ScreensCommand::Scale(0).with_value(value))
-                .format(
-                    NumberFormat::percent().range(share(least)..=share(most)).step(share(step)),
-                );
-        with_field(track.into_element(), field, t!("unit-percent"))
+                .format(NumberFormat::percent().range(share(least)..=share(most)).step(share(step)))
+                .text_align(TextAlign::End)
+                .unit(t!("unit-percent"));
+        with_field(track.into_element(), field)
     }
 
     fn modes(one: &Placed, mode: host::Mode) -> Element<ScreensCommand> {
@@ -763,11 +798,10 @@ impl Component for Screens {
         };
         let pictures = self.pictures(&placed);
         // With one screen there is nothing to drag.
-        let how = (placed.len() > 1).then(|| {
-            let how = text(t!("drag-screens")).caption().width(Length::Fixed(200.0));
-            how.into_element().key("how")
-        });
-        let top = wrap(std::iter::once(pictures.key("pictures")).chain(how)).spacing(16.0);
+        let beside = (placed.len() > 1).then(|| self.beside(&placed).key("beside"));
+        let top = wrap(std::iter::once(pictures.key("pictures")).chain(beside)).spacing(16.0);
+        // The button ends where the pictures' box does.
+        let top = top.align(Align::End);
         let top = top.key("top");
         col(std::iter::once(top).chain(self.settings(&placed, at))).spacing(10.0)
     }
@@ -817,6 +851,15 @@ impl Component for Screens {
         let name = self.chosen().map(|(placed, at)| placed[at].screen.key.clone());
         match command {
             ScreensCommand::Found(found) => self.found(found, cx),
+            ScreensCommand::Identify => self.identify(cx),
+            ScreensCommand::Identified(shown) => {
+                let said = match &shown {
+                    Ok(()) => t!("numbers-shown"),
+                    Err(why) => t!("numbers-failed", why = why.clone()),
+                };
+                cx.announce(said);
+                self.unshown = shown.err();
+            }
             ScreensCommand::Heard(SystemEvent::Returned | SystemEvent::ScreensChanged) => {
                 self.ask(cx);
             }
@@ -973,8 +1016,10 @@ impl Component for Brightness {
             .said(said)
             .id("brightness");
         let field = number_field(percent, LightCommand::Set)
-            .format(NumberFormat::integer().range(1..=100).step(1));
-        let row = with_field(track.into_element(), field, t!("unit-percent"));
+            .format(NumberFormat::integer().range(1..=100).step(1))
+            .text_align(TextAlign::End)
+            .unit(t!("unit-percent"));
+        let row = with_field(track.into_element(), field);
         match trouble {
             Some(trouble) => col![row, trouble].spacing(Space::Tight),
             None => row,

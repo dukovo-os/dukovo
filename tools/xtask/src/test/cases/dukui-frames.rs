@@ -15,10 +15,11 @@
 //! - the keyboard minimizes the last window (Super+Down), and the window
 //!   server says it is suspended, so that it draws nothing;
 //! - after it has been hidden for more than 30 seconds, which leaves it
-//!   one buffer, a quick switch with the keyboard (Alt+Tab) hints the
-//!   hidden window at the Tab press, the window makes a spare buffer,
-//!   and the window shows again when Alt is let go: its first frame is
-//!   drawn into the spare and makes no buffer;
+//!   one buffer, a quick switch with the keyboard (Alt+Shift+Tab, as a
+//!   minimized window comes after all others) hints the hidden window at
+//!   the Tab press, the window makes a spare buffer, and the window shows
+//!   again when Alt is let go: its first frame is drawn into the spare and
+//!   makes no buffer;
 //! - each window says its timeline holds enough frames;
 //! - each window is closed with a line to its socket, and the script, the
 //!   desktop and the command at the console end after them.
@@ -57,7 +58,7 @@ $D/dukui-driver keys super+down >$L 2>&1
 heard 'hidden f9'
 sleep 32
 echo 'dukui-frames: switch' >$L
-$D/dukui-driver keys alt+tab >$L 2>&1
+$D/dukui-driver keys alt+shift+tab >$L 2>&1
 heard 'hinted f9'
 heard 'spare f9 made'
 heard 'visible f9'

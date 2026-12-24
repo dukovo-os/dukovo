@@ -4,7 +4,9 @@
 //! What a frame and the pointer meet of the panels: their pixels, where
 //! they hear the pointer, and when desktopd is to draw them.
 //!
-//! A panel shows on its own screen alone, with its popups right over it.
+//! A panel shows on its own screen alone. Its popups, the menus, lie over
+//! every panel there, so that a card that stands beside the taskbar does not
+//! cover a menu that opened after it.
 //! Only those of the layer `background` lie elsewhere: a menu of the
 //! desktop is over the windows, right under the panels of `top`, as a
 //! window that lies on the desktop would hide it.
@@ -93,11 +95,6 @@ impl Panel {
         self.shows_on(screen) && !self.unseen
     }
 
-    /// Whether its popups lie right over it, and not over the windows.
-    fn keeps_popups(&self) -> bool {
-        self.layer != Layer::Background
-    }
-
     /// What of `work` is for what opens from it, if it is a bar along an
     /// edge: one that keeps windows off, or slides away.
     fn leaves(&self, work: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
@@ -173,9 +170,9 @@ impl Panel {
     }
 
     /// Adds to `pieces` what it is drawn from on the screen `onto`, from
-    /// the front to the back: its popups if it keeps them, its small
-    /// pictures, which are of `copies`, its surfaces, and what shows blurred
-    /// behind them.
+    /// the front to the back: its small pictures, which are of `copies`, its
+    /// surfaces, and what shows blurred behind them. Its popups are not among
+    /// them ([`Surfaces::popup_pieces`]).
     ///
     /// # Errors
     ///
@@ -188,9 +185,6 @@ impl Panel {
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
         let corner = onto.place(self.at());
-        if self.keeps_popups() {
-            self.popup_pieces(renderer, onto, pieces);
-        }
         self.picture_pieces(copies, (corner, onto), pieces);
         self.own_pieces(renderer, onto, pieces);
         self.glass.pieces(renderer, corner, onto.zoom(), pieces)
@@ -256,37 +250,44 @@ impl Surfaces {
     }
 
     /// What of the panels of `layer` on `screen` hears the pointer at
-    /// `at`.
+    /// `at`, their popups aside.
     fn under(&self, layer: Layer, screen: &Output, at: Point<f64, Logical>) -> Option<Under> {
         self.shown(layer, screen).find_map(|panel| {
-            let (surface, at) = if panel.keeps_popups() {
-                panel.under(at)?
-            } else {
-                panel.hit(&panel.surface, Point::default(), at)?
-            };
+            let (surface, at) = panel.hit(&panel.surface, Point::default(), at)?;
             Some(Under::Panel { panel: panel.surface.clone(), surface, at })
         })
     }
 
-    /// What of the popups that lie over the windows, of panels that do not,
-    /// hears the pointer at `at`.
-    fn lifted_under(&self, screen: &Output, at: Point<f64, Logical>) -> Option<Under> {
-        self.shown(Layer::Background, screen).find_map(|panel| {
+    /// The panels on `screen` whose popups show, those in front first: all of
+    /// them, but where a window that fills the screen `covers` the layer
+    /// [`Layer::Panel`], not that one's.
+    fn with_popups(&self, screen: &Output, covers: bool) -> impl Iterator<Item = &Panel> {
+        let layers = [Layer::Top, Layer::Panel, Layer::Background].into_iter();
+        let layers = layers.filter(move |layer| !(covers && *layer == Layer::Panel));
+        layers.flat_map(|layer| self.shown(layer, screen))
+    }
+
+    /// The popup of a panel on `screen` that hears the pointer at `at`,
+    /// where a window `covers` the panels or none does.
+    fn popup_under(&self, screen: &Output, covers: bool, at: Point<f64, Logical>) -> Option<Under> {
+        self.with_popups(screen, covers).find_map(|panel| {
             let (surface, at) = panel.popup_under(at)?;
             Some(Under::Panel { panel: panel.surface.clone(), surface, at })
         })
     }
 
-    /// Adds to `pieces` the popups that lie over the windows, of panels
-    /// that show on `screen` and do not.
-    pub fn lifted_pieces(
+    /// Adds to `pieces` the popups of the panels on `screen`, where a window
+    /// `covers` the panels or none does.
+    pub fn popup_pieces(
         &self,
         renderer: &mut PixmanRenderer,
         (screen, onto): (&Output, Onto),
+        covers: bool,
         pieces: &mut Vec<Piece>,
     ) {
-        let shown = self.shown(Layer::Background, screen);
-        shown.for_each(|panel| panel.popup_pieces(renderer, onto, pieces));
+        for panel in self.with_popups(screen, covers) {
+            panel.popup_pieces(renderer, onto, pieces);
+        }
     }
 
     /// Adds to `pieces` what the panels of `layer` that show on `screen`
@@ -349,8 +350,8 @@ impl Shell {
             under => Some(under),
         };
         let in_front = panels
-            .under(Layer::Top, screen, at)
-            .or_else(|| panels.lifted_under(screen, at))
+            .popup_under(screen, over > 0, at)
+            .or_else(|| panels.under(Layer::Top, screen, at))
             .or_else(|| window(self.windows.under_among(self.windows.stacked().take(over), at)))
             .or_else(|| panels.under(Layer::Panel, screen, at));
         if in_front.is_some() || self.windows.views.scenes.lives(&screen.name()) {

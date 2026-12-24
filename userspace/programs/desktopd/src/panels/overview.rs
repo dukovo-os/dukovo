@@ -209,14 +209,17 @@ impl OverviewPanel {
             kind: Kind::Listed(place + 1, self.shown.contents().desktops.len(), chosen),
             press: OverviewCommand::Do(Input::Press(Thing::Desktop(place))),
         };
+        let desk = self.desk.get();
+        let name = desk.screen(self.screen).map_or("", |screen| &screen.name);
         let menu = menus::desktop(
-            self.screen,
+            (self.screen, name),
             position(place),
             position(self.shown.contents().desktops.len()),
             self.mirrored.load(Ordering::Relaxed),
+            desk.rules(),
         );
         let element = item(shown, at(whole.size, false, inside))
-            .context_menu(lines::menu(&self.desk.get(), menu, OverviewCommand::Act))
+            .context_menu(lines::menu(&desk, menu, OverviewCommand::Act))
             .id(Part::Desktop(place))
             .key(desktop.number);
         let ring = if self.highlighted() == place {
@@ -470,11 +473,15 @@ impl Component for OverviewPanel {
                 self.typed = Some(text.clone());
                 self.send(Input::Typed(text), cx);
             }
-            OverviewCommand::Act(line) => {
-                if let Some(Action::Row(_, act)) = line.action {
-                    self.send(Input::Do(act), cx);
+            OverviewCommand::Act(line) => match line.action {
+                Some(Action::Row(_, act)) => self.send(Input::Do(act), cx),
+                // The page opens under the overview, which goes first.
+                Some(action @ Action::Settings(_)) => {
+                    self.send(Input::Leave, cx);
+                    cx.send(&self.desk, DeskCommand::Do(action));
                 }
-            }
+                _ => {}
+            },
             OverviewCommand::Menu => self.menu(cx),
             OverviewCommand::Look => self.look(cx),
         }

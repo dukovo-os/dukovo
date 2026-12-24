@@ -36,7 +36,7 @@ pub mod layouts;
 mod shape;
 mod stack;
 mod stuck;
-pub use known::Known;
+pub use known::{Known, PutBack};
 pub mod resize;
 mod told;
 mod unseen;
@@ -45,6 +45,7 @@ pub mod work;
 pub mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
@@ -225,10 +226,13 @@ struct Came {
 /// A screen: its name and its area of the desktop.
 pub type Screen = (String, Rectangle<i32, Logical>);
 
-/// The screen of `screens` most of `area` is on; of those that share
-/// as much, the one furthest left.
-fn most_of(screens: &[Screen], area: Rectangle<i32, Logical>) -> Option<&Screen> {
-    let shared = |screen: &&Screen| {
+/// The screen of `screens`, each with its area of the desktop, most of
+/// `area` is on; of those that share as much, the one furthest left.
+fn most_of<T>(
+    screens: &[(T, Rectangle<i32, Logical>)],
+    area: Rectangle<i32, Logical>,
+) -> Option<&(T, Rectangle<i32, Logical>)> {
+    let shared = |screen: &&(T, Rectangle<i32, Logical>)| {
         let shared = screen.1.intersection(area).map_or(0, |shared| shared.size.w * shared.size.h);
         (shared, core::cmp::Reverse(screen.1.loc.x))
     };
@@ -353,6 +357,9 @@ pub struct Framed {
     /// Where it was before its screen's area changed, while it is
     /// where the change put it.
     came: Option<Came>,
+    /// Where it was before its screen's panels came where its title bar
+    /// was, while it is where it went out of their way ([`work`]).
+    aside: Option<work::Aside>,
     /// What the renderer knows the colour under the window's own
     /// pixels by: the black around a full-screen window whose program
     /// drew it smaller than its screen, or the line's colour under
@@ -719,17 +726,16 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
-        let edited = TitleBar::of(&self.window).hints().edited;
-        let kept = TitleBar::of(&self.window).above();
-        let acting = named(self.acting.as_ref());
-        let title = self.title_shown().into_owned();
-        let look =
-            Look { title: &title, acting, active, elevated, developed, edited, kept, lit, pressed };
+        let (edited, kept) = {
+            let bar = TitleBar::of(&self.window);
+            (bar.hints().edited, bar.above())
+        };
+        let title = self.title_shown();
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
         });
-        let titled = before.is_some_and(|shown| shown.title == title);
+        let titled = before.is_some_and(|shown| shown.title == *title);
         let beside_as_before = before.is_some_and(|shown| {
             shown.acting == self.acting
                 && shown.edited == edited
@@ -740,6 +746,9 @@ impl Framed {
         if framed && titled && beside_as_before {
             return false;
         }
+        let (title, acting) = (title.into_owned(), named(self.acting.as_ref()));
+        let look =
+            Look { title: &title, acting, active, elevated, developed, edited, kept, lit, pressed };
         let anew = match (framed, beside_as_before) {
             (false, _) => Anew::Frame,
             // The mark of an AI client follows the title.
@@ -897,8 +906,8 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 /// The windows.
 #[derive(Debug, Default)]
 pub struct Windows {
-    /// What the frames are drawn with.
-    dress: Dress,
+    /// What the frames are drawn with, which every turn borrows.
+    dress: Rc<Dress>,
     /// Whether what changes on the desktop changes at once, with
     /// nothing fading on the way (windowd.json(5), `look.motion`).
     pub still: bool,
@@ -913,6 +922,9 @@ pub struct Windows {
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
     desks: Desks,
+    /// Whether every screen goes to its desktop of the same place when one
+    /// does (windowd.json(5), `windows.desktops_together`).
+    pub together: bool,
     /// What the desktop's panels keep of each screen, by the screen's
     /// name ([`work`]): a screen they keep nothing of has no entry.
     reserved: BTreeMap<String, Reserved>,
@@ -936,8 +948,9 @@ impl Windows {
         &self.dress.theme
     }
 
-    /// What windowd's own things are drawn with.
-    pub fn dress(&self) -> &Dress {
+    /// What windowd's own things are drawn with. A clone shares it, so each
+    /// turn may take one.
+    pub fn dress(&self) -> &Rc<Dress> {
         &self.dress
     }
 
@@ -947,7 +960,7 @@ impl Windows {
     /// program of a window that fills a screen or a zone is asked to
     /// draw it at the size that fills it inside the new frame.
     pub fn dress_in(&mut self, dress: Dress) {
-        self.dress = dress;
+        self.dress = Rc::new(dress);
         let theme = self.dress.theme;
         for index in 0..self.framed.len() {
             let framed = &mut self.framed[index];
@@ -1253,6 +1266,13 @@ impl Windows {
             Some((name, zoom)) if *name == screen.name() => *zoom,
             _ => zoom_of(screen),
         }
+    }
+
+    /// The zoom each screen's frames are drawn for, and its area of the
+    /// desktop. This is asked for with every turn: it copies no name.
+    fn zoomed(&self) -> Vec<(Zoom, Rectangle<i32, Logical>)> {
+        let on = |screen| Some((self.drawn_for(screen), self.space.output_geometry(screen)?));
+        self.space.outputs().filter_map(on).collect()
     }
 
     /// Each screen's name and the zoom its frames are drawn for.
@@ -1852,7 +1872,8 @@ impl Windows {
             window: window.clone(),
             at,
             layout,
-            minimized: known.is_some_and(|known| known.back && known.place.minimized),
+            minimized: known
+                .is_some_and(|known| known.back == PutBack::Whole && known.place.minimized),
             screen: screen.0.clone(),
             desk,
             title,
@@ -1868,6 +1889,7 @@ impl Windows {
             resize: None,
             home: None,
             came: None,
+            aside: None,
             ground: Id::new(),
             zoom: Zoom::ONE,
             drawn: layout,
@@ -2061,6 +2083,9 @@ impl Windows {
         if let Some(framed) = self.framed_mut(window) {
             framed.used = uses;
         }
+        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
+            Peer::of(&program).note_use();
+        }
         // A dialog stays in front of its window, which comes forward
         // with a dialog fastened to it.
         self.raise_family(window);
@@ -2131,7 +2156,7 @@ impl Windows {
         }
         let framed = &mut self.framed[index];
         // Where the person puts it is where it stays.
-        framed.home = None;
+        (framed.home, framed.aside) = (None, None);
         if framed.layout.shape == Shape::Maximized {
             framed.restore.at = Some(at);
             return;
@@ -2432,6 +2457,8 @@ impl Windows {
             }
         }
         framed.resize = Some(Resize::new(edge, framed.frame(), framed.window.geometry().size));
+        // The size the person gives it is the one it keeps.
+        framed.aside = None;
         true
     }
 
@@ -2486,14 +2513,12 @@ impl Windows {
     ) -> bool {
         let dress = self.dress.clone();
         let still = self.still;
-        let (screens, zooms) = (self.screens(), self.zooms());
+        let screens = self.zoomed();
         let mut changed = self.settle_views();
         for framed in self.with_drawn_frames() {
             // A frame is drawn for the screen most of its window is
             // on, the screen its program is told to draw for.
-            let on = most_of(&screens, Windows::on(framed));
-            let zoom = on.and_then(|(on, _)| zooms.iter().find(|(name, _)| name == on));
-            let zoom = zoom.map_or(Zoom::ONE, |(_, zoom)| *zoom);
+            let zoom = most_of(&screens, Windows::on(framed)).map_or(Zoom::ONE, |on| on.0);
             let of = |button: Option<(&Window, Button)>| {
                 button.filter(|(window, _)| **window == framed.window).map(|(_, button)| button)
             };

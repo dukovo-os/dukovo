@@ -49,7 +49,10 @@ impl Desktop {
     /// the file's.
     #[must_use]
     pub fn value(&self, key: &str) -> Option<Value> {
-        use super::{BarScreens, BarWindows, Edge, Fit, Labels, PowerButton, Sort};
+        use super::{
+            BarScreens, BarWindows, DesktopsButton, Edge, Fit, Labels, PowerButton, PreviewSize,
+            Reach, Sort,
+        };
         let (bar, menu, wallpaper) = (&self.taskbar, &self.super_menu, &self.wallpaper);
         Some(match key {
             "main_screen" => json!(self.main_screen),
@@ -66,6 +69,18 @@ impl Desktop {
             "taskbar.battery_percent" => json!(bar.battery_percent),
             "taskbar.pinned" => json!(bar.pinned),
             "taskbar.hidden_icons" => json!(bar.hidden_icons),
+            "taskbar.desktops_button" => word(&DesktopsButton::WORDS, &bar.desktops_button),
+            "taskbar.show_desktop" => json!(bar.show_desktop),
+            "taskbar.look_through" => json!(bar.look_through),
+            "previews.show" => json!(self.previews.show),
+            "previews.size" => word(&PreviewSize::WORDS, &self.previews.size),
+            "previews.wait_ms" => json!(self.previews.wait_ms),
+            "previews.peek" => json!(self.previews.peek),
+            "switcher.desktops" => word(&Reach::WORDS, &self.switcher.desktops),
+            "switcher.screens" => word(&Reach::WORDS, &self.switcher.screens),
+            "switcher.minimized" => json!(self.switcher.minimized),
+            "spread.minimized" => json!(self.spread.minimized),
+            "spread.titles" => json!(self.spread.titles),
             "super_menu.pinned" => json!(menu.pinned),
             "super_menu.show_pinned" => json!(menu.show_pinned),
             "super_menu.show_recent" => json!(menu.show_recent),
@@ -119,7 +134,11 @@ mod tests {
         "taskbar": {"edge": "left", "size": 56, "transparency": 60, "locked": false, "hide": true,
             "labels": "when-room", "screens": "main", "windows": "every", "date": false,
             "seconds": true, "battery_percent": true, "pinned": ["help"],
-            "hidden_icons": ["volume", "notifications"]},
+            "hidden_icons": ["volume", "notifications"], "desktops_button": "never",
+            "show_desktop": false, "look_through": true},
+        "previews": {"show": false, "size": "large", "wait_ms": 100, "peek": false},
+        "switcher": {"desktops": "all", "screens": "this", "minimized": false},
+        "spread": {"minimized": true, "titles": false},
         "super_menu": {"pinned": ["org.dukovo.suits/main"], "show_pinned": false,
             "show_recent": false, "show_all": false, "show_person": false,
             "power_button": "sleep",

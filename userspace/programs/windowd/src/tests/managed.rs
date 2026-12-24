@@ -573,11 +573,13 @@ fn alt_tab_goes_through_the_windows_by_last_use_and_shows_one_that_was_minimized
     world.settle();
     assert_eq!(world.front(), 9);
     world.heard(&programs[2], |heard| *heard == Heard::Keyboard(true));
-    let (entries, corner) = list(&["Three", "One", "Two"]);
+    // It is the last there, after the windows that show.
+    let (entries, corner) = list(&["Three", "Two", "One"]);
     world.key(KEY_LEFTALT, true);
     world.tap(KEY_TAB);
+    world.tap(KEY_TAB);
     world.settle();
-    world.shows_panel(LIST_WIDTH, &entries, Some(1), corner);
+    world.shows_panel(LIST_WIDTH, &entries, Some(2), corner);
     world.key(KEY_LEFTALT, false);
     world.settle();
     assert_eq!(world.front(), 7);

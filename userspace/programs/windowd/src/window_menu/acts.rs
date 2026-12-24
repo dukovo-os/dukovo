@@ -19,7 +19,7 @@ use crate::windows::desks::Desk;
 fn bring_back(shell: &mut Shell, window: &Window) {
     let Some(framed) = shell.windows.framed(window) else { return };
     let (screen, desk) = (framed.screen().to_owned(), framed.desk());
-    shell.windows.show_desk(&screen, desk);
+    shell.show_desk(&screen, desk);
     shell.focus(Some(window));
 }
 

@@ -454,7 +454,8 @@ fn named(cx: &PaintCx<'_>, painter: &mut Painter<'_>, look: Look, color: Color, 
     let at = Point::new(left(DOT + GAP, CHIP), middle - CHIP / 2.0);
     let chip = RoundedRect::new(Rect::new(at, Size::new(CHIP, CHIP)), 3.0);
     painter.fill(&chip, color);
-    painter.stroke(&chip, cx.color(Token::Border), &StrokeStyle::new(1.0));
+    // The edge tells black from a dark page and white from a light one.
+    painter.stroke(&chip, cx.color(Token::Muted), &StrokeStyle::new(1.0));
     let size = words.size();
     let at = Point::new(left(BEFORE_NAME, size.width), middle - size.height / 2.0);
     words.draw(cx, painter, at, cx.color(Token::Text));

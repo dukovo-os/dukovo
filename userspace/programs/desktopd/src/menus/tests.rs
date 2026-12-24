@@ -264,7 +264,20 @@ fn the_other_menus_have_their_lines() {
     assert_eq!(ids(&account()), ["lock", "switch", "sign-out"]);
     assert_eq!(ids(&recent("a/x", &apps, &desktop)), ["open", "pin-menu", "-", "forget", "clear"]);
     assert_eq!(ids(&recent("terminal", &apps, &desktop)), ["open", "-", "forget", "clear"]);
-    assert_eq!(ids(&strip()), ["desktop"]);
+}
+
+#[test]
+fn the_strip_s_menu_ticks_whether_resting_looks_through_unless_that_is_fixed() {
+    let mut desktop = Desktop::default();
+    let menu = strip(&desktop, rules());
+    assert_eq!(ids(&menu), ["desktop", "look_through", "-", "desktop-settings"]);
+    assert_eq!(found(&menu, "look_through").ticked, Some(false));
+    let turned = Some(Action::Bar(Bar::LookThrough(true)));
+    assert_eq!(found(&menu, "look_through").action, turned);
+    let without = Rules { settings: false, ..rules() };
+    assert_eq!(ids(&strip(&desktop, without)), ["desktop", "look_through"]);
+    desktop.fixed.insert("taskbar.look_through".to_owned());
+    assert_eq!(ids(&strip(&desktop, without)), ["desktop"]);
 }
 
 /// A screen as the taskbar's menu finds it, which three layouts suit.
@@ -303,9 +316,13 @@ fn the_taskbar_s_menu_shows_every_window_and_lays_them_out_or_puts_them_back() {
 #[test]
 fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     let screen = ScreenId(1);
-    let desktop = |screen, place, count| super::desktop(screen, place, count, false);
+    let desktop =
+        |screen, place, count| super::desktop((screen, "a/0"), place, count, false, rules());
     let middle = desktop(screen, 1, 3);
-    assert_eq!(ids(&middle), ["go", "name", "-", "left", "right", "-", "close"]);
+    assert_eq!(ids(&middle), ["go", "name", "wallpaper", "-", "left", "right", "-", "close"]);
+    let wallpaper = found(&middle, "wallpaper");
+    assert_eq!(wallpaper.action, Some(Action::Settings("wallpaper/a-0-2".to_owned())));
+    assert_eq!(english(&wallpaper.words), "Change its wallpaper...");
     let keys = |id| found(&middle, id).keys.as_deref();
     assert_eq!(
         [keys("go"), keys("name"), keys("close")],
@@ -313,18 +330,21 @@ fn a_desktop_s_menu_leaves_out_what_cannot_be_done() {
     );
     assert_eq!(found(&middle, "left").action, Some(Action::Row(screen, RowAct::Move(1, 0))));
     assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
-    assert_eq!(ids(&desktop(screen, 0, 2)), ["go", "name", "-", "right", "-", "close"]);
-    assert_eq!(ids(&desktop(screen, 0, 1)), ["go", "name"]);
+    let first = ["go", "name", "wallpaper", "-", "right", "-", "close"];
+    assert_eq!(ids(&desktop(screen, 0, 2)), first);
+    assert_eq!(ids(&desktop(screen, 0, 1)), ["go", "name", "wallpaper"]);
+    let without = Rules { settings: false, ..rules() };
+    assert_eq!(ids(&super::desktop((screen, "a/0"), 0, 1, false, without)), ["go", "name"]);
 }
 
 #[test]
 fn in_a_row_read_from_the_right_a_desktop_moves_the_way_it_is_seen_to() {
     let screen = ScreenId(1);
-    let middle = super::desktop(screen, 1, 3, true);
+    let middle = super::desktop((screen, "a/0"), 1, 3, true, rules());
     assert_eq!(found(&middle, "left").action, Some(Action::Row(screen, RowAct::Move(1, 2))));
     assert_eq!(found(&middle, "right").action, Some(Action::Row(screen, RowAct::Move(1, 0))));
-    let first = super::desktop(screen, 0, 2, true);
-    assert_eq!(ids(&first), ["go", "name", "-", "left", "-", "close"], "it is the rightmost");
+    let first = super::desktop((screen, "a/0"), 0, 2, true, rules());
+    assert_eq!(ids(&first), ["go", "name", "wallpaper", "-", "left", "-", "close"], "rightmost");
 }
 
 #[test]
@@ -436,7 +456,7 @@ fn every_row_that_a_line_names_is_one_of_the_desktops_keys() {
 
 #[test]
 fn a_key_of_what_the_menu_is_of_stays_as_it_is() {
-    let menu = keyed(super::desktop(ScreenId(1), 1, 3, false), &Table::default());
+    let menu = keyed(super::desktop((ScreenId(1), "a/0"), 1, 3, false, rules()), &Table::default());
     assert_eq!(found(&menu, "name").keys.as_deref(), Some("F2"));
 }
 
@@ -564,11 +584,11 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         orb(&apps, &desktop, rules),
         bar(&desktop, rules),
         clock(&desktop, rules, true),
-        strip(),
+        strip(&desktop, rules),
         ground(&apps, &desktop, rules),
         icon(&["a/x".to_owned()], &apps, &desktop, rules),
         desktops(ScreenId(1), vec![Text::data("d")], 0, 16),
-        bell(false),
+        bell(false, rules),
         quiet(false),
     ];
     let mut pages: Vec<String> = menus.iter().flat_map(|menu| pages_of(menu)).collect();
@@ -577,7 +597,20 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
     // The lines there are, so that none is missed for want of its app.
     let own = format!("{OWN_PAGE}/mine");
     let empty_row = format!("{OWN_PAGE}/new");
-    assert_eq!(pages, [&own, &empty_row, "display", "power", "super-menu", "taskbar", "wallpaper"]);
+    assert_eq!(
+        pages,
+        [
+            &own,
+            &empty_row,
+            "desktop",
+            "display",
+            "notifications",
+            "power",
+            "super-menu",
+            "taskbar",
+            "wallpaper",
+        ]
+    );
     // The Run box opens the page of the person's own launchers as well.
     for page in pages.iter().map(String::as_str).chain([OWN_PAGE]) {
         assert!(settings.command(Some(page)).is_some(), "{page} is no page of Settings");
@@ -707,10 +740,22 @@ fn a_notification_s_menu_has_its_own_buttons_the_choice_that_holds_and_the_ways_
         open: Some("play".into()),
         ..Notification::default()
     };
-    let menu = notification(&mosaic, "Mine Mosaic", Show::Center, vec![3, 1]);
+    let menu = notification(&mosaic, "Mine Mosaic", Show::Center, vec![3, 1], rules());
     assert_eq!(
         ids(&menu),
-        ["own:play", "own:later", "-", "banners", "quietly", "off", "-", "remove", "remove-all"]
+        [
+            "own:play",
+            "own:later",
+            "-",
+            "banners",
+            "quietly",
+            "off",
+            "-",
+            "remove",
+            "remove-all",
+            "-",
+            "notification-settings",
+        ]
     );
     let holds = menu.iter().filter(|entry| matches!(entry, Entry::Choice(true, _)));
     assert_eq!(ids(&holds.cloned().collect::<Vec<_>>()), ["quietly"]);
@@ -736,7 +781,7 @@ fn a_notification_s_menu_has_its_own_buttons_the_choice_that_holds_and_the_ways_
         actions: vec![eject],
         ..Notification::default()
     };
-    let menu = notification(&usb, "USB", Show::Banner, vec![]);
+    let menu = notification(&usb, "USB", Show::Banner, vec![], rules());
     assert_eq!(found(&menu, "own:eject").icon, Some(Icon::Set("media-eject")));
     // The choice is about all of the system's.
     let heading =
@@ -781,4 +826,11 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
     let standard = Rules { administrator: false, ..rules() };
     let menu = button(&pinned[0], &apps, &desktop, standard);
     assert!(menu.iter().all(|e| !matches!(e, Entry::Line(l) if l.id == "task:administrator")));
+}
+
+#[test]
+fn the_bell_s_menu_ends_with_the_way_to_the_page_of_notifications() {
+    assert_eq!(ids(&bell(false, rules())).last(), Some(&"notification-settings"));
+    let without = Rules { settings: false, ..rules() };
+    assert_eq!(ids(&bell(false, without)).last(), Some(&"clear-all"));
 }

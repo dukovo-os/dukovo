@@ -35,6 +35,8 @@ mod direct;
 mod feedback;
 pub mod layout;
 pub mod pace;
+#[cfg(feature = "test-input")]
+pub mod tally;
 
 use std::cell::Cell;
 use std::io;
@@ -66,6 +68,7 @@ use crate::frame_clock::Beat;
 use crate::link::Link;
 use crate::magnify::{self, View};
 use crate::near::Near;
+use crate::numbers::Numbers;
 use crate::pointer::{self, Pointers, SIDE, Shown};
 use crate::scene::{Onto, Piece, Scene};
 use crate::screen_picture::taking::On;
@@ -661,6 +664,8 @@ where
         // The banners are put on the screens there are now once this is
         // done, and show with the frame after these.
         let banners = Banners::default();
+        // The numbers go with the old places of the screens.
+        let numbers = Numbers::default();
         let scene = Scene {
             card: None,
             card_elsewhere: &[],
@@ -674,6 +679,7 @@ where
             preview: None,
             banners: &banners,
             level: None,
+            numbers: &numbers,
             acting: &[],
             mark: None,
             locator: None,
@@ -945,6 +951,13 @@ where
         self.shown.iter().map(beat).collect()
     }
 
+    /// The frames of all screens since this was last called.
+    #[cfg(feature = "test-input")]
+    pub fn take_tally(&mut self) -> tally::Tally {
+        let all = self.shown.iter_mut().map(|screen| screen.pace.tally.take());
+        all.fold(tally::Tally::default(), tally::Tally::and)
+    }
+
     /// The screens as a picture is taken of them, in their order.
     pub fn as_pictured(&self) -> Vec<On> {
         let on = |screen: &Screen<L>| {
@@ -969,11 +982,11 @@ where
     /// `now_ns`.
     pub fn drawn_at(&mut self, now_ns: u64) -> Vec<Output> {
         let shown = if self.front { &mut self.shown[..] } else { &mut [] };
-        let due = shown.iter_mut().filter_map(|screen| {
-            let due = screen.pace.due(now_ns)?;
-            (due <= now_ns).then(|| screen.output.clone())
-        });
-        due.collect()
+        let due = |screen: &mut Screen<L>| {
+            let is_due = screen.pace.due(now_ns).is_some_and(|due| due <= now_ns);
+            is_due.then(|| screen.output.clone())
+        };
+        shown.iter_mut().filter_map(due).collect()
     }
 
     /// Draws a frame for each screen that is due one at `now_ns`.

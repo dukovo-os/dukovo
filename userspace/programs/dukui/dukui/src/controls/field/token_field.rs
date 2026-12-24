@@ -38,7 +38,7 @@ use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, StrokeStyle};
 use dukui_text::edit::Selection;
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token as Ink;
 
 use super::frame::{NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box};
@@ -816,7 +816,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
             }
         }
         let typing = if self.rtl { mirrored(typing, width) } else { typing };
-        self.input.lay_out(cx, &self.text, typing, false);
+        self.input.lay_out(cx, &self.text, typing, false, TextAlign::Start);
         self.placeholder = self.kind.placeholder.as_ref().map(|words| {
             let words = cx.env().text(words);
             cx.line(&words, &style, Some(typing.width()))

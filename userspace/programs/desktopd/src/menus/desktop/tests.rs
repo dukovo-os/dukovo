@@ -118,7 +118,8 @@ fn a_menu_of_several_icons_opens_pins_and_removes_them() {
 fn the_empty_desktops_menu_has_view_sort_new_and_the_terminal() {
     let menu = ground(&apps(), &Desktop::default(), rules());
     let own = ["View", "Sort by", "-", "New", "-", "Open in Terminal", "-"];
-    let pages = ["Change wallpaper...", "Display settings", "-", "Edit this menu"];
+    let pages =
+        ["Change wallpaper...", "Display settings", "Desktop settings", "-", "Edit this menu"];
     assert_eq!(words(&menu), [&own[..], &pages].concat());
     assert_eq!(
         words(under(&menu, "view")),

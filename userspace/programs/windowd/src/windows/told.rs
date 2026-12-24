@@ -10,7 +10,6 @@ use std::cell::Cell;
 
 use smithay::desktop::Window;
 
-use super::desks::Desk;
 use super::{Framed, Windows, most_of};
 
 /// Whether a window is on all desktops of its screen, kept with the
@@ -93,12 +92,6 @@ impl Windows {
             framed.screen == screen && self.with_parents(&framed.window).any(everywhere)
         };
         self.framed.iter().filter(on).map(|framed| framed.window.clone()).collect()
-    }
-
-    /// Has the desktop at `desk` of the screen named `screen` show, if the
-    /// screen has it.
-    pub fn show_desk(&mut self, screen: &str, desk: usize) {
-        self.desk(screen, Desk::Show(desk), None);
     }
 
     /// Moves `window`, with the windows fastened to it and their dialogs,

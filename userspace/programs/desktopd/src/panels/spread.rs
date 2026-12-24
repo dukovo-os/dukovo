@@ -215,8 +215,10 @@ impl SpreadPanel {
             let strength = if matches { 1.0 } else { FADED };
             let inside = faded(on_plate(&desk, entry, window.size), board.arrived(), strength);
             spots.push((window, Lie::Fill, spot(shown, inside).key(entry.id)));
-            let (place, lie, element) = label(&desk, entry, window);
-            above.push((place, lie, faded(element, board.arrived(), strength)));
+            if desk.settings().spread.titles {
+                let (place, lie, element) = label(&desk, entry, window);
+                above.push((place, lie, faded(element, board.arrived(), strength)));
+            }
             if is_chosen && matches {
                 let around = window.inset(-GLOW);
                 let ring = backed(Backing::Ember, spacer().width(Length::Fill));

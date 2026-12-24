@@ -46,7 +46,7 @@ where
     }
 
     /// Whether nobody sees the desktop: nothing opens on it.
-    fn is_unseen(&self) -> bool {
+    pub(super) fn is_unseen(&self) -> bool {
         self.locked || !self.screens.front()
     }
 
@@ -541,14 +541,21 @@ impl DesktopKeys {
         held: &ModifiersState,
         code: u16,
     ) -> Option<Kept> {
-        let DesktopKeys { does, rests, has_all } = self;
-        match table.desktop(held, code, rests) {
-            Some((key, _)) if has_all && is_view(key) => Some(Kept::Nobody),
-            Some((key, number)) if does => Some(Kept::Desktop(key, number)),
-            Some((Key::Spread, _)) => Some(Kept::Ask(Ask::List)),
-            Some((key, _)) if is_view(key) => Some(Kept::Nobody),
-            None if table.looks(held, code) && (has_all || !does) => Some(Kept::Nobody),
+        match table.desktop(held, code, self.rests) {
+            Some(key) => self.becomes(key),
+            None if table.looks(held, code) && (self.has_all || !self.does) => Some(Kept::Nobody),
             None if table.looks(held, code) => Some(Kept::Look),
+            None => None,
+        }
+    }
+
+    /// What becomes of `key`, which is one of them, with its number.
+    pub(super) fn becomes(self, (key, number): (Key, i32)) -> Option<Kept> {
+        match key {
+            key if self.has_all && is_view(key) => Some(Kept::Nobody),
+            key if self.does => Some(Kept::Desktop(key, number)),
+            Key::Spread => Some(Kept::Ask(Ask::List)),
+            key if is_view(key) => Some(Kept::Nobody),
             _ => None,
         }
     }

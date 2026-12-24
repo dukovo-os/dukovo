@@ -207,13 +207,14 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 33] = [
+    const EVERY: [&str; 34] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_app_actions_v1",
         "dukovo_frame_clock_manager_v1",
         "dukovo_global_shortcuts_v1",
         "dukovo_look_v1",
         "dukovo_power_v1",
+        SCREENS,
         "dukovo_session_manager_v1",
         "dukovo_taskbar_v1",
         "dukovo_title_bar_manager_v1",
@@ -244,6 +245,7 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
     ];
     const WATCHING: &str = "ext_data_control_manager_v1";
     const EVERY_KEY: &str = "zwp_keyboard_shortcuts_inhibit_manager_v1";
+    const SCREENS: &str = "dukovo_screens_v1";
     let reader = Kind::App(Arc::new(App {
         id: "org.example.b".to_owned(),
         reads_clipboard: true,
@@ -253,8 +255,8 @@ fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_an
     let kinds: [(Kind, &[&str]); 4] = [
         (Kind::Own, &[]),
         (Kind::Elevated, &[]),
-        (reader, &[EVERY_KEY]),
-        (app("org.example.a"), &[WATCHING, EVERY_KEY]),
+        (reader, &[EVERY_KEY, SCREENS]),
+        (app("org.example.a"), &[WATCHING, EVERY_KEY, SCREENS]),
     ];
     for (kind, lacks) in kinds {
         let program = world.program_as(kind.clone());

@@ -138,6 +138,21 @@ fn a_key_reaches_the_window_with_the_keyboard() {
 }
 
 #[test]
+fn a_test_is_told_how_the_frames_came_since_it_last_asked() {
+    let (mut world, program, tester) = with_window();
+    let ask = |world: &mut World| drive(world, &tester, |driver| driver.frames().unwrap());
+    let first = ask(&mut world);
+    assert!(first.drawn > 0 && first.late <= first.drawn, "{first:?}");
+    assert!(first.longest > Duration::ZERO);
+    world.settle();
+    ask(&mut world);
+    assert_eq!(ask(&mut world).drawn, 0, "nothing changed");
+    world.show(&program, (320, 200), 9);
+    world.settle();
+    assert!(ask(&mut world).drawn > 0);
+}
+
+#[test]
 fn a_shortcut_of_the_desktop_is_the_desktop_s_and_no_program_hears_it() {
     let (mut world, program, tester) = with_window();
     send(&mut world, &tester, |driver| {

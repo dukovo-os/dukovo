@@ -219,6 +219,10 @@ impl Shell {
     pub fn settle_scenes(&mut self, shows_itself: bool) -> bool {
         let made = &mut self.desktopd.scenes;
         let all = core::mem::take(&mut made.lost) || shows_itself;
+        // This is asked with every turn of a desktop that has no view.
+        if made.scenes.is_empty() && !self.windows.views.any_is_the_desktops() {
+            return false;
+        }
         let there: Vec<&Output> = self.windows.space.outputs().collect();
         let over = made.scenes.extract_if(.., |scene| all || !there.contains(&&scene.screen));
         let mut screens: Vec<String> = Vec::new();

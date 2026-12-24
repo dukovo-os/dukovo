@@ -426,7 +426,7 @@ impl Taskbar {
             .width(fixed(PLACE.width))
             .height(fixed(on.1))
             .tooltip(name)
-            .context_menu(lines::menu(desk, menus::bell(quiet), TaskbarCommand::Act))
+            .context_menu(lines::menu(desk, menus::bell(quiet, desk.rules()), TaskbarCommand::Act))
     }
 
     /// The time, and the date over or beside it as there is room.

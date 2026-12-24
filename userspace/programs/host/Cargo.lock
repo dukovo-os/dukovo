@@ -1987,8 +1987,10 @@ dependencies = [
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "jiff",
  "launchers",
  "libc",
+ "notifications",
  "serde_json",
  "sysapi",
  "window-protocols",
@@ -1999,6 +2001,7 @@ dependencies = [
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accesskit",
  "dukui",
  "dukui-driver",
  "dukui-platform",
@@ -6521,6 +6524,7 @@ dependencies = [
 name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "app-icon",
  "desktop-keys",
  "dukui",
@@ -6529,10 +6533,14 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "notifications",
  "nukesh",
  "serde_json",
  "settings-file",
+ "supplies",
  "sysapi",
+ "wayland-client",
+ "window-protocols",
 ]
 
 [[package]]

@@ -164,6 +164,8 @@ one with two stacked.
   or the pointer, choose too. *Esc* or any other key puts it away.
 - The pointer resting half a second on a window's maximize button is
   shown the same layouts, and a click on a zone snaps the window there.
+  *windows.picker* turns this off (*windowd.json*(5)), and the button then
+  shows nothing under it.
 - A window dragged by its title bar snaps where it is let go: at the top
   edge of a screen it is maximized, at the left or the right edge it fills
   that half, and at one of those within 32 pixels of a corner that
@@ -181,13 +183,17 @@ snapped as tiles, the one used last first, as many as fit. A click on a
 tile, or *Tab*, the arrows and *Enter*, snaps that window into the zone.
 *Esc*, any other key or a press elsewhere ends the offer. A snap with no
 layout chosen, by an arrow key or at an edge, offers the zones of the
-layout that suits the zone.
+layout that suits the zone. *windows.assist* turns the offer off
+(*windowd.json*(5)).
 
 The windows of a desktop that lie side by side in zones are a group. A
 window that snaps joins it and takes the place of one it overlaps. A
 window that is moved out of its zone, maximized, closed or taken to
 another desktop leaves it, and a minimized one stays. A group is kept
-with the places of its windows, and is there again after a sign-in.
+with the places of its windows, and is there again after a sign-in. With
+*windows.groups* off (*windowd.json*(5)) no windows are a group, and none is
+kept; windows that lie side by side as it is turned on become one when the
+next of them snaps.
 
 The edge two snapped windows share moves them both: dragged, it moves the
 split, and every window along it is resized. An edge of a snapped window
@@ -203,16 +209,38 @@ its windows come to a screen that is left, and go back when it is
 plugged in again.
 
 Each screen has a row of desktops of its own, of which one shows
-(ADR 0726). A window is on one of them and shows when it does; the
-list of windows has the windows that show. The keys act on the screen
-the pointer is on (*KEYS*). A row has at most 16 desktops, and its
-last one does not close.
+(ADR 0726). A window is on one of them and shows when it does. The keys
+act on the screen the pointer is on (*KEYS*). A row has at most 16
+desktops, and its last one does not close.
+
+With *windows.desktops_together* (*windowd.json*(5)) the screens change
+their desktops at once: when one goes to another place of its row, by the
+keys, the fingers, a panel or a window that is gone to, every other goes to
+the same place of its own, or to its last desktop if it has fewer. No screen
+gets a desktop by it.
+
+The desktops are there again at the next sign-in, and the windows that the
+sign-in opens (*STARTUP APPS*) are on their own ones, if their programs name
+them (*windowd*(1), *WINDOWS' PLACES*). A window that the person opens shows
+where they are. With *windows.keep_desktops* off each screen begins with one
+desktop, which has every window.
+
+With *windows.corner* the pointer that is pushed into the top left corner of
+a screen, or the top right one where the desktop's language is written from
+the right, does what *Super+W*, *Super+Tab* or *Super+D* does, on that
+screen. It has to stay in the outermost point for 150 milliseconds, and to
+go 40 points away before it does so again. Nothing comes of it while a
+button is down, something is dragged, a picture of the screen is marked, a
+question of the desktop's has the keyboard, a window fills that screen or a
+program holds the pointer.
 
 # THE TASKBAR
 
 The taskbar lies along the bottom of every screen, or along the edge
 that _taskbar.edge_ in *desktop.json*(5) says. Windows keep beside it,
-except one that fills the screen. It has, from the left, the Super
+except one that fills the screen: where the taskbar comes over the title bar
+of a window or its buttons, the window moves beside it, and back once there
+is room again, unless the person moved it meanwhile. It has, from the left, the Super
 button, the buttons of apps, the notification area, the clock and, at
 the very end, a strip that shows the desktop.
 
@@ -250,13 +278,16 @@ administrator, for an app of the system's, when the person is an
 administrator. *Super+1* to *Super+9* press the first nine buttons
 (*KEYS*).
 
-A pointer resting on the button of an app with windows, for 0.4 seconds,
-opens their previews over it: a card for each window with its icon, title
-and picture. While they are open another button changes them at once, and
+A pointer resting on the button of an app with windows, for 0.4 seconds
+(_previews.wait_ms_ in *desktop.json*(5)), opens their previews over it: a
+card for each window with its icon, title and picture, three sizes of which
+_previews.size_ chooses among. With _previews.show_ off, resting shows the
+app's tip instead, and a press on a button of several windows and the keys
+open the previews all the same. While they are open another button changes them at once, and
 they close 0.3 seconds after the pointer left both. A press on a card
 shows the window, its close button or a middle press closes it, and a
 right press opens its menu. A card rested on for half a second shows its
-window, and the others as outlines. A layout group with a window of the
+window, and the others as outlines, unless _previews.peek_ is off. A layout group with a window of the
 app has one more card, which brings back all of it. More than 12 windows,
 or more than fit across the screen, are a list of titles. With the
 keyboard, *Up* or *Down* on a button opens them, the arrows move, *Enter*
@@ -298,9 +329,13 @@ pressed in; the clock cannot be hidden. *Choose which icons show...*, in the
 menu of an empty part of the taskbar and in those of these marks and of the
 arrow, opens the Taskbar page of *settings*(1).
 
-The strip at the end does what *Super+D* does (*KEYS*). A pointer resting
-on it for half a second shows the desktop through the windows until it
-leaves.
+The strip at the end does what *Super+D* does (*KEYS*), and is not there
+where _taskbar.show_desktop_ is off. Where _taskbar.look_through_ is on,
+which it is not as built, a pointer resting on it for half a second shows
+the desktop through the windows until it leaves.
+
+The button of the desktops, before the notification area, is there once a
+screen has two desktops, or as _taskbar.desktops_button_ says.
 
 The taskbar is locked until *Lock the taskbar* is taken off in the menu
 of an empty part of it. It is then dragged by an empty part to another
@@ -436,10 +471,14 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - The battery: the power modes, for who may change them
   (*session.toml*(5)); *What uses power*.
 - The bell: *Do not disturb* for an hour, until tomorrow morning or until
-  it is turned off; *Clear all*.
+  it is turned off; *Clear all*; *Notification settings*, which is also the
+  last line of the menu of a notification and of a banner.
 - The clock: whether to *Show the date* and to *Show seconds*; *Copy the
   date and time*, *Taskbar settings*.
-- The strip at the taskbar's end: *Show the desktop*.
+- The strip at the taskbar's end: *Show the desktop*; *Rest here to look
+  through*, ticked while it does; *Desktop settings*.
+- A desktop in the overview: *Go to it*; *Name it...*; *Change its
+  wallpaper...*; *Move it left*, *Move it right*; *Close it*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
   *Pin to* or *Unpin from* the Super menu and the taskbar, *Add to* or
   *Remove from the desktop*, and whether to *Start it when I sign in*;
@@ -464,7 +503,7 @@ keyboard, shows a menu. A line that cannot be done is left out.
   icons*, *Line up on a grid*, *Arrange by itself* and *Show icons on the
   desktop*; *Sort by*, with *Name* and *Kind*; *New*, with *App or
   program...*; *Open in Terminal*; *Change wallpaper...*, *Display
-  settings*.
+  settings*, *Desktop settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an
 app in the Super menu or on the taskbar, of an empty part of the taskbar
@@ -714,7 +753,8 @@ the week numbers.
 
 # QUICK SETTINGS
 
-The tiles at the top of the center:
+The tiles at the top of the center, which its gear chooses and orders; under
+that choice *Notification settings* opens their page of *settings*(1):
 
 *Do not disturb*
 	On or off. Its arrow offers *On*, *For an hour*, *Until tomorrow
@@ -981,7 +1021,8 @@ found the old one too: *bundle*(1) brings its way to the desktop there.
 
 The new window server puts back what the old one kept (ADR 0848): each
 screen's row of desktops and which of them showed, where the snapped
-windows' zones meet, and, for 30 seconds from its start, the named
+windows' zones meet, both only while *windows.keep_desktops* is on
+(*windowd.json*(5)), and, for 30 seconds from its start, the named
 windows that were open (*windowd*(1), *WINDOWS' PLACES*). Such a window
 shows on its desktop, at its place and size, maximized, snapped or
 minimized as it was. A window that shows later is one the person
@@ -1131,10 +1172,16 @@ letter.
 
 *Alt+Tab*, *Alt+Shift+Tab*
 	Goes to the window used before the one worked in, or with Shift to
-	the one used longest ago, a minimized one too. While Alt stays down
+	the one used longest ago, a minimized one too. As built it has the
+	windows of the desktop that shows on each screen; _switcher_ in
+	*desktop.json*(5) adds those of the other desktops, each named on its
+	card, keeps to the screen the pointer is on, or leaves out the
+	minimized ones. While Alt stays down
 	the windows show, and each further press goes to the next, or with
 	Shift to the one before. Letting go of Alt brings the chosen window to
-	the front, and *Esc* changes nothing.
+	the front, on its desktop, and *Esc* changes nothing. As built these are
+	the windows of the desktops that show, on every screen, with the
+	minimized ones last; *switcher* in *desktop.json*(5) says which.
 
 *Alt* with the key above Tab
 	Does the same with the windows of the app worked in alone, in a
@@ -1144,7 +1191,9 @@ letter.
 
 *Super+W*, *Super+Shift+W*
 	Shows every window side by side to choose from, or puts them back.
-	With Shift held too, shows those of the app worked in.
+	With Shift held too, shows those of the app worked in. _spread_ in
+	*desktop.json*(5) adds the minimized windows, dimmed, and takes the
+	titles away.
 
 *Super+Tab*
 	Shows the desktops of the screen and the windows on the one that

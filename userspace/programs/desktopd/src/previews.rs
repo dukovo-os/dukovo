@@ -13,11 +13,9 @@ use std::time::{Duration, Instant};
 
 use dukui::layout::{Point, Rect, Size};
 use dukui::shell::{ScreenId, ShellRequest};
+use settings_file::desktop::PreviewSize;
 
 use crate::taskbar::Which;
-
-/// How long the pointer rests on a button before its previews open.
-pub const REST: Duration = Duration::from_millis(400);
 
 /// How long after the pointer left the button and the previews they close.
 pub const LINGER: Duration = Duration::from_millis(300);
@@ -35,8 +33,27 @@ pub const PADDING: f64 = 9.0;
 /// The room between two cards.
 pub const BETWEEN: f64 = 8.0;
 
-/// A card's size: its line, its padding, the title and the picture.
-pub const CARD: Size = Size::new(176.0, 143.0);
+/// The room of a card beside its picture's box, and over and under it: its
+/// line, its padding and the title.
+pub const AROUND_PICTURE: Size = Size::new(14.0, 39.0);
+
+/// A card's picture box, with its line, at each of the sizes that
+/// `previews.size` has.
+#[must_use]
+pub fn picture_box(size: PreviewSize) -> Size {
+    match size {
+        PreviewSize::Small => Size::new(122.0, 78.0),
+        PreviewSize::Medium => Size::new(162.0, 104.0),
+        PreviewSize::Large => Size::new(243.0, 156.0),
+    }
+}
+
+/// A card at `size`.
+#[must_use]
+pub fn card_size(size: PreviewSize) -> Size {
+    let picture = picture_box(size);
+    Size::new(picture.width + AROUND_PICTURE.width, picture.height + AROUND_PICTURE.height)
+}
 
 /// A row of the list.
 pub const ROW: f64 = 27.0;
@@ -80,6 +97,8 @@ pub struct Previews {
     resting: Option<(ScreenId, Which, Instant)>,
     open: Option<Open>,
     openings: u64,
+    /// Whether no window is peeked at (`previews.peek`).
+    no_peeks: bool,
 }
 
 impl Previews {
@@ -95,16 +114,25 @@ impl Previews {
         self.openings
     }
 
+    /// Has windows be peeked at or not. A peek that is under way ends.
+    pub fn set_peeks(&mut self, peeks: bool) -> Vec<ShellRequest> {
+        self.no_peeks = !peeks;
+        let Some(open) = self.open.as_mut().filter(|_| !peeks) else { return Vec::new() };
+        open.peek = None;
+        open.peeking.take().map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
+    }
+
     /// The pointer came to the button `which`, which has windows. Open
-    /// previews change to it at once; closed ones wait for [`REST`].
+    /// previews change to it at once; closed ones open after `rest`.
     pub fn enter_button(
         &mut self,
         screen: ScreenId,
         which: Which,
         now: Instant,
+        rest: Duration,
     ) -> Vec<ShellRequest> {
         let Some(open) = &mut self.open else {
-            self.resting = Some((screen, which, now + REST));
+            self.resting = Some((screen, which, now + rest));
             return Vec::new();
         };
         open.on_button = true;
@@ -205,7 +233,7 @@ impl Previews {
         };
         open.chosen = card;
         open.peek = match card {
-            Some(Card::Window(id)) => Some((id, now + PEEK_AFTER)),
+            Some(Card::Window(id)) if !self.no_peeks => Some((id, now + PEEK_AFTER)),
             _ => None,
         };
         open.peeking.take().map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
@@ -325,19 +353,19 @@ pub fn scrolled_to(first: usize, chosen: usize, shown: usize) -> usize {
     first.min(chosen).max((chosen + 1).saturating_sub(shown))
 }
 
-/// Arranges `count` cards on a screen with `room` beside its taskbar. A list
-/// longer than the screen shows its rows from `first`, or as near it as
-/// there are rows to fill the list.
+/// Arranges `count` cards of the size `card` on a screen with `room` beside
+/// its taskbar. A list longer than the screen shows its rows from `first`, or
+/// as near it as there are rows to fill the list.
 #[must_use]
-pub fn arrange(count: usize, first: usize, room: Size) -> Arrangement {
+pub fn arrange(count: usize, first: usize, room: Size, card: Size) -> Arrangement {
     let across = count as f64;
-    let width = 2.0 * PADDING + across * CARD.width + (across - 1.0).max(0.0) * BETWEEN;
+    let width = 2.0 * PADDING + across * card.width + (across - 1.0).max(0.0) * BETWEEN;
     if count <= CARDS_MOST && width <= room.width {
         let place = |at: usize| {
-            let left = PADDING + at as f64 * (CARD.width + BETWEEN);
-            (at, Rect::new(Point::new(left, PADDING), CARD))
+            let left = PADDING + at as f64 * (card.width + BETWEEN);
+            (at, Rect::new(Point::new(left, PADDING), card))
         };
-        let size = Size::new(width, 2.0 * PADDING + CARD.height);
+        let size = Size::new(width, 2.0 * PADDING + card.height);
         return Arrangement { list: false, size, places: (0..count).map(place).collect() };
     }
     let fits = ((room.height - 2.0 * LIST_PADDING) / ROW).max(1.0) as usize;

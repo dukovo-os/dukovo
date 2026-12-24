@@ -138,11 +138,12 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             let (name, words) = identity(spec, label);
             let occurrence = seen.entry((name, words.clone())).or_insert(0_usize);
             *occurrence += 1;
-            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).key((
-                name,
-                words,
-                *occurrence,
-            ))
+            // An item with the focus is lit, as the one under the pointer is.
+            // A ring around it would lie over its neighbors and the menu's
+            // edge.
+            Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+                .modified(|m| m.own_ring = true)
+                .key((name, words, *occurrence))
         })
         .collect();
     let kind = MenuKind { link: Rc::clone(link), top, slots };

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_screens_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="a number on each screen, for telling them apart">
+    A person with several screens cannot tell which of the pictures a
+    program shows of them stands for which. The program has the window
+    server show each screen its number. That takes a protocol: a
+    program draws in its own windows only, and cannot say which screen
+    one is to show on.
+
+    The program gives the number, and does not ask the window server
+    for it: the program that shows the pictures of the screens counts
+    them, and the number on a screen must be the one on its picture.
+  </description>
+
+  <interface name="dukovo_screens_v1" version="1">
+    <description summary="numbers on the screens">
+      The global every program of the desktop may bind but one in a
+      sandbox, which is not offered it: it draws over other programs'
+      windows.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of the object">
+        A number that shows goes on showing for its time.
+      </description>
+    </request>
+
+    <request name="show_number">
+      <description summary="show a number on a screen">
+        The screen of the name, as wl_output.name says it, shows the
+        number for three seconds, in place of one it shows already. A
+        name has at most 128 bytes, and a number is from 1 to 99. A
+        name that no screen has, or a number outside, is passed over
+        without an error: a monitor may have been pulled out between.
+        Nothing shows while the session is locked or not in front, and
+        a number goes when the screens are arranged anew.
+      </description>
+      <arg name="screen" type="string"/>
+      <arg name="number" type="uint"/>
+    </request>
+  </interface>
+</protocol>

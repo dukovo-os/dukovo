@@ -243,6 +243,8 @@ fn a_layout_groups_close_button_closes_all_its_windows() {
 #[test]
 fn a_rest_on_the_strip_looks_through_the_windows_until_the_pointer_leaves() {
     let mut stage = desktop_with(three());
+    stage.set(r#"{"taskbar": {"pinned": ["terminal", "web", "notes"], "look_through": true}}"#);
+    stage.asked();
     stage.app.hover(Role::Button, "Show the desktop");
     wait(&mut stage, 500);
     assert!(matches!(stage.asked()[..], [ShellRequest::LookThrough(ScreenId(1), true)]));

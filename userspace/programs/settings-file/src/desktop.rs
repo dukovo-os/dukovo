@@ -31,16 +31,18 @@ mod icons;
 mod over;
 mod places;
 mod value;
+mod views;
 
 pub use bar::{
-    AreaIcon, BarScreens, BarWindows, DATE_LEAST, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES,
-    Taskbar,
+    AreaIcon, BarScreens, BarWindows, DATE_LEAST, DesktopsButton, Edge, Labels, SIZE_STEP, SIZES,
+    TRANSPARENCIES, Taskbar,
 };
 pub use icons::{
     At, CELLS_MOST, ICON_NAME_MOST, ICON_SIZES, ICONS_MOST, IconScreens, Icons, Item, Sort,
 };
-pub use over::{desktops_over, items_over};
+pub use over::{desktops_over, items_over, place_now, screens_over};
 pub use places::{Hidden, PLACES_MOST, Places, SYSTEM_PLACES};
+pub use views::{PreviewSize, Previews, Reach, Spread, Switcher, WAITS};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";
@@ -237,8 +239,7 @@ pub struct Wallpaper {
     /// The folder whose pictures the slide show has; the system's own
     /// pictures without one.
     pub slide_folder: Option<PathBuf>,
-    /// What a screen has of its own, by the screen's key, as windowd.json
-    /// names it: its name or its monitor's maker and model.
+    /// What a screen has of its own, by the screen's name.
     pub screens: BTreeMap<String, ScreenWallpaper>,
 }
 
@@ -312,6 +313,12 @@ pub struct Desktop {
     pub center: Center,
     /// The time and the month.
     pub clock: Clock,
+    /// The windows over a button of the taskbar.
+    pub previews: Previews,
+    /// Alt+Tab.
+    pub switcher: Switcher,
+    /// Every window side by side.
+    pub spread: Spread,
     /// The keys that the person's file does not change, such as
     /// `wallpaper.picture`.
     pub fixed: BTreeSet<String>,
@@ -348,6 +355,9 @@ impl Default for Desktop {
             desktops: BTreeMap::new(),
             center: Center { tiles: TILES.map(str::to_owned).to_vec() },
             clock: Clock::default(),
+            previews: Previews::default(),
+            switcher: Switcher::default(),
+            spread: Spread::default(),
             fixed: BTreeSet::new(),
         }
     }
@@ -399,6 +409,42 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("taskbar.hidden_icons", |set, file, key, value| {
         put(&mut set.taskbar.hidden_icons, file.names(key, value, &NamesOf::SIGNS));
+    }),
+    ("taskbar.desktops_button", |set, file, key, value| {
+        put(&mut set.taskbar.desktops_button, file.word(key, value, &DesktopsButton::WORDS));
+    }),
+    ("taskbar.show_desktop", |set, file, key, value| {
+        put(&mut set.taskbar.show_desktop, file.flag(key, value));
+    }),
+    ("taskbar.look_through", |set, file, key, value| {
+        put(&mut set.taskbar.look_through, file.flag(key, value));
+    }),
+    ("previews.show", |set, file, key, value| {
+        put(&mut set.previews.show, file.flag(key, value));
+    }),
+    ("previews.size", |set, file, key, value| {
+        put(&mut set.previews.size, file.word(key, value, &PreviewSize::WORDS));
+    }),
+    ("previews.wait_ms", |set, file, key, value| {
+        put(&mut set.previews.wait_ms, file.whole(key, value, &WAITS));
+    }),
+    ("previews.peek", |set, file, key, value| {
+        put(&mut set.previews.peek, file.flag(key, value));
+    }),
+    ("switcher.desktops", |set, file, key, value| {
+        put(&mut set.switcher.desktops, file.word(key, value, &Reach::WORDS));
+    }),
+    ("switcher.screens", |set, file, key, value| {
+        put(&mut set.switcher.screens, file.word(key, value, &Reach::WORDS));
+    }),
+    ("switcher.minimized", |set, file, key, value| {
+        put(&mut set.switcher.minimized, file.flag(key, value));
+    }),
+    ("spread.minimized", |set, file, key, value| {
+        put(&mut set.spread.minimized, file.flag(key, value));
+    }),
+    ("spread.titles", |set, file, key, value| {
+        put(&mut set.spread.titles, file.flag(key, value));
     }),
     ("super_menu.pinned", |set, file, key, value| {
         put(&mut set.super_menu.pinned, file.pins(key, value));
@@ -539,6 +585,17 @@ pub fn names_a_launcher(id: &str) -> bool {
 /// Whether `key` can be a screen's.
 fn names_a_screen(key: &str) -> bool {
     !key.is_empty() && key.len() <= SCREEN_MOST && !key.chars().any(char::is_control)
+}
+
+/// The word by which Settings is asked for the picture of one desktop's own:
+/// the name of its screen, `screen`, in small letters, with a dash for each
+/// character that is no ASCII letter or digit, and the desktop's `number`
+/// from 1.
+#[must_use]
+pub fn desktop_word(screen: &str, number: u32) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
+    let screen: String = screen.chars().map(plain).collect();
+    format!("{screen}-{number}")
 }
 
 /// The picture `text` names.

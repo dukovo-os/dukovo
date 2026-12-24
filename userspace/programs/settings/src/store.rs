@@ -138,8 +138,9 @@ pub enum StoreCommand {
     WriteOwn(Box<Own>),
     /// Removes the file of the launcher of this name.
     RemoveOwn(String),
-    /// Has the page of the person's own launchers open this one's row.
-    ShowOwn(Option<String>),
+    /// Has the page that opens go to this one of what it has: the row of a
+    /// launcher of the person's own, or a desktop's picture.
+    Point(Option<String>),
     /// bundled listed the apps that are installed, or did not answer.
     Listed(Option<Vec<Launcher>>),
     /// There is no going back to before the last reset.
@@ -173,7 +174,7 @@ impl Commands for StoreCommand {
             StoreCommand::Plugged(_) => "store.plugged",
             StoreCommand::WriteOwn(_) => "store.write-own",
             StoreCommand::RemoveOwn(_) => "store.remove-own",
-            StoreCommand::ShowOwn(_) => "store.show-own",
+            StoreCommand::Point(_) => "store.point",
             StoreCommand::Listed(_) => "store.listed",
             StoreCommand::Settle => "store.settle",
             StoreCommand::Dismiss => "store.dismiss",
@@ -350,7 +351,7 @@ pub struct Store {
     /// Whether bundled answered, once it was asked.
     answered: Option<bool>,
     times: Vec<(String, u64)>,
-    /// The launcher whose row is to open, until the page took it.
+    /// What the page that opened is to go to, until it did.
     show: Option<String>,
     /// Lets the thread that waits on the files wait again.
     looked: Option<mpsc::Sender<Waited>>,
@@ -527,7 +528,8 @@ impl Store {
         &self.own
     }
 
-    /// The launcher whose row is to open.
+    /// What the page that opened is to go to: the launcher whose row is to
+    /// open, or the word of a desktop.
     #[must_use]
     pub fn show(&self) -> Option<&str> {
         self.show.as_deref()
@@ -584,6 +586,12 @@ impl Store {
             || self.bundles.iter().any(|bundle| bundle.id == id)
     }
 
+    /// Whether the app `id` is one of the system's own.
+    #[must_use]
+    pub fn is_systems(&self, id: &str) -> bool {
+        self.system_apps.iter().any(|system| system.id == id)
+    }
+
     /// Every app there is: the system's, the person's own and the installed
     /// ones, by name. One that runs from its developer's folder says so
     /// behind its name, as it does everywhere.
@@ -605,14 +613,13 @@ impl Store {
             app
         });
         let mut apps: Vec<App> = system.chain(own).chain(bundles).take(APPS_MOST).collect();
-        apps.sort_by_cached_key(|app| app.name.to_lowercase());
+        apps.sort_by(|a, b| collate::compare(&a.name, &b.name));
         apps
     }
 
-    /// Writes or removes a launcher's file, and reads them again. A file
-    /// that small is written here and not on another thread.
-    /// Writes the launcher `own`. A new one takes no file's place, not even
-    /// that of one that did not read: its row opens under the name it got.
+    /// Writes the launcher `own`, here and not on another thread: its file
+    /// is small. A new one takes no file's place, not even that of one that
+    /// did not read: its row opens under the name it got.
     fn write_own(&mut self, own: &Own) -> Result<(), String> {
         let folder = &self.files.launchers.0;
         if self.own.iter().any(|its| its.file == own.file) {
@@ -962,7 +969,7 @@ impl Model for Store {
                 let done = own::remove(&self.files.launchers.0, &file);
                 self.change_own(done);
             }
-            StoreCommand::ShowOwn(file) => self.show = file,
+            StoreCommand::Point(to) => self.show = to,
             StoreCommand::Listed(bundles) => {
                 self.answered = Some(bundles.is_some());
                 self.bundles = bundles.unwrap_or_default();

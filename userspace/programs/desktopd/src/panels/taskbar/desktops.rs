@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The taskbar's desktops button, there once a screen has two desktops: a dot
-//! for each, the one that shows a wide one, or words where there are too many
-//! for dots. A press opens the overview, the wheel steps through the
+//! The taskbar's desktops button, there once a screen has two desktops unless
+//! `taskbar.desktops_button` says otherwise: a dot for each, the one that
+//! shows a wide one, or words where there are too many for dots. A press opens the overview, the wheel steps through the
 //! desktops, and a right press lists them. Also what the taskbar's own menu
 //! goes by.
 
@@ -11,7 +11,7 @@ use dukui::CanvasCx;
 use dukui::prelude::*;
 use dukui::render::Painter;
 use dukui::shell::state;
-use settings_file::desktop::DESKTOPS_MOST;
+use settings_file::desktop::{DESKTOPS_MOST, DesktopsButton};
 
 use super::super::views::parts::{Takes, surface};
 use super::area::{WORDS, line};
@@ -77,11 +77,16 @@ fn draw(
 }
 
 impl Taskbar {
-    /// The button, where there is more than one desktop. Its dots lie along
+    /// The button, where `taskbar.desktops_button` has it. Its dots lie along
     /// the bar, but for a column that is wide.
     pub(super) fn desktops(&self) -> Option<Element<TaskbarCommand>> {
         let desk = self.desk.get();
-        let row = desk.desktops(self.screen).filter(|row| row.row.len() > 1)?;
+        let button = desk.settings().taskbar.desktops_button;
+        let row = desk.desktops(self.screen).filter(|row| match button {
+            DesktopsButton::WhenUsed => row.row.len() > 1,
+            DesktopsButton::Always => !row.row.is_empty(),
+            DesktopsButton::Never => false,
+        })?;
         let (count, shown) = (row.row.len(), row.shown as usize);
         let tip = with_keys(desk.desktop_name(self.screen, shown), desk.keys().shown("overview"));
         let (side, under) = (self.measures().is_side(), self.under());

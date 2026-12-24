@@ -42,7 +42,7 @@ Each is one JSON object, which has no comments:
     "hidden_icons": [],
     "pinned": ["terminal", "settings"]
   },
-  "main_screen": "DEL U2720Q",
+  "main_screen": "virtio0/0",
   "super_menu": {
     "pinned": ["terminal", "settings", "help"],
     "show_pinned": true,
@@ -105,8 +105,11 @@ A launcher is named by its ID: the ID of the bundle and the launcher's own,
 as _org.dukovo.mosaic/main_, or a word alone for a program of the system, as
 _terminal_. A launcher that is not installed is not shown. When an app is
 removed, its pins keep their place for 30 days, in case it is installed
-again, and *desktopd*(8) then takes them out. A screen is named as in *windowd.json*(5), *SCREENS*: by its
-monitor's maker and model, or by its name.
+again, and *desktopd*(8) then takes them out.
+
+A screen is named by its name, as _virtio0/0_: the card and the number of its
+plug. Its monitor's maker and model, by which *windowd.json*(5), *SCREENS*,
+has a screen too, do not name it here.
 
 # TASKBAR
 
@@ -175,11 +178,59 @@ monitor's maker and model, or by its name.
 	show...* in their menus opens the choice in *settings*(1). *[]* as
 	built.
 
+*taskbar.desktops_button*
+	When it has the button of the desktops, before the notification area:
+	*"when-used"* once its screen has two desktops, *"always"* or *"never"*.
+	*"when-used"* as built.
+
+*taskbar.show_desktop*
+	Whether its end has the strip that shows the desktop when it is
+	pressed. *true* as built.
+
+*taskbar.look_through*
+	Whether the pointer resting on that strip shows the desktop through
+	the windows until it leaves. *false* as built.
+
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on
 	which the desktop's own notice shows, by a name of 128 bytes at the
 	most. Without the key, or while that screen is not there, it is the
 	largest one.
+
+# SEEING THE WINDOWS
+
+*previews.show*
+	Whether the windows of an app show over its button of the taskbar
+	while the pointer rests there. A press on the button of an app with
+	several windows, and the keys, show them all the same. *true* as built.
+
+*previews.size*
+	How large each of them is there: *"small"*, *"medium"* or *"large"*.
+	*"medium"* as built.
+
+*previews.wait_ms*
+	How long the pointer rests before they show, in milliseconds, from 0 to
+	2000. *400* as built.
+
+*previews.peek*
+	Whether the pointer resting on one of them shows its window in place,
+	with the others as outlines. *true* as built.
+
+*switcher.desktops*, *switcher.screens*
+	The windows that *Alt+Tab* goes through: *"this"* for those of the
+	desktop, or of the screen, that you are on, or *"all"*. *"this"* desktop
+	and *"all"* screens as built.
+
+*switcher.minimized*
+	Whether *Alt+Tab* has minimized windows too, after the others. *true* as
+	built.
+
+*spread.minimized*
+	Whether the view of every window side by side has minimized windows.
+	*false* as built.
+
+*spread.titles*
+	Whether each window has its icon and title there. *true* as built.
 
 # SUPER MENU
 
@@ -317,13 +368,15 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 *wallpaper.screens*
 	An object from a screen to what it has of its own: a *picture*, a
 	*fit* or both, 64 screens at the most, and *desktops*: an object from
-	a desktop's number, from 1 to 16, to that desktop's own picture. It has none as built. While
-	*wallpaper.span* is *true* it is not looked at.
+	a desktop's number, from 1 to 16, to that desktop's own picture, which
+	shows in the screen's fit. *desktopd*(8) writes the numbers anew as
+	desktops are moved and closed, so that each keeps its picture. It has
+	none as built. While *wallpaper.span* is *true* it is not looked at.
 
 # DESKTOPS
 
 *desktops*
-	An object from the name of a screen, as _DP-1_, to the list of its
+	An object from the name of a screen to the list of its
 	desktops in the order of their row, 16 at the most and 64 screens at the
 	most. Each is an object, whose *name* is what the desktop is called, at
 	most 64 bytes without control characters; a desktop without one is
@@ -332,6 +385,7 @@ The icons that stand on the desktop, under the windows (*desktop*(1),
 	screen takes the place of the system's. *desktopd*(8) writes it as
 	desktops are named, moved and closed, and leaves out the unnamed ones at
 	the end of a row.
+
 # QUICK SETTINGS
 
 *center.tiles*
@@ -401,7 +455,8 @@ its program ends, whatever is here.
 	which icons show...*) and *"settings"*.
 
 	*"desktop"*, the menu of the empty desktop: *"view"*, *"sort"*,
-	*"new"*, *"terminal"*, *"wallpaper"* and *"display"*.
+	*"new"*, *"terminal"*, *"wallpaper"*, *"display"* and *"settings"*
+	(*Desktop settings*).
 
 
 # KEYS THE SYSTEM FIXES

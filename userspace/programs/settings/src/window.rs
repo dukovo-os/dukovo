@@ -10,6 +10,7 @@
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use notifications::Change;
 
 use crate::key::Key;
 use crate::last::{Last, Remember};
@@ -47,7 +48,7 @@ const APART: f64 = 10.0;
 const ROW: f64 = 24.0;
 
 /// How long a row stays lit that a search found.
-const LIT: Duration = Duration::from_millis(1600);
+pub(crate) const LIT: Duration = Duration::from_millis(1600);
 
 /// How many pages Back goes through at the most: more than a person looks
 /// at before they close the window.
@@ -78,6 +79,13 @@ pub enum WindowCommand {
     PutBack,
     /// The pins are put back too, or stay.
     PinsToo(bool),
+    /// What the person made elsewhere is put back too, or stays.
+    AppsToo(bool),
+    /// What another program keeps was put back, with what undoes that, or
+    /// why it was not.
+    Elsewhere(Result<Vec<Change>, Text>),
+    /// A change of another program's was undone, or why it was not.
+    Undone(Result<(), Text>),
     /// Puts the page back, after it asked.
     PutBackSo,
     /// The page stays as it is.
@@ -105,6 +113,9 @@ impl Commands for WindowCommand {
             WindowCommand::Tree(_) => "settings.tree",
             WindowCommand::PutBack => "settings.put-back",
             WindowCommand::PinsToo(_) => "settings.pins-too",
+            WindowCommand::AppsToo(_) => "settings.apps-too",
+            WindowCommand::Elsewhere(_) => "settings.elsewhere",
+            WindowCommand::Undone(_) => "settings.undone",
             WindowCommand::PutBackSo => "settings.put-back-so",
             WindowCommand::Keep => "settings.keep",
             WindowCommand::Unlit => "settings.unlit",
@@ -120,9 +131,11 @@ impl Commands for WindowCommand {
             WindowCommand::Back => its.standard("navigate.back").shortcuts(&["Alt+Left"]),
             WindowCommand::Forward => its.standard("navigate.forward").shortcuts(&["Alt+Right"]),
             WindowCommand::Search => its.standard("edit.find").shortcuts(&["Ctrl+F"]),
-            WindowCommand::Opened(..) | WindowCommand::Unlit | WindowCommand::Changed => {
-                its.internal()
-            }
+            WindowCommand::Opened(..)
+            | WindowCommand::Unlit
+            | WindowCommand::Changed
+            | WindowCommand::Elsewhere(_)
+            | WindowCommand::Undone(_) => its.internal(),
             _ => its,
         }
     }
@@ -137,6 +150,7 @@ impl Commands for WindowCommand {
             WindowCommand::Tree(_) => t!("pages"),
             WindowCommand::PutBack => t!("put-page-back"),
             WindowCommand::PinsToo(_) => t!("pins-too"),
+            WindowCommand::AppsToo(_) => t!("apps-too"),
             WindowCommand::PutBackSo => t!("put-back-so"),
             _ => return None,
         })
@@ -155,6 +169,7 @@ impl SetsValue<bool> for WindowCommand {
             WindowCommand::Store(command) => WindowCommand::Store(command.with_value(value)),
             WindowCommand::Tree(_) => WindowCommand::Tree(value),
             WindowCommand::PinsToo(_) => WindowCommand::PinsToo(value),
+            WindowCommand::AppsToo(_) => WindowCommand::AppsToo(value),
             other => other,
         }
     }
@@ -201,6 +216,8 @@ pub struct Frame {
     tree: bool,
     /// While it asks how to put the page back, whether the pins go too.
     asks: Option<bool>,
+    /// What undoes the last putting back of what another program keeps.
+    undoes: Vec<Change>,
     /// How many resets the reader was told of.
     said: u64,
     owns: Owns,
@@ -255,6 +272,7 @@ impl Frame {
             lit: None,
             tree: false,
             asks: None,
+            undoes: Vec::new(),
             said: 0,
             owns,
         };
@@ -273,6 +291,7 @@ impl Frame {
         self.asks = None;
         let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
         self.page = page;
+        self.undoes.clear();
         cx.send(&self.store, StoreCommand::Settle);
         cx.send(&self.last, Remember::WentTo(id));
     }
@@ -359,8 +378,23 @@ impl Frame {
         let keys = page.home_keys().into_iter().map(|key| (key, stays(key)));
         let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
         let keys = keys.chain(too).collect();
+        let socket = store.computer().notifyd.clone();
         drop(store);
         cx.send(&self.store, StoreCommand::Reset(keys));
+        if let Some(elsewhere) = page.elsewhere {
+            cx.spawn_blocking(
+                move || (elsewhere.put_back)(&socket, pins),
+                WindowCommand::Elsewhere,
+            );
+        }
+    }
+
+    /// Undoes what [`Frame::put_back`] did at another program.
+    fn undo_elsewhere(&mut self, cx: &mut Cx<Frame>) {
+        let Some(elsewhere) = self.page.elsewhere else { return };
+        let changes = std::mem::take(&mut self.undoes);
+        let socket = self.store.get().computer().notifyd.clone();
+        cx.spawn_blocking(move || (elsewhere.undo)(&socket, changes), WindowCommand::Undone);
     }
 
     fn suggestions(frame: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
@@ -445,12 +479,13 @@ impl Frame {
         let heading = title((self.page.title)(), TextStyle::heading().size(18.0), 1);
         let head = std::iter::once(heading.key("title"));
         let page = scroll(col(head.chain(rows)).spacing(APART).padding(AROUND)).id(self.page.id);
+        // A page opens at its top, wherever the one before it was scrolled to.
+        let page = page.height(Length::Fill).into_element().key(self.page.id);
         let trouble = store.trouble().map(|why| {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
-        col![trouble, page.height(Length::Fill), Self::foot(&store, !self.page.keys().is_empty())]
-            .spacing(0.0)
+        col![trouble, page, Self::foot(&store, !self.page.keys().is_empty())].spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
@@ -481,9 +516,14 @@ impl Frame {
 
     /// Asks whether the pins are put back too.
     fn question(&self, pins: bool) -> Dialog<WindowCommand> {
+        let too: fn(bool) -> WindowCommand = if self.page.elsewhere.is_some() {
+            WindowCommand::AppsToo
+        } else {
+            WindowCommand::PinsToo
+        };
         task_dialog(t!("put-back-question", page = (self.page.title)()))
             .content(t!("put-back-content"))
-            .verification(pins, WindowCommand::PinsToo)
+            .verification(pins, too)
             .button(WindowCommand::PutBackSo)
             .on_cancel(WindowCommand::Keep)
     }
@@ -538,6 +578,9 @@ impl Component for Frame {
     fn run(&mut self, command: WindowCommand, cx: &mut Cx<Frame>) {
         match command {
             WindowCommand::Store(command) => {
+                if command == StoreCommand::Undo {
+                    self.undo_elsewhere(cx);
+                }
                 let command = self.keeping_theme(command, cx);
                 cx.send(&self.store, command);
             }
@@ -577,9 +620,22 @@ impl Component for Frame {
                 }
             }
             WindowCommand::Tree(shows) => self.tree = shows,
-            WindowCommand::PutBack if self.page.pins.is_empty() => self.put_back(false, cx),
+            WindowCommand::PutBack
+                if self.page.pins.is_empty() && self.page.elsewhere.is_none() =>
+            {
+                self.put_back(false, cx);
+            }
             WindowCommand::PutBack => self.asks = Some(false),
-            WindowCommand::PinsToo(too) => self.asks = Some(too),
+            WindowCommand::PinsToo(too) | WindowCommand::AppsToo(too) => self.asks = Some(too),
+            WindowCommand::Elsewhere(done) => match done {
+                Ok(undoes) => self.undoes = undoes,
+                Err(why) => cx.announce(t!("not-changed", why = why)),
+            },
+            WindowCommand::Undone(done) => {
+                if let Err(why) = done {
+                    cx.announce(t!("not-changed", why = why));
+                }
+            }
             WindowCommand::PutBackSo => self.put_back(self.asks == Some(true), cx),
             WindowCommand::Keep => self.asks = None,
             WindowCommand::Unlit => self.lit = None,
@@ -596,7 +652,7 @@ impl Component for Frame {
                     self.say_page(cx);
                 }
                 if its.is_some() {
-                    cx.send(&self.store, StoreCommand::ShowOwn(its));
+                    cx.send(&self.store, StoreCommand::Point(its));
                 }
             }
         }

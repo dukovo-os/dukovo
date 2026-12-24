@@ -24,6 +24,7 @@ use std::fmt;
 use std::time::Duration;
 
 use dukui::measure::Frame;
+use window_protocols::client::FramesSaid;
 use wire_times::Answers;
 
 use crate::cost::{Passed, Ran};
@@ -114,6 +115,14 @@ impl Report {
         self.say_spread("build", times.build);
         self.say_spread("draw", times.draw);
         self.say_spread("beat", times.beat);
+    }
+
+    /// The frames the window server drew for the screens, which it moves
+    /// and glides in alone.
+    pub fn say_screen_frames(&mut self, FramesSaid { drawn, late, longest }: FramesSaid) {
+        self.say("screen_frames", Amount::Times(drawn.into()));
+        self.say("screen_late", Amount::Times(late.into()));
+        self.say("screen_longest", Amount::Time(longest));
     }
 
     /// The times read off the wire, and how many steps had one.

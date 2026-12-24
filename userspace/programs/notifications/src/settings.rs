@@ -78,6 +78,13 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// Every night from 22:00 to 7:00, which a schedule that is turned on
+    /// for the first time has.
+    #[must_use]
+    pub fn nights() -> Schedule {
+        Schedule { days: (1..=7).collect(), from: Minute(22 * 60), to: Minute(7 * 60) }
+    }
+
     /// Why it is no schedule, if it is none.
     ///
     /// # Errors

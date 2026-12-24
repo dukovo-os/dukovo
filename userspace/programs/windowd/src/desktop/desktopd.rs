@@ -44,13 +44,9 @@ impl<L: Link> Desktop<L>
 where
     PixmanRenderer: Bind<L::Pixels>,
 {
-    /// The screen a key is for: the one with the window the person works
-    /// in, or with the pointer.
+    /// The screen a key is for: the one the person is on.
     pub(super) fn key_screen(&self) -> Option<&Output> {
-        let windows = &self.shell.windows;
-        let works_on = self.shell.active().and_then(|window| windows.main_screen(window));
-        let pointed = || windows.space.output_under(self.shell.pointer_at()).next();
-        works_on.or_else(pointed).or_else(|| windows.space.outputs().next())
+        self.shell.present_screen()
     }
 
     /// Where the person types on the screen a key is for, if the window they

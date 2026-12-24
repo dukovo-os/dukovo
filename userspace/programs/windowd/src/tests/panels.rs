@@ -8,6 +8,7 @@
 //! the pictures behind the windows have files of their own.
 
 mod any;
+mod corners;
 mod driven;
 mod hiding;
 mod keyboard;
@@ -15,6 +16,7 @@ mod layers;
 mod pictures;
 mod popups;
 mod private;
+mod reach;
 mod scenes;
 mod seen;
 mod spoken;

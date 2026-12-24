@@ -39,8 +39,8 @@ works on has to go without a search for how.
 - **windowd follows notifyd as consoled does**, over one connection,
   asking for what comes from then on and for nothing kept from
   before. The connection is made without waiting and read without
-  waiting. While notifyd is away windowd tries again after 5 seconds,
-  then after 10, 20 and 40, and every 60 from then on.
+  waiting. While notifyd is away windowd tries again after a tenth of
+  a second, then after twice as long each time, up to a minute.
 - **A notification shows as a banner**, windowd's own pixels over the
   windows: an icon, who it is from, the title in bold, and up to three
   lines of the body. How a banner looks is rows of the theme table

@@ -61,7 +61,8 @@ is not something to keep.
   time, 8 seconds by default; a newer one takes the line at once.
   Control characters never reach the screen as themselves. A key that
   takes a critical notification off still goes to the console. While
-  notifyd is not running, consoled tries again every 5 seconds.
+  notifyd is not running, consoled tries again: after a tenth of a
+  second, then after twice as long each time, up to 5 seconds.
 - **The privacy promise** goes into the handbook's privacy chapter and
   `dukovo-privacy(7)` now, for the installer to show when it comes: no
   telemetry; nothing leaves the machine unless the user starts it, but

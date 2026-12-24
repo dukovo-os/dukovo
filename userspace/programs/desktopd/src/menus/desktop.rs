@@ -215,6 +215,7 @@ pub fn ground(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let pages = [
         page("wallpaper", t!("change-wallpaper"), "wallpaper", "image-x-generic"),
         page("display", t!("display-settings"), "display", "computer"),
+        page("settings", t!("desktop-settings"), "desktop", "preferences-system"),
     ];
     let groups = vec![
         [view, sort].into_iter().flatten().collect(),

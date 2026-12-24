@@ -37,6 +37,7 @@ pub(super) const PAGE: Page = Page {
     rows,
     pins: &[Desktop("super_menu.pinned")],
     stays,
+    ..Page::PLAIN
 };
 
 fn rows() -> Vec<Row> {

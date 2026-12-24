@@ -17,6 +17,7 @@ use std::process::{Child, Command, Stdio};
 use dukui::prelude::Secret;
 use dukui::{Text, t};
 use settings_file::desktop::AreaIcon;
+use settings_file::region::formats_of_session;
 
 /// The most bytes of a program's answer that are read. The longest is the
 /// list of the installed apps, with half a kilobyte for each.
@@ -65,10 +66,20 @@ pub struct Computer {
     pub zoneinfo: PathBuf,
     /// The link to the computer's time zone.
     pub localtime: PathBuf,
+    /// The locale whose formats the session has, if it names one.
+    pub formats: Option<String>,
     /// The screen reader's reader.toml(5).
     pub reader_settings: PathBuf,
     /// The system's pictures for the wallpaper.
     pub wallpapers: PathBuf,
+    /// sessiond(8)'s socket, which says and takes the power mode.
+    pub sessiond: PathBuf,
+    /// notifyd(8)'s socket.
+    pub notifyd: PathBuf,
+    /// terminal(1).
+    pub terminal: PathBuf,
+    /// The window server's socket.
+    pub window_server: PathBuf,
 }
 
 impl Computer {
@@ -89,8 +100,13 @@ impl Computer {
             outputs: "/devices/audio".into(),
             zoneinfo: "/system/resources/zoneinfo".into(),
             localtime: "/system/settings/localtime".into(),
+            formats: formats_of_session(&|name| std::env::var(name).ok()),
             reader_settings: "/system/state/reader/reader.toml".into(),
             wallpapers: "/system/resources/wallpapers".into(),
+            sessiond: "/system/live/sessiond/socket".into(),
+            notifyd: notifications::SOCKET.into(),
+            terminal: "/system/commands/terminal".into(),
+            window_server: window_server_socket(),
         }
     }
 
@@ -112,10 +128,24 @@ impl Computer {
             outputs: at("outputs"),
             zoneinfo: at("zoneinfo"),
             localtime: at("localtime"),
+            formats: None,
             reader_settings: at("reader.toml"),
             wallpapers: at("wallpapers"),
+            sessiond: at("sessiond.sock"),
+            notifyd: at("notifyd.sock"),
+            terminal: at("terminal"),
+            window_server: at("wayland.sock"),
         }
     }
+}
+
+/// Where the session's window server listens: `WAYLAND_DISPLAY`, in
+/// `XDG_RUNTIME_DIR` unless it is a whole path, as every Wayland program
+/// finds it.
+fn window_server_socket() -> PathBuf {
+    let name = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    Path::new(&folder).join(name)
 }
 
 impl Computer {

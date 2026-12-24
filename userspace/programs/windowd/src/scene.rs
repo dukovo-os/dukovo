@@ -53,6 +53,7 @@ use crate::banners::Banners;
 use crate::consent::Status;
 use crate::copies::{self, Asked, Of};
 use crate::near;
+use crate::numbers::Numbers;
 use crate::picture::{Fit, Laid, Picture};
 use crate::screen_picture::Stage;
 use crate::screen_picture::taking::Plate;
@@ -286,6 +287,10 @@ impl RenderElement<PixmanRenderer> for Cut {
     }
 }
 
+/// How many pieces a frame has room for from the start: those of two windows
+/// with their frames, and what lies behind them.
+const PIECES: usize = 16;
+
 /// How far in from the edges of the area it stands for a preview's
 /// own edges are, and how wide the line around it is, in points.
 const PREVIEW_INSET: i32 = 8;
@@ -477,6 +482,9 @@ pub struct Scene<'a> {
     /// The on-screen level ([`crate::osd`]), over everything but the card
     /// and those marks.
     pub level: Option<Over<'a>>,
+    /// The screens' numbers ([`crate::numbers`]), under what is over the
+    /// level.
+    pub numbers: &'a Numbers,
     /// The box around what the screen reader reads, in front of all
     /// but the pointer locator's rings.
     pub mark: Option<Mark<'a>>,
@@ -575,7 +583,7 @@ impl Scene<'_> {
         screen: Rectangle<i32, Logical>,
         onto: Onto,
     ) -> Result<Vec<Piece>, PixmanError> {
-        let mut pieces = Vec::new();
+        let mut pieces = Vec::with_capacity(PIECES);
         let theme = self.windows.theme();
         match self.picturing {
             Some(Stage::Marking(shown)) => {
@@ -593,7 +601,7 @@ impl Scene<'_> {
         }
         let own = self.card.into_iter().chain(self.card_elsewhere.iter().copied());
         let own = own.chain(self.acting.iter().map(Status::over)).chain(self.level);
-        for over in own.chain(self.banners.overs()) {
+        for over in own.chain(self.numbers.overs()).chain(self.banners.overs()) {
             pieces.push(onto.own(renderer, over)?);
         }
         let output = self.windows.output_of(screen);
@@ -605,8 +613,9 @@ impl Scene<'_> {
             pieces.push(onto.own(renderer, *over)?);
         }
         if let Some(output) = output {
+            let covers = self.windows.over_panels(&output.name()) > 0;
+            self.panels.popup_pieces(renderer, (output, onto), covers, &mut pieces);
             self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
-            self.panels.lifted_pieces(renderer, (output, onto), &mut pieces);
             self.pieces_under(renderer, Layer::Top, (output, screen), onto, &mut pieces)?;
         }
         Ok(pieces)
@@ -702,6 +711,7 @@ impl Scene<'_> {
             || self.card.is_some()
             || !self.acting.is_empty()
             || self.level.is_some()
+            || !self.numbers.is_empty()
             || self.mark.is_some()
             || self.locator.is_some()
             || self.help.is_some()

@@ -1213,12 +1213,13 @@ pub fn run_in_screen(
     let args = run_arguments(command, terminal, administrator);
     let [input, output, error] = standard(null);
     let descriptors = [input, output, error, (says, RUN_SAYS)];
+    // `login --run` enters the command's folder itself.
     in_screen(names, user, groups, number, domain, (FIRST_PROGRAM, &args, None), &descriptors)
 }
 
 /// Starts `command`, a path of the system's, the program's arguments, its
-/// name first, and the folder it starts in if not `/`, with `descriptors`,
-/// in `user`'s screen session `number`.
+/// name first, and the folder that it enters as the person if one is named,
+/// with `descriptors`, in `user`'s screen session `number`.
 fn in_screen(
     names: u32,
     user: &User,

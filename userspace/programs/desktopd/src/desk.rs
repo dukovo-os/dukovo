@@ -62,6 +62,7 @@ use crate::wallpaper::{self, Painter, Shown};
 mod copies;
 mod desktop_icons;
 mod own;
+mod papers;
 mod previews;
 mod slides;
 mod startup;
@@ -87,6 +88,10 @@ const ONE_PRESS: Duration = Duration::from_millis(100);
 
 /// How long a new picture behind the windows takes to come.
 const FADE: Duration = Duration::from_millis(400);
+
+/// How long the picture of a desktop's own takes to come as that desktop
+/// first shows: as long as the desktops slide.
+const SLIDE: Duration = Duration::from_millis(200);
 
 /// How light the picture behind the windows is where something lies on it.
 #[derive(Clone, Debug)]
@@ -132,7 +137,7 @@ pub enum Said {
     /// What there is to know the first time.
     First(Notice),
     /// A launcher of theirs was removed, which can be undone for a moment.
-    Removed(Gone),
+    Removed(Box<Gone>),
     /// The session ended without a sign-out, or its window server did: whether
     /// these apps, which were open and have no window, are to be opened again.
     OpenAgain(Vec<String>),
@@ -438,6 +443,9 @@ pub struct Desk {
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
     hung: HashMap<ScreenId, Papers>,
+    /// The desktops of each screen whose own pictures the window server has
+    /// ([`papers::kept`]).
+    papered: HashMap<ScreenId, Vec<u32>>,
     /// How light that is, by desktop.
     brightness: HashMap<ScreenId, BTreeMap<u32, Brightness>>,
     slides: Slides,
@@ -575,6 +583,7 @@ impl Desk {
             removals: HashMap::new(),
             painter: Arc::new(Mutex::new(painter)),
             hung: HashMap::new(),
+            papered: HashMap::new(),
             brightness: HashMap::new(),
             slides: Slides::default(),
             said,
@@ -951,7 +960,16 @@ impl Desk {
             }
             ShellEvent::Windows(list) => {
                 self.history.windows(&list.windows, self.now);
-                self.list = list;
+                let showing = |list: &ShellList| {
+                    list.desktops.iter().map(|d| (d.screen, d.shown)).collect::<Vec<_>>()
+                };
+                let turned = showing(&self.list) != showing(&list);
+                let before = std::mem::replace(&mut self.list, list);
+                let went = self.papers_go(&before.desktops, cx);
+                // A desktop that comes to show may have a picture of its own.
+                if turned || went {
+                    self.hang(cx);
+                }
                 self.note_open();
                 self.answer_by_windows();
                 self.name_desktops(cx);
@@ -1282,6 +1300,7 @@ impl Desk {
         let there = |id: &ScreenId| self.screens.iter().any(|screen| screen.id == *id);
         self.hung.retain(|id, _| there(id));
         self.brightness.retain(|id, _| there(id));
+        self.papered.retain(|id, _| there(id));
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
         let mut wallpaper = settings.wallpaper.clone();
@@ -1303,15 +1322,34 @@ impl Desk {
                 scheme => scheme,
             };
             let own = wallpaper::desktops(&wallpaper, &shown);
-            let papers: Vec<(u32, Shown)> = iter::once((EVERY_DESKTOP, shown)).chain(own).collect();
+            // Until the window server has told, a screen shows its first
+            // desktop.
+            let showing = self.shown_desktop(screen.id).unwrap_or(0);
+            let kept = self.papered.entry(screen.id).or_default();
+            let places: Vec<u32> = own.iter().map(|(desktop, _)| *desktop).collect();
+            *kept = papers::kept(&places, showing, kept);
             let had = self.hung.get(&screen.id).filter(|(its, _)| *its == scheme);
             let has = |paper: &(u32, Shown)| had.is_some_and(|(_, had)| had.contains(paper));
+            let had_one = |desktop| had.is_some_and(|(_, had)| had.iter().any(|p| p.0 == desktop));
             // The picture of every desktop takes the place of each one's
             // own, so all are given again when it changes or one is gone.
             let gone = had.is_some_and(|(_, had)| {
-                had.iter().any(|(desktop, _)| papers.iter().all(|(its, _)| its != desktop))
+                let still = |desktop| own.iter().any(|(its, _)| *its == desktop);
+                had.iter().any(|(desktop, _)| *desktop != EVERY_DESKTOP && !still(*desktop))
             });
-            let all = gone || !has(&papers[0]);
+            let every = (EVERY_DESKTOP, shown);
+            let all = gone || !has(&every);
+            // One that is no longer kept is given that of every desktop, which
+            // the window server holds once however many desktops have it.
+            let own = own.into_iter().filter_map(|(desktop, its)| {
+                if kept.contains(&desktop) {
+                    Some((desktop, its))
+                } else {
+                    (!all && had_one(desktop)).then(|| (desktop, every.1.clone()))
+                }
+            });
+            let own: Vec<_> = own.collect();
+            let papers: Vec<(u32, Shown)> = iter::once(every).chain(own).collect();
             for paper in papers.iter().filter(|paper| all || !has(paper)) {
                 // Its own picture comes over that of every desktop at once,
                 // or the desktop would show the other for a moment.
@@ -1359,8 +1397,10 @@ impl Desk {
                     picture,
                     fade_ms: if still || system::accessibility().reduce_motion() {
                         0
-                    } else {
+                    } else if desktop == EVERY_DESKTOP {
                         FADE.as_millis() as u32
+                    } else {
+                        SLIDE.as_millis() as u32
                     },
                 }),
                 Err(why) => {
@@ -1396,6 +1436,8 @@ impl Desk {
         if other {
             self.draw_desktop(cx);
             self.hang(cx);
+            // The views go by settings too.
+            self.view_windows(cx);
         }
         if self.preferences.take_edited() {
             self.names.retry();
@@ -1631,6 +1673,7 @@ impl Model for Desk {
         }
         self.write_startup(cx);
         self.follow_slides();
+        self.follow_previews_settings(cx);
     }
 
     fn subscriptions(&self) -> Subscriptions<DeskCommand> {
@@ -1728,6 +1771,7 @@ mod tests {
             pages: nowhere.clone(),
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
+            notifyd: None,
             sessiond: nowhere.clone(),
             programs: Vec::new(),
             commands: nowhere,

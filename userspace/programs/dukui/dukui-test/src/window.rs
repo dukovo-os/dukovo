@@ -9,7 +9,11 @@
 //! the new color is. Each frame is numbered, and the line waits for its
 //! frame's `Presented` event. A frame that is discarded in favor of a
 //! later one says nothing.
+//!
+//! The window is described as one with nothing in it: a test that looks for
+//! something in every window waits for each to be described.
 
+use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use dukui_platform::{
     Content, Event, Frame, Key, KeyEvent, Named, Offer, Platform, PlatformError, Size, WindowId,
     WindowOptions,
@@ -32,6 +36,14 @@ const SECRET: &str = "dukui-test-secret\n";
 
 /// The kind the secret is copied as.
 const TEXT: &str = "text/plain;charset=utf-8";
+
+/// The one node of what the window holds.
+const ROOT: NodeId = NodeId(1);
+
+/// The title of the window called `name`.
+fn title(name: &str) -> String {
+    format!("DukUI test {name}")
+}
 
 /// The window `name` and what it knows of itself.
 #[derive(Debug)]
@@ -91,7 +103,7 @@ impl TestWindow {
     /// When the platform cannot open a window.
     pub fn open(platform: &mut impl Platform, name: &str) -> Result<TestWindow, PlatformError> {
         let options = WindowOptions {
-            title: format!("DukUI test {name}"),
+            title: title(name),
             app_id: APP_ID.to_owned(),
             size: SIZE,
             ..WindowOptions::default()
@@ -145,6 +157,18 @@ impl TestWindow {
         Ok(())
     }
 
+    /// The whole of what the window holds, as a screen reader is told it.
+    fn described(&self) -> TreeUpdate {
+        let mut window = Node::new(Role::Window);
+        window.set_label(title(&self.name));
+        TreeUpdate {
+            nodes: vec![(ROOT, window)],
+            tree: Some(TreeInfo::new(ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: ROOT,
+        }
+    }
+
     /// What the window server said, as this window hears it. Returns
     /// the lines to say.
     ///
@@ -181,6 +205,9 @@ impl TestWindow {
                     platform.clipboard().set(Offer { contents: vec![secret], sensitive: true })?;
                     said.push(format!("secret {}", self.name));
                 }
+            }
+            Event::TreeWanted { window, wanted: true } if window == self.id => {
+                platform.access(window, self.described())?;
             }
             Event::Close(window) if window == self.id => said.extend(self.close(platform)),
             _ => {}
@@ -294,6 +321,19 @@ mod tests {
         assert_eq!((shown.width, shown.height), (320, 200));
         assert!(shown.pixels.iter().all(|&pixel| pixel == 0xff40_4040));
         assert_eq!(platform.title(window.id), Some("DukUI test one"));
+    }
+
+    #[test]
+    fn a_reader_that_listens_is_told_of_a_window_with_nothing_in_it() {
+        let (mut platform, mut window, _) = opened();
+        for _ in 0..2 {
+            platform.listen(window.id, true);
+            pump(&mut platform, &mut window);
+            let root = platform.tree(window.id).unwrap().root().expect("the window is described");
+            assert_eq!((root.name.as_str(), root.children.len()), ("DukUI test one", 0));
+            platform.listen(window.id, false);
+            pump(&mut platform, &mut window);
+        }
     }
 
     #[test]

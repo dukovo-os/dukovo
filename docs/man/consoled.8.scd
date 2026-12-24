@@ -188,8 +188,9 @@ A console shows whoever is signed in on it their own notifications and
 the system's, those that root's programs send (ADR 1210), and root every
 account's. While a console asks for a name it shows the system's alone.
 Another account's never takes one off the line. consoled logs *showing
-notifications from notifyd* when it finds notifyd, and tries again every
-5 seconds while it is not running.
+notifications from notifyd* when it finds notifyd. While it is not
+running consoled tries again: after a tenth of a second, then after twice
+as long each time, up to 5 seconds.
 
 # PASSWORDS
 
@@ -442,7 +443,8 @@ that was not writes none:
 	A text screen for the braille display, with its cursor at column
 	_x_ of row _y_, both from 0. It is followed by _rows_ lines of
 	*row* _text_, one for each row, and shows once the last is
-	there.
+	there. Its size stays the same while only the cursor moves:
+	a routing key's way to a letter ends where the size changes.
 
 consoled passes them on while the borrower has the screens: the words
 to readerd as any program's, never after the trusted sound, and the

@@ -84,10 +84,14 @@ fn a_panel_that_hides_comes_back_for_a_pointer_that_rests_at_its_edge() {
     passes(&mut world, 300);
     assert!(is_away(&mut world));
     world.point(500, 767);
-    // Its first frame may be one or two later, as the program answers.
-    let part = |world: &mut World| world.colour(700, 760) != BACKGROUND;
-    assert!(turns_until(&mut world, part), "it slides in");
-    assert!(!is_there(&mut world), "at once");
+    passes(&mut world, 90);
+    assert!(is_away(&mut world));
+    // Which frame shows the first of it hangs on when the screen's next is.
+    let slides_by = world.now() + 100_000_000;
+    while is_away(&mut world) && world.now() < slides_by {
+        world.turn();
+    }
+    assert!(!is_away(&mut world) && !is_there(&mut world), "it slides");
     passes(&mut world, 200);
     assert!(is_there(&mut world));
     assert_eq!(suspended(desk.told(&mut world, bar)), [PanelTold::Suspended(false)]);

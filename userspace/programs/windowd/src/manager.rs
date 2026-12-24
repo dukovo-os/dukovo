@@ -261,6 +261,11 @@ pub struct Manager {
     /// Whether a window that is shaken has the others minimized
     /// (windowd.json(5), `windows.shake`).
     pub shake: bool,
+    /// Whether the pointer that rests on a maximize button opens the
+    /// layouts, and whether a snap offers the other windows for the zones
+    /// that are free ([`Manager::shows_layouts`]).
+    picks: bool,
+    assists: bool,
 }
 
 /// What of a frame the pointer rests on that has something to show.
@@ -307,6 +312,8 @@ impl Default for Manager {
             battery: String::new(),
             snap_bar: Settings::default().snap_bar,
             shake: Settings::default().shake,
+            picks: Settings::default().picker,
+            assists: Settings::default().assist,
         }
     }
 }
@@ -350,6 +357,23 @@ impl Manager {
     /// What the battery is doing, as sessiond last said it.
     pub fn battery(&self) -> &str {
         &self.battery
+    }
+
+    /// From now on the pointer that rests on a maximize button opens the
+    /// layouts if it `picks`, and a snap offers the other windows for the
+    /// zones that are free if it `assists` (windowd.json(5),
+    /// `windows.picker` and `windows.assist`). What shows and would not come
+    /// any more goes.
+    pub fn shows_layouts(&mut self, shell: &mut Shell, picks: bool, assists: bool) {
+        (self.picks, self.assists) = (picks, assists);
+        let goes = match self.hold {
+            Hold::Picker { around: Some(_), .. } => !picks,
+            Hold::Offer(_) => !assists,
+            _ => false,
+        };
+        if goes {
+            self.let_go(shell);
+        }
     }
 
     /// Whether the windows are offered for a zone now. A key of the
@@ -539,7 +563,8 @@ impl Manager {
     /// It is `now_ns`: under the button the pointer has rested on long
     /// enough shows the picker of layouts, if it is a maximize button,
     /// or a tip with the button's name, and a window dragged near the top
-    /// long enough has the snap bar come down. Returns whether any of
+    /// long enough has the snap bar come down. A maximize button has nothing
+    /// to show where the person turned its picker off. Returns whether any of
     /// that changes what shows.
     pub fn rested(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
         if self.bar_tick(shell, now_ns)
@@ -553,7 +578,8 @@ impl Manager {
         }
         let Some(rest) = &mut self.rest else { return false };
         rest.shown = true;
-        if !matches!(self.hold, Hold::None) {
+        let opens = rest.spot != Spot::Button(Button::Maximize) || self.picks;
+        if !opens || !matches!(self.hold, Hold::None) {
             return false;
         }
         let Some(framed) = shell.windows.framed(&rest.window) else { return false };
@@ -1281,8 +1307,11 @@ impl Manager {
     /// Offers the windows that are not snapped for the free zones of the
     /// layout of the zones `layout`, or of the one the zone suggests
     /// that `window` was snapped to just now, if there is such a zone and
-    /// such a window.
+    /// such a window, and the person has them offered.
     fn offer(&mut self, shell: &mut Shell, window: &Window, layout: Option<&[Zone]>) {
+        if !self.assists {
+            return;
+        }
         let Some(offered) = shell.windows.offered(window, layout) else { return };
         let Some((_, area)) = offered.free.first() else { return };
         let (_, zoom) = shell.windows.on_at(area.loc.to_f64());
@@ -1492,7 +1521,8 @@ impl Manager {
     }
 
     /// Shows the list of windows on the screen the pointer, at `at`, is
-    /// on. With `back` it goes through them, with the window used before
+    /// on: those of the desktops that show, or with `back` those that Alt+Tab
+    /// goes through ([`Shell::switched_alone`]), with the one used before
     /// the present one chosen, or for `back` the one used longest ago.
     /// `held` is what holds it open, if anything does.
     fn list(
@@ -1502,12 +1532,18 @@ impl Manager {
         back: Option<bool>,
         held: Option<HeldBy>,
     ) {
-        let listed: Vec<Window> =
-            shell.windows.listed().iter().map(|framed| framed.window.clone()).collect();
-        let chosen = match back {
-            Some(true) => listed.len().saturating_sub(1),
-            Some(false) => 1.min(listed.len().saturating_sub(1)),
-            None => 0,
+        let Some(back) = back else {
+            let listed = shell.windows.listed();
+            let listed = listed.iter().map(|framed| framed.window.clone()).collect();
+            return self.list_of(shell, at, (listed, 0), held);
+        };
+        let (listed, present) = shell.switched_alone();
+        // From no window it goes to the first, or to the last.
+        let last = listed.len().saturating_sub(1);
+        let chosen = match (back, present) {
+            (true, at) => at.unwrap_or(0).checked_sub(1).unwrap_or(last),
+            (false, Some(at)) if at < last => at + 1,
+            (false, _) => 0,
         };
         self.list_of(shell, at, (listed, chosen), held);
     }
@@ -1558,7 +1594,11 @@ impl Manager {
             Hold::List { listed, first, .. } => {
                 let window = window_of(&listed, first, row);
                 self.hints.closed(shell, window);
-                shell.focus(window);
+                // It may be on a desktop that does not show.
+                match window {
+                    Some(window) => shell.go_to(window),
+                    None => shell.focus(None),
+                }
             }
             Hold::SignOut { choices, .. } => {
                 let choice = choices.get(row).cloned().flatten();

@@ -11,8 +11,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The line sessiond(8) answers with, which is authd's.
+accounts = { path = "../accounts" }
 # The icons of the apps in the making, with their wrench.
 app-icon = { path = "../app-icon" }
+# What notifyd(8) keeps of the notifications, and its socket.
+notifications = { path = "../notifications" }
+# The power modes.
+supplies = { path = "../supplies" }
 # The keys of the desktop as they are now, for the pages that name them.
 desktop-keys = { path = "../desktop-keys" }
 # What an input device is, by what it has (the mouse's page).
@@ -35,6 +41,10 @@ serde_json = "1.0.140"
 settings-file = { path = "../settings-file" }
 # Waiting on a descriptor, and the clock that only goes on.
 sysapi = { path = "../sysapi" }
+# The connection to the window server and its registry, for the numbers
+# the screens show.
+wayland-client = "0.31.14"
+window-protocols = { path = "../window-protocols" }
 
 [dev-dependencies]
 # The window driven without a window server, with golden pictures of it.

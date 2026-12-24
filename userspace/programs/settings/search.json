@@ -3,7 +3,13 @@
     "group": "System",
     "id": "display",
     "title": "Display",
-    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange Comfort Brightness Night light warm blue light evening tint Warmth"
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange identify number Comfort Brightness Night light warm blue light evening tint Warmth"
+  },
+  {
+    "group": "System",
+    "id": "notifications",
+    "title": "Notifications",
+    "words": "banner alert bell quiet focus do not disturb quick settings tiles Do not disturb On a schedule While a window fills the screen Keep notifications Apps Quick settings"
   },
   {
     "group": "System",
@@ -15,7 +21,7 @@
     "group": "System",
     "id": "power",
     "title": "Power and lock",
-    "words": "sleep suspend screen off blank battery lid password Lock the screen turn the screen off sleep lid power button battery"
+    "words": "sleep suspend screen off blank battery lid password Lock the screen Power mode What uses power... turn the screen off sleep lid power button battery"
   },
   {
     "group": "System",
@@ -37,15 +43,27 @@
   },
   {
     "group": "Personalize",
+    "id": "desktop",
+    "title": "Desktop",
+    "words": "icons shortcuts virtual desktops workspaces corner show desktop Icons Show icons on the desktop Show settings help terminal icon Size Order Order Line up on a grid Arrange by itself Open with one press On The main screen Every screen Desktops Switch all screens together Keep my desktops when I sign out Top left corner Does nothing Shows every window side by side Shows every desktop Shows the desktop Showing the desktop The end of the taskbar shows the desktop Look through the windows by resting there"
+  },
+  {
+    "group": "Personalize",
     "id": "taskbar",
     "title": "Taskbar",
-    "words": "panel dock bar bottom of the screen Place and look Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Buttons Titles Never, one button for each app While there is room Always Notification area Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
+    "words": "panel dock bar bottom of the screen Place and look Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Buttons Titles Never, one button for each app While there is room Always Desktops button Once there are two desktops Always Never Previews Show the windows of an app when I rest on its button Size Small Medium Large Wait Show a window in its place when I rest on its preview Notification area Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
   },
   {
     "group": "Personalize",
     "id": "super-menu",
     "title": "Super menu",
     "words": "start menu launcher apps Layout Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places Places folders shortcuts"
+  },
+  {
+    "group": "Personalize",
+    "id": "layouts",
+    "title": "Window layouts",
+    "words": "snap tile arrange windows alt tab switcher overview side by side Snapping Show the layouts at the top while I drag a window Show the layouts when I rest on the maximize button Offer my other windows for the free places Keep windows that lie side by side together Shake a window to minimize the others Switching windows Windows of This desktop Every desktop On Every screen The screen I am on Show minimized windows too Every window side by side Show minimized windows too Show their titles"
   },
   {
     "group": "Devices",
@@ -78,13 +96,13 @@
     "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
   },
   {
-    "group": "Date and time",
+    "group": "Settings",
     "id": "date-and-time",
     "title": "Date and time",
-    "words": "clock calendar time zone 12 24 hour Time zone city country region Hours dates week first day format"
+    "words": "clock calendar time zone 12 24 hour Time zone city country region Hours dates week first day format On the taskbar Show the date Show seconds"
   },
   {
-    "group": "Accessibility",
+    "group": "Settings",
     "id": "accessibility",
     "title": "Accessibility",
     "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"

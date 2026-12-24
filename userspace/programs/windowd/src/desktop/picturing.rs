@@ -134,6 +134,7 @@ where
             preview: self.manager.preview(),
             banners: &self.banners,
             level: self.level.as_ref().map(OnScreen::over),
+            numbers: &self.shell.numbers,
             mark: None,
             locator: None,
             plates: Some(&plates),
@@ -177,6 +178,7 @@ where
         }
         let level = self.level.as_ref().map(OnScreen::over);
         let own = self.status.iter().map(Status::over).chain(level).chain(self.banners.overs());
+        let own = own.chain(self.shell.numbers.overs());
         over.extend(own.map(|own| own.picture.lies(own.at)));
         over
     }

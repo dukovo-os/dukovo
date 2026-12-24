@@ -78,7 +78,7 @@ begins right after it. So the files have to become smaller.
 ## Consequences
 
 - Rescue's archive takes about a third of what its files do, and Rescue as
-  a whole some 180 MiB. The partition holds two, so an update writes the
+  a whole some 190 MiB. The partition holds two, so an update writes the
   new one beside the old again, and a power cut leaves a whole Rescue in
   every case.
 - Packing takes time: today's release some 15 seconds of one processor,
