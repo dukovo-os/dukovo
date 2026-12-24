@@ -43,6 +43,8 @@ pub enum Open {
     Chooser(u64),
     /// It is the window of this chooser.
     Choosing(u64),
+    /// What is in a file is read.
+    Inside,
 }
 
 /// One connection.
@@ -120,6 +122,11 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     let is_act = match &work.act {
         Act::Undo | Act::Empty | Act::Look => false,
         Act::Point(to) => can_lead(to),
+        Act::Pack(pack) => {
+            // All of them go into one archive.
+            let to = items.first().map(|item| &item.to);
+            (!pack.locked || pack.format.locks()) && items.iter().all(|item| Some(&item.to) == to)
+        }
         _ => true,
     };
     let sound = is_act
@@ -141,9 +148,13 @@ fn is_sound(act: &Act, item: &Item) -> bool {
             let folder = |path| split(path).map(|(folder, _)| folder);
             to.is_some_and(|to| is_file(to) && folder(to) == folder(&item.path))
         }
-        Act::Copy | Act::Move | Act::Link | Act::MakeFolder | Act::MakeFile => {
-            to.is_some_and(is_file)
-        }
+        Act::Copy
+        | Act::Move
+        | Act::Link
+        | Act::MakeFolder
+        | Act::MakeFile
+        | Act::Pack(_)
+        | Act::Unpack(_) => to.is_some_and(is_file),
         Act::PutBack => to.is_none_or(is_file),
         _ => to.is_none(),
     }
@@ -151,6 +162,7 @@ fn is_sound(act: &Act, item: &Item) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use file_work::archive::{Format, Pack, Unpack};
     use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
     use file_work::plan::{Act, Item, Rights};
 
@@ -159,6 +171,10 @@ mod tests {
 
     fn work(act: Act, items: &[Item]) -> Work {
         Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
+    }
+
+    fn pack(format: Format, locked: bool) -> Act {
+        Act::Pack(Pack { format, locked, password: None, throw: false })
     }
 
     #[test]
@@ -178,6 +194,9 @@ mod tests {
             (Act::MakeFolder, &Item::going("", "/a/new")),
             (Act::MakeFile, &Item::going("", "/a/new")),
             (Act::MakeFile, &to),
+            (Act::Unpack(Unpack::default()), &to),
+            (pack(Format::Zip, true), &to),
+            (pack(Format::TarZst, false), &to),
         ] {
             assert_eq!(check(&work(act.clone(), std::slice::from_ref(item))), Ok(()), "{act:?}");
         }
@@ -188,6 +207,9 @@ mod tests {
             (Act::Empty, &path),
             (Act::Look, &path),
             (Act::Copy, &path),
+            (Act::Unpack(Unpack::default()), &path),
+            (pack(Format::Zip, false), &path),
+            (pack(Format::TarZst, true), &to),
             (Act::Rename, &to),
             (Act::Trash, &to),
             (Act::MakeFolder, &to),
@@ -200,6 +222,8 @@ mod tests {
             assert_eq!(check(&work), Err(Refusal::Words), "{act:?} {item:?}");
         }
         assert_eq!(check(&work(Act::Trash, &[])), Err(Refusal::Words));
+        let apart = [to.clone(), Item::going("/a/e", "/c/e")];
+        assert_eq!(check(&work(pack(Format::Zip, false), &apart)), Err(Refusal::Words));
         let many = vec![path; ITEMS_MAX + 1];
         assert_eq!(check(&work(Act::Trash, &many)), Err(Refusal::TooLong));
     }

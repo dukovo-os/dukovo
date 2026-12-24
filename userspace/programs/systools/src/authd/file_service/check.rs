@@ -108,6 +108,10 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     }
     match plan.act {
         Act::Empty => return Err(unclear("the Trash is emptied as its person")),
+        // Nothing as root reads what somebody sent.
+        Act::Pack(_) | Act::Unpack(_) => {
+            return Err(unclear("archives are the person's own work"));
+        }
         Act::Undo if !items.is_empty() => return Err(unclear("an undo has no items")),
         Act::Undo if steps.is_empty() => return Err(unclear("it undoes nothing")),
         Act::Undo => {}
@@ -149,7 +153,13 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
         whole(&item.path)?;
     }
     let goes = match act {
-        Act::Copy | Act::Move | Act::Rename | Act::Link | Act::PutBack => true,
+        Act::Copy
+        | Act::Move
+        | Act::Rename
+        | Act::Link
+        | Act::PutBack
+        | Act::Pack(_)
+        | Act::Unpack(_) => true,
         Act::Trash
         | Act::Delete
         | Act::Rights(_)

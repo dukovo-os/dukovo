@@ -13,6 +13,7 @@
 
 mod apps;
 mod asked;
+mod inside;
 mod reports;
 #[cfg(test)]
 mod tests;
@@ -132,7 +133,8 @@ pub enum Heard {
         /// What.
         came: Came,
     },
-    /// [`Does::List`], [`Does::Task`] or [`Does::Documents`] was answered.
+    /// [`Does::List`], [`Does::Task`], [`Does::Documents`] or
+    /// [`Does::Inside`] was answered.
     Listed {
         /// The connection.
         conn: Conn,
@@ -221,6 +223,22 @@ pub enum Does {
     },
     /// Removes the copies at these paths.
     DropCopies(Vec<String>),
+    /// Finds out what is inside a file, and answers with it.
+    Inside {
+        /// The connection that asked.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+        /// What is asked.
+        ask: file_work::inside::Ask,
+    },
+    /// Takes that nobody waits for that any more.
+    Unwanted {
+        /// The connection.
+        conn: Conn,
+        /// Its request.
+        id: u32,
+    },
     /// Starts a job as the person.
     Start {
         /// The job.
@@ -530,7 +548,9 @@ impl Service {
         let longest = jobs.iter().copied().max_by_key(left)?;
         let progress = longest.progress.clone().unwrap_or_default();
         let (done, of) = match longest.doing.act {
-            Act::Copy | Act::Move if progress.bytes_of > 0 => (progress.bytes, progress.bytes_of),
+            Act::Copy | Act::Move | Act::Pack(_) | Act::Unpack(_) if progress.bytes_of > 0 => {
+                (progress.bytes, progress.bytes_of)
+            }
             _ => (progress.done, progress.of),
         };
         let percent = (u128::from(done) * 100).checked_div(u128::from(of));
@@ -570,11 +590,9 @@ impl Service {
         }
     }
 
-    /// Takes that a request is over.
-    fn close(&mut self, conn: Conn, id: u32) {
-        if let Some(desk) = self.desks.get_mut(&conn) {
-            desk.close(id);
-        }
+    /// Takes that a request is over, and gives what it was.
+    fn close(&mut self, conn: Conn, id: u32) -> Option<Open> {
+        self.desks.get_mut(&conn).and_then(|desk| desk.close(id))
     }
 
     /// Answers a request for the last time.

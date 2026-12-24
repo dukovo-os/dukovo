@@ -15,6 +15,7 @@ use file_job::files::Kind;
 use file_job::start::{self, Asked};
 use file_job::system::System;
 use file_work::allow::{Doing, ITEMS_MAX, Refused, Running};
+use file_work::archive::Unpack;
 use file_work::places::Keeper;
 use file_work::plan::{
     self, Act, Item, May, Moment, Plan, Rights, Seen, Step, VERSION, Whom, Word,
@@ -440,6 +441,7 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
         asked(Act::Delete, Vec::new()),
         asked(Act::Look, vec![Item::new("/shared"), Item::new("/root")]),
         one(Act::Empty, Item::new("/volumes/a")),
+        one(Act::Unpack(Unpack::default()), Item::going("/shared/a.zip", "/shared/a")),
         one(Act::Copy, Item::new("/shared/a")),
         one(Act::PutBack, Item::new("/shared/.Trash-1000/files/a")),
         one(Act::Delete, Item::going("/shared/a", "/shared/b")),

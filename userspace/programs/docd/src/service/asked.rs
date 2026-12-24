@@ -157,6 +157,7 @@ impl Service {
             Ask::Close => self.closed(conn, id),
             Ask::App(ask) => self.ask_app(conn, id, ask)?,
             Ask::Manage(ask) => self.manage(conn, id, ask)?,
+            Ask::Inside(ask) => self.inside(conn, id, ask)?,
         }
         Ok(())
     }
@@ -210,11 +211,16 @@ impl Service {
         self.begin(conn, id, *work)
     }
 
-    fn begin(&mut self, conn: Conn, id: u32, work: Work) -> Result<(), Refusal> {
+    fn begin(&mut self, conn: Conn, id: u32, mut work: Work) -> Result<(), Refusal> {
         self.has_room()?;
+        // The plan is written down, and what the job does is seen by others.
+        let password = work.act.take_password();
         let mut order = self.items(work.act, work.items.items);
         order.plan.check = work.check;
-        self.work((conn, id), order, For::New)?;
+        let number = self.work((conn, id), order, For::New)?;
+        if let Some(job) = self.jobs.get_mut(number) {
+            job.password = password;
+        }
         Ok(())
     }
 
@@ -237,8 +243,11 @@ impl Service {
     /// Takes that nobody waits for the request `id` any more. Work goes on
     /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
-        self.close(conn, id);
         self.apps_closed(|asker| asker == (conn, id));
+        if self.close(conn, id) == Some(Open::Inside) {
+            self.does.push(Does::Unwanted { conn, id });
+            return;
+        }
         let mut in_vain = None;
         for job in self.jobs.iter_mut() {
             job.asker = job.asker.filter(|asker| *asker != (conn, id));
@@ -317,7 +326,7 @@ impl Service {
                 job.paused = true;
             }
             (Saying::Go, Stage::Alive)
-                if job.halted.as_ref().is_some_and(|halted| *halted != Halted::Clashes) =>
+                if matches!(job.halted, Some(Halted::Before(_) | Halted::Held { .. })) =>
             {
                 (job.paused, job.holds) = (false, false);
                 word = Some(Word::Go);
@@ -325,6 +334,14 @@ impl Service {
             (Saying::Answer(answer), Stage::Alive) if job.halted == Some(Halted::Clashes) => {
                 (job.paused, job.holds) = (false, false);
                 word = Some(Word::Answer(answer));
+            }
+            (Saying::Password(password), Stage::Alive)
+                if matches!(job.halted, Some(Halted::Locked { .. })) =>
+            {
+                (job.paused, job.holds) = (false, false);
+                // The next archive may have the same.
+                job.password = Some(password.clone());
+                word = Some(Word::Password(password));
             }
             (Saying::Go, Stage::New | Stage::Alive) if job.halted.is_none() => job.paused = false,
             (Saying::Check(check), Stage::New | Stage::Asking | Stage::Alive) => {
@@ -374,6 +391,7 @@ impl Service {
     ) -> Result<(), Refusal> {
         let job = self.jobs.get(number).ok_or(Refusal::NoJob)?;
         let administrator = administrator || job.administrator;
+        let password = job.password.clone();
         let (order, is_for) = match &job.is_for {
             For::Undo(done) => (self.steps(job.rest.clone(), true), For::Undo(done.clone())),
             For::Redo(done) => (self.steps(job.rest.clone(), true), For::Redo(done.clone())),
@@ -381,7 +399,14 @@ impl Service {
                 // What is in the Trash is deleted like anything else.
                 let act = Some(job.doing.act.clone()).filter(|act| *act != Act::Empty);
                 let act = act.unwrap_or(Act::Delete);
-                let items = job.left.iter().map(|left| again(&act, left, job.free)).collect();
+                let is_archive = matches!(act, Act::Pack(_) | Act::Unpack(_));
+                if is_archive && administrator {
+                    return Err(Refusal::NoJob);
+                }
+                // What did not go into an archive or come out of one has no
+                // place to go by itself.
+                let left = job.left.iter().filter(|left| !is_archive || left.to.is_some());
+                let items = left.map(|left| again(&act, left, job.free)).collect();
                 let mut order = self.items(act, items);
                 order.plan.check = job.check;
                 (order, For::New)
@@ -394,6 +419,7 @@ impl Service {
         if let Some(job) = self.jobs.get_mut(new) {
             job.administrator = administrator;
             job.instead_of = Some(number);
+            job.password = password;
         }
         Ok(())
     }

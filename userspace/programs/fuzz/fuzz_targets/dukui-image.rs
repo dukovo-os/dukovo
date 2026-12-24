@@ -24,7 +24,9 @@ fuzz_target!(|data: &[u8]| {
         image.prepare();
     }
     if let (Ok(header), Ok(image)) = (&header, &still)
-        && header.format() != Format::Svg
+        // An SVG is drawn at any size, and an ICO holds several pictures,
+        // of which the one for the box need not have the largest's shape.
+        && !matches!(header.format(), Format::Svg | Format::Ico)
     {
         assert_eq!((image.width(), image.height()), header.size_within(64, 64));
     }

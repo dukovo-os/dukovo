@@ -6,9 +6,14 @@
 //! forgets what was not written out when the power goes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 
+use file_inside::unpack::{Failed, Out, Unpacking};
+use file_work::archive::Unpack;
+use file_work::lines;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
@@ -479,7 +484,7 @@ impl Computer {
             return Err(error(libc::EOPNOTSUPP));
         }
         let node = self.node(what);
-        let mode = if kind.fat { 0o755 } else { mode };
+        let mode = if kind.fat { 0o755 } else { mode & !0o022 };
         let disk = &mut self.disks[disk];
         let ino = disk.next;
         disk.next += 1;
@@ -950,6 +955,31 @@ impl Files for Model {
                 node.lists = rights.lists.clone();
             })
         })
+    }
+
+    /// The archives of the tests are what a worker says of them, after a
+    /// line with their password if they have one.
+    fn unpack(&self, file: &Handle, _: &str, how: Unpack) -> io::Result<Unpacking> {
+        let What::File(mut said) = self.call()?.get(*file)?.what.clone() else {
+            return Err(error(libc::EISDIR));
+        };
+        if said.starts_with(b"locked ") {
+            let end = said.iter().position(|&byte| byte == b'\n').expect("a password has an end");
+            let password = String::from_utf8_lossy(&said[7..end]).into_owned();
+            let failed = match how.password {
+                None => Some(Failed::Locked),
+                Some(given) => (given.0 != password).then_some(Failed::WrongPassword),
+            };
+            said.drain(..=end);
+            if failed.is_some() {
+                said.clear();
+                lines::write(&mut said, &Out::Over(failed)).expect("a list takes it");
+            }
+        }
+        let (here, mut there) = UnixStream::pair()?;
+        // It is gone when the job is done with it.
+        thread::spawn(move || there.write_all(&said));
+        Ok(Unpacking::played(here))
     }
 
     fn wall_clock(&self) -> String {

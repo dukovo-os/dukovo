@@ -155,7 +155,10 @@ fn keeper_in(path: &str, home: &str) -> Option<Keeper> {
 #[must_use]
 pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
     let away = match act {
+        Act::Pack(pack) if pack.throw => keeper(&item.path, home),
         Act::Copy
+        | Act::Pack(_)
+        | Act::Unpack(_)
         | Act::Link
         | Act::MakeFolder
         | Act::MakeFile

@@ -14,7 +14,7 @@
 //! docd takes [`OPEN_MAX`] requests at a time; further ones wait here for a
 //! place.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;

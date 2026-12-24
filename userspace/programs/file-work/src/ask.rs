@@ -15,9 +15,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
+use crate::archive::Password;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
-use crate::{apps, lines, split};
+use crate::{apps, inside, lines, split};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
@@ -128,6 +129,8 @@ pub enum Ask {
     /// What the person's other programs ask about apps and the files they
     /// hold, answered likewise.
     Manage(apps::Manage),
+    /// What is inside a file, answered with [`Answer::Inside`].
+    Inside(inside::Ask),
 }
 
 /// Work on files.
@@ -210,6 +213,8 @@ pub enum Saying {
     /// Its row is no longer needed: it ended and the person saw how, or it
     /// was cut off and they leave it so, and what is half copied goes.
     Seen,
+    /// The password it waits for.
+    Password(Password),
 }
 
 /// A line from docd.
@@ -253,6 +258,20 @@ pub enum Answer {
     NoFolder(Why),
     /// What there is to say about files in the hands of apps.
     App(apps::Answer),
+    /// What is inside a file.
+    Inside(inside::Answer),
+}
+
+impl Answer {
+    /// How many descriptors are beside it.
+    #[must_use]
+    pub fn beside(&self) -> usize {
+        match self {
+            Answer::Inside(answer) => answer.beside(),
+            Answer::App(answer) => answer.beside(),
+            _ => 0,
+        }
+    }
 }
 
 /// What undo and redo would do now.
@@ -411,6 +430,13 @@ pub enum State {
     /// A crash or a power cut ended it, in this session or the last one:
     /// [`Saying::Go`] goes on with it, and [`Saying::Seen`] leaves it.
     CutOff,
+    /// It waits for the password of an archive.
+    Locked {
+        /// The archive.
+        path: String,
+        /// Whether the last one was wrong.
+        wrong: bool,
+    },
 }
 
 /// Something in the Trash.

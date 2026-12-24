@@ -497,7 +497,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         // What stays has a name that says it is not whole, and is found by
         // the record of the job.
-        let _ = drop_all(self.files, &at.folder, name);
+        if drop_all(self.files, &at.folder, name).is_err() {
+            // A drive or a server can fail once.
+            let _ = drop_all(self.files, &at.folder, name);
+        }
     }
 
     // Emptying it.
