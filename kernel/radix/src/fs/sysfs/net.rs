@@ -79,6 +79,7 @@
 //! empty while there is none.
 
 use core::fmt::{self, Write};
+use core::sync::atomic::Ordering;
 
 use radix_net::Counters;
 use radix_net::bond::lacp::Side;
@@ -153,12 +154,14 @@ fn write_address(interface: &Interface, text: &mut Text, mac: [u8; 6]) -> fmt::R
 }
 
 /// An interface's files, as Linux's.
-const FILES: [(&str, Field); 21] = [
+const FILES: [(&str, Field); 22] = [
     ("ifindex", |i, t| writeln!(t, "{}", i.index())),
     ("iflink", |i, t| match links::role(i.number) {
         Some(Role::Vlan { parent, .. }) => writeln!(t, "{}", parent + 1),
         _ => writeln!(t, "{}", i.index()),
     }),
+    // Linux gives a link that is made again another number.
+    ("made", |i, t| writeln!(t, "{}", i.made.load(Ordering::Relaxed))),
     ("address", |i, t| write_address(i, t, i.stack.lock().mac().map_or([0; 6], |mac| mac.0))),
     ("broadcast", |i, t| write_address(i, t, if i.is_loopback() { [0; 6] } else { [0xff; 6] })),
     ("addr_len", |i, t| writeln!(t, "{}", if is_tunnel(i) { 0 } else { 6 })),

@@ -1040,8 +1040,12 @@ fn lay(under: &mut Table, over: &Table) {
     }
 }
 
+/// A key of a theme file that is no table: its name after those of the
+/// tables it is in, and what it is set to.
+type Key = (Vec<String>, Value);
+
 /// Every key of `table` that is no table, with the tables it is in.
-fn keys(table: &Table, within: &mut Vec<String>, found: &mut Vec<(Vec<String>, Value)>) {
+fn keys(table: &Table, within: &mut Vec<String>, found: &mut Vec<Key>) {
     for (key, value) in table {
         within.push(key.clone());
         match value {
@@ -1050,6 +1054,12 @@ fn keys(table: &Table, within: &mut Vec<String>, found: &mut Vec<(Vec<String>, V
         }
         within.pop();
     }
+}
+
+/// What `table` has at `path`.
+fn at<'a>(table: &'a Table, path: &[String]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(table.get(first)?, |value, name| value.get(name))
 }
 
 /// Puts `value` at `path` in `table`, making the tables on the way.
@@ -1112,22 +1122,35 @@ impl Source {
         };
         let mut found = Vec::new();
         keys(&over, &mut Vec::new(), &mut found);
-        let (mut source, mut refused) = (self.clone(), Vec::new());
-        source.take(&found, &mut Source::checked, &mut refused);
-        (source, refused)
+        // The installed file has every key, most of them as they are here.
+        found.retain(|(path, value)| at(&self.table, path) != Some(value));
+        let mut source = self.clone();
+        loop {
+            let mut refused = Vec::new();
+            source.take(&found, &mut Source::checked, &mut refused);
+            if refused.is_empty() || refused.len() == found.len() {
+                let refused = refused
+                    .into_iter()
+                    .map(|((path, _), why)| Refusal { key: path.join("."), why: plainly(why) });
+                return (source, refused.collect());
+            }
+            // One of them may hold beside a key that was taken after it.
+            found = refused.into_iter().map(|(key, _)| key).collect();
+        }
     }
 
-    /// Puts `keys` in this theme, but for those with which it is no theme
-    /// any more by `check`, which are added to `refused`.
+    /// Puts `keys` of a theme file in this theme, but for those with which
+    /// it is no theme any more by `check`, which are added to `refused` with
+    /// why.
     ///
     /// A check reads the whole theme, and a file may have hundreds of keys:
     /// they are tried together, and by halves only where one of them is
     /// wrong.
     fn take(
         &mut self,
-        keys: &[(Vec<String>, Value)],
+        keys: &[Key],
         check: &mut impl FnMut(&Source) -> Result<(), String>,
-        refused: &mut Vec<Refusal>,
+        refused: &mut Vec<(Key, String)>,
     ) {
         if keys.is_empty() {
             return;
@@ -1138,9 +1161,7 @@ impl Source {
         }
         match (check(&with), keys) {
             (Ok(()), _) => *self = with,
-            (Err(why), [(path, _)]) => {
-                refused.push(Refusal { key: path.join("."), why: plainly(why) });
-            }
+            (Err(why), [key]) => refused.push((key.clone(), why)),
             (Err(_), _) => {
                 let (first, rest) = keys.split_at(keys.len() / 2);
                 self.take(first, check, refused);
@@ -2095,6 +2116,25 @@ mod tests {
         assert_eq!(same, source);
         assert_eq!(refused.len(), 1);
         assert!(refused[0].key.is_empty());
+    }
+
+    #[test]
+    fn keys_that_hold_only_together_are_taken() {
+        let (alone, refused) = Source::built_in().laid_over("bar = 20\n");
+        assert_eq!(refused.len(), 1, "the buttons are higher: {refused:?}");
+        assert_eq!(&alone, Source::built_in());
+        let lower = "bar = 20\nbutton-height = 18\n";
+        let (both, refused) = Source::built_in().laid_over(lower);
+        assert_eq!(refused, []);
+        let theme = both.theme(both.first());
+        assert_eq!((theme.bar, theme.button_height), (20, 18));
+        // A wrong key beside them is refused by itself.
+        let (same, refused) = Source::built_in().laid_over(&format!("{lower}sparkle = true\n"));
+        assert_eq!(
+            refused.iter().map(|refusal| refusal.key.as_str()).collect::<Vec<_>>(),
+            ["sparkle"]
+        );
+        assert_eq!(same, both);
     }
 
     /// A person's session starts with the installed theme, which has every

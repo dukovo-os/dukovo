@@ -67,6 +67,27 @@ test('a locked console says so for the machine\'s and asks nothing; unlocking re
   assert.equal(rows(world).length, 2);
 });
 
+test('an account that may not run Podman is offered no image to pull, until it may', async (context) => {
+  let allowed = false;
+  const world = await open(context, {
+    world: {
+      reads: {
+        [`${MINE}/images`]: () => {
+          if (!allowed) throw refusal('CTR-102', 'Podman is not allowed');
+          return images();
+        },
+      },
+    },
+  });
+  const [pull] = world.view.headed.buttons;
+  assert.equal(pull.hidden, true);
+  allowed = true;
+  await world.press(buttonOf(world.view.main, 'The machine\'s'));
+  assert.equal(pull.hidden, false);
+  await world.press(buttonOf(world.view.main, 'Yours'));
+  assert.equal(pull.hidden, false);
+});
+
 test('a person who is no administrator has no choice of whose, whatever the address says', async (context) => {
   const world = await open(context, { query: 'owner=machine', session: { admin: false } });
   assert.equal(buttonOf(world.view.main, 'The machine\'s'), undefined);
@@ -187,4 +208,31 @@ test('a change or a task has the images read again', async (context) => {
   const before = world.calls.length;
   await world.emit('change', {});
   assert.ok(world.calls.length > before);
+});
+
+test('the question to remove an image no container uses says nothing of containers', async (context) => {
+  const world = await open(context);
+  const unused = images().find((image) => image.containers === 0);
+  await world.press(action(world, `Remove ${unused.names[0] ?? '(no name)'}`));
+  assert.doesNotMatch(world.dialog().textContent, /uses? it/);
+});
+
+test('a check whose dialog is closed while it runs is still kept and said', async (context) => {
+  const id = images()[0].id;
+  let finish;
+  const task = new Promise((resolve) => { finish = resolve; });
+  const world = await open(context, {
+    world: {
+      reads: { [`${MINE}/image/${id}/flaws`]: flaws(), '/api/1/tasks/7': () => task },
+      runs: { 'containers.image-check': { ok: true, task: 7 } },
+    },
+  });
+  await world.press(action(world, `Check now: ${NGINX}`));
+  await world.submit();
+  await world.press(buttonOf(world.dialog(), 'Cancel'));
+  assert.equal(world.dialog(), undefined);
+  finish({ id: 7, state: 'done', log: [] });
+  await settle();
+  assert.match(world.notices.at(-1)[0], /1 high, 1 medium\./);
+  assert.match(rows(world)[0][5], /checked/);
 });

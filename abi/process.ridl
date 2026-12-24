@@ -451,15 +451,16 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 20 {
+interface process = 0x000a version 21 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
     /// with a capability space of `size` slots (MIN_SLOTS to MAX_SLOTS),
-    /// which ends when this one does and acts for this one's name
-    /// (radix-names(2)), an endpoint, a notification, or an event queue
-    /// (radix-event-queue(2); `size` 0 for the last three). Needs the
-    /// control right.
+    /// which ends when this one does, acts for this one's name
+    /// (radix-names(2)) and is in the user map this one is in, with its
+    /// credentials there (since version 21), an endpoint, a notification, or an
+    /// event queue (radix-event-queue(2); `size` 0 for the last three). Needs
+    /// the control right.
     method create = 1 (kind: ObjectKind, size: u32, to: slot) -> ()
         raises [no_such_slot, empty_slot, missing_rights, occupied, invalid_argument, no_memory,
                 gone];
@@ -738,11 +739,13 @@ interface process = 0x000a version 20 {
     /// Reads, and with `set` changes, the nice level (-20 to 19) of the
     /// threads `which` and `who` name (`setpriority`): thread `who` (0:
     /// the calling one), the threads of process group `who` (0: the
-    /// caller's), or those of user `who` (0: the caller's; every process
-    /// is user 0's until Phase 13). A nice level out of range is clamped.
-    /// Returns the lowest nice level among them, after the change.
-    /// Changing another process's needs what `kill` needs, and lowering a
-    /// nice level needs RLIMIT_NICE to allow it.
+    /// caller's), or those of the processes that act for user `who` (0: the
+    /// caller's), which for a caller in a user map (radix-user-map(2)) is
+    /// an id of the map, compared with the real user of each process. A
+    /// nice level out of range is clamped. Returns the lowest nice level
+    /// among them, after the change. Changing another process's needs what
+    /// `kill` needs, and lowering a nice level needs RLIMIT_NICE to allow
+    /// it.
     method priority = 41 (which: PriorityWhich, who: u64, set: bool, nice: i32) -> (nice: i32)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_such_process,
                 not_permitted, over_limit];
@@ -971,21 +974,27 @@ interface process = 0x000a version 20 {
     /// directory holds, which goes when its last description and mapping
     /// go. `name` (at most 249 bytes, no NUL) is only for its path in
     /// radix-file(2)'s `path`, `/memfd:NAME (deleted)`. It is sized,
-    /// read, written and mapped as a file of /devices/shm, and charged
-    /// alike; radix-file(2)'s `seal` seals it. (Since version 13, ADR
-    /// 0614.)
-    method memory_file = 66 (name: in bytes, to: slot, flags: MemoryFileFlags) -> ()
-        raises [no_such_slot, missing_rights, occupied, invalid_argument, bad_address,
-                no_memory];
+    /// read, written and mapped as a file of /devices/shm. All memory
+    /// files hold half of memory together at most; the pages of each are
+    /// charged to the resource domain in slot `domain` too, on which that
+    /// needs the write right or the control right, as making a process in
+    /// it does; 0 is the caller's own domain. Past either, a write is
+    /// no_space and a touch SIGBUS. radix-file(2)'s `seal` seals it.
+    /// (Since version 13, ADR 0614; `domain` since version 21.)
+    method memory_file = 66 (name: in bytes, to: slot, flags: MemoryFileFlags, domain: slot)
+        -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied,
+                invalid_argument, bad_address, no_memory];
     /// Makes a watch file in slot `to`, as Linux's inotify_init1(2):
     /// radix-file(2)'s `watch_add` adds watches of files and directories
     /// to it, and its reads give what became of them, as Linux's `struct
     /// inotify_event` records, as many whole ones as fit, waiting while
     /// there are none. A read too small for the first fails with
-    /// invalid_argument. It is readable while it holds one. (Since version
-    /// 13, ADR 0615.)
+    /// invalid_argument. It is readable while it holds one. no_room past
+    /// radix-file(2)'s WATCH_FILES_MAX of the caller's account. (Since
+    /// version 13, ADR 0615; no_room since version 21.)
     method watch_file = 67 (to: slot, flags: PipeFlags) -> ()
-        raises [no_such_slot, missing_rights, occupied, no_memory];
+        raises [no_such_slot, missing_rights, occupied, no_room, no_memory];
     /// Makes an event queue (radix-event-queue(2)) in slot `to`, as
     /// `create` does, closed by `exec` with close_on_exec, which `create`
     /// cannot ask for: Linux's epoll_create1(2) with EPOLL_CLOEXEC.
@@ -1019,7 +1028,7 @@ interface process = 0x000a version 20 {
     /// SLOT_HOST (radix-startup(2)) with the rights it has in `what`
     /// (occupied if that slot holds one), and its Linux programs change the
     /// name only if those include the write right and they have
-    /// CAP_SYS_ADMIN inside their user map; a network space
+    /// CAP_SYS_ADMIN over the user map that owns it; a network space
     /// (radix-network-space(2)), with the read right, becomes the child's
     /// network: its sockets are made in it, and its SLOT_NETWORK holds a
     /// capability to it with the rights it has in `what`, its other network
@@ -1036,14 +1045,19 @@ interface process = 0x000a version 20 {
     /// read right, has the child lead a new session, as `new_session`
     /// makes one, from when it first runs, and becomes that session's
     /// controlling terminal as if the child had opened it then: not if it
-    /// is another session's by that time (since version 19, ADR 1158). Fails
+    /// is another session's by that time (since version 19, ADR 1158). A
+    /// caller in a user map needs CAP_SYS_ADMIN too, as setns(2) does: over
+    /// a user map it joins the child to, whose capabilities are then no more
+    /// than the caller's bounding set; in its own map for a space; and for a
+    /// namespace file in its own map and over the one the file guards
+    /// (not_permitted, since version 21). Fails
     /// with invalid_argument for a space or map the child may not join, or
     /// one it is in already, and with wrong_kind for anything else in
     /// `what`. Needs the control right on the caller's own process and on
     /// `child`. (Since version 15, ADR 0634.)
     method join = 70 (child: slot, what: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied,
-                invalid_argument, no_memory];
+                invalid_argument, not_permitted, no_memory];
     /// Sets the Linux credentials of the process in slot `target`, the
     /// caller's own or one it made that has not run, to `block`, a
     /// Credentials record. Fails with invalid_argument unless `target` is
@@ -1051,7 +1065,8 @@ interface process = 0x000a version 20 {
     /// the map's inside ids, the effective capabilities are among the
     /// permitted ones and the ambient ones among both the permitted and
     /// the inheritable ones, and `block` is a record's size. When `target`
-    /// is the caller, the change must be one that Linux's calls could
+    /// is the caller, or the caller is in a user map itself (since version
+    /// 21), the change must be one that Linux's calls could
     /// make from its credentials as they are (setresuid(2), setresgid(2),
     /// setgroups(2), capset(2), prctl(2)'s PR_CAPBSET_DROP and
     /// PR_SET_SECUREBITS), or it fails with not_permitted. The kernel's own
@@ -1075,13 +1090,12 @@ interface process = 0x000a version 20 {
     /// end drops its filter. Fails with invalid_argument for a target that
     /// has run, a flag it does not know, or a program that radix-bpf
     /// refuses as seccomp(2) does, that is empty, longer than 4096
-    /// instructions or not whole instructions; and with would_block while
-    /// 64 other processes have a filter waiting. Needs the control right on
+    /// instructions or not whole instructions. Needs the control right on
     /// the caller's own process and on `target`. (Since version 15, ADR
     /// 0634.)
     method exec_filter = 72 (target: slot, program: in bytes, flags: ExecFilterFlags) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                would_block, no_memory, bad_address];
+                no_memory, bad_address];
     /// Makes a user map of the caller's own user from `users` and
     /// `groups`, triples of u32s (inside, outside, count) as
     /// radix-user-map(2)'s `info` gives them, and puts a capability with
@@ -1105,21 +1119,25 @@ interface process = 0x000a version 20 {
     method make_host_name = 74 (name: in bytes, domain: in bytes, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory,
                 bad_address];
-    /// Puts in slot `to` a capability, with the read and write rights (a
-    /// network space's, all its own), to the number space, user map, host
-    /// name or network space (`kind`) process `pid`, as the caller numbers
-    /// it, is in, as a container runtime joins a running container. For
-    /// the kinds `ipc`, `mount` and `cgroup`, which no capability stands
-    /// for, `to` holds a read-only file that is the process's namespace of
-    /// that kind, as opening `/proc/<pid>/ns/<name>` gives, which a Linux
-    /// program joins with `setns`. Fails with no_such_process if no process
-    /// has that number, with invalid_argument if it is in none of that
-    /// kind (the machine's), and with not_permitted unless the caller's
-    /// user is the process's real user, as Linux asks to open
-    /// `/proc/<pid>/ns`. Needs the control right on the caller's own
-    /// process. (Since version 15, ADR 0634; the network space since
-    /// version 16, ADR 0638; `ipc`, `mount` and `cgroup` since version
-    /// 16, ADR 0639.)
+    /// Puts in slot `to` a capability, with the read and write rights and,
+    /// since version 21, the copy and transfer rights (a network space's,
+    /// all its own, but for a caller in a user map the control right only
+    /// with CAP_NET_ADMIN over the map that owns the space, since version
+    /// 21), to the number space, user map, host name or network space
+    /// (`kind`) process `pid`, as the caller numbers it, is in, as a
+    /// container runtime joins a running container. For the kinds `ipc`,
+    /// `mount` and `cgroup`, which no capability stands for, `to` holds a
+    /// read-only file that is the process's namespace of that kind, as
+    /// opening `/proc/<pid>/ns/<name>` gives, which a Linux program joins
+    /// with `setns`. Fails with no_such_process if no process has that
+    /// number, with invalid_argument if it is in none of that kind (the
+    /// machine's), and with not_permitted unless the caller's user is the
+    /// process's real user, as Linux asks to open `/proc/<pid>/ns`, and,
+    /// for a caller in a user map, unless it has CAP_SYS_ADMIN over the map
+    /// that owns the namespace, as the join it is for asks (since version
+    /// 21). Needs the control right on the caller's own process. (Since
+    /// version 15, ADR 0634; the network space since version 16, ADR 0638;
+    /// `ipc`, `mount` and `cgroup` since version 16, ADR 0639.)
     method namespace_of = 75 (pid: u64, kind: NamespaceKind, to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_such_process,
                 not_permitted, no_memory];
@@ -1302,7 +1320,8 @@ interface process = 0x000a version 20 {
     /// busy once it has a thread. Needs the control right on this process,
     /// on `parent`, and on `numbers`, which only the number space's maker
     /// holds, so that a process is restored only into a container its
-    /// caller keeps. (Since version 19, ADR 0954.)
+    /// caller keeps; and a caller in a user map restores none
+    /// (not_permitted, since version 21). (Since version 19, ADR 0954.)
     method restore = 86 (record: in bytes, numbers: slot, parent: slot, base_filter: in bytes)
         -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
@@ -1326,8 +1345,9 @@ interface process = 0x000a version 20 {
     /// `map_vdso`), a thread that would go on in the vDSO outside its entry
     /// table, or that has a signal handler's frame pushed there and not yet
     /// returned from, is not_supported, detail 1. gone once the process
-    /// has ended. Needs the control right. (Since version 19, ADRs 0954
-    /// and 0955.)
+    /// has ended. not_permitted for a caller in a user map (since version
+    /// 21). Needs the control right. (Since version 19, ADRs 0954 and
+    /// 0955.)
     method restore_thread = 87 (record: in bytes) -> (number: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 occupied, not_permitted, not_supported, gone, bad_address, no_memory,

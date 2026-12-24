@@ -21,11 +21,11 @@
 //! - [`kernel`]: the machine, which the host's tests replace.
 //!
 //! The kernel's FUSE keeps one handle for each node it has open, so the
-//! snapshot a program reads is made when the handle is opened and again
-//! at each read of offset 0 after the first, which is what a new
-//! `open(2)` of the file reads on Linux. The settings of `/proc/sys/net`
-//! are the reading process's network space's (ADR 0638), so each read of
-//! one makes its text again, and a write changes the space.
+//! text a program reads is made when it reads from offset 0, and kept for
+//! it ([`handles`]), which is what a new `open(2)` of the file reads on
+//! Linux. The settings of `/proc/sys/net` are the reading process's network
+//! space's (ADR 0638), so each read of one makes its text again, and a
+//! write changes the space.
 //!
 //! When a file shows something Linux's does not, find its node in
 //! [`node`], and follow it to the generator that makes its text.
@@ -56,7 +56,7 @@ use fuser::{
 };
 
 use self::container::Container;
-use self::handles::Handles;
+use self::handles::{Handles, Reader, window};
 use self::kernel::Machine;
 use self::node::{Kind, Node};
 use self::tree::{Attr, Tree};
@@ -129,18 +129,29 @@ impl LinuxFs {
     }
 }
 
-/// The bytes of `bytes` that a read of `size` bytes at `offset` gives.
-fn window(bytes: &[u8], offset: u64, size: u32) -> &[u8] {
-    let start = usize::try_from(offset).map_or(bytes.len(), |start| start.min(bytes.len()));
-    let end = start.saturating_add(size as usize).min(bytes.len());
-    &bytes[start..end]
+/// The process that makes a request, by its machine number.
+fn asker(request: &Request<'_>) -> u64 {
+    u64::from(request.pid())
+}
+
+/// The thread that makes a request, by its machine number.
+#[cfg(target_os = "radix")]
+fn thread(request: &Request<'_>) -> u64 {
+    u64::from(request.thread())
+}
+
+/// The same with crates.io's fuser, which the host builds the parts with
+/// to test them and which does not say.
+#[cfg(not(target_os = "radix"))]
+fn thread(request: &Request<'_>) -> u64 {
+    asker(request)
 }
 
 impl Filesystem for LinuxFs {
     fn lookup(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
         let found = Self::node(parent).and_then(|parent| {
             let name = name.to_str().ok_or(libc::ENOENT)?;
-            self.tree.lookup(parent, name, u64::from(req.pid()))
+            self.tree.lookup(parent, name, asker(req))
         });
         match found {
             Ok(attr) => reply.entry(&attr.node.timeout(), &self.file_attr(&attr), 0),
@@ -149,7 +160,7 @@ impl Filesystem for LinuxFs {
     }
 
     fn getattr(&mut self, req: &Request<'_>, ino: u64, _fh: Option<u64>, reply: ReplyAttr) {
-        match Self::node(ino).and_then(|node| self.tree.attr(node, u64::from(req.pid()))) {
+        match Self::node(ino).and_then(|node| self.tree.attr(node, asker(req))) {
             Ok(attr) => reply.attr(&attr.node.timeout(), &self.file_attr(&attr)),
             Err(errno) => reply.error(errno),
         }
@@ -189,7 +200,7 @@ impl Filesystem for LinuxFs {
             && bkuptime.is_none()
             && flags.is_none();
         let node = Self::node(ino).ok().filter(|node| only_cut && node.setting().is_some());
-        match node.map(|node| self.tree.attr(node, u64::from(req.pid()))) {
+        match node.map(|node| self.tree.attr(node, asker(req))) {
             Some(Ok(attr)) => reply.attr(&attr.node.timeout(), &self.file_attr(&attr)),
             Some(Err(errno)) => reply.error(errno),
             None => reply.error(libc::EPERM),
@@ -197,7 +208,7 @@ impl Filesystem for LinuxFs {
     }
 
     fn readlink(&mut self, req: &Request<'_>, ino: u64, reply: ReplyData) {
-        match Self::node(ino).and_then(|node| self.tree.readlink(node, u64::from(req.pid()))) {
+        match Self::node(ino).and_then(|node| self.tree.readlink(node, asker(req), thread(req))) {
             Ok(target) => reply.data(&target),
             Err(errno) => reply.error(errno),
         }
@@ -208,16 +219,15 @@ impl Filesystem for LinuxFs {
             Ok(node) => node,
             Err(errno) => return reply.error(errno),
         };
-        let snapshot = match node {
-            Node::Socket(id) if self.netlinks.exists(id) => None,
-            Node::Socket(_) => return reply.error(libc::ENOENT),
-            node => match self.tree.open(node, u64::from(req.pid())) {
-                Ok(bytes) => Some(bytes),
-                Err(errno) => return reply.error(errno),
-            },
+        let may = match node {
+            Node::Socket(id) if self.netlinks.exists(id) => Ok(()),
+            Node::Socket(_) => Err(libc::ENOENT),
+            node => self.tree.open(node, asker(req)),
         };
-        let fh = self.handles.open(node, snapshot);
-        reply.opened(fh, FOPEN_DIRECT_IO);
+        match may {
+            Ok(()) => reply.opened(self.handles.open(node), FOPEN_DIRECT_IO),
+            Err(errno) => reply.error(errno),
+        }
     }
 
     #[allow(clippy::too_many_arguments, reason = "the signature fuser's trait gives it")]
@@ -243,20 +253,17 @@ impl Filesystem for LinuxFs {
             Ok(node) => node,
             Err(errno) => return reply.error(errno),
         };
-        let tree = &self.tree;
-        let asker = u64::from(req.pid());
-        // A setting is the reader's space's, and the kernel shares one
-        // handle among every opener of a node, so each read makes its text
-        // again for the one that reads, rather than reading a snapshot of
-        // another reader's.
-        if node.setting().is_some() {
-            return match tree.open(node, asker) {
-                Ok(bytes) => reply.data(window(&bytes, offset, size)),
-                Err(errno) => reply.error(errno),
-            };
-        }
-        match self.handles.snapshot(fh, node, offset, || tree.open(node, asker)) {
-            Ok(bytes) => reply.data(window(bytes, offset, size)),
+        let reader = Reader { process: asker(req), thread: thread(req) };
+        let make = || self.tree.read_file(node, reader.process);
+        // A setting is a line that is read at once, and a write may have
+        // changed it since: each read makes its text again.
+        let read = if node.setting().is_some() {
+            make().map(|bytes| window(&bytes, offset, size).to_vec())
+        } else {
+            self.handles.read(fh, reader, offset, size, make)
+        };
+        match read {
+            Ok(bytes) => reply.data(&bytes),
             Err(errno) => reply.error(errno),
         }
     }
@@ -281,12 +288,12 @@ impl Filesystem for LinuxFs {
             },
             // The one file a program writes is a setting of its network
             // space, whose text a write replaces whatever the offset.
-            None => match Self::node(ino)
-                .and_then(|node| self.tree.write(node, u64::from(req.pid()), data))
-            {
-                Ok(()) => reply.written(u32::try_from(data.len()).unwrap_or(u32::MAX)),
-                Err(errno) => reply.error(errno),
-            },
+            None => {
+                match Self::node(ino).and_then(|node| self.tree.write(node, asker(req), data)) {
+                    Ok(()) => reply.written(u32::try_from(data.len()).unwrap_or(u32::MAX)),
+                    Err(errno) => reply.error(errno),
+                }
+            }
         }
     }
 
@@ -338,7 +345,7 @@ impl Filesystem for LinuxFs {
     ) {
         let listed = Self::node(ino).and_then(|dir| {
             let mut entries = vec![(1, dir, ".".to_string()), (2, dir.parent(), "..".to_string())];
-            let children = self.tree.children(dir, u64::from(req.pid()))?;
+            let children = self.tree.children(dir, asker(req))?;
             entries
                 .extend(children.into_iter().map(|child| (child.cookie, child.node, child.name)));
             Ok(entries)
@@ -376,18 +383,26 @@ impl Filesystem for LinuxFs {
     }
 }
 
+/// The notification that has the kernel ask again what an earlier program
+/// on the connection read and did not answer (`FUSE_NOTIFY_RESEND`, the
+/// `error` of a `fuse_out_header` for no request), so that whoever asked is
+/// not left waiting.
+fn resend() -> [u8; 16] {
+    const FUSE_NOTIFY_RESEND: i32 = 7;
+    let mut header = [0; 16];
+    header[..4].copy_from_slice(&16_u32.to_ne_bytes());
+    header[4..8].copy_from_slice(&FUSE_NOTIFY_RESEND.to_ne_bytes());
+    header
+}
+
 /// Serves `fs` on `connection`, a description of `/devices/fuse`, until
 /// the kernel lets go of it; `again` when linuxd was started again, so
-/// that the session takes up the connection without waiting for `INIT`.
-pub fn serve(
-    fs: LinuxFs,
-    connection: OwnedFd,
-    #[cfg_attr(
-        not(target_os = "radix"),
-        allow(unused_variables, reason = "only Radix's fuser can take up a connection")
-    )]
-    again: bool,
-) -> std::io::Result<()> {
+/// that the session takes up the connection without waiting for `INIT`,
+/// and answers what the last one left.
+pub fn serve(fs: LinuxFs, connection: OwnedFd, again: bool) -> std::io::Result<()> {
+    if again {
+        sysapi::fd::write(&connection, &resend())?;
+    }
     #[cfg(target_os = "radix")]
     let mut session = if again {
         Session::from_fd_initialized(fs, connection, SessionACL::All)

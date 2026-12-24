@@ -15,7 +15,8 @@
 //! with a burst of 20 ms counts a burst for a program that sleeps and then
 //! spins, and `cpu.max.burst` says it. `hull update` refuses a period below
 //! 1 ms or above 1 s, a quota below 1 ms and a burst above the quota with
-//! the kernel's invalid_argument, and a quota of -1 takes the cap away. Two
+//! the kernel's invalid_argument, a quota of -1 takes the cap away, and one
+//! given while the loop runs holds it to half a CPU again. Two
 //! containers on CPU 0 that spin, one in the idle class, share it as 1,024
 //! to 3: the other has at least 98 percent of it. The CPU time of a child that has
 //! ended stays in the container's total, which never falls.
@@ -75,7 +76,7 @@ const NODES: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-cpu",
-    about: "A container's CPU time, CPUs and memory nodes are limited by the kernel (ADRs 0940, 0942) on 4 CPUs on two NUMA nodes: a busy loop under a quota of half a CPU uses half a CPU as hull events --stats counts it, cpu.stat counts the throttled periods and cpu.max says the quota; four busy threads under one CPU use one; a burst is counted and cpu.max.burst says it; hull update refuses a period, quota or burst the kernel refuses and a quota of -1 takes the cap away; two containers on CPU 0, one idle, share it by weight; a child's CPU time stays in the total after it ends; a container on CPUs 1 and 3 sees two, runs on them, moves to CPU 2 on update, cannot set an affinity outside them and says them in cpuset.cpus.effective; CPUs and memory nodes the machine lacks are refused in Docker's words; memory node 1 takes 256 MiB from node 1, and a change of the node moves the pages within 5 seconds with the data in them intact; a static Go program under two CPUs of quota sees GOMAXPROCS 2; podman run --cpus=1.5 and podman update --cpus=0.5 show in podman stats and NanoCpus; a Compose service limited to 0.5 CPUs starts with cpu.max 50000 100000",
+    about: "A container's CPU time, CPUs and memory nodes are limited by the kernel (ADRs 0940, 0942) on 4 CPUs on two NUMA nodes: a busy loop under a quota of half a CPU uses half a CPU as hull events --stats counts it, cpu.stat counts the throttled periods and cpu.max says the quota; four busy threads under one CPU use one; a burst is counted and cpu.max.burst says it; hull update refuses a period, quota or burst the kernel refuses and a quota of -1 takes the cap away, and one given while the loop runs caps it again; two containers on CPU 0, one idle, share it by weight; a child's CPU time stays in the total after it ends; a container on CPUs 1 and 3 sees two, runs on them, moves to CPU 2 on update, cannot set an affinity outside them and says them in cpuset.cpus.effective; CPUs and memory nodes the machine lacks are refused in Docker's words; memory node 1 takes 256 MiB from node 1, and a change of the node moves the pages within 5 seconds with the data in them intact; a static Go program under two CPUs of quota sees GOMAXPROCS 2; podman run --cpus=1.5 and podman update --cpus=0.5 show in podman stats and NanoCpus; a Compose service limited to 0.5 CPUs starts with cpu.max 50000 100000",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -214,9 +215,10 @@ pub(super) const HULL_HELPERS: &str = r#"store=$HOME/containers
 bundles=$HOME/bundles
 rm -rf "$bundles"
 mkdir -p "$store" "$bundles"
-# millis: the machine's clock in milliseconds.
+# millis: the milliseconds since the machine started, which a clock that is
+# set meanwhile does not change.
 millis() {
-	echo $(( $(date +%s%N) / 1000000 ))
+	echo $(( $(sed -n 's/^uptime_ns: //p' /processes/uptime) / 1000000 ))
 }
 # bundle NAME ARGS RESOURCES [MOUNTS]: a bundle of busybox's layer that runs
 # sh with ARGS (a JSON list's items), with RESOURCES (members of
@@ -254,8 +256,8 @@ running() {
 	return 1
 }
 # sample NAME: the nanoseconds of CPU time the container has used, as hull
-# events --stats counts them, and the machine's clock in milliseconds in the
-# middle of the call.
+# events --stats counts them, and the milliseconds since the machine started
+# in the middle of the call.
 sample() {
 	first=$(millis)
 	used=$(timeout -k 2 30 hull events --stats "$1" 2> /dev/null | sed -n 's/.*"usage":{"total":\([0-9]*\).*/\1/p' | head -n 1)
@@ -346,6 +348,15 @@ before=$(sample quota)
 sleep 3
 after=$(sample quota)
 within quota-removed 900 1100 "$(usage "$before" "$after")"
+# A cap that comes while the loop runs alone on its CPU, where no other
+# thread has it give the CPU up, holds from then on.
+run quota-back hull update --cpu-quota 50000 quota
+exits quota-back 0
+sleep 1
+before=$(sample quota)
+sleep 3
+after=$(sample quota)
+within quota-back-half 450 550 "$(usage "$before" "$after")"
 down quota
 
 # 2. Threads: four busy threads under the quota of one CPU use one CPU.

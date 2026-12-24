@@ -1125,13 +1125,15 @@ impl AnyWidget for ListWidget {
         if self.index.zoom.out {
             return self.paint_zoomed(cx, painter);
         }
-        match cx.layers() {
-            // The render thread moves what scrolls down.
-            Some(layers) if self.entries.len() > 0 && !self.sideways.on => {
-                self.paint_layered(cx, painter, layers);
-            }
-            _ => self.paint_flat(cx, painter),
+        if self.entries.len() == 0 || self.sideways.on {
+            // The render thread moves only what scrolls down.
+            return self.paint_flat(cx, painter);
         }
+        cx.scrolling(
+            painter,
+            |cx, painter, layers| self.paint_layered(cx, painter, layers),
+            |cx, painter| self.paint_flat(cx, painter),
+        );
     }
 
     fn focus(&self) -> Focus {
@@ -1148,6 +1150,10 @@ impl AnyWidget for ListWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         self.handle(cx, event)
+    }
+
+    fn wants_window(&self) -> bool {
+        true
     }
 
     fn due(&self) -> Option<Duration> {

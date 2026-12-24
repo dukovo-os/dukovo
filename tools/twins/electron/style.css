@@ -1,0 +1,53 @@
+/*
+ * SPDX-FileCopyrightText: 2026 The Dukovo contributors
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: system-ui;
+  color-scheme: light;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  /* A caret that does not blink. */
+  caret-animation: manual;
+}
+
+button,
+input[type='text'],
+input[type='search'] {
+  box-sizing: border-box;
+  height: 24px;
+  min-width: 75px;
+}
+
+.page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  height: 100%;
+  padding: 11px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.23em;
+  font-weight: normal;
+}

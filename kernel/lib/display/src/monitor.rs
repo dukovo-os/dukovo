@@ -38,6 +38,8 @@ const DESCRIPTOR: usize = 18;
 
 /// The tag of a descriptor that holds the monitor's name.
 const TAG_NAME: u8 = 0xfc;
+/// The tag of a descriptor that holds its serial number as text.
+const TAG_SERIAL: u8 = 0xff;
 /// The tag of a descriptor that holds the range of rates it follows.
 const TAG_RANGE: u8 = 0xfd;
 
@@ -102,6 +104,9 @@ pub struct Monitor {
     pub product: u32,
     /// Its serial number, or 0.
     pub serial: u32,
+    /// Its serial number as text, padded with zeros; all zeros if it gives
+    /// none.
+    pub serial_text: [u8; 16],
     /// Its name, padded with zeros; all zeros if it gives none.
     pub name: [u8; 16],
     /// The width of its picture in millimetres, or 0 if it does not say.
@@ -162,6 +167,7 @@ impl Monitor {
             }
             match descriptor[3] {
                 TAG_NAME => monitor.name = name(descriptor),
+                TAG_SERIAL => monitor.serial_text = name(descriptor),
                 TAG_RANGE => {
                     if let Some((min, max)) = range(descriptor) {
                         (monitor.refresh_min_mhz, monitor.refresh_max_mhz) = (min, max);
@@ -290,7 +296,7 @@ fn maker(high: u8, low: u8) -> [u8; 4] {
     [letter(10), letter(5), letter(0), 0]
 }
 
-/// The name a name descriptor holds: up to 13 characters, ended by a
+/// The text a name or serial number descriptor holds: up to 13 characters, ended by a
 /// line feed and padded with spaces. A byte that is not printable ASCII
 /// reads as a question mark.
 fn name(descriptor: &[u8; DESCRIPTOR]) -> [u8; 16] {

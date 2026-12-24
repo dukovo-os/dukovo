@@ -173,6 +173,7 @@ pub fn restore(
         shared: BTreeMap::new(),
         mapped: BTreeMap::new(),
         pages_files: BTreeMap::new(),
+        pieces_max: pieces_max(request.parents),
     };
     let restored = restoring.run();
     restoring.let_go();
@@ -216,6 +217,8 @@ struct Restoring<'a, 'b> {
     /// The pages files of the image and its parents, opened, by folder
     /// and name.
     pages_files: BTreeMap<(usize, String), OwnedFd>,
+    /// The most pieces ([`pieces`]) one run may come to.
+    pieces_max: usize,
 }
 
 impl Restoring<'_, '_> {
@@ -271,12 +274,13 @@ impl Restoring<'_, '_> {
     }
 
     /// Refuses what the image holds that the restore was not asked to
-    /// take, as CRIU does: an established TCP connection without
-    /// `--tcp-established`, a lock without `--file-locks`; System V
-    /// objects, for a container with no IPC namespace of its own to make
-    /// them in; network sockets, for one on the person's own network; and
-    /// any image, for one in another process's number space, which the
-    /// keeper cannot number processes in.
+    /// take, as CRIU does: an established TCP connection, one that waits
+    /// for its listener's `accept` too, without `--tcp-established`, a
+    /// lock without `--file-locks`; System V objects, for a container with
+    /// no IPC namespace of its own to make them in; network sockets, for
+    /// one on the person's own network; and any image, for one in another
+    /// process's number space, which the keeper cannot number processes
+    /// in.
     fn check_options(&self) -> Result<(), String> {
         let image = self.request.image;
         if let Membership::Of(pid) = self.request.namespaces.pid {
@@ -299,7 +303,7 @@ impl Restoring<'_, '_> {
             for socket in &image.sockets {
                 let record = SocketRecord::read(&socket.record)
                     .map_err(|why| format!("{}: {}", image::SOCKETS, image::record_error(why)))?;
-                if record.connection.is_some() {
+                if record.holds_connections() {
                     return Err("the image holds an established TCP connection: restore with \
                                 --tcp-established"
                         .into());
@@ -551,7 +555,8 @@ impl Restoring<'_, '_> {
                 self.stats.pages_skipped_cow += run.pages;
             }
             Source::Parent => {
-                for piece in pieces(self.request.parents, pid, run.address, run.pages, 1)? {
+                let asked = (pid, run.address, run.pages);
+                for piece in pieces(self.request.parents, asked, self.pieces_max)? {
                     let name = (piece.folder, image::pages_name(piece.pid));
                     let file = pages_file(&mut self.pages_files, folders, &name)?;
                     let offset = piece.at * PAGE_SIZE;
@@ -625,63 +630,97 @@ struct Piece {
     pages: u64,
 }
 
-/// Where the pages of process `pid` from `address` for `pages` pages were
-/// when the parent image `parents[depth - 1]` was written, which no write
-/// has changed since: in its pages files, or in its parent's. Pages a fork
-/// shared with another process then are that process's pages then, read
-/// as its own, as the other process may have written its since. Pages no
-/// run names were never written: they stay empty.
+/// The most pieces the pages of one run may come to in `parents`: they are
+/// each a page of its own in every process they are looked up in, so that a
+/// run there parts them at one place at most.
+fn pieces_max(parents: &[Image]) -> usize {
+    let regions = parents.iter().flat_map(|image| &image.processes).flat_map(|p| &p.memory.regions);
+    1 + regions.map(|region| region.runs.len()).sum::<usize>()
+}
+
+/// Where the pages asked for, those of process `asked.0` from address
+/// `asked.1` for `asked.2` pages, were when the parent image `parents[0]`
+/// was written, which no write has changed since: in its pages files, or in
+/// its parent's. Pages a fork shared with another process then are that
+/// process's pages then, read as its own, as the other process may have
+/// written its since. Pages no run names were never written: they stay
+/// empty. There are at most `most` ([`pieces_max`]).
 ///
 /// # Errors
 ///
-/// A parent without the process or its mapping there, or a chain longer
-/// than the images given.
-fn pieces(
-    parents: &[Image],
-    pid: u32,
-    address: u64,
-    pages: u64,
-    depth: usize,
-) -> Result<Vec<Piece>, String> {
-    let parent = parents.get(depth - 1).ok_or("a run is in a parent image that is not there")?;
-    let process = parent.process(pid).ok_or("the parent image lacks the process")?;
-    let end = pages
-        .checked_mul(PAGE_SIZE)
-        .and_then(|size| address.checked_add(size))
-        .ok_or(PAST_MEMORY)?;
-    let region = process
-        .memory
-        .regions
-        .iter()
-        .find(|region| region.holds(address) && end <= region.end)
-        .ok_or("the parent image lacks the mapping")?;
-    let mut found = Vec::new();
-    for run in &region.runs {
-        let run_end = run.address + run.pages * PAGE_SIZE;
-        let (from, to) = (run.address.max(address), run_end.min(end));
-        if from >= to {
-            continue;
-        }
-        let skip = (from - run.address) / PAGE_SIZE;
-        let count = (to - from) / PAGE_SIZE;
-        match run.from {
-            Source::Image { at } => {
-                found.push(Piece {
-                    folder: depth,
-                    pid,
-                    at: at + skip,
-                    address: from,
-                    pages: count,
-                });
-            }
-            Source::Process { process, address: theirs } => {
-                let theirs = theirs.checked_add(skip * PAGE_SIZE).ok_or(PAST_MEMORY)?;
-                for piece in pieces(parents, process, theirs, count, depth)? {
-                    found.push(Piece { address: piece.address - theirs + from, ..piece });
+/// A parent without the process or its mapping there, a chain longer than
+/// the images given, or runs no checkpoint writes: that name the same
+/// pages again and again, or pages of another process that are not in its
+/// own pages file.
+fn pieces(parents: &[Image], asked: (u32, u64, u64), most: usize) -> Result<Vec<Piece>, String> {
+    let mut lookup = Lookup { parents, most, found: Vec::new() };
+    lookup.look(asked, asked.1, (1, false))?;
+    Ok(lookup.found)
+}
+
+/// A lookup of pages in the parent images.
+struct Lookup<'a> {
+    parents: &'a [Image],
+    /// The most pieces the pages may come to.
+    most: usize,
+    found: Vec<Piece>,
+}
+
+impl Lookup<'_> {
+    /// Finds the pages process `pid` had from `address`, for `pages`
+    /// pages, in the image `parents[depth - 1]`, `shared` if another
+    /// process there has them from it: those of the restored process from
+    /// `to`.
+    fn look(
+        &mut self,
+        (pid, address, pages): (u32, u64, u64),
+        to: u64,
+        (depth, shared): (usize, bool),
+    ) -> Result<(), String> {
+        let parent =
+            self.parents.get(depth - 1).ok_or("a run is in a parent image that is not there")?;
+        let process = parent.process(pid).ok_or("the parent image lacks the process")?;
+        let end = pages
+            .checked_mul(PAGE_SIZE)
+            .and_then(|size| address.checked_add(size))
+            .ok_or(PAST_MEMORY)?;
+        // `Image::read` has checked that they are in order and apart.
+        let regions = &process.memory.regions;
+        let region = regions
+            .get(regions.partition_point(|region| region.end <= address))
+            .filter(|region| region.holds(address) && end <= region.end)
+            .ok_or("the parent image lacks the mapping")?;
+        let run_end = |run: &Run| run.address + run.pages * PAGE_SIZE;
+        let first = region.runs.partition_point(|run| run_end(run) <= address);
+        let runs = region.runs[first..].iter().take_while(|run| run.address < end);
+        for run in runs {
+            let from = run.address.max(address);
+            let (skip, count) = (from - run.address, (run_end(run).min(end) - from) / PAGE_SIZE);
+            let to = to + (from - address);
+            match run.from {
+                Source::Image { .. } if self.found.len() == self.most => {
+                    return Err("the parent image's runs name the same pages again and again, as \
+                                no checkpoint writes them"
+                        .into());
                 }
+                Source::Image { at } => {
+                    let at = at + skip / PAGE_SIZE;
+                    self.found.push(Piece { folder: depth, pid, at, address: to, pages: count });
+                }
+                // The process that wrote them first has them in its pages
+                // file.
+                Source::Process { .. } | Source::Parent if shared => {
+                    return Err("a run of the parent image shares pages of a process that has \
+                                them from elsewhere"
+                        .into());
+                }
+                Source::Process { process, address: theirs } => {
+                    let theirs = theirs.checked_add(skip).ok_or(PAST_MEMORY)?;
+                    self.look((process, theirs, count), to, (depth, true))?;
+                }
+                Source::Parent => self.look((pid, from, count), to, (depth + 1, false))?,
             }
-            Source::Parent => found.extend(pieces(parents, pid, from, count, depth + 1)?),
         }
+        Ok(())
     }
-    Ok(found)
 }

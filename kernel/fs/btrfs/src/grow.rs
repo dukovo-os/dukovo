@@ -167,6 +167,20 @@ pub(crate) fn disks_needed(profile: u64) -> Option<usize> {
     Layout::of(profile).map(|l| l.min)
 }
 
+/// The bytes chunks of the profile in `flags` ([`kind`]) could hold with
+/// the disks of `volume` to themselves.
+pub(crate) fn capacity(volume: &Volume, flags: u64) -> Result<u64> {
+    let layout = Layout::of(flags & kind::PROFILE).ok_or(Error::NotSupported)?;
+    let mut totals = [0; MAX_DISKS];
+    let mut n = 0;
+    for disk in volume.disks().iter().filter(|d| !d.gone()) {
+        *totals.get_mut(n).ok_or(Error::Corrupt)? =
+            crate::replace::total_bytes(volume, disk.devid)?;
+        n += 1;
+    }
+    Ok(layout.room(&mut totals[..n]))
+}
+
 /// How a profile lays a chunk's stripes out: on how few and how many
 /// disks, with how many copies of each byte, and how many stripes on
 /// each disk.

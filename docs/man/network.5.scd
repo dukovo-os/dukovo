@@ -90,7 +90,9 @@ comment.
 	usual length of jumbo frames. *default* takes back what was set. An
 	interface above others never has more than they do, and a bond's
 	ports have the bond's. An MTU longer than the switch takes loses
-	frames without a word.
+	frames without a word. Where a router on the way takes less and says
+	so, TCP connections send shorter packets; behind a router or firewall
+	that drops them silently, they stall.
 
 *lldp =* *yes* | *no*
 	Whether the card says who the machine is to what it is plugged into,

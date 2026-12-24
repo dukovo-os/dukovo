@@ -94,6 +94,7 @@ use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_klog::warn;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::Stack;
+use radix_net::peers::Peers;
 use radix_net::ports::Ranges;
 use radix_net::smoltcp::iface::SocketHandle;
 use radix_net::smoltcp::socket::{icmp, tcp, udp};
@@ -414,11 +415,12 @@ impl Part {
     }
 
     /// Whether it carries what goes by `way`: on its stack, serving the
-    /// gateway if the way does, and for the address of the way's version
-    /// if it is bound to one.
+    /// gateway if the way does and the publication the way answers, and
+    /// for the address of the way's version if it is bound to one.
     fn serves(&self, way: &Egress) -> bool {
         self.interface.is(&way.interface)
             && self.shows == way.gateway
+            && way.answers.is_none_or(|publication| publication == self.publish)
             && self.bound.is_none_or(|bound| {
                 matches!(
                     (bound, way.to.0),
@@ -442,10 +444,11 @@ impl Part {
 /// to `to` goes through `place`, a place on a LAN segment (ADR 0944): on
 /// its port's stack, from its address of `to`'s version. One with no IPv4
 /// address yet sends from a DHCP client's port to a DHCP server's alone,
-/// from 0.0.0.0, until its lease comes; none sends to a group.
+/// from 0.0.0.0, until its lease comes; none sends to a group, or to a
+/// loopback address, which is no place's of the network.
 fn on_lan(place: &Where, port: Option<u16>, to: Peer) -> Result<Egress, Status> {
     let unreachable = status(Kernel::Unreachable);
-    if to.0.is_multicast() || to.0.is_unspecified() {
+    if to.0.is_multicast() || to.0.is_unspecified() || subnet::is_loopback(to.0) {
         return Err(unreachable);
     }
     let from = match to.0 {
@@ -464,6 +467,7 @@ fn on_lan(place: &Where, port: Option<u16>, to: Peer) -> Result<Egress, Status> 
         outside: false,
         gateway: None,
         from: Some(from),
+        answers: None,
         // Its port's stack counts its frames.
         counters: None,
     })
@@ -507,6 +511,9 @@ struct Egress {
     /// The address of the space's on its segment that it goes from, when
     /// the part there is bound to it or the program sees it so.
     from: Option<IpAddress>,
+    /// The publication whose port it goes from, as its [`Entry::id`], when
+    /// it answers a program of the machine heard through it.
+    answers: Option<u64>,
     /// The counters of the space's place it goes through (ADR 0943).
     counters: Option<CountersRef>,
 }
@@ -673,6 +680,9 @@ struct State {
     shown: Option<Endpoint>,
     /// The publications it serves.
     served: Vec<Served, Kmalloc>,
+    /// The programs of the machine it answers through those: a datagram
+    /// socket of a space alone has any.
+    heard: Peers,
     phase: Phase,
     /// The address and port it is bound to, once it is.
     local: Option<Endpoint>,
@@ -758,11 +768,7 @@ impl State {
 
     /// The version of IP its parts on any address are kept to, if one.
     fn version(&self) -> Option<IpVersion> {
-        match self.versions() {
-            Versions::Ipv4 => Some(IpVersion::Ipv4),
-            Versions::Ipv6 => Some(IpVersion::Ipv6),
-            Versions::Both => None,
-        }
+        only(self.versions())
     }
 
     /// `given` as an endpoint of its own and its scope: of its family,
@@ -852,16 +858,17 @@ impl State {
     /// address too.
     fn way(&self, to: Peer, scope: u32) -> Result<Egress, Status> {
         let unreachable = status(Kernel::Unreachable);
-        let own = |interface, outside| Egress {
+        let own = |interface, answers: Option<u64>| Egress {
             interface,
             to,
-            outside,
+            outside: answers.is_some(),
             gateway: None,
             from: None,
+            answers,
             counters: None,
         };
         let Some(space) = &self.space else {
-            return Ok(own(InterfaceRef::Machine(self.route(to.0, scope)?), false));
+            return Ok(own(InterfaceRef::Machine(self.route(to.0, scope)?), None));
         };
         let port = self.local.map(|(_, port)| port);
         if self.options.device != 0
@@ -882,6 +889,7 @@ impl State {
             outside: false,
             gateway: None,
             from: Some(place.address_for(to.0)),
+            answers: None,
             counters: Some(place.counters.clone()),
         };
         // Out through the machine, from the place's address of the version
@@ -893,16 +901,16 @@ impl State {
             let interface = InterfaceRef::Machine(interface.ok_or(unreachable)?);
             let from = Some(place.address_for(gateway.unwrap_or(to.0)));
             let counters = Some(place.counters.clone());
-            Ok(Egress { interface, to, outside: true, gateway, from, counters })
+            Ok(Egress { interface, to, outside: true, gateway, from, answers: None, counters })
         };
         let routed = space::route(space, to.0, to.1);
         if matches!(routed, Routed::Loopback)
-            && let Some(interface) = self.reply_to_machine(space, to)
+            && let Some((interface, publication)) = self.reply_to_machine(space, to)
         {
-            return Ok(own(interface, true));
+            return Ok(own(interface, Some(publication)));
         }
         match routed {
-            Routed::Loopback if space.is_up() => Ok(own(space.lo(), false)),
+            Routed::Loopback if space.is_up() => Ok(own(space.lo(), None)),
             Routed::Loopback | Routed::Unreachable => Err(unreachable),
             Routed::Segment(place) => {
                 // A name server's sockets are the gateway's on the segment
@@ -933,19 +941,23 @@ impl State {
         }
     }
 
-    /// The machine's `lo`, when a datagram of a space's socket to `to`, a
-    /// loopback address, answers a program of the machine that sent to a
-    /// port the space published (ADR 0638): the socket has a part on that
-    /// `lo` serving the publication, and no socket of the space holds
-    /// `to`'s port, as each of the space's own that sends holds its own.
-    fn reply_to_machine(&self, space: &SpaceRef, to: Peer) -> Option<InterfaceRef> {
+    /// The machine's `lo`, and the publication it goes from the port of,
+    /// when a datagram of a space's socket to `to`, a loopback address,
+    /// answers a program of the machine that sent to a port the space
+    /// published (ADR 0638): the socket received from that program there,
+    /// and no socket of the space holds `to`'s port, as each of the space's
+    /// own that sends holds its own.
+    fn reply_to_machine(&self, space: &SpaceRef, to: Peer) -> Option<(InterfaceRef, u64)> {
+        let publication = self.heard.through(to.0, to.1)?;
         let v6 = matches!(to.0, IpAddress::Ipv6(_));
         if space.ports().held(Protocol::Udp, v6, to.1) {
             return None;
         }
         let lo = net::route(to.0)?;
-        let serving = self.parts.iter().any(|part| part.publish != 0 && part.interface.is(lo));
-        serving.then_some(InterfaceRef::Machine(lo))
+        self.parts
+            .iter()
+            .any(|part| part.publish == publication && part.interface.is(lo))
+            .then_some((InterfaceRef::Machine(lo), publication))
     }
 
     /// The address a datagram that goes by `way` is sent from, when the
@@ -1313,6 +1325,15 @@ fn keep<T: TryFrom<u64>>(value: u64, max: u64) -> Result<T, Status> {
         .ok_or(status(Kernel::InvalidArgument))
 }
 
+/// The one version of IP `versions` are, none for both.
+fn only(versions: Versions) -> Option<IpVersion> {
+    match versions {
+        Versions::Ipv4 => Some(IpVersion::Ipv4),
+        Versions::Ipv6 => Some(IpVersion::Ipv6),
+        Versions::Both => None,
+    }
+}
+
 /// The stacks a socket bound to `address` (any if none), and to the
 /// interface numbered `device` if not 0, is on, each with the address its
 /// part there is bound to: for a machine's socket, every interface for any
@@ -1409,6 +1430,7 @@ impl InetSocket {
                 space,
                 shown: None,
                 served: Vec::new_in(kmalloc()),
+                heard: Peers::new(),
                 phase: Phase::Fresh,
                 local: None,
                 held: None,
@@ -3331,6 +3353,13 @@ fn receive_datagram(
                     let _ = socket.recv();
                     part.count(false, datagram_packet(size, headers));
                 }
+                // A program of the machine that is answered at its loopback
+                // address: one that came by the machine's `lo`, as a card
+                // may bring any address.
+                if part.publish != 0 && part.interface.is_loopback() && subnet::is_loopback(from.0)
+                {
+                    state.heard.hear(from.0, from.1, part.publish);
+                }
                 return Ok(Some(Received { count: n, from: Some(from), scope, to, size }));
             }
             // As in `receive_stream`, and this part is looked at again.
@@ -3399,6 +3428,7 @@ fn listener(state: &State, protocol: Protocol, versions: Versions, port: u16) ->
         protocol,
         port,
         versions,
+        address: None,
         device: state.options.device,
         owner: state.owner,
         inbound: state.inbound,
@@ -3597,7 +3627,8 @@ impl InetSocket {
     /// from other machines reach only when the space's authority has the
     /// inbound right (the machine itself reaches them always). One that is
     /// not listening yet does when
-    /// it listens. Serving what it serves already changes nothing.
+    /// it listens. It serves the versions of IP that both take, and none
+    /// if there is none. Serving what it serves already changes nothing.
     pub fn publish(&self, entry: &Entry) {
         let mut state = self.locked();
         let Some((_, port)) = state.local else { return };
@@ -3609,11 +3640,8 @@ impl InetSocket {
         {
             return;
         }
-        let versions = match entry.address {
-            None => Versions::Both,
-            Some(IpAddress::Ipv4(_)) => Versions::Ipv4,
-            Some(IpAddress::Ipv6(_)) => Versions::Ipv6,
-        };
+        let (address, versions) = entry.serves();
+        let Some(versions) = versions.common(state.versions()) else { return };
         let made = match self.kind {
             Kind::Stream if state.phase == Phase::Listening => {
                 Self::publish_pools(&mut state, entry, versions)
@@ -3638,6 +3666,7 @@ impl InetSocket {
             protocol: entry.protocol,
             port: entry.host,
             versions,
+            address,
             device: 0,
             owner,
             inbound,
@@ -3646,12 +3675,14 @@ impl InetSocket {
         let _ = state.served.push_within_capacity(Served { id: entry.id, listening });
     }
 
-    /// Makes the pools of `entry`, on each machine interface it is for.
+    /// Makes the pools of `entry`, on each machine interface it is for,
+    /// taking `versions`.
     fn publish_pools(state: &mut State, entry: &Entry, versions: Versions) -> Result<(), Status> {
         let backlog = state.pools.first().map_or(1, |pool| pool.members.lock().backlog);
         state.pools.try_reserve(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
-        let version = state.version();
-        for (interface, bound) in stacks_for(None, entry.address, 0, versions, entry.host) {
+        let (address, _) = entry.serves();
+        let version = only(versions);
+        for (interface, bound) in stacks_for(None, address, 0, versions, entry.host) {
             let shape = Shape { address: bound, port: entry.host, version, options: state.options };
             let pool = ListenPool::start(&interface, shape, backlog, &state.wakers, Some(entry))?;
             // Room was reserved above.
@@ -3660,11 +3691,16 @@ impl InetSocket {
         Ok(())
     }
 
-    /// Makes the parts of `entry`, on each machine interface it is for.
+    /// Makes the parts of `entry`, on each machine interface it is for,
+    /// taking `versions`.
     fn publish_parts(state: &mut State, entry: &Entry, versions: Versions) -> Result<(), Status> {
         state.parts.try_reserve(net::MAX_INTERFACES).map_err(|_| status(Kernel::NoMemory))?;
-        let version = state.version();
-        for (interface, bound) in stacks_for(None, entry.address, 0, versions, entry.host) {
+        if !state.heard.make_room() {
+            return Err(status(Kernel::NoMemory));
+        }
+        let (address, _) = entry.serves();
+        let version = only(versions);
+        for (interface, bound) in stacks_for(None, address, 0, versions, entry.host) {
             let none = iter::empty();
             let mut part = udp_part(
                 interface,
@@ -3720,6 +3756,7 @@ impl InetSocket {
             release_part(part, false, &mut None);
         }
         state.served.retain(|served| served.id != id);
+        state.heard.forget(id);
     }
 
     /// Stops serving the publication `id`: the connections already made

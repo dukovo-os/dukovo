@@ -216,13 +216,15 @@ fn the_last_answers_of_a_docd_that_ends_are_heard() {
 fn a_docd_that_ends_again_and_again_is_not_asked_all_the_time() {
     let mut played = Played::new();
     let docd = played.docd();
-    let _jobs = docd.jobs();
+    let mut jobs = docd.jobs();
     let mut waits = Vec::new();
     for _ in 0..4 {
         let began = std::time::Instant::now();
         played.accept();
         waits.push(began.elapsed());
         played.end();
+        // What is asked before the end was noticed is lost with it.
+        assert_eq!(next(&mut jobs), JobsNews::Away);
     }
     assert!(waits[3] > std::time::Duration::from_millis(900), "{waits:?}");
     // The next try would be in two seconds, but a person asks now.

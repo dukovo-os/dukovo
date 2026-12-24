@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::keeper::Keeper;
+use super::keeper::{Keeper, Refused};
 use super::{Class, Load, Role};
 use crate::Priority;
 use crate::log;
@@ -86,6 +86,19 @@ struct Threads {
     /// `waiting`.
     woken: usize,
     making: usize,
+    /// Whether the system refused a thread and the look that follows is
+    /// still to come. No thread is asked for before it, or each of many
+    /// waiting jobs would have its own.
+    refused: bool,
+}
+
+impl Threads {
+    /// One of the threads being made was refused. Returns whether it is the
+    /// first since the last look.
+    fn refuse(&mut self) -> bool {
+        self.making -= 1;
+        !std::mem::replace(&mut self.refused, true)
+    }
 }
 
 struct State<R: Rules> {
@@ -141,6 +154,9 @@ impl<R: Rules> Engine<R> {
 
     fn lock(&self) -> MutexGuard<'_, State<R>> {
         // No job runs under the lock, and nothing under it panics.
+        #[cfg(feature = "measure")]
+        return crate::measure::lock(&self.state);
+        #[cfg(not(feature = "measure"))]
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -298,15 +314,22 @@ impl<R: Rules> Engine<R> {
                 self.wake[class.index()].notify_one();
             }
             let room = state.rules.threads().saturating_sub(threads.alive + threads.making);
-            let make = needed.min(room);
+            let make = if threads.refused { 0 } else { needed.min(room) };
             threads.making += make;
             for _ in 0..make {
                 let engine = Arc::clone(self);
-                let failed = Arc::clone(self);
+                let (refused, again) = (Arc::clone(self), Arc::clone(self));
                 self.keeper.make(
                     format!("dukui {} {}", self.role.name(), class.name()),
                     Box::new(move || engine.work(class)),
-                    Box::new(move || failed.lock().classes[class.index()].making -= 1),
+                    Refused {
+                        now: Box::new(move || refused.lock().classes[class.index()].refuse()),
+                        again: Box::new(move || {
+                            let mut state = again.lock();
+                            state.classes[class.index()].refused = false;
+                            again.dispatch(&mut state);
+                        }),
+                    },
                 );
             }
         }
@@ -354,7 +377,10 @@ impl<R: Rules> Engine<R> {
         if first && self.watched {
             self.keeper.watch();
         }
+        #[cfg(feature = "measure")]
+        let counted = crate::measure::job(self.role, priority);
         self.run(priority, job);
+        measure!(drop(counted));
         let mut state = self.lock();
         state.running -= 1;
         if !urgent {

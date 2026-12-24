@@ -75,7 +75,7 @@ const CORE_MUSL: &str = "linux-core-musl";
 
 /// How many cases linux-core has: the table of userspace/linux/core.c, which
 /// a unit test counts.
-const CORE_CASES: usize = 66;
+const CORE_CASES: usize = 70;
 
 /// How many of them skip under `linux run`: the PID namespace's numbers,
 /// which take process 1 of a PID namespace, as `hull run` gives
@@ -206,7 +206,7 @@ const DISKS: &[Disk] = &[linux_files_disk(64 * 1024, LABEL)];
 /// The test.
 pub const CASE: Case = Case {
     name: "linux-programs",
-    about: "static Linux programs run on Dukovo under the Linux personality (ADR 0610): linux-core, built from userspace/linux/core.c with the build machine's C library and with musl, passes its 66 cases twice, making the calls itself (threads from the C library and from a raw clone, fork, vfork, execve of itself and of a program of Dukovo with the working directory crossing, arch_prctl, brk, madvise, mremap, uname, getcwd, getdents64, statx, signals and restarts, interval timers and pause, POSIX timers, relative sleeps that keep their end across a stop, futexes with absolute deadlines, bit sets, requeues and wake-ops, robust lists, refused calls, identities, descriptors, umask, terminal settings, waits on thousands of descriptors, vectored I/O, sendfile to a socket and to a file, fallocate, descriptor owners and FIOASYNC, getcpu, the vDSO, prctl, parent-death signals and subreapers, capget and capset, close_range's unshare, statfs, sequenced packet sockets, System V shared memory and semaphores the namespace links of /proc/self/ns (ADR 0634), user namespaces and their maps, made inside one another too, unshare and setns of every kind, a namespace's owner as the map that made it, a file's owner in a user namespace below another, a child that is process 1 of a new PID namespace, a Unix socket's peer and SCM_CREDENTIALS as a program in a user and PID namespace of its own reads and sends them, and bind mounts, locked ones included, and pivot_root(\".\", \".\"), chroot and a bind through a symbolic link, in a mount namespace of its own (ADR 0639), sockets in a network namespace of its own, which binds and listens while its lo is down (ADR 0638), the interface ioctls, which are ENOTTY to a program run by its name as it has no linuxd to answer them (ADR 0638), and a PID namespace's numbers, which it skips unless it is process 1 of one, ADR 0631), and the C test programs of userspace/posix that pass on Linux, and seccomp (userspace/posix/linux, ADR 0623: every filter action, the SIGSYS record, TSYNC, strict mode, inheritance, refused programs, the chain's limit, and through linux run the status lines of the Linux view's /proc, each run in a domain of its own below the owner's, ADR 0630) and jit (ADR 0624: writable and executable memory refused without memory.jit, given through linux run --allow-jit, kept across fork and execve, never for a file's pages or shared memory, and linux run's hint without it) built with both C libraries, each run alone and pass on Dukovo",
+    about: "static Linux programs run on Dukovo under the Linux personality (ADR 0610): linux-core, built from userspace/linux/core.c with the build machine's C library and with musl, passes its 70 cases twice, making the calls itself (threads from the C library and from a raw clone, fork, vfork, execve of itself and of a program of Dukovo with the working directory crossing, arch_prctl, brk, madvise, mremap, uname, getcwd, getdents64, statx, changes through a descriptor opened to read, signals and restarts, interval timers and pause, POSIX timers, relative sleeps that keep their end across a stop, futexes with absolute deadlines, bit sets, requeues and wake-ops, robust lists, refused calls, identities, descriptors, those that several threads make at once, umask, terminal settings, waits on thousands of descriptors, vectored I/O, sendfile to a socket and to a file, fallocate, descriptor owners and FIOASYNC, getcpu, the vDSO, prctl, parent-death signals and subreapers, capget and capset, close_range's unshare, statfs, epoll_wait with an array that ends early, sequenced packet sockets, System V shared memory and semaphores the namespace links of /proc/self/ns (ADR 0634), user namespaces and their maps, made inside one another too, unshare and setns of every kind, a namespace's owner as the map that made it, a file's owner in a user namespace below another, a child that is process 1 of a new PID namespace, a Unix socket's peer and SCM_CREDENTIALS as a program in a user and PID namespace of its own reads and sends them, and bind mounts, locked ones included, and pivot_root(\".\", \".\"), chroot and a bind through a symbolic link, in a mount namespace of its own (ADR 0639), sockets in a network namespace of its own, which binds and listens while its lo is down (ADR 0638), the interface ioctls, which are ENOTTY to a program run by its name as it has no linuxd to answer them (ADR 0638), and a PID namespace's numbers, which it skips unless it is process 1 of one, ADR 0631), and the C test programs of userspace/posix that pass on Linux, and seccomp (userspace/posix/linux, ADR 0623: every filter action, the SIGSYS record, TSYNC, strict mode, inheritance, refused programs, the chain's limit, and through linux run the status lines of the Linux view's /proc, each run in a domain of its own below the owner's, ADR 0630) and jit (ADR 0624: writable and executable memory refused without memory.jit, given through linux run --allow-jit, kept across fork and execve, never for a file's pages or shared memory, and linux run's hint without it) built with both C libraries, each run alone and pass on Dukovo",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -241,19 +241,25 @@ fn musl_missing() -> String {
 /// Warnings are not errors here: the host's compiler is not the one the
 /// source was kept clean with.
 fn build_core(ctx: &Ctx, out: &Path) -> Result<(), String> {
-    let source = ctx.root.join(CORE_SOURCE);
     for (compiler, program) in [("cc", CORE), ("musl-gcc", CORE_MUSL)] {
         if compiler == "musl-gcc" && process::find_program(compiler).is_none() {
             return Err(musl_missing());
         }
-        let mut cc = std::process::Command::new(compiler);
-        cc.args(["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-static", "-pthread"])
-            .arg("-o")
-            .arg(out.join(program))
-            .arg(&source);
-        host_tool(&mut cc)?;
+        build_core_with(ctx, compiler, &out.join(program))?;
     }
     Ok(())
+}
+
+/// Builds linux-core with the compiler `compiler` as the static Linux
+/// program `program`, for this case and for the one that runs it in a
+/// container.
+pub(super) fn build_core_with(ctx: &Ctx, compiler: &str, program: &Path) -> Result<(), String> {
+    let mut cc = std::process::Command::new(compiler);
+    cc.args(["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-static", "-pthread"])
+        .arg("-o")
+        .arg(program)
+        .arg(ctx.root.join(CORE_SOURCE));
+    host_tool(&mut cc).map(drop)
 }
 
 /// Builds the tests of [`ON_LINUX`] as static Linux programs with the host's

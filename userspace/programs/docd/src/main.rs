@@ -9,6 +9,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use docd::authd::Authd;
 use docd::outside::{Given, Outside};
@@ -39,6 +40,7 @@ fn given() -> io::Result<Given> {
         known: state.join("trash.json"),
         settings: (files::SYSTEM.into(), home.join(files::PERSONAL)),
         clock: CLOCK.into(),
+        turn: Arc::default(),
     };
     Ok(Given {
         person,

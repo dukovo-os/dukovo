@@ -12,7 +12,7 @@ import { h, icon, uniqueId } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
 import { counted } from '../../lib/size-words.js';
 import {
-  bayWord, controllerName, disksOfVolume, foreignModel, testable, typedFor, volumeOfDisk,
+  controllerName, diskArgs, disksOfVolume, foreignModel, testable, typedFor, volumeOfDisk,
 } from './raid-actions-model.js';
 import { bayOf } from './raid-actions.js';
 import { baysWords, levelWords, listWords, volumeNameOf } from './raid-model.js';
@@ -48,11 +48,11 @@ export function askOffline(actions, entry, disk, volume) {
     title: `Take the disk in ${place} offline?`,
     icon: 'warn',
     lead: volume
-      ? `The controller stops using it, and the volume ${volumeNameOf(volume)} goes on with less to spare, or goes offline if it has no other copy. A hot spare may take its place.`
+      ? `The controller stops using it, and the volume ${volumeNameOf(volume)} goes on with less to spare: one more failure can lose its data. A hot spare may take its place.`
       : 'The controller stops using it.',
     label: 'Take it offline',
     danger: true,
-    call: () => ({ id: 'disk', args: { controller: entry.n, bay: bayWord(entry, disk), to: 'offline' }, unlock: `take ${place} offline`, done: `The disk in ${place} is offline.` }),
+    call: () => ({ id: 'disk', args: { ...diskArgs(entry, disk), to: 'offline' }, unlock: `take ${place} offline`, done: `The disk in ${place} is offline.` }),
   });
 }
 
@@ -64,7 +64,7 @@ export function askWithRaid(actions, entry, disk) {
     lead: 'The disk becomes Ready, for a new volume or as a hot spare. The system no longer sees it as a disk of its own, and what is on it is lost once it is in a volume.',
     label: 'Use with RAID',
     danger: true,
-    call: () => ({ id: 'disk', args: { controller: entry.n, bay: bayWord(entry, disk), to: 'with-raid' }, unlock: `use ${place} with RAID`, done: `The disk in ${place} is ready.` }),
+    call: () => ({ id: 'disk', args: { ...diskArgs(entry, disk), to: 'with-raid' }, unlock: `use ${place} with RAID`, done: `The disk in ${place} is ready.` }),
   });
 }
 
@@ -129,7 +129,8 @@ export function askDelete(actions, entry, volume) {
     label: 'Delete the volume',
     danger: true,
     typed: { name: typed, label: `Type ${typed} to go on`, why: 'The name is typed so that the volume is not deleted by a slip.' },
-    call: () => ({ id: 'delete', args: { controller: entry.n, volume: volume.target, confirm: typed }, unlock: `delete ${name}`, done: `The volume ${name} was deleted.` }),
+    // Its size too, so that another volume that has its number by now is not deleted.
+    call: () => ({ id: 'delete', args: { controller: entry.n, volume: volume.target, ...(volume.size ? { size: volume.size } : {}), confirm: typed }, unlock: `delete ${name}`, done: `The volume ${name} was deleted.` }),
   });
 }
 

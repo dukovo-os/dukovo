@@ -15,7 +15,7 @@ in dukui(7).
 keys, and `row` describes the row of one key. The notes window:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/window.rs:window}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/window.rs:window}}
 ```
 
 The list in it has these parts:
@@ -38,7 +38,7 @@ scroll stay with an item when others are added or removed.
 item without sorting the rest. `rebuild_later` sorts on a worker thread:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/listing.rs:list}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/listing.rs:list}}
 ```
 
 The model says which keys a command changed with `cx.touched(key)`, after
@@ -58,7 +58,7 @@ notes. `.context_menu(method)` gives the menu of a right click, the Menu
 key or a long press:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/window.rs:menus}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/window.rs:menus}}
 ```
 
 ## Tables and trees

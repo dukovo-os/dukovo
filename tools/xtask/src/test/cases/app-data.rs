@@ -376,10 +376,12 @@ fn over_ssh(vm: &mut Vm) -> Result<(), String> {
     types(
         vm,
         "ssh -o StrictHostKeyChecking=no localhost bundle data mail -- sh reads far > far 2>&1; \
-         logger ssh \"$?\" \"$(grep -c elevate far)\"",
+         logger ssh \"$?\" \"$(grep -c elevate far)\"; \
+         grep -q elevate far || logger ssh said \"$(tail -n 1 far)\"",
     )?;
-    match vm.expect_first(&["alice: ssh 1 1", "alice: far"])? {
+    match vm.expect_first(&["alice: ssh 1 1", "alice: ssh said", "alice: far"])? {
         0 => Ok(()),
+        1 => Err("bundle data over SSH was refused in other words: `alice: ssh said`".into()),
         _ => Err("bundle data over SSH was not refused as it should be".into()),
     }
 }
