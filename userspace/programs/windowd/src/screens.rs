@@ -672,6 +672,7 @@ where
             acting: &[],
             mark: None,
             locator: None,
+            drag_edge: None,
             plates: None,
             picturing: None,
         };

@@ -20,6 +20,7 @@ mod desks;
 mod desktopd;
 mod dialogs;
 mod direct;
+mod drag_edge;
 mod dragged;
 mod drawn;
 mod dukui;

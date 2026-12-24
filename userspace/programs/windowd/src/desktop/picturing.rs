@@ -137,6 +137,7 @@ where
             level: self.level.as_ref().map(OnScreen::over),
             mark: None,
             locator: None,
+            drag_edge: None,
             plates: Some(&plates),
             picturing: None,
         };

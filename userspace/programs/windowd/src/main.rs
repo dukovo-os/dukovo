@@ -50,6 +50,7 @@ mod curve;
 mod desktop;
 mod desktop_program;
 mod devices;
+mod drag_edge;
 mod drives;
 mod find_window;
 mod foreign;
