@@ -17,6 +17,7 @@ pub mod answer;
 pub mod archives;
 pub mod fonts;
 pub mod given;
+pub mod jpeg_xl;
 pub mod kinds;
 pub mod office;
 mod photo;

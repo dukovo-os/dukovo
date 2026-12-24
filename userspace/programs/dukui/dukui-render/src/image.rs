@@ -8,8 +8,8 @@
 //! or when [`Image::prepare`] asks, its pixels are converted once to
 //! premultiplied sRGB and kept.
 //!
-//! [`Image::decode`] and [`Frames`] read PNG, JPEG, GIF, WebP and SVG files,
-//! checked against [`Limits`] before any pixel is decoded. Pictures come
+//! [`Image::decode`] reads PNG, JPEG, GIF, WebP, SVG, TIFF, BMP, ICO and QOI
+//! files, and [`Frames`] the frames of the animated ones, each checked against [`Limits`] before any pixel is decoded. Pictures come
 //! upright from their Exif orientation, and shrunk to the size they are
 //! shown at where [`Image::decode_within`] says it.
 //!
@@ -27,12 +27,18 @@ use vello_common::pixmap::{PixelMetadata, Pixmap};
 
 use crate::effects;
 
+mod bmp;
+#[cfg(test)]
+mod broken;
 mod convert;
 mod decode;
 mod encode;
 mod exif;
 mod frames;
+mod ico;
+mod qoi;
 mod scale;
+mod tiff_file;
 
 use convert::Route;
 pub use decode::{Format, Header, Limits, probe};

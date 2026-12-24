@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Pictures, by DukUI's readers (ADR 1054): each checks a file's size
-//! before it takes memory for the pixels.
+//! Pictures, by DukUI's readers (ADR 1054), and JPEG XL by
+//! [`jpeg_xl`](crate::jpeg_xl): each checks a file's size before it takes
+//! memory for the pixels.
 
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use file_inside::{Look, Pixels};
 use file_work::inside::{Fact, Nothing, PIXELS_MAX, Picture, Preview};
 
 use crate::given::Given;
+use crate::jpeg_xl;
 use crate::photo::Exif;
 
 /// The largest file of a picture that is read, in bytes. It is held whole
@@ -34,7 +36,8 @@ const READING: Duration = Duration::from_millis(2500);
 /// broken one.
 #[must_use]
 pub fn is_one(start: &[u8]) -> bool {
-    !matches!(probe(start), Err(ImageError::Unknown | ImageError::ExtraCodecs))
+    jpeg_xl::is_one(start)
+        || !matches!(probe(start), Err(ImageError::Unknown | ImageError::ExtraCodecs))
 }
 
 /// A picture of the file.
@@ -44,6 +47,9 @@ pub fn is_one(start: &[u8]) -> bool {
 /// Why there is none.
 pub fn picture(mut given: Given, side: u32) -> Result<Pixels, Nothing> {
     let file = given.whole(FILE_MAX)?;
+    if jpeg_xl::is_one(&file) {
+        return Ok(jpeg_xl::decode(&file, side)?.pixels);
+    }
     let header = header(&file)?;
     small_one(&file, header, side).map_or_else(|| decoded(&file, side), Ok)
 }
@@ -54,6 +60,9 @@ pub fn picture(mut given: Given, side: u32) -> Result<Pixels, Nothing> {
 ///
 /// Why there is none.
 pub fn of(file: &[u8], side: u32) -> Result<Pixels, Nothing> {
+    if jpeg_xl::is_one(file) {
+        return Ok(jpeg_xl::decode(file, side)?.pixels);
+    }
     header(file)?;
     decoded(file, side)
 }
@@ -65,6 +74,12 @@ pub fn of(file: &[u8], side: u32) -> Result<Pixels, Nothing> {
 /// Why there is none.
 pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
     let file = given.whole(FILE_MAX)?;
+    if jpeg_xl::is_one(&file) {
+        let jpeg_xl::Decoded { width, height, pixels } = jpeg_xl::decode(&file, side)?;
+        let facts = vec![Fact::Size { width, height }];
+        let preview = Preview { facts, picture: Some(pixels.picture), ..Preview::default() };
+        return Ok(Look { preview, pixels: pixels.bytes, names: Vec::new() });
+    }
     let header = header(&file)?;
     let mut facts = Vec::new();
     // One that is drawn from lines is of any size.
@@ -270,6 +285,81 @@ pub(crate) mod tests {
         let small = picture(given("a", &png(4, 2, [0; 3])), 256).unwrap();
         assert_eq!((small.picture.width, small.picture.height), (4, 2));
         assert_eq!(small.bytes[..4], [255; 4]);
+    }
+
+    /// A QOI file of 2 by 1 pixels, both of the color (9, 8, 7).
+    const QOI: &[u8] = b"qoif\0\0\0\x02\0\0\0\x01\x04\0\xfe\x09\x08\x07\xc0";
+
+    /// A gray TIFF file of 1 by 1 pixel that names its camera.
+    fn tiff() -> Vec<u8> {
+        let tags: &[(u16, u16, u32, u32)] = &[
+            (256, 3, 1, 1),
+            (257, 3, 1, 1),
+            (258, 3, 1, 8),
+            (262, 3, 1, 1),
+            (272, 2, 4, u32::from_le_bytes(*b"Cam\0")),
+            (273, 4, 1, 8),
+            (279, 4, 1, 1),
+        ];
+        // The one pixel, then the directory.
+        let mut out = b"II*\0\x0a\0\0\0\x09\0".to_vec();
+        out.extend(u16::try_from(tags.len()).unwrap().to_le_bytes());
+        for &(tag, kind, count, value) in tags {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        }
+        out.extend([0; 4]);
+        out
+    }
+
+    /// A BMP and an ICO file of one red pixel.
+    fn bitmaps() -> [Vec<u8>; 2] {
+        // An info header of 24 bits, then the row.
+        let dib = |height: u8| {
+            let mut dib = vec![40, 0, 0, 0, 1, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
+            dib.resize(40, 0);
+            dib.extend([0, 0, 255, 0]);
+            dib
+        };
+        let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0".to_vec();
+        bmp.extend(dib(1));
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 24, 0, 48, 0, 0, 0, 22, 0, 0, 0];
+        // Twice the height, for the mask that follows the pixels.
+        ico.extend(dib(2));
+        ico.extend([0; 4]);
+        [bmp, ico]
+    }
+
+    #[test]
+    fn tiff_bmp_ico_and_qoi_files_are_pictures() {
+        let [bmp, ico] = bitmaps();
+        for (file, first) in
+            [(bmp, [255, 0, 0, 255]), (ico, [255, 0, 0, 255]), (QOI.into(), [9, 8, 7, 255])]
+        {
+            assert!(super::is_one(&file));
+            assert_eq!(picture(given("a", &file), 8).unwrap().bytes[..4], first);
+        }
+        assert!(super::is_one(&tiff()));
+        let look = preview(given("a.tif", &tiff()), 8).unwrap();
+        assert_eq!(look.pixels, [9, 9, 9, 255]);
+        let size = Fact::Size { width: 1, height: 1 };
+        assert_eq!(look.preview.facts, [size, Fact::Camera("Cam".into())]);
+        // Texts that begin as a bitmap or an icon might.
+        assert!(!super::is_one(b"BMX bikes of the year, and where to ride them"));
+        assert!(!super::is_one(b"\0\0\x01\0\0\0"));
+    }
+
+    #[test]
+    fn jpeg_xl_files_are_pictures() {
+        let file = crate::jpeg_xl::tests::file(30, 10, 9, false);
+        assert!(super::is_one(&file));
+        assert_eq!(picture(given("a.jxl", &file), 15).unwrap().picture.width, 15);
+        assert_eq!(super::of(&file, 15).unwrap().picture.height, 5);
+        let look = preview(given("a.jxl", &file), 64).unwrap();
+        assert_eq!(look.preview.facts, [Fact::Size { width: 30, height: 10 }]);
+        assert_eq!(look.preview.picture.unwrap().width, 30);
     }
 
     #[test]

@@ -50,6 +50,10 @@ zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 # Without palette quantizing, which only writing GIF needs.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 image-webp = "0.2.5"
+# TIFF pictures, with the compressions that need no `unsafe` code of a
+# reader of their own: without JPEG, whose reader would turn on
+# zune-jpeg's SIMD for the whole program.
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "fax", "lzw"] }
 # SVG pictures, drawn without text, fonts or the raster pictures an SVG
 # may embed.
 resvg = { version = "0.50.0", default-features = false }
