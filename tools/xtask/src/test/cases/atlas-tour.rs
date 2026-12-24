@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A tour of Atlas that keeps a picture of each surface, to be laid beside
-//! its drawing. It checks nothing, and is not a part of the tests:
-//! `./ob test boot --case atlas-tour` writes `out/tour-26/NAME.ppm`.
+//! its drawing, in out/tour-26. It checks nothing, and is not a part of
+//! the tests.
 
 use super::super::*;
 use super::atlas_files::{at_full_speed, goes_to, opens_atlas};
@@ -62,16 +62,16 @@ fn types(vm: &mut Vm, line: &str) -> Result<(), String> {
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    types(vm, "mkdir -p Documents Downloads Pictures; cd Documents")?;
+    types(vm, "mkdir -p documents downloads pictures; cd documents")?;
     types(vm, "mkdir -p Projects/site 'Taxes 2026' 'Walks with Duke'")?;
     for (name, size, day) in DOCUMENTS {
         types(vm, &format!("head -c {size} /devices/urandom >'{name}'; touch -d '{day}' '{name}'"))?;
     }
     types(vm, "echo hello >'Taxes 2026/one.txt'; echo hi >Projects/plan.md")?;
     types(vm, "touch -d '2026-12-02 10:00' 'Taxes 2026'; touch -d '2026-11-30 10:00' 'Walks with Duke'")?;
-    types(vm, "cd ~/Pictures; for i in $(seq 4101 4124); do head -c 3400 /devices/urandom >IMG_$i.jpg; done")?;
-    types(vm, "cd ~; mkdir Downloads/empty; head -c 62914560 /devices/urandom >Downloads/film.mkv")?;
-    types(vm, "for i in 1 2 3; do echo $i >Downloads/$i.txt; done; echo other >Downloads/notes.txt")?;
+    types(vm, "cd ~/pictures; for i in $(seq 4101 4124); do head -c 3400 /devices/urandom >IMG_$i.jpg; done")?;
+    types(vm, "cd ~; mkdir downloads/empty; head -c 62914560 /devices/urandom >downloads/film.mkv")?;
+    types(vm, "for i in 1 2 3; do echo $i >downloads/$i.txt; done; echo other >downloads/notes.txt")?;
     powers_off(vm)
 }
 
@@ -142,11 +142,13 @@ fn look(vm: &mut Vm, look: &str) -> Result<(), String> {
 fn tour(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     super::session_prompts::terminal(vm, alice)?;
+    // The Super menu ends the card that welcomes a new person.
+    key(vm, &["meta_l", "esc"])?;
     opens_atlas(vm, alice)?;
     wait(2000);
     shot(vm, "05-home")?;
 
-    goes_to(vm, "~/Documents")?;
+    goes_to(vm, "~/documents")?;
     shot(vm, "01-documents")?;
     vm.type_text("budget")?;
     shot(vm, "01-chosen")?;
@@ -181,30 +183,30 @@ fn tour(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     opened(vm, "42-keys", &["ctrl-shift-slash"], 1)?;
     opened(vm, "42-choose-by-name", &["ctrl-shift-s"], 1)?;
 
-    goes_to(vm, "~/Pictures")?;
+    goes_to(vm, "~/pictures")?;
     shot(vm, "02-pictures")?;
     opened(vm, "11-rename-many", &["ctrl-a", "f2"], 1)?;
     opened(vm, "38-delete-for-good", &["ctrl-a", "shift-delete"], 1)?;
 
-    goes_to(vm, "~/Downloads/empty")?;
+    goes_to(vm, "~/downloads/empty")?;
     shot(vm, "12-empty")?;
-    goes_to(vm, "~/Downloads/not there")?;
+    goes_to(vm, "~/downloads/not there")?;
     shot(vm, "12-not-there")?;
     key(vm, &["esc", "esc"])?;
     goes_to(vm, "/users/.app-data")?;
     shot(vm, "12-closed")?;
     key(vm, &["esc"])?;
 
-    goes_to(vm, "~/Documents")?;
+    goes_to(vm, "~/documents")?;
     vm.type_text("notes")?;
     key(vm, &["ctrl-c"])?;
-    goes_to(vm, "~/Downloads")?;
+    goes_to(vm, "~/downloads")?;
     key(vm, &["ctrl-v"])?;
     wait(2000);
     opened(vm, "08-one-clash", &[], 1)?;
-    goes_to(vm, "~/Documents")?;
+    goes_to(vm, "~/documents")?;
     key(vm, &["ctrl-a", "ctrl-c"])?;
-    goes_to(vm, "~/Downloads")?;
+    goes_to(vm, "~/downloads")?;
     key(vm, &["ctrl-v"])?;
     wait(4000);
     shot(vm, "07-copied")?;
@@ -226,7 +228,7 @@ fn tour(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     opened(vm, "38-drive-menu", &["down", "right", "shift-f10"], 1)?;
     opened(vm, "39-drive-properties", &["alt-ret"], 1)?;
 
-    goes_to(vm, "~/Downloads")?;
+    goes_to(vm, "~/downloads")?;
     vm.type_text("film")?;
     key(vm, &["ctrl-c"])?;
     goes_to(vm, "/volumes/SANDISK")?;
@@ -241,7 +243,7 @@ fn tour(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     wait(8000);
     shot(vm, "07-done")?;
 
-    goes_to(vm, "~/Documents")?;
+    goes_to(vm, "~/documents")?;
     for (tag, set) in [
         ("light", "\"theme\":\"light\""),
         ("contrast", "\"theme\":\"high-contrast\""),
@@ -249,7 +251,7 @@ fn tour(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         ("dark", "\"theme\":\"dark\""),
     ] {
         look(vm, set)?;
-        goes_to(vm, "~/Documents")?;
+        goes_to(vm, "~/documents")?;
         vm.type_text("budget")?;
         shot(vm, &format!("28-{tag}-documents"))?;
         opened(vm, &format!("28-{tag}-menu"), &["shift-f10"], 1)?;
