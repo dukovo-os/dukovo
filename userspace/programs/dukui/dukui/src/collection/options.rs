@@ -177,7 +177,8 @@ macro_rules! list_options {
                 $builder { list: self.list.on_scroll(make), $($extra: self.$extra),* }
             }
 
-            /// Keeps the list at its end as items come in.
+            /// Keeps the list at its end, or its start, as items come in
+            /// or are sorted.
             #[must_use]
             pub fn anchor(self, edge: $crate::layout::Edge) -> $builder<T, I, K, S> {
                 $builder { list: self.list.anchor(edge), $($extra: self.$extra),* }
