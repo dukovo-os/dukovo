@@ -53,8 +53,10 @@ each of these variants:
 - 400 points wide, as beside another window or on a phone;
 - with every permission and the network refused.
 
-What scrolls is looked at in full. The clock of a preview stands at a day of
-September, so that the same app has the same findings tomorrow.
+What scrolls is looked at too: its first pages, down and to the side, and
+its end. The clock of a preview stands at a day of September, so that the
+same app has the same findings tomorrow. An animation that the app draws is
+shown at its end.
 
 The same line of code often makes the same mistake in many variants and in
 several previews. It is one finding, which says where it was seen. A finding
@@ -93,7 +95,9 @@ with a title that never ends, and with what went wrong.
 
 	Let the words wrap, give them a width that grows, or put what stands
 	beside them below. Where a list or a path has to cut them, show the
-	whole in the tooltip: that is enough for this rule.
+	whole in the tooltip or in a hover card: that is enough for this rule.
+	The label of a button is not where a list has to cut: its tooltip
+	repeats the label by itself, and who touches the button does not see it.
 
 *out-of-reach*
 	The keyboard does not reach a control: it takes no focus and has no
@@ -101,7 +105,8 @@ with a title that never ends, and with what went wrong.
 	display, cannot use it.
 
 	Build it of a control that takes the focus, or give its command a
-	shortcut.
+	shortcut. What a canvas draws is reached when the canvas takes the keys
+	with *.on_key(..)*.
 
 *small-target*
 	A control leaves a finger less than 24 by 24 points between its
@@ -115,20 +120,24 @@ with a title that never ends, and with what went wrong.
 	on the one above, and the other cannot be read.
 
 	Lay them out beside each other. In a *stack!*, where covering is what
-	you asked for, nothing is said.
+	you asked for, nothing is said, nor of the bar that *cx.show_note(..)*
+	shows at the foot of the window for a while.
 
 *names*
 	Two controls have the same name and description, such as a "Delete" for
 	each thing in a page. Who hears them cannot tell which is which.
 
 	Say what each is of, "Delete Shopping", or put each in a group with a
-	name. Rows of a list are told apart by their places.
+	name. Rows of a list are told apart by their places, and two controls
+	that send the same command to the same component need no telling apart.
 
 *labels*
 	A control shows one label and has another name. Who sees "Send" and
 	says "click Send" is not understood.
 
-	Begin the name with the label, or leave the name out.
+	Begin the name with the label, or leave the name out. Signs such as the
+	dots of "Share…" may be missing. A button of which only the icon shows,
+	or a field with no label beside it, has any name.
 
 *drags*
 	Something can be dragged, and nothing the keyboard reaches does the
@@ -138,16 +147,18 @@ with a title that never ends, and with what went wrong.
 
 *refused*
 	With every permission and the network refused the window shows nothing,
-	or the app ends. A person may refuse any of them, at any time, and
-	comes back to the app as it is then.
+	not a word, a control or a picture, or the app ends. A person may refuse
+	any of them, at any time, and comes back to the app as it is then.
 
 	Show what is there without it, and say what is missing and what the
 	person can do.
 
 *restless*
-	The window does not come to rest within five seconds: something in it
-	asks for the next picture forever, which empties a battery and moves
-	what a person tries to read. The finding says what still went on.
+	The window does not come to rest within five seconds: commands keep
+	coming, or something in it asks for the next picture forever, which
+	empties a battery and moves what a person tries to read. The finding
+	says what still went on. Work that only waits, as for a server that does
+	not answer, leaves the window at rest.
 
 	A clock changes once a second with *every*, and an animation has an end.
 
@@ -158,8 +169,8 @@ says so, with the reason:
 
 ```
 #[dukui::allow(contrast, reason = "the name is in the title too")]
-fn logo() -> Label {
-    label(Text::data("notes")).color(BRAND)
+fn logo() -> Element<NotesCommand> {
+    text(Text::data("notes")).opacity(0.6)
 }
 ```
 

@@ -335,6 +335,8 @@ impl AnyWidget for ButtonWidget {
         }
         if self.has_content {
             node.read_content_as_value();
+        } else if !self.kind.icon_only {
+            node.show_name();
         }
         match &self.shown.reason {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),

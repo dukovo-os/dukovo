@@ -19,9 +19,8 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Line, Point, Rect, Size};
+use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
-use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, Options, TextAlign, TextStyle, Truncate};
 use dukui_tokens::Token;
 
@@ -345,22 +344,18 @@ fn paint_marks(
     marks: &[(Range<usize>, Mark)],
 ) {
     for (range, mark) in marks {
-        for rect in laid.range_rects(range.clone()) {
-            let rect =
-                Rect::new(Point::new(origin.x + rect.left(), origin.y + rect.top()), rect.size);
-            match mark {
-                Mark::Highlight => painter.fill(&rect, cx.color(Token::WarnSoft)),
-                Mark::Code => painter.fill(&rect, cx.color(Token::Sunken)),
-                Mark::Struck => {
-                    let middle = rect.top() + rect.height() * 0.55;
-                    let line = Line::new(
-                        Point::new(rect.left(), middle),
-                        Point::new(rect.right(), middle),
-                    );
-                    painter.stroke(&line, cx.ink(Token::Text), &StrokeStyle::new(1.0));
-                }
-                Mark::Strong | Mark::Emphasis | Mark::Underline => {}
+        let ground = match mark {
+            Mark::Highlight => Token::WarnSoft,
+            Mark::Code => Token::Sunken,
+            Mark::Struck => {
+                laid.strike(painter, origin, range.clone(), cx.ink(Token::Text));
+                continue;
             }
+            Mark::Strong | Mark::Emphasis | Mark::Underline => continue,
+        };
+        for rect in laid.range_rects(range.clone()) {
+            let corner = Point::new(origin.x + rect.left(), origin.y + rect.top());
+            painter.fill(&Rect::new(corner, rect.size), cx.color(ground));
         }
     }
 }

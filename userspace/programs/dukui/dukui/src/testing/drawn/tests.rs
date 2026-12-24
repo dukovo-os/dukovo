@@ -9,6 +9,7 @@ use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
 use dukui_platform::{Scheme, Size as Points};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size, Vector};
+use dukui_render::image::Alpha;
 use dukui_text::{TextStyle, Weight};
 
 use crate::access::Role;
@@ -18,8 +19,8 @@ use crate::style::Outline;
 use crate::testing::TestApp;
 use crate::widget::Length;
 use crate::{
-    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Text, button, canvas,
-    col, row, stack, text,
+    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Mark, Part, Text,
+    button, canvas, col, row, stack, text,
 };
 
 const WHITE: Color = Color::rgb8(255, 255, 255);
@@ -40,6 +41,8 @@ enum Press {
     Open,
     Share,
     Locked,
+    /// Its tooltip says its label and more.
+    Renew,
 }
 
 impl Commands for Press {
@@ -49,6 +52,7 @@ impl Commands for Press {
             Press::Open => "sheet.open",
             Press::Share => "sheet.share",
             Press::Locked => "sheet.locked",
+            Press::Renew => "sheet.renew",
         }
     }
 
@@ -62,6 +66,12 @@ impl Commands for Press {
             Press::Open => "Open another",
             Press::Share => "Share it",
             Press::Locked => "Locked away",
+            Press::Renew => {
+                return Some(Text::message_in(
+                    "sheet-renew",
+                    "sheet-renew = Renew the leaves\n    .tooltip = Renew the leaves by the river\n",
+                ));
+            }
         }))
     }
 }
@@ -78,7 +88,7 @@ impl Component for Page {
     fn command_state(&self, command: &Press) -> CommandState {
         match command {
             Press::Locked => CommandState::unavailable(Text::verbatim("It has no key.")),
-            Press::Save | Press::Open | Press::Share => CommandState::available(),
+            _ => CommandState::available(),
         }
     }
 }
@@ -158,6 +168,26 @@ fn large_words_have_a_contrast_of_3() {
     assert!(the_one(broken(faint), "contrast").what.contains("need 3:"));
 }
 
+#[test]
+fn words_are_as_large_as_they_are_drawn() {
+    fn scaled(by: f64) -> Element<Press> {
+        col![words_on(LIGHT_GRAY, WHITE, TextStyle::body().size(16.0)).scale(by)].padding(160.0)
+    }
+    assert_eq!(broken(|| scaled(2.0)), []);
+    the_one(broken(|| scaled(1.0)), "contrast");
+}
+
+/// A turned line is cut where it ends, not a line's height from its foot.
+#[test]
+fn words_on_their_side_are_looked_at_whole() {
+    fn turned(moved: f64) -> Element<Press> {
+        let words = label("Autumn leaves over the river").quarter_turns(-1);
+        col![row![words.offset_y(moved)].clip(Outline::Rect)].align(Align::Start).into_element()
+    }
+    assert_eq!(broken(|| turned(0.0)), []);
+    the_one(broken(|| turned(-60.0)), "cut-words");
+}
+
 /// The ground is what is drawn under the words, whoever draws it.
 #[test]
 fn contrast_is_measured_on_what_is_behind_the_words() {
@@ -203,6 +233,16 @@ fn words_that_are_faded_have_the_color_they_are_seen_in() {
 }
 
 #[test]
+fn the_line_that_strikes_words_out_is_not_what_is_behind_them() {
+    fn struck(faded: f64) -> Element<Press> {
+        let words = text(Text::verbatim("Autumn leaves"));
+        words.marked(std::iter::once(0..13), Mark::Struck).caption().opacity(faded)
+    }
+    assert_eq!(broken(|| struck(1.0)), []);
+    the_one(broken(|| struck(0.3)), "contrast");
+}
+
+#[test]
 fn words_of_a_control_that_is_off_may_be_faint() {
     assert_eq!(broken(|| button(Press::Locked).into_element()), []);
 }
@@ -240,6 +280,28 @@ fn words_whose_tooltip_has_them_whole_are_not_cut() {
     the_one(broken(other), "cut-words");
 }
 
+/// Its tooltip is its label again, which who touches it does not see. What
+/// the app writes for the tooltip counts.
+#[test]
+fn a_button_with_little_room_has_cut_words() {
+    fn narrow(press: Press) -> Element<Press> {
+        col![button(press).width(Length::Fixed(80.0))].align(Align::Start)
+    }
+    let cut = the_one(broken(|| narrow(Press::Save)), "cut-words");
+    assert!(cut.what.ends_with(": give it more room or shorter words"), "{}", cut.what);
+    assert_eq!(broken(|| narrow(Press::Renew)), []);
+}
+
+#[test]
+fn words_whose_hover_card_has_them_whole_are_not_cut() {
+    fn carded(first: &'static str) -> Element<Press> {
+        let card = move || col![label(first), label("By the river")];
+        col![on_a_short_line().hover_card(card)].into_element()
+    }
+    assert_eq!(broken(|| carded(LONG)), []);
+    the_one(broken(|| carded("A song")), "cut-words");
+}
+
 #[test]
 fn words_that_a_clip_ends_are_cut() {
     fn clipped(moved: f64) -> Element<Press> {
@@ -270,6 +332,32 @@ fn a_scroll_cuts_nothing_and_hides_no_mistake() {
         scroll(crate::layout::col(lines.chain(faint))).into_element()
     };
     the_one(broken(faint_at_the_end), "contrast");
+    fn across(least: f64) -> Element<Press> {
+        let line = |at| label("A line").width(Length::Fixed(140.0)).opacity(at);
+        let lines = (0..60).map(|_| line(1.0)).chain(std::iter::once(line(least)));
+        scroll(crate::layout::row(lines)).horizontal().into_element()
+    }
+    assert_eq!(broken(|| across(1.0)), []);
+    the_one(broken(|| across(0.3)), "contrast");
+}
+
+/// Nobody has a window as tall as the one that shows all that scrolls.
+#[test]
+fn what_does_not_scroll_is_held_to_the_window_as_it_is() {
+    let beside = || {
+        let lines = scroll(crate::layout::col((0..60).map(|_| label("A line of a long note"))));
+        // Its words are gone from half of it when it is tall.
+        let drawn = canvas(|painter, cx| {
+            let ground = if cx.size().height > 1000.0 { WHITE } else { BLACK };
+            painter.fill(&Rect::new(Point::default(), cx.size()), ground);
+            cx.text(painter, "Autumn leaves", &TextStyle::body(), Point::new(8.0, 8.0), WHITE);
+        });
+        let drawn = drawn.describe(Text::verbatim("Autumn leaves"));
+        row![drawn.width(Length::Fixed(200.0)).height(Length::Fill), lines]
+            .height(Length::Fill)
+            .into_element()
+    };
+    assert_eq!(broken(beside), []);
 }
 
 #[test]
@@ -312,6 +400,20 @@ fn what_says_that_it_stacks_may_cover() {
     assert_eq!(broken(stacked), []);
 }
 
+/// What a turned button leaves free of the upright rectangle around it is
+/// no part of it.
+#[test]
+fn turned_controls_are_where_they_are_drawn() {
+    fn turned(moved: f64) -> Element<Press> {
+        let button = |press| button(press).rotate(-20.0);
+        row![button(Press::Save), button(Press::Open).offset(Vector::new(moved, 0.0))]
+            .padding(60.0)
+            .align(Align::Start)
+    }
+    assert_eq!(broken(|| turned(-20.0)), []);
+    the_one(broken(|| turned(-60.0)), "overlap");
+}
+
 /// The window's text at 200 percent makes a target larger for the person,
 /// so a target is measured as large as it is on the screen.
 #[test]
@@ -339,8 +441,87 @@ fn an_app_that_is_refused_everything_says_something() {
     let silent = the_one(wrong(&refused, nothing), "refused");
     assert_eq!((silent.level, silent.place), (Level::Error, None));
     assert_eq!(wrong(&refused, || label("The camera is off for this app.")), []);
+    // A picture is something, and a canvas that draws none is not.
+    fn drawn(side: f64) -> Element<Press> {
+        canvas(move |painter, _| {
+            painter.fill(&Rect::new(Point::default(), Size::new(side, side)), DARKER_GRAY);
+        })
+        .describe(Text::verbatim("A hill"))
+        .height(Length::Fixed(60.0))
+    }
+    assert_eq!(wrong(&refused, || drawn(40.0)), []);
+    the_one(wrong(&refused, || drawn(0.0)), "refused");
     // An app that has all it asked for may be empty.
     assert_eq!(broken(nothing), []);
+}
+
+#[test]
+fn a_name_holds_the_label_that_shows() {
+    const NAME: &str = "Keep it";
+    let icon = || button(Press::Save).icon_only().accessible_name(Text::verbatim(NAME));
+    assert_eq!(broken(icon), []);
+    let words = || button(Press::Save).accessible_name(Text::verbatim(NAME));
+    the_one(broken(words), "labels");
+}
+
+#[test]
+fn two_controls_that_do_the_same_may_have_one_name() {
+    fn twice(other: Press) -> Element<Press> {
+        let named = button(other).icon_only().accessible_name(Text::verbatim("Save the note"));
+        col![button(Press::Save), named].into_element()
+    }
+    assert_eq!(broken(|| twice(Press::Save)), []);
+    the_one(broken(|| twice(Press::Open)), "names");
+}
+
+/// Two parts of one kind have the same commands, and each does its own.
+#[test]
+fn two_controls_of_two_parts_do_not_do_the_same() {
+    struct Pair {
+        one: Part<Page>,
+        other: Part<Page>,
+    }
+    impl Component for Pair {
+        type Command = Press;
+
+        fn view(&self) -> Element<Press> {
+            col![crate::part!(self.one), crate::part!(self.other)].into_element()
+        }
+
+        fn run(&mut self, _command: Press, _cx: &mut Cx<Pair>) {}
+    }
+    let page = || Part::new(Page(|| button(Press::Save).into_element()));
+    let mut app = TestApp::showing(Pair { one: page(), other: page() });
+    app.settle();
+    the_one(app.wrong(&Shown::default(), true), "names");
+}
+
+/// The keys go to the canvas, which draws its knobs itself.
+#[test]
+fn the_keyboard_reaches_the_parts_of_a_canvas_that_takes_the_focus() {
+    fn knob(keys: bool) -> Element<Press> {
+        let place = Rect::new(Point::default(), Size::new(40.0, 40.0));
+        let part = crate::CanvasNode::new(place, Role::Slider)
+            .key(1)
+            .name(Text::verbatim("Volume"))
+            .value(0.4, 0.0..=1.0);
+        let drawn = canvas(move |painter, _| painter.fill(&place, DARKER_GRAY)).accessible([part]);
+        let drawn = if keys { drawn.on_key(|_| None::<Press>) } else { drawn };
+        col![drawn.width(Length::Fixed(40.0)).height(Length::Fixed(40.0))].into_element()
+    }
+    assert_eq!(broken(|| knob(true)), []);
+    the_one(broken(|| knob(false)), "out-of-reach");
+}
+
+#[test]
+fn what_can_only_be_dragged_is_told_by_its_place() {
+    let dragged = || {
+        let words = col![label("Letters"), label("Opened today")];
+        let words = words.drag(|_: &Page| crate::drag::DragData::text("Letters"));
+        col![words].padding(10.0)
+    };
+    let alone = the_one(broken(dragged), "drags");
+    assert!(alone.what.starts_with("the element at 10,10 can be dragged, but"), "{}", alone.what);
 }
 
 #[test]
@@ -351,6 +532,18 @@ fn a_finding_says_where_it_is_in_points() {
     let usual = the_one(broken(faint), "contrast").place;
     assert_eq!(usual, Some([10, 10, 300, 60]));
     assert_eq!(the_one(wrong(&larger, faint), "contrast").place, Some([20, 20, 600, 120]));
+}
+
+/// What draws without words is found by the line that made it too.
+#[test]
+fn a_picture_and_a_ring_know_the_line_that_made_them() {
+    let picture = dukui_render::image::Image::new(1, 1, vec![0; 4], Alpha::Straight).unwrap();
+    let line = line!() + 1;
+    let (picture, ring) = (crate::image::decorative(picture), crate::progress::ring());
+    let made: [Element<Press>; 2] = [picture.into_element(), ring.into_element()];
+    for element in made {
+        assert!(element.node.made.place().is_none_or(|made| made.line() == line), "{line}");
+    }
 }
 
 /// Notes in a list, the first of them selected.
@@ -410,4 +603,81 @@ fn a_caption_on_a_selected_row_has_the_contrast_it_needs() {
         assert!(app.find(Role::ListItem, "Tea").is_selected());
         assert_eq!(app.wrong(&shown, true), [], "{scheme:?}");
     }
+}
+
+/// A window whose foot has buttons, and says something there as it opens.
+struct Noting;
+
+impl Component for Noting {
+    type Command = Press;
+
+    fn view(&self) -> Element<Press> {
+        let buttons = row![button(Press::Save), button(Press::Open), button(Press::Share)];
+        col![crate::layout::spacer(), buttons].height(Length::Fill).into_element()
+    }
+
+    fn start(&self, cx: &mut Cx<Noting>) {
+        cx.show_note(Text::verbatim("The note about the autumn leaves is copied"))
+            .command(Press::Open);
+    }
+
+    fn run(&mut self, _command: Press, _cx: &mut Cx<Noting>) {}
+}
+
+/// The bar goes by itself, and the app has no say in where it is.
+#[test]
+fn the_bar_at_the_foot_may_cover_what_is_there() {
+    let mut app = TestApp::showing(Noting);
+    app.resize(400, 300);
+    app.expect(Role::Status, "The note about the autumn leaves is copied");
+    assert_eq!(app.wrong(&Shown::default(), true), []);
+}
+
+/// Sixty lines in a list of a fixed height, in sections of twenty, the last
+/// of them as faint as told.
+struct Lines {
+    last: f64,
+}
+
+#[allow(clippy::unused_self, reason = "a list takes its items from a method")]
+impl Lines {
+    fn lines(&self) -> Vec<u32> {
+        (0..60).collect()
+    }
+
+    fn sections(&self) -> Vec<(u32, usize)> {
+        (0..3).map(|section| (section, 20)).collect()
+    }
+}
+
+impl Component for Lines {
+    type Command = Press;
+
+    fn view(&self) -> Element<Press> {
+        let line = |lines: &Lines, line: &u32| {
+            let words = text(Text::data(&format!("Line {line}")));
+            words.opacity(if *line == 59 { lines.last } else { 1.0 })
+        };
+        let title = |_: &Lines, section: &u32| text(Text::data(&format!("Section {section}")));
+        let lines = list(Lines::lines, line)
+            .row_name(|_: &Lines, line: &u32| Text::data(&format!("Line {line}")))
+            .sections(Lines::sections, title)
+            .accessible_name(Text::verbatim("Lines"));
+        col![lines.height(Length::Fixed(130.0))].into_element()
+    }
+
+    fn run(&mut self, _command: Press, _cx: &mut Cx<Lines>) {}
+}
+
+/// Its rows scroll under the title of their section.
+#[test]
+fn a_list_is_looked_at_to_its_end_and_its_titles_cover_no_row() {
+    let found = |last| {
+        let mut app = TestApp::showing(Lines { last });
+        app.settle();
+        app.wrong(&Shown::default(), true)
+    };
+    assert_eq!(found(1.0), []);
+    let faint = the_one(found(0.3), "contrast");
+    assert!(faint.what.starts_with("\"Line 59\""), "{}", faint.what);
 }

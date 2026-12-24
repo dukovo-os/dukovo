@@ -1410,6 +1410,13 @@ impl<P: Platform> AppHost<P> {
         window.drags_without_twin(app)
     }
 
+    /// The numbers of the driven window's controls that do the same, those
+    /// of each command together.
+    pub(crate) fn controls_alike(&mut self) -> Vec<Vec<u32>> {
+        let (window, app) = self.split();
+        window.controls_alike(app)
+    }
+
     /// The window the test drives, with what the app's windows share.
     pub(crate) fn split(&mut self) -> (&mut WindowHost, &mut Common<P>) {
         let driven = self.driven();

@@ -336,7 +336,7 @@ impl<'a> Painter<'a> {
         if items.is_empty() {
             return;
         }
-        let transform = self.transform.to_kurbo();
+        let (transform, stretch) = (self.transform.to_kurbo(), self.stretch());
         let to_scene = move |rect: Rect| {
             let own = kurbo::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom());
             let bounds = transform.transform_rect_bbox(own);
@@ -344,7 +344,9 @@ impl<'a> Painter<'a> {
         };
         let scene = &mut *self.scene;
         let (by, clip, own_clip) = (scene.by, scene.clip(0), scene.clip(scene.around));
-        scene.words.push(crate::words::Words { items, by, clip, own_clip, ..words(&to_scene) });
+        let words = words(&to_scene);
+        let size = words.size * stretch;
+        scene.words.push(crate::words::Words { items, by, clip, own_clip, size, ..words });
     }
 
     /// Calls `f` to draw what the words in it say was drawn by `number`.
@@ -361,11 +363,16 @@ impl<'a> Painter<'a> {
         self.transform.then(&Transform::scale(self.scene.scale()))
     }
 
-    /// Device pixels to a logical length, which the transform stretches by the
-    /// square root of its determinant's size.
+    /// Device pixels to a logical length.
     fn length_scale(&self) -> f64 {
+        self.stretch() * self.scene.scale()
+    }
+
+    /// How much longer the transform makes a length: the square root of its
+    /// determinant's size.
+    fn stretch(&self) -> f64 {
         let [a, b, c, d, ..] = self.transform.to_kurbo().as_coeffs();
-        (a * d - b * c).abs().sqrt() * self.scene.scale()
+        (a * d - b * c).abs().sqrt()
     }
 
     fn group(&mut self, kind: GroupKind, f: impl FnOnce(&mut Painter<'_>)) {

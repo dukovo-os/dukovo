@@ -223,7 +223,7 @@ pub(crate) fn describe(
 
 /// The words a hover card's content shows, in reading order, which the
 /// reader gives as its element's description.
-fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
+pub(crate) fn card_words(node: &crate::element::Node, out: &mut Vec<Text>) {
     if let crate::element::Kind::Widget(kind) = &node.kind
         && let Some(words) = kind.words()
     {
@@ -437,17 +437,21 @@ fn names(nodes: &[AccessNode]) -> Vec<Text> {
     names
 }
 
-/// The smallest rectangle in the window holding `place` moved by
-/// `to_window`.
-pub(crate) fn bounds(to_window: geometry::Transform, place: Rect) -> Rect {
-    let corners = [
+/// Where `to_window` moves the corners of `place`, in order around it.
+pub(super) fn corners(to_window: geometry::Transform, place: Rect) -> [Point; 4] {
+    [
         Point::new(place.left(), place.top()),
         Point::new(place.right(), place.top()),
         Point::new(place.right(), place.bottom()),
         Point::new(place.left(), place.bottom()),
     ]
-    .map(|corner| to_window.apply(corner));
-    let [first, rest @ ..] = corners;
+    .map(|corner| to_window.apply(corner))
+}
+
+/// The smallest rectangle in the window holding `place` moved by
+/// `to_window`.
+pub(crate) fn bounds(to_window: geometry::Transform, place: Rect) -> Rect {
+    let [first, rest @ ..] = corners(to_window, place);
     rest.iter().fold(Rect::new(first, geometry::Size::default()), |rect, corner| {
         rect.union(&Rect::new(*corner, geometry::Size::default()))
     })

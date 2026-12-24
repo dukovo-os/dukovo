@@ -82,10 +82,12 @@ where
     S: Hash + Eq + Clone + fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let made = self.list.made;
         let (list, scrolling, drag) = self.list.into_parts();
         let source: Rc<dyn ListSource> = Rc::new(Cells { list, columns: self.columns });
         let kind = ListKind { source, scrolling, filled: None };
         let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .made(made)
             .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
         drag.apply(element)
     }

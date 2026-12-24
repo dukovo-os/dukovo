@@ -38,7 +38,7 @@ pub struct List<T: Component, I, K = I, S = ()> {
     source: Source<T, T::Command, I, K, S>,
     scrolling: ScrollOptions,
     /// Where the app's code made it.
-    made: MadeAt,
+    pub(super) made: MadeAt,
 }
 
 /// A list of the items `items` gives, each described by `row`: both are

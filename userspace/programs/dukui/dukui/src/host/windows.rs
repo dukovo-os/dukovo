@@ -277,6 +277,12 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// How many batches ran a command.
+    #[cfg(feature = "testing")]
+    pub(crate) fn batches(&self) -> u64 {
+        self.app.batches
+    }
+
     /// Whether a component of a window that can be seen draws an animation
     /// of its own now.
     #[cfg(feature = "testing")]

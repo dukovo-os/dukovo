@@ -78,6 +78,10 @@ const DEFAULT_SIZE: (u32, u32) = (640, 480);
 /// How long `settle` waits for the app's tasks before it gives up.
 const SETTLE_MOST: Duration = Duration::from_secs(10);
 
+/// For how long a task sends nothing before a preview takes it for one that
+/// waits, such as for a server that does not answer.
+const QUIET: Duration = Duration::from_secs(1);
+
 /// The most batches `settle` runs: an app whose commands keep queueing
 /// more never settles.
 const BATCHES_MOST: usize = 10_000;
@@ -164,6 +168,9 @@ pub struct TestApp {
     workers: Option<usize>,
     /// How long `settle` waits for the app's tasks.
     pub(super) settle_most: Duration,
+    /// For a preview, how many of its tasks only wait: what it shows
+    /// meanwhile is a picture as good as any. A test has every task end.
+    pub(super) idle: Option<usize>,
     /// The frames wait for their time and show at a 60 Hz screen's
     /// refreshes, as on a display.
     pub(super) real_frames: bool,
@@ -237,6 +244,7 @@ impl TestApp {
             size: DEFAULT_SIZE,
             workers: None,
             settle_most: SETTLE_MOST,
+            idle: None,
             real_frames: false,
             layout: KeyboardLayout::default(),
             seed: SEED,
@@ -330,9 +338,14 @@ impl TestApp {
         self.start();
         let deadline = Instant::now() + self.settle_most;
         self.engine_mut().host.runtime_mut().look_at_watched();
+        let mut last_ran = (self.engine().host.batches(), Instant::now());
         for _ in 0..BATCHES_MOST {
             self.show();
+            let idle = self.idle.unwrap_or_default();
             let engine = self.engine_mut();
+            if engine.host.batches() != last_ran.0 {
+                last_ran = (engine.host.batches(), Instant::now());
+            }
             // An app whose windows are gone waits for its writes, which
             // may be the test's to end.
             if !engine.host.is_running() || engine.host.is_leaving() {
@@ -342,7 +355,7 @@ impl TestApp {
             if engine.host.runtime().has_input() {
                 continue;
             }
-            let tasks = engine.host.tasks_left();
+            let tasks = engine.host.tasks_left().saturating_sub(idle);
             if tasks == 0 && engine.host.runtime().has_arrivals() {
                 continue;
             }
@@ -356,6 +369,12 @@ impl TestApp {
             }
             let now = Instant::now();
             if now >= deadline {
+                if let Some(idle) = &mut self.idle
+                    && now.duration_since(last_ran.1) >= QUIET
+                {
+                    *idle += tasks;
+                    continue;
+                }
                 let most = self.settle_most;
                 return Err(format!("{tasks} of its tasks were still running after {most:?}"));
             }
@@ -482,7 +501,9 @@ impl TestApp {
         let end = end.expect("the test's clock moves on within the instants it holds");
         for _ in 0..STOPS_MOST {
             let stop = self.next_stop().map_or(end, |stop| stop.min(end));
-            self.move_on(stop.since(self.clock.get()));
+            if let Err(why) = self.try_move_on(stop.since(self.clock.get())) {
+                panic!("the app did not settle: {why}");
+            }
             if stop == end {
                 return;
             }
@@ -505,8 +526,35 @@ impl TestApp {
         Some(self.clock.get().checked_add(refresh).map_or(wakes, |frame| frame.min(wakes)))
     }
 
+    /// Settles the app as [`TestApp::try_settle`] does, and moves the clocks
+    /// on until it draws no animation by `frames`, for `most` of its time.
+    ///
+    /// # Errors
+    ///
+    /// What still went on then.
+    pub(super) fn settle_and_play_out(&mut self, most: Duration) -> Result<(), String> {
+        let refresh = Duration::from_nanos(REFRESH);
+        let mut played = Duration::ZERO;
+        self.try_settle()?;
+        while self.engine().host.wants_frames() {
+            if played >= most {
+                return Err(format!("it still drew an animation by `frames` after {most:?}"));
+            }
+            self.try_move_on(refresh)?;
+            played += refresh;
+            if !self.engine().host.wants_frames() {
+                self.try_settle()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Moves every clock on by `by`, with no stop on the way, and settles.
-    fn move_on(&mut self, by: Duration) {
+    ///
+    /// # Errors
+    ///
+    /// What still went on, when the app does not settle.
+    fn try_move_on(&mut self, by: Duration) -> Result<(), String> {
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("it is no later than the end of the way"));
         if let Some(engine) = &mut self.engine {
@@ -519,8 +567,9 @@ impl TestApp {
             if frame != last {
                 engine.host.queue_frames(frame, REFRESH);
             }
+            self.try_settle_work()?;
         }
-        self.settle_if_started();
+        Ok(())
     }
 
     /// Shows the window in `scheme`.

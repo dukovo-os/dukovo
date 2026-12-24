@@ -24,7 +24,8 @@ const REST_MOST: Duration = Duration::from_secs(5);
 impl TestApp {
     /// `app` shown with `shown` and at rest, with what `shared` has, and
     /// `home` as the folder its choosers begin in; and what still went on in
-    /// it after five seconds, if it does not come to rest.
+    /// it after five seconds, if it does not come to rest. A task that only
+    /// waits, such as for a server, leaves it at rest.
     ///
     /// # Panics
     ///
@@ -37,6 +38,7 @@ impl TestApp {
     ) -> (TestApp, Option<String>) {
         let mut test = TestApp::new(app);
         test.settle_most = REST_MOST;
+        test.idle = Some(0);
         test.look = shown.look();
         test.scale = shown.scale;
         test.shared = Some(shared);
@@ -65,7 +67,7 @@ impl TestApp {
             }
         }
         test.give_look();
-        let restless = test.try_settle().err();
+        let restless = test.settle_and_play_out(REST_MOST).err();
         (test, restless)
     }
 

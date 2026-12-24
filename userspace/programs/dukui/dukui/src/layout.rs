@@ -39,6 +39,8 @@ pub use dukui_render::geometry::{
 };
 pub use grid::{Grid, grid, grid_auto};
 pub(crate) use layers::{Layers, OverlayKind};
+#[cfg(feature = "preview")]
+pub(crate) use scroll::PageTurn;
 pub(crate) use scroll::{
     Bar, Coasting, ScrollOptions, ScrollWidget, TRACK, Told, next_page, paint_bar, pixels, record,
     rows, thumb_layer,

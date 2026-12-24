@@ -918,6 +918,9 @@ impl AnyWidget for ButtonWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::PopupButton);
         node.set_name(Text::from(self.label.clone()));
+        if !self.kind.dots {
+            node.show_name();
+        }
         node.set_state(if self.shell.is_open() { State::Expanded } else { State::Collapsed });
         node.add_action(Action::Expand);
         // The arrow opens the menu though the button's own command cannot

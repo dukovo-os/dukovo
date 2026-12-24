@@ -92,6 +92,7 @@ pub fn image<C>(source: impl Into<ImageSource>, description: impl Into<Text>) ->
 }
 
 impl<C> Picture<C> {
+    #[track_caller]
     fn new(source: ImageSource, description: Option<Text>) -> Picture<C> {
         Picture {
             source,
@@ -105,6 +106,7 @@ impl<C> Picture<C> {
         }
     }
 
+    #[track_caller]
     pub(crate) fn decorative(source: ImageSource) -> Picture<C> {
         Picture::new(source, None)
     }

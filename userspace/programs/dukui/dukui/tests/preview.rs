@@ -113,6 +113,71 @@ fn uneasy() -> Uneasy {
     Uneasy { again: std::env::var_os("DUKUI_PREVIEW").is_some() }
 }
 
+/// Words beside work that no command tells the end of.
+struct Busy {
+    does: Work,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Work {
+    /// It waits for an answer that never comes.
+    Waits,
+    /// It draws an animation, this many frames of it.
+    Draws(u32),
+}
+
+#[derive(Commands)]
+enum BusyCommand {
+    /// The answer came.
+    #[command(internal)]
+    Answered,
+    /// The next frame of the animation is due.
+    #[command(internal)]
+    Drawn,
+}
+
+impl Component for Busy {
+    type Command = BusyCommand;
+
+    fn view(&self) -> Element<BusyCommand> {
+        text(Text::data("One moment")).into_element()
+    }
+
+    fn start(&self, cx: &mut Cx<Self>) {
+        if self.does == Work::Waits {
+            cx.spawn(std::future::pending::<()>(), |()| BusyCommand::Answered);
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<BusyCommand> {
+        let draws = matches!(self.does, Work::Draws(1..));
+        subscriptions![draws.then(|| dukui::frames(|_| BusyCommand::Drawn))]
+    }
+
+    fn run(&mut self, _command: BusyCommand, _cx: &mut Cx<Self>) {
+        if let Work::Draws(left) = &mut self.does {
+            *left -= 1;
+        }
+    }
+}
+
+#[dukui::preview]
+fn waiting() -> Busy {
+    Busy { does: Work::Waits }
+}
+
+/// An animation of two seconds.
+#[dukui::preview]
+fn drawing() -> Busy {
+    Busy { does: Work::Draws(120) }
+}
+
+/// One of an hour.
+#[dukui::preview]
+fn drawing_on() -> Busy {
+    Busy { does: Work::Draws(60 * 60 * 60) }
+}
+
 #[cfg(feature = "preview")]
 mod asked {
     use std::collections::BTreeMap;
@@ -120,7 +185,7 @@ mod asked {
     use std::path::PathBuf;
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-    use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
+    use dukui_host::report::{Ask, Finding, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
     use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
     use dukui_host::wire::{Heard, Receiver, Say, Sender, Tell};
     use dukui_host::{Input, News, Room};
@@ -141,7 +206,9 @@ mod asked {
         let mut listed: Vec<Listed> = out.lines().filter_map(Listed::read).collect();
         listed.sort_by_key(|one| one.line);
         let names: Vec<&str> = listed.iter().map(|one| one.name.as_str()).collect();
-        assert_eq!(names, ["At seven", "The app itself", "Broken", "Uneasy"]);
+        let all =
+            ["At seven", "The app itself", "Broken", "Uneasy", "Waiting", "Drawing", "Drawing on"];
+        assert_eq!(names, all);
         assert_eq!(listed[0].test, "at_seven::dukui_preview");
         assert!(listed[0].file.ends_with("tests/preview.rs"), "{:?}", listed[0].file);
         assert!(!listed[0].golden);
@@ -335,21 +402,21 @@ mod asked {
         }
     }
 
-    #[test]
-    fn a_finding_names_the_line_of_the_app_that_made_what_is_wrong() {
-        let out = folder("findings");
-        let test = "uneasy::dukui_preview";
+    /// What is wrong with the preview that `function` makes, in the dark.
+    fn findings_of(function: &str) -> Vec<Finding> {
+        let out = folder(function);
+        let test = format!("{function}::dukui_preview");
         let ask = Ask {
             out: out.clone(),
             variants: vec![variant("dark", Shown::default())],
-            previews: BTreeMap::from([(test.to_owned(), vec![0])]),
+            previews: BTreeMap::from([(test.clone(), vec![0])]),
             pictures: false,
             findings: true,
             at_once: 1,
         };
         let file = out.join("ask.json");
         ask.write(&file).unwrap();
-        let ran = program(file.to_str().unwrap(), test).output().unwrap();
+        let ran = program(file.to_str().unwrap(), &test).output().unwrap();
         std::fs::remove_dir_all(out).unwrap();
         let told = String::from_utf8(ran.stdout).unwrap();
         let seen = told.lines().filter_map(Told::read).find_map(|told| match told {
@@ -358,7 +425,26 @@ mod asked {
         });
         let seen = seen.expect("it was seen");
         assert_eq!(seen.failed, None);
-        let findings = seen.findings;
+        seen.findings
+    }
+
+    #[test]
+    fn a_window_that_waits_for_an_answer_is_at_rest() {
+        assert_eq!(findings_of("waiting"), []);
+    }
+
+    #[test]
+    fn an_animation_has_an_end() {
+        assert_eq!(findings_of("drawing"), []);
+        let found = findings_of("drawing_on");
+        let [restless] = &found[..] else { panic!("{found:?}") };
+        assert_eq!(restless.rule, "restless");
+        assert!(restless.what.contains("still drew an animation"), "{}", restless.what);
+    }
+
+    #[test]
+    fn a_finding_names_the_line_of_the_app_that_made_what_is_wrong() {
+        let findings = findings_of("uneasy");
         let rules: Vec<&str> = findings.iter().map(|found| found.rule.as_str()).collect();
         assert_eq!(rules, ["restless", "contrast"], "{findings:?}");
         let [restless, faint] = &findings[..] else { unreachable!() };
