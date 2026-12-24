@@ -613,8 +613,9 @@ impl Scene<'_> {
             pieces.push(onto.own(renderer, *over)?);
         }
         if let Some(output) = output {
+            let covers = self.windows.over_panels(&output.name()) > 0;
+            self.panels.popup_pieces(renderer, (output, onto), covers, &mut pieces);
             self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
-            self.panels.lifted_pieces(renderer, (output, onto), &mut pieces);
             self.pieces_under(renderer, Layer::Top, (output, screen), onto, &mut pieces)?;
         }
         Ok(pieces)

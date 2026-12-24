@@ -264,13 +264,15 @@ done
 /// Gives the screen another mode, as a person's editor saves the file: in
 /// one step.
 const SMALLER: &str = r#"file=$HOME/.config/windowd.json
-echo '{"screens":{"virtio0/0":{"mode":"800x600"}},"session":{"lock_after":0}}' >$file.next
+echo '{"screens":{"virtio0/0":{"mode":"800x600"}},"session":{"lock_after":0},"at_sign_in":[]}' \
+  >$file.next
 mv $file.next $file
 "#;
 
 /// Puts alice's files in their places: the scripts, the launcher of her
 /// startup app, and settings with which it starts and the session does not
-/// lock. The notice of the first time is as if it had shown.
+/// lock and has no terminal of its own at the start. The notice of the first
+/// time is as if it had shown.
 const FILES: &str = r#"set -e
 cd "$HOME"
 mkdir -p .config .local/share/launchers .local/state/desktopd
@@ -278,7 +280,7 @@ for file in wonderland.sh at-start.sh copies.sh smaller.sh; do cp /volumes/vdb/$
 chmod 755 wonderland.sh at-start.sh
 echo '{"name":"At start","command":["./at-start.sh"]}' >.local/share/launchers/at-start.json
 echo '{"session":{"startup":["own/at-start"]}}' >.config/desktop.json
-echo '{"session":{"lock_after":0}}' >.config/windowd.json
+echo '{"session":{"lock_after":0},"at_sign_in":[]}' >.config/windowd.json
 : >.local/state/desktopd/first-time
 : >kept
 "#;

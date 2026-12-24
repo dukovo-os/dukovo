@@ -90,13 +90,13 @@
     "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
   },
   {
-    "group": "Date and time",
+    "group": "Settings",
     "id": "date-and-time",
     "title": "Date and time",
     "words": "clock calendar time zone 12 24 hour Time zone city country region Hours dates week first day format On the taskbar Show the date Show seconds"
   },
   {
-    "group": "Accessibility",
+    "group": "Settings",
     "id": "accessibility",
     "title": "Accessibility",
     "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
