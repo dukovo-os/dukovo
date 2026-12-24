@@ -31,7 +31,7 @@ pub fn beside<C: 'static>(
     locked: impl IntoElement<C>,
 ) -> Element<C> {
     let locked = col![locked.into_element()].accessible_name(caption.clone());
-    shown(caption, row![live.into_element(), locked])
+    shown(caption, wrap![live.into_element(), locked])
 }
 
 /// A named group, so that the screen reader tells an unavailable control

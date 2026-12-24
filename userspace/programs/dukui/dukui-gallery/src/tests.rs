@@ -10,6 +10,7 @@ use dukui::style::Scheme;
 use dukui::testing::{TestApp, Variants};
 use dukui::widget::Direction;
 
+use super::window::Gallery;
 use super::*;
 
 fn words(arguments: &[&str]) -> Start {
