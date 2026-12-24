@@ -2125,7 +2125,9 @@ fn every_view_is_forgotten_and_the_templates_have_a_folder() {
     // Atlas is no program of a build machine, which the page then says.
     stage.app.click(Role::Link, "Open the templates folder");
     stage.app.settle();
-    let note = stage.app.note().unwrap().text;
-    assert!(note.starts_with("Atlas did not open the folder: "), "{note}");
+    let said = stage.app.find_containing(Role::Alert, "Atlas did not open the folder: ").text();
+    stage.app.click(Role::Button, "Close");
+    stage.app.settle();
+    stage.app.expect_none(Role::Alert, &said);
     assert!(stage.folder.path().join(".local/share/templates").is_dir());
 }

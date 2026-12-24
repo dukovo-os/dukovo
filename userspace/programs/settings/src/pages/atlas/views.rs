@@ -33,6 +33,8 @@ pub(super) enum ViewsCommand {
     Templates,
     /// It did, or why not.
     Opened(Result<(), String>),
+    /// The person read what went wrong.
+    Dismiss,
 }
 
 impl Commands for ViewsCommand {
@@ -42,6 +44,7 @@ impl Commands for ViewsCommand {
             ViewsCommand::Forgot(_) => "views.forgot",
             ViewsCommand::Templates => "views.templates",
             ViewsCommand::Opened(_) => "views.opened",
+            ViewsCommand::Dismiss => "views.dismiss",
         }
     }
 
@@ -56,6 +59,7 @@ impl Commands for ViewsCommand {
         match self {
             ViewsCommand::Forget => Some(t!("views-forget")),
             ViewsCommand::Templates => Some(t!("templates-open")),
+            ViewsCommand::Dismiss => Some(t!("dismiss")),
             _ => None,
         }
     }
@@ -64,11 +68,13 @@ impl Commands for ViewsCommand {
 /// The button and the link.
 pub(super) struct Forgets {
     store: Shared<Store>,
+    /// What went wrong last, until the person has read it.
+    trouble: Option<Text>,
 }
 
 impl Forgets {
     pub(super) fn new(store: Shared<Store>) -> Forgets {
-        Forgets { store }
+        Forgets { store, trouble: None }
     }
 
     fn places(&self) -> Places {
@@ -89,7 +95,11 @@ impl Component for Forgets {
     fn view(&self) -> Element<ViewsCommand> {
         let templates = press(Face::Link, t!("templates-open"), ViewsCommand::Templates);
         let both = wrap![button(ViewsCommand::Forget), templates];
-        labeled(None, both.spacing(Space::Related).align(Align::Center))
+        let both = both.spacing(Space::Related).align(Align::Center);
+        let trouble = self.trouble.clone().map(|why| {
+            info_bar(InfoKind::Error, why).command(ViewsCommand::Dismiss).into_element()
+        });
+        labeled(None, col![both, trouble].spacing(Space::Related))
     }
 
     fn run(&mut self, command: ViewsCommand, cx: &mut Cx<Forgets>) {
@@ -99,11 +109,11 @@ impl Component for Forgets {
                 let forget = move || Views::read(&places).forget().write();
                 cx.spawn_blocking(forget, ViewsCommand::Forgot);
             }
-            ViewsCommand::Forgot(done) => {
-                cx.show_note(match done {
-                    Ok(()) => t!("views-forgotten"),
-                    Err(why) => t!("views-not-forgotten", why = why),
-                });
+            ViewsCommand::Forgot(Ok(())) => {
+                cx.show_note(t!("views-forgotten"));
+            }
+            ViewsCommand::Forgot(Err(why)) => {
+                self.trouble = Some(t!("views-not-forgotten", why = why));
             }
             ViewsCommand::Templates => {
                 let folder = PathBuf::from(templates::folder(&self.places()));
@@ -112,8 +122,9 @@ impl Component for Forgets {
             }
             ViewsCommand::Opened(Ok(())) => {}
             ViewsCommand::Opened(Err(why)) => {
-                cx.show_note(t!("atlas-not-opened", why = why));
+                self.trouble = Some(t!("atlas-not-opened", why = why));
             }
+            ViewsCommand::Dismiss => self.trouble = None,
         }
     }
 }
