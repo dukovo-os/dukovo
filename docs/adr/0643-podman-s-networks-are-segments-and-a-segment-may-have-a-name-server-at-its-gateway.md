@@ -67,7 +67,14 @@ program with netavark's command line and protocol can take its place.
   server file and tells `hull-dns` to read it, or starts it; and writes
   the status Podman reads, with a hardware address made from the IPv4
   address (`0a:58` and its four bytes) since a space has no link layer.
-  A step that fails takes back the ones before it, the last first. A space
+  A step that fails takes back the ones before it, the last first. Where
+  every network inside the machine is internal it publishes nothing and says
+  so on the standard error, as an internal network has no way in; the
+  container runs, as with netavark, and has its ports from when it is
+  connected to a network that is not internal until it leaves the last such
+  one. It refuses, on a network with DNS, a DNS server inside one of the
+  container's own networks, which the name server, asking from the
+  machine's network, would not reach. A space
   publishes at most 64 ports (ADR 0638) and each port of a range counts.
   A container on two networks is refused, since a space has one place on a
   segment, with a reason that says so.
@@ -88,12 +95,16 @@ program with netavark's command line and protocol can take its place.
   segment, and answers on port 53 of the gateway's addresses over UDP and
   TCP: the A and AAAA records of a container's name and aliases, with
   or without `.dns.podman`, with a time to live of 60; PTR for a container's
-  address; NXDOMAIN for a name under `.dns.podman` that the network does
-  not hold; and every other question relayed, with its number and in the
-  protocol it came in, to the servers of the container or the network, or
-  to the machine's resolver, through a socket of the program's own and
-  never through the space that serves. A UDP answer is cut at 512
-  bytes unless the client says more, and marked truncated. SIGHUP reads
+  address; NXDOMAIN for a name under `.dns.podman` that the client's
+  networks do not hold, and for every name they do not hold where all of
+  them are internal, as relaying would be a way out (aardvark-dns's rule: a
+  client that is on another network too has that one's way out, whichever
+  name server it asks); and every other question relayed (at most 64
+  waiting, 16 from one address), with its number and in the
+  protocol it came in, to the servers of the container or of its networks
+  that are not internal, or to the machine's resolver, through a socket of
+  the program's own and never through the space that serves. A UDP answer is
+  cut at 512 bytes unless the client says more, and marked truncated. SIGHUP reads
   the files again after `hull-network` has made a request file, and the
   program tells the request's maker that it did, or why it could not
   serve the network; a program that finds no container ends.

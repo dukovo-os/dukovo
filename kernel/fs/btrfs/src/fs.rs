@@ -49,7 +49,7 @@ use radix_sync::{Mutex, MutexGuard};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
 use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, SocketBinding};
 
-use crate::chunk::Profiles;
+use crate::chunk::{Profiles, kind};
 use crate::cow::Writer;
 use crate::dir::Entries;
 use crate::files::Files;
@@ -509,7 +509,7 @@ impl Inner {
 
     /// Counts again the bytes data could take.
     fn count_data_room(&self, txn: &mut Txn) {
-        if let Ok(room) = txn.writer.room(&self.volume, crate::chunk::kind::DATA) {
+        if let Ok(room) = txn.writer.room(&self.volume, kind::DATA) {
             self.data_room.store(room, Ordering::Release);
         }
     }
@@ -1020,26 +1020,32 @@ impl FileSystem for BtrfsFs {
         self.root.clone()
     }
 
-    /// Its size and what is used of it, as the superblock keeps them and
-    /// the running transaction changes them; Linux also takes the
-    /// profiles and unallocated space into account, which Phase 10e's
-    /// `btrfs filesystem usage` shows.
+    /// What its files can fill and what of that is free, each byte counted
+    /// once however many copies the profile of its data keeps, as Linux's
+    /// `df` counts them: a mirror's size is what its smaller disk holds.
     fn info(&self) -> FsInfo {
         let volume = &self.inner.volume;
         let sb = volume.superblock();
         let sector = u64::from(sb.sectorsize);
-        // What a file may still take, as Linux's `df` counts what is
-        // available: data's room, less what dirty pages will take.
-        let free = match &self.inner.tx {
+        let (free, flags) = match &self.inner.tx {
+            // What a file may still take, as Linux's `df` counts what is
+            // available: data's room, less what dirty pages will take.
             Some(tx) => {
-                let room = tx.lock().writer.room(volume, crate::chunk::kind::DATA).unwrap_or(0);
-                room.saturating_sub(self.inner.data_reserved.load(Ordering::Acquire))
+                let mut tx = tx.lock();
+                let room = tx.writer.room(volume, kind::DATA).unwrap_or(0);
+                let free = room.saturating_sub(self.inner.data_reserved.load(Ordering::Acquire));
+                (Some(free), tx.writer.space.flags_for(kind::DATA))
             }
-            None => sb.total_bytes.saturating_sub(sb.bytes_used),
+            None => (None, volume.data_flags()),
         };
+        let size = crate::grow::capacity(volume, flags.unwrap_or(0));
+        let size = size.unwrap_or_else(|_| volume.total_bytes());
+        let free = free.unwrap_or_else(|| size.saturating_sub(sb.bytes_used));
         FsInfo {
             block_size: sb.sectorsize,
-            blocks: volume.total_bytes() / sector,
+            // While a balance converts the data, some of it may still have
+            // the profile that takes less.
+            blocks: size.max(free) / sector,
             free: free / sector,
             ..FsInfo::default()
         }

@@ -5,6 +5,7 @@
 //! that are the same bytes every time for the same files, so images can
 //! be reproduced (owner 0, no user or group names, the times given).
 
+use super::packed::{PACKED, PIECE, UNPACKED};
 use super::{BLOCK, CHECKSUM, Error, LINK, MAX_PATH, MODE, MTIME, NAME, PREFIX, SIZE, TYPE};
 
 /// An archive being written. Entries go in in order of their paths, a
@@ -37,6 +38,24 @@ impl Writer {
         Ok(())
     }
 
+    /// Adds a regular file as `packer` was given it: packed, if that made
+    /// it smaller.
+    pub fn packed(
+        &mut self,
+        path: &str,
+        mode: u32,
+        mtime: u64,
+        packer: &Packer,
+    ) -> Result<(), Error> {
+        let header = self.headers.packed(path, mode, mtime, packer)?;
+        self.bytes.extend_from_slice(&header);
+        for part in packer.stored() {
+            self.bytes.extend_from_slice(part);
+        }
+        self.bytes.resize(self.bytes.len() + padding(packer.stored_len()), 0);
+        Ok(())
+    }
+
     /// Adds a symbolic link to `target`, at most [`crate::MAX_LINK`]
     /// bytes.
     pub fn symlink(&mut self, path: &str, target: &str, mtime: u64) -> Result<(), Error> {
@@ -59,6 +78,75 @@ pub const END: [u8; 2 * BLOCK] = [0; 2 * BLOCK];
 /// block.
 pub const fn padding(size: u64) -> usize {
     (size.next_multiple_of(BLOCK as u64) - size) as usize
+}
+
+/// A file's bytes on their way into an archive packed (ADR 0939): given a
+/// piece at a time, each with the zstd frame it packs to.
+#[derive(Default)]
+pub struct Packer {
+    size: u64,
+    /// Where each piece ends, as the archive has them.
+    table: Vec<u8>,
+    pieces: Vec<u8>,
+    /// Whether a frame is among the pieces.
+    smaller: bool,
+}
+
+impl Packer {
+    /// An empty file.
+    pub fn new() -> Packer {
+        Packer::default()
+    }
+
+    /// Makes it an empty file again, for the next one, and keeps its
+    /// memory.
+    pub fn clear(&mut self) {
+        self.size = 0;
+        self.table.clear();
+        self.pieces.clear();
+        self.smaller = false;
+    }
+
+    /// Adds the file's next piece: its bytes, `plain`, [`PIECE`] of them
+    /// but for the file's last, and the zstd frame they pack to. The frame
+    /// is taken if it is smaller by a block of the archive or more: by less,
+    /// it would cost the reader's time and save nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadPacking`] for a piece of another length, and past the
+    /// 4 GiB of pieces the table can count.
+    pub fn add(&mut self, plain: &[u8], frame: &[u8]) -> Result<(), Error> {
+        let follows_whole = self.size.is_multiple_of(PIECE as u64);
+        if !follows_whole || plain.is_empty() || plain.len() > PIECE {
+            return Err(Error::BadPacking);
+        }
+        let smaller = !frame.is_empty() && frame.len() + BLOCK <= plain.len();
+        let piece = if smaller { frame } else { plain };
+        let end = u32::try_from(self.pieces.len() + piece.len()).map_err(|_| Error::BadPacking)?;
+        self.table.extend_from_slice(&end.to_le_bytes());
+        self.pieces.extend_from_slice(piece);
+        self.size += plain.len() as u64;
+        self.smaller |= smaller;
+        Ok(())
+    }
+
+    /// The file's own size.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// What the archive has of the file, in two parts: the table and the
+    /// pieces, or, of a file no piece of which got smaller, nothing and
+    /// the file's bytes.
+    pub fn stored(&self) -> [&[u8]; 2] {
+        [if self.smaller { &self.table } else { &[] }, &self.pieces]
+    }
+
+    /// How many bytes [`Packer::stored`] is, which the [`padding`] follows.
+    pub fn stored_len(&self) -> u64 {
+        self.stored().iter().map(|part| part.len() as u64).sum()
+    }
 }
 
 /// The headers of an archive written a piece at a time, as a file too
@@ -91,6 +179,24 @@ impl Headers {
         size: u64,
     ) -> Result<[u8; BLOCK], Error> {
         self.header(path, b'0', mode, mtime, size, "")
+    }
+
+    /// The header of the regular file `packer` was given, whose
+    /// [`Packer::stored`] bytes follow it.
+    pub fn packed(
+        &mut self,
+        path: &str,
+        mode: u32,
+        mtime: u64,
+        packer: &Packer,
+    ) -> Result<[u8; BLOCK], Error> {
+        if !packer.smaller {
+            return self.file(path, mode, mtime, packer.size);
+        }
+        let mut header = self.header(path, PACKED, mode, mtime, packer.stored_len(), "")?;
+        octal(&mut header, UNPACKED, packer.size)?;
+        sum(&mut header);
+        Ok(header)
     }
 
     /// The header of a symbolic link to `target`, at most
@@ -145,14 +251,19 @@ impl Headers {
         header[257..263].copy_from_slice(b"ustar\0");
         header[263..265].copy_from_slice(b"00");
         header[PREFIX.0..PREFIX.0 + prefix.len()].copy_from_slice(prefix.as_bytes());
-        header[CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1].fill(b' ');
-        let sum: u64 = header.iter().map(|&b| u64::from(b)).sum();
-        // Six digits, a NUL and a space, as tar writes it.
-        let digits = format!("{sum:06o}\0 ");
-        header[CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1].copy_from_slice(digits.as_bytes());
+        sum(&mut header);
         self.last = Some(path.to_owned());
         Ok(header)
     }
+}
+
+/// Writes the checksum of `header`'s other fields into it.
+fn sum(header: &mut [u8; BLOCK]) {
+    header[CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1].fill(b' ');
+    let sum: u64 = header.iter().map(|&b| u64::from(b)).sum();
+    // Six digits, a NUL and a space, as tar writes it.
+    let digits = format!("{sum:06o}\0 ");
+    header[CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1].copy_from_slice(digits.as_bytes());
 }
 
 /// Writes `value` in octal into field `(offset, len)`: zero-padded digits

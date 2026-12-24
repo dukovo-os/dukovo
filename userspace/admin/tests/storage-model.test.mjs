@@ -211,6 +211,13 @@ test('a part too narrow for words has a number, and the key says what it is', ()
   const [system] = rowsOf(show());
   assert.deepEqual(system.parts.map((part) => part.number), [1, null]);
   assert.deepEqual(system.key, ['1 ESP']);
+  // A quarter of the bar holds "Data" and not a long name with its use.
+  const quarter = (label) => rowsOf({
+    volumes: [{ mount: '/shared/x', label, devices: ['sdb1'], used: 186e6, holds: [] }],
+    disks: [{ name: 'sdb', size: 4e9, partitions: [{ name: 'sdb1', start: 0, size: 1e9 }], free_after: 3e9 }],
+  })[0].key;
+  assert.deepEqual(quarter('Photos'), []);
+  assert.deepEqual(quarter('Photos of the family'), ['1 Photos of the family · 186 MB used']);
 });
 
 test('a disk\'s health is its pill', () => {

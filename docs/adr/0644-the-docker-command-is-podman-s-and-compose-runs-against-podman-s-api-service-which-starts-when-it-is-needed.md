@@ -82,5 +82,6 @@ A bundle may hold no symbolic link, so `docker` cannot be a link to
   up -d` once. It checks that the web container finds `db` by name, that
   the published port answers, and that `down -v` leaves no container and no
   volume.
-- **Not yet:** `compose watch`, and a service that starts the API service
-  for programs other than `compose`.
+- `docker system dial-stdio`, through which programs on another machine
+  reach the Docker API over SSH, starts the API service too (ADR 1155).
+- **Not yet:** `compose watch`.

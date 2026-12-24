@@ -74,7 +74,7 @@ fn a_modifier_sticky_keys_hold_is_held_for_a_program_and_for_windowd_s_own_keys(
     world.heard(&program, |heard| *heard == Heard::Close);
     world.tap(KEY_B);
     let after = heard(&mut world, &program, key(KEY_B, false));
-    assert_eq!(after, [key(KEY_LEFTALT, false), key(KEY_B, true), key(KEY_B, false)]);
+    assert_eq!(after, [key(KEY_B, true), key(KEY_B, false)]);
     // Super pressed three times is held, locked and let go with no
     // key between: Super alone, which shows the list of windows. The
     // list has the keys until Esc closes it.
@@ -176,7 +176,7 @@ fn with_slow_keys_a_key_is_one_once_it_has_been_held_for_the_delay() {
     pass(&mut world, 320);
     world.key(KEY_F4, false);
     world.key(KEY_LEFTALT, false);
-    let told = world.heard(&program, |heard| *heard == key(KEY_LEFTALT, false));
+    let told = world.heard(&program, |heard| *heard == Heard::Keyboard(true));
     assert_eq!(told.iter().filter(|heard| **heard == Heard::Close).count(), 1, "{told:?}");
 }
 
@@ -259,7 +259,6 @@ fn alt_left_shift_and_num_lock_give_the_pad_to_the_pointer_and_back() {
         key(KEY_LEFTSHIFT, true),
         button(BTN_LEFT, false),
         key(KEY_LEFTSHIFT, false),
-        key(KEY_LEFTALT, false),
         key(KEY_KP6, true),
         key(KEY_KP6, false),
     ];

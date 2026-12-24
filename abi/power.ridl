@@ -70,16 +70,18 @@ interface power = 0x000e version 6 {
     /// whether the watchdog restarted the machine at the end of the boot
     /// before this one. Powering off or restarting gives it its longest
     /// timeout, up to ten minutes, while the filesystems are written back;
-    /// halting stops it. Fails with not_supported if the kernel drives no
-    /// watchdog.
+    /// halting stops it. A watchdog that does not take the timeout now, as
+    /// a server's BMC that restarts, is told again until it does. Fails
+    /// with not_supported if the kernel drives no watchdog.
     method start_watchdog = 5 (seconds: u32) -> (seconds: u32, restarted: bool)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_supported];
-    /// Pets the watchdog: its count starts again. Fails with
-    /// not_supported if it is not running.
+    /// Pets the watchdog: its count starts again, at once or, for one that
+    /// is slow to take it, soon after the call returned. Fails with
+    /// not_supported if nobody started it.
     method pet_watchdog = 6 () -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_supported];
-    /// Stops the watchdog. Fails with not_supported if the kernel drives
-    /// none.
+    /// Stops the watchdog; one that does not take it now is told again
+    /// until it does. Fails with not_supported if the kernel drives none.
     method stop_watchdog = 7 () -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_supported];
     /// Signals the notification in slot `notification` each time the host

@@ -333,5 +333,6 @@ fn rescue_archive_hash(ctx: &Ctx, system: &Path, version: &str) -> Result<[u8; 3
     let list = list::Release::of_tree(system, about)
         .map_err(|why| Error::new(format!("listing {}: {why}", system.display())))?;
     system_release::rescue::archive(&list, &|entry| system.join(&entry.path), &mut std::io::sink())
+        .map(|made| made.sha256)
         .map_err(|why| Error::new(format!("Rescue's boot archive of {}: {why}", system.display())))
 }

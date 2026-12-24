@@ -48,7 +48,7 @@ impl WindowTree {
         let Some(root) = self.root.as_ref() else { return Vec::new() };
         let mut found = Vec::new();
         let mut popovers = Vec::new();
-        focus::walk(root, &mut Vec::new(), &mut |node, path| {
+        self.each_wanting(&mut |node, path| {
             if let Some(surface) = node.state.as_ref().and_then(|widget| widget.surface()) {
                 found.push((path.to_vec(), node.serial, surface));
             }

@@ -111,6 +111,10 @@ impl AnyWidget for OpenerWidget {
         Handled::Yes
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         self.open.then(|| Surface {
             content: Rc::clone(&self.menu),

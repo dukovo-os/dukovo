@@ -214,9 +214,12 @@ fn full(bytes: &[u8]) -> Option<Sensor> {
     }
     let units = bytes[20];
     // Table 43-1, byte 12: bits 3:2 are the threshold access support
-    // (00 none), and the readable threshold mask is byte 19.
+    // (00 none). Bytes 19 and 20 are the mask of the thresholds, a 16-bit
+    // value sent low byte first whose low byte is the readable ones and
+    // high byte the settable ones (table 43-1, as ipmitool's
+    // `mask.type.threshold.read` in include/ipmitool/ipmi_sdr.h has it).
     let access = bytes[11] >> 2 & 3;
-    let readable = if access == 0 { 0 } else { bytes[19] };
+    let readable = if access == 0 { 0 } else { bytes[18] };
     let threshold = |bit: u8, at: usize| (readable >> bit & 1 == 1).then_some(bytes[at]);
     let factors = Factors::from_bytes(bytes[24..30].try_into().ok()?);
     // Sensor units 1, bits 7:6: 00 unsigned, 01 one's complement, 10 two's

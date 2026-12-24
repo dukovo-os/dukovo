@@ -24,12 +24,16 @@
 //! `track_writes`), so that the next checkpoint, naming this image as its
 //! parent, writes those alone and leaves the rest to it. A process that
 //! was not in the parent image, or whose number another process has taken
-//! since, is written whole.
+//! since, is written whole; so is every one when the pages written are not
+//! noted since the parent image, as a save of those written alone notes
+//! them anew: after another checkpoint with a parent, or a failed one.
 //!
 //! Afterwards the container is stopped, as runc destroys a checkpointed
 //! container, unless `--leave-running` or `--pre-dump` asked that it go
 //! on: then it is let speak and thawed again, or left frozen if `pause`
-//! had frozen it.
+//! had frozen it. The image is on its disk before the container stops, as
+//! nothing else has its state then; a checkpoint that fails leaves none of
+//! its files.
 
 mod files;
 mod memory;
@@ -68,6 +72,10 @@ pub struct Request<'a> {
     pub options: Options,
     /// `--parent-path`, as given, and the image it names, read.
     pub parent: Option<(&'a str, &'a Image)>,
+    /// The clocks of the pre-dump since which the container's spaces note
+    /// the pages written: [`Done::noted_since`] of the last checkpoint,
+    /// none after one that failed.
+    pub noted_since: Option<Clocks>,
     /// The keeper's slot of process 1, and its machine number: the
     /// keeper made it, and `process_of` gives no capability to a process
     /// its caller made.
@@ -89,11 +97,20 @@ pub struct Request<'a> {
     pub linuxd: u32,
 }
 
+impl Request<'_> {
+    /// Whether the container is stopped once its image is written.
+    fn stops(&self) -> bool {
+        !self.options.leave_running && !self.options.pre_dump
+    }
+}
+
 /// What a checkpoint did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Done {
     /// Whether the domain was stopped, and the container is to be deleted.
     pub stopped: bool,
+    /// The next checkpoint's [`Request::noted_since`].
+    pub noted_since: Option<Clocks>,
     /// The times and counts written to `stats-dump`.
     pub stats: Dump,
 }
@@ -116,6 +133,13 @@ pub fn checkpoint(
     }
     check_namespaces(request.namespaces)?;
     let mut log = Log::to(work.create(log::DUMP)?);
+    if let Some((path, parent)) = request.parent
+        && request.noted_since != Some(parent.header.clocks)
+    {
+        log.line(format_args!(
+            "the pages written since {path} are not known: every page is written"
+        ));
+    }
     let began = Instant::now();
     let paused = calls.frozen()?;
     if paused {
@@ -156,7 +180,7 @@ pub fn checkpoint(
             };
             walk.write()
         });
-    let stopped = written.is_ok() && !request.options.leave_running && !request.options.pre_dump;
+    let stopped = written.is_ok() && request.stops();
     let ended = if let Err(why) = &written {
         log.line(format_args!("failed: {why}"));
         go_on(calls, quiet, paused)
@@ -169,11 +193,25 @@ pub fn checkpoint(
         go_on(calls, quiet, paused)
     };
     stats.frozen_time = micros(frozen_at.elapsed());
-    written?;
+    if written.is_err()
+        && let Err(why) = image.remove_made()
+    {
+        log.line(format_args!("a file of the image stays: {why}"));
+    }
+    let clocks = written?;
     ended?;
-    work.write(stats::DUMP, &stats.bytes())?;
+    // The image is whole without them, and the container may be gone.
+    if let Err(why) = work.write(stats::DUMP, &stats.bytes()) {
+        log.line(format_args!("the times and counts are not written: {why}"));
+    }
     log.line(format_args!("done in {} us", micros(began.elapsed())));
-    Ok(Done { stopped, stats })
+    let noted_since = match request.parent {
+        _ if request.options.pre_dump => Some(clocks),
+        // Its save noted the pages written anew.
+        Some(_) => None,
+        None => request.noted_since,
+    };
+    Ok(Done { stopped, noted_since, stats })
 }
 
 /// Refuses, before anything is frozen, a container in namespaces no image
@@ -330,12 +368,14 @@ impl Drop for Walk<'_, '_> {
 }
 
 impl Walk<'_, '_> {
-    /// Writes the image.
-    fn write(&mut self) -> Result<(), String> {
+    /// Writes the image: the container's clocks in it. An image that was
+    /// in the folder is none from the first file on.
+    fn write(&mut self) -> Result<Clocks, String> {
         let found = self.processes()?;
         let pre_dump = self.request.options.pre_dump;
         let began;
         if pre_dump {
+            self.image.remove(HEADER)?;
             began = Instant::now();
             let carried = BTreeSet::new();
             let mut pages = memory::Pages::new(&found, &carried, None);
@@ -352,6 +392,7 @@ impl Walk<'_, '_> {
                 linuxd.netlink.sockets.len()
             ));
             let mut ipc = self.ipc(&found)?;
+            self.image.remove(HEADER)?;
             for process in &found {
                 self.write_records(process)?;
             }
@@ -373,13 +414,21 @@ impl Walk<'_, '_> {
         self.stats.memdump_time = micros(began.elapsed());
         self.stats.memwrite_time = micros(self.writing);
         let header = self.header(&found)?;
+        // Nothing but the image has the container's state once it stops.
+        // On the disk too `hull.json` comes last.
+        if self.request.stops() {
+            self.calls.sync(self.image.dir())?;
+        }
         self.image.json(HEADER, &header)?;
+        if self.request.stops() {
+            self.calls.sync(self.image.dir())?;
+        }
         self.log.line(format_args!(
             "wrote {} processes, {} pages",
             found.len(),
             self.stats.pages_written
         ));
-        Ok(())
+        Ok(header.clocks)
     }
 
     /// The container's processes, parents first, with their records.

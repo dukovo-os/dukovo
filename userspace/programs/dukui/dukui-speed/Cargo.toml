@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-speed"
+description = "Measures what DukUI's apps cost on the machine it runs on: it starts the speed apps under windowd's test input, drives them as a person would, and says what each step took of the processor, of memory and of time"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The measuring build: the apps tell each frame on a socket, and the program
+# that reads them is built. Without it the apps are what a person's would be.
+measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:wire-times"]
+
+[[bin]]
+name = "dukui-speed"
+path = "src/main.rs"
+required-features = ["measure"]
+
+[dependencies]
+# Where the console lends its screen to a window server.
+display = { path = "../../display", optional = true }
+dukui = { path = "../dukui" }
+# What an app and the service that AI clients use it through tell each other.
+dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
+# Its library drives the windows.
+dukui-driver = { path = "../dukui-driver", optional = true }
+# The Notes app, which `speed-notes` opens over a million notes.
+dukui-notes = { path = "../dukui-notes" }
+# The clock the frames' times are on.
+sysapi = { path = "../../sysapi" }
+# The signal that has the window server read its settings again.
+libc = "0.2.191"
+# The window server's settings file, whose scheme a row changes.
+serde_json = "1.0.140"
+# The test input the driver's library sends through.
+window-protocols = { path = "../../window-protocols" }
+# The spread of a row's times, read by the same rule as other toolkits'.
+wire-times = { path = "../wire-times", optional = true }
+
+[dev-dependencies]
+# The apps are run headless and driven as their rows drive them.
+dukui = { path = "../dukui", features = ["testing"] }
+
+[lints]
+workspace = true

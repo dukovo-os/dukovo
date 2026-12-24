@@ -737,6 +737,10 @@ impl AnyWidget for ItemWidget {
         if self.inert() || !self.shown.available { Focus::None } else { Focus::Stop }
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let panel = self.sub.as_ref().filter(|panel| !panel.closed())?;
         let (content, version) = panel.content()?;

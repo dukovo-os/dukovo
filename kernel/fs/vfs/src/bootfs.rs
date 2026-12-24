@@ -6,20 +6,26 @@
 //! The archive (`radix-bootfs`) is checked whole before it is mounted;
 //! then a node is made for each of its entries, once, so that each file
 //! has one node (the mount table tells mount points by their node), and
-//! file reads copy straight from the archive's bytes. Each directory knows
+//! file reads copy straight from the archive's bytes, or, for a packed
+//! file, from the pieces of it unpacked last ([`pieces`]). Each directory knows
 //! its entries, in the order of their names, as the archive has them, so
 //! a lookup is a binary search among them, not a look at every file.
 
 use alloc::sync::Weak;
 use core::any::Any;
 
-use radix_bootfs::{Archive, Entry, Kind as EntryKind};
+use radix_bootfs::{Archive, Entry, Kind as EntryKind, PIECE, Packed, Piece};
+
+use self::pieces::Pieces;
+pub use self::pieces::Unpack;
 
 use crate::mem::{self, Alloc, KArc, KVec};
 use crate::synthetic::read_bytes;
 use crate::{
     Access, Error, FileSystem, FsInfo, FsKind, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat,
 };
+
+mod pieces;
 
 /// What the nodes of one archive share.
 struct Shared {
@@ -29,6 +35,7 @@ struct Shared {
     /// [`BootNode::entries`] range.
     entries: KVec<u32>,
     size: u64,
+    pieces: Pieces,
 }
 
 /// The boot archive, mounted.
@@ -50,8 +57,8 @@ pub struct BootNode {
 }
 
 impl BootFs {
-    /// Mounts the archive in `bytes`.
-    pub fn new(bytes: &'static [u8]) -> Result<KArc<BootFs>> {
+    /// Mounts the archive in `bytes`, whose packed files `unpack` unpacks.
+    pub fn new(bytes: &'static [u8], unpack: Unpack) -> Result<KArc<BootFs>> {
         let archive: Archive<'static> = radix_bootfs::open(bytes).map_err(|_| Error::Corrupt)?;
         let count = archive.len();
         let mut entries: KVec<Entry<'static>> = mem::vec_with_capacity(count)?;
@@ -109,6 +116,7 @@ impl BootFs {
             nodes: radix_sync::Once::new(),
             entries: grouped,
             size: bytes.len() as u64,
+            pieces: Pieces::new(unpack)?,
         })?;
         let mut nodes = mem::vec_with_capacity(count)?;
         for (i, entry) in entries.iter().enumerate() {
@@ -171,7 +179,7 @@ impl BootNode {
     fn node_kind(&self) -> Kind {
         match self.entry.map(|e| e.kind) {
             None | Some(EntryKind::Directory) => Kind::Directory,
-            Some(EntryKind::File) => Kind::File,
+            Some(EntryKind::File | EntryKind::Packed(_)) => Kind::File,
             Some(EntryKind::Symlink) => Kind::Symlink,
         }
     }
@@ -202,6 +210,39 @@ impl BootNode {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    /// Reads from `offset` of this packed file.
+    fn read_packed(
+        &self,
+        packed: &Packed<'static>,
+        offset: u64,
+        out: &mut dyn Out,
+    ) -> Result<usize> {
+        let shared = self.shared.upgrade().ok_or(Error::NotFound)?;
+        // The rest of the file, or as much of it as `out` holds.
+        let rest = packed.size().saturating_sub(offset);
+        let len = usize::try_from(rest).unwrap_or(usize::MAX).min(out.len());
+        let mut done = 0;
+        while done < len {
+            let at = offset + done as u64;
+            // It is in the archive, so its number fits.
+            let (index, within) = ((at / PIECE as u64) as usize, (at % PIECE as u64) as usize);
+            let unpacked;
+            let bytes = match packed.piece(index).ok_or(Error::Corrupt)? {
+                Piece::Plain(bytes) => bytes,
+                Piece::Zstd(frame) => {
+                    let len = packed.piece_len(index);
+                    unpacked = shared.pieces.get((self.id, index), frame, len)?;
+                    unpacked.bytes()
+                }
+            };
+            let bytes = bytes.get(within..).ok_or(Error::Corrupt)?;
+            let bytes = &bytes[..bytes.len().min(len - done)];
+            out.put(done, bytes)?;
+            done += bytes.len();
+        }
+        Ok(done)
+    }
 }
 
 impl Node for BootNode {
@@ -209,7 +250,7 @@ impl Node for BootNode {
         // A link's data is its target, and its size the target's length.
         let (kind, size, mtime) = match self.entry {
             Some(e) if e.kind == EntryKind::Directory => (Kind::Directory, 0, e.mtime),
-            Some(e) => (self.node_kind(), e.data.len() as u64, e.mtime),
+            Some(e) => (self.node_kind(), e.size(), e.mtime),
             None => (Kind::Directory, 0, 0),
         };
         let time = mtime.saturating_mul(1_000_000_000);
@@ -294,8 +335,11 @@ impl Node for BootNode {
 
     fn read(&self, offset: u64, out: &mut dyn Out) -> Result<usize> {
         match self.entry {
-            Some(e) if e.kind == EntryKind::File => read_bytes(e.data, offset, out),
-            Some(e) if e.kind == EntryKind::Symlink => Err(Error::NotSupported),
+            Some(Entry { kind: EntryKind::File, data, .. }) => read_bytes(data, offset, out),
+            Some(Entry { kind: EntryKind::Packed(packed), .. }) => {
+                self.read_packed(&packed, offset, out)
+            }
+            Some(Entry { kind: EntryKind::Symlink, .. }) => Err(Error::NotSupported),
             _ => Err(Error::IsDirectory),
         }
     }

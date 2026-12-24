@@ -43,7 +43,7 @@ use super::namespaces::{self, mount_errno};
 use super::{Error, Result, fail, kmalloc, paths};
 use crate::fs::{self, FileObject, FileRef};
 use crate::user::UserRef;
-use crate::user::files::{resolve, vfs, who};
+use crate::user::files::{resolve, usable_rights, vfs, who};
 use crate::user::memberships::MountSpace;
 use crate::user::objects;
 use crate::user::users::Caller;
@@ -51,7 +51,8 @@ use crate::user::users::Caller;
 /// The longest a filesystem type's name may be.
 const TYPE_MAX: usize = 4095;
 
-/// The root of a process: its capability's rights and the directory.
+/// The root of a process: its capability's rights that the caller may use,
+/// and the directory.
 struct Root {
     rights: Rights,
     file: FileRef,
@@ -60,7 +61,7 @@ struct Root {
 fn root(user: &UserRef) -> Result<Root> {
     let (cap, file) =
         objects::directory(user.cspace, SLOT_ROOT, Rights::NONE).map_err(Error::Native)?;
-    Ok(Root { rights: cap.rights(), file })
+    Ok(Root { rights: usable_rights(&cap, &file), file })
 }
 
 /// An error of a view call, as the errno it stands for.
@@ -150,8 +151,8 @@ fn string(address: u64) -> Result<Option<Vec<u8, Kmalloc>>> {
 ///   place with locked attachments beneath it.
 /// - `MS_REMOUNT | MS_BIND` makes the attachment at the target read-only
 ///   or writable again (EINVAL if it is none; EPERM for a locked
-///   read-only one made writable); `MS_REMOUNT` alone, which changes a
-///   filesystem's own flags, is EPERM.
+///   read-only one, or one bound from a read-only place, made writable);
+///   `MS_REMOUNT` alone, which changes a filesystem's own flags, is EPERM.
 /// - `MS_SHARED`, `MS_PRIVATE`, `MS_SLAVE` and `MS_UNBINDABLE` are taken
 ///   at the root of the view or an attachment, and do nothing: no mount
 ///   propagates here.
@@ -230,8 +231,9 @@ pub fn mount(
             let flags = AttachFlags { read_only, locked: false };
             match mounts::fs_type(&kind) {
                 FsType::Tmpfs => {
+                    let domain = user.process.account().domain().clone();
                     let (node, mount) =
-                        fs::shm::apart().map_err(|err| Error::Native(fs::status(err)))?;
+                        fs::shm::apart(0, domain).map_err(|err| Error::Native(fs::status(err)))?;
                     let made = Location::new(mount, node);
                     vfs.attach_over(view, path, &made, &who, flags).map_err(refused)?;
                 }

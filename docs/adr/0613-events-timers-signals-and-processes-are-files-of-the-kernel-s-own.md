@@ -42,7 +42,10 @@ the event queue and `poll` watch files.
   expiries, as `posix::timer`'s thread does for a process's POSIX timers
   (ADR 0650); a read counts what is due itself first, and `poll` and
   `timer_get` count on a copy, so only the thread and a read change the
-  count and every change wakes the readers. A realtime timer keeps its
+  count and every change wakes the readers. The thread looks no more at a
+  timer whose count nobody has read, until a read or a setting, as Linux
+  sets a timerfd again only then, so that a short interval keeps the
+  thread no busier than the program reads. A realtime timer keeps its
   expiry as a time of day, so setting the clock moves it; setting the
   wall clock (radix-clock(2)'s `set`, or Hyper-V's time sync) cancels the
   timers armed absolute with `cancel_on_set`, whose next read fails once

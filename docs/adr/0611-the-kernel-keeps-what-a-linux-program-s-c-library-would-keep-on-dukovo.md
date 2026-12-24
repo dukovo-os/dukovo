@@ -35,8 +35,10 @@ methods a Dukovo program calls.
   program's exec gives it to a Dukovo program as its start-up directory.
 - **A new descriptor** is the lowest free slot from `SLOT_FD_BASE` plus the
   call's minimum, below the soft `RLIMIT_NOFILE`: EMFILE at the limit.
-  Another thread can take the slot first; the method then fails with
-  `occupied` and the table takes the next, a few times at most.
+  The call claims the slot before it does its work, and other calls of the
+  process pass a claimed slot over, as Linux sets a call's descriptor
+  aside: an open that waits, or an `accept`, never finds its slot taken by
+  another thread. `dup2` onto a claimed descriptor is EBUSY.
   `O_CLOEXEC` and `FD_CLOEXEC` are the slot's close-on-exec flag, which
   `exec` already honours.
 - **A directory's listing cursor** is its open description's offset, the

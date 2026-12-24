@@ -307,6 +307,9 @@ pub fn parse_link(text: &str) -> (Kind, Option<String>) {
 pub struct Interface {
     pub name: String,
     pub index: u32,
+    /// How many times it was made: a link that was taken away and made
+    /// again has its number again, and none of its addresses.
+    pub made: u32,
     pub mtu: u32,
     pub mac: String,
     pub loopback: bool,
@@ -433,6 +436,7 @@ pub fn read_interfaces(dir: &Path, routes: &Path) -> io::Result<Vec<Interface>> 
         };
         interfaces.push(Interface {
             index,
+            made: read_number(&path, "made").unwrap_or(1),
             mtu: read_number(&path, "mtu").unwrap_or(0),
             mac: read(&path, "address").unwrap_or_default(),
             loopback,

@@ -345,6 +345,20 @@ impl State {
         Some((event, self.reported()))
     }
 
+    /// Takes back `event`, which [`State::report`] just gave for the watch
+    /// of `filter`, but the program was not told of: the next look reports
+    /// it again.
+    pub fn take_back(&mut self, filter: QueueFilter, event: &QueueEvent) {
+        // Only an enabled watch, and a user event only once triggered, is
+        // reported.
+        self.enabled = true;
+        if filter == QueueFilter::User {
+            self.triggered = true;
+            self.fflags = event.fflags;
+            self.value = event.data;
+        }
+    }
+
     /// Whether a look at the watch of `filter` would report it now, with
     /// `events` what its descriptor is found ready for: what
     /// [`State::report`] says, with none of a report's effects.

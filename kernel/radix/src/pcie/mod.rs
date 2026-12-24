@@ -48,7 +48,7 @@ use radix_hal::Devices;
 use radix_hw::pci::card::Saved;
 use radix_hw::pci::{self, Address, Function};
 use radix_hw::pcie::aer::{self as regs, Counters};
-use radix_hw::pcie::{PortType, aspm, express, extended};
+use radix_hw::pcie::{PortType, aspm, express, extended, slot};
 use radix_klog::warn;
 use radix_mca::record::Severity;
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -59,6 +59,10 @@ use crate::fs::disk;
 
 pub use bay::light_of;
 pub use hotplug::{Refusal, Slot, rescan, slot_above, slots};
+
+/// What the driver of the ports the kernel watches is called, and of a
+/// bridge in a slot, watched or not.
+pub const DRIVER: &str = "radix-pcie";
 
 /// A PCIe function the kernel knows of.
 struct Entry {
@@ -109,9 +113,7 @@ impl Entry {
     /// Whether it is on one of the buses below bridge `port`, in its
     /// segment.
     fn is_below(&self, port: &Entry) -> bool {
-        let (here, there) = (self.address(), port.address());
-        here.segment == there.segment
-            && port.below.is_some_and(|(first, last)| (first..=last).contains(&here.bus))
+        slot::is_behind(self.address(), port.address(), port.below)
     }
 
     /// Keeps the settings it has now, for after a reset.

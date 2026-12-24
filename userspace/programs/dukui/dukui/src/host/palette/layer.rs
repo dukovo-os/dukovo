@@ -24,6 +24,7 @@ use dukui_tokens::Token;
 
 use crate::Text;
 use crate::access::{self, Role, State};
+use crate::bar::FOOT;
 use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::host::title_bar::{Room, TITLE};
@@ -243,7 +244,8 @@ impl AnyWidget for RootWidget {
             cx.place(TITLE, Point::new(bar.start, top - title.height), title);
         }
         if cx.len() > DOCK {
-            cx.place(DOCK, Point::new(size.width - dock.width, foot - dock.height), dock);
+            let across = ((size.width - dock.width) / 2.0).round();
+            cx.place(DOCK, Point::new(across, foot - dock.height - FOOT), dock);
         }
         if cx.len() > NOTICE {
             cx.place(NOTICE, Point::new(size.width - notice.width, foot), notice);

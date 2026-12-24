@@ -35,6 +35,8 @@ pub const CAP_DAC_READ_SEARCH: u32 = 2;
 pub const CAP_FOWNER: u32 = 3;
 /// `CAP_FSETID`.
 pub const CAP_FSETID: u32 = 4;
+/// `CAP_KILL`.
+pub const CAP_KILL: u32 = 5;
 /// `CAP_SETGID`.
 pub const CAP_SETGID: u32 = 6;
 /// `CAP_SETUID`.
@@ -47,8 +49,14 @@ pub const CAP_LINUX_IMMUTABLE: u32 = 9;
 pub const CAP_NET_ADMIN: u32 = 12;
 /// `CAP_SYS_CHROOT`.
 pub const CAP_SYS_CHROOT: u32 = 18;
+/// `CAP_SYS_PTRACE`.
+pub const CAP_SYS_PTRACE: u32 = 19;
 /// `CAP_SYS_ADMIN`.
 pub const CAP_SYS_ADMIN: u32 = 21;
+/// `CAP_SYS_NICE`.
+pub const CAP_SYS_NICE: u32 = 23;
+/// `CAP_SYS_RESOURCE`.
+pub const CAP_SYS_RESOURCE: u32 = 24;
 /// `CAP_MKNOD`.
 pub const CAP_MKNOD: u32 = 27;
 /// `CAP_MAC_OVERRIDE`.
@@ -173,6 +181,20 @@ impl Credentials {
         securebits: 0,
     };
 
+    /// What a process gets that joins a map by the hand of one in a map
+    /// itself, whose bounding set is `bounding`: the map's root with no
+    /// capability outside that set. The bounding set is what a container's
+    /// keeper leaves its programs for good, which a map one of them joins
+    /// a process to may not give back.
+    pub fn root_within(bounding: u64) -> Credentials {
+        Credentials {
+            permitted: CAP_ALL & bounding,
+            effective: CAP_ALL & bounding,
+            bounding: CAP_ALL & bounding,
+            ..Credentials::ROOT
+        }
+    }
+
     /// Its other groups.
     pub fn groups(&self) -> &[u32] {
         &self.groups[..(self.group_count as usize).min(GROUPS_MAX)]
@@ -252,6 +274,35 @@ impl Credentials {
             || (new.securebits == self.securebits ^ (1 << SECBIT_KEEP_CAPS)
                 && !self.secure(SECBIT_KEEP_CAPS + 1));
         users_ok && groups_ok && caps_ok && bits_ok
+    }
+
+    /// The user, the group and the capabilities that `access` checks a file
+    /// against, as Linux's `access_override_creds` makes them: the real
+    /// user and group, with the permitted capabilities if that user is
+    /// root and none otherwise, whatever is effective; but the effective
+    /// ones for a program that keeps its capabilities apart from its users
+    /// ([`SECBIT_NO_SETUID_FIXUP`]).
+    pub fn real_access(&self) -> (u32, u32, u64) {
+        let capabilities = if self.secure(SECBIT_NO_SETUID_FIXUP) {
+            self.effective
+        } else if self.user == 0 {
+            self.permitted
+        } else {
+            0
+        };
+        (self.user, self.group, capabilities)
+    }
+
+    /// Whether a process that has these and gets `new` in their place is one
+    /// its parent may no longer have signaled as it ends
+    /// (`PR_SET_PDEATHSIG`): it acts as another user or group, or may make
+    /// effective what it could not, as Linux's `commit_creds` asks.
+    pub fn leaves_parent(&self, new: &Credentials) -> bool {
+        self.effective_user != new.effective_user
+            || self.effective_group != new.effective_group
+            || self.fs_user != new.fs_user
+            || self.fs_group != new.fs_group
+            || new.permitted & !self.permitted != 0
     }
 
     /// The capabilities a change of users takes away or gives, as Linux's
@@ -485,14 +536,20 @@ impl Credentials {
     /// it has CAP_SETPCAP, and within the old inheritable and bounding
     /// sets; permitted within the old permitted; effective within the new
     /// permitted. Ambient keeps only what stays permitted and
-    /// inheritable.
+    /// inheritable. Bits past the last capability are left out, as
+    /// Linux's `mk_kernel_cap` does: a program that asks for every bit
+    /// asks for every capability there is.
     pub fn capset(&self, sets: Sets) -> Result<Credentials, i32> {
+        let sets = Sets {
+            permitted: sets.permitted & CAP_ALL,
+            effective: sets.effective & CAP_ALL,
+            inheritable: sets.inheritable & CAP_ALL,
+        };
         let refused = (sets.inheritable & !(self.inheritable | self.permitted) != 0
             && !self.capable(CAP_SETPCAP))
             || sets.inheritable & !(self.inheritable | self.bounding) != 0
             || sets.permitted & !self.permitted != 0
-            || sets.effective & !sets.permitted != 0
-            || [sets.permitted, sets.effective, sets.inheritable].iter().any(|s| s & !CAP_ALL != 0);
+            || sets.effective & !sets.permitted != 0;
         if refused {
             return Err(EPERM);
         }
@@ -600,13 +657,18 @@ impl Credentials {
     /// effective ones, and [`SECBIT_KEEP_CAPS`] is cleared. EPERM for a
     /// program whose file capabilities, with the effective bit, give it
     /// fewer than it asks.
+    ///
+    /// The program is told to distrust its environment
+    /// ([`Executed::secure`]) as Linux's `secureexec` has it: when its
+    /// effective user or group is not its runner's real one, or it has
+    /// capabilities that do not come from being root.
     pub fn exec(
         &self,
         set_user: Option<u32>,
         set_group: Option<u32>,
         file: Option<FileCaps>,
         no_new_privs: bool,
-    ) -> Result<Credentials, i32> {
+    ) -> Result<Executed, i32> {
         let mut new = *self;
         if let Some(id) = set_user {
             new.effective_user = id;
@@ -651,7 +713,70 @@ impl Credentials {
         new.permitted |= new.ambient;
         new.effective = if effective { new.permitted } else { new.ambient };
         new.securebits &= !(1 << SECBIT_KEEP_CAPS);
-        Ok(new)
+        let secure = new.effective_user != self.user
+            || new.effective_group != self.group
+            || new.user != 0 && (effective || new.permitted & !new.ambient != 0);
+        Ok(Executed { credentials: new, secure })
+    }
+}
+
+/// What [`Credentials::exec`] makes for a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Executed {
+    /// The credentials it runs with.
+    pub credentials: Credentials,
+    /// Whether whoever ran it has less than it has, so that it is told
+    /// `AT_SECURE`: its dynamic linker and C library then take no library,
+    /// path or file from the environment and descriptors its runner chose.
+    pub secure: bool,
+}
+
+/// What a process asks to do to another, for [`Ids::may`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Send it a signal: `kill`.
+    Signal,
+    /// Change how it is scheduled: `setpriority`, `sched_setscheduler`,
+    /// `sched_setaffinity`, `ioprio_set`.
+    Schedule,
+    /// Read or set its limits: `prlimit`.
+    Limits,
+    /// Look into it, as `ptrace` does.
+    Trace,
+}
+
+/// The users and the groups of a process, as ids of a space another
+/// process's are in too: the real, the effective and the saved one, `None`
+/// for one that is no id of the space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ids {
+    /// The real, the effective and the saved user.
+    pub users: [Option<u32>; 3],
+    /// The real, the effective and the saved group.
+    pub groups: [Option<u32>; 3],
+}
+
+impl Ids {
+    /// Whether a process with these ids may do `reach` to one with
+    /// `target`'s for its ids alone, without the capability Linux asks
+    /// otherwise: `kill_ok_by_cred` for a signal, `check_same_owner` for
+    /// scheduling, and `check_prlimit_permission`'s and `ptrace`'s match of
+    /// the real user and group with all three of the target's for its
+    /// limits and to look into it.
+    pub fn may(&self, target: &Ids, reach: Reach) -> bool {
+        let same = |a: Option<u32>, b: Option<u32>| a.is_some() && a == b;
+        let [real, effective, _] = self.users;
+        let [their_real, their_effective, their_saved] = target.users;
+        match reach {
+            Reach::Signal => [real, effective]
+                .iter()
+                .any(|&mine| same(mine, their_real) || same(mine, their_saved)),
+            Reach::Schedule => same(effective, their_real) || same(effective, their_effective),
+            Reach::Limits | Reach::Trace => {
+                target.users.iter().all(|&theirs| same(real, theirs))
+                    && target.groups.iter().all(|&theirs| same(self.groups[0], theirs))
+            }
+        }
     }
 }
 
@@ -877,6 +1002,12 @@ mod tests {
         assert_eq!(narrow.capset(beyond), Err(EPERM));
         let inherit = Sets { inheritable: 1 << CAP_SETUID, ..sets };
         assert_eq!(narrow.capset(inherit), Err(EPERM));
+        // Bits past the last capability ask for nothing: `capset` of every
+        // bit is a `capset` of every capability.
+        let every = Sets { permitted: u64::MAX, effective: u64::MAX, inheritable: 0 };
+        assert_eq!(root.capset(every), Ok(root));
+        let past = Sets { effective: sets.effective | 1 << 63, ..sets };
+        assert_eq!(narrow.capset(past).unwrap().sets(), sets);
         let bounded = root.drop_bounding(u64::from(CAP_SETUID)).unwrap();
         let inherit = Sets { inheritable: 1 << CAP_SETUID, ..root.sets() };
         assert_eq!(bounded.capset(inherit), Err(EPERM));
@@ -915,18 +1046,118 @@ mod tests {
     #[test]
     fn exec_gives_root_its_bounding_set() {
         let root = Credentials::ROOT;
-        let ran = root.exec(None, None, None, false).unwrap();
+        let ran = root.exec(None, None, None, false).unwrap().credentials;
         assert_eq!((ran.permitted, ran.effective), (CAP_ALL, CAP_ALL));
-        let www = user(33).exec(None, None, None, false).unwrap();
+        let www = user(33).exec(None, None, None, false).unwrap().credentials;
         assert_eq!((www.permitted, www.effective), (0, 0));
-        let suid = user(33).exec(Some(0), None, None, false).unwrap();
+        let suid = user(33).exec(Some(0), None, None, false).unwrap().credentials;
         assert_eq!((suid.effective_user, suid.saved_user, suid.effective), (0, 0, CAP_ALL));
-        let nnp = user(33).exec(Some(0), None, None, true).unwrap();
+        let nnp = user(33).exec(Some(0), None, None, true).unwrap().credentials;
         assert_eq!((nnp.effective_user, nnp.effective), (33, 0));
         let noroot = root.set_securebits(1).unwrap().exec(None, None, None, false).unwrap();
-        assert_eq!(noroot.permitted, 0);
+        assert_eq!(noroot.credentials.permitted, 0);
         let kept = root.set_keep_caps(1).unwrap().exec(None, None, None, false).unwrap();
-        assert!(!kept.keeps_caps());
+        assert!(!kept.credentials.keeps_caps());
+    }
+
+    #[test]
+    fn a_program_with_more_than_its_runner_is_told_so() {
+        let secure = |who: Credentials, set_user, set_group, file, no_new_privs| {
+            who.exec(set_user, set_group, file, no_new_privs).unwrap().secure
+        };
+        let (root, www) = (Credentials::ROOT, user(33));
+        // The same user again, and root, whose capabilities are its own.
+        assert!(!secure(www, None, None, None, false) && !secure(root, None, None, None, false));
+        // Another user or group, root's or not, root as another one too.
+        assert!(secure(www, Some(0), None, None, false));
+        assert!(secure(www, Some(34), None, None, false));
+        assert!(secure(www, None, Some(4), None, false));
+        assert!(secure(root, Some(33), None, None, false));
+        // File capabilities, effective at once or to be made so.
+        for effective in [false, true] {
+            let caps = FileCaps { permitted: 1, inheritable: 0, effective };
+            assert!(secure(www, None, None, Some(caps), false));
+            assert!(!secure(root, None, None, Some(caps), false));
+        }
+        // A runner that kept its effective user apart from its real one.
+        let apart = www.setresuid(&Map, [None; 3]).unwrap();
+        let apart = Credentials { effective_user: 34, ..apart };
+        assert!(secure(apart, None, None, None, false));
+        // `no_new_privs` leaves the program nothing its runner lacked, and
+        // ambient capabilities are its runner's gift.
+        assert!(!secure(www, Some(33), None, None, true));
+        let ambient = Credentials { permitted: 1, inheritable: 1, ambient: 1, ..www };
+        assert!(!secure(ambient, None, None, None, false));
+    }
+
+    #[test]
+    fn access_asks_as_the_real_user() {
+        let suid = user(1000).exec(Some(0), Some(0), None, false).unwrap().credentials;
+        assert_eq!((suid.fs_user, suid.fs_group, suid.effective), (0, 0, CAP_ALL));
+        assert_eq!(suid.real_access(), (1000, 1000, 0));
+        // Root that acts as another user for now is asked as root.
+        let away = Credentials::ROOT.setresuid(&Map, [None, Some(33), None]).unwrap();
+        assert_eq!((away.fs_user, away.effective), (33, 0));
+        assert_eq!(away.real_access(), (0, 0, CAP_ALL));
+        let fixed = 1 << SECBIT_NO_SETUID_FIXUP;
+        let apart = Credentials { securebits: fixed, effective: 1, ..suid };
+        assert_eq!(apart.real_access(), (1000, 1000, 1));
+    }
+
+    #[test]
+    fn a_parents_end_signals_no_one_with_other_credentials() {
+        let (root, www) = (Credentials::ROOT, user(33));
+        assert!(!root.leaves_parent(&root) && !www.leaves_parent(&www));
+        assert!(root.leaves_parent(&www) && www.leaves_parent(&root));
+        // Fewer capabilities, and the real user alone, change nothing.
+        let fewer = root.capset(Sets::default()).unwrap();
+        assert!(!root.leaves_parent(&fewer) && fewer.leaves_parent(&root));
+        assert!(!www.leaves_parent(&Credentials { user: 0, ..www }));
+        assert!(www.leaves_parent(&Credentials { fs_group: 4, ..www }));
+    }
+
+    #[test]
+    fn ids_let_a_process_reach_its_own_users_processes() {
+        let ids = |users: [u32; 3], groups: [u32; 3]| Ids {
+            users: users.map(Some),
+            groups: groups.map(Some),
+        };
+        let alice = ids([1000; 3], [1000; 3]);
+        let bob = ids([1001; 3], [1000; 3]);
+        let root = ids([0; 3], [0; 3]);
+        for reach in [Reach::Signal, Reach::Schedule, Reach::Limits, Reach::Trace] {
+            assert!(alice.may(&alice, reach));
+            assert!(!alice.may(&bob, reach) && !alice.may(&root, reach));
+            // Without the capability, root is a user as any other.
+            assert!(!root.may(&alice, reach));
+        }
+        // A set-user-ID program alice runs: hers to signal and schedule by
+        // its real user, and not to look into.
+        let ran = ids([1000, 0, 0], [1000; 3]);
+        assert!(alice.may(&ran, Reach::Signal) && alice.may(&ran, Reach::Schedule));
+        assert!(!alice.may(&ran, Reach::Limits) && !alice.may(&ran, Reach::Trace));
+        // One that gave its real user up but may take it again from its
+        // saved one.
+        let kept = ids([33, 33, 1000], [1000; 3]);
+        assert!(alice.may(&kept, Reach::Signal) && !alice.may(&kept, Reach::Schedule));
+        // Another group is enough to keep it from being looked into.
+        let group = ids([1000; 3], [1000, 4, 4]);
+        assert!(!alice.may(&group, Reach::Trace) && alice.may(&group, Reach::Signal));
+        // An id that is none of the space's is no other's.
+        let none = Ids { users: [None; 3], groups: [None; 3] };
+        for reach in [Reach::Signal, Reach::Schedule, Reach::Limits, Reach::Trace] {
+            assert!(!none.may(&none, reach) && !alice.may(&none, reach));
+        }
+    }
+
+    #[test]
+    fn a_map_joined_from_inside_one_gives_back_no_capability() {
+        let narrow = Credentials::ROOT.drop_bounding(u64::from(CAP_SETUID)).unwrap().bounding;
+        let joined = Credentials::root_within(narrow);
+        assert!(joined.bounded_by(narrow) && joined.fit(&Map));
+        assert!(joined.user == 0 && !joined.capable(CAP_SETUID) && joined.capable(CAP_CHOWN));
+        assert_eq!(Credentials::root_within(u64::MAX), Credentials::ROOT);
+        assert_eq!(Credentials::root_within(0).permitted, 0);
     }
 
     #[test]
@@ -936,7 +1167,7 @@ mod tests {
         v2[4..8].copy_from_slice(&(1u32 << CAP_CHOWN).to_le_bytes());
         let caps = FileCaps::parse(&v2).unwrap();
         assert_eq!(caps, FileCaps { permitted: 1, inheritable: 0, effective: true });
-        let ran = user(33).exec(None, None, Some(caps), false).unwrap();
+        let ran = user(33).exec(None, None, Some(caps), false).unwrap().credentials;
         assert_eq!((ran.permitted, ran.effective), (1, 1));
         let bounded = Credentials { bounding: 0, ..user(33) };
         assert_eq!(bounded.exec(None, None, Some(caps), false), Err(EPERM));

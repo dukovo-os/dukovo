@@ -187,9 +187,12 @@ fn front_of(rest: &str, sources: &Sources) -> Front {
     match rest.split_once(' ') {
         Some(("process", number)) => {
             let process = number.trim().parse().ok();
-            let status = process
-                .and_then(|n: u64| fs::read(sources.processes.join(format!("{n}/status"))).ok());
-            let name = status.map(|text| proc::parse_status(&text).name).filter(|n| !n.is_empty());
+            let name = process
+                .and_then(|n: u64| {
+                    let text = fs::read(sources.processes.join(format!("{n}/status"))).ok()?;
+                    Some(proc::parse_status(n, &text).name)
+                })
+                .filter(|name| !name.is_empty());
             Front { holder: "program", process, name }
         }
         _ if rest == "holder" => none("program"),

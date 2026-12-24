@@ -37,11 +37,14 @@ deserves no more.
   - the folder it was started in, read and write, at its real path, as its
     working directory; its own data folder, `~/app-data/linux/NAME`, as
     `HOME`; a private `/tmp`, removed at the end; the program's own folder,
-    read-only, if it lies elsewhere;
+    read-only, if it lies elsewhere, or the program's file alone where a
+    place it may change is inside that folder, as in the person's home,
+    since nothing is attached beneath what is attached;
   - what `--allow` and `--allow-write` name, or with `--home` the whole
     home; and at an interactive terminal, a path among the program's
     arguments that the view does not hold, once the person says yes to
-    letting it read it;
+    letting it read it, asked with every character a terminal would not show
+    written out;
   - the network, as a bundle that asks for outbound and local networks
     has it;
   - the endpoint in `SLOT_LINUX`, with the send and grant rights, and the
@@ -51,8 +54,9 @@ deserves no more.
   starts linuxd again if it ends (at most five times a minute), passes on
   job-control stops, and exits with the program's status, or as env(1)
   does with 125, 126 and 127 when it cannot run the program. Once it gives
-  linuxd up, a thread of its own answers the program's forwarded calls
-  with ENOSYS, so that none waits for an answer that cannot come.
+  linuxd up, it closes the FUSE connection, and a thread of its own answers
+  the program's forwarded calls with ENOSYS, so that none waits for an
+  answer that cannot come.
 - **Nukesh** runs a file through `linux run` when the kernel cannot start
   it for want of its dynamic linker and it is an x86-64 program whose
   loader is not Dukovo's and which carries no Dukovo note: the kernel's own
