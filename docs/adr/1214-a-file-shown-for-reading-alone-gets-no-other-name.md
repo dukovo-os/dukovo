@@ -31,6 +31,9 @@ sandbox (ADR 1203).
 
 **`link` refuses a file reached through a read-only place** with EXDEV, the
 error Linux gives for a bind mount, whatever filesystem the new name is on.
+**`rename` asks both sides**, the folder the file leaves and the one it goes to,
+and fails with EROFS where either is for reading alone. Else an app could move
+a file of its own into a folder that it only reads, or over a file there.
 
 **An app with the whole home reads there what the desktop goes by, and does
 not write it:** `.config/desktop.json` and `.config/windowd.json`, the folder

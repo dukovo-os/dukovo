@@ -1487,7 +1487,10 @@ impl Vfs {
         if !MountRef::ptr_eq(&source.mount, &target.mount) {
             return Err(Error::CrossMount);
         }
+        // A view's places have rights of their own on one filesystem, so each
+        // side is asked (ADR 1214).
         source.writable()?;
+        target.writable()?;
         let moving = source.node.lookup(from_name)?;
         // A `/` after either name is a directory's: only a directory
         // moves with one, as on Linux.
