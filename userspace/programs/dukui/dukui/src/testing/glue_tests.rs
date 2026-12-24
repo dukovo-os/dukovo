@@ -131,6 +131,7 @@ impl Component for Glue {
                 .tooltip(Text::verbatim("Tipped after the menu")),
             text(Text::verbatim("Later")).context_menu(Glue::menu).hover_card(Glue::card),
             text(Text::verbatim("Plain")).tooltip(Text::verbatim("A note about it")),
+            text(Text::verbatim("Said once")).tooltip(Text::verbatim("Said once")),
             button(G::Explain),
             button(G::Archive),
             button(G::Contact).hover_card(Glue::card).context_menu(Glue::menu),
@@ -228,6 +229,8 @@ fn a_grayed_button_gives_its_reason_to_the_reader() {
 fn a_tooltip_is_the_elements_description() {
     let mut app = app();
     assert_eq!(app.find(Role::Label, "Plain").description(), "A note about it");
+    let repeats_its_name = app.find(Role::Label, "Said once");
+    assert_eq!(repeats_its_name.description(), "");
 }
 
 #[test]

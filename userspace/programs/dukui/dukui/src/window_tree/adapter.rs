@@ -338,7 +338,12 @@ impl Adapter {
         if let Some(description) = written.description() {
             kit.set_description(env.text(description));
         } else if !written.description_parts().is_empty() {
-            kit.set_description(joined(written.description_parts(), env));
+            let description = joined(written.description_parts(), env);
+            // The tooltip of a button without words is often its name, which
+            // is not to be read twice.
+            if kit.label() != Some(&description) {
+                kit.set_description(description);
+            }
         }
         if let Some(value) = written.value_text() {
             kit.set_value(env.text(value));
