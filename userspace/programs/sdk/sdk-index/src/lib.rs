@@ -114,10 +114,11 @@ impl FromStr for Number {
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.major, self.minor)?;
-        match self.beta {
-            Some(beta) => write!(f, "-beta.{beta}"),
-            None => Ok(()),
+        let Number { major, minor, beta } = self;
+        // Padded as text is, for a list of them.
+        match beta {
+            Some(beta) => f.pad(&format!("{major}.{minor}-beta.{beta}")),
+            None => f.pad(&format!("{major}.{minor}")),
         }
     }
 }
@@ -305,6 +306,7 @@ mod tests {
         let numbers: Vec<Number> = ordered.iter().map(|text| number(text).unwrap()).collect();
         assert!(numbers.is_sorted());
         assert_eq!(numbers.iter().map(ToString::to_string).collect::<Vec<_>>(), ordered);
+        assert_eq!(format!("{:<4}|{:>11}|", numbers[0], numbers[1]), "1.0 | 1.2-beta.1|");
         for bad in ["", "1", "1.", "1.2.3", "01.2", "1.2-rc.1", "1.2/..", "../1.2", "-1.0", "beta"]
         {
             assert_eq!(number(bad), Err(BadNumber), "{bad}");
