@@ -96,6 +96,14 @@ file-kit-kind-ending = { $ending } file
 file-kit-kind-file = File
 file-kit-kind-special = Special file
 
+## The menus whose lines a person chooses: "Menu of: A file".
+file-kit-menu-file = A file
+file-kit-menu-folder = A folder
+file-kit-menu-program = A program
+file-kit-menu-several = Several files
+file-kit-menu-drive = A drive
+file-kit-menu-empty-part = The empty part of a folder
+
 ## The lines of menus.
 file-kit-line-new-window = New window
 file-kit-line-new-tab = New tab
