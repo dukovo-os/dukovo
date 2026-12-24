@@ -476,6 +476,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Dress {
             mode: facts.mode & 0o1777,
             owner: self.as_root().then_some(facts.owner),
+            lists: true,
             accessed: facts.accessed,
             modified: facts.seen.modified,
         }

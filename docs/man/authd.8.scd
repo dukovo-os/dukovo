@@ -857,8 +857,12 @@ administrator only, and not over SSH. Three wrong ones close the prompt.
 
 On the yes the child becomes */system/commands/file-job* with the same plan. A
 file that is another one by then is left out, and the job says so. What it
-makes belongs to the owner of the folder it is in. A person has at most 4 such
-jobs at once and one prompt. Nothing that is found on the disk makes authd
+makes belongs to the owner of the folder it is in, and nobody else may write
+to it: a copy takes no access list with it, and no right of a group or of
+everyone to write. What it moves is copied and then deleted where a rename
+would let somebody write in there who may not, and always on the way into
+_/system/settings_ or out of it. A person has at most 4 such jobs at once and
+one prompt. Nothing that is found on the disk makes authd
 refuse a plan: that would tell a program what is in a folder that is closed to
 it. Each job is in the audit log, with the words of its prompt:
 
@@ -878,7 +882,9 @@ What is on a drive was written by a stranger, so authd reads none of it. A
 child of its own, *authd --drive*, does what is asked, as root with the tree
 alone, and answers the program by itself. It goes on when that program ends, so
 that a drive is not left unmounted half way. One thing is done with a drive at a
-time, and with 8 drives at once.
+time, and with 8 drives at once. It is done with the drive that was found, or
+that the prompt was about, and not with another that has its name or its device
+by then.
 
 A drive that is ejected goes with every other volume on its disk, and once all
 is written, a notification says that it can be pulled out. While a program uses
@@ -895,8 +901,9 @@ trusted prompt for its password or its recovery key, three times at the most,
 and the program that asked learns nothing but whether the drive is open. If the
 person wants the key kept, it goes into their keyring once it opened the drive,
 as *bitlocker* and the number that Windows gave the drive (KEYRINGS), and opens
-it the next time without a question. *keyring remove* takes it out again. A key
-that no longer opens the drive is not kept.
+it the next time without a question. *keyring remove* takes it out again. One
+that does not open the drive stays, unless the person has the new one kept: the
+number can be copied to another drive.
 
 # WRONG PASSWORDS
 

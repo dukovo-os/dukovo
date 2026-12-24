@@ -179,7 +179,9 @@ impl Files for System {
             let notes = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(b"user.");
             let lists = |name: &std::ffi::OsStr| name == ACCESS || name == DEFAULT;
             kept(sysapi::fs::copy_xattrs(from, to, notes), NotKept::Notes, &mut not_kept)?;
-            kept(sysapi::fs::copy_xattrs(from, to, lists), NotKept::Rights, &mut not_kept)?;
+            if dress.lists {
+                kept(sysapi::fs::copy_xattrs(from, to, lists), NotKept::Rights, &mut not_kept)?;
+            }
         }
         kept(sysapi::fs::set_mode(to, dress.mode), NotKept::Rights, &mut not_kept)?;
         let (accessed, modified) = (time(dress.accessed), time(dress.modified));

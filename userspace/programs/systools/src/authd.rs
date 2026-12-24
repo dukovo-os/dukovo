@@ -259,6 +259,8 @@ struct Client {
     unlocking: Option<drives::Unlocking>,
     /// The child that does what it asks of a drive, and answers it.
     doing: Option<i32>,
+    /// The drive that its trusted prompt was about.
+    shown: Option<file_work::drives::Drive>,
     /// The wrong passwords and keys that were typed on its trusted prompt.
     wrong: yes::Tries,
     done: bool,
@@ -4325,6 +4327,7 @@ impl Client {
             file_work: None,
             unlocking: None,
             doing: None,
+            shown: None,
             wrong: yes::Tries::default(),
             done: false,
         }

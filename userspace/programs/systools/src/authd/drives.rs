@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use accounts::request::{self, Answer, DriveLock, FileWork, Prompted, Request};
 use accounts::{User, shown};
-use file_work::drives::{Ask, Drive, Refused};
+use file_work::drives::{Ask, Drive, Kind, Refused};
 
 use super::file_service::words::{NAME_MAX, clean, quoted, size};
 use super::helper::{AUTHD, Helper};
@@ -72,7 +72,8 @@ const JOBS_MAX: usize = 8;
 /// stick takes its time, and is no faster for being given up.
 const DONE_IN: Duration = Duration::from_hours(1);
 
-/// The drives that something is done with, by the process that does it.
+/// The devices of the drives that something is done with, by the process
+/// that does it.
 pub(super) type Jobs = HashMap<i32, String>;
 
 /// What the helper says.
@@ -150,8 +151,6 @@ pub(super) struct Unlocking {
     takes: Option<(DriveLock, String)>,
     /// The key that the helper tries now.
     tried: Option<Tried>,
-    /// The key in the keyring no longer opens it.
-    stale: bool,
     /// Until when the helper has to say something, while it has to.
     until: Option<Instant>,
 }
@@ -165,10 +164,11 @@ impl Unlocking {
 
     /// Has the helper try a key.
     fn tries(&mut self, tried: Tried, now: Instant) -> Result<(), String> {
-        let mut line = request::hex(&tried.key).into_bytes();
-        line.push(b'\n');
-        let told = self.helper.tell(&line);
-        accounts::wipe(&mut line);
+        let mut key = request::hex(&tried.key).into_bytes();
+        // The end of the line goes by itself: with it the text would have
+        // to move, and leave the key where it was.
+        let told = self.helper.tell(&key).and_then(|()| self.helper.tell(b"\n"));
+        accounts::wipe(&mut key);
         self.tried = Some(tried);
         self.until = Some(now + ANSWERS_IN);
         told
@@ -188,7 +188,6 @@ impl Unlocking {
                 kept.map_or(Next::Asks { lock, again: false }, Next::Tries)
             }
             (Said::Wrong, Some(tried), &Some((lock, _))) if tried.kept => {
-                self.stale = true;
                 Next::Asks { lock, again: false }
             }
             (Said::Wrong, Some(_), &Some((lock, _))) if wrong.again() => {
@@ -201,16 +200,16 @@ impl Unlocking {
         }
     }
 
-    /// What the person's `keyring` is to keep now that `tried` opened the
-    /// drive.
+    /// Has the person's `keyring` keep `tried`, which opened the drive, if
+    /// they want that. One in there that did not open it stays otherwise:
+    /// the number can be copied to another drive, and the key be right for
+    /// the one it is of.
     fn keep(&self, tried: &Tried, keyring: &mut Keyring) -> Result<(), String> {
-        let Some((_, number)) = &self.takes else { return Ok(()) };
-        match (tried.kept, tried.keep) {
-            (true, _) => Ok(()),
-            (false, true) => keyring.keep(&entry(number), &tried.key),
-            // One that no longer opens it is of no use to anybody.
-            (false, false) if self.stale => keyring.forget(&entry(number)),
-            (false, false) => Ok(()),
+        match &self.takes {
+            Some((_, number)) if tried.keep && !tried.kept => {
+                keyring.keep(&entry(number), &tried.key)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -269,7 +268,9 @@ fn entry(number: &str) -> String {
 
 /// The line about `drive` when its key is asked for.
 fn locked_words(drive: &Drive) -> String {
-    format!("{}, locked with BitLocker.", size(drive.size))
+    let what = format!("{}, locked with BitLocker.", size(drive.size));
+    // Only what comes in by USB is given to the person at the screen.
+    if drive.kind == Kind::Usb { what } else { format!("{what} Everyone here can read it then.") }
 }
 
 /// What an administrator is asked before `drive` is everyone's, or is no
@@ -289,12 +290,15 @@ fn everyone_words(drive: &Drive, name: &str, everyone: bool) -> FileWork {
             ..work
         }
     } else {
-        let whose = "No other person here can open it while it is plugged in.";
-        FileWork {
-            heading: format!("Keep {name} for whoever plugs it in?"),
-            places: vec![whose.into()],
-            ..work
-        }
+        let (heading, whose) = if drive.kind == Kind::Usb {
+            let whose = "No other person here can open it while it is plugged in.";
+            (format!("Keep {name} for whoever plugs it in?"), whose)
+        } else {
+            // It is root's then, and open to all.
+            let whose = "Everyone can still open all that is on it.";
+            (format!("Let only administrators change what is on {name}?"), whose)
+        };
+        FileWork { heading, places: vec![whose.into()], ..work }
     }
 }
 
@@ -334,7 +338,10 @@ impl Authd {
                 self.everyone(i, files, (asked, name, everyone), typed, session, peer, now)
             }
             Ask::Eject { ref name } | Ask::Rename { ref name, .. } => {
-                Some(self.does(i, name, asked, person, now))
+                Some(match drives::drive(name, person.uid) {
+                    Ok(drive) => self.does(i, &drive, asked, person, now),
+                    Err(refused) => (no(&refused), now),
+                })
             }
         }
     }
@@ -356,10 +363,16 @@ impl Authd {
             audit!("{}, not an administrator, asked to say whose a drive is", peer.source());
             return Some((no(&Refused::NotAllowed), now));
         };
-        let drive = match drives::shareable(name, person.uid) {
-            Ok((drive, ..)) => drive,
+        let found = drives::drive(name, person.uid);
+        let drive = match found.and_then(|drive| drives::shareable(&drive).map(|_| drive.clone())) {
+            Ok(drive) => drive,
             Err(refused) => return Some((no(&refused), now)),
         };
+        // The yes is for the drive that the prompt was about, and not for
+        // another one that got its name meanwhile.
+        if self.clients[i].shown.as_ref().is_some_and(|shown| *shown != drive) {
+            return Some((no(&Refused::Gone), now));
+        }
         let password = match typed {
             Some(Prompted::Password(password)) => Some(&password[..]),
             _ => None,
@@ -370,6 +383,7 @@ impl Authd {
                 let work = everyone_words(&drive, name, everyone);
                 let name = person.name.clone();
                 self.prompting = Some(Prompting::Files { session, name, again, work });
+                self.clients[i].shown = Some(drive);
                 // Not given: the request waits for the prompt.
                 return Some((canceled(), now));
             }
@@ -383,28 +397,31 @@ impl Authd {
             if everyone { "everyone's" } else { "no longer everyone's" },
             peer.process
         );
-        Some(self.does(i, name, asked, person, now))
+        Some(self.does(i, &drive, asked, person, now))
     }
 
-    /// Has `asked` done for `person` with the drive `name`, by a child that
+    /// Has `asked` done for `person` with `drive`, by a child that
     /// answers client `i` itself and ends the connection. The answer
     /// returned here is authd's own, for a child that does not end in time.
     fn does(
         &mut self,
         i: usize,
-        name: &str,
+        drive: &Drive,
         asked: &str,
         person: &User,
         now: Instant,
     ) -> (Answer, Instant) {
-        if self.drive_jobs.values().any(|busy| busy == name) {
+        if self.drive_jobs.values().any(|busy| *busy == drive.device) {
             return (failed("something is being done with it already"), now);
         }
         if self.drive_jobs.len() >= JOBS_MAX {
             return (failed("something is being done with too many drives already"), now);
         }
         let (option, uid) = (format!("--{DO_OPTION}"), person.uid.to_string());
-        let args = [&b"authd"[..], option.as_bytes(), uid.as_bytes(), asked.as_bytes()];
+        // Its texts and numbers always have a JSON form.
+        let of = serde_json::to_string(drive).unwrap_or_default();
+        let words = [option.as_bytes(), uid.as_bytes(), asked.as_bytes(), of.as_bytes()];
+        let args = [&[&b"authd"[..]][..], &words].concat();
         let log = io::stderr();
         let mut fds = vec![log.as_fd(); LINK as usize];
         fds.push(self.clients[i].stream.as_fd());
@@ -413,7 +430,7 @@ impl Authd {
         let child = elevate::start_alone(AUTHD, &args, &fds, person, None);
         match child.map(i32::try_from) {
             Ok(Ok(process)) => {
-                self.drive_jobs.insert(process, name.to_owned());
+                self.drive_jobs.insert(process, drive.device.clone());
                 self.clients[i].doing = Some(process);
                 (failed("it takes too long"), now + DONE_IN)
             }
@@ -471,7 +488,6 @@ impl Authd {
             session,
             takes: None,
             tried: None,
-            stale: false,
             until: Some(now + ANSWERS_IN),
         });
         Ok(())
@@ -558,15 +574,16 @@ fn word(args: &mut Args) -> Result<String, Fail> {
     word.ok_or_else(|| util::fail("this option is for authd alone".into()))
 }
 
-/// `authd --drive UID ASK`: does what the person UID asks of a drive, and
+/// `authd --drive UID ASK DRIVE`: does what the person UID asks of DRIVE, and
 /// answers the program that asked.
 pub(super) fn does(args: &mut Args) -> Result<i32, Fail> {
-    let (uid, asked) = (word(args)?, word(args)?);
-    let (Ok(uid), Ok(ask)) = (uid.parse(), serde_json::from_str::<Ask>(&asked)) else {
-        return Err(util::fail(format!("{uid} asks for {asked}: this is for authd alone")));
+    let (uid, asked, of) = (word(args)?, word(args)?, word(args)?);
+    let read = (uid.parse(), serde_json::from_str::<Ask>(&asked), serde_json::from_str(&of));
+    let (Ok(uid), Ok(ask), Ok(drive)) = read else {
+        return Err(util::fail(format!("{uid} asks for {asked} of {of}: this is for authd alone")));
     };
     let link = link()?;
-    let done = drives::act(&ask, uid, |process| desktop::app_of(process, uid));
+    let done = drives::act(&ask, &drive, uid, |process| desktop::app_of(process, uid));
     if let (Ok(()), Ask::Eject { name }) = (&done, &ask) {
         desktop::tell_of_eject(name, &Ok(()), uid);
     }
@@ -668,7 +685,7 @@ fn serve(drive: &mut impl Lock, link: &UnixStream) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use file_work::drives::{Kind, State, Whose};
+    use file_work::drives::{State, Whose};
 
     use super::*;
 
@@ -685,7 +702,6 @@ mod tests {
             session: 4,
             takes: None,
             tried: None,
-            stale: false,
             until: Some(Instant::now()),
         };
         (unlocking, theirs)
@@ -770,9 +786,9 @@ mod tests {
         assert!(matches!(next, Next::Asks { again: false, .. }));
         assert_eq!(wrong, Tries::default());
 
-        // Whoever does not want the new one kept wants no old one either.
+        // The old one may be right for the drive whose number this one has.
         unlocking.keep(&typed(b"new", false), &mut ring).unwrap();
-        assert_eq!(ring.get(&entry(NUMBER)), None);
+        assert_eq!(ring.get(&entry(NUMBER)), Some(&b"old"[..]));
         unlocking.keep(&typed(b"new", true), &mut ring).unwrap();
         assert_eq!(ring.get(&entry(NUMBER)), Some(&b"new"[..]));
     }
@@ -911,6 +927,15 @@ mod tests {
         assert_eq!(words.files, ["64 GB"]);
         assert!(words.warnings.is_empty());
         assert_eq!(locked_words(&stick), "64 GB, locked with BitLocker.");
+        // What is no stick is not for whoever plugs it in.
+        for kind in [Kind::Card, Kind::Inside] {
+            stick.kind = kind;
+            let words = everyone_words(&stick, "WORK", false);
+            assert_eq!(words.heading, "Let only administrators change what is on “WORK”?");
+            assert_eq!(words.places, ["Everyone can still open all that is on it."]);
+            let locked = "64 GB, locked with BitLocker. Everyone here can read it then.";
+            assert_eq!(locked_words(&stick), locked);
+        }
     }
 
     #[test]
