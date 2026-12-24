@@ -660,7 +660,9 @@ impl Connection {
             });
             queue.try_reserve(sent.len()).map_err(|_| DeviceError::NoMemory)?;
             let count = sent.len();
-            for Sent { unique, mut bytes, answer } in sent.drain(..) {
+            // Taken from the end one by one, the first of them first.
+            sent.reverse();
+            while let Some(Sent { unique, mut bytes, answer }) = sent.pop() {
                 let unique = unique | abi::RESENT;
                 bytes[8..16].copy_from_slice(&unique.to_le_bytes());
                 if let Answer::To(slot) = &answer
