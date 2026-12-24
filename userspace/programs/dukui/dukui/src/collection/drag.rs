@@ -16,9 +16,8 @@
 //! point is nearest, as a file list takes a drop onto a folder row but
 //! not onto a file. A collection of `.unordered_drops` has no places
 //! between its rows: what no row takes goes to the whole of it. The
-//! insertion line, 2 logical pixels tall, or the
-//! outline around a row or a cell is what the window draws for the
-//! place's highlight.
+//! insertion line, 2 logical pixels tall, or the outline around a row or a
+//! cell is what the window draws for the place's highlight.
 //!
 //! The options are kept as the builder is written, with their types
 //! hidden, and become the element's drag modifiers when the builder is

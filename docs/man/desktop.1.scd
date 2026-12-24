@@ -458,9 +458,10 @@ removes no apps.
 The desktop's own notice shows over the Super button, on the main screen.
 The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
-opens this page. It goes when it is closed or the Super menu opens. When
-something asked for was not done, it says *That did not work* and why,
-for 15 seconds. It never takes the keyboard by itself.
+opens this page. It goes when it is closed or the Super menu opens, and
+how to begin also goes when a window opens. When something asked for was
+not done, it says *That did not work* and why, for 15 seconds. It never
+takes the keyboard by itself.
 
 # APPS
 

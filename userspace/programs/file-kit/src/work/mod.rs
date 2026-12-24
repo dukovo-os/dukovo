@@ -16,8 +16,9 @@
 //!
 //! What is done within half a second gives one [`Step::Ended`]; what takes
 //! longer gives its job's number first, and [`Step::GoesOn`] once a window may
-//! show it. A window that goes away in between stops nothing. The list of all jobs ([`Docd::jobs`], [`Jobs`]) and what can be
-//! undone ([`Docd::back`]) are followed the same way, once for a program.
+//! show it. A window that goes away in between stops nothing. The list of all
+//! jobs ([`Docd::jobs`], [`Jobs`]) and what can be undone ([`Docd::back`]) are
+//! followed the same way, once for a program.
 //!
 //! When nothing that is asked is done, `log docd` says what docd made of it.
 
