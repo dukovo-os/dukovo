@@ -236,6 +236,14 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// Whether a press on it leaves the keyboard to the widget it is part
+    /// of, the nearest around it with an [`entry`](AnyWidget::entry): a
+    /// table's header, since the keys typed after a sort are for the rows.
+    /// Tab still reaches it.
+    fn passes_focus_on(&self) -> bool {
+        false
+    }
+
     /// Whether it keeps which widget under it had the focus last, as a
     /// group does of its items: a column of a column browser.
     fn remembers_focus(&self) -> bool {

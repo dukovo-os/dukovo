@@ -20,6 +20,8 @@ use crate::words;
 const ICON: f64 = 18.0;
 /// The least height of a row.
 const ROW: f64 = 24.0;
+/// The least a name has before the other columns leave.
+const NAME: f64 = 250.0;
 /// The bar that shows a row's part of the whole.
 const BAR: (f64, f64) = (56.0, 6.0);
 
@@ -41,17 +43,17 @@ pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
 
 /// The column `column`, which leaves the table when it has no room for it:
 /// the kind first, as the icon says it too, then the others, the later one
-/// stands among all, `at`, the earlier, and the size last.
+/// stands among all, `at`, the earlier.
 fn described(id: ListId, column: Column, at: usize) -> dukui::TableColumn<Atlas, Name> {
     let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
         cell(atlas, id, key, column).unwrap_or_else(Element::empty)
     });
     let described = described.id(column).sort_key(column).width(columns::width(column));
+    let turn = if column == Column::Kind { 1 } else { 20 - at as u32 };
     match column {
-        Column::Name => described.required().least_width(140.0),
-        Column::Size => described.cell_align(Align::End).leaves(u32::MAX),
-        Column::Kind => described.leaves(0),
-        _ => described.leaves(20 - at as u32),
+        Column::Name => described.required().least_width(NAME),
+        Column::Size => described.cell_align(Align::End).leaves(turn),
+        _ => described.leaves(turn),
     }
 }
 

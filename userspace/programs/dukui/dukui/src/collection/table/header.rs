@@ -9,8 +9,9 @@
 //! A cell that does something is a stop of the keyboard: Enter or Space
 //! sorts by its column as a click does, and with Shift as a Shift-click
 //! does; Shift with an arrow resizes the column and Alt with an arrow moves
-//! it. The reader gets the cell as a column header that says how the table
-//! is sorted by it.
+//! it. A press leaves the keyboard to the rows, which the next keys are for
+//! ([`AnyWidget::passes_focus_on`]). The reader gets the cell as a column
+//! header that says how the table is sorted by it.
 //!
 //! What a press became is in [`Held`]: when a header sorts though it was
 //! dragged, or does not follow the pointer, read `HeaderWidget::held`.
@@ -429,6 +430,10 @@ impl AnyWidget for HeaderWidget {
 
     fn focus(&self) -> Focus {
         if self.acts() { Focus::Stop } else { Focus::None }
+    }
+
+    fn passes_focus_on(&self) -> bool {
+        true
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {

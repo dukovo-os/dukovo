@@ -254,6 +254,32 @@ fn a_resize_is_laid_out_once_and_its_frame_answers_the_last_configure() {
     assert_eq!(host.app.platform.acknowledged(id), [8]);
 }
 
+/// Has the window server configure the window and leave its size to the
+/// app, with room for `width` by `height`. Returns the size it has then.
+fn configured_with_room(host: &mut AppHost<Headless>, (width, height): (u32, u32)) -> Size {
+    host.app.platform.set_room(Some(Size { width, height }));
+    host.app.platform.push(Event::Configure {
+        window: host.windows[0].id,
+        size: None,
+        state: WindowState { active: true, ..WindowState::default() },
+        scale: 1.0,
+        serial: None,
+    });
+    host.turn().unwrap();
+    host.windows[0].size
+}
+
+#[test]
+fn a_window_opens_no_larger_than_the_room_beside_the_taskbar() {
+    let large = Size { width: 900, height: 700 };
+    let (mut host, _) = opened(large);
+    host.app.platform.events();
+    let within = configured_with_room(&mut host, (1_000, 600));
+    assert_eq!(within, Size { width: 900, height: 600 });
+    // Once it is open its size is the person's, as after a resize.
+    assert_eq!(configured_with_room(&mut host, (300, 300)), within);
+}
+
 #[test]
 fn no_frame_is_built_before_the_window_server_configures_the_window() {
     let (mut host, _) = opened(Size::default());

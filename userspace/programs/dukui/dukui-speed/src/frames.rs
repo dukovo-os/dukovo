@@ -42,7 +42,16 @@ impl Listener {
         static MADE: AtomicU32 = AtomicU32::new(0);
         let number = MADE.fetch_add(1, Ordering::Relaxed);
         let file = format!("{name}-{}-{number}.frames", std::process::id());
-        let path = std::env::temp_dir().join(file);
+        Listener::at(std::env::temp_dir().join(file))
+    }
+
+    /// A socket at `path`, for a program that was told so before there was
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be made.
+    pub fn at(path: PathBuf) -> Result<Listener, String> {
         let failed = |why: std::io::Error| format!("{}: {why}", path.display());
         let socket = UnixListener::bind(&path).map_err(failed)?;
         let told = Arc::new(Mutex::new(Told::default()));

@@ -379,6 +379,17 @@ impl WindowHost {
         self.return_lent_keyboard(app);
     }
 
+    /// Sends `escape` to what the pointer holds when the press passed the
+    /// focus on, as a press on a table's header does: the focus path does
+    /// not lead to it. Returns whether it let go.
+    pub(super) fn held_escape<P: Platform>(&mut self, app: &mut Common<P>, escape: &Event) -> bool {
+        let held = self.pointer.pressed.as_deref().and_then(|chain| self.tree.passing_on(chain));
+        let Some(held) = held else { return false };
+        let dispatched = self.tree.deliver(&[held], escape);
+        self.send(app, &dispatched.sent);
+        dispatched.handled
+    }
+
     /// A finger touched the platform's window `window` at `(x, y)`, in
     /// its points, at `time`, or lifted from it when not `down`: the
     /// window itself, or one of its surfaces, in which the touch is

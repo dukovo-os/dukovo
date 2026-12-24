@@ -13,17 +13,18 @@
 //! the pointer the window should have, compare [`WindowTree::hit`] with
 //! the host's surface layers (`host::surfaces`).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use dukui_render::geometry::{Point, Rect, Transform, Vector};
 use dukui_render::scene::Scene;
 
-use super::env::Inherited;
+use super::env::{Direction, Inherited};
 use super::{WindowTree, focus, hit, motion, paint, window_place};
 use crate::element::Act;
 use crate::popover::{Ground, Popover, bubble, facing, with_gap};
 use crate::render::Painter;
-use crate::widget::{Focus, Surface, SurfaceKind};
+use crate::widget::{Edge, Focus, Surface, SurfaceKind};
 
 /// A surface a widget of the window shows.
 pub(crate) struct Declared {
@@ -53,8 +54,10 @@ impl WindowTree {
                 found.push((path.to_vec(), node.serial, surface));
             }
             if let Some(popover) = &node.modifiers.popover {
-                popovers.push((path.to_vec(), popover.placement));
-                found.push((path.to_vec(), node.serial, popover_surface(popover)));
+                let gap = if popover.grab { POPOVER_GAP } else { NOTE_GAP };
+                popovers.push((path.to_vec(), popover.placement, gap));
+                let surface = popover_surface(popover, node.laid.direction);
+                found.push((path.to_vec(), node.serial, surface));
             }
         });
         found
@@ -69,8 +72,8 @@ impl WindowTree {
                     // The gap is in the anchor, not in an offset, which the
                     // window server would not turn over when it flips the
                     // popup.
-                    _ => match popovers.iter().find(|(path, _)| *path == owner) {
-                        Some((_, edge)) => with_gap(place, *edge, POPOVER_GAP),
+                    _ => match popovers.iter().find(|(path, ..)| *path == owner) {
+                        Some((_, edge, gap)) => with_gap(place, *edge, *gap),
                         None => place,
                     },
                 };
@@ -123,6 +126,13 @@ impl WindowTree {
     pub(crate) fn set_surfaces_from(&mut self, first: Option<usize>, modal: Option<usize>) {
         self.surfaces_from = first;
         self.modal = modal;
+    }
+
+    /// Has Tab go through each of the root's children `beside`, which are
+    /// surfaces that leave the keyboard alone, after the widget each is
+    /// about, by its serial.
+    pub(crate) fn set_beside(&mut self, beside: Vec<(usize, u64)>) {
+        self.beside = beside;
     }
 
     /// The paths of the widgets under `point` of the window, as
@@ -210,26 +220,42 @@ impl WindowTree {
 /// How far a popover is from its element, in logical pixels.
 const POPOVER_GAP: f64 = 2.0;
 
-/// The surface of an open `.popover(..)`: its content in a bubble, placed
-/// on the side its element prefers. The host makes it again from each new
-/// view, before the window tree has that view.
-pub(crate) fn popover_surface(popover: &Popover) -> Surface {
-    let ground = Ground::Panel { toward: popover.arrow.then(|| facing(popover.placement)) };
+/// The same for one that leaves the keyboard alone, clear of the ring
+/// around its element, and how far inside the element's start it begins.
+const NOTE_GAP: f64 = 6.0;
+const NOTE_INSET: f64 = 6.0;
+
+/// The surface of an open `.popover(..)` of an element that reads in
+/// `direction`: its content in a bubble, placed on the side its element
+/// prefers. The host makes it again from each new view, before the window
+/// tree has that view.
+pub(crate) fn popover_surface(popover: &Popover, direction: Direction) -> Surface {
     let edge = popover.placement;
+    let toward = popover.arrow.then(|| facing(edge));
+    let ground = Ground::Panel { toward, edge: popover.edge };
+    let (anchor_edge, gravity, offset) = match (popover.grab, edge, direction) {
+        (false, Edge::Bottom, Direction::LeftToRight) => {
+            (Edge::BottomLeft, Edge::BottomRight, (NOTE_INSET, 0.0))
+        }
+        (false, Edge::Bottom, Direction::RightToLeft) => {
+            (Edge::BottomRight, Edge::BottomLeft, (-NOTE_INSET, 0.0))
+        }
+        _ => (edge, edge, (0.0, 0.0)),
+    };
     // The content stays as the method built it while its pointer does, so
     // the surface is laid out again only when the method gave another.
-    let version = Rc::as_ptr(&popover.content) as usize as u64
-        ^ (u64::from(popover.arrow) << 63)
-        ^ ((edge as u64) << 56);
+    let mut version = DefaultHasher::new();
+    let shown = (popover.arrow, popover.edge, popover.grab, anchor_edge as u8);
+    (Rc::as_ptr(&popover.content), shown).hash(&mut version);
     Surface {
         content: bubble(ground, Rc::clone(&popover.content)),
-        version,
+        version: version.finish(),
         kind: SurfaceKind::Popup {
             anchor: None,
-            anchor_edge: edge,
-            gravity: edge,
-            offset: (0.0, 0.0),
-            grab: true,
+            anchor_edge,
+            gravity,
+            offset,
+            grab: popover.grab,
             pointer: true,
         },
     }

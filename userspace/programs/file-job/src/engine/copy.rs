@@ -167,7 +167,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn copy_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
         let Some((into, to)) = self.target(item)? else { return Ok(()) };
-        if goes_into_itself(item, &facts) {
+        let beside_itself = item.free && item.to.as_ref() == Some(&item.path);
+        if goes_into_itself(item, &facts) && !beside_itself {
             self.leave(&item.path, item.to.as_deref(), Why::IntoItself);
             return Ok(());
         }

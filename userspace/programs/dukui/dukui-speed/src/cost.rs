@@ -12,9 +12,16 @@
 //! lower count. In the virtual machine that counts instructions the clock
 //! jumps while nothing runs, and the wait costs no time.
 //!
-//! Two numbers come of it. The first is the apps with the window server.
-//! The second is the whole machine without this program, so that work moved
-//! to the kernel or to another service is still seen. Which threads ran
+//! The desktop is never done: its clock changes each minute, and each minute
+//! it looks at the battery. So a row that has one is read a whole number of
+//! minutes apart, at a moment with nothing near it, and both readings have
+//! the same work of the minutes between them.
+//!
+//! Two numbers come of it, and a third for a row that has the desktop. The
+//! first is the apps with the window server and the desktop. The second is
+//! the whole machine without this program, so that work moved to the kernel
+//! or to another service is still seen. The third is the desktop's part of
+//! the first. Which threads ran
 //! explains a number and is never held to one: a thread that ended is in
 //! its process's time and no longer on the list.
 
@@ -30,6 +37,17 @@ const AFTER: Duration = Duration::from_secs(35);
 /// The end of that wait, in which nothing of a row may run any more.
 const STILL: Duration = Duration::from_secs(1);
 
+/// A desktop does the same work in each.
+const MINUTE: Duration = Duration::from_mins(1);
+
+/// How long before and after a reading the desktop has nothing to do: a
+/// minute of its timers is not one to the millisecond.
+const NEAR: Duration = Duration::from_secs(3);
+
+/// How often a moment with nothing near it is looked for. The desktop wakes
+/// by few timers, which cannot fill a minute.
+const LOOKS: u32 = 20;
+
 /// How long this program sleeps before a reading, so that what it did
 /// before is in its own time.
 const LULL: Duration = Duration::from_millis(5);
@@ -37,10 +55,14 @@ const LULL: Duration = Duration::from_millis(5);
 /// The CPU time of the machine and of the programs of a row at one moment.
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
+    /// When it was, for a row that has the desktop.
+    at: Option<Instant>,
     machine: Duration,
     itself: Duration,
-    /// The apps and the window server.
+    /// The apps, the window server and the desktop.
     window: Duration,
+    /// The desktop alone, for a row that has one.
+    desktop: Option<Duration>,
     /// How often their threads went to sleep.
     sleeps: u64,
     threads: BTreeMap<u32, Thread>,
@@ -60,11 +82,13 @@ pub struct Ran {
 /// What passed between two readings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Passed {
-    /// The CPU time of the apps and the window server.
+    /// The CPU time of the apps, the window server and the desktop.
     pub window: Duration,
+    /// The desktop's part of it, where it ran at both readings.
+    pub desktop: Option<Duration>,
     /// The CPU time of the whole machine, without this program.
     pub machine: Duration,
-    /// How often the threads of the apps and the window server were woken.
+    /// How often the threads of all three were woken.
     pub wakes: u64,
     /// Each thread of theirs that ran and is still there, the one that ran
     /// the most first.
@@ -74,9 +98,23 @@ pub struct Passed {
     pub others: Vec<Ran>,
 }
 
+impl Passed {
+    /// What passed more than in `other`, as long a time without what this
+    /// one had.
+    pub fn beyond(&self, other: &Passed) -> Passed {
+        let desktop = self.desktop.zip(other.desktop);
+        Passed {
+            window: self.window.saturating_sub(other.window),
+            desktop: desktop.map(|(this, other)| this.saturating_sub(other)),
+            machine: self.machine.saturating_sub(other.machine),
+            ..Passed::default()
+        }
+    }
+}
+
 impl Reading {
-    /// The times now, of the apps open on `stage`, its window server and
-    /// the machine.
+    /// The times now, of the apps open on `stage`, its window server, its
+    /// desktop and the machine.
     ///
     /// # Errors
     ///
@@ -84,17 +122,23 @@ impl Reading {
     pub fn take(stage: &Stage) -> Result<Reading, String> {
         std::thread::sleep(LULL);
         let itself = std::process::id();
+        let desktop = stage.shell().map(|shell| shell.process);
         let mut reading = Reading {
+            at: desktop.map(|_| Instant::now()),
             machine: machine::busy()?,
             itself: machine::status(itself)?.cpu,
             others: machine::processes()?,
             ..Reading::default()
         };
         reading.others.remove(&itself);
-        for process in stage.apps().into_iter().chain(stage.window_server().iter().copied()) {
+        let servers = stage.window_server().iter().copied().chain(desktop);
+        for process in stage.apps().into_iter().chain(servers) {
             reading.others.remove(&process);
             let status = machine::status(process)?;
             reading.window += status.cpu;
+            if desktop == Some(process) {
+                reading.desktop = Some(status.cpu);
+            }
             reading.sleeps += status.sleeps;
             let threads = machine::threads(process)?;
             reading.threads.extend(threads.into_iter().map(|thread| (thread.number, thread)));
@@ -120,6 +164,7 @@ impl Reading {
         let machine = self.machine.saturating_sub(before.machine);
         Passed {
             window: self.window.saturating_sub(before.window),
+            desktop: self.desktop.zip(before.desktop).map(|(now, then)| now.saturating_sub(then)),
             machine: machine.saturating_sub(self.itself.saturating_sub(before.itself)),
             wakes: self.sleeps.saturating_sub(before.sleeps),
             threads: ran(threads),
@@ -142,6 +187,9 @@ fn ran(all: impl Iterator<Item = Ran>) -> Vec<Ran> {
 /// When the apps or the window server still ran in the last second, or one
 /// of them has ended.
 pub fn settled(stage: &Stage) -> Result<Reading, String> {
+    if stage.shell().is_some() {
+        return quiet(stage);
+    }
     std::thread::sleep(AFTER.saturating_sub(STILL));
     let near = Reading::take(stage)?;
     std::thread::sleep(STILL);
@@ -149,7 +197,55 @@ pub fn settled(stage: &Stage) -> Result<Reading, String> {
     still(&end.since(&near)).map(|()| end)
 }
 
-/// Whether nothing of the apps and the window server ran in `passed`.
+/// As [`settled`], after the steps that began at the reading `before`, as
+/// which a row with the desktop is read.
+///
+/// # Errors
+///
+/// As [`settled`].
+pub fn settled_since(stage: &Stage, before: &Reading) -> Result<Reading, String> {
+    let Some(began) = before.at.filter(|_| stage.shell().is_some()) else {
+        return settled(stage);
+    };
+    let at = began + minutes(began.elapsed() + AFTER);
+    std::thread::sleep(at.saturating_duration_since(Instant::now()).saturating_sub(NEAR));
+    let (end, near) = between(stage, at)?;
+    still(&near).map(|()| end)
+}
+
+/// The least number of whole minutes that `span` fits in.
+fn minutes(span: Duration) -> Duration {
+    let whole = span.as_nanos().div_ceil(MINUTE.as_nanos());
+    MINUTE * u32::try_from(whole).unwrap_or(u32::MAX)
+}
+
+/// A first reading with the desktop, once it and the rest are done and at a
+/// moment with nothing near it.
+fn quiet(stage: &Stage) -> Result<Reading, String> {
+    std::thread::sleep(AFTER.saturating_sub(NEAR));
+    let mut why = String::new();
+    for _ in 0..LOOKS {
+        let (reading, near) = between(stage, Instant::now() + NEAR)?;
+        match still(&near) {
+            Ok(()) => return Ok(reading),
+            Err(ran) => why = ran,
+        }
+    }
+    Err(why)
+}
+
+/// The reading at the moment `at`, which is [`NEAR`] from now, and what
+/// passed from now until as long after it.
+fn between(stage: &Stage, at: Instant) -> Result<(Reading, Passed), String> {
+    let first = Reading::take(stage)?;
+    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+    let reading = Reading::take(stage)?;
+    std::thread::sleep(NEAR);
+    Ok((reading, Reading::take(stage)?.since(&first)))
+}
+
+/// Whether nothing of the apps, the window server and the desktop ran in
+/// `passed`.
 fn still(passed: &Passed) -> Result<(), String> {
     if passed.wakes == 0 && passed.window.is_zero() {
         return Ok(());
@@ -210,7 +306,7 @@ mod tests {
             window: ms(window),
             sleeps,
             threads: threads.collect(),
-            others: BTreeMap::new(),
+            ..Reading::default()
         }
     }
 
@@ -243,6 +339,30 @@ mod tests {
         let after = others(&[(1, "spark", 5), (2, "logd", 7), (3, "timed", 9), (4, "logturn", 3)]);
         let named = [of("timed", 8, 0), of("logturn", 3, 0), of("logd", 2, 0)];
         assert_eq!(after.since(&before).others, named);
+    }
+
+    #[test]
+    fn the_desktops_part_is_told_where_it_ran_at_both_readings() {
+        let of = |desktop| Reading { desktop, ..Reading::default() };
+        assert_eq!(of(Some(ms(9))).since(&of(Some(ms(4)))).desktop, Some(ms(5)));
+        assert_eq!(of(Some(ms(9))).since(&of(None)).desktop, None);
+    }
+
+    #[test]
+    fn what_passed_beyond_another_is_never_less_than_nothing() {
+        let of = |window, desktop| Passed {
+            window: ms(window),
+            desktop: Some(ms(desktop)),
+            machine: ms(window + 1),
+            ..Passed::default()
+        };
+        assert_eq!(of(9, 1).beyond(&of(4, 3)), Passed { machine: ms(5), ..of(5, 0) });
+    }
+
+    #[test]
+    fn readings_with_the_desktop_are_whole_minutes_apart() {
+        let of = |seconds| minutes(Duration::from_secs(seconds)).as_secs();
+        assert_eq!([1, 59, 60, 61, 125].map(of), [60, 60, 60, 120, 180]);
     }
 
     #[test]

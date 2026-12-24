@@ -350,20 +350,23 @@ impl AnyWidget for WordsWidget {
         let width = room.max.width.is_finite().then_some(room.max.width);
         let scale = cx.scale();
         let first = cx.shaper().layout(&self.string, &self.kind.style, &options, width, scale);
-        let one_line = first.lines().len() <= 1;
+        // Only the text's own ends break its lines: it is as wide as the
+        // widest of them, and not as the room, which text that was wrapped
+        // takes.
+        let unwrapped = first.lines().len() <= self.string.split('\n').count();
         let own = (first.size().width * scale).ceil() / scale;
         let boxed = own.max(room.min.width);
-        // A line that fits is laid out again at the width of the box it is
-        // drawn in, which aligns it in that box; one at the left of any box
-        // is there already.
+        // Lines that fit are laid out again at the width of the box they are
+        // drawn in, which aligns them in that box; those at the left of any
+        // box are there already.
         let left = options.align == TextAlign::Start && options.direction == Direction::LeftToRight;
-        let laid = if one_line && !left && (width.is_some() || boxed > own) {
+        let laid = if unwrapped && !left && (width.is_some() || boxed > own) {
             cx.shaper().layout(&self.string, &self.kind.style, &options, Some(boxed), scale)
         } else {
             first
         };
         let size = match width {
-            Some(width) if !one_line => Size::new(width, laid.size().height),
+            Some(width) if !unwrapped => Size::new(width, laid.size().height),
             _ => laid.size(),
         };
         self.laid = Some(laid);

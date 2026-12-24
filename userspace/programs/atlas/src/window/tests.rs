@@ -6,7 +6,7 @@
 //! a test plays one, so that nothing here changes a file.
 
 use std::time::{Duration, Instant};
-use std::{fs, thread};
+use std::{fs, iter, thread};
 
 use dukui::access::Role;
 use dukui::prelude::*;
@@ -18,6 +18,9 @@ use crate::common::Common;
 use crate::kept::Kept;
 use crate::pane::Left;
 use crate::scratch::{PATIENCE, Played, Scratch};
+
+mod free_room;
+mod order;
 
 /// A home with a few folders and files.
 fn home() -> Scratch {
@@ -50,6 +53,16 @@ fn atlas_of(common: Common, at: Where) -> TestApp {
 
 fn title(app: &mut TestApp) -> String {
     app.window(0).title().replace(['\u{2068}', '\u{2069}'], "")
+}
+
+/// Runs `app` until `is_there`, which takes its own time.
+fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp) -> bool) {
+    let begun = Instant::now();
+    while !is_there(app) {
+        assert!(begun.elapsed() < PATIENCE, "{what}");
+        thread::sleep(Duration::from_millis(10));
+        app.settle();
+    }
 }
 
 /// Whether the row `name` of the column `column` is chosen.
@@ -230,7 +243,7 @@ mod as_administrator {
             }
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Administrator(home.path("documents/letters")));
         app.settle();
         app.expect(Role::Row, "secret");
@@ -323,7 +336,7 @@ mod gone {
             })],
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(format!("{letters}/old")));
         app.settle();
         app.expect(Role::Row, "1999.txt");
@@ -377,16 +390,28 @@ mod two_folders {
     }
 
     #[test]
-    fn a_narrow_list_keeps_the_size_and_lets_the_kind_go() {
+    fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");
-        app.resize(440, 480);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Size");
-        app.expect_none(Role::ColumnHeader, "Kind");
-        app.resize(1280, 760);
-        app.settle();
-        app.expect(Role::ColumnHeader, "Kind");
+        app.expect(Role::Row, "anna.txt");
+        for (width, shown) in [
+            // One of two folders side by side.
+            (480, &["Changed", "Size"][..]),
+            // The largest text on a small screen.
+            (360, &[]),
+            (1280, &["Changed", "Kind", "Size"]),
+        ] {
+            app.resize(width, 480);
+            app.settle();
+            app.expect(Role::ColumnHeader, "Name");
+            for column in ["Changed", "Kind", "Size"] {
+                if shown.contains(&column) {
+                    app.expect(Role::ColumnHeader, column);
+                } else {
+                    app.expect_none(Role::ColumnHeader, column);
+                }
+            }
+        }
     }
 }
 
@@ -419,7 +444,7 @@ mod dropping {
             Ask::Do(_) => vec![done(None, Vec::new())],
             _ => Vec::new(),
         });
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path(at)));
         // Room for two rows of the largest icons.
         app.resize(1400, 1200);
@@ -484,11 +509,61 @@ mod by_the_keys {
         vec![done(Some(1), vec![made])]
     }
 
+    /// An app whose address, opened by keys, holds `documents/wrok` and says
+    /// that it leads nowhere.
+    fn wrongly_typed(home: &Scratch) -> TestApp {
+        let mut app = atlas_of(home.common(), Where::Folder(home.path("music")));
+        app.press("ctrl+l");
+        app.type_text("~/documents/wrok");
+        app.press("Enter");
+        app.settle();
+        let said = app.announcements().pop().unwrap().text;
+        let near = "There is no “wrok” in Documents. Did you mean “work”? The Tab key leads to it.";
+        assert_eq!(said, near);
+        app
+    }
+
+    #[test]
+    fn a_path_is_typed_anew_over_one_that_leads_nowhere() {
+        let home = home();
+        let mut app = wrongly_typed(&home);
+        app.press("ctrl+l");
+        app.type_text("~/documents/work");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+    }
+
+    #[test]
+    fn a_path_that_leads_nowhere_stays_to_be_mended() {
+        let home = home();
+        let mut app = wrongly_typed(&home);
+        assert_eq!(app.focused().unwrap().value(), "~/documents/wrok");
+        for _ in 0..3 {
+            app.press("Backspace");
+        }
+        app.type_text("ork");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+    }
+
+    #[test]
+    fn a_name_that_is_near_the_one_typed_is_a_link_to_its_folder() {
+        let home = home();
+        let mut app = wrongly_typed(&home);
+        app.press("Tab");
+        app.press("Enter");
+        app.settle();
+        assert_eq!(title(&mut app), "work");
+        app.expect_none(Role::Button, "Did you mean work?");
+    }
+
     #[test]
     fn a_folder_is_gone_to_and_one_is_made_there_and_named() {
         let home = home();
         let docd = Played::new(&home, makes);
-        let common = home.common().with_docd(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
         let mut app = atlas_of(common, Where::Folder(home.path("music")));
         app.press("ctrl+l");
         app.type_text("~/documents/work");
@@ -518,5 +593,24 @@ mod by_the_keys {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn files_are_deleted_for_good_by_keys_and_never_by_enter_alone() {
+        let home = home();
+        let docd = Played::new(&home, |_| vec![done(Some(1), Vec::new())]);
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("documents/letters")));
+        app.press("ctrl+a");
+        app.press("shift+Delete");
+        assert_eq!(app.focused().unwrap().text(), "Keep them");
+        app.press("Enter");
+        app.expect_none(Role::Button, "Keep them");
+        let is_delete = |ask: Ask| matches!(ask, Ask::Do(Work { act: Act::Delete, .. }));
+        assert!(!iter::from_fn(|| docd.asked_yet()).any(is_delete));
+        app.press("shift+Delete");
+        app.press("Tab");
+        app.press("Enter");
+        while !is_delete(docd.asked()) {}
     }
 }

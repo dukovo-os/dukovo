@@ -10,7 +10,7 @@ use file_kit::list::News;
 
 use crate::commands::{AtlasCommand, OnList, Said};
 use crate::listed::{ListId, Listed};
-use crate::pane::{Left, Pane, PaneId};
+use crate::pane::{Left, Pane, PaneId, Sight};
 use crate::window::Atlas;
 
 impl Atlas {
@@ -61,6 +61,8 @@ impl Atlas {
     }
 
     fn hear(&mut self, id: PaneId, list: ListId, news: News, cx: &mut Cx<Atlas>) {
+        // Whoever wrote to the folder took or gave room on its drive.
+        self.common.get().drives().ask_room();
         let docd = self.common.get().docd().clone();
         let Some(pane) = self.pane_mut(id) else { return };
         let is_read = pane.hear(list, news, cx);
@@ -81,7 +83,7 @@ impl Atlas {
         let Some(pane) = self.pane(id).filter(|pane| pane.list() != list) else { return };
         let Some(column) = pane.listed(list) else { return };
         let (to, chosen) = (column.place().clone(), column.chosen.keys().to_vec());
-        self.go(id, to, Left { chosen, last: None }, cx);
+        self.go(id, to, Left { chosen, sight: None }, cx);
     }
 
     /// Goes `onward` into the folder that is chosen in the pane `id`, whose
@@ -96,7 +98,7 @@ impl Atlas {
         if onward {
             chosen.extend(column.keys().first().cloned());
         }
-        let last = chosen.first().cloned();
-        self.go(id, column.place().clone(), Left { chosen, last }, cx);
+        let sight = chosen.first().cloned().map(Sight::Anywhere);
+        self.go(id, column.place().clone(), Left { chosen, sight }, cx);
     }
 }

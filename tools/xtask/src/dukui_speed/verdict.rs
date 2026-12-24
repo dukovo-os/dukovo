@@ -76,7 +76,8 @@ pub fn report(said: &Said, qemu: &str, budgets: &Budgets, main: Option<&Budgets>
     let _ = writeln!(
         out,
         "Counted by QEMU {qemu}: user and kernel instructions of a step, the same on any \
-         machine. `window` is the app and the window server, `machine` the whole machine.\n"
+         machine. `window` is the app and the window server, with the desktop where a row \
+         has one, whose part `desktop` is; `machine` is the whole machine.\n"
     );
     let _ = writeln!(out, "| Row | Number | Counted | Budget | Change | |");
     let _ = writeln!(out, "| --- | --- | ---: | ---: | ---: | --- |");

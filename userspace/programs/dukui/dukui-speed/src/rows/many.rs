@@ -5,17 +5,16 @@
 //! person's scheme changes, and ten counters of which seven are minimized.
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use dukui_speed::{CLOCKS, COUNTERS};
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 use super::{Pace, Play, Row, Step, Way, count, rest};
 use crate::frames::Spread;
 use crate::machine;
 use crate::report::{Amount, Report};
+use crate::settings::Settings;
 use crate::stage::{Program, Stage};
 
 /// How long apps that opened are left before they are measured at rest.
@@ -27,8 +26,9 @@ const THEMED: usize = 5;
 /// The counters of the ten that are minimized.
 const MINIMIZED: usize = 7;
 
-/// How long after a switch each app has drawn its window anew.
-const SWITCHED: Duration = Duration::from_millis(500);
+/// How long after a switch each app has drawn its window anew. As with
+/// [`Pace::slow`], the switches come at every moment of a refresh.
+const SWITCHED: Duration = Duration::from_millis(503);
 
 /// The switches before those that are timed.
 const FIRST_SWITCHES: u32 = 2;
@@ -55,7 +55,7 @@ pub(super) const ROWS: &[Row] = &[
 ];
 
 /// Opens the counter `number`, from 0, and waits until it shows.
-fn open_counter(stage: &mut Stage, number: usize) -> Result<u32, String> {
+pub(super) fn open_counter(stage: &mut Stage, number: usize) -> Result<u32, String> {
     let program = Program { file: "speed-counter", app_id: COUNTERS[number] };
     let window = stage.open(program, &[&format!("-{}", number + 1)])?;
     stage.find(window, "button", "Increment")?;
@@ -95,78 +95,24 @@ fn clocks(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
     Ok(())
 }
 
-/// The person's settings file of windowd's, which says the scheme while a
-/// row switches it, and is as it was once this is dropped.
-struct Look {
-    file: PathBuf,
-    before: Option<Vec<u8>>,
-    /// What the file says, but for the scheme.
-    settings: Map<String, Value>,
-    desktop: u32,
-}
-
-impl Look {
-    fn new(stage: &Stage) -> Result<Look, String> {
-        let home = std::env::var_os("HOME").ok_or("there is no HOME for windowd.json")?;
-        let folder = PathBuf::from(home).join(".config");
-        fs::create_dir_all(&folder).map_err(|why| format!("{}: {why}", folder.display()))?;
-        let file = folder.join("windowd.json");
-        let before = match fs::read(&file) {
-            Ok(before) => Some(before),
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
-            Err(why) => return Err(format!("{}: {why}", file.display())),
-        };
-        let settings = match &before {
-            Some(before) => serde_json::from_slice(before)
-                .map_err(|why| format!("{}: {why}", file.display()))?,
-            None => Map::new(),
-        };
-        Ok(Look { file, before, settings, desktop: stage.desktop()? })
-    }
-
-    /// Switches to the light scheme at an even `number`, else to the dark one.
-    fn switch(&self, number: u32) -> Result<(), String> {
-        let theme = if number.is_multiple_of(2) { "light" } else { "dark" };
-        let mut settings = self.settings.clone();
-        settings.insert("look".to_owned(), json!({ "theme": theme }));
-        fs::write(&self.file, Value::Object(settings).to_string())
-            .map_err(|why| format!("{}: {why}", self.file.display()))?;
-        self.reload()
-    }
-
-    /// Has windowd read its settings again (SIGUSR1, windowd(1)).
-    fn reload(&self) -> Result<(), String> {
-        let desktop = sysapi::Pid::try_from(self.desktop).map_err(|why| why.to_string())?;
-        sysapi::process::kill(desktop, libc::SIGUSR1).map_err(|why| format!("windowd: {why}"))
-    }
-}
-
-impl Drop for Look {
-    fn drop(&mut self) {
-        let restored = match &self.before {
-            Some(before) => fs::write(&self.file, before),
-            None => fs::remove_file(&self.file),
-        };
-        // A row that switched nothing made no file. There is nothing else to
-        // try if the person's file cannot be put back.
-        if restored.is_ok() {
-            let _ = self.reload();
-        }
-    }
+/// The scheme of the switch `number`: light at an even one, else dark.
+fn switch(settings: &Settings, number: u32) -> Result<(), String> {
+    let theme = if number.is_multiple_of(2) { "light" } else { "dark" };
+    settings.set("look", json!({ "theme": theme }))
 }
 
 fn theme(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     for number in 0..THEMED {
         open_counter(stage, number)?;
     }
-    let look = Look::new(stage)?;
+    let settings = Settings::new(stage.server()?)?;
     if way == Way::Counted {
-        let step: Step = Box::new(move |_, number| look.switch(number));
+        let step: Step = Box::new(move |_, number| switch(&settings, number));
         return count(stage, Pace::new(20, SWITCHED), step, report);
     }
     let mut times = Vec::new();
     for number in 0..FIRST_SWITCHES + TIMED_SWITCHES {
-        let took = switch_time(stage, &look, number)?;
+        let took = switch_time(stage, &settings, number)?;
         if number >= FIRST_SWITCHES {
             times.push(took);
         }
@@ -177,12 +123,12 @@ fn theme(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String>
 
 /// From a switch of the scheme until the last of the apps shows a frame
 /// after it.
-fn switch_time(stage: &Stage, look: &Look, number: u32) -> Result<Duration, String> {
+fn switch_time(stage: &Stage, settings: &Settings, number: u32) -> Result<Duration, String> {
     for listener in stage.frames() {
         listener.take()?;
     }
     let began = sysapi::time::monotonic_ns();
-    look.switch(number)?;
+    switch(settings, number)?;
     std::thread::sleep(SWITCHED);
     let mut last = began;
     for listener in stage.frames() {

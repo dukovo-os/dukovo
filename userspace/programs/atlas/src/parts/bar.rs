@@ -19,8 +19,8 @@ use crate::window::Atlas;
 const PICTURES: [Does; 5] = [Does::Cut, Does::Copy, Does::Paste, Does::Rename, Does::Trash];
 
 /// The command bar for what is chosen. With no room for the sidebar it has
-/// a menu of the places.
-pub fn bar(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
+/// a menu of the places, and where the `details_fit` a button for them.
+pub fn bar(atlas: &Atlas, sidebar_is_away: bool, details_fit: bool) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
     let chosen = pane.chosen_items();
@@ -34,11 +34,14 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
         .flatten()
         .map(|does| entry(&Part::Line(around.line(does)), &about).icon_only());
     let pictures: Vec<_> = pictures.collect();
-    let details = Line { icon: Some("details-pane"), ..around.line(Does::Details) };
+    let details = details_fit.then(|| {
+        let line = Line { icon: Some("details-pane"), ..around.line(Does::Details) };
+        entry(&Part::Line(line), &about).icon_only()
+    });
     let rule = (!pictures.is_empty()).then(separator);
     command_bar![places, lines, rule, pictures]
         .at_end(views(&around).icon("view-list-details").icon_only())
-        .at_end(entry(&Part::Line(details), &about).icon_only())
+        .at_end(details)
         .at_end(help(&around).icon("help-browser").icon_only())
         .into_element()
 }

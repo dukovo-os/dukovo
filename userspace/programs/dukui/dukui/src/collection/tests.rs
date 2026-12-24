@@ -64,6 +64,8 @@ enum Note {
     Seen(Visible<u32>),
     NearEnd,
     Reveal(u32),
+    /// Scrolls so that the note is the first in view.
+    First(u32),
     Focus,
     SelectAll,
     /// Adds the note after the last.
@@ -91,6 +93,7 @@ impl Commands for Note {
             Note::Seen(_) => "note.seen",
             Note::NearEnd => "note.near-end",
             Note::Reveal(_) => "note.reveal",
+            Note::First(_) => "note.first",
             Note::Focus => "note.focus",
             Note::SelectAll => "note.select-all",
             Note::Add => "note.add",
@@ -312,6 +315,7 @@ impl Component for Notes {
             Note::Seen(visible) => HELD.with_borrow_mut(|held| held.seen.push(visible)),
             Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
             Note::Reveal(id) => cx.reveal("notes", id),
+            Note::First(id) => cx.scroll_to_row("notes", id),
             Note::Focus => cx.focus("notes"),
             Note::SelectAll => self.selection.select_all(),
             Note::Other(count) => self.ids = (1_001..=1_000 + count).collect(),
@@ -571,6 +575,33 @@ fn cx_reveal_scrolls_the_list_to_the_row_it_names() {
     app.run(Note::Reveal(5));
     app.expect(Role::ListItem, "Note 5");
     app.expect_none(Role::ListItem, "Note 700");
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_row_first_in_view_or_as_near_as_the_end_allows() {
+    let mut app = showing(1_000, Options::default());
+    let list = app.find(Role::List, "Notes").place().expect("the list shows");
+    let top = |app: &mut TestApp, id: u32| {
+        app.run(Note::First(id));
+        app.find(Role::ListItem, &format!("Note {id}")).place().expect("the row shows")[1] - list[1]
+    };
+    let inset = top(&mut app, 1);
+    assert_eq!(top(&mut app, 700), inset, "from above it");
+    assert_eq!(top(&mut app, 300), inset, "from below it");
+    // One in sight already moves up too, which a reveal would leave.
+    assert_eq!(top(&mut app, 303), inset);
+    assert!(top(&mut app, 999) > inset, "the list ends before");
+    let last = app.find(Role::ListItem, "Note 1000").place().expect("the last row shows");
+    assert_eq!(last[1] + last[3], list[1] + list[3] - inset);
+}
+
+#[test]
+fn cx_scroll_to_row_has_the_row_right_under_its_section_s_pinned_header() {
+    let mut app = showing(1_000, Options { sections: true, ..Options::default() });
+    app.run(Note::First(705));
+    let row = app.find(Role::ListItem, "Note 705").place().expect("the row shows");
+    let header = app.find(Role::Heading, "Group 70").place().expect("its header shows");
+    assert_eq!(row[1], header[1] + header[3]);
 }
 
 #[test]
@@ -1008,6 +1039,21 @@ fn the_arrows_start_from_a_selection_the_app_set() {
 }
 
 #[test]
+fn the_ring_the_reader_and_enter_are_on_what_the_app_selects() {
+    let mut app = showing(100, Options { button: true, ..Options::default() });
+    app.press("Tab");
+    app.run(Note::Pick(3));
+    assert_eq!(app.focused().unwrap().text(), "Note 3");
+    app.press("Enter");
+    assert_eq!(held().opened, [3]);
+    // Also where it selects while the person is elsewhere.
+    app.press("Tab");
+    app.run(Note::Pick(5));
+    app.press("Shift+Tab");
+    assert_eq!(app.focused().unwrap().text(), "Note 5");
+}
+
+#[test]
 fn a_press_on_a_selection_narrows_to_the_item_pressed_when_the_items_move() {
     let mut app = showing(10, Options::default());
     app.click(Role::ListItem, "Note 3");
@@ -1320,6 +1366,39 @@ fn what_an_empty_list_shows_is_keyed_as_its_rows_are() {
     app.expect(Role::Label, "Nothing here");
     let said = crate::log::take();
     assert!(!said.iter().any(|line| line.contains("have no keys")), "{said:?}");
+}
+
+/// A list with a page for no items, under a line of text.
+struct Below(Emptied);
+
+impl Component for Below {
+    type Command = Many;
+
+    fn view(&self) -> Element<Many> {
+        let page = crate::status_page("folder", Text::verbatim("Nothing here"));
+        let items = list(
+            |below: &Below| Keys::from(below.0.items.clone()),
+            |_: &Below, item: &u32| text(format!("Item {item}")),
+        );
+        let items = items.empty(page).accessible_name(Text::verbatim("Items"));
+        col![text(Text::verbatim("Above")), items]
+    }
+
+    fn run(&mut self, _: Many, _: &mut Cx<Below>) {
+        self.0.items.clear();
+    }
+}
+
+#[test]
+fn an_empty_list_has_the_room_its_rows_had() {
+    let mut app = TestApp::showing(Below(Emptied { items: vec![1, 2] }));
+    app.resize(400, 300);
+    let with_rows = app.find(Role::List, "Items").place().expect("the list shows");
+    app.run(Many::Touch);
+    let empty = app.find(Role::List, "Items").place().expect("the empty list shows");
+    assert_eq!(empty, with_rows);
+    let page = app.find(Role::Heading, "Nothing here").place().expect("its page shows");
+    assert!(page[1] > empty[1] && page[3] > 0, "{page:?} within {empty:?}");
 }
 
 /// Two notes that both read "Untitled".

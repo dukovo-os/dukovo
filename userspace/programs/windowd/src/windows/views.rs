@@ -248,9 +248,6 @@ impl Windows {
     /// others.
     fn front_to_back(&self, screen: &str) -> Vec<&Framed> {
         let mut order: Vec<&Framed> = self.stacked().collect();
-        if self.views.none() {
-            return order;
-        }
         let slides = &self.views.slides;
         let cleared = self.views.cleared.windows().rev().filter_map(|window| self.framed(window));
         let shown = |framed: &Framed| self.space.element_location(&framed.window).is_some();
@@ -293,8 +290,26 @@ impl Windows {
         self.over_among(screen, self.stacked())
     }
 
+    /// What the screen named `screen` shows while every window is in its own
+    /// place: with nearly every frame.
+    fn stack_at_rest(&self, screen: &str) -> Stack<'_> {
+        let at_rest = self.stacked().map(|framed| Placed {
+            framed,
+            pose: Pose::whole(framed.frame()),
+            moves: false,
+            plate: false,
+            private: false,
+        });
+        let mut over: Vec<Placed<'_>> = at_rest.collect();
+        let under = over.split_off(self.over_panels(screen));
+        Stack { over, before: None, peeked: Vec::new(), outlines: None, under }
+    }
+
     /// What the screen named `screen` shows of the windows.
     pub fn stack_on(&self, screen: &str) -> Stack<'_> {
+        if self.views.none() {
+            return self.stack_at_rest(screen);
+        }
         let (views, screens) = (&self.views, self.screens());
         let viewed = views.scenes.lives(screen);
         // The view may be this screen's, or that of the window's own screen
@@ -543,6 +558,10 @@ impl Windows {
             framed.iter().find(|framed| framed.window == *window).map(|framed| framed.minimized)
         };
         let turned = self.views.cleared.settle(minimized, self.still);
+        // This is asked with every turn of a desktop that has none.
+        if self.views.none() {
+            return turned;
+        }
         self.end_views_of_gone();
         self.end_peeks_at_gone();
         let zooms = self.zooms();
@@ -569,11 +588,7 @@ impl Windows {
     /// no frame of it would end that, and another view ends only on screens
     /// that are there.
     fn end_views_of_gone(&mut self) {
-        let views = &self.views;
-        if views.none() {
-            return;
-        }
-        let there = self.screens();
+        let (views, there) = (&self.views, self.screens());
         let seen = views.scenes.screens().chain(views.outlines.screens());
         let seen = seen.chain(views.slides.screens()).chain(views.before.keys());
         let gone = seen.filter(|screen| area_of(&there, screen).is_none());
@@ -646,11 +661,9 @@ impl Windows {
         let mut before = core::mem::take(&mut self.views.before);
         before.retain(|screen, _| self.left_of_before(screen).is_some_and(|left| left > 0.0));
         self.views.before = before;
-        for (screen, _) in self.screens() {
-            if !self.views.runs_on(&screen) {
-                self.views.beats.rests(&screen);
-            }
-        }
+        let mut beats = core::mem::take(&mut self.views.beats);
+        beats.rest_but(|screen| self.views.runs_on(screen));
+        self.views.beats = beats;
         if self.views.plates {
             self.write_plates();
         }

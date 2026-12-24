@@ -341,12 +341,12 @@ impl WindowHost {
         self.send(app, &found);
     }
 
-    /// Has each list `cx.reveal` named scroll to the row it named, at its
-    /// next layout.
+    /// Has each list that `cx.reveal` or `cx.scroll_to_row` named scroll to
+    /// the row it named, at its next layout.
     pub(super) fn reveal_rows<P: Platform>(&mut self, app: &mut Common<P>) {
         let asks = app.runtime.take_reveal_asks(self.root);
         let Some(view) = self.view.clone() else { return };
-        for (instance, list, key) in asks {
+        for (instance, list, (key, to_top)) in asks {
             let Some(path) = named_path(&view, self.root, instance, &list, &mut Vec::new()) else {
                 log::debug(format_args!("cx.reveal({list:?}, {key:?}) names nothing shown"));
                 continue;
@@ -355,7 +355,7 @@ impl WindowHost {
                 log::debug(format_args!("cx.reveal({list:?}, {key:?}) names no list"));
                 continue;
             };
-            widget.reveal_key(key);
+            widget.reveal_key(key, to_top);
             self.tree.relayout_at(&path);
         }
     }
