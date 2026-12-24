@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# search(1) and the index behind it (ADR 1230) for the lab account, which
+# asks over SSH: docd(8) starts findd(8) at the first question. What the
+# index takes and leaves out, and that no app sees it, is the boot test's:
+# atlas-find.
+about = "search finds the lab account's files by name and by what is inside: findd takes the whole home into its index; a file written after that is found by both within seconds and gone from the answers once it is deleted; a folder that is in no index is looked through, and search says so (ADR 1230)"
+time = "10m"
+
+[[step]]
+run = "sh -c 'rm -rf ~/lab-find /tmp/lab-find && mkdir -p ~/lab-find /tmp/lab-find && echo the zeppelin lands at noon > ~/lab-find/before.txt && echo made'"
+expect = "made"
+[[step]]
+run = "sh -c 'for i in $(seq 240); do search --status | grep -q ^Everything && break; sleep 1; done; search --status'"
+expect = ["Everything is in the index", "In it: /users/lab"]
+[[step]]
+run = "ps -C findd -o user=,comm="
+expect = ["lab", "findd"]
+[[step]]
+run = "search zeppelin"
+expect = "/users/lab/lab-find/before.txt"
+
+[[step]]
+run = "sh -c 'echo a dirigible is one too > ~/lab-find/quokka-afterward.txt && sleep 10 && search quokka && search dirigible'"
+expect = "/users/lab/lab-find/quokka-afterward.txt"
+[[step]]
+run = "sh -c 'rm ~/lab-find/quokka-afterward.txt && sleep 3; search --names quokka; echo status $?'"
+expect = "status 1"
+
+[[step]]
+run = "sh -c 'echo 1 > /tmp/lab-find/quokka.txt && search --in /tmp/lab-find quokka 2>&1'"
+expect = ["/tmp/lab-find/quokka.txt", "is not in the index"]
+[[step]]
+run = "sh -c 'rm -rf ~/lab-find /tmp/lab-find && echo cleared'"
+expect = "cleared"

@@ -195,6 +195,8 @@ static const char *const ELSEWHERE[][2] = {
 		{"docd", "the atlas-files boot test's: a person's file service, which authd starts when a program of theirs first asks it, and which nobody starts by hand"},
 		{"trash", "the atlas-files boot test's: it asks docd, whose one Trash and one undo it shares with Atlas"},
 		{"file-job", "the atlas-files boot test's: one piece of work on files, which docd starts and tells what to do"},
+		{"findd", "the atlas-find boot test's: it keeps the index of a person's files, which docd starts and nobody starts by hand"},
+		{"search", "the atlas-find boot test's: it asks findd for a person's files, which root has no home and no findd for"},
 		{"desktopd", "the desktop-start boot test's: the desktop itself, which the window server of a graphical session starts and no one else"},
 		{"actionsd", "the dukui-actions boot test's service: it answers AI clients, one for each desktop session"},
 		{"tune", "the tune boot test's service and command: it sets the kernel's settings through a capability only that service holds"},

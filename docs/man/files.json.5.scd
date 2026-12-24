@@ -5,7 +5,7 @@ files.json(5) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-files.json - how files are shown, the Trash, and drives for everyone
+files.json - how files are shown and found, the Trash, and drives for everyone
 
 # SYNOPSIS
 
@@ -15,8 +15,8 @@ _~/.config/files.json_
 
 # DESCRIPTION
 
-How Atlas and the desktop show files, how long the Trash keeps them, and
-which drives everyone may use is set in these two files: the system's, for
+How Atlas and the desktop show files, which files are found, how long the Trash
+keeps them, and which drives everyone may use is set in these two files: the system's, for
 everyone who uses the machine, and then the person's own, which is laid over
 it key by key, as *desktop.json*(5) is. A key the person's file does not have
 keeps what the system's says, and a key neither has is as built. Neither file
@@ -49,12 +49,20 @@ Each is one JSON object, which has no comments:
   },
   "trash": {
     "days": 30
+  },
+  "search": {
+    "files": true,
+    "inside": true,
+    "battery": true,
+    "add": ["/shared/plans"],
+    "skip": ["/users/ada/documents/old"],
+    "remember": false
   }
 }
 ```
 
 The example has each key of the person's with the value it has as built, but
-for the lists of *sidebar*, which are empty then.
+for the lists of *sidebar* and *search*, which are empty then.
 
 Which view a folder has of its own, and which folders were opened last, are
 no settings. Atlas keeps them in _~/.local/state/files/_.
@@ -147,6 +155,38 @@ Each list has 256 entries at the most, and each path 4096 bytes.
 	After how many days in the Trash a file is deleted for good: a whole
 	number from 1 to 3650, or *"never"*. *30* as built.
 
+# FINDING FILES
+
+*findd*(8) goes by these. What is in the index in any case, and what never is,
+is said there.
+
+*search.files*
+	Whether there is an index of the person's files. Without one, folders
+	are looked through at each question, by name. *true* as built.
+
+*search.inside*
+	Whether the words inside files are in the index, and not only their
+	names. *true* as built.
+
+*search.battery*
+	Whether files are read for it while a battery runs down that is at 40
+	percent or more. Below that none are read. *true* as built.
+
+*search.add*
+	Folders beside the home that are in the index too, such as one in
+	_/shared_: a list of whole paths. No folder in _/volumes_, _/network_
+	or _/phones_ is.
+
+*search.skip*
+	Folders that are left out, with all that is in them: a list of whole
+	paths.
+
+*search.remember*
+	Whether Atlas offers what was looked for before. *false* as built, and
+	then it keeps none of it.
+
+Each list has 256 entries at the most.
+
 # DRIVES
 
 *drives.everyone*
@@ -206,4 +246,5 @@ _~/.local/state/files/folders.json_
 
 # SEE ALSO
 
-*desktop*(1), *desktop.json*(5), *volumed*(8), *authd*(8), *blkid*(8)
+*desktop*(1), *desktop.json*(5), *findd*(8), *volumed*(8), *authd*(8),
+*blkid*(8)

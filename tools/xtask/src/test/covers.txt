@@ -67,6 +67,8 @@ atlas-files userspace/programs/systools/src/authd/file_service/
 atlas-files userspace/programs/desktopd/src/files.rs userspace/programs/desktopd/src/files/
 atlas-files userspace/launchers/atlas.toml userspace/templates/
 atlas-files userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
+atlas-find userspace/programs/findd/ userspace/programs/finding/ userspace/programs/docd/src/finder.rs
+atlas-find userspace/programs/systools/src/search.rs userspace/programs/settings-file/src/files.rs
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/
@@ -1507,6 +1509,7 @@ smep kernel/arch/
 snapshots kernel/fs/btrfs/ kernel/radix/src/user/files.rs ports/mlibc/ ports/uutils-coreutils/
 snapshots userspace/defaults/snap.toml userspace/defaults/spark/services/snap.toml userspace/spark/
 snapshots userspace/programs/systools/src/snap.rs userspace/programs/systools/src/snap/
+snapshots userspace/programs/file-versions/ userspace/programs/sysapi/src/subvolume.rs
 snapshots userspace/programs/systools/src/subvolume.rs userspace/programs/systools/src/bundles.rs
 sockets kernel/net/ userspace/sockets/
 spark userspace/hello/

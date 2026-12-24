@@ -823,13 +823,18 @@ at their first session: in a folder of root's, so that no program of theirs
 can sit in docd's place, and of mode 0600, so that nobody else connects. It
 waits on the socket itself, starts docd as the person at the first
 connection, in their own domain and in no session, and hands it the socket.
+Beside it is the socket *find*, at which *findd*(8) finds files for them: docd
+gets it too and starts findd. In _/system/state/files_ each person has a folder
+of their own, mode 0700, for what these services can make again, such as the
+index of their files. authd makes it at their sign-in and takes it away with
+the account.
 When docd ends, the next connection starts it again; one that ends within 10
 seconds of its start rests first, for a second, and longer each time in a
 row, up to 30.
 
 docd connects to authd and says one line of JSON in each *files* request:
 
-- *"serve"*: it is there. *ok* comes with the socket to listen on, and the
+- *"serve"*: it is there. *ok* comes with the sockets to listen on, and the
   connection stays open for authd's word that it is to end.
 - *{"running": ...}*: what it does, how many files and how long yet, or
   *null*. authd passes it on to *sessiond*(8) for a person with no other
@@ -2276,8 +2281,11 @@ _/system/live/authd/socket_
 
 _/system/live/authd/files/_*uid*
 	The folder of a person's file service (FILE SERVICES), root's: the
-	socket *files*, theirs, mode 0600, and *docd*, the number of its
-	process.
+	sockets *files* and *find*, theirs, mode 0600, and *docd*, the number
+	of its process.
+
+_/system/state/files/_*uid*
+	What the person's file services can make again, theirs, mode 0700.
 
 _/system/live/disk/drives.json_
 	The drives that *volumed*(8) lists, which authd reads (DRIVES).

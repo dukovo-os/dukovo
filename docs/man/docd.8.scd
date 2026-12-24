@@ -29,6 +29,9 @@ one asked for first goes first; another begins at once all the same and is
 paused after a second, so that a small job never waits for a large one. 32
 run at once at the most.
 
+docd starts *findd*(8) too, which finds files for the person's programs, and
+starts it again when it ended.
+
 # UNDO
 
 docd keeps the last 100 acts while the person is signed in. An undo takes back
@@ -68,4 +71,4 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*file-job*(8), *files.json*(5), *authd*(8), *timed*(8)
+*file-job*(8), *findd*(8), *files.json*(5), *authd*(8), *timed*(8)
