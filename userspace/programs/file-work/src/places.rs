@@ -107,7 +107,7 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
         | Act::Undo
         | Act::Look => None,
         Act::Rename => keeper(&item.path, home).filter(|&keeper| keeper != Keeper::HomeFolder),
-        Act::Rights(_) => keeper_in(&item.path, home),
+        Act::Rights(_) | Act::Point(_) => keeper_in(&item.path, home),
         Act::Move | Act::Trash | Act::PutBack | Act::Delete => keeper(&item.path, home),
     };
     away.or_else(|| {

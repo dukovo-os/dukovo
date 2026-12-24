@@ -2,18 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A table's header cells: a column's title and its sort mark, which sort
-//! the table when pressed, move the column when dragged and resize it when
-//! dragged by their end edge (section 13.2 of the design). A double press
-//! on that edge makes the column as wide as what it holds.
+//! the table when pressed and resize the column when dragged by their end
+//! edge (section 13.2 of the design).
 //!
-//! A cell that does something is a stop of the keyboard: Enter or Space
-//! sorts by its column as a click does, and with Shift as a Shift-click
-//! does; Shift with an arrow resizes the column and Alt with an arrow moves
-//! it. The reader gets the cell as a column header that says how the table
-//! is sorted by it.
-//!
-//! What a press became is in [`Held`]: when a header sorts though it was
-//! dragged, or does not follow the pointer, read `HeaderWidget::held`.
+//! A cell that sorts is a stop of the keyboard: Enter or Space sorts by its
+//! column as a click does, and with Shift as a Shift-click does. The
+//! reader gets the cell as a column header that says how the table is
+//! sorted by it.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -27,11 +22,10 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use crate::access::{self, Action, Role};
-use crate::controls::look::{self, LookState};
-use crate::controls::text;
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::controls::{look, text};
+use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::format;
-use crate::layout::{Align, Point, Rect, Size, Space};
+use crate::layout::{Point, Rect, Size, Space};
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
@@ -40,30 +34,16 @@ use crate::widget::{
 };
 use crate::window_tree::env::Direction;
 
-use super::menu;
-use super::shared::{Dragged, Mark, Shared};
+use super::shared::{Mark, Shared};
 
 /// How wide the strip at a header's end edge is, which resizes the column
 /// when pressed, in logical pixels.
 const GRIP: f64 = 5.0;
 
-/// How far a press moves before it drags the header, in logical pixels.
-const DRAG_START: f64 = 4.0;
-
-/// The longest between two presses on an edge that fit the column, in
-/// microseconds.
-const DOUBLE_PRESS: u64 = 500_000;
-
-/// How much an arrow with Shift held resizes a column, in logical pixels.
-const RESIZE_STEP: f64 = 8.0;
-
 /// The room of a sort mark's arrow, and from it to the key's place, in
 /// logical pixels.
 const ARROW: Size = Size::new(9.0, 6.0);
 const TO_PLACE: f64 = 2.0;
-
-/// The room from a title to its sort mark, in logical pixels.
-const TO_MARK: f64 = 4.0;
 
 /// How far `x`, measured from the cell's left edge, is from its start
 /// edge, which is the right one where text runs from right to left.
@@ -82,19 +62,6 @@ pub(super) struct HeaderKind {
     sortable: bool,
 }
 
-/// What the primary button holds of a header.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Held {
-    /// The end edge, this far from the pointer, so that it stays under the
-    /// pointer.
-    Edge { inside: f64 },
-    /// The title, pressed at `x` and with Shift held or not: a release
-    /// sorts.
-    Title { x: f64, extend: bool },
-    /// The header, dragged from where it was pressed at `x`.
-    Header { x: f64 },
-}
-
 impl HeaderKind {
     /// The header of the column `column`, with the title as its child.
     pub(super) fn element<C>(shared: &Rc<Shared>, column: usize) -> Element<C> {
@@ -105,9 +72,7 @@ impl HeaderKind {
             sortable: shared.sortable(column),
         };
         let title = text(shared.columns[column].title.clone()).single_line().into_element();
-        let header = Element::new(Kind::Widget(Rc::new(kind)), vec![title], false);
-        // The key keeps the focus on the column as it moves.
-        menu::offered(header, shared, column).key(column)
+        Element::new(Kind::Widget(Rc::new(kind)), vec![title], false)
     }
 }
 
@@ -123,16 +88,14 @@ impl ElementKind for HeaderKind {
             mark: self.mark,
             place: None,
             mark_at: 0.0,
-            natural: 0.0,
             sortable: self.sortable,
-            hovered: false,
-            held: None,
-            edge_pressed: None,
+            resizing: None,
+            pressed: None,
         })
     }
 }
 
-pub(super) struct HeaderWidget {
+struct HeaderWidget {
     shared: Rc<Shared>,
     column: usize,
     mark: Option<Mark>,
@@ -140,36 +103,20 @@ pub(super) struct HeaderWidget {
     place: Option<Arc<Laid>>,
     /// Where the sort mark is, from the cell's start edge.
     mark_at: f64,
-    /// How wide the cell would have to be to show all of the title.
-    natural: f64,
     sortable: bool,
-    hovered: bool,
-    held: Option<Held>,
-    /// When the end edge was last pressed, until a second press.
-    edge_pressed: Option<u64>,
+    /// While the end edge is held: how far the pointer was inside it when
+    /// it was pressed, so the edge stays under the pointer.
+    resizing: Option<f64>,
+    /// Whether the cell was pressed to sort, and with Shift held.
+    pressed: Option<bool>,
 }
 
 impl HeaderWidget {
-    /// The column, as its place among those declared.
-    pub(super) fn column(&self) -> usize {
-        self.column
-    }
-
-    /// How wide the cell would have to be to show all of the title.
-    pub(super) fn natural(&self) -> f64 {
-        self.natural
-    }
-
-    /// Whether a press on the title or a key does something.
-    fn acts(&self) -> bool {
-        self.sortable || self.shared.moves()
-    }
-
     fn mark_width(&self) -> f64 {
         ARROW.width + self.place.as_ref().map_or(0.0, |place| TO_PLACE + place.size().width)
     }
 
-    /// Paints the sort mark right after the title: an arrow that points the way
+    /// Paints the sort mark at the cell's end: an arrow that points the way
     /// the column grows, up for the smallest first, and the key's place.
     /// The screen reader hears both in the cell's description.
     fn paint_mark(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, mark: Mark) {
@@ -205,157 +152,72 @@ impl HeaderWidget {
         }
     }
 
-    /// Sends the command of a change of the columns' layout, or has the
-    /// table laid out again when it keeps the layout itself.
-    fn changed(cx: &mut EventCx<'_>, act: Option<Act>) -> Handled {
-        if let Some(act) = act {
-            cx.send(act);
+    /// Takes the pointer's moves and its release for the edge held at
+    /// `inside` pixels from the pointer. The column's start edge stays
+    /// where it is as the column changes, so its width is the pointer's
+    /// distance from the start edge and the way it was inside the end.
+    fn resized(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent, inside: f64) -> Handled {
+        match pointer.phase() {
+            PointerPhase::Move => {
+                let from_start = from_start(pointer.position().x, cx.size().width, cx.direction());
+                if let Some(act) = self.shared.resize(self.column, from_start + inside) {
+                    cx.send(act);
+                }
+                cx.relayout();
+            }
+            PointerPhase::Up => self.resizing = None,
+            _ => {}
         }
-        cx.relayout();
         Handled::Yes
     }
 
     fn pointed(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) -> Handled {
-        let x = from_start(pointer.position().x, cx.size().width, cx.direction());
-        let to_end = cx.size().width - x;
-        let hovered = !matches!(pointer.phase(), PointerPhase::Leave | PointerPhase::Cancel);
-        if self.acts() && hovered != self.hovered {
-            self.hovered = hovered;
-            cx.repaint();
+        if pointer.phase() == PointerPhase::Cancel {
+            // The release never comes, so nothing stays held.
+            self.resizing = None;
+            self.pressed = None;
+            return Handled::Yes;
         }
+        if let Some(inside) = self.resizing {
+            return self.resized(cx, pointer, inside);
+        }
+        let at = pointer.position();
+        let to_end = cx.size().width - from_start(at.x, cx.size().width, cx.direction());
+        let on_edge = to_end <= GRIP;
         match pointer.phase() {
-            PointerPhase::Cancel => {
-                // The release never comes, so nothing stays held.
-                self.let_go(cx);
-                Handled::Yes
-            }
             PointerPhase::Down if pointer.button() == Some(PointerButton::Primary) => {
-                if to_end <= GRIP {
-                    return self.edge_down(cx, pointer.time(), to_end);
+                if on_edge {
+                    self.resizing = Some(to_end);
+                    return Handled::Yes;
                 }
-                if !self.acts() {
+                if !self.sortable {
                     return Handled::No;
                 }
-                self.held = Some(Held::Title { x, extend: pointer.modifiers().shift });
+                self.pressed = Some(pointer.modifiers().shift);
                 Handled::Yes
             }
-            PointerPhase::Move => self.moved(cx, x, to_end),
+            PointerPhase::Move => {
+                if on_edge {
+                    cx.set_cursor(CursorShape::ColumnResize);
+                }
+                Handled::No
+            }
             PointerPhase::Up => {
-                let inside =
-                    Rect::new(Point::new(0.0, 0.0), cx.size()).contains(pointer.position());
-                self.released(cx, inside)
+                let inside = Rect::new(Point::new(0.0, 0.0), cx.size()).contains(at);
+                match self.pressed.take() {
+                    Some(extend) if inside => self.sort(cx, extend),
+                    Some(_) => Handled::Yes,
+                    None => Handled::No,
+                }
             }
             _ => Handled::No,
         }
     }
 
-    /// Takes a press on the end edge at `time`: the second of two fits the
-    /// column to what it holds.
-    fn edge_down(&mut self, cx: &mut EventCx<'_>, time: u64, inside: f64) -> Handled {
-        let again = self.edge_pressed.is_some_and(|last| time.saturating_sub(last) <= DOUBLE_PRESS);
-        if again {
-            self.edge_pressed = None;
-            return Self::changed(cx, self.shared.fit_column(self.column));
-        }
-        self.edge_pressed = Some(time);
-        self.held = Some(Held::Edge { inside });
-        Handled::Yes
-    }
-
-    /// Takes a move of the pointer to `x` from the start edge, `to_end`
-    /// from the end edge.
-    fn moved(&mut self, cx: &mut EventCx<'_>, x: f64, to_end: f64) -> Handled {
-        match self.held {
-            // The column's start edge stays where it is as the column
-            // changes, so its width is the pointer's distance from it and
-            // the way it was inside the end.
-            Some(Held::Edge { inside }) => {
-                // A drag of the edge is no press to pair with the next.
-                self.edge_pressed = None;
-                Self::changed(cx, self.shared.resize(self.column, x + inside))
-            }
-            Some(Held::Title { x: from, .. }) => {
-                if self.shared.moves() && (x - from).abs() >= DRAG_START {
-                    self.held = Some(Held::Header { x: from });
-                    self.drag_to(cx, x - from);
-                }
-                Handled::Yes
-            }
-            Some(Held::Header { x: from }) => {
-                self.drag_to(cx, x - from);
-                Handled::Yes
-            }
-            None => {
-                if to_end <= GRIP {
-                    cx.set_cursor(CursorShape::ColumnResize);
-                }
-                Handled::No
-            }
-        }
-    }
-
-    fn drag_to(&self, cx: &mut EventCx<'_>, by: f64) {
-        self.shared.set_dragged(Some(Dragged { column: self.column, by }));
-        cx.repaint();
-    }
-
-    fn released(&mut self, cx: &mut EventCx<'_>, inside: bool) -> Handled {
-        match self.held.take() {
-            Some(Held::Title { extend, .. }) if inside => self.sort(cx, extend),
-            Some(Held::Header { .. }) => {
-                let act = self.shared.dragged().and_then(|to| self.shared.drop_header(to));
-                self.let_go(cx);
-                if let Some(act) = act {
-                    cx.send(act);
-                }
-                Handled::Yes
-            }
-            Some(Held::Edge { .. } | Held::Title { .. }) => Handled::Yes,
-            None => Handled::No,
-        }
-    }
-
-    /// Holds nothing any more.
-    fn let_go(&mut self, cx: &mut EventCx<'_>) {
-        self.held = None;
-        if self.shared.dragged().is_some() {
-            self.shared.set_dragged(None);
-            cx.repaint();
-        }
-    }
-
-    fn keyed(&mut self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
-        let modifiers = key.modifiers();
-        let to_end = match (key.key(), cx.direction()) {
-            (Key::Named(Named::Enter | Named::Space), _) if self.sortable => {
-                // A held key sorts once, as a click does.
-                return match key.phase() {
-                    KeyPhase::Down => self.sort(cx, modifiers.shift),
-                    _ => Handled::No,
-                };
-            }
-            (Key::Named(Named::Escape), _) if self.held.is_some() => {
-                self.let_go(cx);
-                return Handled::Yes;
-            }
-            (Key::Named(Named::Right), Direction::LeftToRight)
-            | (Key::Named(Named::Left), Direction::RightToLeft) => true,
-            (Key::Named(Named::Left | Named::Right), _) => false,
-            _ => return Handled::No,
-        };
-        if key.phase() == KeyPhase::Up || modifiers.control {
-            return Handled::No;
-        }
-        match (modifiers.shift, modifiers.alt) {
-            (true, false) => {
-                let step = if to_end { RESIZE_STEP } else { -RESIZE_STEP };
-                Self::changed(cx, self.shared.resize(self.column, cx.size().width + step))
-            }
-            (false, true) if self.shared.moves() => {
-                if let Some(act) = self.shared.step_header(self.column, to_end) {
-                    cx.send(act);
-                }
-                Handled::Yes
+    fn keyed(&self, cx: &mut EventCx<'_>, key: &KeyEvent) -> Handled {
+        match key.key() {
+            Key::Named(Named::Enter | Named::Space) if self.sortable => {
+                self.sort(cx, key.modifiers().shift)
             }
             _ => Handled::No,
         }
@@ -366,13 +228,7 @@ impl AnyWidget for HeaderWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<HeaderKind>() else { return };
-        if !Rc::ptr_eq(&self.shared, &kind.shared) {
-            // A header the person drags stays in hand through a new view.
-            if matches!(self.held, Some(Held::Header { .. })) {
-                kind.shared.set_dragged(self.shared.dragged());
-            }
-            self.shared = Rc::clone(&kind.shared);
-        }
+        self.shared = Rc::clone(&kind.shared);
         if kind.mark != self.mark || kind.sortable != self.sortable || kind.column != self.column {
             self.mark = kind.mark;
             self.sortable = kind.sortable;
@@ -392,45 +248,40 @@ impl AnyWidget for HeaderWidget {
             let digits = cx.env().text(&format::number(place));
             cx.line(&digits, &TextStyle::caption(), None)
         });
-        let marked = if self.mark.is_some() { self.mark_width() + TO_MARK } else { 0.0 };
-        let inner = (width - 2.0 * padding - marked).max(0.0);
-        let title = cx.measure(0, loose(inner));
-        let own = if title.width < inner {
-            title.width
-        } else {
-            cx.measure(0, loose(f64::INFINITY)).width
-        };
-        self.natural = own.ceil() + marked + 2.0 * padding;
-        let start = match self.shared.columns[self.column].align {
-            Align::End => width - padding - marked - title.width,
-            Align::Center => (width - marked - title.width) / 2.0,
-            Align::Start | Align::Stretch | Align::Baseline => padding,
-        };
-        self.mark_at = start + title.width + TO_MARK;
+        self.mark_at = (width - padding - self.mark_width()).max(padding);
+        let marked = if self.mark.is_some() { self.mark_width() + padding } else { 0.0 };
+        let title = cx.measure(0, loose(width - 2.0 * padding - marked));
         let height = title.height.max(cx.token_size("control-size.row"));
-        cx.place(0, Point::new(start, ((height - title.height) / 2.0).round()), title);
+        cx.place(0, Point::new(padding, (height - title.height) / 2.0), title);
         room.fit(Size::new(width, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        if self.hovered && self.held.is_none() {
-            let ground = cx.bounds().inset(1.0);
-            cx.item(painter, LookState { hovered: true, ..LookState::default() }, ground);
-        }
         cx.paint_children(painter);
+        let bounds = cx.bounds();
+        let end = match cx.direction() {
+            Direction::LeftToRight => bounds.right() - 1.0,
+            Direction::RightToLeft => bounds.left(),
+        };
+        let edge = Rect::new(
+            Point::new(end, bounds.top() + 4.0),
+            Size::new(1.0, (bounds.height() - 8.0).max(0.0)),
+        );
+        painter.fill(&edge, cx.color(Token::Border));
         if let Some(mark) = self.mark {
             self.paint_mark(cx, painter, mark);
         }
     }
 
     fn focus(&self) -> Focus {
-        if self.acts() { Focus::Stop } else { Focus::None }
+        if self.sortable { Focus::Stop } else { Focus::None }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         match event {
             Event::Pointer(pointer) => self.pointed(cx, pointer),
-            Event::Key(key) => self.keyed(cx, key),
+            // A held key sorts once, as a click does.
+            Event::Key(key) if key.phase() == KeyPhase::Down => self.keyed(cx, key),
             Event::Action(Action::Default) => self.sort(cx, false),
             _ => Handled::No,
         }

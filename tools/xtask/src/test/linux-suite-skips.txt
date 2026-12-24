@@ -19,8 +19,8 @@ fcntl31_64 uses signal-driven I/O: "`fcntl`'s `F_SETSIG` is EINVAL, and `O_ASYNC
 
 pipe2_01 makes a pipe of packets: "`pipe2` with `O_DIRECT` (a pipe of packets)"
 
-renameat201 swaps two names: "`renameat2` with `RENAME_EXCHANGE` or `RENAME_WHITEOUT` is EINVAL"
-renameat202 swaps two names: "`renameat2` with `RENAME_EXCHANGE` or `RENAME_WHITEOUT` is EINVAL"
+renameat201 renames with flags: "`renameat2` with any flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`) is EINVAL"
+renameat202 renames with flags: "`renameat2` with any flag (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`) is EINVAL"
 
 bind04 binds Unix sockets to abstract names: "`AF_UNIX` sockets have no abstract names"
 bind05 binds Unix sockets to names the kernel picks: "`AF_UNIX` sockets have no abstract names"

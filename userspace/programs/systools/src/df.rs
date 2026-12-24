@@ -406,7 +406,6 @@ mod tests {
             kind: "tmpfs".into(),
             read_only: false,
             label: None,
-            owner: None,
         };
         let mounts = vec![m("/"), m("tmp"), m("/tmp/deep")];
         assert_eq!(mount_of(&mounts, Path::new("/tmp/x")).unwrap().source, "tmp");

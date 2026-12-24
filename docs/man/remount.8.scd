@@ -19,8 +19,7 @@ filesystem: to write it (the default), or only to read it, as Linux's
 its label or name under _/volumes_, its path, or its disk or partition.
 
 A volume whose filesystem refuses writes is mounted read-only again, as
-*volumed*(8) mounts it; the kernel's log says why (*dmesg*(1)). A volume
-that is somebody's stays theirs (*volumed*(8), *WHOSE A DRIVE IS*).
+*volumed*(8) mounts it; the kernel's log says why (*dmesg*(1)).
 
 ## Windows' hibernation
 

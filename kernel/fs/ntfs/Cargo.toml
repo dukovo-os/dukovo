@@ -16,9 +16,8 @@ bench = false
 [features]
 # Host memory instead of the kernel's, for tests on the host.
 host = ["radix-vfs/host", "radix-block/host"]
-# Checking volumes, shrinking them and changing their label, for
-# resize-ntfs, the installer (ADR 0312) and drives a person renames (ADR
-# 1223).
+# Checking volumes and shrinking them, for resize-ntfs and the installer
+# (ADR 0312).
 shrink = ["host"]
 
 [dependencies]

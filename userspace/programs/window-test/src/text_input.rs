@@ -110,6 +110,18 @@ impl Client {
         self.sent()
     }
 
+    /// Says that the text cursor is at `at` on the window, with the size
+    /// `size`, and commits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::enable_text_input`].
+    pub fn place_text_cursor(&mut self, at: (i32, i32), size: (i32, i32)) -> Outcome {
+        let object = self.told.text_input.object.as_ref().ok_or("no text input")?;
+        object.set_cursor_rectangle(at.0, at.1, size.0, size.1);
+        self.commit_text_input()
+    }
+
     /// Makes a second text input and enables it, with a commit, for a
     /// field that holds `surrounding`, as a program that breaks the
     /// protocol's rule of one enabled text input does. What it is sent

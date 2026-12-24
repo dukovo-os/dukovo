@@ -26,7 +26,11 @@
 //! is in it, so that none pastes what was there before.
 //!
 //! The clipboard is empty again when the program that copied goes, or
-//! lets go of what it copied with: nothing outlives its program here.
+//! lets go of what it copied with: nothing outlives its program here. What
+//! does is desktopd's to hold: it is told how the last copy is ([`last`])
+//! and copies it again in its program's place
+//! ([`crate::shell_protocol::copies`]). What is marked as a secret is never
+//! desktopd's to read, in its own panels neither.
 //!
 //! What is selected, for the middle button, is a second selection of
 //! its own ([`primary`]), off unless the person turns it on.
@@ -46,6 +50,7 @@
 pub mod control;
 pub mod drag;
 pub mod input;
+pub mod last;
 pub mod primary;
 
 use std::os::fd::{AsFd, OwnedFd};
@@ -68,8 +73,9 @@ use sysapi::time::monotonic_ns;
 use self::drag::Drag;
 use self::input::{Inputs, Refused, say_refused};
 use self::primary::Primary;
-use crate::clients::{Kind, Peer};
+use crate::clients::{Kind, Peer, Serves};
 use crate::shell::Shell;
+use crate::shell_protocol::belongs::Belongs;
 
 /// How many kinds of data one copy has at most: what a program says
 /// beyond them is not kept. Each is sent to every program that is told
@@ -92,7 +98,7 @@ pub fn may_read(by: &Kind, reader: &Kind) -> bool {
 /// What a program did with what it copies with that the protocol has
 /// no place for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Misused {
+pub(crate) enum Misused {
     /// It copied or dragged with it before.
     Twice,
     /// It said which actions a drop may take: it is a drag's.
@@ -107,6 +113,8 @@ pub struct Said(Mutex<Saying>);
 struct Saying {
     /// The kinds of data it has.
     kinds: Vec<String>,
+    /// Whether one of them, kept or not, marks it as a secret.
+    secret: bool,
     /// Whether it copied or dragged with it: it serves once.
     used: bool,
     /// The actions a drop may take, once it said them: it is a drag's.
@@ -128,6 +136,7 @@ impl Said {
     /// `false` when it says so after it copied, which is too late.
     fn has(&self, kind: String) -> bool {
         self.with(|saying| {
+            saying.secret |= last::marks_secret(&kind);
             let room = saying.kinds.len() < KINDS_MAX && kind.len() <= KIND_MOST;
             if room && !saying.kinds.contains(&kind) {
                 saying.kinds.push(kind);
@@ -142,7 +151,7 @@ impl Said {
     }
 
     /// The program copies or drags with it, which it may once.
-    fn used(&self) -> Result<(), Misused> {
+    pub(crate) fn used(&self) -> Result<(), Misused> {
         self.with(|saying| match (saying.used, saying.actions.is_some()) {
             (true, _) => Err(Misused::Twice),
             (false, drags) => {
@@ -173,6 +182,11 @@ impl Source {
     /// The kinds of data its program has.
     fn kinds(&self) -> Vec<String> {
         self.said().map_or_else(Vec::new, Said::kinds)
+    }
+
+    /// Whether its program marked it as a secret.
+    fn secret(&self) -> bool {
+        self.said().is_some_and(|said| said.with(|saying| saying.secret))
     }
 
     /// Its program, while it runs.
@@ -207,12 +221,21 @@ struct Copied {
     source: Source,
     /// What the program that copied is to the desktop.
     by: Kind,
+    /// What desktopd names it by, or none for one that desktopd holds.
+    number: Option<u32>,
+    /// The ID of the launcher of the app that made it, or empty.
+    app: String,
 }
 
 /// The clipboard, and the programs that are told what it holds.
 #[derive(Debug)]
 pub struct Clipboard {
     copied: Option<Copied>,
+    /// The number the last copy got.
+    numbered: u32,
+    /// The number of the last copy, once its program ended and until
+    /// something is copied.
+    ended: Option<u32>,
     /// What the programs are told through while they have the
     /// keyboard.
     devices: Vec<WlDataDevice>,
@@ -240,6 +263,8 @@ impl Clipboard {
         let devices = display.create_global::<Shell, WlDataDeviceManager, ()>(3, ());
         Clipboard {
             copied: None,
+            numbered: 0,
+            ended: None,
             devices: Vec::new(),
             watchers: Vec::new(),
             front: None,
@@ -278,7 +303,9 @@ impl Clipboard {
     /// answers for.
     fn readable_by(&self, program: &Client) -> Option<&Source> {
         let copied = self.copied.as_ref().filter(|copied| copied.source.client().is_some())?;
-        may_read(&copied.by, &Peer::of(program).who.kind).then_some(&copied.source)
+        let peer = Peer::of(program);
+        let kept_from = peer.serves() == Some(Serves::Desktop) && copied.source.secret();
+        (may_read(&copied.by, &peer.who.kind) && !kept_from).then_some(&copied.source)
     }
 
     /// Tells `device`, whose program has the keyboard, what the
@@ -312,11 +339,29 @@ impl Clipboard {
     }
 
     /// The clipboard holds what `source`'s program copied from now on,
-    /// or nothing. The program whose copy it held is told that its
-    /// copy is in it no longer.
-    fn copy(&mut self, source: Option<Source>) {
+    /// or nothing. `app` is the ID of that app's launcher, or empty.
+    fn copy(&mut self, source: Option<Source>, app: String) {
+        self.replace(source, |numbered| {
+            *numbered = numbered.checked_add(1).unwrap_or(1);
+            Some((*numbered, app))
+        });
+    }
+
+    /// The clipboard holds `source` from now on, which `named` gives its
+    /// number and its app unless it is desktopd's. The program whose copy
+    /// it held is told that its copy is in it no longer.
+    fn replace(
+        &mut self,
+        source: Option<Source>,
+        named: impl FnOnce(&mut u32) -> Option<(u32, String)>,
+    ) {
         let by = |source: &Source| Some(Peer::of(&source.client()?).who.kind.clone());
-        let copied = source.and_then(|source| Some(Copied { by: by(&source)?, source }));
+        let copied = source.and_then(|source| {
+            let by = by(&source)?;
+            let (number, app) = named(&mut self.numbered).unzip();
+            Some(Copied { source, by, number, app: app.unwrap_or_default() })
+        });
+        self.ended = None;
         let before = std::mem::replace(&mut self.copied, copied);
         if let Some(before) = before {
             before.source.cancel();
@@ -326,18 +371,18 @@ impl Clipboard {
 
     /// What `source` was is gone, with its program or before it.
     fn gone(&mut self, source: &Source) {
-        if self.copied.as_ref().is_some_and(|copied| copied.source == *source) {
-            self.copied = None;
+        if let Some(copied) = self.copied.take_if(|copied| copied.source == *source) {
+            self.ends(&copied);
             self.tell();
         }
     }
 
-    /// A program that was told of `from` pastes its data of the kind
+    /// `program`, which was told of `from`, pastes its data of the kind
     /// `kind` into `pipe`. If the clipboard holds another copy by now,
-    /// or that copy has no such data, the pipe is closed with nothing
-    /// in it.
-    fn paste(&self, from: &Source, kind: String, pipe: &OwnedFd) {
-        let held = self.copied.as_ref().is_some_and(|copied| copied.source == *from);
+    /// or one that is no longer the program's to read, or that copy has no
+    /// such data, the pipe is closed with nothing in it.
+    fn paste(&self, program: &Client, from: &Source, kind: String, pipe: &OwnedFd) {
+        let held = self.readable_by(program).is_some_and(|source| source == from);
         if held && from.kinds().contains(&kind) {
             from.write(kind, pipe);
         }
@@ -349,6 +394,17 @@ impl Shell {
     fn has_keyboard(&self, program: &Client) -> bool {
         let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
         with.and_then(|surface| surface.client()).is_some_and(|its| its == *program)
+    }
+
+    /// The ID of the launcher that the window with the keyboard belongs to,
+    /// if it is `program`'s and has one, or empty.
+    fn app_with_keyboard(&self, program: &Client) -> String {
+        let with = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
+        let its = with.filter(|surface| surface.client().is_some_and(|its| its == *program));
+        match its.map(|surface| self.belongs(&surface)) {
+            Some(Belongs::Launcher(id)) => id,
+            Some(Belongs::Program { .. }) | None => String::new(),
+        }
     }
 }
 
@@ -493,7 +549,10 @@ impl Dispatch<WlDataDevice, ()> for Shell {
                 // person pastes. It takes the person's input too, by
                 // the serial of an event the program was sent.
                 match shell.refused_for(client, Some(serial)) {
-                    None => shell.clipboard.copy(source.map(Source::Device)),
+                    None => {
+                        let app = shell.app_with_keyboard(client);
+                        shell.clipboard.copy(source.map(Source::Device), app);
+                    }
                     Some(why) => {
                         say_refused(client, "copy", &why);
                         if let Some(source) = source {
@@ -534,7 +593,7 @@ impl Dispatch<WlDataOffer, Source> for Shell {
             // A paste refused is the same to the program as one the
             // clipboard has nothing for: `fd` is closed unwritten.
             Request::Receive { mime_type, fd } => match shell.refused_for(client, None) {
-                None => shell.clipboard.paste(from, mime_type, &fd),
+                None => shell.clipboard.paste(client, from, mime_type, &fd),
                 Some(why) => say_refused(client, "paste", &why),
             },
             Request::Finish => {
@@ -558,6 +617,17 @@ mod tests {
         said.has("a".repeat(KIND_MOST + 1));
         said.has("a".repeat(KIND_MOST));
         assert_eq!(said.kinds(), ["a".repeat(KIND_MOST)]);
+    }
+
+    #[test]
+    fn the_mark_of_a_secret_counts_after_the_most_kinds_that_are_kept() {
+        let said = Said::default();
+        for kind in 0..KINDS_MAX {
+            said.has(format!("text/x-{kind}"));
+        }
+        assert!(!said.with(|saying| saying.secret));
+        said.has(super::last::SECRET_HINT.to_owned());
+        assert!(said.with(|saying| saying.secret));
     }
 
     #[test]

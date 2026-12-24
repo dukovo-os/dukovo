@@ -28,9 +28,6 @@ pub(crate) enum Entry {
 /// A list's entries and where each sits.
 #[derive(Clone, Debug)]
 pub(crate) struct Entries {
-    /// The room above the first entry and below the last, which scrolls
-    /// with them.
-    pad: f64,
     items: Heights,
     /// The sections, if the list has them.
     sections: Option<Sections>,
@@ -55,7 +52,7 @@ struct Sections {
 impl Entries {
     /// `count` items in no sections, each taken to be `estimate` tall.
     pub(crate) fn new(count: usize, estimate: f64) -> Entries {
-        Entries { pad: 0.0, items: Heights::new(count, estimate), sections: None }
+        Entries { items: Heights::new(count, estimate), sections: None }
     }
 
     /// The items fall into sections of `counts` items each, first to last,
@@ -230,21 +227,11 @@ impl Entries {
         }
     }
 
-    /// Leaves `pad` above the first entry and below the last.
-    pub(crate) fn set_pad(&mut self, pad: f64) {
-        self.pad = pad;
-    }
-
     /// The top of entry `entry`, or the bottom of the last for `len()`.
     pub(crate) fn top(&self, entry: usize) -> f64 {
-        self.pad + self.run(entry)
-    }
-
-    /// The height of the entries before `entry` together.
-    fn run(&self, entry: usize) -> f64 {
         let Some(sections) = &self.sections else { return self.items.top(entry) };
         if entry >= self.len() {
-            return self.section_top(sections, sections.folded.len());
+            return self.total();
         }
         let section = sections.before.partition_point(|before| *before <= entry) - 1;
         let into = entry - sections.before[section];
@@ -262,8 +249,7 @@ impl Entries {
     pub(crate) fn next_header_top(&self, entry: usize) -> Option<f64> {
         let sections = self.sections.as_ref()?;
         let section = sections.before.partition_point(|before| *before <= entry).checked_sub(1)?;
-        (section + 1 < sections.folded.len())
-            .then(|| self.pad + self.section_top(sections, section + 1))
+        (section + 1 < sections.folded.len()).then(|| self.section_top(sections, section + 1))
     }
 
     /// The height of entry `entry`.
@@ -276,20 +262,17 @@ impl Entries {
         }
     }
 
-    /// The height of every entry together, and the room around them.
+    /// The height of every entry together.
     pub(crate) fn total(&self) -> f64 {
-        2.0 * self.pad + self.run(self.len())
-    }
-
-    /// Where the last entry ends.
-    pub(crate) fn bottom(&self) -> f64 {
-        self.pad + self.run(self.len())
+        match &self.sections {
+            Some(sections) => self.section_top(sections, sections.folded.len()),
+            None => self.items.total(),
+        }
     }
 
     /// The entry that `y` falls in: the first above the entries, the last
     /// below them.
     pub(crate) fn at(&self, y: f64) -> usize {
-        let y = y - self.pad;
         let Some(sections) = &self.sections else { return self.items.at(y) };
         let count = sections.folded.len();
         if count == 0 {

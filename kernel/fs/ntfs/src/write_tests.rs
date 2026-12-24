@@ -20,7 +20,7 @@ use proptest::prelude::*;
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, DeviceRef};
 use radix_vfs::mem::{self, KArc};
-use radix_vfs::{Access, AccessChange, Error, FileSystem, Kind, NodeRef, Setting, Slice, SliceMut};
+use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Setting, Slice, SliceMut};
 
 use crate::NtfsFs;
 use crate::fs::Options;
@@ -362,79 +362,6 @@ fn a_directory_of_thousands_grows_and_empties() {
         volume.root().remove("many").unwrap();
         check(&volume.image(), sector, &BTreeMap::new());
     }
-}
-
-#[test]
-fn a_rename_that_replaces_nothing_fails_where_a_name_is_there() {
-    let image = Image::mkntfs(16, 512, 4096);
-    let volume = Volume::new_in(512, &image.bytes());
-    let root = volume.root();
-    let dir = root.create("dir", Kind::Directory, DIR).unwrap();
-    let one = make_file(&root, "one.txt", b"one", usize::MAX);
-    make_file(&dir, "two.txt", b"two", usize::MAX);
-    dir.link("one again.txt", &one).unwrap();
-    let to = |name: &str, dir: &NodeRef, new: &str| root.move_entry(name, &**dir, new, false);
-    assert_eq!(to("one.txt", &dir, "two.txt"), Err(Error::Exists));
-    // Any case of the name is the name, and so is another name of the
-    // same file.
-    assert_eq!(to("one.txt", &dir, "TWO.TXT"), Err(Error::Exists));
-    assert_eq!(to("one.txt", &dir, "one again.txt"), Err(Error::Exists));
-    assert_eq!(to("one.txt", &root, "dir"), Err(Error::Exists));
-    assert_eq!(to("dir", &root, "one.txt"), Err(Error::Exists));
-    assert_eq!(to("one.txt", &root, "one.txt"), Err(Error::Exists));
-    assert_eq!(to("none.txt", &root, "other.txt"), Err(Error::NotFound));
-    // Its own name in another case is not in the way.
-    to("one.txt", &root, "ONE.txt").unwrap();
-    to("ONE.txt", &dir, "three.txt").unwrap();
-    drop((one, dir));
-    let expected = [
-        ("dir", Vec::new()),
-        ("dir/one again.txt", b"one".to_vec()),
-        ("dir/three.txt", b"one".to_vec()),
-        ("dir/two.txt", b"two".to_vec()),
-    ];
-    let expected = expected.map(|(path, data)| (String::from(path), data)).into();
-    check(&volume.image(), 512, &expected);
-}
-
-#[test]
-fn a_volume_mounted_for_a_user_is_theirs_alone_and_the_disk_says_nothing_of_it() {
-    let image = Image::mkntfs(16, 512, 4096).bytes();
-    let change = |volume: &Volume| {
-        let root = volume.root();
-        let dir = root.create("dir", Kind::Directory, DIR).unwrap();
-        make_file(&dir, "a file.txt", &pattern(1, 9000), usize::MAX);
-        dir.make_link("link", "a file.txt", FILE).unwrap();
-    };
-    let options = Options { owner: Some(1000), ..Options::default() };
-    let volume = Volume::mount_with(512, &image, options).unwrap();
-    assert_eq!(volume.fs.owner(), Some(1000));
-    change(&volume);
-    let theirs = |mode| Access { owner: 1000, group: 1000, mode };
-    let root = volume.root();
-    let file = walk(&root, "dir/a file.txt").unwrap();
-    for node in [&root, &walk(&root, "dir").unwrap(), &file] {
-        assert_eq!(node.access(), theirs(0o700));
-    }
-    // What `cp -p` asks of a file of theirs is taken; it is not given
-    // away, and has no set-user-ID bit.
-    file.set_access(&AccessChange::chown(Kind::File, Some(1000), Some(1000))).unwrap();
-    file.set_access(&AccessChange { mode: Some(0o644), ..AccessChange::default() }).unwrap();
-    assert_eq!(file.access(), theirs(0o700));
-    let away = AccessChange::chown(Kind::File, Some(0), None);
-    assert_eq!(file.set_access(&away), Err(Error::NotSupported));
-    let set_user = AccessChange { mode: Some(0o4755), ..AccessChange::default() };
-    assert_eq!(file.set_access(&set_user), Err(Error::NotSupported));
-    // With the same clock, the disk is byte for byte the one a mount
-    // without an owner leaves: what is made has its directory's Windows
-    // permissions, and Windows reads it.
-    let plain = Volume::new_in(512, &image);
-    assert_eq!(plain.fs.owner(), None);
-    change(&plain);
-    assert!(plain.image() == volume.image(), "the owner of a mount shows on the disk");
-    // A read-only file loses its write bits and no others.
-    file.set_access(&AccessChange { mode: Some(0o444), ..AccessChange::default() }).unwrap();
-    assert_eq!(file.access(), theirs(0o500));
 }
 
 #[test]

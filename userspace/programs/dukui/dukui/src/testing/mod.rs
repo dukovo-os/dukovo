@@ -153,8 +153,6 @@ mod times;
 #[cfg(test)]
 mod tip_tests;
 #[cfg(test)]
-mod title_bar_tests;
-#[cfg(test)]
 mod touch_tests;
 mod typing;
 #[cfg(test)]

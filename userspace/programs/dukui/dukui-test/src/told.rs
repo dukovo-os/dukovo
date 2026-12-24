@@ -8,6 +8,9 @@
 pub enum Told {
     /// Draw the window in this color, as 0xRRGGBB.
     Color(u32),
+    /// Copy a secret at the next key that the window hears. Only the
+    /// `window` mode copies.
+    Secret,
     /// Say the window's frame timeline. Only the `frames` mode keeps one.
     Timeline,
     /// Close the window and end.
@@ -22,11 +25,13 @@ impl Told {
     /// What is wrong with the line, in words for the test's author.
     pub fn parse(line: &str) -> Result<Told, String> {
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["secret"] => Ok(Told::Secret),
             ["timeline"] => Ok(Told::Timeline),
             ["quit"] => Ok(Told::Quit),
             ["color", rgb] => color(rgb).map(Told::Color),
             _ => Err(format!(
-                "`{line}` is not a line the window takes: `color RRGGBB`, `timeline` or `quit`"
+                "`{line}` is not a line the window takes: `color RRGGBB`, `secret`, `timeline` or \
+                 `quit`"
             )),
         }
     }
@@ -65,6 +70,12 @@ mod tests {
         assert_eq!(Told::parse("quit"), Ok(Told::Quit));
         assert_eq!(Told::parse("  quit  "), Ok(Told::Quit));
         assert!(Told::parse("quit now").is_err());
+    }
+
+    #[test]
+    fn secret_takes_nothing_after_it() {
+        assert_eq!(Told::parse("secret"), Ok(Told::Secret));
+        assert!(Told::parse("secret word").is_err());
     }
 
     #[test]

@@ -3,19 +3,23 @@
 
 //! How the desktop's panels look: the grounds they are drawn on
 //! ([`ground`]), what is pressed on them ([`plate`]), and the white words
-//! that lie on the taskbar and on a panel's frame ([`words`]). [`strokes`] gives a panel its own keys
+//! that lie on the taskbar and on a panel's frame ([`words`]). [`toned`]
+//! shows what is on the taskbar light or dark, and [`strokes`] gives a panel its own keys
 //! before the search field takes them.
 //!
 //! The grounds are in the window color the person chose. The taskbar is
 //! glass: a tint over the blurred picture that the window server draws
-//! behind it, and solid when they reduce transparency. A panel that opens
+//! behind it, as clear as they chose, and solid when they reduce
+//! transparency. A panel that opens
 //! over the windows is always solid, as the menus are. In high contrast both
 //! are black with a white line, as the frames of the windows are.
 
 mod ground;
 mod marks;
 mod plate;
+mod spot;
 mod strokes;
+mod toned;
 mod words;
 
 use dukui::layout::{Point, Rect};
@@ -24,7 +28,9 @@ use dukui::style::{Color, Gradient};
 pub use ground::{Ground, ground};
 pub use marks::{arrow, cross};
 pub use plate::{AppFace, Face, Plate, mark, plate};
+pub use spot::{Asked, Place, asked, spot};
 pub use strokes::{Stroke, strokes};
+pub use toned::{Under, toned};
 pub use words::{Words, heading, link, small_heading, words};
 
 /// White that lets all but `share` of what is under it through.

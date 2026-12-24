@@ -42,6 +42,8 @@ The time and date are at the top left, the people in the middle, the
 accessibility menu at the bottom left, the power button at the bottom
 right. The screen takes the look of _/system/settings/windowd.json_
 (*windowd.json*(5)): the theme's scheme, its color, intensity and size.
+A theme that is *"by-time"* there is the light one or the dark one by the
+file's hours, and changes within a minute of them.
 
 There is a tile for each person's account, from the list *authd* gives
 (*tiles*), the person who signed in at the screen last first. A person
@@ -220,16 +222,6 @@ Disk in Disk Manager 2 hours ago. This may be its request.* Without an
 answer in time the prompt shows without it, and a prompt that shows does
 not change.
 
-Work with files that needs an administrator is allowed here (ADR 1222). The
-prompt has the words that *authd*(8) made from the plan of the work: what is
-done, with which files, where, and what else it means.
-
-What opens a drive that BitLocker locked is typed here too (ADR 1223): its
-password, or its recovery key of 48 digits, which stands as groups of dots.
-The prompt goes from one to the other when the drive takes both, says which
-group of the recovery key is mistyped before it is sent, and has a box, *Keep
-it in my keyring*, while the person's keyring is open.
-
 # SIGNING OUT
 
 Sign out on the secure screen, or *session sign-out*, sends the window
@@ -241,16 +233,6 @@ sessiond shows the tiles. *session end* _N_ and the end of an account
 send *sign-out forced*, after which the session ends whatever is open.
 A window that holds unsaved work makes the window server show its
 sign-out sheet, say *sign-out held*, and wait for the person (ADR 1129).
-
-While a job of the person's file service still copies, moves or deletes, and
-the session is their last, whose end would stop it, sessiond asks first, over
-the dimmed session and before the window server hears of the sign-out (ADR
-1222). It says what is not finished, *Copying 214 files is not finished*, and
-how long it takes yet, and offers three answers: to stop the work and sign out,
-to stay, or to sign out when the work is done. With the last the person works
-on, or locks the screens and leaves. Shutting down and restarting from a session
-ask the same. *session end* and the end of an account do not ask. When *authd*
-is started again meanwhile, nobody is signed out for work that ended unseen.
 
 # THE POWER BUTTON
 
@@ -295,7 +277,13 @@ The button at the bottom left opens a menu of five switches: Screen
 reader, Magnifier, High contrast, Larger text and Sticky keys. They are
 kept for the sign-in screens in _/system/state/sessiond/access_. The
 screen reader speaks sessiond's screens with the same library and speech
-service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on. The
+service as the desktop's (ADR 0881) and Super+Ctrl+S turns it on.
+sessiond has *consoled* start and stop that service, *readerd*(8), with the
+switch (*reader on*, *reader off* on the connection of its loan), so that a
+person hears the screen on a computer whose *reader.toml*(5) has the reader
+off. No password is asked. In a session the person turns it on or off by a
+request to sessiond (*reader*, THE SOCKET), which this menu's switch then
+follows, and it stays as it is until someone at the screen changes it. The
 magnifier shows the screen twice as large around the focus. What is on
 at sign-in is told to the new session's window server (*access* _ID_
 *on*|*off*) for its first start, and the person's own settings take
@@ -527,10 +515,21 @@ From the window server:
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
-	which it starts with *screen-program*. *terminal* runs an app's program
+	which it starts with *screen-program*. _TASK_ is one word too, or two
+	with a slash between them, for a page of Settings and the row on it
+	that is meant: *added-by-you/backup-photos*. *terminal* runs an app's program
 	in a terminal's window, and *administrator*, for the system's own
 	alone, runs one through *elevate*(8). The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
+
+*run* _SERIAL_ *window*|*terminal* *person*|*administrator*
+	The person started a command of their own on the desktop: one they
+	typed, or a launcher they made (*launchers*(5)). The command comes with
+	the line, as a descriptor of a memory file that is sealed against every
+	change and holds the folder it starts in and its words. sessiond checks
+	the seals and the bounds, and has *authd*(8) start it (*screen-run*).
+	The answer is *started* or *not-started*, as for *launch*. At most 16
+	commands wait at once, and one whose descriptor is missing is refused.
 
 *ai-actions* _SERIAL_ [_NAME_]
 	What do the account's managers allow AI clients, or, with _NAME_,
@@ -623,6 +622,11 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	level bounds. The answer is _PERCENT_ _NAME_ _TYPE_, or *no this
 	machine has no backlight Dukovo can set*.
 
+*reader*, *reader on*|*off*
+	Root, or a program in the session in front. Says whether the screen
+	reader is on, or turns it on or off as the switch of the sign-in
+	screen does. The answer is *on* or *off*.
+
 *settings*
 	Root. sessiond reads _session.toml_ again: *show-people* and
 	*auto-sign-in* wait for its next start, and the rest counts at once.
@@ -663,17 +667,6 @@ the session ends and the sign-in says SES-102.
 _/system/live/sessiond/booted_
 	Made by the first start of sessiond after a boot, to tell a later
 	start from it (*THE AUTOMATIC SIGN-IN*).
-
-_/system/live/sessiond/front_
-	Who is at the screen, for the services that act for that person, as
-	*volumed*(8) gives them the drives they plug in (ADR 1223): the number
-	of the account of the session the person works in, on a line, or
-	nothing while there is none or it is locked. A dark screen, the secure
-	screen, a prompt and a text console leave it as it is. sessiond makes
-	the file beside itself, _front.new_, and renames it into place, only
-	when who is there changes; it is empty when sessiond starts and when it
-	is asked to end. Everyone may read it. A service watches the folder
-	(*inotify*(7)) and waits for nothing else.
 
 _/system/settings/session.toml_
 	The machine's settings (*session.toml*(5)).

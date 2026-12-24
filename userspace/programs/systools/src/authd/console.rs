@@ -1651,7 +1651,6 @@ impl Authd {
         let groups =
             accounts::other_groups(&user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
         let domain = self.people.of(&user);
-        self.open_file_service(&user);
         let workers = [&calls, &replies, &log];
         let process = match signin::start_console(names, &user, &groups, workers, domain) {
             Ok(process) => process as i32,

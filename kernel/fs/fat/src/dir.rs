@@ -18,8 +18,7 @@ use radix_vfs::{Error, Result};
 
 use crate::fs::{Inner, is_label};
 use crate::name::{
-    DELETED, ENTRY, Long, MAX_LONG, NameBuf, PER_LONG, Short, ShortBuf, attr, checksum, same, tail,
-    with_tail,
+    DELETED, ENTRY, Long, MAX_LONG, NameBuf, PER_LONG, Short, ShortBuf, attr, checksum, same,
 };
 use crate::node::{FatNode, Meta};
 use crate::table::Width;
@@ -63,8 +62,7 @@ impl Visit<'_> {
         if same(self.name, name) {
             return true;
         }
-        // A short name has twelve characters at most, with its dot.
-        if !self.long || name.chars().nth(12).is_some() {
+        if !self.long {
             return false;
         }
         self.short.display(alias);
@@ -273,31 +271,25 @@ impl FatNode {
         Ok(found)
     }
 
-    /// Whether an entry is called `name` (but for those in `skip`), and as
-    /// what of `bases` entries have their short names: bit 0 for one as it
-    /// is, bit `n` for one with the tail `~n`.
-    pub(crate) fn survey<const N: usize>(
+    /// Whether an entry is called `name` (but for those in `skip`), and
+    /// which of the short names in `candidates` entries have, as bits.
+    pub(crate) fn survey(
         &self,
         names: &mut Names,
         name: &str,
-        bases: &[[u8; 11]; N],
+        candidates: &[[u8; 11]],
         skip: &[u32],
-    ) -> Result<(bool, [u64; N])> {
+    ) -> Result<(bool, u64)> {
         let mut exists = false;
-        let mut used = [0; N];
+        let mut used = 0u64;
         let mut alias = ShortBuf::new();
         self.scan(names, 0, |visit| {
             if skip.contains(&visit.index) {
                 return true;
             }
-            let short = &visit.short.name;
-            let tail = tail(short);
-            for (basis, used) in bases.iter().zip(&mut used) {
-                if short == basis {
-                    *used |= 1;
-                }
-                if let Some(n) = tail.filter(|&n| with_tail(basis, n) == *short) {
-                    *used |= 1 << n;
+            for (i, candidate) in candidates.iter().enumerate() {
+                if visit.short.name == *candidate {
+                    used |= 1 << i;
                 }
             }
             exists = visit.is(name, &mut alias);

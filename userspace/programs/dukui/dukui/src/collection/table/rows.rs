@@ -20,6 +20,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
+use super::columns::pixel_widths;
 use super::shared::Shared;
 
 /// A row of a table, whose children are its cells.
@@ -51,16 +52,9 @@ impl ElementKind for RowKind {
     }
 }
 
-pub(super) struct RowWidget {
+struct RowWidget {
     shared: Rc<Shared>,
     columns: Vec<usize>,
-}
-
-impl RowWidget {
-    /// The columns the row has cells for, in the order of its children.
-    pub(super) fn columns(&self) -> &[usize] {
-        &self.columns
-    }
 }
 
 impl AnyWidget for RowWidget {
@@ -76,22 +70,17 @@ impl AnyWidget for RowWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
-        let widths = self.shared.widths_in(&self.columns, width);
-        let mut cells = Vec::with_capacity(widths.len());
+        let lengths: Vec<_> = self.columns.iter().map(|at| self.shared.length_of(*at)).collect();
+        let widths = pixel_widths(&lengths, width);
+        let cells = cx.len().min(widths.len());
+        let sizes: Vec<Size> =
+            (0..cells).map(|cell| cx.measure(cell, Constraints::width(widths[cell]))).collect();
+        let tallest =
+            sizes.iter().map(|size| size.height).fold(cx.token_size("control-size.row"), f64::max);
         let mut left = 0.0;
-        for (cell, width) in widths.into_iter().enumerate().take(cx.len()) {
-            // A column that left the table keeps its cell, which does not
-            // show, so it is back as soon as there is room for it.
-            let Some(width) = width else { continue };
-            cells.push((cell, left, cx.measure(cell, Constraints::width(width))));
-            left += width;
-        }
-        let tallest = cells
-            .iter()
-            .map(|(_, _, size)| size.height)
-            .fold(cx.token_size("control-size.row"), f64::max);
-        for (cell, left, size) in cells {
-            cx.place(cell, Point::new(left, ((tallest - size.height) / 2.0).round()), size);
+        for (cell, size) in sizes.iter().enumerate() {
+            cx.place(cell, Point::new(left, 0.0), Size::new(size.width, tallest));
+            left += widths[cell];
         }
         room.fit(Size::new(width, tallest))
     }
@@ -116,8 +105,8 @@ pub(super) struct CellKind {
 }
 
 impl CellKind {
-    /// The cell holding `content`, in the column titled `title`, which is
-    /// the header of its row in the column that names the rows.
+    /// The cell holding `content`, in the column titled `title`. The
+    /// cells of the first column are the rows' headers.
     pub(super) fn element<C>(
         content: Element<C>,
         title: crate::Text,
@@ -141,24 +130,14 @@ impl ElementKind for CellKind {
             align: self.align,
             row_header: self.row_header,
             title: self.title.clone(),
-            natural: 0.0,
         })
     }
 }
 
-pub(super) struct CellWidget {
+struct CellWidget {
     align: Align,
     row_header: bool,
     title: crate::Text,
-    /// How wide the cell would have to be to show all of its content.
-    natural: f64,
-}
-
-impl CellWidget {
-    /// How wide the cell would have to be to show all of its content.
-    pub(super) fn natural(&self) -> f64 {
-        self.natural
-    }
 }
 
 impl AnyWidget for CellWidget {
@@ -183,17 +162,10 @@ impl AnyWidget for CellWidget {
         }
         let padding = cx.space(Space::Related);
         let inner = (width - 2.0 * padding).max(0.0);
-        let mut within = |most: f64| {
-            cx.measure(
-                0,
-                Constraints { min: Size::new(0.0, 0.0), max: Size::new(most, f64::INFINITY) },
-            )
-        };
-        let content = within(inner);
-        // Content that fills the cell may be cut short, so its own width
-        // is asked for apart.
-        let own = if content.width < inner { content.width } else { within(f64::INFINITY).width };
-        self.natural = own.ceil() + 2.0 * padding;
+        let content = cx.measure(
+            0,
+            Constraints { min: Size::new(0.0, 0.0), max: Size::new(inner, f64::INFINITY) },
+        );
         let left = match self.align {
             Align::Center => (width - content.width) / 2.0,
             Align::End => width - padding - content.width,

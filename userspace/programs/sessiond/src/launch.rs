@@ -11,6 +11,7 @@
 
 use accounts::request::{Launched, Opens, Request};
 use display::screen_link::Launches;
+use launchers::run::Command;
 
 use crate::sessions::Number;
 
@@ -46,6 +47,14 @@ pub fn request(
     Ok(Request::ScreenApp { number, id: id.to_owned(), opens, launched })
 }
 
+/// What asks authd for `command`, one of the person's own, in session
+/// `number`: in a terminal and as the administrator as asked. The person
+/// asked for it, so its window opens in front.
+pub fn run(number: Number, command: Command, terminal: bool, administrator: bool) -> Request {
+    let Command { folder, words } = command;
+    Request::ScreenRun { number, shown: true, terminal, administrator, folder, words }
+}
+
 /// What authd answered for a program it started: the number of its process,
 /// and whether that is the system's terminal. Nothing for what is no such
 /// answer.
@@ -73,6 +82,22 @@ mod tests {
             assert_eq!(request(40, "logs", None, how), Ok(program));
         }
         assert!(request(40, "org.dukovo.notes/main", None, Launches::Administrator).is_err());
+    }
+
+    #[test]
+    fn a_command_of_the_person_s_is_asked_for_word_for_word() {
+        let words = vec!["./back up.sh".to_owned(), "--to=a b".to_owned()];
+        let folder = "/users/ana".to_owned();
+        let command = Command { folder: folder.clone(), words: words.clone() };
+        let asked = Request::ScreenRun {
+            number: 40,
+            shown: true,
+            terminal: true,
+            administrator: false,
+            folder,
+            words,
+        };
+        assert_eq!(run(40, command, true, false), asked);
     }
 
     #[test]

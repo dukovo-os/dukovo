@@ -38,6 +38,7 @@ mod access;
 mod activation;
 mod clipboard;
 mod desk;
+mod every_key;
 mod pointer;
 mod popup;
 mod present;
@@ -85,11 +86,11 @@ use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelManner, PanelPlace, ShellRequest};
 use crate::{
-    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
-    Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
-    Shortcut, Size, Spots, Subpixel, TextInputState, Why, WindowColor, WindowId, WindowOptions,
+    Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
+    Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
+    TextInputState, Why, WindowColor, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -164,6 +165,7 @@ struct Told {
     data: clipboard::Data,
     primary: primary::Data,
     text_input: text_input::TextInput,
+    every_key: every_key::EveryKey,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -653,6 +655,7 @@ impl Platform for Wayland {
             told.pointer.over = None;
         }
         told.text_input.forget(window);
+        told.every_key.forget(window);
         told.close_window(window);
     }
 
@@ -750,6 +753,10 @@ impl Platform for Wayland {
         self.ask(|link| link.told.set_text_input(window, state))
     }
 
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.hold_keys(window, holds, &link.queue.handle()))
+    }
+
     fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
         self.ask(|link| link.told.limit(window, limits))
     }
@@ -760,18 +767,6 @@ impl Platform for Wayland {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.ask(|link| link.told.hint(window, hints))
-    }
-
-    fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
-        self.ask(|link| link.told.share_bar(window, share))
-    }
-
-    fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
-        self.ask(|link| link.told.draw_over_frame(window, over))
-    }
-
-    fn act_on_frame(&mut self, window: WindowId, act: FrameAct) -> Result<(), PlatformError> {
-        self.ask(|link| link.told.act_on_frame(window, act))
     }
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
@@ -816,6 +811,10 @@ impl Platform for Wayland {
 
     fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
         self.ask(|link| link.told.place_panel(window, place))
+    }
+
+    fn set_manner(&mut self, window: WindowId, manner: PanelManner) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.set_manner(window, manner))
     }
 
     fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {
@@ -980,6 +979,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 told.primary.manager = Some(registry.bind(name, 1, handle, ()));
             }
             // Version 2 only moves where the cursor rectangle applies.
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                told.every_key.manager = Some(registry.bind(name, 1, handle, ()));
+            }
             "zwp_text_input_manager_v3" => {
                 told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
             }

@@ -18,8 +18,6 @@
 //! `drag_outcome` in a test; the log names a place read as the wrong type
 //! and a drop whose data could not be made.
 
-mod stack;
-
 use std::any::Any;
 use std::fmt;
 use std::io;
@@ -27,15 +25,13 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use stack::drag_stack;
-
 use crate::clipboard::ClipboardData;
 pub use crate::clipboard::{DataKind, OwnKind};
 use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
 use crate::layout::{Point, Rect};
-use crate::{CommandArg, Commands, Component, FileRef, Text, Uses};
+use crate::{CommandArg, Commands, Component, FileRef, Uses};
 
 /// What a drop does with what is dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -526,17 +522,9 @@ pub(crate) trait DragSource {
 
 /// A component's `.drag_preview` method, with its type hidden.
 pub(crate) trait PreviewSource {
-    /// The element `owner`'s method draws in place of the dragged one, or
-    /// of the rows `keys` a widget's `drag_keys` named; none when `owner`
-    /// is another type.
-    fn build(&self, owner: &dyn Any, keys: Option<&dyn Any>) -> Option<Rc<Node>>;
-}
-
-/// A component's `.drop_words` method, with its type hidden.
-pub(crate) trait WordsSource {
-    /// What `owner`'s method says of the drop `offer` describes; none when
-    /// `owner` is another type.
-    fn words(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Text>;
+    /// The element `owner`'s method draws in place of the dragged one;
+    /// none when `owner` is another type.
+    fn build(&self, owner: &dyn Any) -> Option<Rc<Node>>;
 }
 
 /// A component's `.accepts` method, with its type hidden.
@@ -571,14 +559,8 @@ impl<T: Component, F: Fn(&T) -> DragData + 'static> DragSource for Method<T, F> 
 }
 
 impl<T: Component, F: Fn(&T) -> Element<T::Command> + 'static> PreviewSource for Method<T, F> {
-    fn build(&self, owner: &dyn Any, _keys: Option<&dyn Any>) -> Option<Rc<Node>> {
+    fn build(&self, owner: &dyn Any) -> Option<Rc<Node>> {
         owner.downcast_ref::<T>().map(|owner| Rc::clone(&(self.method)(owner).node))
-    }
-}
-
-impl<T: Component, F: Fn(&T, &DropOffer) -> Text + 'static> WordsSource for Method<T, F> {
-    fn words(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Text> {
-        owner.downcast_ref::<T>().map(|owner| (self.method)(owner, offer))
     }
 }
 
@@ -625,8 +607,6 @@ pub(crate) struct Dragging {
     /// What a rest of the pointer over the element sends while a drag is
     /// over it.
     pub(crate) spring: Option<SpringSpec>,
-    /// What is said under what is dragged of a drop here.
-    pub(crate) words: Option<Rc<dyn WordsSource>>,
 }
 
 /// The command `.spring_loaded`'s `make` builds.
@@ -666,7 +646,6 @@ impl PartialEq for Dragging {
             && self.accepts.is_some() == other.accepts.is_some()
             && self.preview.is_some() == other.preview.is_some()
             && self.spring.is_some() == other.spring.is_some()
-            && self.words.is_some() == other.words.is_some()
     }
 }
 
@@ -746,25 +725,6 @@ where
 {
     let source = Method::<T, F>::new(method);
     dragging(element, |dragging| dragging.preview = Some(Rc::new(source)))
-}
-
-/// `.drop_words(method)`.
-pub(crate) fn drop_words<C, T, F>(element: Element<C>, method: F) -> Element<C>
-where
-    T: Component<Command = C>,
-    F: Fn(&T, &DropOffer) -> Text + 'static,
-{
-    dragging(element, |dragging| dragging.words = Some(words_source(method)))
-}
-
-/// `method`, a `.drop_words` method of the component `T`, with its type
-/// hidden, for an element or a collection.
-pub(crate) fn words_source<T, F>(method: F) -> Rc<dyn WordsSource>
-where
-    T: Component,
-    F: Fn(&T, &DropOffer) -> Text + 'static,
-{
-    Rc::new(Method::<T, F>::new(method))
 }
 
 /// `.spring_loaded(make)`.

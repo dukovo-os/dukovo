@@ -47,9 +47,7 @@ first (*manage-bde -protectors -add C: -RecoveryPassword*), and that
 unlocks it. Windows' own device encryption gives every drive one, and
 keeps it in its user's Microsoft account.
 
-Unlocking needs the administrator: run unlock with *elevate*(8). The person at
-the screen unlocks a drive from Atlas without one, and may have its key kept in
-their keyring (*authd*(8), DRIVES).
+Unlocking needs the administrator: run unlock with *elevate*(8).
 
 # OPTIONS
 
@@ -66,5 +64,5 @@ for a mistake in the command line.
 
 # SEE ALSO
 
-*volumed*(8), *authd*(8), *eject*(1), *blkid*(8), *elevate*(8), *radix-block*(2),
+*volumed*(8), *eject*(1), *blkid*(8), *elevate*(8), *radix-block*(2),
 *systools*(1)

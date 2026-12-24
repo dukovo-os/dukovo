@@ -56,9 +56,10 @@ pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use power::{Power, Told as PowerTold};
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
-    Desktops as ShellDesktops, Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper,
-    Pressed as ShellPressed, Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks,
-    SurfaceTold, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+    Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops, Keys as ShellKeys, Lies,
+    List as ShellList, Picture as Wallpaper, Pressed as ShellPressed, Run as ShellRun,
+    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
+    Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
 };
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;
@@ -354,28 +355,6 @@ impl TitleBar {
     /// When the object is gone.
     pub fn keep_full(&self) -> Result<(), NotSent> {
         request(&self.backend, &self.object, bar::KEEP_FULL, [], None, None).map(|_| ())
-    }
-
-    /// Asks for a part of the bar again after [`TitleBar::keep_full`].
-    /// Only a window server of the version [`bar::GLASS_SINCE`] takes it.
-    ///
-    /// # Errors
-    ///
-    /// When the object is gone.
-    pub fn share(&self) -> Result<(), NotSent> {
-        request(&self.backend, &self.object, bar::SHARE, [], None, None).map(|_| ())
-    }
-
-    /// Has the frame go on under the first `rows` rows of the window
-    /// below the title bar, from the window's next commit. Only a window
-    /// server of the version [`bar::GLASS_SINCE`] takes it.
-    ///
-    /// # Errors
-    ///
-    /// When the object is gone.
-    pub fn glass(&self, rows: u32) -> Result<(), NotSent> {
-        let args = [Argument::Uint(rows)];
-        request(&self.backend, &self.object, bar::SET_GLASS, args, None, None).map(|_| ())
     }
 
     /// Whether the window server last said the window is kept above:

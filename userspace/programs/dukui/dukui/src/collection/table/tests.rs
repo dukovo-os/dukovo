@@ -6,8 +6,6 @@
 //! header's edge, the app's own column layout, and what the screen reader
 //! hears of it.
 
-mod moving;
-
 use std::cell::RefCell;
 
 use super::{ColumnLayout, Sorts, table, table_column};
@@ -80,9 +78,6 @@ struct Options {
     many: bool,
     /// Whether the sections take the section index, the zoom and a mark.
     aids: bool,
-    /// Whether the columns are so many pixels wide, all but the first, and
-    /// leave when the table is narrow: the owner first, then the size.
-    leaves: bool,
 }
 
 struct Folder {
@@ -169,29 +164,24 @@ impl Component for Folder {
     type Command = Files;
 
     fn view(&self) -> Element<Files> {
-        let mut size = table_column(Text::verbatim("Size"), Folder::size)
-            .cell_align(Align::End)
-            .id("size")
-            .sort_key(Order::Size);
-        let mut owner = table_column(Text::verbatim("Owner"), Folder::owner).id("owner");
-        if self.options.leaves {
-            size = size.width(Length::Fixed(80.0)).leaves(2);
-            owner = owner.width(Length::Fixed(100.0)).leaves(1);
-        } else {
-            owner = owner.hidden(true);
-        }
-        let name = table_column(Text::verbatim("Name"), Folder::name)
-            .width(Length::Share(3))
-            .id("name")
-            .required()
-            .sort_key(Order::Name);
-        let columns = [name, size, owner];
+        let columns = [
+            table_column(Text::verbatim("Name"), Folder::name)
+                .width(Length::Share(3))
+                .id("name")
+                .required()
+                .sort_key(Order::Name),
+            table_column(Text::verbatim("Size"), Folder::size)
+                .cell_align(Align::End)
+                .id("size")
+                .sort_key(Order::Size),
+            table_column(Text::verbatim("Owner"), Folder::owner).id("owner").hidden(true),
+        ];
         let mut files = table(Folder::ids, columns)
             .row_name(|folder: &Folder, id: &u32| folder.file(*id).name.clone())
             .sort(self.sorts, Files::Sort)
             .selection(&self.selection, Files::Select);
         if self.options.app_layout {
-            files = files.columns(&self.layout, Files::Layout).column_menu();
+            files = files.columns(&self.layout, Files::Layout);
         }
         if self.options.single_sort {
             files = files.single_sort();

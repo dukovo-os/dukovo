@@ -42,7 +42,7 @@
 
 use std::fs;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -55,11 +55,14 @@ use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefus
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
 use launchers::System;
+use launchers::run::Command;
 use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use super::people::{self, People};
-use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
+use super::{
+    Authd, Checked, Client, Files, Peer, Session, disabled_words, guest, lifecycle, managing,
+};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
 use super::{run_notes, runs};
 use crate::signin::{self, Keeper, Spares, Starts};
@@ -83,6 +86,22 @@ const ENDING_LOOK: Duration = Duration::from_millis(100);
 /// One that has not ended by then is found ended at sessiond's next
 /// request, as a session that ends by itself is.
 const ENDING_LOOK_FOR: Duration = Duration::from_secs(30);
+
+/// How long the asker waits for `login --run` to become its command, or to
+/// say why it cannot: a folder on a slow drive or a share takes seconds to
+/// enter. One that has said nothing by then counts as started. It is a third
+/// of what sessiond waits for an answer.
+const RUN_WAIT: Duration = Duration::from_secs(10);
+
+/// The most commands whose starts are waited for at once: half of the
+/// requests sessiond has open at a time, so that a share that does not answer
+/// never keeps an unlock from being asked. With one more, the oldest counts
+/// as started.
+const STARTING_MOST: usize = 8;
+
+/// The most bytes authd reads of what `login --run` says: a sentence with a
+/// folder's name in it.
+const RUN_SAID_MAX: usize = 512;
 
 /// What a screen session's sign-in record names as its terminal: who(1)
 /// shows `screen N`, from the login session.
@@ -321,6 +340,112 @@ fn command_of(
     let terminal = launcher.launcher.terminal.then(|| signin::TERMINAL.to_owned());
     let elevate = administrator.then(|| elevate::HELPER.to_owned());
     Ok(terminal.into_iter().chain(elevate).chain(command).collect())
+}
+
+/// The audit line of a command of `person`'s own that started in screen
+/// session `number`, in the terminal and as the administrator as `how` says.
+/// It names the program and none of its arguments, which may be secrets.
+fn ran_line(person: &str, command: &Command, how: (bool, bool), number: u64) -> String {
+    let program = shown(command.words.first().map_or("", String::as_str));
+    let place = if how.0 { " in a terminal" } else { "" };
+    let whose = if how.1 { " as the administrator" } else { "" };
+    format!("{person} ran {program}{place}{whose} in screen session {number}")
+}
+
+/// A command of a person's own that `login --run` is about to become, and
+/// whose asker waits to hear whether it does.
+pub(super) struct Starting {
+    /// The pipe on which `login --run` says why the command does not start. It
+    /// closes as the command starts, with nothing said.
+    said: OwnedFd,
+    /// What it said so far, [`RUN_SAID_MAX`] bytes at most.
+    why: Vec<u8>,
+    /// Until when it is waited for.
+    until: Instant,
+    /// The command's process.
+    process: u64,
+    /// The screen session it is started in, and whether in the terminal.
+    number: u64,
+    terminal: bool,
+    /// Its audit line, but for the process.
+    line: String,
+}
+
+impl Starting {
+    /// The pipe, to wait on.
+    pub(super) fn said(&self) -> BorrowedFd<'_> {
+        self.said.as_fd()
+    }
+
+    /// Until when it is waited for.
+    pub(super) fn until(&self) -> Instant {
+        self.until
+    }
+
+    /// Reads what `login --run` has said, without waiting: whether the command
+    /// started, or why it did not. None while that is not known at `now`.
+    fn heard(&mut self, now: Instant) -> Option<Result<(), String>> {
+        let mut buffer = [0; RUN_SAID_MAX];
+        let mut ended = false;
+        while !ended && self.why.len() < RUN_SAID_MAX {
+            match sysapi::fd::read(&self.said, &mut buffer) {
+                Ok(0) => ended = true,
+                Ok(n) => self.why.extend_from_slice(&buffer[..n]),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => ended = true,
+            }
+        }
+        self.why.truncate(RUN_SAID_MAX);
+        if !ended && self.why.len() < RUN_SAID_MAX && now < self.until {
+            return None;
+        }
+        // It runs as the person, who may have it say anything.
+        let why = String::from_utf8_lossy(&self.why);
+        let why: String = why.chars().filter(|c| !c.is_control()).collect();
+        Some(if why.is_empty() { Ok(()) } else { Err(why) })
+    }
+}
+
+/// Has the command that is waited for longest wait no more, where
+/// [`STARTING_MOST`] are waited for: it counts as started at the next look.
+fn make_room(clients: &mut [Client], now: Instant) {
+    let mut starting: Vec<&mut Starting> =
+        clients.iter_mut().filter_map(|client| client.starting.as_mut()).collect();
+    if starting.len() < STARTING_MOST {
+        return;
+    }
+    if let Some(oldest) = starting.iter_mut().min_by_key(|starting| starting.until) {
+        oldest.until = now;
+    }
+}
+
+/// Answers those of `clients` whose command has started, or said why it does
+/// not. One whose asker went away counts as started, and is written down.
+fn answer_starts(clients: &mut [Client], screens: &mut Screens, now: Instant) {
+    for client in clients {
+        let Some(starting) = &mut client.starting else { continue };
+        let heard = match starting.heard(now) {
+            Some(heard) => heard,
+            None if client.done => Ok(()),
+            None => continue,
+        };
+        let answer = match heard {
+            Ok(()) => {
+                audit!("{}: process {}", starting.line, starting.process);
+                if starting.terminal
+                    && let Some(screen) = screens.by_number(starting.number)
+                {
+                    screen.terminals.push(starting.process);
+                }
+                let terminal = if starting.terminal { " terminal" } else { "" };
+                Answer::Done(format!("{}{terminal}", starting.process))
+            }
+            Err(why) => failed(&why),
+        };
+        client.starting = None;
+        client.answer(&answer, now, now);
+    }
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -752,7 +877,6 @@ impl Authd {
         } else {
             self.open_keyring_at_sign_in(files, user, password);
         }
-        self.open_file_service(user);
         runs::tell_home(user.uid);
         let groups = guest::other_groups(files, user);
         let keeper = Keeper {
@@ -1067,6 +1191,94 @@ impl Authd {
         Ok(process)
     }
 
+    /// `screen-run`: the person in screen session `number` chose a command of
+    /// their own on the desktop, one of their launchers' or one they typed in
+    /// its Run box: it starts as they would start it in a terminal of theirs,
+    /// in no shell, in the system's terminal or as the administrator as `how`
+    /// says. `login --run` finds the program and enters the folder as them,
+    /// which may take a while: the answer to client `i` waits for that, by
+    /// [`Authd::look_at_starts`], and the one returned here is given only when
+    /// nothing was started.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn screen_run(
+        &mut self,
+        i: usize,
+        files: &Files,
+        number: u64,
+        command: &Command,
+        how: (bool, bool),
+        peer: Peer,
+        now: Instant,
+    ) -> Answer {
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
+        };
+        if let Err(why) = command.check() {
+            return failed(why);
+        }
+        // elevate says its answer where it was typed.
+        let (administrator, terminal) = (how.1, how.0 || how.1);
+        let how = (terminal, administrator);
+        match self.run_in_screen(files, number, &user, command, how) {
+            Ok((process, said)) => {
+                make_room(&mut self.clients, now);
+                self.look_at_starts(now);
+                self.clients[i].starting = Some(Starting {
+                    said,
+                    why: Vec::new(),
+                    until: now + RUN_WAIT,
+                    process,
+                    number,
+                    terminal,
+                    line: ran_line(&user.name, command, how, number),
+                });
+                Answer::Done(String::new())
+            }
+            Err(why) => failed(&why),
+        }
+    }
+
+    /// Answers those whose command has started, or said why it does not.
+    pub(super) fn look_at_starts(&mut self, now: Instant) {
+        answer_starts(&mut self.clients, &mut self.screens, now);
+    }
+
+    /// Starts `command`, one of `user`'s own, in their screen session
+    /// `number`, in the terminal and as the administrator as `how` says: its
+    /// process number, and the pipe on which `login --run` says why it does not
+    /// start.
+    fn run_in_screen(
+        &mut self,
+        files: &Files,
+        number: u64,
+        user: &User,
+        command: &Command,
+        how: (bool, bool),
+    ) -> Result<(u64, OwnedFd), String> {
+        let names = self.names.ok_or("authd holds no names capability to start programs with")?;
+        let null = fs::File::open("/devices/null")
+            .map_err(|err| format!("cannot open /devices/null: {err}"))?;
+        let no_pipe = |err| format!("cannot make a pipe: {err}");
+        let (said, says) = sysapi::fd::pipe().map_err(no_pipe)?;
+        sysapi::fd::set_nonblocking(&said, true).map_err(no_pipe)?;
+        let groups = guest::other_groups(files, user);
+        let domain = self.people.of(user);
+        let process = signin::run_in_screen(
+            names,
+            user,
+            &groups,
+            number,
+            null.as_fd(),
+            domain,
+            (command, how.0, how.1),
+            says.as_fd(),
+        )?;
+        // authd's own end closes as this returns: the pipe ends with the
+        // program's.
+        Ok((process, said))
+    }
+
     /// `screen-start`: opens `name`'s screen session with no password, as
     /// root's `session start` and the boot's automatic sign-in ask
     /// sessiond to, which alone asks it. Every check of a sign-in but the
@@ -1248,7 +1460,6 @@ impl Authd {
         for event in frozen {
             self.clients[i].tell(event.encode().as_bytes(), now);
         }
-        self.file_services.tell_again();
         Answer::Done(String::new())
     }
 
@@ -1274,7 +1485,6 @@ impl Authd {
             }
             let started = processes.iter().find(|p| p.number == number).map_or(0, |p| p.started_ns);
             audit!("took back screen session {number} of {}", user.name);
-            self.open_file_service(user);
             self.screens.open.push(Screen {
                 number,
                 uid: user.uid,
@@ -1481,6 +1691,8 @@ fn answer_words(answer: &Answer) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     fn person(name: &str, uid: u32) -> User {
@@ -1509,6 +1721,134 @@ mod tests {
         assert_eq!(command("logs", None, false).unwrap(), format!("{terminal} {log}"));
         assert_eq!(command("logs", None, true).unwrap(), format!("{terminal} {elevate} {log}"));
         assert_eq!(command("logs", Some("week"), false).unwrap_err(), "logs has no task week");
+    }
+
+    #[test]
+    fn the_audit_line_of_a_command_names_its_program_and_not_its_arguments() {
+        let command = |words: &[&str]| Command {
+            folder: "/users/ana/secret".into(),
+            words: words.iter().map(|&word| word.into()).collect(),
+        };
+        let line = |words: &[&str], how| ran_line("ana", &command(words), how, 40);
+        assert_eq!(
+            line(&["copy", "--password=pw"], (false, false)),
+            "ana ran copy in screen session 40"
+        );
+        assert_eq!(
+            line(&["/x/a\nb", "pw"], (true, true)),
+            "ana ran /x/a?b in a terminal as the administrator in screen session 40"
+        );
+    }
+
+    /// A command asked for at `asked`, and the end that its starter says on.
+    fn starting(asked: Instant) -> (Starting, fs::File) {
+        let (said, says) = sysapi::fd::pipe().unwrap();
+        sysapi::fd::set_nonblocking(&said, true).unwrap();
+        let starting = Starting {
+            said,
+            why: Vec::new(),
+            until: asked + RUN_WAIT,
+            process: 50,
+            number: 40,
+            terminal: true,
+            line: "ana ran copy in screen session 40".into(),
+        };
+        (starting, says.into())
+    }
+
+    #[test]
+    fn a_command_that_does_not_start_is_refused_with_what_its_starter_said() {
+        let now = Instant::now();
+        let why = |said: &[u8]| {
+            let (mut starting, mut says) = starting(now);
+            says.write_all(said).unwrap();
+            drop(says);
+            starting.heard(now).unwrap()
+        };
+        // The pipe that ends with nothing said is a command that started.
+        assert_eq!(why(b""), Ok(()));
+        assert_eq!(why(b"There is no program x.\n").unwrap_err(), "There is no program x.");
+        assert_eq!(why(&[b'a'; 4000]).unwrap_err().len(), RUN_SAID_MAX);
+    }
+
+    #[test]
+    fn a_commands_starter_is_heard_as_late_as_it_speaks_up_to_a_bound() {
+        let now = Instant::now();
+        let (mut slow, mut says) = starting(now);
+        assert_eq!(slow.heard(now), None);
+        // Slower than a busy computer is, and in two pieces.
+        let later = now + RUN_WAIT / 2;
+        says.write_all(b"There is no ").unwrap();
+        assert_eq!(slow.heard(later), None);
+        says.write_all(b"program x.").unwrap();
+        drop(says);
+        assert_eq!(slow.heard(later).unwrap().unwrap_err(), "There is no program x.");
+        // One that says nothing in time counts as started.
+        let (mut silent, _says) = starting(now);
+        assert_eq!(silent.heard(now + RUN_WAIT), Some(Ok(())));
+    }
+
+    #[test]
+    fn commands_that_start_keep_nobody_else_waiting_and_the_oldest_gives_way() {
+        let now = Instant::now();
+        let mut screens = Screens::default();
+        // The first was asked for first.
+        let asked = |i: usize| now + Duration::from_millis(i as u64);
+        let (mut clients, mut says): (Vec<Client>, Vec<_>) = (0..STARTING_MOST)
+            .map(|i| {
+                let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+                let peer = Peer { process: 7, user: 300, login: 0 };
+                let mut client = Client::new(stream, peer, now);
+                assert!(client.is_one_at_once());
+                let (starting, says) = starting(asked(i));
+                client.starting = Some(starting);
+                (client, Some(says))
+            })
+            .unzip();
+        let answers = |clients: &[Client]| -> Vec<Option<String>> {
+            let text = |(bytes, _): &(Vec<u8>, Instant)| String::from_utf8(bytes.clone()).unwrap();
+            clients.iter().map(|client| client.answer.as_ref().map(text)).collect()
+        };
+        answer_starts(&mut clients, &mut screens, now);
+        assert!(answers(&clients).iter().all(Option::is_none));
+        // sessiond's own four at once are left for an unlock.
+        assert!(clients.iter().all(|client| !client.is_one_at_once()));
+
+        // With one more to come the first counts as started, and only it.
+        make_room(&mut clients, now);
+        answer_starts(&mut clients, &mut screens, now);
+        let given = answers(&clients);
+        let done = Answer::Done("50 terminal".into()).encode();
+        assert_eq!(given[0].as_deref(), Some(&*done));
+        assert!(given[1..].iter().all(Option::is_none));
+        // There is room then.
+        make_room(&mut clients, now);
+        answer_starts(&mut clients, &mut screens, now);
+        assert!(answers(&clients)[1..].iter().all(Option::is_none));
+
+        // One that fails is told why, while the others wait on.
+        says[3].take().unwrap().write_all(b"There is no program x.").unwrap();
+        answer_starts(&mut clients, &mut screens, now);
+        let given = answers(&clients);
+        let refused = failed("There is no program x.").encode();
+        assert_eq!(given[3].as_deref(), Some(&*refused));
+        assert_eq!(given.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn sessiond_alone_may_ask_for_a_command_to_run() {
+        let users = "root:x:0:0::/:/bin/sh\nsession:x:300:300::/:/bin/sh\n\
+                     alice:x:1000:1000::/users/alice:/bin/sh\n";
+        let files = Files {
+            users: accounts::users(users),
+            groups: accounts::groups(""),
+            passwords: accounts::passwords(""),
+            sharing: accounts::passwords(""),
+            lifecycle: lifecycle::Lifecycle::default(),
+        };
+        let by = |user| is_sessiond(&files, Peer { process: 7, user, login: 0 });
+        assert!(by(300));
+        assert!(!by(0) && !by(1000));
     }
 
     #[test]

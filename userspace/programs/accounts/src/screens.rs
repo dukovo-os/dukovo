@@ -265,16 +265,6 @@ pub enum ScreenEvent {
         /// The session.
         number: u64,
     },
-    /// What the file service of the session's person is doing, for a
-    /// sign-out to wait for, as it is their last session (ADR 1222):
-    /// `working N WORK`, and `working N` once there is nothing.
-    Working {
-        /// The session.
-        number: u64,
-        /// The work, a line of JSON whose words are file-work's
-        /// (`allow::Running`), which whoever shows it reads.
-        work: Option<String>,
-    },
 }
 
 impl ScreenEvent {
@@ -286,25 +276,13 @@ impl ScreenEvent {
             ScreenEvent::GuestReady => "guest-ready\n".into(),
             ScreenEvent::Frozen { number, until } => format!("frozen {number} {until}\n"),
             ScreenEvent::Thawed { number } => format!("thawed {number}\n"),
-            ScreenEvent::Working { number, work: None } => format!("working {number}\n"),
-            ScreenEvent::Working { number, work: Some(work) } => {
-                format!("working {number} {work}\n")
-            }
         }
     }
 
     /// The event in `line`; a line of a kind it does not know is `None`,
     /// for a later authd may say more.
     pub fn decode(line: &str) -> Option<ScreenEvent> {
-        let line = line.trim_end_matches('\n');
-        if let Some(rest) = line.strip_prefix("working ") {
-            let (number, work) = match rest.split_once(' ') {
-                Some((number, work)) => (number, Some(work.to_owned())),
-                None => (rest, None),
-            };
-            return Some(ScreenEvent::Working { number: number.parse().ok()?, work });
-        }
-        let words: Vec<&str> = line.split(' ').collect();
+        let words: Vec<&str> = line.trim_end_matches('\n').split(' ').collect();
         match words[..] {
             ["ended", number, how] => {
                 Some(ScreenEvent::Ended { number: number.parse().ok()?, how: Ended::of(how)? })
@@ -465,17 +443,6 @@ mod tests {
             assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
         }
         assert_eq!(ScreenEvent::decode("thawed x\n"), None);
-    }
-
-    #[test]
-    fn what_holds_a_sign_out_is_passed_on_as_it_was_said() {
-        let work = r#"{"what":"Copying 214 files","more":0}"#.to_owned();
-        let working = ScreenEvent::Working { number: 412, work: Some(work) };
-        assert_eq!(working.encode(), "working 412 {\"what\":\"Copying 214 files\",\"more\":0}\n");
-        for event in [working, ScreenEvent::Working { number: 7, work: None }] {
-            assert_eq!(ScreenEvent::decode(&event.encode()), Some(event));
-        }
-        assert_eq!(ScreenEvent::decode("working x {}\n"), None);
     }
 
     #[test]

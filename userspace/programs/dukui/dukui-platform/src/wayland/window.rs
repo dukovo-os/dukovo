@@ -36,8 +36,8 @@ use super::present::{Acks, Configures, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
 use crate::{
-    Area, BarRoom, CursorShape, Event, Frame, FrameAct, FrameState, HintKind, Hints, Limits,
-    NAME_MOST, OverFrame, PlatformError, Role, Size, WindowId, WindowOptions, WindowState,
+    Area, CursorShape, Event, Frame, HintKind, Hints, Limits, NAME_MOST, PlatformError, Role, Size,
+    WindowId, WindowOptions, WindowState,
 };
 
 /// The scale of a window that was told none, as a number of 120ths:
@@ -527,80 +527,6 @@ impl Told {
         Ok(())
     }
 
-    /// Asks for a part of the title bar of the window `id`, or leaves the
-    /// bar to the window server.
-    pub(super) fn share_bar(&self, id: WindowId, share: bool) -> Result<(), PlatformError> {
-        let object = self.drawn_over(id)?;
-        let asked = if share { object.share() } else { object.keep_full() };
-        asked.map_err(|_| PlatformError::Gone)
-    }
-
-    /// Says what the window `id` draws over its frame, which holds from
-    /// the commit of its next frame.
-    pub(super) fn draw_over_frame(
-        &self,
-        id: WindowId,
-        over: OverFrame,
-    ) -> Result<(), PlatformError> {
-        let object = self.drawn_over(id)?;
-        let region = over
-            .region
-            .map_or((0, 0, 0, 0), |area| (area.x, area.y, signed(area.width), signed(area.height)));
-        object.region(region).map_err(|_| PlatformError::Gone)?;
-        object.glass(over.rows).map_err(|_| PlatformError::Gone)
-    }
-
-    /// The title bar object of the window `id`, from a window server that
-    /// draws the frame under what the app names.
-    fn drawn_over(&self, id: WindowId) -> Result<&TitleBar, PlatformError> {
-        let (window, _) = self.toplevel_window(id)?;
-        let object = window.title_bar.as_ref().filter(|_| self.frame_goes_on());
-        object.ok_or(PlatformError::Lacks("a frame the app draws over"))
-    }
-
-    /// Whether the window server draws its frame under the rows an app
-    /// names, and takes a title bar back that an app gave up.
-    fn frame_goes_on(&self) -> bool {
-        self.title_bars.is_some_and(|(_, version)| version >= bar::GLASS_SINCE)
-    }
-
-    /// Has the window server do `act` with the window `id`, for the
-    /// person's last press in the app's windows.
-    pub(super) fn act_on_frame(&self, id: WindowId, act: FrameAct) -> Result<(), PlatformError> {
-        let (window, toplevel) = self.toplevel_window(id)?;
-        let pressed = self.pressed.zip(self.seat.as_ref());
-        let refused = || refused("the person pressed nothing in the app's windows");
-        match act {
-            FrameAct::Move => {
-                let (serial, seat) = pressed.ok_or_else(refused)?;
-                toplevel._move(seat, serial);
-            }
-            FrameAct::Menu(x, y) => {
-                let (serial, seat) = pressed.ok_or_else(refused)?;
-                toplevel.show_window_menu(seat, serial, x, y);
-            }
-            FrameAct::ToggleMaximized if window.wish.1.maximized => toplevel.unset_maximized(),
-            FrameAct::ToggleMaximized => toplevel.set_maximized(),
-        }
-        Ok(())
-    }
-
-    /// What the frame of `window` leaves to the app, as the window server
-    /// last said.
-    fn frame_of(&self, window: &Window) -> FrameState {
-        if !self.frame_goes_on() {
-            return FrameState::default();
-        }
-        let Some(said) = window.title_bar.as_ref().and_then(TitleBar::said) else {
-            return FrameState::default();
-        };
-        FrameState {
-            bar: Some(BarRoom { height: said.height, left: said.left, right: said.right }),
-            shared: said.mode == title_bar::Mode::Shared,
-            goes_on: true,
-        }
-    }
-
     /// Asks for the window `id` to fill its screen, or to be as it was.
     pub(super) fn fill(&self, id: WindowId, full: bool) -> Result<(), PlatformError> {
         let (_, toplevel) = self.toplevel_window(id)?;
@@ -692,12 +618,10 @@ impl Told {
     /// the configure `serial` if one said it, and at a scale of
     /// `scale_120` 120ths, if that is a change.
     pub(super) fn configured(&mut self, id: WindowId, serial: Option<u32>, scale_120: Option<u32>) {
-        let Some(window) = self.windows.get(&id) else { return };
-        let frame = self.frame_of(window);
         let Some(window) = self.windows.get_mut(&id) else { return };
         let scale_120 = scale_120.unwrap_or(window.scale_120);
         let (size, state) = window.wish;
-        let state = WindowState { above: window.above, frame, ..state };
+        let state = WindowState { above: window.above, ..state };
         let changed = window.configured != Some((size, state)) || window.scale_120 != scale_120;
         if let Some(serial) = serial {
             let mut acks = window.acks.lock().unwrap_or_else(PoisonError::into_inner);

@@ -25,10 +25,11 @@ fn a_popup_of_a_panel_is_kept_to_what_the_panels_leave_and_shows_right_over_its_
     let bar = desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
     let popup =
         move |client: &mut window_test::Client| client.panel_popup(bar, SIZE, (1000, 5), 8, false);
-    // It slides up over the taskbar and in from the screen's right.
-    assert_eq!(desk.does(&mut world, popup), (904, -200, 120, 200));
-    assert_eq!(world.colour(904, 520), pattern::colour(8, 0, 0));
-    assert_eq!(world.colour(1023, 719), pattern::colour(8, 119, 199));
+    // It slides up over the taskbar, two points from it, and in from the
+    // screen's right.
+    assert_eq!(desk.does(&mut world, popup), (904, -202, 120, 200));
+    assert_eq!(world.colour(904, 518), pattern::colour(8, 0, 0));
+    assert_eq!(world.colour(1023, 717), pattern::colour(8, 119, 199));
     assert_eq!(world.colour(1023, 720), pattern::colour(2, 1023, 0));
     // A panel made later is over the panel and its popup.
     let over = Lies { size: (100, 700), edges: 8, margin: [0; 4], reserve: 0 };

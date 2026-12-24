@@ -618,11 +618,27 @@ pub enum Says {
         /// Its ID (launchers(5)): `BUNDLE/LAUNCHER`, or one word for one of
         /// the system's.
         launcher: String,
-        /// The ID of the task of the launcher's to start, if one was
-        /// chosen.
+        /// What of it to start, if that was chosen: the ID of a task of the
+        /// launcher's, or for the system's a page, which may be followed by
+        /// a slash and the ID of what is to show on it.
         task: Option<String>,
         /// How it starts.
         how: Launches,
+    },
+    /// The person chose a command of their own on the desktop (launchers(5)):
+    /// authd is to start it in the session. The command comes with the line,
+    /// in a sealed memory file, as no line is long enough for one.
+    /// [`Said::Started`] answers.
+    Run {
+        /// The window server's number for the request, one of those
+        /// [`Says::App`] counts.
+        serial: u32,
+        /// Whether it runs in the system's terminal, which stays once it
+        /// ended.
+        terminal: bool,
+        /// Whether it runs as the administrator, once the secure screen has
+        /// a password.
+        administrator: bool,
     },
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
@@ -825,6 +841,7 @@ impl Says {
                 Says::App { serial: number_of(serial)?, id, opens }
             }
             ("launch", rest) => launch_of(rest)?,
+            ("run", rest) => run_of(rest)?,
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
                 None => Says::AiActions(number_of(rest)?, String::new()),
@@ -879,6 +896,11 @@ impl fmt::Display for Says {
             Says::Launch { serial, launcher, task, how } => {
                 write!(f, "launch {serial} {} {launcher}", how.word())?;
                 task.as_ref().map_or(Ok(()), |task| write!(f, " {task}"))
+            }
+            Says::Run { serial, terminal, administrator } => {
+                let place = if *terminal { "terminal" } else { "window" };
+                let whose = if *administrator { "administrator" } else { "person" };
+                write!(f, "run {serial} {place} {whose}")
             }
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
@@ -977,7 +999,7 @@ fn launch_of(rest: &str) -> Option<Says> {
         Some((bundle, launcher)) => is_full_id(bundle) && is_id(launcher),
         None => is_id(launcher),
     };
-    if !known || !task.is_none_or(is_id) || words.next().is_some() {
+    if !known || !task.is_none_or(is_task) || words.next().is_some() {
         return None;
     }
     Some(Says::Launch {
@@ -986,6 +1008,31 @@ fn launch_of(rest: &str) -> Option<Says> {
         task: task.map(str::to_owned),
         how: Launches::of(how)?,
     })
+}
+
+/// The `run` of `SERIAL window|terminal person|administrator`.
+fn run_of(rest: &str) -> Option<Says> {
+    let mut words = rest.split(' ');
+    let (serial, place, whose) = (words.next()?, words.next()?, words.next()?);
+    let one_of =
+        |word: &str, not: &str, is: &str| (word == not || word == is).then_some(word == is);
+    if words.next().is_some() {
+        return None;
+    }
+    Some(Says::Run {
+        serial: number_of(serial)?,
+        terminal: one_of(place, "window", "terminal")?,
+        administrator: one_of(whose, "person", "administrator")?,
+    })
+}
+
+/// What of a launcher is started: the ID of a task or of a page, or a page
+/// with a slash and the ID of what is to show on it.
+fn is_task(text: &str) -> bool {
+    match text.split_once('/') {
+        Some((page, its)) => is_id(page) && is_id(its),
+        None => is_id(text),
+    }
 }
 
 /// A bundle's full ID: an ID, perhaps with `@` and a version line.
@@ -1310,6 +1357,14 @@ mod tests {
                 task: None,
                 how: Launches::Administrator,
             },
+            Says::Launch {
+                serial: 8,
+                launcher: "settings".into(),
+                task: Some("added-by-you/backup-photos".into()),
+                how: Launches::InFront,
+            },
+            Says::Run { serial: 9, terminal: false, administrator: false },
+            Says::Run { serial: 10, terminal: true, administrator: true },
             Says::AiActions(5, String::new()),
             Says::AiActions(6, "Terminal's client".into()),
             Says::AskManager("Desk Helper".into()),
@@ -1371,6 +1426,31 @@ mod tests {
             "settings lock_after=60 lock_on_lid=no\n"
         );
         assert_eq!(Says::Look(look()).line(), "look light duke 60 larger\n");
+    }
+
+    #[test]
+    fn a_page_is_launched_with_one_word_of_its_own_after_it_and_no_more() {
+        for task in ["a/b/c", "/a", "a/", "/", "a//b", "a/b more", "a/b\tc"] {
+            let line = format!("launch 8 shown settings {task}");
+            assert_eq!(Says::parse(&line), None, "{task:?}");
+        }
+        // The longest there may be is one line still.
+        let id = "i".repeat(ID_MAX);
+        let longest = Says::Launch {
+            serial: u32::MAX,
+            launcher: "settings".into(),
+            task: Some(format!("{id}/{id}")),
+            how: Launches::Administrator,
+        };
+        assert!(longest.line().len() <= LINE_MAX);
+    }
+
+    #[test]
+    fn a_run_of_no_known_words_is_none() {
+        let wrong = ["", "1", "1 window", "x window person", "1 full person", "1 window root"];
+        for rest in wrong.into_iter().chain(["1 window person ls"]) {
+            assert_eq!(Says::parse(&format!("run {rest}")), None, "{rest:?}");
+        }
     }
 
     #[test]

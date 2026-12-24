@@ -65,6 +65,15 @@ impl TestApp {
         super::found::as_read(&self.engine().host.undo_label(true))
     }
 
+    /// Whether the window asks for the desktop's keys too, as it does while
+    /// a `next_keys` waits in it.
+    pub fn holds_keys(&mut self) -> bool {
+        self.start();
+        let engine = self.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().holds_keys(window)
+    }
+
     /// The text of the primary selection, which the app offers as the
     /// person selects while middle-click paste is on; `None` when it holds
     /// none.

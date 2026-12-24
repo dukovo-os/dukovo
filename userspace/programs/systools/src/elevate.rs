@@ -400,61 +400,6 @@ pub fn start(
     Ok(number)
 }
 
-/// Starts `path` with `args`, its name first, as root for authd, for one
-/// piece of work on `user`'s files that an administrator is asked to allow:
-/// its child, in no login session, in the resource domain in slot `domain`
-/// if there is one, the asker's. It gets the tree with the bypass right and
-/// `user`'s own `/tmp` ([`signin::root_for`]), the random source, the log,
-/// and `fds` as its descriptors from 0 on; no network, no platform or
-/// clock, and nothing of the asker's environment. Returns the process's
-/// number.
-///
-/// # Errors
-///
-/// Why it cannot be started, in words.
-pub fn start_alone(
-    path: &str,
-    args: &[&[u8]],
-    fds: &[BorrowedFd<'_>],
-    user: &User,
-    domain: Option<u32>,
-) -> Result<u64, String> {
-    let failed = |what: &'static str| {
-        move |status: Status| format!("cannot start {path}: {what}: {}", sys::status_name(status.0))
-    };
-    let spares =
-        signin::Spares::new(5).map_err(|err| format!("cannot start {path}: no slots: {err}"))?;
-    let [program, child, root, view, scratch] = [0, 1, 2, 3, 4].map(|i| spares.slot(i));
-    let below = path.trim_start_matches('/').as_bytes();
-    directory::open(&SYS, startup::SLOT_ROOT, below, OpenFlags::NONE, Rights::READ, program, 0)
-        .map_err(failed("opening it"))?;
-    signin::root_for(user, root, view, scratch)
-        .map_err(|why| format!("cannot start {path}: {why}"))?;
-    match domain {
-        Some(domain) => resource_domain::create_process(&SYS, domain, signin::SLOTS, child),
-        None => {
-            process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Process, signin::SLOTS, child)
-        }
-    }
-    .map_err(failed("making its process"))?;
-    let own = [
-        (root, startup::SLOT_ROOT),
-        (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
-        (startup::SLOT_LOG, startup::SLOT_LOG),
-    ];
-    let fds = fds.iter().zip(startup::SLOT_FD_BASE..);
-    let fds = fds.map(|(fd, to)| (sysapi::kernel::slot_of(fd), to));
-    for (from, to) in own.into_iter().chain(fds) {
-        process::share(&SYS, child, from, to, Rights::ALL, 0)
-            .map_err(failed("giving it its capabilities"))?;
-    }
-    let env = ["PATH=/system/commands".to_owned(), "LANG=C.UTF-8".to_owned()];
-    let block = signin::exec_block(path.as_bytes(), args, &env);
-    process::exec(&SYS, child, program, &block).map_err(failed("starting it"))?;
-    // The child stays in the tree after its capability goes, for wait.
-    Ok(process::info(&SYS, child).map_err(failed("its number"))?.number)
-}
-
 /// `elevate --started DIRECTORY PROGRAM NAME [ARGUMENT...]`, the first
 /// program of an elevated process: a session of its own, with the first
 /// of its descriptors 0 to 2 that is a terminal as its controlling

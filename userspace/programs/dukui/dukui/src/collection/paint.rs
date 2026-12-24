@@ -20,7 +20,6 @@ use std::sync::Arc;
 use dukui_render::geometry::Transform;
 use dukui_render::scene::Scene;
 
-use crate::controls::look::LookState;
 use crate::layout::{Point, Rect, Vector, paint_bar, pixels, record, rows, thumb_layer};
 use crate::render::{Follower, Follows, Painter, ScrollLayer, StrokeStyle};
 use crate::widget::PaintCx;
@@ -94,16 +93,10 @@ impl ListWidget {
             (Some(snapshot), Some(Entry::Item(index))) => self.source.selected(snapshot, *index),
             _ => false,
         };
-        for child in 0..self.shown.len().min(cx.len()) {
-            let Some(place) = cx.child_place(child) else { continue };
-            let hovered = self.hovered.filter(|(entry, _)| self.shown.get(child) == Some(entry));
-            let state = LookState {
-                selected: selected(child),
-                hovered: hovered.is_some(),
-                ..LookState::default()
-            };
-            let cell = hovered.map_or(0, |(_, cell)| cell);
-            cx.item(painter, state, self.cell_place(place, cell));
+        for child in (0..self.shown.len().min(cx.len())).filter(|child| selected(*child)) {
+            if let Some(place) = cx.child_place(child) {
+                painter.fill(&place, cx.color_named("selection"));
+            }
         }
         let apart = |child: usize| {
             Some(child) == self.pinned
@@ -126,8 +119,7 @@ impl ListWidget {
             && self.keyboard_entry().is_some_and(|entry| self.child_of(entry) == Some(child))
             && let Some(place) = cx.child_place(child)
         {
-            let cell = self.focused_cell().unwrap_or(0);
-            let ring = self.cell_place(place, cell).inset(1.0);
+            let ring = self.cell_rect(place, cx.direction()).inset(1.0);
             painter.stroke(&ring, cx.color_named("focus"), &StrokeStyle::new(2.0));
         }
     }
@@ -180,11 +172,11 @@ impl ListWidget {
             });
         }
         let start = self.entries.top(at) * scale;
-        let end = self.entries.next_header_top(at).unwrap_or(self.entries.bottom()) * scale;
+        let end = self.entries.next_header_top(at).unwrap_or(self.entries.total()) * scale;
         Some(Follower {
             scene: Arc::new(scene),
             size: (pixels(place.width() * scale), pixels(place.height() * scale)),
-            x: (place.left() - cx.bounds().left()) * scale,
+            x: 0.0,
             follows: Follows::Pinned { start, end },
         })
     }

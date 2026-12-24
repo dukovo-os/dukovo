@@ -38,9 +38,6 @@ pub(crate) enum Check {
     Mark(bool),
     /// A dot when it is the choice made.
     Radio(bool),
-    /// Its command's icon alone, in a row with those beside it that are so
-    /// too. The label is its tooltip.
-    Tile,
 }
 
 /// The standard menus (`menu::file!` and the rest).
@@ -73,7 +70,14 @@ impl Group {
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    Command { act: Act, label: Option<Text>, check: Check, state: Option<CommandState> },
+    /// `keys` shows in place of the command's shortcut.
+    Command {
+        act: Act,
+        label: Option<Text>,
+        check: Check,
+        state: Option<CommandState>,
+        keys: Option<Rc<str>>,
+    },
     /// A standard command, which goes to the nearest offer. `state` and
     /// `label` are what the window answered; none while it is not asked.
     Standard { standard: Standard, state: Option<CommandState>, label: Option<String> },
@@ -82,10 +86,10 @@ pub(crate) enum Spec {
     Group { group: Group, extra: Vec<Spec> },
     /// A line between groups of items.
     Separator,
-    /// A submenu built with its menu, with the icon before its label.
-    Submenu { label: Text, icon: Option<&'static str>, items: Rc<Vec<Spec>> },
-    /// A submenu built when it opens, likewise.
-    Lazy { label: Text, icon: Option<&'static str>, source: Rc<dyn MenuSource> },
+    /// A submenu built with its menu.
+    Submenu { label: Text, items: Rc<Vec<Spec>> },
+    /// A submenu built when it opens.
+    Lazy { label: Text, source: Rc<dyn MenuSource> },
     /// Show Details, which a context menu holds for an element with a
     /// hover card (section 20.2): the window answers with the path of the
     /// element, or drops the item when it has no card.
@@ -104,11 +108,6 @@ impl Spec {
             Spec::Submenu { items, .. } => items.iter().any(Spec::unresolved),
             Spec::Separator | Spec::Lazy { .. } => false,
         }
-    }
-
-    /// Whether it shows its icon alone, in a row with those beside it.
-    pub(crate) fn is_tile(&self) -> bool {
-        matches!(self, Spec::Command { check: Check::Tile, .. })
     }
 
     /// The commands the entry and what it holds send, for the element that

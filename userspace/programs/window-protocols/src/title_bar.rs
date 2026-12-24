@@ -5,8 +5,7 @@
 //! bar (ADR 0720, `protocols/dukovo-title-bar-v1.xml`). From version 2
 //! the program is told the bar's tone too (ADR 0876), and from
 //! version 3 it says what the window server is to keep of its window
-//! (ADR 1055). From version 4 it says how far below the bar the frame
-//! goes on under its header (ADR 1238).
+//! (ADR 1055).
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -16,7 +15,7 @@ use crate::XDG_TOPLEVEL;
 /// title bar objects.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_title_bar_manager_v1",
-    version: 4,
+    version: 3,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -43,7 +42,7 @@ pub static MANAGER: Interface = Interface {
 /// window's program.
 pub static TITLE_BAR: Interface = Interface {
     name: "dukovo_title_bar_v1",
-    version: 4,
+    version: 3,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -89,22 +88,6 @@ pub static TITLE_BAR: Interface = Interface {
             name: "keep_full",
             signature: &[],
             since: bar::HINTS_SINCE,
-            is_destructor: false,
-            child_interface: None,
-            arg_interfaces: &[],
-        },
-        MessageDesc {
-            name: "set_glass",
-            signature: &[ArgumentType::Uint],
-            since: bar::GLASS_SINCE,
-            is_destructor: false,
-            child_interface: None,
-            arg_interfaces: &[],
-        },
-        MessageDesc {
-            name: "share",
-            signature: &[],
-            since: bar::GLASS_SINCE,
             is_destructor: false,
             child_interface: None,
             arg_interfaces: &[],
@@ -163,12 +146,6 @@ pub mod bar {
     pub const SET_ASPECT: u16 = 4;
     /// The request `keep_full`.
     pub const KEEP_FULL: u16 = 5;
-    /// The request `set_glass`: rows.
-    pub const SET_GLASS: u16 = 6;
-    /// The request `share`.
-    pub const SHARE: u16 = 7;
-    /// The version the requests `set_glass` and `share` came with.
-    pub const GLASS_SINCE: u32 = 4;
     /// The event `above`: above.
     pub const ABOVE: u16 = 2;
     /// The version the hints, keeping above and the aspect ratio came
@@ -307,9 +284,6 @@ mod tests {
         assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_ABOVE)].name, "set_above");
         assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_ASPECT)].name, "set_aspect");
         assert_eq!(TITLE_BAR.requests[usize::from(bar::KEEP_FULL)].name, "keep_full");
-        assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_GLASS)].name, "set_glass");
-        assert_eq!(TITLE_BAR.requests[usize::from(bar::SET_GLASS)].since, bar::GLASS_SINCE);
-        assert_eq!(TITLE_BAR.requests[usize::from(bar::SHARE)].name, "share");
         assert_eq!(TITLE_BAR.events[usize::from(bar::ABOVE)].name, "above");
         assert_eq!(TITLE_BAR.events[usize::from(bar::BAR)].name, "bar");
         assert_eq!(TITLE_BAR.events[usize::from(bar::TONE)].name, "tone");

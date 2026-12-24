@@ -128,7 +128,7 @@ impl ListWidget {
             cx.relayout();
             return Handled::Yes;
         }
-        let Some((entry, cell)) = self.under(pointer.position()) else { return Handled::No };
+        let Some(entry) = self.entry_at(pointer.position().y) else { return Handled::No };
         self.cursor = Some(entry);
         cx.repaint();
         let row = match entry {
@@ -138,7 +138,7 @@ impl ListWidget {
             }
             Entry::Item(row) => row,
         };
-        self.cell = cell;
+        self.cell = self.cell_at(pointer.position().x, cx.size().width, cx.direction());
         let index = self.item_at(row);
         if self.press_arrow(cx, pointer, index) == Handled::Yes {
             return Handled::Yes;
@@ -221,8 +221,7 @@ impl ListWidget {
     /// what the person pointed at (section 16.6 of the design). A row
     /// that is selected keeps the selection it is part of.
     fn select_pointed_for_menu(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent) {
-        let Some((Entry::Item(row), cell)) = self.under(pointer.position()) else { return };
-        self.cell = cell;
+        let Some(Entry::Item(row)) = self.entry_at(pointer.position().y) else { return };
         let Some(snapshot) = &self.snapshot else { return };
         let index = self.item_at(row);
         self.cursor = Some(Entry::Item(row));
@@ -376,7 +375,7 @@ impl ListWidget {
             .anchor(snapshot)
             .or_else(|| self.source.selected_indices(snapshot).first().copied())?;
         let row = self.source.row_of(snapshot, item)?;
-        self.cell = self.source.grid().map_or(0, |grid| grid.cell_of(snapshot, item));
+        self.cell = item.saturating_sub(self.source.item_of(snapshot, row, 0));
         Some(Entry::Item(row))
     }
 
@@ -573,7 +572,8 @@ impl ListWidget {
     /// Puts the keyboard on the item `index` the search found, and gives
     /// the change that selects it alone, as an arrow would.
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
-        let entry = self.put_cursor(index)?;
+        let entry = Entry::Item(index);
+        self.cursor = Some(entry);
         self.reveal(entry);
         self.source.select(self.snapshot.as_ref()?, Gesture::Only(index))
     }

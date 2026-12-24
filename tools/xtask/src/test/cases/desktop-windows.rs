@@ -106,6 +106,12 @@ pub(super) fn click(vm: &mut Vm, at: (i32, i32)) -> Result<(), String> {
     hold(vm, false)
 }
 
+/// One press of the right button where the pointer is.
+pub(super) fn press_right(vm: &mut Vm) -> Result<(), String> {
+    vm.input_events(CARD, &[button("right", true)])?;
+    vm.input_events(CARD, &[button("right", false)])
+}
+
 /// Presses the left button at `from`, moves the pointer by `by` in two
 /// goes, as a hand does not jump, and lets the button go there.
 fn drag(vm: &mut Vm, from: (i32, i32), by: (i32, i32)) -> Result<(), String> {

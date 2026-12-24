@@ -476,21 +476,6 @@ impl FuseNode {
         asked
     }
 
-    /// Asks the program to move `from` to `to` in the directory `target`
-    /// if no file has that name there: only the program can look and move
-    /// in one step. One that lacks the request answers ENOSYS, and one
-    /// that has it without the flag answers EINVAL, as libfuse's examples
-    /// do; neither can promise it.
-    fn rename_new(&self, target: u64, from: &str, to: &str) -> Result<()> {
-        let mut body = [0u8; 16];
-        body[0..8].copy_from_slice(&target.to_le_bytes());
-        body[8..12].copy_from_slice(&abi::RENAME_NOREPLACE.to_le_bytes());
-        match self.call(op::RENAME2, &[&body, from.as_bytes(), &[0], to.as_bytes(), &[0]]) {
-            Err(Error::InvalidArgument) => Err(Error::NotSupported),
-            other => other.map(drop),
-        }
-    }
-
     /// Reads a list of names that each end in a NUL.
     fn listed(&self, opcode: u32, name: &[u8]) -> Result<KVec<u8>> {
         let mut body = [0u8; 8];
@@ -672,16 +657,12 @@ impl Node for FuseNode {
         removed
     }
 
-    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
+    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
         self.directory()?;
         let target = Shared::own(&self.shared, to_dir)?;
-        if replace {
-            let parts: [&[u8]; 5] =
-                [&target.nodeid.to_le_bytes(), from.as_bytes(), &[0], to.as_bytes(), &[0]];
-            self.call(op::RENAME, &parts)?;
-        } else {
-            self.rename_new(target.nodeid, from, to)?;
-        }
+        let parts: [&[u8]; 5] =
+            [&target.nodeid.to_le_bytes(), from.as_bytes(), &[0], to.as_bytes(), &[0]];
+        self.call(op::RENAME, &parts)?;
         // Both directories have changed: a directory moved takes a link
         // from one and gives one to the other.
         self.stale();

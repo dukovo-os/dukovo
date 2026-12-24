@@ -146,16 +146,12 @@ impl Volume {
     }
 
     fn mount_in(block: u32, image: &[u8]) -> Result<Volume, Error> {
-        Volume::mount_for(block, image, None)
-    }
-
-    fn mount_for(block: u32, image: &[u8], owner: Option<u32>) -> Result<Volume, Error> {
         radix_vfs::set_clock(clock);
         let sectors = image.len() as u64 / 512;
         let disk = mem::arc(RamDisk::with_blocks(sectors, false, block)).unwrap();
         disk.load(0, image).unwrap();
         let device: DeviceRef = disk.clone();
-        let fs = FatFs::mount_for(device, false, owner)?;
+        let fs = FatFs::mount(device, false)?;
         Ok(Volume { disk, fs })
     }
 
@@ -427,28 +423,6 @@ fn remove_rename_and_replace() {
 }
 
 #[test]
-fn hundreds_of_names_that_begin_alike_get_short_names_of_their_own() {
-    let volume = Volume::new(&mkfs(16, 16 << 10, 4));
-    let dir = volume.root().create("Screenshots", Kind::Directory, DIR).unwrap();
-    let name = |n: usize| format!("Screenshot {n:04}.png");
-    for n in 0..300 {
-        make_file(&dir, &name(n), &pattern(n as u32, 10));
-    }
-    // Taken by its long name and by a short one.
-    assert_eq!(dir.create("SCREENSHOT 0299.PNG", Kind::File, FILE).map(|_| ()), Err(Error::Exists));
-    assert_eq!(dir.create("screen~7.png", Kind::File, FILE).map(|_| ()), Err(Error::Exists));
-    // A tail that is free again is used again.
-    dir.remove(&name(6)).unwrap();
-    make_file(&dir, "Screenshot of a tail.png", &[]);
-    assert_eq!(dir.create("screen~7.png", Kind::File, FILE).map(|_| ()), Err(Error::Exists));
-    // It says so of two entries with one short name.
-    fsck(&volume.image());
-    for n in (0..300).filter(|&n| n != 6) {
-        assert_eq!(read_all(&dir.lookup(&name(n)).unwrap()), pattern(n as u32, 10));
-    }
-}
-
-#[test]
 fn a_removed_file_lives_while_in_use() {
     let volume = Volume::new(&mkfs(16, 32768, 4));
     let root = volume.root();
@@ -673,7 +647,7 @@ enum Op {
     Write { path: usize, offset: u16, len: u16, seed: u8 },
     Resize { path: usize, size: u16 },
     Remove { path: usize },
-    Rename { from: usize, to_dir: usize, to: usize, replace: bool },
+    Rename { from: usize, to_dir: usize, to: usize },
     Remount,
 }
 
@@ -690,8 +664,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(path, offset, len, seed)| Op::Write { path, offset, len, seed }),
         1 => (0..18usize, 0..14_000u16).prop_map(|(path, size)| Op::Resize { path, size }),
         1 => (0..18usize).prop_map(|path| Op::Remove { path }),
-        2 => (0..18usize, 0..3usize, 0..6usize, any::<bool>())
-            .prop_map(|(from, to_dir, to, replace)| Op::Rename { from, to_dir, to, replace }),
+        1 => (0..18usize, 0..3usize, 0..6usize).prop_map(|(from, to_dir, to)| Op::Rename { from, to_dir, to }),
         1 => Just(Op::Remount),
     ]
 }
@@ -780,13 +753,13 @@ proptest! {
                         None => prop_assert!(got.is_err()),
                     }
                 }
-                Op::Rename { from, to_dir, to, replace } => {
+                Op::Rename { from, to_dir, to } => {
                     let (from_path, from_dir, from_name) = model_path(from);
                     let (to_dir, to_name) = (MODEL_DIRS[to_dir], MODEL_NAMES[to]);
                     let to_path = join(to_dir, to_name);
                     let got = walk(&root, from_dir).and_then(|source| {
                         let target = walk(&root, to_dir)?;
-                        source.move_entry(from_name, &*target, to_name, replace)
+                        source.rename(from_name, &*target, to_name)
                     });
                     let source = model.get(&from_path).cloned();
                     let target_dir_ok = to_dir.is_empty() || model.get(to_dir) == Some(&Model::Dir);
@@ -796,13 +769,8 @@ proptest! {
                     match source {
                         None => prop_assert!(got.is_err()),
                         Some(_) if !target_dir_ok => prop_assert!(got.is_err()),
-                        Some(_) if to_path == from_path => {
-                            prop_assert_eq!(got, if replace { Ok(()) } else { Err(Error::Exists) });
-                        }
+                        Some(_) if to_path == from_path => prop_assert_eq!(got, Ok(())),
                         Some(Model::Dir) if into_itself => prop_assert_eq!(got, Err(Error::BadName)),
-                        Some(_) if !replace && model.contains_key(&to_path) => {
-                            prop_assert_eq!(got, Err(Error::Exists));
-                        }
                         Some(moving) => {
                             let replaced = model.get(&to_path).cloned();
                             let target_full = model.keys().any(|k| k.starts_with(&format!("{to_path}/")));
@@ -858,70 +826,6 @@ proptest! {
         }
         fsck(&volume.image());
     }
-}
-
-#[test]
-fn a_rename_that_replaces_nothing_fails_where_a_name_is_there() {
-    let volume = Volume::new(&mkfs(16, 32768, 4));
-    let root = volume.root();
-    let dir = root.create("dir", Kind::Directory, DIR).unwrap();
-    make_file(&root, "one.txt", b"one");
-    make_file(&dir, "two.txt", b"two");
-    let to = |name: &str, dir: &NodeRef, new: &str| root.move_entry(name, &**dir, new, false);
-    assert_eq!(to("one.txt", &dir, "two.txt"), Err(Error::Exists));
-    // Any case of the name is the name.
-    assert_eq!(to("one.txt", &dir, "TWO.TXT"), Err(Error::Exists));
-    assert_eq!(to("one.txt", &root, "dir"), Err(Error::Exists));
-    assert_eq!(to("dir", &root, "one.txt"), Err(Error::Exists));
-    assert_eq!(to("one.txt", &root, "one.txt"), Err(Error::Exists));
-    assert_eq!(to("none.txt", &root, "other.txt"), Err(Error::NotFound));
-    assert_eq!(read_all(&walk(&root, "one.txt").unwrap()), b"one");
-    assert_eq!(read_all(&walk(&root, "dir/two.txt").unwrap()), b"two");
-    // Its own name in another case is not in the way.
-    to("one.txt", &root, "ONE.txt").unwrap();
-    assert!(names(&root).contains(&(String::from("ONE.txt"), Kind::File)));
-    to("ONE.txt", &dir, "three.txt").unwrap();
-    assert_eq!(read_all(&walk(&root, "dir/three.txt").unwrap()), b"one");
-    assert_eq!(names(&root), vec![(String::from("dir"), Kind::Directory)]);
-    drop(dir);
-    fsck(&volume.image());
-}
-
-#[test]
-fn a_volume_mounted_for_a_user_is_theirs_alone_and_the_disk_says_nothing_of_it() {
-    let image = mkfs(16, 32768, 4);
-    let change = |volume: Volume| {
-        let root = volume.root();
-        let dir = root.create("dir", Kind::Directory, DIR).unwrap();
-        make_file(&dir, "a file.txt", &pattern(1, 9000));
-        drop((dir, root));
-        volume.image()
-    };
-    let volume = Volume::mount_for(512, &image, Some(1000)).unwrap();
-    assert_eq!(volume.fs.owner(), Some(1000));
-    let theirs = Access { owner: 1000, group: 1000, mode: 0o700 };
-    let root = volume.root();
-    let dir = root.create("dir", Kind::Directory, DIR).unwrap();
-    let file = make_file(&dir, "a file.txt", &pattern(1, 9000));
-    for node in [&root, &dir, &file] {
-        assert_eq!(node.access(), theirs);
-    }
-    // What `cp -p` asks of a file of theirs is taken, and changes nothing.
-    file.set_access(&AccessChange::chown(Kind::File, Some(1000), Some(1000))).unwrap();
-    file.set_access(&AccessChange { mode: Some(0o644), ..AccessChange::default() }).unwrap();
-    assert_eq!(file.access(), theirs);
-    // It is not given away, and has no set-user-ID bit.
-    let away = AccessChange::chown(Kind::File, Some(0), None);
-    assert_eq!(file.set_access(&away), Err(Error::NotSupported));
-    let set_user = AccessChange { mode: Some(0o4755), ..AccessChange::default() };
-    assert_eq!(file.set_access(&set_user), Err(Error::NotSupported));
-    drop((file, dir, root));
-    let all = Volume::mount_for(512, &image, Some(Access::EVERYONE)).unwrap();
-    assert_eq!(all.root().access(), Access { owner: 0, group: 0, mode: 0o777 });
-    let theirs = volume.image();
-    let plain = Volume::new(&image);
-    assert_eq!(plain.fs.owner(), None);
-    assert!(change(plain) == theirs, "the owner of a mount shows on the disk");
 }
 
 #[test]

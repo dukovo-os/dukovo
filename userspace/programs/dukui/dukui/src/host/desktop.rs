@@ -11,7 +11,8 @@
 //! app's log.
 
 use dukui_platform::shell::{
-    LENGTH_MOST, Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellLook, ShellRequest, edge,
+    LENGTH_MOST, Panel, PanelManner, PanelPlace, Screen, ScreenId, ShellEvent, ShellLook,
+    ShellRequest, edge,
 };
 use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
@@ -45,6 +46,8 @@ pub(super) struct Placed {
     pub(super) panel: Panel,
     /// Where it was last told to lie.
     told: PanelPlace,
+    /// How it was last told to be.
+    manner: PanelManner,
 }
 
 impl Placed {
@@ -56,7 +59,7 @@ impl Placed {
         } else {
             panel.place
         };
-        Placed { panel, told }
+        Placed { panel, told, manner: PanelManner::default() }
     }
 
     /// The panel, where it lies first.
@@ -214,14 +217,31 @@ impl WindowHost {
         }
     }
 
+    /// Has the window, if it is a panel, be how its view says.
+    pub(super) fn tell_manner<P: Platform>(&mut self, app: &mut Common<P>) {
+        let Some(placed) = &mut self.panel else { return };
+        let manner = self.mods.manner.unwrap_or_default();
+        if placed.manner == manner {
+            return;
+        }
+        match app.platform.set_manner(self.id, manner) {
+            Ok(()) => placed.manner = manner,
+            Err(error) => {
+                log::info(format_args!("{} is not as it is to be: {error}", placed.panel.name));
+            }
+        }
+    }
+
     /// Has the window, if it is a panel, lie where its view says.
     pub(super) fn tell_place<P: Platform>(&mut self, app: &mut Common<P>) {
+        // Its own view alone: a menu open over it is no part of it.
+        let view = self.app_view();
         let Some(placed) = &mut self.panel else { return };
         let mut place = self.mods.place.unwrap_or(placed.panel.place);
         if leaves_its_height(place) {
-            let Some(view) = &self.view else { return };
+            let Some(view) = view else { return };
             let text_size = self.tree.env().text_size;
-            let high = self.tree.height_of(view, f64::from(place.size.0) / text_size);
+            let high = self.tree.height_of(&view, f64::from(place.size.0) / text_size);
             // The window server ends the desktop for a longer one.
             place.size.1 = (high * text_size).ceil().clamp(1.0, f64::from(LENGTH_MOST)) as u32;
         }

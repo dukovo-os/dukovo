@@ -42,6 +42,7 @@ use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
 use accounts::request::{Launched, Opens};
+use launchers::run::Command;
 
 use crate::proc;
 use crate::sys::{self, SYS};
@@ -63,11 +64,6 @@ pub const TMP: &str = "/system/live/authd/tmp";
 const GIVEN: Rights = Rights(
     Rights::READ.bits() | Rights::WRITE.bits() | Rights::COPY.bits() | Rights::TRANSFER.bits(),
 );
-
-/// [`GIVEN`] and the right to pass every folder, whatever its mode: what
-/// bundled holds of the tree for a run of an app ([`open_tree`]), and a job
-/// as root of the person's it works for ([`root_for`]).
-const ROOTS: Rights = Rights(GIVEN.bits() | Rights::BYPASS.bits());
 
 /// The rights a session holds to its person's domain (ADR 0630): to read
 /// it and to make domains and processes below it, and to copy and pass
@@ -148,8 +144,7 @@ pub fn remove_runtime_folders(keep: impl Fn(u32) -> bool) {
 /// the bypass right: each name of the root at its place, but `tmp`, which
 /// is `tmp` of the root, the person's own, and each of `places`, a folder
 /// of the root, by its name. Each place is opened through `stamped`, with the bypass right, into `scratch`, and given without
-/// it, so the owners and modes of its files decide, as without the view:
-/// but for a `root` that has the right itself, whose view keeps it.
+/// it, so the owners and modes of its files decide, as without the view.
 fn build_view(
     root: u32,
     stamped: u32,
@@ -217,6 +212,12 @@ pub fn open_folder(names: u32, user: &User, groups: &[u32], path: &str) -> Resul
     .map_err(failed)
 }
 
+/// What bundled is given of the tree for a run of an app
+/// ([`open_tree`]): to read and change what is in it past every folder's
+/// mode, and to copy and pass on; never control, so nothing is attached to
+/// it or mounted in it.
+const TREE: Rights = Rights(GIVEN.bits() | Rights::BYPASS.bits());
+
 /// The whole tree, open for `user`, acting for them and the groups `groups`
 /// as [`open_folder`]'s folder does, but with authd's right to pass every
 /// folder: for bundled, which finds through it the folder of an app's data,
@@ -233,24 +234,8 @@ pub fn open_tree(names: u32, user: &User, groups: &[u32]) -> Result<OwnedFd, Str
     let others: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
     names::stamp(&SYS, names, startup::SLOT_ROOT, stamped, user.uid, user.gid, &others)
         .map_err(failed)?;
-    sysapi::kernel::new_descriptor(|to| capability::derive(&SYS, stamped, to, ROOTS, 0))
+    sysapi::kernel::new_descriptor(|to| capability::derive(&SYS, stamped, to, TREE, 0))
         .map_err(failed)
-}
-
-/// Builds in `given` the tree for a program that works as root on `user`'s
-/// files: each name of the root at its place, held with the bypass right,
-/// but `tmp`, which is the person's own. So a path means to root what it
-/// means to them, and what root does in `/tmp` stays theirs (ADR 1222).
-/// `given`, `view` and `scratch` are empty slots.
-///
-/// # Errors
-///
-/// Why it cannot be built, in words.
-pub fn root_for(user: &User, given: u32, view: u32, scratch: u32) -> Result<(), String> {
-    let tmp = own_tmp(user).map_err(|err| format!("{}'s /tmp: {err}", user.name))?;
-    build_view(startup::SLOT_ROOT, startup::SLOT_ROOT, view, scratch, &tmp, &[])?;
-    capability::derive(&SYS, view, given, ROOTS, 0)
-        .map_err(|status| format!("the tree: {}", sys::status_name(status.0)))
 }
 
 /// Builds an NFS worker's view in `view`, acting for `root`'s name
@@ -788,43 +773,6 @@ pub fn start_share(
     launch(names, user, groups, &program)
 }
 
-/// docd(8), the file service of a person (ADR 1220).
-pub const FILE_SERVICE: &str = "/system/commands/docd";
-
-/// Starts `user`'s file service, acting for them and the groups `groups`,
-/// in their home, with the null device as its 0, 1 and 2, in the domain in
-/// slot `domain` if there is one. It is in no login session, so that the
-/// end of one leaves its work alone, and gets no network: the folders of
-/// other computers are the kernel's or another program's to reach. Returns
-/// the number of its process, a child of authd's.
-pub fn start_file_service(
-    names: u32,
-    user: &User,
-    groups: &[u32],
-    domain: Option<u32>,
-) -> Result<u64, String> {
-    let null = File::open("/devices/null")
-        .map_err(|err| format!("cannot start the file service: /devices/null: {err}"))?;
-    let null = null.as_fd();
-    let mut env = environment(user, "");
-    env.retain(|setting| !setting.starts_with("TERM="));
-    let program = Program {
-        what: "the file service",
-        path: FILE_SERVICE,
-        args: &[b"docd"],
-        folder: user.home.as_bytes(),
-        env,
-        descriptors: &[(null, 0), (null, 1), (null, 2)],
-        network: false,
-        jit: false,
-        shares: None,
-        domain,
-        divides: false,
-        login: Login::Join(0),
-    };
-    launch(names, user, groups, &program)
-}
-
 /// admind(8)'s worker, which serves a web console session, or an API
 /// token's calls, as the person who signed in (ADR 0514).
 pub const CONSOLE_WORKER: &str = "/system/commands/admind";
@@ -1174,13 +1122,70 @@ pub fn start_in_screen(
     let name = path.rsplit('/').next().unwrap_or(path);
     let args = [&[name], arguments].concat();
     let args: Vec<&[u8]> = args.iter().map(|argument| argument.as_bytes()).collect();
+    in_screen(names, user, groups, number, domain, (path, &args), &standard(null))
+}
+
+/// `null` as a program's 0, 1 and 2.
+fn standard(null: BorrowedFd<'_>) -> [(BorrowedFd<'_>, u32); 3] {
+    [(null, 0), (null, 1), (null, 2)]
+}
+
+/// The descriptor on which `login --run` says why its command does not
+/// start. It closes as the command starts, with nothing said.
+pub const RUN_SAYS: u32 = 3;
+
+/// The arguments of the `login --run` that starts `command` (launchers(5)):
+/// in the system's terminal, or as the administrator in it, where asked.
+fn run_arguments(command: &Command, terminal: bool, administrator: bool) -> Vec<&[u8]> {
+    let mut args: Vec<&[u8]> = vec![b"login", b"--run", command.folder.as_bytes()];
+    args.extend(terminal.then_some(&b"--terminal"[..]));
+    args.extend(administrator.then_some(&b"--administrator"[..]));
+    args.push(b"--");
+    args.extend(command.words.iter().map(String::as_bytes));
+    args
+}
+
+/// Starts `command`, one of `user`'s own (launchers(5)), in their screen
+/// session `number`, as [`start_in_screen`] starts a program of the
+/// system's. Which file its name means and whether its folder can be
+/// entered are the person's to find out, and not root's, so `login --run`
+/// does both as them and becomes the program: the number returned is the
+/// program's process. It says on `says` why it cannot.
+#[expect(clippy::too_many_arguments, reason = "what start_in_screen takes, and the command")]
+pub fn run_in_screen(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    null: BorrowedFd<'_>,
+    domain: Option<u32>,
+    (command, terminal, administrator): (&Command, bool, bool),
+    says: BorrowedFd<'_>,
+) -> Result<u64, String> {
+    let args = run_arguments(command, terminal, administrator);
+    let [input, output, error] = standard(null);
+    let descriptors = [input, output, error, (says, RUN_SAYS)];
+    in_screen(names, user, groups, number, domain, (FIRST_PROGRAM, &args), &descriptors)
+}
+
+/// Starts `command`, a path of the system's and the program's arguments,
+/// its name first, with `descriptors`, in `user`'s screen session `number`.
+fn in_screen(
+    names: u32,
+    user: &User,
+    groups: &[u32],
+    number: u64,
+    domain: Option<u32>,
+    (path, args): (&str, &[&[u8]]),
+    descriptors: &[(BorrowedFd<'_>, u32)],
+) -> Result<u64, String> {
     let program = Program {
         what: "the program",
         path,
-        args: &args,
+        args,
         folder: b"/",
         env: screen_environment(user, number),
-        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        descriptors,
         network: true,
         jit: true,
         shares: None,

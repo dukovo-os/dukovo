@@ -8,13 +8,21 @@
 //! What the list does not say is kept in [`History`]: the order the apps
 //! opened in, so that a window that closes or changes moves nothing, and
 //! the apps that are starting. One [`History`] serves every screen.
+//!
+//! [`titles`] gives each window a button of its own where the person wants
+//! that, [`measure`] says how large everything is, and [`ink`] how what is
+//! on the bar's glass is read.
+
+pub mod ink;
+pub mod measure;
+pub mod titles;
 
 use std::time::{Duration, Instant};
 
 use window_protocols::client::ShellWindow as Window;
 use window_protocols::shell::{How, ScreenId, state};
 
-use crate::apps::Apps;
+use crate::apps::{App, Apps};
 
 /// How long a starting app's button fills in at the most.
 pub const STARTING_FOR: Duration = Duration::from_secs(5);
@@ -27,8 +35,8 @@ const WINDOWS_MOST: usize = 512;
 /// within [`STARTING_FOR`].
 const STARTING_MOST: usize = 16;
 
-/// The most characters of a program's own name, as long as a title bar has
-/// room for.
+/// The most characters of a program's own name and of a window's title, as
+/// long as a title bar has room for.
 const NAME_MOST: usize = 64;
 
 /// The most buttons that Super and a digit reach.
@@ -191,25 +199,24 @@ pub struct Inputs<'a> {
     pub administrator: bool,
 }
 
-/// The name of a program with no launcher; empty for one that gave itself
-/// none.
-fn program_name(program: &str) -> String {
-    program.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect()
+/// `words` as a program gave them, for a button: its own name, where it has
+/// no launcher, or a window's title. Empty where it gave none.
+fn cut(words: &str) -> String {
+    words.chars().filter(|c| !c.is_control()).take(NAME_MOST).collect()
 }
 
-/// The buttons of the taskbar on the screen `screen` while it shows the
-/// desktop `desktop`: the pinned apps in the person's order, then the
-/// running ones in the order they opened. A pin of an app that is not
-/// there is not shown.
+/// The buttons of a taskbar that has the windows of the screens `shown`,
+/// each with the desktop it shows: the pinned apps in the person's order,
+/// then the running ones in the order they opened. A pin of an app that is
+/// not there is not shown.
 #[must_use]
-pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Button> {
-    let here: Vec<&Window> = inputs
-        .windows
-        .iter()
-        .take(WINDOWS_MOST)
-        .filter(|w| w.desktop == desktop || w.is(state::EVERYWHERE))
-        .filter(|w| w.screen == Some(screen))
-        .collect();
+pub fn buttons(inputs: &Inputs<'_>, shown: &[(ScreenId, u32)]) -> Vec<Button> {
+    let shows = |window: &Window| {
+        let mut screens = shown.iter().filter(|(screen, _)| window.screen == Some(*screen));
+        screens.any(|(_, desktop)| window.desktop == *desktop || window.is(state::EVERYWHERE))
+    };
+    let here: Vec<&Window> =
+        inputs.windows.iter().take(WINDOWS_MOST).filter(|w| shows(w)).collect();
     let pinned = inputs
         .pins
         .iter()
@@ -233,8 +240,8 @@ pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Butto
             let app = key.launcher().and_then(|id| inputs.apps.get(id));
             let name = match (&key.who, app) {
                 (_, Some(app)) => app.launcher.name.clone(),
-                (Who::Launcher(id), None) => program_name(id),
-                (Who::Program(program), None) => program_name(program),
+                (Who::Launcher(id), None) => cut(id),
+                (Who::Program(program), None) => cut(program),
             };
             let starting = key.launcher().filter(|_| !key.elevated).and_then(|id| {
                 inputs.history.starting.iter().find(|s| s.app == id).map(|s| s.until)
@@ -250,7 +257,7 @@ pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Butto
                 starting,
                 windows: windows.iter().map(|w| w.id).collect(),
                 number: u8::try_from(at + 1).ok().filter(|_| at < NUMBERED),
-                can_elevate: inputs.administrator && app.is_some_and(|app| app.systems),
+                can_elevate: inputs.administrator && app.is_some_and(App::elevates),
                 key,
             }
         })
@@ -315,11 +322,6 @@ pub fn press(button: &Button, how: Press) -> Deed {
     }
 }
 
-/// The size of a button, and the smaller one it shrinks to.
-pub const SIZE: u32 = 36;
-/// As [`SIZE`], when there is little room.
-pub const SIZE_SMALL: u32 = 28;
-
 /// Which buttons are on the bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -332,31 +334,32 @@ pub struct Row {
     pub more: Vec<usize>,
 }
 
-/// How `buttons` lie in `width` pixels with `gap` between two. The button
-/// of the active window is always on the bar.
+/// How `count` buttons lie in `width` points with `gap` between two: at the
+/// first of `sizes` that they all fit at, or else at the last. The one of
+/// the active window, number `active` of them, is always on the bar.
 #[must_use]
-pub fn fit(buttons: &[Button], width: u32, gap: u32) -> Row {
-    let all: Vec<usize> = (0..buttons.len()).collect();
+pub fn fit(count: usize, active: Option<usize>, (width, gap): (u32, u32), sizes: [u32; 2]) -> Row {
+    let all: Vec<usize> = (0..count).collect();
     let holds = |size: u32| {
         let pitch = size.saturating_add(gap).max(1);
         usize::try_from(width.saturating_add(gap) / pitch).unwrap_or(usize::MAX)
     };
-    for size in [SIZE, SIZE_SMALL] {
-        if buttons.len() <= holds(size) {
+    for size in sizes {
+        if count <= holds(size) {
             return Row { size, shown: all, more: Vec::new() };
         }
     }
-    let active = buttons.iter().position(|b| b.active.is_some());
+    let [_, small] = sizes;
     // The "more" button takes a place.
-    let places = holds(SIZE_SMALL).saturating_sub(1).max(usize::from(active.is_some()));
-    let mut shown: Vec<usize> = (0..places.min(buttons.len())).collect();
+    let places = holds(small).saturating_sub(1).max(usize::from(active.is_some()));
+    let mut shown: Vec<usize> = (0..places.min(count)).collect();
     if let (Some(active), Some(last)) = (active, shown.last_mut())
         && active >= places
     {
         *last = active;
     }
     let more = all.into_iter().filter(|at| !shown.contains(at)).collect();
-    Row { size: SIZE_SMALL, shown, more }
+    Row { size: small, shown, more }
 }
 
 /// Where an app was dragged from.

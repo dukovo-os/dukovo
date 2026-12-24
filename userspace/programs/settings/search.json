@@ -1,0 +1,86 @@
+[
+  {
+    "group": "System",
+    "id": "display",
+    "title": "Display",
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens resolution size of everything scale turn rotate main screen arrange Brightness Night light warm blue light evening tint Warmth"
+  },
+  {
+    "group": "System",
+    "id": "clipboard",
+    "title": "Clipboard",
+    "words": "copy paste history copied History Keep what you copy, to paste it again with Super+V Hours a copy stays"
+  },
+  {
+    "group": "System",
+    "id": "power",
+    "title": "Power and lock",
+    "words": "sleep suspend screen off blank battery lid password Lock the screen turn the screen off sleep lid power button battery"
+  },
+  {
+    "group": "Personalize",
+    "id": "wallpaper",
+    "title": "Wallpaper",
+    "words": "background picture desktop Picture photo color image How it fits Fill the screen Show all of it Stretch Center Tile Follow the light and the dark theme monitor every screen Slide show change rotate folder"
+  },
+  {
+    "group": "Personalize",
+    "id": "colors",
+    "title": "Colors and theme",
+    "words": "dark light mode accent appearance Theme Dark Light High contrast By the time of day Light from Dark from Window color Sky Twilight Steel Lagoon Fern Duke Orchid Graphite Strength Transparency Full Less Bars and words Normal Larger Largest Motion Full Less"
+  },
+  {
+    "group": "Personalize",
+    "id": "taskbar",
+    "title": "Taskbar",
+    "words": "panel dock bar bottom of the screen Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Titles Never, one button for each app While there is room Always Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
+  },
+  {
+    "group": "Personalize",
+    "id": "super-menu",
+    "title": "Super menu",
+    "words": "start menu launcher apps Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places folders shortcuts"
+  },
+  {
+    "group": "Devices",
+    "id": "mouse",
+    "title": "Mouse and touchpad",
+    "words": "pointer cursor trackpad trackpoint click Speed Double press Size Color White Black Yellow Main button Left Right Show where it is when I tap Ctrl Middle press pastes what I selected Use it Always Not while a mouse is plugged in Never Speed Scrolling Tap to press Pages follow my fingers Swipe with three or four fingers Ignore my palm Normal Strictly Not at all Pressing it By fingers and by side By fingers By side Speed Scroll while the middle button is held"
+  },
+  {
+    "group": "Devices",
+    "id": "keyboard",
+    "title": "Keyboard",
+    "words": "keys typing language repeat Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing"
+  },
+  {
+    "group": "Devices",
+    "id": "shortcuts",
+    "title": "Shortcuts",
+    "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Close the window The window's menu Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Settings What was copied before An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area Read the notifications aloud Close the notifications To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Touchpad on or off Brighter screen Darker screen The next brightness The least brightness"
+  },
+  {
+    "group": "Apps",
+    "id": "startup-apps",
+    "title": "Startup apps",
+    "words": "autostart sign in log on boot launch open again Startup apps autostart sign in log on boot launch open again At sign-in Open my apps again"
+  },
+  {
+    "group": "Apps",
+    "id": "added-by-you",
+    "title": "Added by you",
+    "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
+  },
+  {
+    "group": "Date and time",
+    "id": "date-and-time",
+    "title": "Date and time",
+    "words": "clock calendar time zone 12 24 hour Time zone city country region Hours dates week first day format"
+  },
+  {
+    "group": "Accessibility",
+    "id": "accessibility",
+    "title": "Accessibility",
+    "words": "a11y vision hearing disability ease of access Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Read the screen aloud Mark what is being read speech voice speak narrator Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
+  }
+]

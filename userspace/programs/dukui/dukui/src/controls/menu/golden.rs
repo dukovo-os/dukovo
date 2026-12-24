@@ -30,21 +30,6 @@ fn a_menu_in_its_variants() {
 }
 
 #[test]
-fn a_menu_with_a_row_of_icons_and_a_submenus_icon_in_its_variants() {
-    let menu = menu::Menu::<Cmd>::untitled(|entries| {
-        entries.push(menu::icon_row([Cmd::Save, Cmd::Save, Cmd::Save, Cmd::Save]));
-        entries.push(menu::item(Cmd::Save));
-        entries.push(menu::radio_item(true, Cmd::Pin(true)));
-        let more = menu::submenu_of(Text::verbatim("More"), |more| {
-            more.push(menu::item(Cmd::Save));
-        });
-        entries.push(more.icon("document-save"));
-    });
-    let node = content(&menu.specs, &Link::new(), &Translations::english(), true);
-    sheets("menu-icon-row", Size::new(200.0, 150.0), &E::from_rc(node));
-}
-
-#[test]
 fn a_picture_stands_where_the_icon_would_and_a_check_mark_stays() {
     let red = picture(4, 4);
     let shown = |entry: menu::Entry<Cmd>| {

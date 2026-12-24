@@ -113,7 +113,7 @@ const USER_TOP: u64 = address_space::USER_TOP;
 const KERNEL: u64 = 0xffff_8000_0000_0000;
 
 /// The methods it calls, by label.
-const LABELS: [u32; 47] = [
+const LABELS: [u32; 45] = [
     memory::RETYPE,
     memory::INFO,
     memory::frame::INFO,
@@ -145,11 +145,9 @@ const LABELS: [u32; 47] = [
     directory::MAKE_DIRECTORY,
     directory::REMOVE,
     directory::RENAME,
-    directory::RENAME_NEW,
     directory::LIST,
     directory::STAT,
     directory::MOUNT,
-    directory::MOUNT_OWNED,
     directory::UNMOUNT,
     directory::SYNC,
     directory::INFO,
@@ -161,7 +159,6 @@ const LABELS: [u32; 47] = [
     file::STAT,
     file::SET_SIZE,
     file::SYNC,
-    file::FORGET,
 ];
 
 /// Paths for the directory methods, in the program's read-only data: a few
@@ -654,7 +651,7 @@ impl Fuzzer {
                 args[2] = self.address();
                 args[3] = self.length();
             }
-            directory::RENAME | directory::RENAME_NEW => {
+            directory::RENAME => {
                 (args[0], args[1]) = self.path();
                 args[2] = self.directory();
                 (args[3], args[4]) = self.path();
@@ -664,12 +661,11 @@ impl Fuzzer {
                 args[1] = self.address();
                 args[2] = self.length();
             }
-            directory::MOUNT | directory::MOUNT_OWNED => {
+            directory::MOUNT => {
                 (args[0], args[1]) = self.path();
                 // The filesystem's name comes below.
                 args[4] = if self.rng.one_in(4) { self.file() } else { 0 };
                 args[5] = self.rng.pick(&[0, 0, 1, self.rng.0]);
-                args[6] = self.rng.pick(&[0, 1000, u64::from(u32::MAX), self.rng.0]);
             }
             file::READ => {
                 args[0] = self.offset();
@@ -699,7 +695,7 @@ impl Fuzzer {
         }
         // and the filesystem to mount is one of FILESYSTEMS, never `dev`,
         // or a name the kernel cannot read,
-        if matches!(label, directory::MOUNT | directory::MOUNT_OWNED) {
+        if label == directory::MOUNT {
             let filesystem = self.rng.pick(&FILESYSTEMS);
             (args[2], args[3]) = if self.rng.one_in(8) {
                 (self.unmapped(), self.length())
@@ -1043,11 +1039,9 @@ fn file_words(label: u32) -> Option<u64> {
         directory::MAKE_DIRECTORY => directory::MakeDirectoryArgs::WORDS,
         directory::REMOVE => directory::RemoveArgs::WORDS,
         directory::RENAME => directory::RenameArgs::WORDS,
-        directory::RENAME_NEW => directory::RenameNewArgs::WORDS,
         directory::LIST => directory::ListArgs::WORDS,
         directory::STAT => directory::StatArgs::WORDS,
         directory::MOUNT => directory::MountArgs::WORDS,
-        directory::MOUNT_OWNED => directory::MountOwnedArgs::WORDS,
         directory::UNMOUNT => directory::UnmountArgs::WORDS,
         directory::MAKE_LINK => directory::MakeLinkArgs::WORDS,
         directory::READ_LINK => directory::ReadLinkArgs::WORDS,
@@ -1055,7 +1049,7 @@ fn file_words(label: u32) -> Option<u64> {
         file::READ => file::ReadArgs::WORDS,
         file::WRITE => file::WriteArgs::WORDS,
         file::SET_SIZE => file::SetSizeArgs::WORDS,
-        directory::SYNC | directory::INFO | file::STAT | file::SYNC | file::FORGET => 0,
+        directory::SYNC | directory::INFO | file::STAT | file::SYNC => 0,
         _ => return None,
     };
     Some(words as u64)

@@ -656,9 +656,6 @@ pub(crate) enum Effect {
     StepBar(isize),
     /// Load this picture again, as a failed picture's retry button asks.
     Retry(crate::image::ImageSource),
-    /// The person moves, maximizes or asks the menu of the window in the
-    /// title bar's content.
-    Title(crate::host::TitleAct),
     /// Build the window's view again: what it reads changed outside the
     /// app's state, as a command bar's layout does.
     ViewDue,

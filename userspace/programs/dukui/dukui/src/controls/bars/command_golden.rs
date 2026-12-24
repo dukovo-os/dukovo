@@ -39,9 +39,3 @@ fn the_customize_toolbar_dialog_in_its_variants() {
     app.settle();
     app.snapshot_in("command-bar-customize", Variants::ALL);
 }
-
-#[test]
-fn a_command_bar_with_menus_in_its_variants() {
-    let mut app = app_of(Shape::Menus);
-    app.snapshot_in("command-bar-menus", Variants::ALL | Variants::SIZE_CLASSES);
-}

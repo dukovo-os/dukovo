@@ -61,7 +61,7 @@ pub use headless::Headless;
 pub use keys::{Key, KeyEvent, Modifiers, Named};
 pub use placement::{Area, Edge, Placement};
 pub use present::{Canvas, Commit, Held, Presenter};
-use shell::{Panel, PanelPlace, ShellEvent, ShellRequest};
+use shell::{Panel, PanelManner, PanelPlace, ShellEvent, ShellRequest};
 pub use text_input::{
     ContentHints, ContentPurpose, SURROUNDING_MOST, TextInputEvent, TextInputState, around_caret,
 };
@@ -285,60 +285,6 @@ pub enum Role {
     Panel(Panel),
 }
 
-/// The room a shared title bar leaves the app, in points: how high the bar
-/// is, and the columns at its left and right that stay the window server's,
-/// for the icon and for the buttons with a strip to move the window by.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BarRoom {
-    /// The rows of the title bar.
-    pub height: u32,
-    /// The window server's columns at the left.
-    pub left: u32,
-    /// The window server's columns at the right.
-    pub right: u32,
-}
-
-/// What the window's frame leaves to the app (DukUI design, sections 7.2
-/// and 7.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FrameState {
-    /// The title bar's room, from a window server that shares title bars,
-    /// whether it shares this one or not.
-    pub bar: Option<BarRoom>,
-    /// The title bar lies over the window's own top rows, as many as the
-    /// bar is high, and the app draws a part of it
-    /// ([`OverFrame::region`]). Otherwise the bar is above the window.
-    pub shared: bool,
-    /// The frame goes on under the rows the app names
-    /// ([`OverFrame::rows`]).
-    pub goes_on: bool,
-}
-
-/// What the app draws over the window's frame, in points from the window's
-/// corner.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OverFrame {
-    /// The part of a shared title bar the app draws.
-    pub region: Option<Area>,
-    /// How many rows right below the title bar the frame goes on under.
-    pub rows: u32,
-}
-
-/// What the person does with the window's frame in a part of it the app
-/// draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FrameAct {
-    /// They drag it: the window moves with the pointer until its button is
-    /// let go.
-    Move,
-    /// They double-clicked: the window fills its screen's work area, or is
-    /// as it was.
-    ToggleMaximized,
-    /// They ask for the window's menu, at this place in the window's
-    /// points.
-    Menu(i32, i32),
-}
-
 /// How the window server has a window be, beside its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
@@ -361,8 +307,6 @@ pub struct WindowState {
     /// The window server keeps it above the person's other windows: the
     /// app asked, or the person chose Keep Above.
     pub above: bool,
-    /// What its frame leaves to the app.
-    pub frame: FrameState,
 }
 
 /// What a frame shows: the window's pixels, as premultiplied BGRA in
@@ -1103,6 +1047,19 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Has the window server send the desktop's keys to `window` too while
+    /// it has the keyboard, if it `holds` them, for a person who presses the
+    /// keys that something is to have, or gives them back. Where no window
+    /// server has keys of its own, or keeps them, it does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        let _ = (window, holds);
+        Ok(())
+    }
+
     /// Tells the window server where the control with the keyboard and
     /// the text cursor of `window` are, for a magnifier that follows them.
     /// The platform sends them only while the window server asks for
@@ -1168,37 +1125,6 @@ pub trait Platform {
         Err(PlatformError::Lacks("a window's hints"))
     }
 
-    /// Asks for the window to draw a part of its title bar, or to leave
-    /// the bar to the window server, as it is at first. The window server
-    /// answers with a configure when that changes ([`FrameState::shared`]):
-    /// the person may have turned shared title bars off.
-    ///
-    /// # Errors
-    ///
-    /// As [`Platform::set_limits`].
-    fn share_title_bar(&mut self, _window: WindowId, _share: bool) -> Result<(), PlatformError> {
-        Err(PlatformError::Lacks("a title bar that is shared"))
-    }
-
-    /// Says what the window draws over its frame from its next frame on.
-    ///
-    /// # Errors
-    ///
-    /// As [`Platform::set_limits`].
-    fn set_over_frame(&mut self, _window: WindowId, _over: OverFrame) -> Result<(), PlatformError> {
-        Err(PlatformError::Lacks("a frame the app draws over"))
-    }
-
-    /// Carries out what the person did with the frame where the app draws
-    /// over it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Platform::set_limits`].
-    fn act_on_frame(&mut self, _window: WindowId, _act: FrameAct) -> Result<(), PlatformError> {
-        Err(PlatformError::Lacks("a frame the app draws over"))
-    }
-
     /// Asks for the window to fill its screen with no frame, or to be as
     /// it was before. The window server answers with a configure.
     ///
@@ -1249,6 +1175,15 @@ pub trait Platform {
     ///
     /// When the window is not open, or is no panel.
     fn place_panel(&mut self, _window: WindowId, _place: PanelPlace) -> Result<(), PlatformError> {
+        Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
+    }
+
+    /// Has the panel `window` be as `manner` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Platform::place_panel`].
+    fn set_manner(&mut self, _window: WindowId, _manner: PanelManner) -> Result<(), PlatformError> {
         Err(PlatformError::Lacks("dukovo_shell_manager_v1"))
     }
 

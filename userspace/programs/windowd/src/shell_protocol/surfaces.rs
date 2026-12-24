@@ -19,7 +19,8 @@
 //! **The parts.** [`keyboard`] has which panel the keys go to and when
 //! one is told that the person is done with it, [`shown`] what a frame
 //! and the pointer meet of a panel, [`glass`] what shows blurred behind
-//! one, and [`spoken`] what the screen reader is told of one.
+//! one, [`hiding`] how one slides away and back, and [`spoken`] what the
+//! screen reader is told of one.
 //!
 //! **When desktopd ends,** its panels are gone, and what they reserved
 //! stays reserved until the next one has a panel on that screen: the
@@ -43,7 +44,7 @@ use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, give_rol
 use smithay::wayland::shell::xdg::{XdgPopupSurfaceData, XdgShellHandler};
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{
-    Backdrop, DESTROY, Keyboard, LENGTH_MOST, Layer, NAME_MOST, manager, surface,
+    BLUR_WHOLE, Backdrop, DESTROY, Keyboard, LENGTH_MOST, Layer, NAME_MOST, manager, surface,
 };
 
 use super::{Fault, send, text_of};
@@ -54,6 +55,7 @@ use crate::windows::{self, work::Reserved};
 use place::{Edges, Wanted};
 
 pub mod glass;
+pub mod hiding;
 pub mod keyboard;
 pub mod place;
 pub mod shown;
@@ -105,6 +107,8 @@ pub struct Panel {
     pub clock: Clock,
     /// The blurred picture behind it.
     glass: glass::Glass,
+    /// How far it has slid off its edge.
+    hiding: hiding::Hiding,
     /// What desktopd says it holds.
     says: PanelSays,
 }
@@ -205,6 +209,7 @@ pub fn get(
         dismissed: false,
         clock: Clock::default(),
         glass: glass::Glass::default(),
+        hiding: hiding::Hiding::default(),
         says: PanelSays::default(),
     });
     Ok(data)
@@ -481,6 +486,10 @@ fn set(
             wanted.backdrop = Backdrop::of(backdrop).ok_or(bad)?;
         }
         (surface::SET_DISMISS, &[Argument::Uint(dismiss)]) => wanted.dismiss = dismiss != 0,
+        (surface::SET_BLUR, &[Argument::Uint(blur)]) => {
+            wanted.blur = (blur <= BLUR_WHOLE).then_some(blur).ok_or(bad)?;
+        }
+        (surface::SET_AUTO_HIDE, &[Argument::Uint(hide)]) => wanted.hides = hide != 0,
         _ => {}
     }
     Ok(())

@@ -67,18 +67,14 @@ impl Framed {
     /// The pixels of its screen under each strip of the frame and as
     /// far around as a blur of `pane`'s reaches, if the frame is one
     /// that shows what lies beneath it: each as a rectangle of the
-    /// frame's own plane, in the strips' order. The first, of the title
-    /// bar, holds the rows below the bar the frame goes on under too.
+    /// frame's own plane, in the strips' order.
     fn bands(&self, pane: &Pane) -> Option<Vec<Rect>> {
         let shown = self.shown.as_ref()?;
         if self.elevated || shown.drawn.shape == Shape::Full {
             return None;
         }
-        let mut strips = shown.drawn.strips();
-        if let (Some(bar), Some(glass)) = (strips.first_mut(), shown.drawn.glass) {
-            bar.h = bar.h.max(glass.bottom() - bar.y);
-        }
-        Some(strips.into_iter().map(|strip| backdrop::band(strip, pane.blur)).collect())
+        let bands = shown.drawn.strips().into_iter().map(|strip| backdrop::band(strip, pane.blur));
+        Some(bands.collect())
     }
 }
 

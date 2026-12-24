@@ -77,10 +77,28 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             set_time(&rest.join(" "))?;
             Ok(0)
         }
+        Some("set-ntp") => {
+            let [word] = rest.as_slice() else {
+                return Err(usage("timedatectl: set-ntp takes true or false".into()));
+            };
+            let on = boolean(word)
+                .ok_or_else(|| usage(format!("timedatectl: {word} is not true or false")))?;
+            // timed keeps the clock from the network, now and at each boot.
+            crate::servicefiles::enable("timed", on)
+        }
         Some(other) => Err(usage(format!(
             "timedatectl: no command '{other}': status, timesync-status, list-timezones, \
-             set-timezone or set-time"
+             set-timezone, set-time or set-ntp"
         ))),
+    }
+}
+
+/// Whether `word` says on or off, as systemd's timedatectl reads it.
+fn boolean(word: &str) -> Option<bool> {
+    match word {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -107,7 +125,14 @@ fn timed_runs() -> bool {
     fs::read_to_string(timed::PID)
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok())
-        .is_some_and(|pid| process::kill(pid, 0).is_ok())
+        .is_some_and(|pid| is_there(&process::kill(pid, 0)))
+}
+
+/// Whether the process that signal 0 was sent to is there, by what kill(2)
+/// answered. Only ESRCH says that it is not: timed is a service in a domain
+/// of its own, so whoever is not root is answered EPERM while it runs.
+fn is_there(sent: &io::Result<()>) -> bool {
+    !sent.as_ref().is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH))
 }
 
 fn status() {
@@ -286,6 +311,21 @@ mod tests {
             assert!(!is_zone_in(&dir, zone), "{zone:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_service_that_the_person_may_not_signal_runs_all_the_same() {
+        let failed = |errno| Err(io::Error::from_raw_os_error(errno));
+        assert!(is_there(&Ok(())));
+        assert!(is_there(&failed(libc::EPERM)));
+        assert!(!is_there(&failed(libc::ESRCH)));
+    }
+
+    #[test]
+    fn set_ntp_takes_the_words_of_a_boolean_and_no_other() {
+        for (word, on) in [("true", Some(true)), ("off", Some(false)), ("maybe", None)] {
+            assert_eq!(super::boolean(word), on, "{word}");
+        }
     }
 
     #[test]

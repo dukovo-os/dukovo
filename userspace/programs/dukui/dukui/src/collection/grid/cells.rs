@@ -2,15 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A grid list's rows and cells as the window tree holds them: a row lays
-//! its cells side by side as `columns.rs` says, and a cell shows whether it
-//! is selected and tells the screen reader its place among the items
-//! (section 13.1 of the design).
+//! its cells in equal columns, and a cell shows whether it is selected and
+//! tells the screen reader its place among the items (section 13.1 of the
+//! design).
 
 use std::any::Any;
 use std::rc::Rc;
 
 use crate::access::{self, Role, State};
-use crate::controls::look::LookState;
 use crate::element::{ElementKind, Kind, MadeAt, Node};
 use crate::layout::{Point, Size};
 use crate::modifiers::Modifiers;
@@ -19,12 +18,11 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
-use super::Shape;
-
 /// A row of a grid list, whose children are its cells.
 #[derive(Clone, Copy)]
 pub(super) struct RowKind {
-    pub(super) shape: Shape,
+    /// How many cells a full row holds.
+    pub(super) columns: usize,
 }
 
 impl RowKind {
@@ -50,42 +48,34 @@ impl ElementKind for RowKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RowWidget { shape: self.shape })
+        Box::new(RowWidget { columns: self.columns })
     }
 }
 
 struct RowWidget {
-    shape: Shape,
+    columns: usize,
 }
 
 impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<RowKind>()
-            && kind.shape != self.shape
+            && kind.columns != self.columns
         {
-            self.shape = kind.shape;
+            self.columns = kind.columns;
             cx.relayout();
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
-        let tokens = cx.inherited.tokens;
-        let across = self.shape.across(width, tokens);
+        let each = width / self.columns as f64;
         let sizes: Vec<Size> =
-            (0..cx.len()).map(|cell| cx.measure(cell, Constraints::width(across.width))).collect();
+            (0..cx.len()).map(|cell| cx.measure(cell, Constraints::width(each))).collect();
         for (cell, size) in sizes.iter().enumerate() {
-            cx.place(cell, Point::new(across.start(cell), 0.0), *size);
+            cx.place(cell, Point::new(each * cell as f64, 0.0), *size);
         }
-        let tallest = sizes.iter().map(|size| size.height).fold(0.0, f64::max);
-        // The room between two rows is the upper one's, so a row's height
-        // says where the next starts.
-        room.fit(Size::new(width, tallest + self.shape.gap.px(tokens)))
-    }
-
-    fn blank(&self) -> bool {
-        true
+        room.fit(Size::new(width, sizes.iter().map(|size| size.height).fold(0.0, f64::max)))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -168,11 +158,10 @@ impl AnyWidget for CellWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let state = LookState { selected: self.kind.selected, ..LookState::default() };
-        cx.item(painter, state, cx.bounds());
-        for child in 0..cx.len() {
-            cx.paint_child_of_item(child, self.kind.selected, painter);
+        if self.kind.selected {
+            painter.fill(&cx.bounds(), cx.color_named("selection"));
         }
+        cx.paint_children(painter);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

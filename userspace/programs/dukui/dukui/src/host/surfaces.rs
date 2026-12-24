@@ -60,7 +60,6 @@ use dukui_platform::{
 };
 
 use super::palette::layer;
-use super::title_bar::TITLE;
 use super::windows::nanos;
 use super::{Common, WindowHost};
 use crate::access;
@@ -82,9 +81,8 @@ use crate::widget::{
 use crate::window_tree::{Damaged, Declared, NodeRef, WindowTree, popover_surface};
 
 /// The index of the first surface layer among the root stack's children:
-/// after the app's view, the dock, the notice and the title bar's content
-/// (`layer::framed`).
-pub(super) const FIRST: usize = super::title_bar::TITLE + 1;
+/// after the app's view and the dock's slot (`layer::framed`).
+pub(super) const FIRST: usize = 3;
 
 /// How long after its first frame a window that comes up in front has been
 /// given the keyboard.
@@ -135,6 +133,9 @@ pub(super) struct Layer {
     /// The side of its anchor the window server placed it on, once it
     /// said, as its content was told.
     side: Option<Edge>,
+    /// Where along that side the middle of the anchor is, as its content
+    /// was told.
+    aim: Option<i32>,
     /// The configure its next frame answers.
     configure: Option<u32>,
     /// It is to be drawn.
@@ -506,13 +507,8 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         let screen = app.platform.screen();
         let count = self.surfaces.layers.len();
-        let bar = self.shared_bar();
-        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), bar);
+        let framed = layer::framed(shown, self.dock_node(), self.notice_node(), count > 0);
         let mut view = self.fill_all(app, &framed, &mut Vec::new(), fresh);
-        if let Some(title) = self.title_node(&view) {
-            let title = self.fill_all(app, &title, &mut vec![TITLE], fresh);
-            layer::put(&mut view, TITLE, title);
-        }
         for index in 0..count {
             let node = match self.surfaces.get_mut(index) {
                 Some(layer) => {
@@ -522,7 +518,7 @@ impl WindowHost {
                 None => Element::<()>::empty().node,
             };
             let filled = self.fill_all(app, &node, &mut vec![FIRST + index], fresh);
-            layer::put(&mut view, FIRST + index, filled);
+            Rc::make_mut(&mut view).children.push(filled);
         }
         view
     }
@@ -582,6 +578,7 @@ impl WindowHost {
                         size: None,
                         asked_size: None,
                         side: None,
+                        aim: None,
                         configure: None,
                         due: false,
                         serial: 0,
@@ -1040,6 +1037,12 @@ impl WindowHost {
         let side = layer.asked.and_then(|asked| side_of(rect, &asked));
         let turned = side.filter(|side| layer.side != Some(*side));
         layer.side = side.or(layer.side);
+        let aim = layer
+            .asked
+            .zip(layer.side)
+            .map(|(asked, side)| rounded(aim_of(rect, &asked, side) / text_size));
+        let aimed = aim.filter(|aim| layer.aim != Some(*aim));
+        layer.aim = aim.or(layer.aim);
         let moved = layer.place != Some(place);
         if moved {
             layer.place = Some(place);
@@ -1048,6 +1051,10 @@ impl WindowHost {
         if let Some(side) = turned {
             let content = vec![FIRST + index, 0];
             self.tree.deliver(&[content], &Event::Popup(PopupEvent::Placed(side)));
+        }
+        if let Some(aim) = aimed {
+            let content = vec![FIRST + index, 0];
+            self.tree.deliver(&[content], &Event::Popup(PopupEvent::Aimed(aim)));
         }
         if moved {
             self.show_stack(app);
@@ -1666,7 +1673,7 @@ fn points_of(size: Size, text_size: f64) -> Points {
 }
 
 /// `rect` in logical pixels as an area of points at `text_size`.
-pub(super) fn area_of(rect: Rect, text_size: f64) -> Area {
+fn area_of(rect: Rect, text_size: f64) -> Area {
     Area {
         x: rounded(rect.origin.x * text_size),
         y: rounded(rect.origin.y * text_size),
@@ -1709,6 +1716,18 @@ fn side_of(rect: Area, asked: &Placement) -> Option<Edge> {
         // A popup placed from a corner or the middle has no one side.
         _ => None,
     }
+}
+
+/// How far along the `side` of `rect`, a popup asked for as `asked`, the
+/// middle of its anchor is, in points: from the popup's left edge above or
+/// below the anchor, and from its top edge beside it.
+fn aim_of(rect: Area, asked: &Placement, side: Edge) -> f64 {
+    let anchor = asked.anchor;
+    let (from, length, popup) = match side {
+        Edge::Left | Edge::Right => (anchor.y, anchor.height, rect.y),
+        _ => (anchor.x, anchor.width, rect.x),
+    };
+    f64::from(from) + f64::from(length) / 2.0 - f64::from(popup)
 }
 
 /// A coordinate in points, to the nearest.
@@ -1815,4 +1834,30 @@ impl AnyWidget for LayerWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
+}
+
+#[cfg(test)]
+mod aim_tests {
+    use super::*;
+
+    fn asked(anchor_edge: Edge) -> Placement {
+        Placement {
+            anchor: Area { x: 4, y: 10, width: 40, height: 20 },
+            size: Points { width: 360, height: 200 },
+            anchor_edge,
+            gravity: anchor_edge,
+            offset: (0, 0),
+            flip: true,
+            slide: true,
+        }
+    }
+
+    #[test]
+    fn a_popup_that_slid_is_aimed_at_the_middle_of_its_anchor_and_not_at_its_own() {
+        // Below the anchor and slid right, to stay on the screen.
+        let below = Area { x: 0, y: 30, width: 360, height: 200 };
+        assert_eq!(aim_of(below, &asked(Edge::Bottom), Edge::Bottom), 24.0);
+        let beside = Area { x: 44, y: 0, width: 360, height: 200 };
+        assert_eq!(aim_of(beside, &asked(Edge::Right), Edge::Right), 20.0);
+    }
 }

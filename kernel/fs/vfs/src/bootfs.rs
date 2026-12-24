@@ -280,7 +280,7 @@ impl Node for BootNode {
         if self.is_dir() { Err(Error::ReadOnly) } else { Err(Error::NotDirectory) }
     }
 
-    fn move_entry(&self, _from: &str, _to_dir: &dyn Node, _to: &str, _replace: bool) -> Result<()> {
+    fn rename(&self, _from: &str, _to_dir: &dyn Node, _to: &str) -> Result<()> {
         Err(Error::ReadOnly)
     }
 

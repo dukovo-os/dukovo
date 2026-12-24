@@ -1227,14 +1227,6 @@ fn renames_follow_posix() {
     assert_eq!(root.rename("a", &*root, "file").err(), Some(Error::NotDirectory));
     assert_eq!(root.rename("missing", &*root, "x").err(), Some(Error::NotFound));
     root.rename("file", &*root, "file").unwrap();
-    // Told to replace nothing, none of these replaces what is there.
-    for (from, to) in [("file", "other"), ("file", "file"), ("file", "empty"), ("empty", "file")] {
-        let kept = root.move_entry(from, &*root, to, false);
-        assert_eq!(kept, Err(Error::Exists), "{from} to {to}");
-    }
-    assert_eq!(root.move_entry("missing", &*root, "x", false), Err(Error::NotFound));
-    root.move_entry("file", &*b, "elsewhere", false).unwrap();
-    b.move_entry("elsewhere", &*root, "file", false).unwrap();
     // A directory over an empty one, and a file over a file.
     root.rename("a", &*root, "empty").unwrap();
     root.rename("other", &*b, "moved").unwrap();

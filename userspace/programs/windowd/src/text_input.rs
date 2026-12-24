@@ -36,9 +36,11 @@
 //! test input to tell, and never of a field whose hints say its text is
 //! hidden or sensitive: a release windowd has no reader of it.
 //!
-//! Left out: the cursor rectangle and the cause of a change of text,
-//! which only a popup beside the caret and a prediction of the next
-//! word need (Phase 25).
+//! Where the cursor is on the window ([`TextInput::caret`]) is what the
+//! desktop's list of copies opens beside (ADR 1206).
+//!
+//! Left out: the cause of a change of text, which only a prediction of
+//! the next word needs.
 //!
 //! When a field does not take text, look at `text_input_state` in a
 //! test image, and at the program's own enable and commit.
@@ -62,6 +64,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+use smithay::utils::{Logical, Rectangle};
 
 use crate::shell::Shell;
 
@@ -84,6 +87,9 @@ pub struct Field {
     /// The cursor's place in the text around it, in bytes: 0 for a field
     /// whose text is hidden or sensitive.
     pub cursor: i32,
+    /// The cursor's place on the window's own surface, with a height, once
+    /// the program told it.
+    pub caret: Option<Rectangle<i32, Logical>>,
 }
 
 impl Field {
@@ -122,6 +128,7 @@ struct Pending {
     surrounding: Option<(String, i32)>,
     /// The hints, then the purpose.
     content: Option<(u32, u32)>,
+    caret: Option<Rectangle<i32, Logical>>,
 }
 
 /// What windowd keeps of one text input object, as the object's own.
@@ -162,6 +169,9 @@ impl Instance {
         let Some(field) = &mut self.field else { return };
         if let Some((hints, purpose)) = pending.content {
             (field.hints, field.purpose) = (hints, purpose);
+        }
+        if let Some(caret) = pending.caret {
+            field.caret = (caret.size.h > 0 && caret.size.w >= 0).then_some(caret);
         }
         if let Some((text, cursor)) = pending.surrounding {
             field.take_text(text, cursor);
@@ -274,6 +284,12 @@ impl TextInput {
     /// input it enabled, or none if it enabled none.
     pub fn focused(&self) -> Option<Field> {
         self.enabled().and_then(|(_, kept)| kept.locked().field.clone())
+    }
+
+    /// The surface with the keyboard, and where on it the text cursor is,
+    /// if its program says so.
+    pub fn caret(&self) -> Option<(&WlSurface, Rectangle<i32, Logical>)> {
+        self.focus.as_ref().zip(self.focused()?.caret)
     }
 
     /// Whether [`TextInput::focused`] may have changed since this was
@@ -427,9 +443,11 @@ impl Dispatch<ZwpTextInputV3, Kept> for Shell {
             Request::SetContentType { hint, purpose } => {
                 pending.content = Some((u32::from(hint), u32::from(purpose)));
             }
-            // The cause of a change and the cursor's rectangle are left
-            // out (the module's documentation); `destroy` is told of in
-            // `destroyed`.
+            Request::SetCursorRectangle { x, y, width, height } => {
+                pending.caret = Some(Rectangle::new((x, y).into(), (width, height).into()));
+            }
+            // The cause of a change is left out (the module's
+            // documentation); `destroy` is told of in `destroyed`.
             _ => {}
         }
     }
@@ -441,7 +459,7 @@ impl Dispatch<ZwpTextInputV3, Kept> for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContentHint, Field, Instance};
+    use super::{ContentHint, Field, Instance, Rectangle};
 
     /// A text input enabled for a field of `hints` that holds `text`,
     /// with the cursor at its end.
@@ -471,6 +489,21 @@ mod tests {
         instance.commit(true);
         let sensitive = Field { hints: ContentHint::SensitiveData.bits(), ..Field::default() };
         assert_eq!(instance.field, Some(sensitive));
+    }
+
+    #[test]
+    fn the_cursor_s_place_is_kept_until_the_program_says_that_it_shows_none() {
+        let mut instance = enabled(ContentHint::empty(), "tea");
+        let caret = |instance: &Instance| instance.field.as_ref().unwrap().caret;
+        assert_eq!(caret(&instance), None);
+        let place = Rectangle::new((40, 12).into(), (0, 16).into());
+        instance.pending.caret = Some(place);
+        instance.commit(true);
+        instance.commit(true);
+        assert_eq!(caret(&instance), Some(place));
+        instance.pending.caret = Some(Rectangle::default());
+        instance.commit(true);
+        assert_eq!(caret(&instance), None);
     }
 
     #[test]

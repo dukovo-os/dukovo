@@ -11,9 +11,8 @@ reader - turn the screen reader on and off, and set its voice
 
 *reader* [*status*]++
 *reader* *on* | *off*++
-*reader* *voice* [_name_]++
-*reader* *rate* [_words_]++
-*reader* *pitch* [_pitch_]++
+*reader* *voice* | *rate* | *pitch*++
+*reader* [*voice* _name_] [*rate* _words_] [*pitch* _pitch_]++
 *reader* *say* _text_...++
 *reader* *stop*
 
@@ -37,24 +36,29 @@ The last line says *not running* when readerd is not, and *not answering*,
 with why, when it took more than two seconds to answer.
 
 *on* starts readerd now and with the system from then on; *off* stops it
-and keeps it stopped. To hear the installer and the live system from the
-first screen, choose *Install with speech* on the stick's menu, which
-plays a rising tune as it shows, or press *S* there: it starts readerd
-for that boot alone,
-with the kernel flag *speech*.
+and keeps it stopped, for who is at the screen too. To hear the
+installer and the live system from the first screen, choose *Install with
+speech* on the stick's menu, which plays a rising tune as it shows, or
+press *S* there: it starts readerd for that boot alone, with the kernel
+flag *speech*.
 
 *voice* sets eSpeak NG's voice: a language such as *en*, *en-us*, *de*
 or *fr*, with a variant after a plus sign if wanted, as *en+f3*.
 *espeak-ng --voices* lists them. *rate* sets the rate, 80 to 450 words a
 minute, 175 by default; the reader's *Page Up* and *Page Down* change it
-too. *pitch* sets the pitch, 0 to 99, 50 by default. Each shows the
-setting when given no value.
+too. *pitch* sets the pitch, 0 to 99, 50 by default. One of them alone,
+with no value, shows the setting. With values, several are set together, in
+any order and each once: where one of them is wrong, none is set.
 
 *say* has readerd say _text_ after what it was saying, and *stop* stops
 what it says and forgets what was to come.
 
 Only root changes the settings, starts and stops the service, and talks
-to readerd.
+to readerd. A person at the screen turns the reader on and off for
+themselves at the sign-in screen, or in their session with *session reader*
+(*session*(1)). *off* turns that switch off as well, so that the reader is
+quiet after the next start too. While *sessiond*(8), which keeps the switch,
+does not run, it cannot be turned off.
 
 # IN THE DESKTOP
 
@@ -145,16 +149,17 @@ _/system/live/readerd/socket_
 
 # EXAMPLES
 
-Turn the screen reader on, a little faster than usual:
+Turn the screen reader on, and hear it:
 
 	reader on++
-reader rate 220
+reader say Good morning
 
-Speak German:
+Speak German, a little faster than usual:
 
-	reader voice de
+	reader voice de rate 200
 
 # SEE ALSO
 
 *readerd*(8), *reader.toml*(5), *consoled*(8), *desktop-reader*(8),
-*braille*(1), *espeak-ng*(1), *audio*(1), *systools*(1)
+*session*(1), *sessiond*(8), *braille*(1), *espeak-ng*(1), *audio*(1),
+*systools*(1)

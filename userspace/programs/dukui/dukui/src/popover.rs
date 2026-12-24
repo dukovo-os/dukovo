@@ -231,7 +231,7 @@ impl ElementKind for Bubble {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(BubbleWidget { bubble: self.clone(), placed: None })
+        Box::new(BubbleWidget { bubble: self.clone(), placed: None, aim: None })
     }
 }
 
@@ -240,6 +240,9 @@ struct BubbleWidget {
     /// The side of its element the window server placed the bubble's
     /// surface on, once it said.
     placed: Option<Edge>,
+    /// Where along that side the middle of the element is, once the window
+    /// server said.
+    aim: Option<i32>,
 }
 
 impl BubbleWidget {
@@ -330,7 +333,9 @@ impl AnyWidget for BubbleWidget {
                 painter.fill(&shape, ground);
                 painter.stroke(&edge, cx.color(Token::AreaBorder), &line);
                 if let Some(side) = self.arrow() {
-                    paint_arrow(cx, painter, body, side, ground);
+                    let along = self.aim.map(f64::from);
+                    let tip = arrow_at(bounds, body, side, along);
+                    paint_arrow(cx, painter, body, side, tip, ground);
                 }
             }
         }
@@ -338,13 +343,23 @@ impl AnyWidget for BubbleWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
-        let Event::Popup(PopupEvent::Placed(side)) = event else { return Handled::No };
-        if self.placed != Some(*side) {
-            self.placed = Some(*side);
-            // A flip turns the arrow to the opposite side, which takes the
-            // same room, so the bubble keeps its size and its content
-            // moves over to the arrow's other side.
-            cx.relayout();
+        match event {
+            Event::Popup(PopupEvent::Placed(side)) => {
+                if self.placed != Some(*side) {
+                    self.placed = Some(*side);
+                    // A flip turns the arrow to the opposite side, which
+                    // takes the same room, so the bubble keeps its size and
+                    // its content moves over to the arrow's other side.
+                    cx.relayout();
+                }
+            }
+            Event::Popup(PopupEvent::Aimed(aim)) => {
+                if self.aim != Some(*aim) {
+                    self.aim = Some(*aim);
+                    cx.repaint();
+                }
+            }
+            _ => return Handled::No,
         }
         Handled::Yes
     }
@@ -357,16 +372,33 @@ impl AnyWidget for BubbleWidget {
     }
 }
 
-/// Draws the arrow on `side` of `body`, in the middle of it.
+/// Where the middle of the arrow is on `side` of `body`, as a coordinate
+/// along that side: `aim` from the edge of the bubble's `bounds`, held clear
+/// of the body's corners, or the body's middle without one.
+fn arrow_at(bounds: Rect, body: Rect, side: Edge, aim: Option<f64>) -> f64 {
+    let (middle, edge, from, to) = match side {
+        Edge::Left | Edge::Right => (body.center().y, bounds.top(), body.top(), body.bottom()),
+        _ => (body.center().x, bounds.left(), body.left(), body.right()),
+    };
+    let clear = RADIUS + ARROW_BASE / 2.0;
+    let (from, to) = (from + clear, to - clear);
+    match aim {
+        Some(aim) if from <= to => (edge + aim).clamp(from, to),
+        _ => middle,
+    }
+}
+
+/// Draws the arrow on `side` of `body`, with its middle `along` that side.
 fn paint_arrow(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     body: Rect,
     side: Edge,
+    along: f64,
     ground: dukui_render::color::Color,
 ) {
     let half = ARROW_BASE / 2.0;
-    let middle = body.center();
+    let middle = Point::new(along, along);
     let (base_a, base_b, tip) = match side {
         Edge::Top => (
             Point::new(middle.x - half, body.top()),
@@ -402,4 +434,20 @@ fn paint_arrow(
         ground,
     );
     painter.stroke(&path, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrow_points_where_it_is_aimed_and_stays_clear_of_the_corners() {
+        let bounds = Rect::new(Point::new(0.0, 0.0), Size::new(360.0, 206.0));
+        let body = Rect::new(Point::new(0.0, ARROW), Size::new(360.0, 200.0));
+        assert_eq!(arrow_at(bounds, body, Edge::Top, None), 180.0);
+        assert_eq!(arrow_at(bounds, body, Edge::Top, Some(24.0)), 24.0);
+        assert_eq!(arrow_at(bounds, body, Edge::Top, Some(1.0)), 11.0);
+        assert_eq!(arrow_at(bounds, body, Edge::Top, Some(900.0)), 349.0);
+        assert_eq!(arrow_at(bounds, body, Edge::Left, Some(40.0)), 40.0);
+    }
 }

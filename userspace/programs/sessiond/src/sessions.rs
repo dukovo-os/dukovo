@@ -188,6 +188,18 @@ pub enum Do {
         /// How it starts.
         how: Launches,
     },
+    /// Ask authd to start the command of the person's own that came with a
+    /// `run` line (`screen-run`).
+    Run {
+        /// The session.
+        number: Number,
+        /// The window server's number for the request.
+        serial: u32,
+        /// Whether it runs in a terminal.
+        terminal: bool,
+        /// Whether it runs as the administrator.
+        administrator: bool,
+    },
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
     AiService(Number),
@@ -266,16 +278,6 @@ impl Sessions {
     /// The session the person works in.
     pub fn chosen(&self) -> Option<Number> {
         self.chosen
-    }
-
-    /// The session of the person at the screen: the one they work in,
-    /// from its sign-in to its end, and not while it is locked, when
-    /// whoever stands there need not be its person. It stays theirs under
-    /// the secure screen, a prompt or a dark screen, while a text console
-    /// shows and while its window server starts again.
-    pub fn present(&self) -> Option<Number> {
-        let session = self.sessions.get(&self.chosen?)?;
-        (!session.locked && session.phase != Phase::Ending).then_some(session.number)
     }
 
     /// The session whose prompt sessiond shows, if it shows one.
@@ -506,12 +508,17 @@ impl Sessions {
             }
             // Asked before the window server heard that the session was
             // locked or left, so it is answered and not out of turn.
-            Says::Launch { serial, .. } if !in_front || session.locked => {
+            Says::Launch { serial, .. } | Says::Run { serial, .. }
+                if !in_front || session.locked =>
+            {
                 let process = Err("The session is not in front, or it is locked.".to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
             Says::Launch { serial, launcher, task, how } => {
                 return Ok(vec![Do::Launch { number, serial, launcher, task, how }]);
+            }
+            Says::Run { serial, terminal, administrator } => {
+                return Ok(vec![Do::Run { number, serial, terminal, administrator }]);
             }
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             Says::AiActions(serial, client) => {
@@ -1143,44 +1150,6 @@ mod tests {
     }
 
     #[test]
-    fn a_person_is_at_the_screen_from_their_sign_in_until_it_locks_or_ends() {
-        let mut sessions = standing();
-        assert_eq!(sessions.present(), None);
-        sessions.opened(40, "ana", S);
-        assert_eq!(sessions.present(), Some(40), "as the session starts");
-        let mut sessions = ana_in_front();
-        // Under the secure screen, a prompt and dark screens it is hers.
-        sessions.layer(Layer::Raised, 3 * S);
-        assert_eq!(sessions.present(), Some(40));
-        let mut sessions = ana_in_front();
-        sessions.set_dark(true, 3 * S);
-        assert_eq!(sessions.present(), Some(40));
-        sessions.set_dark(false, 4 * S);
-        sessions.lock(40, Locks::Asked, 5 * S);
-        assert_eq!(sessions.present(), None);
-        let generation = sessions.generation(40).unwrap();
-        sessions.unlocked(40, generation, 6 * S);
-        assert_eq!(sessions.present(), Some(40));
-        sessions.end(40, 7 * S);
-        assert_eq!(sessions.present(), None);
-    }
-
-    #[test]
-    fn who_signs_in_after_another_is_the_one_at_the_screen() {
-        let mut sessions = ana_in_front();
-        sessions.opened(41, "ben", 3 * S);
-        assert_eq!(sessions.present(), Some(41));
-        sessions.switch(4 * S);
-        assert_eq!(sessions.present(), None, "the tiles show");
-        // Chosen at the tiles, but the password is not typed yet.
-        sessions.choose(Some(40), 5 * S);
-        assert_eq!(sessions.present(), None);
-        let generation = sessions.generation(40).unwrap();
-        sessions.unlocked(40, generation, 6 * S);
-        assert_eq!(sessions.present(), Some(40));
-    }
-
-    #[test]
     fn a_window_server_behind_or_locked_is_not_heard_asking() {
         let mut sessions = ana_in_front();
         // A terminal is the session in front's, started as its person.
@@ -1229,6 +1198,11 @@ mod tests {
             Says::Launch { serial: 2, launcher: launcher.clone(), task: task.clone(), how };
         let asks = Do::Launch { number: 40, serial: 2, launcher, task, how };
         assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
+        // So does a command of the person's own.
+        let (terminal, administrator) = (true, false);
+        let run = Says::Run { serial: 2, terminal, administrator };
+        let asks = Do::Run { number: 40, serial: 2, terminal, administrator };
+        assert_eq!(sessions.said(40, run.clone(), 2 * S), Ok(vec![asks]));
         let refused = |told: Result<Vec<Do>, OutOfTurn>, of: Number| {
             let told = told.unwrap();
             let [Do::Say(to, Said::Started { serial: 2, process: Err(_) })] = &told[..] else {
@@ -1238,9 +1212,13 @@ mod tests {
         };
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
-        refused(sessions.said(41, launch.clone(), 5 * S), 41);
+        for says in [&launch, &run] {
+            refused(sessions.said(41, says.clone(), 5 * S), 41);
+        }
         sessions.lock(40, Locks::Asked, 6 * S);
-        refused(sessions.said(40, launch, 6 * S), 40);
+        for says in [launch, run] {
+            refused(sessions.said(40, says, 6 * S), 40);
+        }
     }
 
     #[test]

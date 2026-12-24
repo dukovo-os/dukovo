@@ -88,7 +88,15 @@ stays when the panel's program ends.
 - **An app is started by its launcher's ID, never by a command.** desktopd
   names the launcher, one of its tasks and whose the app is to be. windowd
   holds that to the launchers there are, has the session start it, and
-  answers with a word when it runs or why it does not.
+  answers with a word when it runs or why it does not. A command comes over
+  the protocol for what is the person's own alone, one they typed or one of
+  the launchers they made, and ADR 1203 says what holds it.
+- **The session is told in bits:** whether it is locked, has the machine's
+  screens, is new, and signs out. The last is windowd's word alone, since a
+  sign-out may come from the desktop, from the secure screen or from the
+  computer shutting down, and is canceled on windowd's own sheet. desktopd
+  is told before any window is asked to close, so that it notes the apps
+  that are open while they all are, and again when the sign-out is canceled.
 - **What stays when desktopd ends** is the picture and the work area, until
   the next desktopd has a panel on that screen: no window moves for a
   desktop that is started again.
@@ -103,7 +111,19 @@ stays when the panel's program ends.
   where the person's look has transparency. The panel gets no picture of
   what is behind it. The taskbar asks for it; what opens over the windows,
   the Super menu and the dialogs, is solid, so that nothing behind it is
-  mixed with what is read there.
+  mixed with what is read there. `set_blur` says how much of the blur there
+  is, in thousandths, and takes effect with the next picture, so that a
+  taskbar that the person made clearer has its blur and its colors change
+  together. A panel that does not ask has all of it.
+- **A panel hides at its edge by windowd's hand.** `set_auto_hide` asks for
+  it, for a panel that lies along one edge. windowd knows where the pointer
+  is, what has the keyboard and whether a window fills the screen, and moves
+  the picture itself: no program draws a frame for it, and desktopd learns
+  nothing of a pointer that is not on its panels. The panel comes when the
+  pointer rests at the edge or when it is given the keyboard, stays while
+  anything of the desktop's on that screen is in use, and does not come over
+  a window that fills the screen. windowd keeps a menu or a tip of a bar 2
+  points from it.
 
 ## Consequences
 

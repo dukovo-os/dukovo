@@ -12,16 +12,15 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-use crate::element::{Element, IntoElement, MadeAt};
+use crate::element::{Element, IntoElement, Kind, MadeAt};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
+use crate::style::Outline;
 use crate::{Commands, Component, Keys, Text, Uses};
 
-use super::super::arranging::Look;
 use super::super::drag::Dragger;
-use super::super::list::Parts;
+use super::super::list::ListKind;
 use super::super::marks::{AidsSource, ScrollMark};
 use super::super::moves::Move;
-use super::super::selecting::Selecting;
 use super::super::selection::{Selection, SelectionChange};
 use super::super::source::{Activate, IntoItems, Items, ItemsMethod, Source};
 use super::super::visible::Visible;
@@ -33,9 +32,8 @@ use super::source::{ChildrenFn, Describing, Handoff, Kept, TreeSource, asked_bra
 /// A tree being described: `T` is the component whose methods it calls and
 /// `K` its items' keys.
 pub struct Tree<T: Component, K> {
-    pub(super) source: TreeSource<T, T::Command, K>,
+    source: TreeSource<T, T::Command, K>,
     scrolling: ScrollOptions,
-    pub(super) look: Look,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -87,7 +85,6 @@ where
         version: None,
         row_name: None,
         selection: None,
-        selecting: Selecting::new(),
         single: false,
         on_activate: None,
         sections: None,
@@ -97,9 +94,6 @@ where
         empty: None,
         aids: AidsSource::default(),
         edit_row: None,
-        row_state: None,
-        springs: None,
-        on_zoom: None,
         drag: Dragger::default(),
     };
     let source = TreeSource {
@@ -113,12 +107,7 @@ where
         reorder: None,
         version: None,
     };
-    Tree {
-        source,
-        scrolling: ScrollOptions::default(),
-        look: Look::default(),
-        made: MadeAt::here(),
-    }
+    Tree { source, scrolling: ScrollOptions::default(), made: MadeAt::here() }
 }
 
 /// `items`, as a function of every lifetime of the component's borrow.
@@ -348,8 +337,13 @@ where
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
-        let Tree { source, scrolling, look, made } = self;
-        let drag = source.inner.drag.clone();
-        Parts { source: Rc::new(source), scrolling, look, drag, made }.element()
+        let made = self.made;
+        let drag = self.source.inner.drag.clone();
+        let kind =
+            ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
+        let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .made(made)
+            .modified(|m| m.clip = Some(Outline::Rect));
+        drag.apply(element)
     }
 }

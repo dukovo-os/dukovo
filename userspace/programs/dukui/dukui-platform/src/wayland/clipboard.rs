@@ -14,6 +14,11 @@
 //! dispatching, through one lock that is never held while a message is
 //! waited for.
 //!
+//! A source the app offered stays its own until windowd cancels it, which
+//! it does to a source it refuses, and to the one it held when it takes
+//! another. So a copy windowd refuses, as one that answers to a press of
+//! too long ago, leaves the one before on the clipboard.
+//!
 //! A drag of the app's ([`Data::start_drag`]) offers one private kind,
 //! [`DRAG_KIND`], whose data is never read: windowd lets the drag over
 //! the app's own windows alone, and the app resolves the drop itself.
@@ -48,6 +53,11 @@ pub(super) const MANAGER_VERSION: u32 = 3;
 /// inside the app, so nothing reads it.
 pub(super) const DRAG_KIND: &str = "application/x-dukovo-drag";
 
+/// How many sources the app has offered at most without word of which the
+/// window server holds. windowd answers each within a turn of its loop, and
+/// the app makes no more copies than this in one.
+const SOURCES_MOST: usize = 16;
+
 /// What the clipboard's objects heard, and what the handle needs to
 /// speak for them.
 #[derive(Debug, Default)]
@@ -58,9 +68,9 @@ pub(super) struct Held {
     /// The offer that is the clipboard's selection, and its kinds.
     selection: Option<wl_data_offer::WlDataOffer>,
     kinds: Vec<String>,
-    /// What the app set last, and the source that offers it, while that
-    /// source is the one the window server has.
-    source: Option<(wl_data_source::WlDataSource, Arc<Offer>)>,
+    /// The sources the app offered that the window server has not canceled,
+    /// the last offered last, with what each offers.
+    sources: Vec<(wl_data_source::WlDataSource, Arc<Offer>)>,
     /// The serial of the last key or button press in the app's windows.
     serial: Option<u32>,
     /// The serial of the last press of a pointer's button, which a drag
@@ -191,6 +201,54 @@ impl Data {
     }
 }
 
+impl Data {
+    /// Makes the source that offers `offer` and gives it to `give`, which
+    /// has the window server take it, in place of the one before if it does.
+    pub(super) fn offer(
+        &self,
+        offer: Arc<Offer>,
+        give: impl FnOnce(&wl_data_source::WlDataSource),
+    ) -> Result<(), PlatformError> {
+        locked(&self.shared).offer(offer, give)
+    }
+
+    /// Lets go of what the app offers, if it does.
+    pub(super) fn let_go(&self) {
+        locked(&self.shared).let_go();
+    }
+}
+
+impl Held {
+    /// Lets go of what the app offers. Returns whether there was any.
+    fn let_go(&mut self) -> bool {
+        let sources = std::mem::take(&mut self.sources);
+        // A source that is no longer the selection leaves the one that is.
+        sources.iter().for_each(|(source, _)| source.destroy());
+        !sources.is_empty()
+    }
+
+    /// As [`Data::offer`].
+    fn offer(
+        &mut self,
+        offer: Arc<Offer>,
+        give: impl FnOnce(&wl_data_source::WlDataSource),
+    ) -> Result<(), PlatformError> {
+        let (Some(manager), Some(queue)) = (&self.manager, &self.queue) else {
+            return Err(PlatformError::Lacks("wl_data_device_manager"));
+        };
+        let source = manager.create_data_source(queue, ());
+        for kind in offer.kinds() {
+            source.offer(kind);
+        }
+        give(&source);
+        if self.sources.len() == SOURCES_MOST {
+            self.sources.remove(0).0.destroy();
+        }
+        self.sources.push((source, offer));
+        Ok(())
+    }
+}
+
 impl Told {
     /// The app's windows were sent the event of `serial`: `input` went
     /// down if `pressed`, else up. A copy answers to the last press, a
@@ -229,33 +287,22 @@ pub(super) fn flush(connection: &Connection) -> Result<(), PlatformError> {
 impl Clipboard for WaylandClipboard {
     fn set(&self, offer: Offer) -> Result<(), PlatformError> {
         let mut held = locked(&self.held);
-        let (Some(manager), Some(device), Some(queue)) =
-            (held.manager.clone(), held.device.clone(), held.queue.clone())
-        else {
-            return Err(PlatformError::Lacks("wl_data_device_manager"));
-        };
+        let device = held.device.clone().ok_or(PlatformError::Lacks("wl_data_device_manager"))?;
         let serial = held.serial.ok_or_else(|| {
             PlatformError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "no key or button was pressed in the app's windows to copy after",
             ))
         })?;
-        let source = manager.create_data_source(&queue, ());
-        for kind in offer.kinds() {
-            source.offer(kind);
-        }
-        device.set_selection(Some(&source), serial);
-        if let Some((before, _)) = held.source.replace((source, Arc::new(offer))) {
-            before.destroy();
-        }
+        held.offer(Arc::new(offer), |source| device.set_selection(Some(source), serial))?;
         drop(held);
         flush(&self.connection)
     }
 
     fn clear(&self) {
-        let Some((source, _)) = locked(&self.held).source.take() else { return };
-        // A source that is no longer the selection leaves the one that is.
-        source.destroy();
+        if !locked(&self.held).let_go() {
+            return;
+        }
         // A connection that is gone is found by the loop's next read.
         let _ = flush(&self.connection);
     }
@@ -406,21 +453,21 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
             // A drag's kind is never read: `send`'s pipe closes with it.
             return;
         }
-        let ours = held.source.as_ref().filter(|(current, _)| current.id() == source.id());
+        let ours = held.sources.iter().position(|(kept, _)| kept.id() == source.id());
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 // A kind that is not held, or a source that is no longer
                 // the app's, is answered by closing the pipe, which is an
                 // empty read.
-                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type).map(Arc::from));
+                let bytes = ours.and_then(|at| held.sources[at].1.bytes(&mime_type));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
                     let _ = clipboard::serve(fd, bytes);
                 }
             }
             wl_data_source::Event::Cancelled => {
-                if ours.is_some() {
-                    held.source = None;
+                if let Some(at) = ours {
+                    held.sources.remove(at);
                 }
                 source.destroy();
             }

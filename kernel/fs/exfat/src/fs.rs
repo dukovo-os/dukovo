@@ -78,8 +78,6 @@ pub(crate) struct Inner {
     pub(crate) geo: Geometry,
     pub(crate) cache: BlockCache,
     pub(crate) read_only: bool,
-    /// Whose every file is, if the mount said.
-    pub(crate) owner: Option<u32>,
     /// The namespace lock (see the module documentation), with the room
     /// directory scans put names together in.
     pub(crate) ns: Mutex<KBox<Names>>,
@@ -137,16 +135,6 @@ impl ExfatFs {
     /// [`Error::NotSupported`], as a Btrfs that Radix cannot write does
     /// (ADR 0130).
     pub fn mount(device: DeviceRef, read_only: bool) -> Result<KArc<ExfatFs>> {
-        ExfatFs::mount_for(device, read_only, None)
-    }
-
-    /// [`ExfatFs::mount`], with every file and directory `owner`'s alone
-    /// ([`Access::of_mount`]).
-    pub fn mount_for(
-        device: DeviceRef,
-        read_only: bool,
-        owner: Option<u32>,
-    ) -> Result<KArc<ExfatFs>> {
         let info = device.info();
         let geo = read_geometry(&*device, info.sectors * radix_block::SECTOR)?;
         // Its sectors are read and written alone, which a disk with larger
@@ -176,7 +164,6 @@ impl ExfatFs {
             geo,
             cache,
             read_only,
-            owner,
             ns: Mutex::new(names()?),
             space: Mutex::new(Space { free: None, hint: 2, marked }),
             nodes: Mutex::new(mem::vec()),
@@ -342,10 +329,6 @@ impl FileSystem for ExfatFs {
 
     fn read_only(&self) -> bool {
         self.inner.read_only
-    }
-
-    fn owner(&self) -> Option<u32> {
-        self.inner.owner
     }
 
     fn label(&self, out: &mut dyn fmt::Write) -> fmt::Result {

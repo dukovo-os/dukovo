@@ -1590,12 +1590,6 @@ impl Node for BtrfsNode {
         }
     }
 
-    fn forget(&self) {
-        if let Some(cache) = &self.cache {
-            cache.forget(&FileBacking(self));
-        }
-    }
-
     fn access(&self) -> Access {
         let inode = self.inode();
         Access { owner: inode.uid, group: inode.gid, mode: (inode.mode & 0o7777) as u16 }
@@ -1886,7 +1880,7 @@ impl Node for BtrfsNode {
         self.fs.alone(true, |txn| self.drop_subvolume(txn, name, false, time))
     }
 
-    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
+    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
         self.is_dir()?;
         check_name(from)?;
         check_name(to)?;
@@ -1905,7 +1899,7 @@ impl Node for BtrfsNode {
                 return Err(Error::NotFound);
             }
             if target.ino == self.ino && from == to {
-                return if replace { Ok(()) } else { Err(Error::Exists) };
+                return Ok(());
             }
             let is_dir = inode.kind()? == Kind::Directory;
             // A directory cannot move under itself.
@@ -1919,7 +1913,6 @@ impl Node for BtrfsNode {
                 }
             }
             let replaced = match target.entry(to)? {
-                Some(_) if !replace => return Err(Error::Exists),
                 Some(_) => {
                     let (ino, old) = target.named(&files, to)?;
                     if ino == moving {

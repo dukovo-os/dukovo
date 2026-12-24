@@ -69,6 +69,10 @@ at once or when the person has chosen:
 	*5* the program is no bundle's, so no answer can be kept for it.
 	A number of a later version means the same as *4*.
 
+*changed* or *refused* comes again for a command the person already
+answered, when they change its key on the page *Shortcuts* of *settings*(1)
+or take it away there.
+
 *pressed*(command)
 	The key of the command went down.
 
@@ -94,6 +98,9 @@ The window server refuses a key it keeps, as *refused* with reason 2:
 - Super with no other modifier, and the other keys the window manager
   takes (*desktop*(1));
 - Alt with the key above Tab, which switches among one app's windows;
+- the keys that the person gave the desktop instead of those, or to an app
+  of their choice (*keys* in *windowd.json*(5)). One of the keys above that
+  the person took from the desktop can be had;
 - the keys of the screen reader (*reader*(1)).
 
 A key that another app holds is refused with reason 3: the first app to

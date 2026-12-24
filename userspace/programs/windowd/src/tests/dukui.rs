@@ -226,7 +226,7 @@ fn with_window() -> (World, App, WindowId) {
 
 /// What the app selects: `text`, in the kinds a test program reads.
 fn selected(text: &str) -> Offer {
-    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec() };
+    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().into() };
     Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
 }
 
@@ -369,6 +369,11 @@ fn a_key_is_told_as_the_layout_reads_it_with_its_text_and_the_modifiers_held() {
     let shortcut = keys.iter().find(|key| key.pressed && key.code == 30).unwrap();
     assert_eq!((&shortcut.key, shortcut.text.as_deref()), (&Key::Character("a".into()), None));
     assert!(shortcut.modifiers.control);
+    // The Paste key, which the desktop presses for a copy the person picks.
+    world.tap(135);
+    let keys = keys_until_release(&mut world, &app, 135);
+    let paste = keys.iter().find(|key| key.pressed).unwrap();
+    assert!(paste.pastes() && paste.code == 135, "{paste:?}");
 }
 
 #[test]
@@ -695,6 +700,45 @@ fn a_selection_the_desktop_refuses_leaves_the_one_it_took_selected() {
     std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
     select(&mut world, &app, "second");
     assert_eq!(pasted_elsewhere(&mut world, &app).as_deref(), Some("first"));
+}
+
+#[test]
+fn a_copy_the_desktop_refuses_leaves_the_one_it_took_on_the_clipboard() {
+    let (mut world, app, _) = with_window();
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    let copy = |world: &mut World, text: &'static str| {
+        ask(world, &app, move |pump| {
+            pump.platform.clipboard().set(selected(text)).unwrap();
+            pump.send();
+        });
+        world.settle();
+        // The app hears what became of it.
+        ask(world, &app, |pump| pump.turn(Duration::ZERO));
+    };
+    copy(&mut world, "first");
+    // The person's key is too long ago for the next copies.
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(200));
+    copy(&mut world, "second");
+    copy(&mut world, "third");
+    let reader = world.window_of(reader_kind(false), 8);
+    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(&app);
+    assert_eq!(world.pastes_own(&reader).as_deref(), Some("first"));
+    done.store(true, Ordering::Relaxed);
+    ask(&mut world, &app, |_| ());
+    // The next that it takes is the one that is read.
+    drop(reader);
+    world.settle();
+    world.tap(KEY_A);
+    keys_until_release(&mut world, &app, u32::from(KEY_A));
+    copy(&mut world, "fourth");
+    let reader = world.window_of(reader_kind(false), 8);
+    assert_eq!(world.clipboard_told(&reader), Some(KINDS.map(str::to_owned).to_vec()));
+    let done = serving(&app);
+    assert_eq!(world.pastes_own(&reader).as_deref(), Some("fourth"));
+    done.store(true, Ordering::Relaxed);
+    ask(&mut world, &app, |_| ());
 }
 
 #[test]

@@ -244,7 +244,7 @@ impl Node for FixedDir {
         Err(Error::ReadOnly)
     }
 
-    fn move_entry(&self, _from: &str, _to_dir: &dyn Node, _to: &str, _replace: bool) -> Result<()> {
+    fn rename(&self, _from: &str, _to_dir: &dyn Node, _to: &str) -> Result<()> {
         Err(Error::ReadOnly)
     }
 
@@ -325,7 +325,7 @@ impl Node for ListedDir {
         Err(Error::ReadOnly)
     }
 
-    fn move_entry(&self, _from: &str, _to_dir: &dyn Node, _to: &str, _replace: bool) -> Result<()> {
+    fn rename(&self, _from: &str, _to_dir: &dyn Node, _to: &str) -> Result<()> {
         Err(Error::ReadOnly)
     }
 

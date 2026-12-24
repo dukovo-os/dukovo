@@ -23,15 +23,9 @@ accounts = { path = "../accounts", features = ["hash", "ntlm"] }
 # rdisk(8)'s tables, the mkfs tools' FAT and exFAT (ADR 0300), and
 # mkfs-btrfs(8) and fsck-btrfs(8) on the kernel's Btrfs crate (ADRs 0304
 # and 0305), rgrub-setup(8)'s GRUB on disks and EFI system partitions
-# on its FAT crate (ADR 0306), resize-ntfs(8) on its NTFS crate (ADR
-# 0312), and the label of a drive a person renames (ADR 1223).
+# on its FAT crate (ADR 0306), and resize-ntfs(8) on its NTFS crate (ADR
+# 0312).
 disk = { path = "../disk", features = ["btrfs", "fat", "ntfs"] }
-# authd(8) checks the plan of a job that an administrator is asked to
-# allow with the words docd(8) writes it in, and looks at its files as the
-# job itself does (ADR 1222); volumed(8) lists the drives in file-work's
-# words (ADR 1223).
-file-job = { path = "../file-job" }
-file-work = { path = "../file-work" }
 # kinit(1), klist(1) and kdestroy(1): Kerberos's exchanges, krb5.conf,
 # keytabs and tickets in the keyring (ADR 0397).
 kerberos = { path = "../kerberos" }
@@ -43,7 +37,8 @@ keymap = { path = "../keymap" }
 # bundled(8)'s lists of the apps the desktop's menus show (launchers(5),
 # ADR 1203).
 launchers = { path = "../launchers" }
-# files.json(5), which says the drives that are for everyone (ADR 1223).
+# Where the desktop's settings are in a home, for the view of an app that
+# has all of it (ADR 1214).
 settings-file = { path = "../settings-file" }
 libc = "0.2.191"
 # resolved(8)'s DNS messages (ADR 0193), and timed(8)'s NTP and Network

@@ -56,7 +56,8 @@ impl Default for Started {
 }
 
 impl Started {
-    /// The process `process` was started for `launcher`, and its first
+    /// The process `process` was started for `launcher`, which is empty for a
+    /// command that is no launcher's, and its first
     /// window opens as `first` says, if that is said. The programs that
     /// ended are forgotten: a session starts programs for weeks, and the
     /// number of one that ended is given to another.
@@ -76,7 +77,8 @@ impl Started {
 
     /// The launcher the process `process` was started for.
     pub fn launcher_of(&self, process: u64) -> Option<&str> {
-        self.running().find(|program| program.process == process).map(|program| &*program.launcher)
+        let program = self.running().find(|program| program.process == process)?;
+        Some(&*program.launcher).filter(|launcher| !launcher.is_empty())
     }
 
     /// The launcher of the bundle `bundle` that its app was started with,
@@ -129,6 +131,12 @@ mod tests {
         assert_eq!(started.launcher_of(40), None);
         started.add(43, "help", None);
         assert_eq!(started.programs.len(), 2);
+        // A command that is no launcher's has none, and opens as it is to.
+        let first = First { by_person: true, at_ns: 1 };
+        started.add(44, "", Some(first));
+        assert_eq!(started.launcher_of(44), None);
+        assert_eq!(started.first_of(44, None), Some(first));
+        started.running_as(|process| process != 44);
         // One started again under the same number is the newer's alone.
         started.add(41, TERMINAL, None);
         assert_eq!(started.launcher_of(41), Some(TERMINAL));

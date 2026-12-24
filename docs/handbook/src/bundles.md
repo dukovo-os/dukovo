@@ -214,6 +214,12 @@ reaches much, such as all of your files or what another app keeps, is marked
 `[warning]`. Some permissions, such as connecting to the internet, are
 given at install, where the sheet names them, unless you take them back.
 
+An app with all of your files, such as a backup, can also change what starts
+with your terminal, as your shell's start-up files are among them. It reads
+the desktop's settings and the launchers you made, and cannot write them, so
+that nothing of its own starts outside its sandbox when you press a button
+of the taskbar.
+
 ```
 $ bundle revoke org.example.notes files.folder
 $ bundle grant org.example.notes files.folder documents=read

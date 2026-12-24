@@ -18,11 +18,7 @@ pub use radix_btrfs::chunk::kind;
 pub use radix_btrfs::csum::CsumType;
 pub use radix_btrfs::make::{Layout, MIN_BYTES, NODESIZE, Options, SECTORSIZE};
 
-use radix_btrfs::csum::CSUM_SIZE;
-use radix_btrfs::superblock::{self, LABEL_MAX, Superblock};
-
 use crate::device::Device;
-use crate::label::Refused;
 use crate::signatures;
 
 /// What a filesystem's errors say, in words.
@@ -58,45 +54,6 @@ pub fn make(device: &Device, options: &Options<'_>) -> Result<Layout, String> {
     }
     device.sync().map_err(written)?;
     Ok(layout)
-}
-
-/// Where a device has its superblock, and copies of it if it is that large.
-const SUPERBLOCKS: [u64; 3] = [superblock::OFFSET, 64 << 20, 256 << 30];
-
-/// Where the label is in a superblock.
-const LABEL_AT: usize = 0x12b;
-
-/// Calls the Btrfs on `device`, which is mounted nowhere, `label`: in its
-/// superblock and in the copies that are its own.
-///
-/// # Errors
-///
-/// Why it still has its old label: it is damaged, or on several devices,
-/// each of which would have to be written.
-pub fn set_label(device: &Device, label: &str) -> Result<(), Refused> {
-    let mut sb = vec![0; superblock::SIZE];
-    device.read_at(superblock::OFFSET, &mut sb)?;
-    let own = Superblock::read(&sb).map_err(|error| Refused::Failed(describe(error)))?;
-    if own.num_devices != 1 {
-        return Err(Refused::Kept("it is on several disks".into()));
-    }
-    let has_sum = |sb: &[u8]| own.csum_type.matches(&sb[CSUM_SIZE..], &sb[..CSUM_SIZE]);
-    for at in SUPERBLOCKS.into_iter().filter(|at| at + superblock::SIZE as u64 <= device.len()) {
-        device.read_at(at, &mut sb)?;
-        // What is left of another filesystem, or damaged, stays as it is.
-        let is_own = sb[0x20..0x30] == own.fsid && sb[0x30..0x38] == at.to_le_bytes();
-        if !is_own || !has_sum(&sb) {
-            continue;
-        }
-        let kept = &mut sb[LABEL_AT..LABEL_AT + LABEL_MAX];
-        kept.fill(0);
-        kept[..label.len()].copy_from_slice(label.as_bytes());
-        let sum = own.csum_type.sum(&sb[CSUM_SIZE..]);
-        sb[..CSUM_SIZE].copy_from_slice(&sum);
-        device.write_at(at, &sb)?;
-        device.sync()?;
-    }
-    Ok(())
 }
 
 /// A Btrfs opened to be checked, which nothing changes.

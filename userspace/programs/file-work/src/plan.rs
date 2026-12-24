@@ -70,6 +70,9 @@ pub enum Act {
     Rename,
     /// Makes a link to it at `to`.
     Link,
+    /// Has it, a link, lead to this path from now on, in the words that
+    /// stand in the link: it need not be there, nor be absolute.
+    Point(String),
     /// Puts it in the Trash.
     Trash,
     /// Takes it, a path in the `files` of a Trash, back to where it was, or
@@ -97,6 +100,13 @@ pub enum Act {
 
 /// How long a job goes on looking into folders.
 pub const LOOK_SECONDS: u64 = 5 * 60;
+
+/// Whether a link can lead to `path`: the kernel keeps it as it is, with no
+/// NUL and in no more than 4,095 bytes.
+#[must_use]
+pub fn can_lead(path: &str) -> bool {
+    !path.is_empty() && path.len() < 4096 && !path.contains('\0')
+}
 
 /// One thing a plan is about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +350,15 @@ pub enum Step {
         /// The file or folder as it was then.
         seen: Seen,
     },
+    /// It had the link `path` lead elsewhere. Undone by having it lead back.
+    Pointed {
+        /// The link.
+        path: String,
+        /// Where it led.
+        to: String,
+        /// The link as it was then.
+        seen: Seen,
+    },
     /// It changed who may use `path`, which had these rights.
     Rights {
         /// The file or folder.
@@ -371,6 +390,7 @@ impl Step {
             | Step::New { path, .. }
             | Step::Gone { path, .. }
             | Step::Back { path, .. }
+            | Step::Pointed { path, .. }
             | Step::Rights { path, .. } => (path, None),
             Step::Moved { from, to, .. } | Step::Found { from, to, .. } => (to, Some(from)),
             Step::Trashed { from, at, .. } => (at, Some(from)),
@@ -387,6 +407,7 @@ impl Step {
             | Step::Found { seen, .. }
             | Step::Trashed { seen, .. }
             | Step::Back { seen, .. }
+            | Step::Pointed { seen, .. }
             | Step::Rights { seen, .. } => Some(seen),
             Step::Gone { .. } => None,
         }
@@ -401,6 +422,7 @@ impl Step {
             | Step::Found { seen, .. }
             | Step::Trashed { seen, .. }
             | Step::Back { seen, .. }
+            | Step::Pointed { seen, .. }
             | Step::Rights { seen, .. } => Some(seen),
             Step::Gone { .. } => None,
         }
@@ -414,6 +436,7 @@ impl Step {
         let list = |list: &Option<Vec<u8>>| list.as_ref().map_or(0, |list| 4 * list.len());
         let lists = match self {
             Step::Rights { access, inherited, .. } => list(access) + list(inherited),
+            Step::Pointed { to, .. } => to.len(),
             _ => 0,
         };
         200 + paths + lists
@@ -422,7 +445,7 @@ impl Step {
 
 #[cfg(test)]
 mod tests {
-    use super::{Act, Item, May, Moment, Person, Plan, Rights, Seen, Step, Whom, Word};
+    use super::{Act, Item, May, Moment, Person, Plan, Rights, Seen, Step, Whom, Word, can_lead};
 
     const SEEN: Seen = Seen {
         dev: 1,
@@ -462,6 +485,12 @@ mod tests {
             line(&Act::Rights(rights)),
             r#"{"rights":{"may":[["others","read"],[{"person":1001},"change"]],"inside":true}}"#
         );
+    }
+
+    #[test]
+    fn a_link_leads_to_what_the_kernel_can_keep() {
+        assert!(can_lead("a") && can_lead("../b") && can_lead(&"a".repeat(4095)));
+        assert!(!(can_lead("") || can_lead("a\0b") || can_lead(&"a".repeat(4096))));
     }
 
     #[test]

@@ -144,7 +144,7 @@ fn written(update: &Update) -> String {
 impl World {
     /// Starts the screen reader, which binds its object, and waits for
     /// the desktop to have told it everything.
-    fn reads(&mut self) -> Program {
+    pub(super) fn reads(&mut self) -> Program {
         let reader = self.reader();
         self.ask(&reader, |client| client.read_desktop().unwrap());
         self.settle();
@@ -556,7 +556,10 @@ fn what_the_color_filter_s_key_did_is_said() {
     let settings = |text: &str| {
         let look = Looks { still: true, ..Looks::default() };
         let mut settings = Settings { look, ..Settings::default() };
-        assert_eq!(settings.lay("windowd.json", text), Vec::<String>::new());
+        assert_eq!(
+            settings.lay("windowd.json", text, settings_file::desktop::Whose::Person),
+            Vec::<String>::new()
+        );
         settings
     };
     let mut turn_colors = |world: &mut World| {

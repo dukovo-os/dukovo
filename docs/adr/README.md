@@ -181,7 +181,7 @@ their pull requests conflicted.
 | [0160](0160-the-console-over-the-xhci-debug-capability.md) | The console goes over the xHCI Debug Capability to a second computer, with the `dbc` flag | Accepted |
 | [0161](0161-usb-sticks-are-disks-over-the-bulk-only-transport.md) | USB sticks are disks over the Bulk-Only Transport, served by a thread each | Accepted |
 | [0162](0162-usb-attached-scsi-queues-commands-on-usb-3-disks.md) | USB Attached SCSI queues commands on USB 3 disks | Accepted |
-| [0163](0163-volumed-mounts-volumes-plugged-in-after-boot-by-label.md) | volumed mounts the volumes plugged in after boot by their labels, and eject unmounts one | Accepted; whose a drive on USB is since [1223](1223-a-drive-a-person-plugs-in-is-theirs-to-write.md) |
+| [0163](0163-volumed-mounts-volumes-plugged-in-after-boot-by-label.md) | volumed mounts the volumes plugged in after boot by their labels, and eject unmounts one | Accepted |
 | [0164](0164-each-device-reaches-only-its-own-memory-behind-vt-d.md) | Each device reaches only its own memory behind Intel VT-d | Accepted |
 | [0165](0165-each-device-reaches-only-its-own-memory-behind-amd-vi.md) | Each device reaches only its own memory behind AMD-Vi | Accepted |
 | [0166](0166-each-device-raises-only-its-own-interrupts.md) | Each device raises only its own interrupts | Accepted |

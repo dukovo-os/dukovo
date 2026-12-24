@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use dukui::access::Role;
 use dukui::shell::{
-    How, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellList, ShellLook, ShellRequest,
-    ShellSession, ShellWindow, state,
+    EVERY_DESKTOP, How, Screen, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellList, ShellLook,
+    ShellRequest, ShellSession, ShellWindow, state,
 };
 use dukui::testing::{Direction, Modifiers, TestApp, Variants, screen};
 use launchers::Launcher;
@@ -23,12 +23,17 @@ use crate::desk::{DeskCommand, Follows};
 use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
 
+mod bar;
+mod copies;
 mod dialogs;
 mod keys;
 mod notice;
+mod run;
+mod startup;
 mod states;
 mod super_menu;
 mod taskbar;
+mod tray;
 
 /// The looks of the pictures that are taken in more than one.
 const LOOKS: [(Scheme, u32, Direction); 5] = [
@@ -89,21 +94,36 @@ impl Stage {
 
     /// As [`Stage::made`], for `person`.
     fn seated(person: Person, settings: &str, made: impl FnOnce(&Path)) -> Stage {
+        Stage::on(machine(), person, settings, made)
+    }
+
+    /// As [`Stage::seated`], on a machine that is as `machine` says.
+    fn on(machine: Machine, person: Person, settings: &str, made: impl FnOnce(&Path)) -> Stage {
         let home = crate::scratch::folder("panels");
         let personal = home.join(settings_file::desktop::PERSONAL);
         fs::create_dir_all(personal.parent().unwrap()).unwrap();
         fs::write(&personal, settings).unwrap();
+        fs::write(home.join("system.json"), PLAIN_PICTURE).unwrap();
         made(&home);
+        // The list of pages as settings(1) prints it.
+        let pages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../settings/search.json");
+        fs::copy(pages, home.join("search.json")).unwrap();
         let places = Places {
             launchers: launchers_at(&home.join("launchers")),
+            pages: home.join("search.json"),
             settings: home.join("system.json"),
+            windows: home.join("windowd.json"),
             wallpapers: wallpapers_at(&home.join("wallpapers")),
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
+            programs: vec![home.join("commands"), home.join("bin")],
+            commands: home.join("commands"),
+            runtime: Some(home.join(".run")),
+            started: crate::startup::Started { session: 1, server: 1 },
             home: home.clone(),
         };
         let mut app =
-            TestApp::new(desktop(Desk::new(person, places, Follows::Nothing(Box::new(machine())))));
+            TestApp::new(desktop(Desk::new(person, places, Follows::Nothing(Box::new(machine)))));
         app.tell_shell(ShellEvent::Session(ShellSession { front: true, ..Default::default() }));
         Stage { app, home }
     }
@@ -128,6 +148,16 @@ impl Stage {
     /// Has the person use `scheme`, `text_size` percent text and
     /// `direction`, as the window server tells it.
     fn look(&mut self, (scheme, text_size, direction): (Scheme, u32, Direction)) {
+        // The light theme's ground is behind a light taskbar.
+        if scheme == Scheme::Light {
+            let file = self.home.join("system.json");
+            let text = fs::read(&file).unwrap();
+            let mut settings: serde_json::Value = serde_json::from_slice(&text).unwrap();
+            settings["wallpaper"]["picture"] = "#c8dcf0".into();
+            fs::write(file, settings.to_string()).unwrap();
+            self.app.run(DeskCommand::Settings);
+            self.app.run(DeskCommand::SettingsOnceQuiet);
+        }
         self.app.tell_shell(ShellEvent::Look(ShellLook { scheme, text_size }));
         self.app.set_scheme(scheme);
         self.app.set_text_size(text_size);
@@ -225,6 +255,13 @@ fn machine() -> Machine {
     }
 }
 
+/// The settings of everyone on a test's machine: a color behind the windows,
+/// that of [`wallpapers_at`]'s picture. A picture is rasterized and scaled to
+/// the screen on the threads that all tests of the process share, which takes
+/// half a second without optimization: many tests at once then pass the time
+/// that one has to settle.
+const PLAIN_PICTURE: &str = r##"{"wallpaper": {"picture": "#102a4c"}}"##;
+
 /// A folder with a plain picture under the default one's name. No test here
 /// looks at it, and the real one takes seconds to draw without optimization.
 fn wallpapers_at(folder: &Path) -> PathBuf {
@@ -276,4 +313,98 @@ fn window(id: u64, app: &str) -> ShellWindow {
 /// `window`, with the bits `bits` of its state.
 fn with(window: ShellWindow, bits: u32) -> ShellWindow {
     ShellWindow { state: bits, ..window }
+}
+
+/// The pictures given to the window server since the last call: for which
+/// desktop, their first pixel as 0xRRGGBB, and how long they take to come.
+fn hung(stage: &mut Stage) -> Vec<(u32, u32, u32)> {
+    stage.app.settle();
+    let asked = stage.app.shell_asked().into_iter().filter_map(|(request, _)| match request {
+        ShellRequest::Wallpaper { desktop, picture, fade_ms, .. } => {
+            let file = fs::File::from(picture.file.try_clone().unwrap());
+            let mut pixel = [0; 4];
+            std::os::unix::fs::FileExt::read_exact_at(&file, &mut pixel, 0).unwrap();
+            Some((desktop, u32::from_le_bytes(pixel) & 0x00ff_ffff, fade_ms))
+        }
+        _ => None,
+    });
+    asked.collect()
+}
+
+/// A desktop on the mains, or on the battery, with a slide show of three
+/// plain pictures of the system's: aurora, tide and twilight.
+fn slide_show(machine: Machine) -> Stage {
+    let settings = r#"{"wallpaper": {"picture": "twilight", "slide_minutes": 5}}"#;
+    let mut stage = Stage::on(machine, Stage::person(), settings, |home| {
+        let folder = home.join("wallpapers");
+        fs::create_dir_all(&folder).unwrap();
+        for (name, color) in [("aurora", "#110000"), ("tide", "#001100")] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"><rect width="16" height="10" fill="{color}"/></svg>"#
+            );
+            fs::write(folder.join(format!("{name}.svg")), svg).unwrap();
+        }
+    });
+    // Their pictures are rasterized, which a small screen does at once.
+    let size = dukui::shell::Size { width: 64, height: 40 };
+    let screen = Screen { id: ScreenId(1), name: "DP-1".into(), place: (0, 0), size, pixels: size };
+    stage.app.set_screens(vec![screen]);
+    stage
+}
+
+const FIVE_MINUTES: Duration = Duration::from_mins(5);
+
+#[test]
+fn a_slide_show_shows_the_next_picture_each_time_and_waits_while_the_screen_is_covered() {
+    let mut stage = slide_show(Machine { battery: None, ..machine() });
+    // It starts with the person's own picture, which is one of them.
+    assert_eq!(hung(&mut stage).last().map(|it| it.1), Some(0x10_2a4c));
+    stage.app.advance(FIVE_MINUTES);
+    assert_eq!(hung(&mut stage).iter().map(|it| it.1).collect::<Vec<_>>(), [0x11_0000]);
+    let full = with(window(1, "a"), state::FULLSCREEN);
+    stage.windows(vec![full]);
+    stage.app.advance(FIVE_MINUTES * 3);
+    assert_eq!(hung(&mut stage), [], "a full-screen window covers it");
+    stage.windows(Vec::new());
+    stage.app.advance(FIVE_MINUTES);
+    assert_eq!(hung(&mut stage).iter().map(|it| it.1).collect::<Vec<_>>(), [0x00_1100]);
+    let locked = ShellSession { front: true, locked: true, ..Default::default() };
+    stage.app.tell_shell(ShellEvent::Session(locked));
+    stage.app.advance(FIVE_MINUTES * 3);
+    assert_eq!(hung(&mut stage), [], "the session is locked");
+}
+
+#[test]
+fn a_picture_that_is_chosen_during_a_slide_show_shows_at_once() {
+    let mut stage = slide_show(Machine { battery: None, ..machine() });
+    hung(&mut stage);
+    stage.app.advance(FIVE_MINUTES);
+    hung(&mut stage);
+    let settings = r##"{"wallpaper": {"slide_minutes": 5, "picture": "#0000ff"}}"##;
+    fs::write(stage.home.join(settings_file::desktop::PERSONAL), settings).unwrap();
+    stage.app.run(DeskCommand::Settings);
+    stage.app.run(DeskCommand::SettingsOnceQuiet);
+    let colors = |hung: Vec<(u32, u32, u32)>| hung.iter().map(|it| it.1).collect::<Vec<_>>();
+    assert_eq!(colors(hung(&mut stage)), [0x00_00ff]);
+    // A color is none of the set, which starts over after it.
+    stage.app.advance(FIVE_MINUTES);
+    assert_eq!(colors(hung(&mut stage)), [0x11_0000]);
+}
+
+#[test]
+fn a_slide_show_waits_on_the_battery() {
+    let mut stage = slide_show(machine());
+    hung(&mut stage);
+    stage.app.advance(FIVE_MINUTES * 3);
+    assert_eq!(hung(&mut stage), []);
+}
+
+#[test]
+fn a_desktop_with_a_picture_of_its_own_is_given_it_over_that_of_all() {
+    let settings = r##"{"wallpaper": {"screens": {"DP-1": {"desktops": {"3": "#ff0000"}}}}}"##;
+    let mut stage = Stage::made(settings, |_| {});
+    let given = hung(&mut stage);
+    let of: Vec<_> = given.iter().map(|&(desktop, color, _)| (desktop, color)).collect();
+    assert_eq!(of, [(EVERY_DESKTOP, 0x10_2a4c), (2, 0xff_0000)]);
+    assert_eq!(given[1].2, 0, "it comes at once");
 }

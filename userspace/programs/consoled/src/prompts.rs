@@ -416,12 +416,9 @@ impl Prompts {
                 }
                 // The secure screen's are sessiond's: one here was sent
                 // astray, and its asker asks itself.
-                Some(
-                    Prompt::ScreenAsk { id, .. }
-                    | Prompt::ScreenFiles { id, .. }
-                    | Prompt::ScreenDrive { id, .. }
-                    | Prompt::ScreenChoose { id, .. },
-                ) => answer(id, Prompted::Elsewhere),
+                Some(Prompt::ScreenAsk { id, .. } | Prompt::ScreenChoose { id, .. }) => {
+                    answer(id, Prompted::Elsewhere);
+                }
                 Some(Prompt::Done { id }) => self.asks.retain(|ask| ask.id != id),
                 None => {}
             }

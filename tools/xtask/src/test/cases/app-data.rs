@@ -99,7 +99,7 @@ const NOTES: &str = "#!/bin/sh\\ncat /users/alice/note\\ncat /users/alice/app-da
                      read $?\\nexec $(dirname $0)/appdatatest inside mail\\n";
 
 /// Its permissions, as its manifest writes them.
-const ALL_FILES: &str = r#"{"files.home": {"need": "required"}}"#;
+pub(super) const ALL_FILES: &str = r#"{"files.home": {"need": "required"}}"#;
 
 /// Previewer's command, which may read Mail's data: it reads the letter, and
 /// tries to add one.
@@ -121,7 +121,7 @@ const LEFT: &str = "clear; cd; mkdir -p app-data/mail app-data/.snapshots/mail/0
 /// What alice types to make the app `org.example.NAME`, whose command is
 /// `script` and whose permissions are `permissions`, with appdatatest
 /// beside its command, and to install it for herself.
-fn install(name: &str, script: &str, permissions: &str) -> String {
+pub(super) fn install(name: &str, script: &str, permissions: &str) -> String {
     format!(
         "clear; cd; bundle new org.example.{name} > /dev/null; printf '{script}' > \
          {name}/bin/{name}; chmod 755 {name}/bin/{name}; cp /system/tests/posix/appdatatest \

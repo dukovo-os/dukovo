@@ -22,7 +22,7 @@ use std::panic::Location;
 use std::rc::Rc;
 
 #[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::PanelPlace;
+use dukui_platform::shell::{PanelManner, PanelPlace};
 use dukui_text::edit::Changes;
 
 use crate::command::{AnyCommand, Route};
@@ -802,10 +802,7 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Has the element's ground be the window's glass: translucent, and
-    /// solid when the person reduces transparency. One that begins at the
-    /// window's top and is as wide as the window, as a header under the
-    /// title bar, lies on the window's own frame: the bar, the header and
-    /// the window's sides are one piece (section 7.2).
+    /// solid when the person reduces transparency.
     #[track_caller]
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)
@@ -845,11 +842,8 @@ pub trait IntoElement<C>: Sized {
 
     /// Draws `content` in the window's own region of the title bar, such as
     /// tabs or a search box, or in a strip under the title bar when the
-    /// person has turned shared title bars off or the content is higher than
-    /// the bar, as at a large text size. The room no control of it takes
-    /// is the title bar still: a drag there moves the window, a double click
-    /// maximizes it and the secondary button opens the window's menu. A window
-    /// modifier, as `.window_title` is (section 7.3).
+    /// person has turned shared title bars off. A window modifier, as
+    /// `.window_title` is (section 7.3).
     #[track_caller]
     fn title_bar(self, content: impl IntoElement<C>) -> Element<C> {
         let title_bar = TitleBar(content.into_element().node);
@@ -876,6 +870,15 @@ pub trait IntoElement<C>: Sized {
     #[track_caller]
     fn panel_place(self, place: PanelPlace) -> Element<C> {
         self.into_element().modified(|m| m.panel_place = Some(place))
+    }
+
+    /// How the panel of the desktop's that shows this is: how much of the
+    /// blur there is behind it, and whether it slides away while nobody
+    /// needs it. A window modifier, as `.window_title` is (section 7.3).
+    #[cfg(any(test, feature = "shell"))]
+    #[track_caller]
+    fn panel_manner(self, manner: PanelManner) -> Element<C> {
+        self.into_element().modified(|m| m.panel_manner = Some(manner))
     }
 
     /// Draws no focus ring around the element, which shows by itself that
@@ -1020,19 +1023,6 @@ pub trait IntoElement<C>: Sized {
         F: Fn(&T) -> Element<C> + 'static,
     {
         crate::drag::preview(self.into_element(), method)
-    }
-
-    /// Says `method`'s words under what is dragged while a drop on the
-    /// element would land, as "Move to Receipts": a method of the
-    /// component, given the offer with the operation the drop would
-    /// perform.
-    #[track_caller]
-    fn drop_words<T, F>(self, method: F) -> Element<C>
-    where
-        T: crate::Component<Command = C>,
-        F: Fn(&T, &crate::drag::DropOffer) -> crate::Text + 'static,
-    {
-        crate::drag::drop_words(self.into_element(), method)
     }
 
     /// Sends `make`'s command when a drag rests over the element for the

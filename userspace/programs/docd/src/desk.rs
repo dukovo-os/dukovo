@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
-use file_work::plan::{Act, Item};
+use file_work::plan::{Act, Item, can_lead};
 use file_work::{is_plain, split};
 
 /// The number of a connection.
@@ -102,7 +102,12 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     if items.len() > ITEMS_MAX {
         return Err(Refusal::TooLong);
     }
-    let sound = !matches!(work.act, Act::Undo | Act::Empty | Act::Look)
+    let is_act = match &work.act {
+        Act::Undo | Act::Empty | Act::Look => false,
+        Act::Point(to) => can_lead(to),
+        _ => true,
+    };
+    let sound = is_act
         && items.iter().all(|item| is_sound(&work.act, item))
         && (!items.is_empty() || work.items.more);
     if sound { Ok(()) } else { Err(Refusal::Words) }
@@ -153,6 +158,7 @@ mod tests {
             (Act::Trash, &path),
             (Act::Delete, &path),
             (Act::Rights(Rights::default()), &path),
+            (Act::Point("../e".into()), &path),
             (Act::MakeFolder, &Item::going("", "/a/new")),
             (Act::MakeFile, &Item::going("", "/a/new")),
             (Act::MakeFile, &to),
@@ -160,6 +166,8 @@ mod tests {
             assert_eq!(check(&work(act.clone(), std::slice::from_ref(item))), Ok(()), "{act:?}");
         }
         for (act, item) in [
+            (Act::Point(String::new()), &path),
+            (Act::Point("/e".into()), &to),
             (Act::Undo, &path),
             (Act::Empty, &path),
             (Act::Look, &path),

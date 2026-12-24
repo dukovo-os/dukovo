@@ -13,10 +13,6 @@
 //! rows laid out again: they read the widths when they lay out, and are
 //! not described again.
 //!
-//! After each layout it notes how wide the headers and the rows in view
-//! would like each column to be (`Measured::natural`), which fitting a
-//! column to what it holds reads.
-//!
 //! When the app does not keep the layout (`.columns(value, make)`), the
 //! widget does, from one view of the table to the next.
 
@@ -36,10 +32,8 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
-use super::columns::ColumnLayout;
-use super::header::HeaderWidget;
-use super::rows::{CellWidget, RowWidget};
-use super::shared::{Measured, Shared};
+use super::columns::{ColumnLayout, pixel_widths};
+use super::shared::Shared;
 
 /// A table's element.
 pub(super) struct TableKind {
@@ -58,7 +52,7 @@ impl ElementKind for TableKind {
             arranged: ColumnLayout::new(),
             track: 0.0,
             header: 0.0,
-            measured: Measured::default(),
+            widths: Vec::new(),
         })
     }
 }
@@ -73,8 +67,8 @@ struct TableWidget {
     track: f64,
     /// How tall the header was at the last layout.
     header: f64,
-    /// What the last layout measured.
-    measured: Measured,
+    /// The widths of the header's cells at the last layout.
+    widths: Vec<f64>,
 }
 
 impl TableWidget {
@@ -91,46 +85,26 @@ impl TableWidget {
         }
     }
 
-    /// Measures the header's row for columns with `room`. The row reads
-    /// its cells' widths from the table's shared state, so a change of them
-    /// has it laid out again.
-    fn measure_head(&mut self, cx: &mut LayoutCx<'_>, room: f64) -> Size {
-        let widths = self.shared.widths_in(&self.shared.arrange(), room);
-        if widths != self.measured.widths {
-            cx.children[0].dirty.layout = true;
-        }
-        let natural = std::mem::take(&mut self.measured.natural);
-        self.measured = Measured { room, widths, natural };
-        self.shared.set_measured(self.measured.clone());
-        cx.measure(0, Constraints::width(self.measured.widths.iter().flatten().sum()))
-    }
-
-    /// Notes how wide each column would have to be for the headers and the
-    /// rows in view to show all they hold.
-    fn note_natural(&mut self, head: &Retained, list: &Retained) {
-        self.measured.natural = vec![0.0; self.shared.columns.len()];
-        self.shared.set_measured(self.measured.clone());
-        for_each_widget(head, &mut |header: &HeaderWidget, _| {
-            self.shared.note_natural(header.column(), header.natural());
-        });
-        for_each_widget(list, &mut |row: &RowWidget, node| {
-            for (column, cell) in row.columns().iter().zip(&node.children) {
-                for_each_widget(cell, &mut |cell: &CellWidget, _| {
-                    self.shared.note_natural(*column, cell.natural());
-                });
-            }
-        });
-        self.measured = self.shared.measured();
+    /// The widths of the header's cells and of the columns of each row,
+    /// with the list's scroll bar taking `track` of `width`.
+    fn widths_for(&self, width: f64, track: f64) -> Vec<f64> {
+        let lengths: Vec<_> =
+            self.shared.arrange().iter().map(|shown| self.shared.length_of(shown.column)).collect();
+        pixel_widths(&lengths, (width - track).max(0.0))
     }
 }
 
-/// Calls `f` with each widget of the type `W` that is `node`'s or below
-/// it, and its node, without looking below one that is.
-fn for_each_widget<W: AnyWidget>(node: &Retained, f: &mut impl FnMut(&W, &Retained)) {
-    let widget: Option<&dyn Any> = node.state.as_ref().map(|state| state.as_ref() as &dyn Any);
-    match widget.and_then(|widget| widget.downcast_ref::<W>()) {
-        Some(widget) => f(widget, node),
-        None => node.children.iter().for_each(|child| for_each_widget(child, f)),
+impl TableWidget {
+    /// Measures the header's row with cells `widths` wide. The row reads
+    /// the widths from the table's shared state, so a change of them has
+    /// it laid out again.
+    fn measure_head(&mut self, cx: &mut LayoutCx<'_>, widths: Vec<f64>) -> Size {
+        self.shared.set_widths(&widths);
+        if widths != self.widths {
+            cx.children[0].dirty.layout = true;
+            self.widths = widths;
+        }
+        cx.measure(0, Constraints::width(self.widths.iter().sum()))
     }
 }
 
@@ -188,9 +162,7 @@ impl AnyWidget for TableWidget {
         let width = if room.max.width.is_finite() { room.max.width } else { room.min.width };
         let Some(list) = cx.len().checked_sub(1) else { return room.fit(Size::new(width, 0.0)) };
         self.follow_layout(&mut cx.children[list]);
-        let inset = self.shared.inset().map_or(0.0, |inset| inset.px(cx.inherited.tokens));
-        let columns = |track: f64| (width - track - 2.0 * inset).max(0.0);
-        let mut head = self.measure_head(cx, columns(self.track));
+        let mut head = self.measure_head(cx, self.widths_for(width, self.track));
         self.header = head.height;
         let height = (room.max.height - self.header).max(0.0);
         let rows = Constraints { min: Size::new(width, 0.0), max: Size::new(width, height) };
@@ -198,11 +170,10 @@ impl AnyWidget for TableWidget {
         let track = track_of(&cx.children[list]);
         if track != self.track {
             self.track = track;
-            head = self.measure_head(cx, columns(track));
+            head = self.measure_head(cx, self.widths_for(width, track));
         }
-        cx.place(0, Point::new(inset, 0.0), head);
+        cx.place(0, Point::new(0.0, 0.0), head);
         cx.place(list, Point::new(0.0, self.header), rows_size);
-        self.note_natural(&cx.children[0], &cx.children[list]);
         room.fit(Size::new(width, self.header + rows_size.height))
     }
 

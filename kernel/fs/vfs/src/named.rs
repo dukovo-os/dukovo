@@ -211,11 +211,11 @@ impl Node for Named {
         Err(Error::NotPermitted)
     }
 
-    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
+    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
         self.check(from, Error::NotFound)?;
         // Moved within itself, the target is this node: the directory
         // itself once `to` is checked.
-        self.inner.move_entry(from, unwrap_dir(to_dir, to)?, to, replace)
+        self.inner.rename(from, unwrap_dir(to_dir, to)?, to)
     }
 
     fn list(&self, cursor: u64, f: ListFn<'_>) -> Result<()> {

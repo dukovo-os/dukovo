@@ -62,8 +62,6 @@ pub(crate) struct PaintWalk<'e> {
     /// What moving elements show at the time the window is drawn for,
     /// and the elements leaving.
     pub(crate) motion: &'e MotionBook,
-    /// How far down the window lies over its own frame, in logical pixels.
-    pub(crate) over_frame: f64,
 }
 
 /// The elements one paint lifts into layers of their own, and where the
@@ -364,12 +362,8 @@ fn widget(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, insi
 const GLASS_ALPHA: f32 = 0.55;
 
 /// Fills `place` with the pane's color: translucent over the window's
-/// glass, solid when the person reduces transparency. Where the window
-/// server draws the frame under it, the frame is its ground.
+/// glass, solid when the person reduces transparency.
 fn draw_glass(walk: &PaintWalk<'_>, painter: &mut Painter<'_>, place: Rect, tokens: &Resolved) {
-    if place.top() < walk.over_frame {
-        return;
-    }
     let pane = color_named(tokens, Token::Pane.name());
     let ground = if walk.env.reduce_transparency {
         pane.with_alpha(1.0)

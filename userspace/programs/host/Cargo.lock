@@ -386,17 +386,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "atlas"
-version = "1.0.0-alpha.1"
-dependencies = [
- "dukui",
- "file-kit",
- "file-work",
- "settings-file",
- "sysapi",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1592,6 +1581,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-keys"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "window-protocols",
+]
+
+[[package]]
 name = "desktop-reader"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1610,6 +1606,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "audio",
+ "desktop-keys",
  "dukui",
  "dukui-render",
  "icu_casemap",
@@ -1619,6 +1616,7 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
+ "nukesh",
  "serde",
  "serde_json",
  "settings-file",
@@ -3894,6 +3892,9 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -6436,15 +6437,16 @@ dependencies = [
  "accounts",
  "aids",
  "display",
- "file-work",
  "input",
  "keymap",
+ "launchers",
  "libc",
  "png",
  "radix-abi",
  "screen-loan",
  "serde_json",
  "session-screens",
+ "settings-file",
  "spark-api",
  "supplies",
  "sysapi",
@@ -6454,9 +6456,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "desktop-keys",
+ "dukui",
+ "icu_normalizer",
+ "input",
+ "keymap",
+ "launchers",
+ "libc",
+ "nukesh",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
+ "jiff",
  "libc",
  "serde_json",
  "sysapi",
@@ -7121,8 +7142,6 @@ dependencies = [
  "disk",
  "display",
  "dkv",
- "file-job",
- "file-work",
  "getrandom 0.4.3",
  "gimli",
  "http",
@@ -7764,6 +7783,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "volumes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "vte"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8083,6 +8110,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "aids",
  "consent",
+ "desktop-keys",
  "desktop-reader",
  "display",
  "display-pattern",

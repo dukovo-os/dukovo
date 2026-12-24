@@ -88,6 +88,20 @@ pub fn time(time: TimeOfDay) -> Text {
     Text::message("dukui-format-time").arg("when", since_midnight)
 }
 
+/// As [`time`], with the seconds: `3:30:05 PM`, for a clock that shows them.
+#[must_use]
+pub fn time_with_seconds(time: TimeOfDay) -> Text {
+    let since_midnight = i64::from(time.seconds()) * MILLISECONDS_IN_SECOND;
+    Text::message("dukui-format-time-seconds").arg("when", since_midnight)
+}
+
+/// The month, abbreviated, and the day of `day`: `Dec 9`, where the year
+/// goes without saying.
+#[must_use]
+pub fn month_day(day: Day) -> Text {
+    Text::message("dukui-format-month-day").arg("when", midnight_utc(day))
+}
+
 /// A day of the week by itself, as `width` says.
 #[must_use]
 pub fn weekday(weekday: Weekday, width: Width) -> Text {
@@ -103,13 +117,6 @@ pub fn weekday(weekday: Weekday, width: Width) -> Text {
 #[must_use]
 pub fn month_year(day: Day) -> Text {
     Text::message("dukui-format-month-year").arg("when", midnight_utc(day))
-}
-
-/// The month and day of `day` without its year, for a day of this year:
-/// `December 9`.
-#[must_use]
-pub fn month_day(day: Day) -> Text {
-    Text::message("dukui-format-month-day").arg("when", midnight_utc(day))
 }
 
 /// What a `DATETIME` call shows of its instant.
@@ -187,8 +194,8 @@ fn named<'a>(options: &'a FluentArgs, key: &str) -> Option<&'a str> {
 }
 
 /// The shape the options of a `DATETIME` call ask for: a style of date
-/// and of time, a weekday alone, a year, month and day in digits, a month
-/// and year, or a month and day.
+/// and of time, a weekday alone, a year, month and day in digits, or a
+/// month and year.
 fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let date_style = named(options, "dateStyle").and_then(|style| match style {
         "short" => Some(DateStyle::Short),
@@ -214,10 +221,11 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
             _ => None,
         };
     }
-    match ["year", "month", "day"].map(|field| named(options, field)) {
-        [Some(_), Some("numeric"), Some(_)] => Some(Shape::Date(DateStyle::Digits)),
-        [Some(_), Some(_), None] => Some(Shape::MonthYear),
-        [None, Some(_), Some(_)] => Some(Shape::MonthDay),
+    let (month, day) = (named(options, "month"), named(options, "day"));
+    match (named(options, "year"), month, day) {
+        (Some(_), Some("numeric"), Some(_)) => Some(Shape::Date(DateStyle::Digits)),
+        (_, Some(_), Some(_)) => Some(Shape::MonthDay),
+        (Some(_), Some(_), None) => Some(Shape::MonthYear),
         _ => None,
     }
 }
@@ -462,11 +470,11 @@ impl Formatter {
                     DateTimeFormatter::try_new(preferences, E::for_length(length)).ok()?,
                 )
             }
+            Shape::MonthDay => {
+                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, MD::medium()).ok()?)
+            }
             Shape::MonthYear => {
                 Formatter::MonthYear(DateTimeFormatter::try_new(preferences, YM::long()).ok()?)
-            }
-            Shape::MonthDay => {
-                Formatter::MonthDay(DateTimeFormatter::try_new(preferences, MD::long()).ok()?)
             }
         })
     }

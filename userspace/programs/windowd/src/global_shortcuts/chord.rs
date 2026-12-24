@@ -5,14 +5,16 @@
 //! make it, and the reasons a key cannot be one.
 //!
 //! A program writes a key as DukUI's `#[command(shortcut = ..)]` does
-//! (`Ctrl+Alt+Space`), a file both read, so that a key reads the same
-//! wherever it is written. windowd finds the key of the person's layout
+//! (`Ctrl+Alt+Space`), by the one file that reads it for the derive, the
+//! desktop's own table and here (`desktop_keys::shortcut`), so that a key
+//! reads the same wherever it is written. windowd finds the key of the person's layout
 //! that types a character, and keeps the Linux code of that key: a press
 //! is matched by code and by the modifiers held, never by what it types.
 //! [`Chord::refusal`] says why a chord is not to be had: it is typed
 //! with, the window server or the desktop keeps it, or another
 //! program holds it.
 
+use desktop_keys::shortcut::{self, Key, Named, Shortcut};
 use input::abi::{
     KEY_BACKSPACE, KEY_CAPSLOCK, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_F1,
     KEY_F11, KEY_F12, KEY_F13, KEY_GRAVE, KEY_HOME, KEY_INSERT, KEY_LEFT, KEY_LEFTALT,
@@ -24,13 +26,6 @@ use smithay::input::keyboard::ModifiersState;
 use window_protocols::global_shortcuts::Reason;
 
 use crate::keys;
-
-// The file DukUI's derive reads, so that a shortcut means the same
-// here as in the app that proposes it.
-#[path = "../../../dukui/interface/shortcut.rs"]
-mod shortcut;
-
-use shortcut::{Key, Named, Shortcut};
 
 /// The keys of the keyboard that make a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +54,7 @@ pub struct Parsed {
 }
 
 /// The code of the key a named key is.
-fn code_of(named: Named) -> u16 {
+pub fn code_of(named: Named) -> u16 {
     match named {
         Named::Enter => KEY_ENTER,
         Named::Tab => KEY_TAB,
@@ -201,42 +196,41 @@ impl Chord {
     }
 
     /// Whether the chord is one windowd or the desktop keeps for
-    /// themselves: each chord of `keys.rs`, the window manager's and
-    /// the desktop's own Super keys, Alt and the key above Tab, the
-    /// screen reader's keys, and the secure key.
-    fn is_kept(self) -> bool {
+    /// themselves: each of the desktop's `table` as the person has it, the
+    /// desktop's Super keys but those a change has left to nothing, Alt and
+    /// the key above Tab, the screen reader's keys, and the secure key.
+    fn is_kept(self, table: &keys::Table) -> bool {
         let shifts = self.shift.map_or(vec![false, true], |shift| vec![shift]);
         let keyed = shifts.into_iter().any(|shift| {
-            let held = self.held(shift);
             let down = |key: u16| {
                 (self.ctrl && matches!(key, KEY_LEFTCTRL | KEY_RIGHTCTRL))
                     || (self.alt && matches!(key, KEY_LEFTALT | KEY_RIGHTALT))
             };
-            keys::chord(&held, self.code).is_some()
-                || keys::aid(&held, self.code).is_some()
-                || keys::ask(&held, self.code).is_some()
-                || keys::turns_mouse_keys(&held, self.code, shift)
-                || keys::secure(self.code, down)
+            table.keeps(&self.held(shift), self.code) || keys::secure(self.code, down)
         });
         // The reader key is Caps Lock or Insert, and what is pressed
-        // with it is the reader's whatever it is (ADR 0884). The
-        // desktop's shell keeps every Super key that has no Ctrl or
-        // Alt with it (Super+D, Super+Tab, Super+B and the rest), and
-        // Alt with the key above Tab switches among one app's windows.
+        // with it is the reader's whatever it is (ADR 0884). The rest is
+        // the desktop's by the rule that Settings asks too.
         let reader = matches!(self.code, KEY_CAPSLOCK | KEY_INSERT);
-        let shell = self.logo && !self.ctrl && !self.alt;
-        let same_app = self.alt && !self.ctrl && !self.logo && self.code == KEY_GRAVE;
-        keyed || reader || shell || same_app
+        let held = shortcut::Modifiers {
+            control: self.ctrl,
+            alt: self.alt,
+            shift: self.shift == Some(true),
+            logo: self.logo,
+        };
+        let is_desktops = desktop_keys::is_desktops(held, self.code == KEY_GRAVE);
+        keyed || reader || (is_desktops && !table.freed(self))
     }
 
-    /// Why the chord cannot be a shortcut, if it cannot, apart from a
-    /// key another program holds. A key with no Ctrl, Alt or Super is
-    /// typed with and would take what a person types in every program.
-    pub fn refusal(self) -> Option<Reason> {
+    /// Why the chord cannot be a shortcut beside the desktop's `table`, if
+    /// it cannot, apart from a key another program holds. A key with no
+    /// Ctrl, Alt or Super is typed with and would take what a person types
+    /// in every program.
+    pub fn refusal(self, table: &keys::Table) -> Option<Reason> {
         if !(self.ctrl || self.alt || self.logo) {
             return Some(Reason::Types);
         }
-        self.is_kept().then_some(Reason::Kept)
+        self.is_kept(table).then_some(Reason::Kept)
     }
 }
 
@@ -311,6 +305,11 @@ mod tests {
 
     fn layout() -> Layout {
         Layout::new(keys::typing("us"))
+    }
+
+    /// The desktop's keys as built.
+    fn built() -> keys::Table {
+        keys::Table::built(&keys::typing("us"))
     }
 
     fn held(ctrl: bool, alt: bool, shift: bool, logo: bool) -> ModifiersState {
@@ -391,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_chord_that_is_typed_with_is_refused() {
-        let reason = |written: &str| layout().read(written).unwrap().chord.refusal();
+        let reason = |written: &str| layout().read(written).unwrap().chord.refusal(&built());
         for written in
             ["A", "Shift+A", "F5", "Shift+F1", "F13", "Shift+F24", "Space", "Shift+Up", "1"]
         {
@@ -404,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_chord_the_window_server_or_the_desktop_keeps_is_refused() {
-        let kept = |written: &str| layout().read(written).unwrap().chord.refusal();
+        let kept = |written: &str| layout().read(written).unwrap().chord.refusal(&built());
         let chords = [
             // keys.rs's `chord`: consoles, end, lock, terminal.
             "Ctrl+Alt+F1",
@@ -448,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_chord_nothing_keeps_is_not_refused() {
-        let kept = |written: &str| layout().read(written).unwrap().chord.refusal();
+        let kept = |written: &str| layout().read(written).unwrap().chord.refusal(&built());
         for written in [
             "Ctrl+Alt+Space",
             "Ctrl+Alt+N",
@@ -459,6 +458,18 @@ mod tests {
         ] {
             assert_eq!(kept(written), None, "{written}");
         }
+    }
+
+    #[test]
+    fn a_key_a_change_gave_to_the_desktop_is_refused_and_one_it_freed_is_not() {
+        let changes = [("lock", "Ctrl+Alt+N"), ("clear", "")];
+        let (written, _) = desktop_keys::Table::new(changes);
+        let table = keys::Table::new(written, &keys::typing("us"));
+        let kept = |written: &str| layout().read(written).unwrap().chord.refusal(&table);
+        assert_eq!(kept("Ctrl+Alt+N"), Some(Reason::Kept));
+        assert_eq!((kept("Super+L"), kept("Super+D")), (None, None));
+        // One that no row is built with is the desktop's still.
+        assert_eq!(kept("Super+Tab"), Some(Reason::Kept));
     }
 
     #[test]

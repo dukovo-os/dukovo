@@ -505,7 +505,11 @@ impl<P: Platform> AppHost<P> {
                     if focused && self.app.inspector != Some(root) {
                         self.app.runtime.window_used(root);
                     }
+                    let returned = focused && context::person_is_elsewhere();
                     context::window_active(self.windows[index].public, focused);
+                    if returned {
+                        self.app.runtime.tell_of_system(SystemEvent::Returned);
+                    }
                     self.handle_at(index, event);
                 }
             }
@@ -943,6 +947,7 @@ impl WindowHost {
         self.mods = mods;
         self.tell_title_and_hints(app, retitle, hints);
         self.tell_place(app);
+        self.tell_manner(app);
         let Some(full) = full else { return };
         if first {
             // The window opened as its kind has it, a game's full screen:
@@ -977,7 +982,7 @@ impl WindowHost {
     /// opened before the look came, takes its first size anew.
     pub(super) fn size_again<P: Platform>(&mut self, app: &mut Common<P>) {
         let text_size = self.tree.env().text_size;
-        let limits = self.limits_now();
+        let limits = self.sizes.limits(text_size);
         if limits != Limits::default()
             && let Err(error) = app.platform.set_limits(self.id, limits)
         {

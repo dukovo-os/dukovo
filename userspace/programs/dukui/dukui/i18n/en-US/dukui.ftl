@@ -182,10 +182,11 @@ dukui-format-date-medium = { DATETIME($when, dateStyle: "medium", timeZone: "UTC
 dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
 dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }
 dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
+dukui-format-time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
 dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
-dukui-format-month-day = { DATETIME($when, month: "long", day: "numeric", timeZone: "UTC") }
+dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
 dukui-format-list = { LIST($items) }
 
 # How long ago or from now an instant is (section 14.3).
@@ -358,16 +359,6 @@ dukui-table-sorted =
        *[other] , key { $place } of { $keys }
     }
 
-# The menu of a table's columns, which a header opens: after the columns,
-# the ones shown under More, and what fits the columns to what they hold.
-
-dukui-table-more-columns = More
-dukui-table-fit-column = Fit this one
-dukui-table-fit-columns = Fit all
-dukui-table-reset-columns = Put the columns back
-dukui-table-column-always-shows = This column always shows.
-dukui-table-columns-are-so = The columns are already like that.
-
 # Trees (section 13.3): the row under an expanded item whose children are
 # not loaded yet, which the screen reader reads, and the one under an
 # expanded item with no children.
@@ -491,6 +482,10 @@ dukui-bar-customize-down-entry = Move { $entry } down
 
 # Breadcrumbs (section 12): the name of the region the screen reader moves
 # to, and of the button that holds the folded part of a path.
+
+# What the reader says after the name of a page in a list whose pages are
+# in groups, as the one of Settings: "Taskbar, page 3 of 5 in Personalize".
+dukui-nav-page = page { $place } of { $count } in { $group }
 
 dukui-breadcrumb = Path
 dukui-breadcrumb-folded = Earlier places

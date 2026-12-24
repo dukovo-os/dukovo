@@ -493,7 +493,7 @@ impl FatNode {
         let len = name::units(name, &mut units).map_err(name_error)?;
         let (short, case, long) = match short_form(name) {
             ShortForm::Exact(short, case) => {
-                if self.survey::<0>(names, name, &[], skip)?.0 {
+                if self.survey(names, name, &[], skip)?.0 {
                     return Err(Error::Exists);
                 }
                 (short, case, false)
@@ -519,17 +519,24 @@ impl FatNode {
         as_is: bool,
         skip: &[u32],
     ) -> Result<[u8; 11]> {
-        let bases = [basis, hashed(&basis, name)];
-        let (exists, used) = self.survey(names, name, &bases, skip)?;
-        if exists {
-            return Err(Error::Exists);
-        }
-        if as_is && used[0] & 1 == 0 {
-            return Ok(basis);
-        }
-        for (basis, used) in bases.iter().zip(used) {
-            if let Some(n) = (1..=name::TAIL_MAX).find(|n| used & (1 << n) == 0) {
-                return Ok(name::with_tail(basis, n));
+        let mut candidates = [[0u8; 11]; 33];
+        for round in 0..2 {
+            let basis = if round == 0 { basis } else { hashed(&basis, name) };
+            let mut count = 0;
+            if as_is && round == 0 {
+                candidates[0] = basis;
+                count = 1;
+            }
+            for n in 1..=32 {
+                candidates[count] = name::with_tail(&basis, n);
+                count += 1;
+            }
+            let (exists, used) = self.survey(names, name, &candidates[..count], skip)?;
+            if exists {
+                return Err(Error::Exists);
+            }
+            if let Some(i) = (0..count).find(|&i| used & (1 << i) == 0) {
+                return Ok(candidates[i]);
             }
         }
         Err(Error::NoSpace)
@@ -651,9 +658,11 @@ impl Node for FatNode {
         Ok(Inner::node_for(&self.fs, self.dir_key(), found.index, found.offset, &found.short)?)
     }
 
-    // FAT keeps no owners or modes, so the mount says them.
+    // FAT keeps no owners or modes: everything is user 0's, and as
+    // Linux's vfat shows it with its default umask of 022, 0755 (ADR
+    // 0213).
     fn access(&self) -> Access {
-        Access::of_mount(self.fs.owner)
+        Access { owner: 0, group: 0, mode: 0o755 }
     }
 
     // As Linux's vfat: a change that keeps the owner and group shown
@@ -729,7 +738,7 @@ impl Node for FatNode {
         Ok(())
     }
 
-    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
+    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
         self.writable()?;
         check_name(from)?;
         check_name(to)?;
@@ -746,7 +755,7 @@ impl Node for FatNode {
         let same_dir = core::ptr::eq(self, target);
         let source = self.find(&mut ns, from, &[])?.ok_or(Error::NotFound)?;
         if same_dir && from == to {
-            return if replace { Ok(()) } else { Err(Error::Exists) };
+            return Ok(());
         }
         let (dir, to_key) = (self.dir_key(), target.dir_key());
         let moving = Inner::node_for(&self.fs, dir, source.index, source.offset, &source.short)?;
@@ -756,7 +765,6 @@ impl Node for FatNode {
         // What it replaces, unless that is itself under another spelling.
         let replaced = match target.find(&mut ns, to, &[])? {
             Some(old) if same_dir && old.index == source.index => None,
-            Some(_) if !replace => return Err(Error::Exists),
             Some(old) => {
                 let node = Inner::node_for(&self.fs, to_key, old.index, old.offset, &old.short)?;
                 check_replace(&mut ns, moving.kind, &node)?;
@@ -870,12 +878,6 @@ impl Node for FatNode {
         // The whole volume: the tables a file's clusters are in are
         // shared, and the volume is then consistent on the disk.
         self.fs.sync_all()
-    }
-
-    fn forget(&self) {
-        if let Some(cache) = &self.cache {
-            cache.forget(&FileBacking(self));
-        }
     }
 
     fn as_any(&self) -> &dyn Any {

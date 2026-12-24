@@ -12,7 +12,9 @@
 //! content's texts as the button's value ("Calendar, button, 10:42 AM"). The face
 //! is the spec's: at rest, under the pointer and pressed; `.primary()` is
 //! the default button; a command that `command_state` refuses is drawn
-//! dim and does nothing, and its reason is on its node.
+//! dim and does nothing, and its reason is on its node. A button that is
+//! the header of something that shows and hides says which by
+//! `.expanded(open)`.
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -52,6 +54,7 @@ pub struct Button<C, G> {
     icon_only: bool,
     badge: Option<u32>,
     badge_label: Option<Text>,
+    expanded: Option<bool>,
     content: Option<Rc<Node>>,
     /// Where the app's code made it.
     made: MadeAt,
@@ -67,6 +70,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         icon_only: false,
         badge: None,
         badge_label: None,
+        expanded: None,
         content: None,
         made: MadeAt::here(),
         _commands: PhantomData,
@@ -111,6 +115,14 @@ impl<C, G: Commands> Button<C, G> {
         self
     }
 
+    /// Says that what the button shows and hides is shown, or is not, as
+    /// the header of a disclosure does.
+    #[must_use]
+    pub fn expanded(mut self, open: bool) -> Button<C, G> {
+        self.expanded = Some(open);
+        self
+    }
+
     /// Shows `element` in place of the label; the button's name is still
     /// the command's label.
     #[must_use]
@@ -129,6 +141,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             icon_only: self.icon_only,
             badge: self.badge.filter(|count| *count > 0),
             badge_label: self.badge_label,
+            expanded: self.expanded,
         };
         let children = self.content.into_iter().map(Element::from_rc).collect();
         Element::new(Kind::Widget(Rc::new(kind)), children, false).made(made)
@@ -143,6 +156,7 @@ pub(crate) struct ButtonKind {
     /// The count its badge shows, which is never 0.
     badge: Option<u32>,
     badge_label: Option<Text>,
+    expanded: Option<bool>,
 }
 
 impl ElementKind for ButtonKind {
@@ -220,8 +234,12 @@ impl AnyWidget for ButtonWidget {
                     self.kind.badge,
                     &self.kind.badge_label,
                 );
+        let turned = kind.expanded != self.kind.expanded;
         self.kind = kind.clone();
         self.read(cx.env);
+        if turned {
+            cx.accessibility_changed();
+        }
         if changed || label != self.label {
             cx.relayout();
         } else if available != self.shown.available || reason != self.shown.reason {
@@ -335,6 +353,9 @@ impl AnyWidget for ButtonWidget {
         }
         if self.has_content {
             node.read_content_as_value();
+        }
+        if let Some(open) = self.kind.expanded {
+            node.set_state(if open { access::State::Expanded } else { access::State::Collapsed });
         }
         match &self.shown.reason {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),

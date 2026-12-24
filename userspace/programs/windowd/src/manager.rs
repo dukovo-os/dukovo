@@ -32,6 +32,7 @@ use input::abi::{
     KEY_PAGEDOWN, KEY_PAGEUP, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use smithay::desktop::Window;
+use smithay::input::keyboard::ModifiersState;
 use smithay::utils::{Logical, Point};
 use window_frame::panel::Mark;
 use window_frame::{Button, Edge, Part};
@@ -165,8 +166,8 @@ enum Hold {
     Menu { window: Window, panel: Panel, items: Vec<Option<Item>> },
     /// The list of windows shows: `listed` is the window of each row
     /// from the row `first` on; the rows before are the battery's. With
-    /// `held`, letting Alt go chooses.
-    List { panel: Panel, listed: Vec<Window>, first: usize, held: bool },
+    /// `held`, letting go of what it says chooses.
+    List { panel: Panel, listed: Vec<Window>, first: usize, held: Option<HeldBy> },
     /// The windows that are not snapped are offered for `zone` of the
     /// screen the place `at` is on, as a list in it: `listed` is the
     /// window of each row.
@@ -190,6 +191,36 @@ enum Hold {
     /// The arrow keys move a window, or resize it, from where its
     /// frame's corner was at `start`; `by` is how far they have.
     Keys { window: Window, size: bool, start: Point<i32, Logical>, by: Point<i32, Logical> },
+}
+
+/// What holds the list of windows open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBy {
+    /// The modifiers of the keys that showed it, which may be those of
+    /// either way through the windows: Alt, as built.
+    Keys { ctrl: bool, alt: bool, logo: bool },
+    /// The fingers of a swipe.
+    Fingers,
+}
+
+impl HeldBy {
+    /// What holds a list that a key pressed with `held` held showed. None
+    /// for a key with neither Ctrl, Alt nor Super, which shows a list that
+    /// stays: there is nothing to let go of.
+    pub fn keys(held: &ModifiersState) -> Option<HeldBy> {
+        let &ModifiersState { ctrl, alt, logo, .. } = held;
+        (ctrl || alt || logo).then_some(HeldBy::Keys { ctrl, alt, logo })
+    }
+
+    /// Whether it holds the list still while `held` is held.
+    fn holds(self, held: &ModifiersState) -> bool {
+        match self {
+            HeldBy::Keys { ctrl, alt, logo } => {
+                (held.ctrl || !ctrl) && (held.alt || !alt) && (held.logo || !logo)
+            }
+            HeldBy::Fingers => true,
+        }
+    }
 }
 
 /// A button that is down on the list of AI clients: once it has gone far
@@ -933,9 +964,19 @@ impl Manager {
         }
     }
 
-    /// Alt was let go: a list that waited for that has its choice.
-    pub fn alt_let_go(&mut self, shell: &mut Shell) {
-        if let Hold::List { panel, held: true, .. } = &self.hold {
+    /// The modifiers `held` are held still: a list that waited for one that
+    /// is not among them has its choice.
+    pub fn keys_let_go(&mut self, shell: &mut Shell, held: &ModifiersState) {
+        if let Hold::List { held: Some(by), .. } = &self.hold
+            && !by.holds(held)
+        {
+            self.let_list_go(shell);
+        }
+    }
+
+    /// A list that is held has its choice: what held it was let go.
+    pub fn let_list_go(&mut self, shell: &mut Shell) {
+        if let Hold::List { panel, held: Some(_), .. } = &self.hold {
             match panel.chosen() {
                 Some(row) => self.choose(shell, row),
                 None => self.let_go(shell),
@@ -951,7 +992,7 @@ impl Manager {
     /// The list of windows that is held, as Alt holds it, goes with
     /// none chosen: the swipe that showed it came back.
     pub fn put_away(&mut self, shell: &mut Shell) {
-        if let Hold::List { held: true, .. } = &self.hold {
+        if let Hold::List { held: Some(_), .. } = &self.hold {
             self.let_go(shell);
         }
     }
@@ -963,8 +1004,15 @@ impl Manager {
         }
     }
 
-    /// A key of windowd's asked `ask`, with the pointer at `at`.
-    pub fn ask(&mut self, shell: &mut Shell, ask: Ask, at: Point<f64, Logical>) {
+    /// A key of windowd's asked `ask`, with the pointer at `at`. `held` is
+    /// what holds a list that it shows.
+    pub fn ask(
+        &mut self,
+        shell: &mut Shell,
+        ask: Ask,
+        at: Point<f64, Logical>,
+        held: Option<HeldBy>,
+    ) {
         let dress = shell.windows.dress().clone();
         self.put_away_offer(shell);
         match (ask, &mut self.hold) {
@@ -973,10 +1021,10 @@ impl Manager {
                 shell.changed.windows = true;
             }
             (Ask::Next | Ask::Previous, Hold::None) => {
-                self.list(shell, at, Some(ask == Ask::Previous));
+                self.list(shell, at, Some(ask == Ask::Previous), held);
             }
             (Ask::List, Hold::List { .. }) => self.let_go(shell),
-            (Ask::List, Hold::None) => self.list(shell, at, None),
+            (Ask::List, Hold::None) => self.list(shell, at, None, None),
             (Ask::DeskNew, Hold::None) => shell.desk(Desk::New, false),
             (Ask::DeskClose, Hold::None) => shell.desk(Desk::Close, false),
             (Ask::DeskStep { back, along }, Hold::None) => shell.desk(Desk::Step { back }, along),
@@ -1147,10 +1195,16 @@ impl Manager {
     }
 
     /// Shows the list of windows on the screen the pointer, at `at`, is
-    /// on. With `back` it is one that Alt holds open, with the window
-    /// used before the present one chosen, or for `back` the one used
-    /// longest ago.
-    fn list(&mut self, shell: &mut Shell, at: Point<f64, Logical>, back: Option<bool>) {
+    /// on. With `back` it goes through them, with the window used before
+    /// the present one chosen, or for `back` the one used longest ago.
+    /// `held` is what holds it open, if anything does.
+    fn list(
+        &mut self,
+        shell: &mut Shell,
+        at: Point<f64, Logical>,
+        back: Option<bool>,
+        held: Option<HeldBy>,
+    ) {
         let all = shell.windows.listed();
         if all.is_empty() {
             return;
@@ -1173,7 +1227,7 @@ impl Manager {
         let screen = shell.windows.on_at(at);
         let width = dress.theme.panel.list_width;
         let panel = Panel::in_the_middle(dress, width, rows, Some(first + chosen), screen);
-        self.hold = Hold::List { panel, listed, first, held: back.is_some() };
+        self.hold = Hold::List { panel, listed, first, held };
         shell.changed.windows = true;
     }
 

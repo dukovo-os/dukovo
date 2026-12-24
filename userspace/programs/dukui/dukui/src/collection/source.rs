@@ -27,14 +27,10 @@ use crate::{Keys, Text};
 
 use super::drag::{Dragger, Spot};
 use super::entries::Entry;
-use super::grid::Grid;
 use super::index::first_words;
 use super::marks::{Aids, AidsSource, ScrollMark};
 use super::moves::{Move, Place, Step};
-use super::row_edit::RowEdit;
-use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
-use super::state::RowLook;
 use super::tree::Branches;
 use super::visible::Visible;
 
@@ -245,11 +241,11 @@ pub(crate) trait ListSource {
         Some(Role::List)
     }
 
-    /// What a grid adds to a list, whose entries are then its rows: a
-    /// click or a key chooses an item in a row by its cell. None for a
-    /// list.
-    fn grid(&self) -> Option<&dyn Grid> {
-        None
+    /// How many items a row of the list holds, which is one unless the
+    /// source is a grid's. The list's entries are then its rows; a click
+    /// or a key chooses an item in a row by its place in it.
+    fn columns(&self) -> usize {
+        1
     }
 
     /// The item at `cell` of the row `row`, which is the row itself in a
@@ -565,7 +561,7 @@ type Describe<T, I, R> = Rc<dyn Fn(&T, &I) -> R>;
 type Make<A, C> = Rc<dyn Fn(A) -> C>;
 
 /// The app's selection, and the maker of the commands that change it.
-type Selected<K, C> = (Selection<K>, Make<SelectionChange<K>, C>);
+type Selecting<K, C> = (Selection<K>, Make<SelectionChange<K>, C>);
 
 /// `.reorder`'s maker, and whether its moves may cross sections.
 type Reordering<K, S, C> = (Make<Move<K, S>, C>, bool);
@@ -574,9 +570,9 @@ type Reordering<K, S, C> = (Make<Move<K, S>, C>, bool);
 /// change them.
 type Folding<S, C> = (Keys<S>, Make<Keys<S>, C>);
 
-/// `.spring_loaded`'s method, which gives the command of an item, by its
-/// key, that a drag rests on.
-type Springs<T, K, C> = Rc<dyn Fn(&T, &K) -> Option<C>>;
+/// `.edit_row`'s method that reads an item's name by its key, and the
+/// maker of the command that renames the item.
+type Renames<T, K, C> = (Describe<T, K, Text>, Rc<dyn Fn(K, String) -> C>);
 
 /// A list's options and functions, as one view gave them. `T` is the
 /// component, `C` its commands, `I` the items, `K` their keys and `S` the
@@ -587,8 +583,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) key_of: Rc<dyn Fn(&I) -> K>,
     pub(crate) version: Option<u64>,
     pub(crate) row_name: Option<Describe<T, I, Text>>,
-    pub(crate) selection: Option<Selected<K, C>>,
-    pub(crate) selecting: Selecting,
+    pub(crate) selection: Option<Selecting<K, C>>,
     pub(crate) single: bool,
     pub(crate) on_activate: Option<Activation<T, K, C>>,
     pub(crate) sections: Option<SectionsSource<T, C, S>>,
@@ -597,10 +592,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) on_near_end: Option<C>,
     pub(crate) empty: Option<Element<C>>,
     pub(crate) aids: AidsSource<T, C>,
-    pub(crate) edit_row: Option<RowEdit<T, K, C>>,
-    pub(crate) row_state: Option<Describe<T, I, Option<RowLook>>>,
-    pub(crate) springs: Option<Springs<T, K, C>>,
-    pub(crate) on_zoom: Option<Make<i32, C>>,
+    pub(crate) edit_row: Option<Renames<T, K, C>>,
     pub(crate) drag: Dragger,
 }
 
@@ -1119,13 +1111,13 @@ where
     }
 
     fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
-        let (edit, owner) = (self.edit_row.as_ref()?, owner.downcast_ref::<T>()?);
-        Some((edit.name_of)(owner, key.downcast::<K>()?))
+        let ((text_of, _), owner) = (self.edit_row.as_ref()?, owner.downcast_ref::<T>()?);
+        Some(text_of(owner, key.downcast::<K>()?))
     }
 
     fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
-        let edit = self.edit_row.as_ref()?;
-        Some(Self::act((edit.make)(key.downcast::<K>()?.clone(), text)))
+        let (_, make) = self.edit_row.as_ref()?;
+        Some(Self::act(make(key.downcast::<K>()?.clone(), text)))
     }
 }
 

@@ -404,6 +404,10 @@ file-kit-doing-link = { $count ->
     [1] Linking { $name } in { $to }
    *[other] Linking { $count } items in { $to }
 }
+file-kit-doing-point = { $count ->
+    [1] Pointing { $name } elsewhere
+   *[other] Pointing { $count } links elsewhere
+}
 file-kit-doing-rename = { $count ->
     [1] Renaming { $name }
    *[other] Renaming { $count } items
@@ -450,6 +454,10 @@ file-kit-act-link = { $count ->
     [1] linking { $name }
    *[other] linking { $count } items
 }
+file-kit-act-point = { $count ->
+    [1] pointing { $name } elsewhere
+   *[other] pointing { $count } links elsewhere
+}
 file-kit-act-rename = { $count ->
     [1] renaming { $name }
    *[other] renaming { $count } items
@@ -489,6 +497,10 @@ file-kit-done-move = { $count ->
 file-kit-done-link = { $count ->
     [1] { $name } linked in { $to }
    *[other] { $count } items linked in { $to }
+}
+file-kit-done-point = { $count ->
+    [1] { $name } leads elsewhere now
+   *[other] { $count } links lead elsewhere now
 }
 file-kit-done-rename = { $count ->
     [1] { $name } renamed

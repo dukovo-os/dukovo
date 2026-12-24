@@ -582,6 +582,14 @@ path = "userspace/programs/desktopd/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The pages of Settings as they are expected to look, drawn by its own
+# tests (userspace/programs/settings/src/tests.rs), and the list that
+# `settings --search-list` prints for the desktop's search.
+[[annotations]]
+path = ["userspace/programs/settings/tests/golden/*.png", "userspace/programs/settings/search.json"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The pictures a golden image of DukUI's picture widget reads from a test
 # bundle (userspace/programs/dukui/dukui/src/controls/picture_golden.rs).
 [[annotations]]

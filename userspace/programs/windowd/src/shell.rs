@@ -78,6 +78,7 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState};
+use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::presentation::{
     PresentationFeedbackCachedState, PresentationFeedbackCallback, PresentationState,
@@ -111,6 +112,7 @@ use crate::clipboard::Clipboard;
 use crate::consent::{self, Consents};
 use crate::constraints::{self, Held};
 use crate::frame_clock;
+use crate::given_keys;
 use crate::global_shortcuts::{self, Shortcuts};
 use crate::keys;
 use crate::manager::Asked;
@@ -176,6 +178,8 @@ pub struct Shell {
     /// and say that their frames need not wait for a beat.
     _presentation: PresentationState,
     _tearing: GlobalId,
+    /// Kept for as long as programs may ask for the desktop's keys too.
+    pub(crate) given_keys: KeyboardShortcutsInhibitState,
     /// Kept for as long as programs may ask to hold the pointer, and
     /// for a mouse's own motion.
     _constraints: constraints::Offered,
@@ -303,6 +307,7 @@ impl Shell {
             // The times are the monotonic clock's, as the layer's are.
             _presentation: PresentationState::new::<Shell>(display, libc::CLOCK_MONOTONIC as u32),
             _tearing: tearing::offer(display),
+            given_keys: given_keys::offer(display),
             _constraints: constraints::offer(display),
             _title_bars: titlebar::offer(display),
             _session: places::offer(display),

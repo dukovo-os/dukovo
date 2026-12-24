@@ -6,11 +6,15 @@
 //! opens.
 
 use std::collections::BTreeMap;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 
 use display::screen_link::{Launches, Says};
 use input::abi::KEY_A;
+use launchers::run::{BYTES_MAX, Command};
 use launchers::{Launcher, System, Task};
-use window_protocols::client::ShellTold as Told;
+use sysapi::memory::MemoryFile;
+use window_protocols::client::{ShellRun, ShellTold as Told};
 use window_protocols::shell::{How, ID_MOST, state};
 
 use super::desks::active;
@@ -37,12 +41,14 @@ fn system() -> Vec<System> {
         program: "/system/commands/terminal".to_owned(),
         arguments: Vec::new(),
         task_arguments: BTreeMap::new(),
+        pages: Vec::new(),
     };
     let logs = System {
         launcher: launcher("logs", &["boot"]),
         program: "/system/commands/log".to_owned(),
         arguments: words(&["-f"]),
         task_arguments: BTreeMap::from([("boot".to_owned(), words(&["-b"]))]),
+        pages: vec!["this-week".to_owned()],
     };
     vec![terminal, logs]
 }
@@ -158,6 +164,39 @@ fn sessiond_starts_what_a_launcher_names_and_its_answer_reaches_desktopd() {
     assert_eq!(desktopd.told(&mut world), [refused(72, gone), refused(73, gone)]);
     world.desktop.app_started(numbers[2], Ok(41));
     assert_eq!(desktopd.told(&mut world), []);
+}
+
+#[test]
+fn a_page_of_a_system_launcher_is_asked_for_as_a_task_is() {
+    let (mut world, desktopd) = with_launchers();
+    desktopd.shell.launch(9, "logs", "this-week", How::Person, 0).unwrap();
+    desktopd.catches_up(&mut world);
+    assert_eq!(world.desktop.take_launches().len(), 1);
+}
+
+#[test]
+fn every_page_of_settings_is_opened_from_the_desktop() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let settings = launchers::system_launcher(&folder, "settings").unwrap();
+    let mut pages = settings.pages.clone();
+    assert!(pages.len() > 1);
+    // A page may be asked for with the thing on it that is to show.
+    pages.push(format!("{}/mine", pages[0]));
+    let mut world = World::one_screen();
+    world.desktop.set_system_launchers(vec![settings]);
+    let desktopd = Desktopd::on(&mut world);
+    desktopd.told(&mut world);
+    for page in pages {
+        desktopd.shell.launch(9, "settings", &page, How::Person, 0).unwrap();
+        desktopd.catches_up(&mut world);
+        let starts = world.desktop.take_launches();
+        let [start] = &starts[..] else { panic!("{page}: {starts:?}") };
+        assert_eq!(start.task.as_deref(), Some(&*page));
+        world.desktop.launched(start.token, Ok(40));
+        assert_eq!(desktopd.told(&mut world), [Told::Launched(9)]);
+    }
+    let unknown = why(&mut world, &desktopd, "settings", "fonts", How::Person);
+    assert_eq!(unknown.as_deref(), Some("The app has no such task."));
 }
 
 #[test]
@@ -316,4 +355,151 @@ fn the_system_s_own_launchers_have_the_command_that_starts_them() {
     assert_eq!(command("logs", Some("boot")).unwrap(), ["terminal", "/system/commands/log", "-b"]);
     assert_eq!(command("logs", Some("new")), None);
     assert_eq!(command(NOTES, None), None);
+}
+
+/// A command of the person's own.
+fn backup() -> Command {
+    let words = ["./backup.sh", "--to=a b"].map(str::to_owned).to_vec();
+    Command { folder: "/users/ana/scripts".into(), words }
+}
+
+/// Has desktopd ask, under `token`, for what `file` holds, started for the
+/// launcher `launcher`.
+fn runs(desktopd: &Desktopd, token: u32, file: &OwnedFd, launcher: &str, serial: u32) {
+    let run = ShellRun { command: file.as_fd(), launcher, terminal: false, how: How::Person };
+    desktopd.shell.run(token, run, serial).unwrap();
+}
+
+#[test]
+fn a_command_of_the_person_s_reaches_sessiond_with_its_file_and_its_window_is_its_launcher_s() {
+    let (mut world, desktopd) = with_launchers();
+    world.desktop.sessiond_is_there(true);
+    let serials = [(); 3].map(|()| desktopd.serial(&mut world));
+    let file = backup().seal().unwrap();
+    runs(&desktopd, 70, &file, "own/backup", serials[0]);
+    runs(&desktopd, 71, &file, "", serials[1]);
+    let (command, how) = (file.as_fd(), How::Administrator);
+    let run = ShellRun { command, launcher: "", terminal: false, how };
+    desktopd.shell.run(72, run, serials[2]).unwrap();
+    desktopd.catches_up(&mut world);
+    world.desktop.launch_by_sessiond();
+    let mut says = world.desktop.take_says();
+    says.retain(|says| matches!(says, Says::Run { .. }));
+    let numbers: Vec<u32> = says
+        .iter()
+        .map(|says| match says {
+            Says::Run { serial, .. } => *serial,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let run = |serial, terminal, administrator| Says::Run { serial, terminal, administrator };
+    // What runs as the administrator is answered in a terminal.
+    let expected =
+        [run(numbers[0], false, false), run(numbers[1], false, false), run(numbers[2], true, true)];
+    assert_eq!(says, expected);
+    for number in &numbers {
+        let file = world.desktop.take_command(*number).unwrap();
+        assert_eq!(Command::unseal(file), Ok(backup()));
+        assert!(world.desktop.take_command(*number).is_none());
+    }
+    // Each process is the program's own, and of the launcher it was started
+    // for alone; the terminal's window is the terminal's.
+    for (number, process) in numbers.into_iter().zip([40, 41, 42]) {
+        world.desktop.app_started(number, Ok(process));
+    }
+    let launched = [70, 71, 72].map(Told::Launched);
+    assert_eq!(desktopd.told(&mut world), launched);
+    let programs = [40, 41, 42].map(|process| program(&mut world, process, Kind::Own));
+    programs.iter().for_each(|program| shows(&mut world, program, "Backup"));
+    let list = desktopd.list(&mut world);
+    let launchers: Vec<_> = list.windows.iter().map(|w| w.launcher.as_deref()).collect();
+    assert_eq!(launchers, [Some("own/backup"), None, Some("terminal")]);
+}
+
+#[test]
+fn a_command_that_may_not_run_is_refused_with_words_and_none_runs_without_the_person() {
+    let (mut world, desktopd) = with_launchers();
+    let sealed = backup().seal().unwrap();
+    let why = |world: &mut World, file: &OwnedFd, launcher: &str, serial| {
+        runs(&desktopd, 9, file, launcher, serial);
+        let told = desktopd.told(world);
+        assert!(world.desktop.take_launches().is_empty());
+        let [Told::NotLaunched { token: 9, why }] = &told[..] else { panic!("{told:?}") };
+        why.clone()
+    };
+    let serial = desktopd.serial(&mut world);
+    let only = "Only the person can start a command of their own.";
+    assert_eq!(why(&mut world, &sealed, "", 0), only);
+    // A command longer than any is, and a file that can still change.
+    let mut long = MemoryFile::new().unwrap();
+    long.set_len(BYTES_MAX as u64 + 1).unwrap();
+    let (_, long) = long.seal_and_give(BYTES_MAX + 1).unwrap();
+    assert_eq!(why(&mut world, &long, "", serial), "The command is too long.");
+    let open = MemoryFile::new().and_then(MemoryFile::into_fd).unwrap();
+    assert_eq!(why(&mut world, &open, "", serial), "The command could not be read.");
+    // Its window is no launcher's but one of the person's own.
+    for other in ["logs", NOTES, "own/", "own/a/b"] {
+        assert_eq!(why(&mut world, &sealed, other, serial), "There is no app of that name.");
+    }
+    let now = world.now();
+    world.desktop.lock(true, now);
+    desktopd.told(&mut world);
+    assert_eq!(why(&mut world, &sealed, "", serial), "The screen is locked.");
+    world.desktop.lock(false, now);
+    world.kernel.borrow_mut().lend(false);
+    desktopd.told(&mut world);
+    assert_eq!(why(&mut world, &sealed, "", serial), "Another screen session shows.");
+}
+
+#[test]
+fn one_serial_starts_one_command() {
+    let (mut world, desktopd) = with_launchers();
+    let serial = desktopd.serial(&mut world);
+    let file = backup().seal().unwrap();
+    for token in [70, 71] {
+        runs(&desktopd, token, &file, "", serial);
+    }
+    let told = desktopd.told(&mut world);
+    assert!(matches!(&told[..], [Told::NotLaunched { token: 71, .. }]), "{told:?}");
+    let starts = world.desktop.take_launches();
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    assert_eq!((&start.command, start.by_person), (&Some(backup()), true));
+}
+
+#[test]
+fn what_starts_quietly_is_only_what_the_person_s_launcher_says_and_it_opens_behind() {
+    let (mut world, desktopd) = with_launchers();
+    let folder = std::env::temp_dir().join(format!("windowd-quiet-{}", std::process::id()));
+    let own = launchers::own::Own {
+        file: "backup".into(),
+        name: "Backup".into(),
+        command: backup(),
+        ..launchers::own::Own::default()
+    };
+    launchers::own::write(&folder, &own).unwrap();
+    world.desktop.set_own_launchers(folder.clone());
+    let quiet = |world: &mut World, command: &Command, launcher: &str, terminal| {
+        let file = command.seal().unwrap();
+        let run = ShellRun { command: file.as_fd(), launcher, terminal, how: How::Quiet };
+        desktopd.shell.run(9, run, 0).unwrap();
+        desktopd.catches_up(world);
+        world.desktop.take_launches()
+    };
+    let starts = quiet(&mut world, &backup(), "own/backup", false);
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    assert_eq!((start.how, start.by_person), (How::Person, false));
+    let other = Command { folder: String::new(), words: vec!["rm".into()] };
+    assert!(quiet(&mut world, &other, "own/backup", false).is_empty());
+    assert!(quiet(&mut world, &backup(), "own/backup", true).is_empty());
+    assert!(quiet(&mut world, &backup(), "own/gone", false).is_empty());
+    assert!(quiet(&mut world, &backup(), "", false).is_empty());
+    // An app is started quietly as one without the person's serial is, even
+    // when a serial of theirs is given.
+    let serial = desktopd.serial(&mut world);
+    desktopd.shell.launch(10, "logs", "", How::Quiet, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = world.desktop.take_launches();
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    assert_eq!((start.how, start.by_person), (How::Person, false));
+    std::fs::remove_dir_all(folder).unwrap();
 }

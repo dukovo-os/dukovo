@@ -122,6 +122,10 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *zwp_keyboard_shortcuts_inhibit_manager_v1*
+:  Every key pressed at the program's own window, the desktop's with
+   them, offered to programs outside a sandbox alone (*A PROGRAM THAT
+   TAKES EVERY KEY*).
 |  *dukovo_typed_v1*
 :  A terminal's word that an Enter the person pressed went to one of
    its tabs, offered to the session's terminals alone (*THE PERSON'S
@@ -464,15 +468,6 @@ From version 3 a program also says what windowd is to keep of its
 window (*KEPT ABOVE, SHAPE AND HINTS*). One that draws no part of the
 bar says so (_keep_full_) and keeps the full title bar.
 
-From version 4 (ADR 1238) a program that said so can ask for the bar
-again (_share_), as when it has something to put there. And it can have
-the window's frame go on below the bar (_set_glass_): under as many of its
-window's first rows as it names, windowd draws the frame as it draws the
-bar, from one side of the window to the other, and the line around the
-content begins below them. A header drawn see-through there is one piece with
-the bar and the sides, whether the bar is shared or not. A window that fills
-its screen has no frame, and nothing lies under it.
-
 # LOOKS
 
 What windowd draws itself, the frames, the menus and lists, the
@@ -639,8 +634,7 @@ its close button until the pointer is on it; that it is private, so
 neither it nor a dialog of it is told to a test driver (*TEST INPUT*),
 nor is its field's text, and what is selected in it is not the primary
 selection; its kind; and whether its glass goes on behind the command
-bar. windowd keeps the kind and the glass and draws nothing for them yet:
-the rows its frame goes on under are named by _set_glass_ (*TITLE BARS*).
+bar. windowd keeps the kind and the glass and draws nothing for them yet.
 
 # KEYBOARD AND POINTER
 
@@ -687,6 +681,38 @@ its own and with the null device as its standard input, output and
 error. windowd logs *desktop: Ctrl+Alt+T starts a terminal*, or why it
 could not.
 
+Alt+Tab, or the keys the person gave it instead, shows the list of
+windows for as long as the Ctrl, Alt and Super of those keys are held, and
+letting one of them go chooses. Keys with none of the three, as F9, show a
+list that stays until the person chooses a window or presses Escape.
+
+# A PROGRAM THAT TAKES EVERY KEY
+
+windowd takes the desktop's keys before a program sees them. A program
+that shows another computer, or that waits for the keys a person wants for
+something, as the page *Shortcuts* of *settings*(1) does, asks for them
+with *zwp_keyboard_shortcuts_inhibit_manager_v1* for one of its surfaces.
+While that surface has the keyboard every key goes to it, the desktop's
+and the apps' (*GLOBAL SHORTCUTS*) too. Not among them are:
+
+- the secure key, Ctrl+Alt+Delete;
+- Ctrl+Alt+F1 to Ctrl+Alt+F12, which switch the console;
+- Super+Esc, which gives the desktop its keys back;
+- Ctrl+Alt+Shift+R, which puts the screens back;
+- the screen reader's keys, while it is on (*reader*(1));
+- any key while the session is locked, or while a card or something else
+  of windowd's own has the keyboard.
+
+A key whose press the program had goes up at the program too, wherever the
+keyboard is by then.
+
+No card asks the person first. A program outside a sandbox can do what the
+person can, and hears no key by this but those pressed at its own window.
+The person leaves it by a press of the pointer elsewhere, or by Super+Esc:
+the keys are the desktop's then until the program asks anew, and the program
+is told with *inactive*. Super+Esc turns the magnifier off as well, as it
+does in any window. A program in a sandbox is not offered the protocol.
+
 # GLOBAL SHORTCUTS
 
 An app that is a bundle's may propose a key for a command that is to
@@ -711,9 +737,11 @@ proposes before is refused. Allowing one ends that.
 
 The answer is kept for the app's bundle ID in the person's settings
 (*windowd.json*(5), *GLOBAL SHORTCUTS*), so that the person is not
-asked again. A shortcut fires while the session is open and this
-desktop is in front, whichever window has the keyboard, and the key
-reaches no window. When the session locks while a key is down, the app
+asked again. The page *Shortcuts* of *settings*(1) lists those answers.
+When the person changes one there or takes it away, an app that runs is told
+at once, with *changed* or *refused*. A shortcut fires while the session is
+open and this desktop is in front, whichever window has the keyboard, and
+the key reaches no window. When the session locks while a key is down, the app
 is sent *released*.
 
 In a screen session the key of an app that does not run starts the app
@@ -1697,6 +1725,12 @@ _~/.config/windowd-session.json_
 	started again puts back (*WINDOWS' PLACES*). The file is windowd's
 	to write and the person's alone to read; taking it away has every
 	window placed as new.
+
+_~/.config/windowd-screens.json_
+	What the person's file had of the screens before a change of them that
+	is tried (*windowd.json*(5), *SCREENS*), while that is so. A window
+	server that starts and finds it puts the screens back first. The file
+	is windowd's to write and the person's alone to read.
 
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.

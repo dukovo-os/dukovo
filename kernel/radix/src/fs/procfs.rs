@@ -859,11 +859,6 @@ fn mounts(text: &mut Text) -> fmt::Result {
                 text.write_str(" label=")?;
                 write_escaped(text, label.as_str().as_bytes(), FIELD_SPECIAL)?;
             }
-            match mount.fs.owner() {
-                Some(Access::EVERYONE) => text.write_str(" owner=everyone")?,
-                Some(owner) => write!(text, " owner={owner}")?,
-                None => {}
-            }
             text.write_char('\n')
         })();
     });

@@ -54,7 +54,10 @@ reach the file when you run them: by the folders each one's sandbox is
 given, from what you allowed it (*bundle*(1)), and then by your own
 account's permissions within those folders, since the sandbox acts for
 you. Each app shows the most any of its programs reaches, why, and the
-day you allowed the permission that gives it. *every app* is a file of
+day you allowed the permission that gives it. An app with all of your files
+only reads the desktop's settings and your own launchers, whose commands
+start outside its sandbox (*bundle*(1), *files.home*), and its line says
+_but only reads what the desktop goes by_. *every app* is a file of
 the system's that every app's sandbox holds, such as
 _/system/commands_. An app with a command that runs with your access
 reaches what you do, once you allowed that. Every program of an app

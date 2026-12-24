@@ -135,7 +135,7 @@ impl WindowHost {
         if let Some(words) = kind.tooltip() {
             return Some(Tip::Words(self.tree.env().text(&words)));
         }
-        if !matches!(kind.name(), "button" | "toggle" | "split_button" | "command_bar_icon") {
+        if !matches!(kind.name(), "button" | "toggle" | "split_button") {
             return None;
         }
         self.command_tip(kind.command()?)

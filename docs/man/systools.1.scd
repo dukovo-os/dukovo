@@ -178,8 +178,6 @@ error that starts with the tool's name.
 :  send a signal
 |  *kinit*(1), *klist*(1), *kvno*(1), *kdestroy*(1)
 :  get, list, take for services and throw away Kerberos tickets
-|  *label*(1)
-:  what a volume is called, and call it something else
 |  *last*(1), *lastb*(1)
 :  who signed in, when and for how long, and the wrong passwords
 |  *lastlog*(8)

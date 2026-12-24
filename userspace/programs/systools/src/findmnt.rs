@@ -54,7 +54,7 @@ fn cell(mount: &Mount, column: &str, bytes: bool) -> String {
         "TARGET" => df::mount_path(mount).to_string_lossy().into_owned(),
         "SOURCE" => source(mount),
         "FSTYPE" => kind(mount).into(),
-        "OPTIONS" => mount.options(),
+        "OPTIONS" => if mount.read_only { "ro" } else { "rw" }.into(),
         "LABEL" => mount.label.clone().unwrap_or_default(),
         "UUID" => crate::blkid::tags(&mount.source)
             .into_iter()
@@ -255,16 +255,7 @@ mod tests {
             kind: "tmpfs".into(),
             read_only: false,
             label: None,
-            owner: None,
         }
-    }
-
-    #[test]
-    fn the_options_say_whose_a_disk_is() {
-        let stick = Mount { owner: Some(1000), ..mount("volumes/STICK") };
-        assert_eq!(cell(&stick, "OPTIONS", false), "rw,owner=1000");
-        let read = Mount { read_only: true, ..mount("volumes/DISC") };
-        assert_eq!(cell(&read, "OPTIONS", false), "ro");
     }
 
     #[test]

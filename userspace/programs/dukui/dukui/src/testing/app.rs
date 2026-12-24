@@ -544,17 +544,6 @@ impl TestApp {
         self.engine_mut().host.platform_mut().set_screen(screen);
     }
 
-    /// Has the person let the app share its windows' title bars, as they do
-    /// unless they turned that off, or not, as a test starts. The content
-    /// of `.title_bar(..)` is then in a bar 36 points high, over the
-    /// window's top rows, and the frame goes on under `.extend_glass()`.
-    pub fn share_title_bars(&mut self, shared: bool) {
-        let bar = dukui_platform::BarRoom { height: 36, left: 30, right: 226 };
-        self.show();
-        self.engine_mut().host.platform_mut().set_title_bars(shared.then_some(bar));
-        self.settle();
-    }
-
     /// The popups and dialogs the window's widgets show, in the order
     /// they opened: each one's window and where the window server put it
     /// against its parent, if it is a popup.
@@ -1006,8 +995,11 @@ impl TestApp {
         engine.host.set_direction(direction);
         let size = Size { width, height };
         // A panel has the size its place gives it.
-        if !engine.host.is_desktop() {
-            engine.host.platform_mut().set_size(window, size);
+        if !engine.host.is_desktop() && engine.host.shown().size() != size {
+            let state = WindowState { active: true, ..WindowState::default() };
+            let configure =
+                Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };
+            engine.host.platform_mut().push(configure);
         }
         self.settle_work();
     }
@@ -1109,6 +1101,15 @@ impl TestWindow<'_> {
     /// Puts it in sight again.
     pub fn show(&mut self) {
         self.set_hidden(false);
+    }
+
+    /// Gives it the keyboard, or takes the keyboard from it, as the person
+    /// does by going to another program's window and back.
+    pub fn set_focused(&mut self, focused: bool) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().push(Event::Focus { window, focused });
+        self.app.settle_work();
     }
 
     fn set_hidden(&mut self, suspended: bool) {

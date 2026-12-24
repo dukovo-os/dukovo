@@ -1859,6 +1859,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             b"screen-terminal\x00412\0log\0".to_vec(),
         ),
         (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
+        (Request::ScreenNotifications { number: 412 }, b"screen-notifications\x00412\0".to_vec()),
         (
             Request::ScreenApp {
                 number: 412,
@@ -1909,6 +1910,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 number: 412,
                 name: "terminal".into(),
                 task: None,
+                folder: None,
                 administrator: true,
             },
             b"screen-program\x00412\0administrator\0terminal\0".to_vec(),
@@ -1916,11 +1918,55 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
         (
             Request::ScreenProgram {
                 number: 412,
+                name: "terminal".into(),
+                task: None,
+                folder: Some("/volumes/My stick".into()),
+                administrator: false,
+            },
+            b"screen-program\x00412\0person\0terminal\0\0/volumes/My stick\0".to_vec(),
+        ),
+        (
+            Request::ScreenProgram {
+                number: 412,
                 name: "logs".into(),
                 task: Some("boot".into()),
+                folder: Some("/home/ana".into()),
+                administrator: false,
+            },
+            b"screen-program\x00412\0person\0logs\0boot\0/home/ana\0".to_vec(),
+        ),
+        (
+            Request::ScreenProgram {
+                number: 412,
+                name: "logs".into(),
+                task: Some("boot".into()),
+                folder: None,
                 administrator: false,
             },
             b"screen-program\x00412\0person\0logs\0boot\0".to_vec(),
+        ),
+        (
+            Request::ScreenRun {
+                number: 412,
+                shown: true,
+                terminal: false,
+                administrator: false,
+                folder: String::new(),
+                words: vec!["./backup photos.sh".into(), String::new(), "--password=pw".into()],
+            },
+            b"screen-run\x00412\0shown\0window\0person\0\0./backup photos.sh\0\0--password=pw\0".to_vec(),
+        ),
+        (
+            Request::ScreenRun {
+                number: 412,
+                shown: false,
+                terminal: true,
+                administrator: true,
+                folder: "/users/ana/scripts".into(),
+                words: vec!["network".into(), "show".into()],
+            },
+            b"screen-run\x00412\0quiet\0terminal\0administrator\0/users/ana/scripts\0network\0show\0"
+                .to_vec(),
         ),
         (
             Request::RunApp {
@@ -1947,6 +1993,10 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::EndScreenSession { number: 412, forced: true },
             b"end-screen-session\x00412\0forced\0".to_vec(),
         ),
+        (
+            Request::EndProgram { number: 412, process: 803 },
+            b"end-program\x00412\x00803\0".to_vec(),
+        ),
         (Request::ScreenEvents, b"screen-events\0".to_vec()),
         (
             Request::ScreenSessions { numbers: vec![412, 530] },
@@ -1964,7 +2014,12 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
     for malformed in [
         b"screen-new-password\0\0new pw\0".as_slice(),
         b"screen-ready\0-1\0",
+        b"screen-run\x00412\0shown\0window\0person\0",
+        b"screen-run\x00412\0shown\0window\0root\0\0vi\0",
         b"end-screen-session\x00412\0maybe\0",
+        b"end-program\x00412\0",
+        b"end-program\x00412\0-803\0",
+        b"end-program\x00412\x00803\0now\0",
         b"screen-sessions\x00412,,x\0",
     ] {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");

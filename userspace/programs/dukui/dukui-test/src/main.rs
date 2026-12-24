@@ -20,6 +20,7 @@
 //!   once, and a release says nothing;
 //! - `color NAME RRGGBB`: the frame in the color that was asked for was
 //!   presented;
+//! - `secret NAME`: a text was copied that is marked as a secret;
 //! - `closed NAME`: the window is closed, by the window server's request
 //!   or by `quit`, and the program ends.
 //!
@@ -115,10 +116,12 @@
 //! same name listens ends with status 1. Each line written to the socket
 //! asks for one thing, and `dukui-driver tell` writes it: `color RRGGBB`
 //! (six hexadecimal digits of red, green and blue) draws the window in
-//! that color and says `color` once the frame is presented, `timeline`
-//! says the two timeline lines of the `frames` mode, and `quit` closes
-//! the window, after its timeline lines in that mode. A line that is
-//! none of these is said on the standard error and does nothing.
+//! that color and says `color` once the frame is presented, `secret` has
+//! the window of the `window` mode copy `dukui-test-secret`, marked as a
+//! secret as a password manager marks a password, at the next key that it
+//! hears, `timeline` says the two timeline lines of the `frames` mode, and
+//! `quit` closes the window, after its timeline lines in that mode. A line
+//! that is none of these is said on the standard error and does nothing.
 //!
 //! It waits in DukUI's event loop for the window server and the socket
 //! together. The `window` mode starts no thread and polls on no timer;

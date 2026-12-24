@@ -10,7 +10,7 @@ use dukui::{Attributes, Commands};
 use super::PLAIN;
 use crate::desk::Desk;
 use crate::icons::Side;
-use crate::menus::{Action, Entry, Icon, Line};
+use crate::menus::{Entry, Icon, Line};
 
 /// The menu of `entries`, with the icons that `desk` has of the apps. A
 /// line that is chosen is sent as the panel's own `command`, whose words
@@ -35,29 +35,39 @@ fn fill<C: Commands>(
             Entry::Line(line) if !line.submenu.is_empty() => {
                 menu::submenu_of(line.words, |menu| fill(menu, desk, line.submenu, command))
             }
-            Entry::Line(line) => match line.ticked {
-                Some(ticked) => check_item(ticked, |_| command(line.clone())),
-                None => {
-                    let icon = match &line.icon {
-                        Some(Icon::App(app)) => desk.icons().get(app, Side::Bar),
-                        Some(Icon::Set(_)) | None => None,
-                    };
-                    let image = icon.map(|icon| icon.image.clone());
-                    let item = item(command(line));
-                    match image {
-                        Some(image) => item.picture(&image),
-                        None => item,
+            Entry::Line(line) => keyed(
+                line.keys.clone(),
+                match line.ticked {
+                    Some(ticked) => check_item(ticked, |_| command(line.clone())),
+                    None => {
+                        let icon = match &line.icon {
+                            Some(Icon::App(app)) => desk.icons().get(app, Side::Bar),
+                            Some(Icon::Set(_)) | None => None,
+                        };
+                        let image = icon.map(|icon| icon.image.clone());
+                        let item = item(command(line));
+                        match image {
+                            Some(image) => item.picture(&image),
+                            None => item,
+                        }
                     }
-                }
-            },
+                },
+            ),
         });
+    }
+}
+
+/// `item` with the `keys` that ask the same from anywhere, if any do.
+fn keyed<C>(keys: Option<String>, item: menu::Entry<C>) -> menu::Entry<C> {
+    match keys {
+        Some(keys) => item.keys(&keys),
+        None => item,
     }
 }
 
 /// How `line` looks as a command.
 pub(super) fn attributes(line: &Line) -> Attributes {
-    let keys = line.action.as_ref().map_or(&[][..], Action::keys);
-    let attributes = Attributes::new().shortcuts(keys);
+    let attributes = Attributes::new();
     match line.icon {
         Some(Icon::Set(icon)) => attributes.icon(icon),
         // The menu draws an app's own, and this one where it has none.

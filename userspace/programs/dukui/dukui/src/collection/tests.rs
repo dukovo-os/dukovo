@@ -481,7 +481,7 @@ fn numbers(_: &Notes) -> Vec<usize> {
 #[test]
 fn the_key_of_a_row_past_the_items_is_no_item_s_key_even_where_keys_are_numbers() {
     let notes = Notes::new(0, Options::default());
-    let source = list(numbers, |_: &Notes, n: &usize| text(format!("{n}"))).into_parts().source;
+    let (source, _, _) = list(numbers, |_: &Notes, n: &usize| text(format!("{n}"))).into_parts();
     let snapshot = source.read(&notes, None).expect("the notes read their items");
     assert_eq!(source.key(&snapshot, 1), ElementKey::new(3_usize));
     let past = source.key(&snapshot, 3);

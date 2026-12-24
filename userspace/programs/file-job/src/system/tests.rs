@@ -15,7 +15,7 @@ use crate::talk::Talk;
 
 fn mount(path: &str, source: &str, kind: &str) -> Mount {
     let (source, path, kind) = (source.into(), path.into(), kind.into());
-    Mount { source, path, kind, read_only: false, label: None, owner: None }
+    Mount { source, path, kind, read_only: false, label: None, owner: None, unwritten: false }
 }
 
 /// What the kernel says of the disks: a stick, a disk of NVMe, and one that

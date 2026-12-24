@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0163. volumed mounts the volumes plugged in after boot by their labels
 
-- Status: Accepted; whose a drive on USB is since [1223](1223-a-drive-a-person-plugs-in-is-theirs-to-write.md)
+- Status: Accepted
 - Date: 2026-10-29
 
 ## Context

@@ -58,7 +58,7 @@ pub(crate) use cx::{Dirty, Effect};
     expect(unused_imports, reason = "the rating example's golden images name it")
 )]
 pub(crate) use custom::Widget;
-pub use dukui_platform::Edge;
+pub use dukui_platform::{Edge, Key, Modifiers, Named};
 pub use event::{
     Composition, Event, KeyCode, KeyEvent, KeyPhase, KeySet, PadControl, PadEvent, PenGesture,
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerPhase,
@@ -233,6 +233,14 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// Whether it waits for a key now and, while it has the focus, takes
+    /// every key before any shortcut, menu or surface of the window's does,
+    /// and with them those the window server has for itself. It is sent the
+    /// keys alone, and nothing around it is.
+    fn holds_keys(&self) -> bool {
+        false
+    }
+
     /// The motions it runs over and over on the render thread, without
     /// the UI thread's help: a busy bar's sweep, a ring's turn, a
     /// placeholder's pulse. Each is drawn at its start in `paint`, which is
@@ -250,13 +258,6 @@ pub(crate) trait AnyWidget: Any {
     /// goes to. A grid's part is a cell of a row.
     fn focused_path(&self) -> Vec<usize> {
         Vec::new()
-    }
-
-    /// Whether it only holds and places its children, so that a press on
-    /// it is beside what they show rather than on it: where a frame may be
-    /// drawn around a list's rows.
-    fn blank(&self) -> bool {
-        false
     }
 
     /// For a widget whose children the reader reads in groups, as a list's

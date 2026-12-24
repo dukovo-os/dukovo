@@ -95,7 +95,7 @@ const ASK_LINES: &[&str] = &[
 
 /// Where Spark reads the release's service files, and the machine's own
 /// copies, which it keeps over the release's.
-const GRAPHICAL_LINES: &[&str] = &[
+pub(super) const GRAPHICAL_LINES: &[&str] = &[
     "d=/system/resources/default-settings/spark/services",
     "s=/system/settings/spark/services",
     "mkdir -p $s",

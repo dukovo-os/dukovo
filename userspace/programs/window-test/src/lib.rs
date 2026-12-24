@@ -52,6 +52,9 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::input_timestamps::zv1::client::{
     zwp_input_timestamps_manager_v1, zwp_input_timestamps_v1,
 };
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
+};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
 };
@@ -351,6 +354,7 @@ struct Told {
     presentation: Option<wp_presentation::WpPresentation>,
     tearing: Option<wp_tearing_control_manager_v1::WpTearingControlManagerV1>,
     constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
+    keys: Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
     mice: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
     shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
     colors: Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
@@ -464,6 +468,8 @@ struct Window {
     /// The object the program says with that the window's frames need
     /// not wait for the screen's beat.
     tearing: Option<wp_tearing_control_v1::WpTearingControlV1>,
+    /// The object the program has the desktop's keys through too.
+    keys: Option<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1>,
 }
 
 /// How a buffer's pixels are a window's points.
@@ -702,6 +708,7 @@ impl Client {
             _fraction: fraction,
             view: None,
             tearing: None,
+            keys: None,
         };
         self.window = Some(window);
         if how.shares_bar {
@@ -827,6 +834,27 @@ impl Client {
             PresentationHint::Vsync
         });
         Ok(())
+    }
+
+    /// Asks for the desktop's keys too while the window has the keyboard,
+    /// if `whole`, or gives them back.
+    ///
+    /// # Errors
+    ///
+    /// When no window shows, the seat has not come, or the window server
+    /// does not offer `zwp_keyboard_shortcuts_inhibit_manager_v1`.
+    pub fn have_every_key(&mut self, whole: bool) -> Outcome {
+        let handle = self.queue.handle();
+        let Some(keys) = &self.told.keys else {
+            return Err("no zwp_keyboard_shortcuts_inhibit_manager_v1 is offered".into());
+        };
+        let Some(seat) = &self.told.seat else { return Err("no seat yet".into()) };
+        let Some(window) = &mut self.window else { return Err("no window".into()) };
+        if let Some(had) = window.keys.take() {
+            had.destroy();
+        }
+        window.keys = whole.then(|| keys.inhibit_shortcuts(&window.surface, seat, &handle, ()));
+        self.queue.flush().map_err(|err| format!("the window server: {err}"))
     }
 
     /// Asks for the pointer to stay where it is while it is over the
@@ -1352,33 +1380,6 @@ impl Client {
     pub fn region(&mut self, region: (i32, i32, i32, i32)) -> Outcome {
         let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
         bar.region(region)?;
-        self.sent()
-    }
-
-    /// Draws no part of the bar, or asks for one again (`share`).
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::region`].
-    pub fn share(&mut self, share: bool) -> Outcome {
-        let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
-        if share {
-            bar.share()?;
-        } else {
-            bar.keep_full()?;
-        }
-        self.sent()
-    }
-
-    /// Has the frame go on under the first `rows` rows below the bar,
-    /// from the window's next commit.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::region`].
-    pub fn glass(&mut self, rows: u32) -> Outcome {
-        let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
-        bar.glass(rows)?;
         self.sent()
     }
 
@@ -1956,6 +1957,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "wp_single_pixel_buffer_manager_v1" => {
                     told.colors = Some(registry.bind(name, 1, handle, ()));
                 }
+                "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                    told.keys = Some(registry.bind(name, 1, handle, ()));
+                }
                 "wp_tearing_control_manager_v1" => {
                     told.tearing = Some(registry.bind(name, 1, handle, ()));
                 }
@@ -2382,6 +2386,8 @@ delegate_noop!(Told: wl_region::WlRegion);
 delegate_noop!(Told: ignore wp_presentation::WpPresentation);
 delegate_noop!(Told: wp_tearing_control_manager_v1::WpTearingControlManagerV1);
 delegate_noop!(Told: wp_tearing_control_v1::WpTearingControlV1);
+delegate_noop!(Told: zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Told: ignore zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1);
 delegate_noop!(Told: zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
 delegate_noop!(Told: zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1);
 delegate_noop!(Told: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);

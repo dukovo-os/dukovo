@@ -3,6 +3,7 @@
 
 //! The person's settings laid on a desktop (windowd.json(5), ADR 0722).
 
+use settings_file::desktop::Whose;
 use window_frame::{Bar, Layout, Shape, Theme};
 use window_test::{BarSaid, Heard, Mode, Open};
 
@@ -17,7 +18,7 @@ const FILLS: (u32, u32) = (1024, 732);
 /// The settings of a file of `text`, which has nothing wrong in it.
 pub(super) fn settings(text: &str) -> Settings {
     let mut settings = Settings::default();
-    let wrong = settings.lay("windowd.json", text);
+    let wrong = settings.lay("windowd.json", text, Whose::Person);
     assert!(wrong.is_empty(), "{wrong:?}");
     settings
 }

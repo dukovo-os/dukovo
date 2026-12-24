@@ -14,7 +14,7 @@
 
 use std::iter;
 
-use dukui_platform::shell::PanelPlace;
+use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
 use crate::element::{Act, Node};
@@ -31,9 +31,14 @@ pub(crate) struct WindowMods {
     /// The path of the element that holds `full_screen`, which says where
     /// its command goes.
     pub(crate) full_screen_at: Option<Vec<usize>>,
+    /// The path of the element whose modifiers hold the title bar's
+    /// content, and which says where that content's commands go.
+    pub(crate) title_bar: Option<Vec<usize>>,
     pub(crate) progress: Option<f64>,
     /// Where a panel of the desktop's lies.
     pub(crate) place: Option<PanelPlace>,
+    /// How it is.
+    pub(crate) manner: Option<PanelManner>,
 }
 
 /// A node of the view, as the walk from the root met it.
@@ -76,10 +81,10 @@ fn path_to(met: &[Met<'_>], mut index: usize) -> Vec<usize> {
     path
 }
 
-/// The indices among `met` of the nodes in the order their word counts,
-/// while the element at `focus` has the keyboard: up the focus path, then
-/// level by level.
-fn ranked(met: &[Met<'_>], focus: Option<&[usize]>) -> impl Iterator<Item = usize> + Clone {
+/// What `view`, the window's view with its parts in place, says about the
+/// window while the element at `focus` has the keyboard.
+pub(crate) fn window_mods(view: &Node, focus: Option<&[usize]>) -> WindowMods {
+    let met = by_depth(view);
     // The focus path from the root down, as far as the view still has it.
     let mut steps = focus.unwrap_or_default().iter();
     let on_focus: Vec<usize> = iter::successors(focus.map(|_| 0), |&index| {
@@ -87,23 +92,8 @@ fn ranked(met: &[Met<'_>], focus: Option<&[usize]>) -> impl Iterator<Item = usiz
         (place < met[index].node.children.len()).then(|| met[index].first_child + place)
     })
     .collect();
-    on_focus.into_iter().rev().chain(0..met.len())
-}
-
-/// The path of the element of `view` whose modifiers hold the title bar's
-/// content, and which says where that content's commands go.
-pub(crate) fn title_bar_at(view: &Node, focus: Option<&[usize]>) -> Option<Vec<usize>> {
-    let met = by_depth(view);
-    let at = ranked(&met, focus).find(|&at| met[at].node.modifiers.title_bar.is_some())?;
-    Some(path_to(&met, at))
-}
-
-/// What `view`, the window's view with its parts in place, says about the
-/// window while the element at `focus` has the keyboard.
-pub(crate) fn window_mods(view: &Node, focus: Option<&[usize]>) -> WindowMods {
-    let met = by_depth(view);
-    let ranked = ranked(&met, focus);
-    let ranked = || ranked.clone();
+    // The nodes in the order their word counts.
+    let ranked = || on_focus.iter().rev().copied().chain(0..met.len());
     let modifiers = |index: usize| -> &Modifiers { &met[index].node.modifiers };
 
     let full_screen =
@@ -113,8 +103,12 @@ pub(crate) fn window_mods(view: &Node, focus: Option<&[usize]>) -> WindowMods {
         edited: met.iter().any(|met| met.node.modifiers.edited == Some(true)),
         full_screen: full_screen.map(|(_, said)| (said.full, said.toggle.clone())),
         full_screen_at: full_screen.map(|(index, _)| path_to(&met, index)),
+        title_bar: ranked()
+            .find(|&index| modifiers(index).title_bar.is_some())
+            .map(|index| path_to(&met, index)),
         progress: ranked().find_map(|index| modifiers(index).taskbar_progress.flatten()),
         place: ranked().find_map(|index| modifiers(index).panel_place),
+        manner: ranked().find_map(|index| modifiers(index).panel_manner),
     }
 }
 
@@ -127,12 +121,13 @@ pub(crate) fn watches_window(view: &Node) -> bool {
         || modifiers.edited.is_some()
         || modifiers.taskbar_progress.is_some()
         || modifiers.panel_place.is_some()
+        || modifiers.panel_manner.is_some()
         || view.children.iter().any(|child| watches_window(child))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{WindowMods, title_bar_at, watches_window, window_mods};
+    use super::{WindowMods, watches_window, window_mods};
     use crate::element::test_kind::boxed;
     use crate::{Attributes, Commands, Element, IntoElement, Text};
 
@@ -178,7 +173,7 @@ mod tests {
         assert_eq!(mods.title, None);
         assert!(!mods.edited);
         assert!(mods.full_screen.is_none() && mods.full_screen_at.is_none());
-        assert_eq!((title_bar_at(&view.node, None), mods.progress), (None, None));
+        assert_eq!((mods.title_bar, mods.progress), (None, None));
         assert!(!watches_window(&view.node));
     }
 
@@ -259,7 +254,8 @@ mod tests {
     fn the_title_bar_is_named_by_the_path_of_the_element_that_has_it() {
         let holder = leaf().title_bar(boxed("tabs", Vec::new()));
         let view = group(vec![leaf(), group(vec![leaf(), holder])]);
-        assert_eq!(title_bar_at(&view.node, None), Some(vec![1, 1]));
+        let mods = read(&view, None);
+        assert_eq!(mods.title_bar, Some(vec![1, 1]));
         let held = &view.node.children[1].children[1].modifiers.title_bar;
         assert_eq!(held.as_ref().map(|content| content.0.kind.name()), Some("tabs"));
     }

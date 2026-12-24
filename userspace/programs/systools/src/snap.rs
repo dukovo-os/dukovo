@@ -1023,7 +1023,6 @@ mod tests {
             kind: "btrfs".into(),
             read_only: false,
             label: None,
-            owner: None,
         }
     }
 

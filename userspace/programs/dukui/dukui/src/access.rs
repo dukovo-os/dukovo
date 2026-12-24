@@ -313,6 +313,7 @@ pub struct Node {
     /// which the adapter joins in the person's language.
     parts: Vec<Text>,
     reads_content: bool,
+    leaves_content_out: bool,
     /// Whether, reading its content, it is named by the first of its
     /// parts' names, its title, in place of the name it was given.
     named_by_title: bool,
@@ -654,6 +655,16 @@ impl Node {
 
     pub(crate) fn reads_content(&self) -> bool {
         self.reads_content
+    }
+
+    /// Asks that the node's content not be read at all: it draws what the
+    /// node's name says.
+    pub(crate) fn leave_content_out(&mut self) {
+        self.leaves_content_out = true;
+    }
+
+    pub(crate) fn leaves_content_out(&self) -> bool {
+        self.leaves_content_out
     }
 
     /// Has a node that reads its content take the first of its parts'

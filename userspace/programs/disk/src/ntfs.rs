@@ -18,7 +18,6 @@ use radix_vfs::Error;
 
 use crate::blockfile::BlockFile;
 use crate::device::Device;
-use crate::label;
 
 /// What is said of a volume BitLocker encrypts: what is on the disk is
 /// no NTFS a shrink can read until BitLocker is turned off.
@@ -80,24 +79,6 @@ pub fn shrink(
     let shrunk = radix_ntfs::shrink::shrink(file.into_ref(), options, progress)?;
     device.sync().map_err(|_| Refused::Failed(Error::Io))?;
     Ok(shrunk)
-}
-
-/// Calls the volume on `device`, which is mounted nowhere, `label`.
-///
-/// # Errors
-///
-/// Why it still has its old label: BitLocker encrypts it, Windows left it
-/// asleep or unchecked, or it is damaged.
-pub fn set_label(device: &Device, label: &str) -> Result<(), label::Refused> {
-    if encrypted(device) {
-        return Err(label::Refused::Kept(ENCRYPTED.into()));
-    }
-    let file = block_file(device, false).map_err(label::Refused::Failed)?;
-    let name: Vec<u8> = label.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    radix_ntfs::label::set(file.into_ref(), &name).map_err(|refused| match refused {
-        Refused::Kept(why) => label::Refused::Kept(why.into()),
-        other => label::Refused::Failed(other.to_string()),
-    })
 }
 
 /// `device`, whole, as the crate's block device.

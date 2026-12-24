@@ -58,8 +58,6 @@ pub const MODELS: &[(&str, &str)] = &[
     ("kernel/radix/tla/Settle.tla", "Settle.cfg"),
     ("kernel/radix/tla/Settle.tla", "SettleEnds.cfg"),
     ("userspace/programs/slots/tla/SlotState.tla", "SlotState.cfg"),
-    ("userspace/programs/file-job/tla/FileMove.tla", "FileMove.cfg"),
-    ("userspace/programs/file-job/tla/FileMove.tla", "FileMoveRemovable.cfg"),
     ("kernel/lib/display/tla/Front.tla", "Front.cfg"),
 ];
 

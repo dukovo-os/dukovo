@@ -76,7 +76,8 @@ time zone.
 - A machine in one country whose person is used to another's clock changes
   once, by one key.
 - A program on the C library alone keeps the zone it read first
-  (timedatectl(1)); the hours of the screen tint, which the window server works
-  out with it, follow a new zone from its next start.
+  (timedatectl(1)). The hours of the screen tint and of a theme that goes by
+  the time of day, which the window server works out from the zone's own file,
+  follow a new zone at once.
 - The lists are of CLDR 49 and change with a country's habits, seldom. A test
   holds that they exclude each other.

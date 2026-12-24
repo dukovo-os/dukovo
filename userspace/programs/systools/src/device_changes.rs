@@ -21,7 +21,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -118,19 +118,6 @@ impl DeviceChanges {
         polled.is_ok_and(|ready| ready > 0) && fds[0].revents() != 0
     }
 
-    /// Waits until the devices change or `other`, which tells of something
-    /// else the service keeps up with, can be read, for as long as that
-    /// takes. Whether the devices may have changed, as
-    /// [`wait`](DeviceChanges::wait) says it.
-    pub fn wait_or(&self, other: Option<BorrowedFd<'_>>) -> bool {
-        let mut fds = [
-            PollFd::optional(self.file.as_ref().map(AsFd::as_fd), libc::POLLIN),
-            PollFd::optional(other, libc::POLLIN),
-        ];
-        let polled = poll::poll(&mut fds, self.file.is_none().then_some(self.without));
-        self.file.is_none() || (polled.is_ok_and(|ready| ready > 0) && fds[0].revents() != 0)
-    }
-
     /// Waits until the devices have not changed for `quiet`, for `longest`
     /// at most, and takes note of the count: for a service that must see
     /// a change whole, as a disk with its partitions, which the kernel
@@ -152,7 +139,7 @@ impl DeviceChanges {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::fd::OwnedFd;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread;
@@ -224,31 +211,6 @@ mod tests {
         assert!(!changes.wait(Some(&wake), Some(LONG)));
         // The wake was taken: it ends no second wait.
         assert!(!changes.wait(Some(&wake), Some(Duration::from_millis(10))));
-    }
-
-    #[test]
-    fn a_wait_for_the_devices_or_another_ends_with_either_and_says_which() {
-        let (changes, devices) = stand_in();
-        let (other, says) = fd::pipe().unwrap();
-        fd::write(&says, b"1").unwrap();
-        assert!(!changes.wait_or(Some(other.as_fd())));
-        change(&devices);
-        assert!(changes.wait_or(Some(other.as_fd())), "both came: the devices are looked at");
-        assert!(changes.wait_or(None));
-    }
-
-    #[test]
-    fn without_the_kernels_file_another_still_ends_the_wait_and_the_devices_are_looked_at() {
-        let changes = DeviceChanges { file: None, without: LONG };
-        let (other, says) = fd::pipe().unwrap();
-        fd::write(&says, b"1").unwrap();
-        let started = Instant::now();
-        assert!(changes.wait_or(Some(other.as_fd())));
-        assert!(started.elapsed() < LONG);
-        let changes = DeviceChanges { file: None, without: Duration::from_millis(20) };
-        let started = Instant::now();
-        assert!(changes.wait_or(None));
-        assert!(started.elapsed() >= Duration::from_millis(20));
     }
 
     #[test]

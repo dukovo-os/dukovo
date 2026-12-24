@@ -118,6 +118,11 @@ pub enum Told {
 struct Held {
     id: Id,
     sheet: Sheet,
+    /// Whether it shows on every screen, not on one.
+    everywhere: bool,
+    /// What the reader is told the card says, where that is not the sheet:
+    /// a card that counts is not said again at each number.
+    spoken: Option<Sheet>,
 }
 
 /// The card that shows.
@@ -134,6 +139,23 @@ struct Shown {
     /// Whether it is held for the longer time.
     long: bool,
     showing: Showing,
+    /// The same card on the other screens, for one that shows on every
+    /// screen. The one under the pointer is `showing`, so that a press is
+    /// looked up in one place.
+    others: Vec<Showing>,
+}
+
+impl Shown {
+    /// The card on each screen it shows on.
+    fn every_showing(&mut self) -> impl Iterator<Item = &mut Showing> {
+        std::iter::once(&mut self.showing).chain(&mut self.others)
+    }
+}
+
+/// The card `sheet` on each of the screens `every` but `first`'s.
+fn elsewhere(dress: &Dress, every: &[On], first: On, sheet: &Sheet, look: Look) -> Vec<Showing> {
+    let others = every.iter().filter(|on| **on != first);
+    others.map(|on| Showing::new(dress, *on, sheet, look)).collect()
 }
 
 /// The cards.
@@ -161,6 +183,8 @@ pub struct Cards {
     read: bool,
     /// The number of the last card.
     last: u64,
+    /// Every screen the desktop shows on, for a card that shows on all.
+    every: Vec<On>,
 }
 
 impl Cards {
@@ -181,6 +205,7 @@ impl Cards {
             told: Vec::new(),
             read: false,
             last: 0,
+            every: Vec::new(),
         }
     }
 
@@ -195,13 +220,58 @@ impl Cards {
         self.last += 1;
         let id = Id(self.last);
         let since = (place != Place::Patient).then_some(now_ns);
-        let waiting = Waiting { owner, since, card: Held { id, sheet } };
+        let waiting =
+            Waiting { owner, since, card: Held { id, sheet, everywhere: false, spoken: None } };
         if place == Place::Next {
             self.queue.push_first(waiting);
         } else {
             self.queue.push(waiting);
         }
         id
+    }
+
+    /// Has `sheet` shown at once on every screen, before whatever card
+    /// shows, which waits for it: what it asks cannot wait.
+    pub fn ask_at_once(&mut self, now_ns: u64, sheet: Sheet) -> Id {
+        if let Some(shown) = self.gone(now_ns)
+            && !shown.withdrawn
+        {
+            let since = (!shown.patient).then_some(now_ns);
+            self.queue.push_first(Waiting { owner: shown.owner, since, card: shown.held });
+        }
+        self.last += 1;
+        let id = Id(self.last);
+        let card = Held { id, sheet, everywhere: true, spoken: None };
+        self.queue.push_first(Waiting { owner: Owner::Desktop, since: None, card });
+        id
+    }
+
+    /// The card `id` counts on: it says `sheet`, which has its buttons, and
+    /// the person goes on with it. It is held again only if a button lies
+    /// elsewhere for it. The reader says it once more if `again`.
+    pub fn count(&mut self, dress: &Dress, id: Id, sheet: Sheet, again: bool) {
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.held.id == id) {
+            let before = std::mem::replace(&mut shown.held.sheet, sheet);
+            shown.held.spoken = (!again).then(|| shown.held.spoken.take().unwrap_or(before));
+            shown.every_showing().for_each(Showing::dress_anew);
+            self.redraw(dress);
+        } else if let Some(waiting) = self.queue.iter_mut().find(|waiting| waiting.card.id == id) {
+            waiting.card.sheet = sheet;
+        }
+    }
+
+    /// Takes the card `id` away at `now_ns` without a word of it.
+    pub fn end_of(&mut self, now_ns: u64, id: Id) {
+        if self.queue.take(|waiting| waiting.card.id == id).is_none()
+            && self.shown.as_ref().is_some_and(|shown| shown.held.id == id)
+        {
+            self.gone(now_ns);
+        }
+    }
+
+    /// The desktop shows on the screens `every`.
+    pub fn set_every(&mut self, every: Vec<On>) {
+        self.every = every;
     }
 
     /// The card `id` says `sheet` from now on, and the person starts with
@@ -334,7 +404,13 @@ impl Cards {
         self.told.push((held.id, Told::Shown));
         let until = now_ns.saturating_add(ASK_WITHIN_NS);
         let patient = since.is_none();
-        self.shown = Some(Shown { held, owner, patient, until, withdrawn: false, long, showing });
+        let others = if held.everywhere {
+            elsewhere(dress, &self.every, on, &held.sheet, look)
+        } else {
+            Vec::new()
+        };
+        self.shown =
+            Some(Shown { held, owner, patient, until, withdrawn: false, long, showing, others });
     }
 
     /// Has the card look as it is at `now_ns`: held or not, and what waits
@@ -359,7 +435,8 @@ impl Cards {
             0 => Foot::Nothing,
             behind => Foot::Behind(behind),
         };
-        shown.showing.set_look(Look { foot, behind, state })
+        let look = Look { foot, behind, state };
+        shown.every_showing().fold(false, |changed, showing| showing.set_look(look) | changed)
     }
 
     /// Lays the card out and draws it anew. If anything that can be pressed
@@ -377,6 +454,12 @@ impl Cards {
                 shown.showing.draw(dress, &shown.held.sheet);
             }
         }
+        let look = shown.showing.look();
+        for other in &mut shown.others {
+            other.set_look(look);
+            other.draw(dress, &shown.held.sheet);
+            other.point(self.pointer);
+        }
         shown.showing.point(self.pointer);
         self.lies(before);
     }
@@ -391,7 +474,7 @@ impl Cards {
     /// Draws the card anew, for a change of the look.
     pub fn dress_in(&mut self, dress: &Dress) {
         if let Some(shown) = &mut self.shown {
-            shown.showing.dress_anew();
+            shown.every_showing().for_each(Showing::dress_anew);
         }
         self.redraw(dress);
     }
@@ -401,7 +484,13 @@ impl Cards {
         let Some(shown) = &mut self.shown else { return };
         let area = shown.showing.area();
         let middle = area.loc + area.size.downscale(2).to_point();
-        if shown.showing.show_on(on(middle.to_f64())) {
+        let first = on(middle.to_f64());
+        let moved = shown.showing.show_on(first);
+        if shown.held.everywhere {
+            let look = shown.showing.look();
+            shown.others = elsewhere(dress, &self.every, first, &shown.held.sheet, look);
+        }
+        if moved || shown.held.everywhere {
             self.redraw(dress);
         }
     }
@@ -411,7 +500,9 @@ impl Cards {
     pub fn drawn(&mut self, now_ns: u64) {
         if let Some(shown) = &mut self.shown {
             self.guard.drawn(now_ns);
-            self.read |= shown.showing.drawn();
+            for showing in shown.every_showing() {
+                self.read |= showing.drawn();
+            }
         }
     }
 
@@ -427,6 +518,13 @@ impl Cards {
     /// The card that shows, over the windows.
     pub fn over(&self) -> Option<Over<'_>> {
         self.shown.as_ref().map(|shown| shown.showing.over())
+    }
+
+    /// The same card on the other screens, for one that shows on every
+    /// screen.
+    pub fn over_elsewhere(&self) -> impl Iterator<Item = Over<'_>> {
+        let others = self.shown.iter().flat_map(|shown| &shown.others);
+        others.map(Showing::over)
     }
 
     /// The middle of what shows of `spot` on the card that shows.
@@ -457,6 +555,7 @@ impl Cards {
     /// machine's. Returns whether the card looks different for it.
     pub fn point(&mut self, dress: &Dress, at: Point<f64, Logical>) -> bool {
         let came = !self.holds(self.pointer);
+        self.turn_to(dress, at);
         self.lead(dress, at, came || self.guard.entered())
     }
 
@@ -466,7 +565,21 @@ impl Cards {
     /// Returns whether the card looks different for it.
     pub fn put_pointer(&mut self, dress: &Dress, at: Point<f64, Logical>) -> bool {
         let stays = at == self.pointer;
+        self.turn_to(dress, at);
         self.lead(dress, at, stays && self.guard.entered())
+    }
+
+    /// The copy of the card that the place `at` is on, if it is on another
+    /// screen's, is the card from now on, with the keyboard where it was.
+    fn turn_to(&mut self, dress: &Dress, at: Point<f64, Logical>) {
+        let Some(shown) = &mut self.shown else { return };
+        let there = shown.others.iter_mut().find(|other| other.area().to_f64().contains(at));
+        let Some(there) = there else { return };
+        let keyed = shown.showing.keyed();
+        std::mem::swap(&mut shown.showing, there);
+        shown.showing.set_keyed(keyed);
+        there.set_keyed(None);
+        self.redraw(dress);
     }
 
     /// The pointer goes to the place `at`, where it has `entered` the card

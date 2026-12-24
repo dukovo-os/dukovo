@@ -5,31 +5,38 @@
 //! comes between.
 //!
 //! [`change`] holds a lock while it reads the file, has the text changed,
-//! writes a new file beside the old one and puts it in the old one's
-//! place with one rename. A reader finds the old file or the new one,
-//! never a part of either, and a write that is cut leaves the old one.
+//! writes a new file and puts it in the old one's place with one rename.
+//! A reader finds the old file or the new one, never a part of either, and
+//! a write that is cut leaves the old one.
 //!
 //! The lock is flock(2)'s, on a file of its own, `.windowd.json.lock` for
 //! windowd.json: the settings file cannot hold it, since each change
 //! puts another file in its place. The lock's file stays, empty; taking
 //! it away would let two writers each lock a file of that name.
 //!
-//! The new file has a random name and is made only where nothing has that
-//! name, so that no program that sees the folder can have opened it
-//! before it is the settings file. A symbolic link at the settings file's
-//! place, as a person has who keeps their settings elsewhere, stays: the
-//! file it leads to is the one that changes.
+//! The new file is written in a folder of its own beside the old one,
+//! `.windowd.json.new` ([`written_in`]), which is there for the one change.
+//! An app that has all of the person's files has the folder the settings
+//! are in, to write, and runs as the person, so no mode keeps it from a
+//! file there: it could open the new file, or give it a second name, before
+//! it is the settings file, and write to it after. The app's view shows it
+//! nothing at the name of that folder, whether or not it is there (systools'
+//! `bundles::guarded`, ADR 1214).
+//!
+//! A symbolic link at the settings file's place, as a person has who keeps
+//! their settings elsewhere, stays: the file it leads to is the one that
+//! changes.
 
 use std::fmt::Display;
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, fchown};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sysapi::dir::{self, Dir};
-use sysapi::random;
 
 /// How many bytes a settings file has at the most: many times what a
 /// person writes, and little enough to hold whole.
@@ -66,6 +73,15 @@ fn text_of(bytes: Vec<u8>) -> io::Result<String> {
 /// Why it cannot be read: also that it is no file, is no text in UTF-8 or
 /// has more than [`FILE_MOST`] bytes.
 pub fn read(file: &Path) -> io::Result<Option<String>> {
+    read_within(file, FILE_MOST)
+}
+
+/// As [`read`], of a file that has at most `most` bytes.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_within(file: &Path, most: u64) -> io::Result<Option<String>> {
     // A named pipe there is not waited for.
     let opened = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file);
     let opened = match opened {
@@ -76,11 +92,46 @@ pub fn read(file: &Path) -> io::Result<Option<String>> {
         return Err(io::Error::other("not a file"));
     }
     let mut bytes = Vec::new();
-    opened.take(FILE_MOST + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_MOST {
-        return Err(io::Error::other(format!("more than {FILE_MOST} bytes")));
+    opened.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(io::Error::other(format!("more than {most} bytes")));
     }
     text_of(bytes).map(Some)
+}
+
+/// Writes `bytes` to `path` through a new file and a rename, for the person
+/// alone: the folder has mode 0700 and the file 0600. For a file that one
+/// program writes whole, which no other's change is to be kept of.
+///
+/// # Errors
+///
+/// Why it was not written. The old file is whole.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let beside = folder.join(format!(".{}.{}.{write}", name.to_string_lossy(), std::process::id()));
+    // A file of this name is one a run that ended in the middle left.
+    let _ = fs::remove_file(&beside);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&beside)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&beside, path));
+    if written.is_err() {
+        // The failure is returned, and the old file is whole.
+        let _ = fs::remove_file(&beside);
+    }
+    written
 }
 
 /// The file `file` leads to: itself, or what the symbolic links at its
@@ -140,29 +191,39 @@ fn lock(folder: &Dir, name: &str, wait: Duration) -> io::Result<File> {
     }
 }
 
-/// A file beside the settings file, which goes when it is dropped unless
-/// it took the settings file's place.
-struct Beside<'a> {
-    folder: &'a Dir,
-    name: String,
-    placed: bool,
+/// The folder, beside the settings file `name`, that a new version of it is
+/// written in.
+#[must_use]
+pub fn written_in(name: &str) -> String {
+    format!(".{name}.new")
 }
 
-impl Beside<'_> {
+/// The new version of a settings file, in a folder of its own beside it,
+/// which goes when this is dropped.
+struct Beside<'a> {
+    /// The settings file's folder and name.
+    folder: &'a Dir,
+    name: &'a str,
+}
+
+impl<'a> Beside<'a> {
     /// Writes `text` into a new file for the file `name` of `folder`, with
     /// the owner and the mode `old` has, if there is an old one, and has it
-    /// on the disk.
-    fn written<'a>(
+    /// on the disk. The lock of `name` is held, so that no other writer has
+    /// the folder it is written in.
+    fn written(
         folder: &'a Dir,
-        name: &str,
+        name: &'a str,
         text: &str,
         old: Option<&libc::stat>,
     ) -> io::Result<Beside<'a>> {
-        let unguessed = u128::from_ne_bytes(random::bytes::<16>()?);
-        let beside = format!(".{name}.{unguessed:032x}");
+        let own = written_in(name);
+        // A writer that was cut left its folder.
+        folder.remove_tree(&own, 0)?;
+        folder.make(&own, 0o700)?;
+        let beside = Beside { folder, name };
         let mode = if old.is_some() { 0o600 } else { 0o644 };
-        let mut file = File::from(folder.create_new(&beside, mode)?);
-        let beside = Beside { folder, name: beside, placed: false };
+        let mut file = File::from(folder.dir_at(&own)?.create_new(name, mode)?);
         file.write_all(text.as_bytes())?;
         if let Some(old) = old {
             let new = dir::stat(&file)?;
@@ -177,20 +238,17 @@ impl Beside<'_> {
         Ok(beside)
     }
 
-    /// Puts the file in the place of the file `name`.
-    fn place(mut self, name: &str) -> io::Result<()> {
-        self.folder.rename(&self.name, name)?;
-        self.placed = true;
-        Ok(())
+    /// Puts the file in the settings file's place.
+    fn place(self) -> io::Result<()> {
+        self.folder.dir_at(written_in(self.name))?.move_to(self.name, self.folder, self.name)
     }
 }
 
 impl Drop for Beside<'_> {
     fn drop(&mut self) {
-        if !self.placed {
-            // What failed is said already, and the old file is whole.
-            let _ = self.folder.unlink(&self.name);
-        }
+        // What failed is said already, and the old file is whole; the next
+        // writer takes a folder away that stays.
+        let _ = self.folder.remove_tree(written_in(self.name), 0);
     }
 }
 
@@ -238,7 +296,7 @@ fn change_within(
         return Err(said(&format_args!("it would have more than {FILE_MOST} bytes")));
     }
     Beside::written(&folder, name, &after, old.as_ref())
-        .and_then(|beside| beside.place(name))
+        .and_then(Beside::place)
         .map_err(|err| said(&err))?;
     Ok(Some(Change { before, after }))
 }

@@ -53,7 +53,7 @@ mod guard_popup_tests;
 mod guard_tests;
 mod input;
 mod inspecting;
-mod keys;
+pub(crate) mod keys;
 #[cfg(test)]
 mod list_coast_tests;
 mod lists;
@@ -87,7 +87,6 @@ mod surfaces;
 mod tests;
 mod text_input;
 mod tips;
-mod title_bar;
 mod waits;
 mod windows;
 
@@ -149,8 +148,6 @@ pub(crate) use notices::Answer as NoticeAnswer;
 #[cfg(any(test, feature = "shell"))]
 pub(crate) use opening::MadeWindow;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
-use title_bar::FrameTold;
-pub(crate) use title_bar::TitleAct;
 
 /// What every window of an app shares: the connection to the window
 /// server, the runtime its components run in, the loop that waits for
@@ -275,8 +272,6 @@ pub(crate) struct WindowHost {
     /// What windowd was last told to show of the window beside its
     /// content.
     hints: Hints,
-    /// What windowd was last told the window draws over its frame.
-    told_frame: FrameTold,
     /// The sizes its options ask for.
     sizes: Sizes,
     /// What it is on its screen, for a panel of the desktop's.
@@ -473,7 +468,6 @@ impl WindowHost {
             named: base.name.clone(),
             mods: WindowMods::default(),
             hints,
-            told_frame: FrameTold::default(),
             sizes,
             panel,
             full_screen,
@@ -666,6 +660,7 @@ impl WindowHost {
         }
         self.describe(app);
         self.tell_text_input(app);
+        self.tell_held_keys(app);
         self.tell_spots(app);
     }
 
@@ -802,7 +797,6 @@ impl WindowHost {
         serial: Option<u32>,
     ) {
         self.configured = true;
-        let (frame, rows) = (self.frame(), self.bar_rows());
         if let Some(size) = size
             && size != self.size
         {
@@ -824,17 +818,6 @@ impl WindowHost {
         }
         self.full_screen_changed(app, state.fullscreen);
         self.state = state;
-        if self.frame() != frame {
-            if size.is_none() {
-                // The size is the app's own, of which a shared title bar's
-                // rows are none.
-                self.size.height = (self.size.height + self.bar_rows()).saturating_sub(rows);
-            }
-            // Laying out says whether the content fits, which nothing else
-            // of the window may ask for.
-            self.resized = true;
-            self.frame_changed(app);
-        }
         app.render.note(Note::State(self.id, state, serial));
         // A hidden window's configure is answered by the render thread at
         // once, since no frame is drawn for it.
@@ -1092,7 +1075,6 @@ impl WindowHost {
         if let Some(view) = &self.view {
             self.guard.laid_out(&self.tree, view);
         }
-        self.tell_frame(app);
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:

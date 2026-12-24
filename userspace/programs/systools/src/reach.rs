@@ -19,7 +19,8 @@
 //!   sandbox attaches (ADR 0225) from what they allowed it (ADR 0224),
 //!   which bundled(8) tells them as it tells `bundle run`, and then by
 //!   their own account's permissions below the folder attached, as the
-//!   sandbox acts for them. A command that runs with their access
+//!   sandbox acts for them, less what of a home an app only reads
+//!   (`bundles::guarded`, ADR 1214). A command that runs with their access
 //!   reaches what they do.
 //!
 //! A file in a person's own `/tmp` (ADR 0255) is in no one else's view, so
@@ -53,6 +54,7 @@ use manifest::bundle::{Manifest, Need, Request as Asked, RunsWith};
 use crate::args::{Arg, Args};
 use crate::bundled::{self, APP_DATA};
 use crate::bundles::grants::{self, Grant, Step, YOUR_ACCESS};
+use crate::bundles::guarded::Guarded;
 use crate::bundles::protocol::{Answer, Find, Found, Request};
 use crate::bundles::registry::Place;
 use crate::bundles::run::{self, Given};
@@ -395,12 +397,13 @@ struct Attached {
 }
 
 /// A person's home, as their apps' views hold it: whose it is, its path,
-/// and the name bundled gives each app's folders (ADR 0930), each by full
-/// ID.
+/// the name bundled gives each app's folders (ADR 0930), each by full ID,
+/// and what of it the desktop runs or goes by, which an app reads alone.
 struct Home<'a> {
     uid: u32,
     path: &'a str,
     names: &'a [(String, String)],
+    guarded: &'a Guarded,
 }
 
 impl Home<'_> {
@@ -547,9 +550,19 @@ fn app_reach(
             // Attached as the folder itself, so the folders above it
             // are not searched; a serial port is attached by itself.
             let from = way.depth_of(Path::new(&folder.path)).unwrap_or(way.nodes.len() - 1);
-            let view = Can { read: true, write: folder.write };
+            let held = folder.write
+                && way
+                    .path
+                    .to_str()
+                    .is_some_and(|path| home.guarded.reads_alone(&folder.path, path));
+            let why = if held {
+                format!("{}, but only reads what the desktop goes by", folder.why)
+            } else {
+                folder.why
+            };
+            let view = Can { read: true, write: folder.write && !held };
             let when = folder.permission.and_then(since);
-            consider(view.and(way.can(who, from)), folder.why, when);
+            consider(view.and(way.can(who, from)), why, when);
         }
     }
     best
@@ -586,7 +599,9 @@ fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, Strin
     // The names of their folders, asked once for all (ADR 0930).
     let all: Vec<String> = ids.iter().map(|(_, id)| id.clone()).collect();
     let named = run::folder_names(&all)?;
-    let home = Home { uid: person.uid, path: person.home.trim_end_matches('/'), names: &named };
+    let path = person.home.trim_end_matches('/');
+    let guarded = Guarded::of(path);
+    let home = Home { uid: person.uid, path, names: &named, guarded: &guarded };
     let mut lines = Vec::new();
     for (_, id) in ids {
         let Some((found, said)) = find(&id)? else { continue };

@@ -12,8 +12,6 @@ use std::fmt::Write;
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 
-pub use sysapi::mounts::disk_of;
-
 /// Where the kernel lists the disks and partitions (radix-sysfs(5)).
 pub const BLOCKS: &str = "/kernel/block";
 
@@ -164,7 +162,7 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
     if &boot[3..11] == b"NTFS    " {
         return Some(ntfs(&boot, read));
     }
-    fat(&boot, read)
+    fat(&boot)
 }
 
 /// A BitLocker volume, from its first sector (ADR 0240): libblkid's
@@ -451,9 +449,8 @@ fn exfat(boot: &[u8], read: &mut Read<'_>) -> Filesystem {
 }
 
 /// FAT12, FAT16 or FAT32, from its boot sector: the extended boot
-/// record's type, serial number and label, and the label in the top folder,
-/// which counts where there is one: Windows changes that alone.
-fn fat(boot: &[u8], read: &mut Read<'_>) -> Option<Filesystem> {
+/// record's type, serial number and label.
+fn fat(boot: &[u8]) -> Option<Filesystem> {
     let sector = u16_at(boot, 11);
     if !sector.is_power_of_two() || !(512..=4096).contains(&sector) {
         return None;
@@ -469,14 +466,11 @@ fn fat(boot: &[u8], read: &mut Read<'_>) -> Option<Filesystem> {
     };
     // The extended boot record: its signature, serial and label.
     let extended = matches!(boot[at + 2], 0x28 | 0x29);
-    let label = disk::label::of_fat(boot, read).or_else(|| {
-        let label = if boot[at + 2] == 0x29 { text(&boot[at + 7..at + 18]) } else { None };
-        label.filter(|label| label != "NO NAME")
-    });
+    let label = if boot[at + 2] == 0x29 { text(&boot[at + 7..at + 18]) } else { None };
     Some(Filesystem {
         kind: "vfat",
         version: version.into(),
-        label,
+        label: label.filter(|l| l != "NO NAME"),
         uuid: extended.then(|| serial(u32_at(boot, at + 3))),
         uuid_sub: None,
         block_size: Some(u32::from(sector)),
@@ -536,6 +530,16 @@ pub fn holding(uuid: &str) -> Vec<String> {
 /// A device's line in `/kernel/block/<name>/<what>`, trimmed.
 pub fn block_text(name: &str, what: &str) -> Option<String> {
     fs::read_to_string(format!("{BLOCKS}/{name}/{what}")).ok().map(|t| t.trim().to_string())
+}
+
+/// The disk a partition is on: `sda` for `sda1`, `nvme0n1` for
+/// `nvme0n1p1`.
+pub fn disk_of(name: &str) -> &str {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    match stem.strip_suffix('p') {
+        Some(disk) if disk.ends_with(|c: char| c.is_ascii_digit()) => disk,
+        _ => stem,
+    }
 }
 
 /// Every disk and partition, each disk followed by its partitions in
@@ -706,7 +710,7 @@ mod tests {
         assert_eq!((found.label.as_deref(), found.block_size), (Some("data"), Some(512)));
         assert_eq!(found.uuid.as_deref(), Some("7139997854D49D57"));
         // FAT takes it for none of its.
-        assert_eq!(fat(&image, &mut |_, _| None), None);
+        assert_eq!(fat(&image), None);
     }
 
     #[test]

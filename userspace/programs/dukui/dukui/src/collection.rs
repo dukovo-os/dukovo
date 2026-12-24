@@ -12,7 +12,6 @@
 //! heights, the keyboard's row and its sections' folds; the app keeps the
 //! [`Selection`], which each click and key changes by a [`SelectionChange`].
 
-mod arranging;
 mod drag;
 mod entries;
 mod find;
@@ -29,11 +28,8 @@ mod paint;
 mod rename;
 mod reveal;
 mod row;
-mod row_edit;
-mod selecting;
 mod selection;
 mod source;
-mod state;
 mod table;
 mod tree;
 mod visible;
@@ -54,18 +50,15 @@ mod tests;
 
 pub(crate) use entries::Entry;
 pub(crate) use find::Found;
-pub use grid::{GridColumns, GridFlow, GridList, grid_list};
+pub use grid::{GridList, grid_list};
 pub(crate) use list::{Filled, ListKind};
 pub use list::{List, list};
 pub use marks::{MarkKind, ScrollMark};
 pub use moves::{Move, Place};
 pub(crate) use rename::{first_text, with_field};
 pub(crate) use row::RowKind;
-pub use row_edit::{RowEdit, row_edit};
-pub use selecting::Selecting;
 pub use selection::{Selection, SelectionChange};
 pub use source::{Activate, IntoItems, IntoSections, Items, ItemsMethod, SectionsMethod};
-pub use state::RowState;
 pub(crate) use table::list_of as table_list;
 pub use table::{
     ColumnLayout, MOST_SORTS, Sort, Sorts, Table, TableColumn, table, table_column, table_copy,

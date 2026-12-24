@@ -15,14 +15,18 @@ accounts = { path = "../accounts" }
 # Sticky keys by the consoles' rules (ADR 0889).
 aids = { path = "../aids" }
 display = { path = "../display" }
-file-work = { path = "../file-work" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
+# The person's own command as the window server gives it, in a sealed memory
+# file (launchers(5)).
+launchers = { path = "../launchers" }
 libc = "0.2.191"
 radix-abi = { path = "../../../kernel/abi" }
 screen-loan = { path = "../screen-loan" }
 serde_json = "1.0.140"
 session-screens = { path = "../session-screens" }
+# The hours of a sign-in screen whose theme goes by the time of day.
+settings-file = { path = "../settings-file" }
 # The batteries, read as `hardware power` reads them (ADR 1136).
 supplies = { path = "../supplies" }
 spark-api = { path = "../spark-api" }

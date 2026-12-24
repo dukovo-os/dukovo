@@ -1,0 +1,222 @@
+settings(1) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+settings - set how the desktop looks and works
+
+# SYNOPSIS
+
+*settings* [_page_]
+
+*settings* *added-by-you* _program_ | *new*
+
+*settings* *--list* | *--search-list*
+
+# DESCRIPTION
+
+settings shows a window in the desktop (*desktop*(1)) with the settings
+of your account, a page for each part of the desktop. The pages are in
+the tree on the left, and the page that is chosen is on the right.
+
+It opens on the page you used last, or on _page_, by its ID. There is
+one window: started again with a page while it is open, the window that
+is there goes to that page and comes to the front.
+
+It is a program of the system, _/system/commands/settings_, and is
+updated with it. The desktop knows its window as the app
+*org.dukovo.settings*.
+
+# CHANGES
+
+A change shows at once, and is written to your own file,
+_~/.config/desktop.json_ or _~/.config/windowd.json_. What else is in
+the file stays as it is, and another program may write it at the same
+time. What another program changes shows in the window.
+
+A slider writes while it moves, so that the taskbar and whatever else
+follows the file change with it: the first value at once, then at most one
+write in a tenth of a second, and always the value it ends on. While the
+disk is slow, the write that waits takes the newest value. The files are
+read and written beside the drawing, so a slow disk does not hold the
+window. If a change cannot be written, the window says why, and the row
+goes back to what the file has.
+
+A setting that the system's file lists as fixed is dimmed: "Set by this
+computer's administrator". A setting that does nothing with the others
+as they are is dimmed as well and says why. Under a list of the page's
+own, such as the places of the Super menu, the line about the
+administrator stands as under any other row.
+
+A screen edge, a color, a picture of the wallpaper or an icon is chosen
+from a row of them, which is one stop of *Tab*; the arrows choose within
+it, and a screen reader says each by its name.
+
+*Put this page back as it was built*, at the foot of each page, takes
+the page's settings out of your file, so that the system's hold again.
+What you made yourself, such as the apps that you pinned and the folders
+that you added, stays; where a page asks, tick *And the pins too* to take
+them out as well, the folders with them. The folders that stay are written
+with the system's places, which hold as they were built. "Put back." shows,
+and a screen reader says it, once the change is written, and *Undo* is
+there until you leave the page or change something else.
+
+# SEARCH
+
+The box at the top right finds a row by its label and by other words for
+it. *Down* goes to what was found and *Enter* opens it: the page scrolls
+to the row, which is lit for a moment, and the keyboard goes to the row's
+first control. Accents make no difference, and a search that finds
+nothing says so. A screen reader says the title of a page that Back, Forward
+or a second start of settings goes to, and of a page that a search finds
+with no row.
+
+# KEYS
+
+*Ctrl+F*
+	Go to the search box.
+
+*Alt+Left*, *Alt+Right*
+	Go back to the page before, and forward again.
+
+*Page Up*, *Page Down*, *Home*, *End*
+	On a slider: five steps more or less, the least and the most.
+
+*Alt+Up*, *Alt+Down*
+	In the list of places: move the place up or down.
+
+# OPTIONS
+
+*--list*
+	Print the ID and the title of each page, a line each, and exit.
+
+*--search-list*
+	Print what the search finds, as JSON, and exit. The desktop's own
+	search reads it from _/system/resources/settings/search.json_: a
+	list with an object for each page: its _id_, its _title_, the _group_
+	it is in, and the _words_ that find it or one of its rows.
+
+# PAGES
+
+*display*
+	The screens, as pictures that are dragged to where they stand on the
+	desk, or moved with the arrow keys; which is the main one; and for
+	each whether it is used, the size of everything on it, its resolution
+	and its turn. A change of resolution, use or turn is undone after 15
+	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
+	backlight, the panel's brightness (*brightness*(1)). The night light,
+	its hours and its warmth.
+
+*clipboard*
+	Whether the desktop keeps what was copied, to be pasted again, and for
+	how many hours.
+
+*power*
+	When the screen locks and, for everyone who uses the computer, when
+	the screens turn off and it sleeps, and what its lid, its power
+	button and an almost empty battery do. A change of those asks for an
+	administrator's password. Whether closing the lid and every sleep
+	lock is there also on a computer without a lid.
+
+*wallpaper*
+	The picture behind the windows: one of the Dukovo pictures, one of
+	your own or a color, how it fits, with several screens one picture
+	across them or one for each, and a slide show. Choosing a picture or
+	a color that is not one of the slide show's turns the slide show off,
+	and the page says so. It also says when the slide show's folder has no
+	picture or cannot be read. "Follow the light and the dark theme" is
+	dimmed while nothing that shows has a light side.
+
+*colors*
+	Dark, light, high contrast or by the time of day, with the hour from
+	which it is light and the one from which it is dark; the window color
+	and its strength, transparency, the size of bars and words, and
+	motion. In high contrast the color, its strength and transparency are
+	dimmed.
+
+*taskbar*
+	Where the taskbar is, how it looks, how it shows windows and what is
+	at its end. In high contrast and with reduced transparency the taskbar
+	is solid, and _Transparency_ is dimmed and says so.
+
+*super-menu*
+	What the Super menu shows, its power button, and the places on its
+	left.
+
+*mouse*
+	The pointer's speed, double press, size, color and main button, and
+	what the touchpad and the pointing stick do, on a computer that has
+	one.
+
+*keyboard*
+	The computer's keyboard layout, which asks for an administrator to
+	change, how a held key repeats, and the keys worth knowing.
+
+*shortcuts*
+	Every key of the desktop's by what it does, the keys that open what
+	you chose, and those you allowed apps. Press a key, then the new ones:
+	*Escape* keeps what it had, and *Backspace* leaves none. Keys that
+	something has already are said with what has them, and "Use it here
+	instead" gives them here and takes them there. "As built" puts a changed
+	one back. "Add a shortcut..." has a key open an app, one of its tasks, a
+	program of your own or a page of Settings. What cannot be changed says
+	so (*windowd.json*(5), *keys*).
+
+*startup-apps*
+	What starts when you sign in: each app with a switch, how long it
+	took to show its first window last, and a button that removes it.
+	An app that is not on the computer any more says so and has no
+	switch. "Add an app..." lists the apps, with a search. An app cannot add
+	itself. "Open my apps again" starts, at a sign-in, what had windows
+	when you signed out (*desktop*(1)).
+
+*added-by-you*
+	Your own programs and scripts (*launchers*(5)). A press on a row
+	opens it: name, command, folder, icon, whether it runs in a terminal
+	window, whether it starts when you sign in and whether it is on the
+	taskbar, "Try it" and "Remove", which can be undone for ten
+	seconds. The command is split into words as *nukesh*(1) splits them,
+	and nothing is run through a shell. A change is written once the
+	program has a name and a command that is there, and what keeps it from
+	being written stands under its field. With the ID of a program, the
+	name of its file without _.json_, its row is open. With *new*, an empty
+	row is open and the keyboard is in its first field.
+
+*date-and-time*
+	The time zone, and whether the clock is set over the network, which
+	ask for an administrator's password; then the hours of the clock, the
+	order of a date and the day the week starts on, and the clock as the
+	taskbar shows it. A zone is found by a city, a country or its name,
+	with or without accents.
+
+*accessibility*
+	The size of bars and words, contrast, transparency and motion, the
+	color filter, the magnifier, the screen reader, and sticky, slow and
+	mouse keys. The first four are those of *colors*; putting this page
+	back leaves them. Taking high contrast off gives back the theme that
+	it took the place of. The reader's voice and speed are the computer's:
+	saving them asks for an administrator's password.
+
+# FILES
+
+_~/.config/desktop.json_, _~/.config/windowd.json_
+	Your settings, which settings writes.
+
+_/system/settings/desktop.json_, _/system/settings/windowd.json_
+	The system's, which yours are laid over, with the keys that are fixed.
+
+_/system/resources/settings/search.json_
+	What *--search-list* prints, as the system was built.
+
+# EXIT STATUS
+
+0 on success, 1 if the window cannot open, and 2 if the command line is
+wrong.
+
+# SEE ALSO
+
+*brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *reader*(1),
+*session*(1), *desktop.json*(5),
+*windowd.json*(5)
