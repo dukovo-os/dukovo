@@ -123,7 +123,7 @@ fn typed(line: &[String]) -> Result<(), Failed> {
     } else {
         Form::Lines
     };
-    let say = Say::new(form, given.has("yes"));
+    let say = Say::new(form, given.has("yes") || say::in_a_job());
     if given.has(VERSION.name) {
         let version = env!("CARGO_PKG_VERSION");
         say.lines(&format!("dukovo {version}"));

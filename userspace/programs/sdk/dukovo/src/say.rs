@@ -63,6 +63,18 @@ pub enum Form {
     Quiet,
 }
 
+/// Whether this is a step of a CI job, which agrees to what is asked: who
+/// wrote the job did, and nobody is there.
+#[must_use]
+pub fn in_a_job() -> bool {
+    is_set("CI") && !std::io::stdin().is_terminal()
+}
+
+/// Whether the environment has a value for `name`.
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
 /// Says and asks.
 #[derive(Clone, Copy, Debug)]
 pub struct Say {
@@ -77,18 +89,16 @@ pub struct Say {
 }
 
 impl Say {
-    /// As the options and the environment have it: color on a terminal that
-    /// has it unless `NO_COLOR` is set, and no questions with `--yes` or in
-    /// a CI job.
+    /// Says in `form`, in color on a terminal that has it unless `NO_COLOR`
+    /// is set, and asks nothing when all was agreed to beforehand.
     #[must_use]
-    pub fn new(form: Form, yes: bool) -> Say {
-        let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-        let colored = |terminal: bool| terminal && !set("NO_COLOR") && terminal_has_color();
+    pub fn new(form: Form, agreed: bool) -> Say {
+        let colored = |terminal: bool| terminal && !is_set("NO_COLOR") && terminal_has_color();
         Say {
             form,
             color: form == Form::Lines && colored(std::io::stdout().is_terminal()),
             error_color: form != Form::Json && colored(std::io::stderr().is_terminal()),
-            agreed: yes || (set("CI") && !std::io::stdin().is_terminal()),
+            agreed,
         }
     }
 

@@ -210,11 +210,8 @@ fn nothing_is_fetched_without_a_yes() {
     let scene = Scene::new("no");
     scene.publish(&[dev("1.0")]);
     let why = bring(&scene.env(false), &scene.outside(), one(), &[Part::Dev]).unwrap_err();
-    // CI agrees beforehand.
-    if std::env::var_os("CI").is_none() {
-        assert!(why.message.contains("not answered"), "{why}");
-        assert!(!scene.sdk("1.0").exists());
-    }
+    assert!(why.message.contains("not answered"), "{why}");
+    assert!(!scene.sdk("1.0").exists());
 }
 
 #[cfg(unix)]
