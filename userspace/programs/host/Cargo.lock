@@ -2264,6 +2264,7 @@ dependencies = [
  "app-watch",
  "crossterm",
  "dkv",
+ "dukui-render",
  "fluent-syntax 0.12.0",
  "futures-core",
  "getrandom 0.4.3",

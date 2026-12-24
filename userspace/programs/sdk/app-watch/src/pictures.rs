@@ -20,7 +20,7 @@ use dukui_host::report::{Listed, stem};
 use dukui_render::kept::{FOLDER, KEEP, Kept, Kind, PICTURES, VARIANTS};
 use dukui_render::picture::{Differs, Picture};
 
-use crate::previews::{End, Program, Stop};
+use crate::previews::{End, Program, SILENT_MOST, Stop};
 
 /// More pictures than any app has.
 const PICTURES_MOST: usize = 10_000;
@@ -98,11 +98,28 @@ impl Pictures {
         }
     }
 
-    /// The variable, and its value, with which a test leaves what differs
-    /// where these are looked for, wherever Cargo has it build.
+    /// The variable, and its value, with which a test that Cargo runs leaves
+    /// what differs where these are looked for.
     #[must_use]
-    pub fn variable(&self) -> (&'static str, &OsStr) {
-        (FOLDER, self.kept.as_os_str())
+    pub fn variable(&self) -> (&'static str, OsString) {
+        (FOLDER, self.kept.clone().into_os_string())
+    }
+
+    /// The same and what Cargo says to a test, for one that is run without
+    /// it.
+    #[must_use]
+    pub fn variables(&self) -> Vec<(&'static str, OsString)> {
+        vec![
+            self.variable(),
+            ("CARGO_MANIFEST_DIR", self.project.clone().into_os_string()),
+            ("CARGO_PKG_NAME", OsString::from(&self.package)),
+        ]
+    }
+
+    /// The folder of the package's `Cargo.toml`.
+    #[must_use]
+    pub fn project(&self) -> &Path {
+        &self.project
     }
 
     /// Forgets what earlier tests left, before others are run: a preview
@@ -173,40 +190,36 @@ impl Pictures {
         counts.into_iter().sum()
     }
 
-    /// Has `program`, built with the previews, compare the pictures of those
-    /// of `previews` that keep any, and gives what differs now. None if it
-    /// was stopped.
+    /// Has `programs`, built with the previews, compare the pictures of those
+    /// of their previews that keep any, and gives what differs now. None if
+    /// it was stopped.
     ///
     /// # Errors
     ///
-    /// When the program does not start, or what it left cannot be read.
+    /// When a program does not start, or what it left cannot be read.
     pub fn look(
         &self,
-        program: &Program,
-        previews: &[Listed],
+        programs: &[(Program, Vec<Listed>)],
         stop: &Stop,
     ) -> io::Result<Option<Looked>> {
         self.forget_of(Kind::Pictures)?;
-        let golden: Vec<&str> =
-            previews.iter().filter(|one| one.golden).map(|one| one.test.as_str()).collect();
-        if golden.is_empty() {
-            return Ok(Some(Looked { differing: Vec::new(), whole: true }));
+        let mut variables = self.variables();
+        variables.push((PICTURES, KEEP.into()));
+        let mut whole = true;
+        for (program, previews) in programs {
+            let golden = previews.iter().filter(|one| one.golden).map(|one| one.test.as_str());
+            let words: Vec<&str> = ["--exact"].into_iter().chain(golden).collect();
+            // Without a name, every test would run.
+            if words.len() == 1 {
+                continue;
+            }
+            // The harness says a line for each preview.
+            match program.run(&words, &variables, SILENT_MOST, stop, |_| true)? {
+                End::Ended { good, .. } => whole &= good,
+                End::Silent => whole = false,
+                End::Stopped => return Ok(None),
+            }
         }
-        let (folder, kept) = self.variable();
-        let variables = [
-            (folder, kept.to_owned()),
-            (PICTURES, KEEP.into()),
-            // Cargo says these to a test that it runs.
-            ("CARGO_MANIFEST_DIR", self.project.clone().into_os_string()),
-            ("CARGO_PKG_NAME", OsString::from(&self.package)),
-        ];
-        let words = [&["--exact"], &*golden].concat();
-        // The harness says a line for each preview.
-        let whole = match program.run(&words, &variables, stop, |_| true)? {
-            End::Ended { good, .. } => good,
-            End::Silent => false,
-            End::Stopped => return Ok(None),
-        };
         Ok(Some(Looked { differing: self.differing_of(Kind::Pictures)?, whole }))
     }
 }
@@ -276,6 +289,8 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
             }
         }
     }
+    // A folder gives them in no order.
+    names.sort();
     Ok(names)
 }
 

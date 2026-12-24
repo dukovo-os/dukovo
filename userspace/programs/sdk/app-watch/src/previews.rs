@@ -27,7 +27,7 @@ use crate::job;
 /// How long a program may tell nothing while it shows previews. One that
 /// does not come to rest says so itself, after five seconds in each of the
 /// few steps that it is opened in.
-const SILENT_MOST: Duration = Duration::from_secs(40);
+pub(crate) const SILENT_MOST: Duration = Duration::from_secs(40);
 /// More previews than any app has.
 const PREVIEWS_MOST: usize = 10_000;
 /// How many of the last lines a program wrote are told when it ended.
@@ -345,7 +345,7 @@ fn tail(said: &str) -> String {
 
 /// How a run of a program ended.
 #[derive(Debug)]
-pub(crate) enum End {
+pub enum End {
     /// By itself.
     Ended {
         /// It says that all is well.
@@ -361,7 +361,7 @@ pub(crate) enum End {
 
 impl Program {
     /// Runs the tests of the previews, on `threads` threads, with `mode` as
-    /// what they are to do, as [`Self::run_within`] does.
+    /// what they are to do, as [`Self::run`] does.
     fn previews(
         &self,
         mode: OsString,
@@ -371,29 +371,21 @@ impl Program {
         heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
         let words = [report::TEST, "--nocapture", "--test-threads", &threads.to_string()];
-        self.run_within(silent_most, &words, &[(report::MODE, mode)], stop, heard)
-    }
-
-    /// Runs the tests that `words` name with `variables` set, until the
-    /// program ends or is silent for too long.
-    pub(crate) fn run(
-        &self,
-        words: &[&str],
-        variables: &[(&str, OsString)],
-        stop: &Stop,
-        heard: impl FnMut(&str) -> bool,
-    ) -> io::Result<End> {
-        self.run_within(SILENT_MOST, words, variables, stop, heard)
+        self.run(&words, &[(report::MODE, mode)], silent_most, stop, heard)
     }
 
     /// Runs the tests that `words` name with `variables` set, until the
     /// program ends or `heard` had no line of its output for `silent_most`
     /// that it took for an answer.
-    fn run_within(
+    ///
+    /// # Errors
+    ///
+    /// When the program does not start, or its output cannot be read.
+    pub fn run(
         &self,
-        silent_most: Duration,
         words: &[&str],
         variables: &[(&str, OsString)],
+        silent_most: Duration,
         stop: &Stop,
         mut heard: impl FnMut(&str) -> bool,
     ) -> io::Result<End> {
