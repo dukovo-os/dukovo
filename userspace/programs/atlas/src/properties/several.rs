@@ -20,6 +20,7 @@ use super::{
 use crate::look::sized;
 
 impl Properties {
+    /// The General page of several files and folders.
     pub(super) fn several_page(&self) -> Element<PropertiesCommand> {
         let Some(read) = &self.read else { return Element::empty() };
         let things = &read.things;
@@ -37,6 +38,7 @@ impl Properties {
         col![head, facts(rows)].spacing(7.0)
     }
 
+    /// The folder they are in, and how large they are together.
     fn places_and_sizes(&self, things: &[Thing]) -> Vec<Row> {
         let mut rows = Vec::new();
         if let Some(folder) = things.first().and_then(Thing::folder) {
@@ -106,6 +108,7 @@ impl Properties {
 
 /// "8 pictures, 3 documents, 1 folder".
 fn sorts(things: &[Thing]) -> Text {
+    /// Which classes a sort takes, and its words for so many.
     type Sort = (fn(Class) -> bool, fn(usize) -> Text);
     let sorts: [Sort; 5] = [
         (|class| class == Class::Picture, |count| t!("atlas-properties-pictures", count = count)),

@@ -14,7 +14,9 @@ use file_work::plan::Whom;
 /// The users and groups.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
+    /// The accounts of this computer.
     users: Vec<User>,
+    /// Its groups.
     groups: Vec<Group>,
 }
 
@@ -27,6 +29,7 @@ impl People {
         People::parse(&text(passwd), &text(group))
     }
 
+    /// The people and groups that the two files name.
     fn parse(passwd: &str, group: &str) -> People {
         People {
             users: passwd.lines().filter_map(User::parse).collect(),
@@ -34,10 +37,12 @@ impl People {
         }
     }
 
+    /// The account with the number `uid`.
     fn user(&self, uid: u32) -> Option<&User> {
         self.users.iter().find(|user| user.uid == uid)
     }
 
+    /// The group with the number `gid`.
     fn group(&self, gid: u32) -> Option<&Group> {
         self.groups.iter().find(|group| group.gid == gid)
     }

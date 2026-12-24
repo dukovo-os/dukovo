@@ -46,6 +46,7 @@ impl Properties {
         })
     }
 
+    /// Who is to be added to the list.
     fn add_dialog(&self, picked: u64, to_add: &[Whom]) -> Dialog<PropertiesCommand> {
         let words: Vec<Text> = to_add.iter().map(|&whom| self.whom_words(whom)).collect();
         let heading = t!("atlas-properties-add-who");
@@ -76,6 +77,7 @@ impl Properties {
         )
     }
 
+    /// Whether to eject while work on the drive goes on.
     fn works_dialog(&self, row: &Row) -> Dialog<PropertiesCommand> {
         let common = self.common.get();
         let large = t!("atlas-drive-works", what = words::doing(row, common.places()));
@@ -88,6 +90,7 @@ impl Properties {
             .on_cancel(PropertiesCommand::Cancel)
     }
 
+    /// Whether to eject with files in the Trash of the drive.
     fn trash_dialog(&self) -> Dialog<PropertiesCommand> {
         let bytes = self.read.as_ref().map_or(0, |read| read.trash);
         let size = names::size(bytes, self.common.get().units());
@@ -100,6 +103,7 @@ impl Properties {
             .on_cancel(PropertiesCommand::Cancel)
     }
 
+    /// What keeps the drive from being ejected.
     fn in_use_dialog(&self, users: &[User]) -> Dialog<PropertiesCommand> {
         let (icon, drive) = self.drive_shown();
         let large = file_kit::drives::refused(&Refused::InUse(users.to_vec()), drive);
@@ -115,6 +119,7 @@ impl Properties {
         dialog.button(PropertiesCommand::EjectNow).on_cancel(PropertiesCommand::Cancel)
     }
 
+    /// Whether to empty the Trash of the drive.
     fn empty_dialog(&self) -> Dialog<PropertiesCommand> {
         let large = t!("atlas-ask-empty-drive", drive = self.drive_shown().1);
         task_dialog(large)

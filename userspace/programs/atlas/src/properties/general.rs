@@ -40,6 +40,7 @@ impl Properties {
         }
     }
 
+    /// The General page of one file, folder or link.
     fn thing_page(&self, thing: &Thing) -> Element<PropertiesCommand> {
         let icon = picture(thing);
         let head = row![icon, self.name_field(thing)].spacing(13.0).align(Align::Center);
@@ -115,6 +116,7 @@ impl Properties {
         rows
     }
 
+    /// Where a link leads, and whether anything is there.
     fn leads(&self, target: &Target) -> Vec<Row> {
         let home = self.common.get().places().home().to_owned();
         let below = target.to.strip_prefix(&home).filter(|rest| rest.starts_with('/'));
@@ -179,6 +181,7 @@ impl Properties {
         pressed(last, command, shown)
     }
 
+    /// When it was made, changed and opened, and the checksum of a file.
     fn times(&self, thing: &Thing) -> Vec<Row> {
         let made =
             thing.made.map(|made| fact(t!("atlas-properties-made"), names::when_in_full(made)));
@@ -206,6 +209,7 @@ impl Properties {
         rows
     }
 
+    /// The row of the checksum: the way to count it, the count or the sum.
     fn checksum(&self) -> Element<PropertiesCommand> {
         match &self.sum {
             Sum::Idle => link(t!("atlas-properties-count-it"), PropertiesCommand::Count),
@@ -226,6 +230,7 @@ impl Properties {
         }
     }
 
+    /// Counts the checksum on another thread.
     pub(super) fn count(&mut self, cx: &mut Cx<Properties>) {
         let Some(path) = self.one().map(|thing| thing.path.clone()) else { return };
         self.sum = Sum::Counting(0.0);
@@ -244,6 +249,7 @@ impl Properties {
             });
     }
 
+    /// Takes the sum, and asks what was copied, to compare.
     pub(super) fn summed(&mut self, done: Result<Option<String>, String>, cx: &mut Cx<Properties>) {
         match done {
             Ok(Some(sum)) => {
@@ -256,6 +262,7 @@ impl Properties {
         }
     }
 
+    /// Notes whether the sum is the one that was copied.
     pub(super) fn compare(&mut self, pasted: Result<ClipboardData, PasteError>) {
         if let Sum::Done { sum, copied } = &mut self.sum {
             let text = pasted.ok().and_then(|data| data.as_text().map(str::to_owned));
@@ -263,6 +270,7 @@ impl Properties {
         }
     }
 
+    /// Where a download came from.
     fn came_from(&self, thing: &Thing) -> Vec<Row> {
         let Some(origin) = &thing.origin else { return Vec::new() };
         let date = thing.made.unwrap_or(thing.changed);
@@ -320,6 +328,7 @@ impl Properties {
         }
     }
 
+    /// Has docd lead the link to `to`.
     pub(super) fn point(&mut self, to: Option<String>, cx: &mut Cx<Properties>) {
         let Some(item) = self.one().map(|thing| thing.item(None)) else { return };
         if let Some(to) = to {
@@ -365,6 +374,6 @@ fn picture(thing: &Thing) -> Element<PropertiesCommand> {
     } else {
         kinds::of(to.unwrap_or(&thing.name), What::File, None)
     };
-    let mark = sized(icon::decorative(Kind::Link.icon()), ICON / 3.0);
+    let mark = sized(icon::decorative(Kind::Link.icon()), ICON / 2.0);
     large(below.icon()).overlay(mark, Anchor::BottomStart)
 }

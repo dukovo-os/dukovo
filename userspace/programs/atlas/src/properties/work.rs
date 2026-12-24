@@ -23,20 +23,25 @@ pub(super) enum After {
     Renamed(String),
 }
 
+/// Work that docd has been asked for and has not ended.
 #[derive(Debug)]
 struct Pending {
+    /// The number that its news is told apart by.
     number: u64,
     /// Its number in docd's list, once it has one.
     job: Option<u64>,
     /// It went again, as an administrator.
     again: bool,
+    /// What is done once it ended well.
     after: After,
 }
 
 /// The work under way that was asked from the window.
 #[derive(Debug, Default)]
 pub(super) struct Work {
+    /// How much work has been asked for, which numbers it.
     made: u64,
+    /// What has not ended yet.
     pending: Vec<Pending>,
 }
 
@@ -60,6 +65,7 @@ impl Properties {
         self.follow_work(told, after, false, cx);
     }
 
+    /// Asks docd for `work` and hears how it goes.
     fn follow_work(
         &mut self,
         told: Told<Step>,
@@ -95,6 +101,7 @@ impl Properties {
         self.read_again(cx);
     }
 
+    /// Takes the end of work: as administrator once more, if that is needed.
     fn ended(&mut self, pending: Pending, end: &End, cx: &mut Cx<Properties>) {
         let denied = end.left.iter().any(|left| left.why == Why::Denied);
         if let Some(job) = pending.job.filter(|_| denied && !pending.again) {

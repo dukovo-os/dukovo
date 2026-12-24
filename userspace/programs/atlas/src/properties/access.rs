@@ -149,6 +149,7 @@ impl Bit {
         (0..3).flat_map(|class| (0..3).map(move |right| Bit { class, right }))
     }
 
+    /// The bit of this right in a mode.
     fn mask(self) -> u32 {
         u32::from([READ, WRITE, RUN][self.right as usize % 3]) << (6 - 3 * (self.class % 3))
     }

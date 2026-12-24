@@ -39,6 +39,7 @@ pub enum PropertiesLevel {
 }
 
 impl PropertiesLevel {
+    /// The level that `may` is, or Mixed for several.
     fn of(may: Option<May>) -> PropertiesLevel {
         match may {
             Some(May::Change) => PropertiesLevel::Change,
@@ -48,6 +49,7 @@ impl PropertiesLevel {
         }
     }
 
+    /// What this level gives. Mixed gives nothing new.
     fn may(self) -> Option<May> {
         match self {
             PropertiesLevel::Change => Some(May::Change),
@@ -57,6 +59,7 @@ impl PropertiesLevel {
         }
     }
 
+    /// The level as the list says it.
     fn words(self) -> Text {
         match self {
             PropertiesLevel::Change => t!("properties-level-change"),
@@ -74,6 +77,7 @@ impl Properties {
         things.filter(|thing| !matches!(thing.what, What::Link | What::Special))
     }
 
+    /// The files that have rights of their own, as the list reads them.
     fn owned(&self) -> Vec<Owned> {
         self.things_with_rights().map(|thing| thing.rights.clone()).collect()
     }
@@ -102,8 +106,7 @@ impl Properties {
         if self.owned().is_empty() {
             let why = text(t!("atlas-properties-link-rights"));
             let is_link = self.one().is_some_and(|thing| thing.target.is_some());
-            let show =
-                (is_link && self.one().is_some()).then(|| button(PropertiesCommand::ShowTarget));
+            let show = is_link.then(|| button(PropertiesCommand::ShowTarget));
             return col![why, row![show]].spacing(9.0);
         }
         if self.keeps_no_rights() {
@@ -261,6 +264,7 @@ impl Properties {
         Some(col![fold, grid].spacing(7.0))
     }
 
+    /// Has docd give `rights` to all of them.
     fn change(&mut self, rights: Rights, cx: &mut Cx<Properties>) {
         let items: Vec<_> = self.things_with_rights().map(|thing| thing.item(None)).collect();
         if !items.is_empty() {
@@ -277,6 +281,7 @@ impl Properties {
         }
     }
 
+    /// Lets the files be run as programs, or not.
     pub(super) fn set_run(&mut self, run: bool, cx: &mut Cx<Properties>) {
         self.change(Rights { run: Some(run), ..Rights::default() }, cx);
     }
@@ -290,6 +295,7 @@ impl Properties {
         }
     }
 
+    /// Gives one of the nine rights, or takes it.
     pub(super) fn set_bit(&mut self, bit: Bit, on: bool, cx: &mut Cx<Properties>) {
         let Some(mode) = self.owned().first().map(|item| item.mode) else { return };
         let rights = Rights {
@@ -322,6 +328,7 @@ impl Properties {
         }
     }
 
+    /// Asks who is to be added, if anyone can be.
     pub(super) fn ask_whom(&mut self) {
         let to_add = self.to_add();
         if !to_add.is_empty() {
@@ -329,6 +336,7 @@ impl Properties {
         }
     }
 
+    /// Notes who is picked in the dialog.
     pub(super) fn pick(&mut self, pick: u64) {
         if let Some(Front::Add { picked, .. }) = &mut self.front {
             *picked = pick;
@@ -350,6 +358,7 @@ fn shared(mut values: impl Iterator<Item = May>) -> Option<May> {
     values.all(|value| value == first).then_some(first)
 }
 
+/// Whether all of `items` have one owner.
 fn shared_owner(items: &[Owned]) -> bool {
     items.windows(2).all(|pair| pair[0].uid == pair[1].uid)
 }

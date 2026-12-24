@@ -22,6 +22,7 @@ use crate::common::CommonCommand;
 use crate::look::sized;
 
 impl Properties {
+    /// The General page of the drive `device`.
     pub(super) fn drive_page(&self, device: &str) -> Element<PropertiesCommand> {
         let common = self.common.get();
         let Some(drive) = common.drive(device) else {
@@ -115,6 +116,7 @@ impl Properties {
         Some((drive.said.name.clone()?, drive.path().unwrap_or_default().to_owned()))
     }
 
+    /// Has the drive service do `ask`, and hear its answer here.
     fn ask_drive(&mut self, ask: Ask, at: At, cx: &mut Cx<Properties>) {
         self.trouble = None;
         let asked = Asked { ask, by: self.by, at };
@@ -135,6 +137,7 @@ impl Properties {
         }
     }
 
+    /// Lets everyone here use the drive, or only the person.
     pub(super) fn set_everyone(&mut self, everyone: bool, cx: &mut Cx<Properties>) {
         if let Some((name, _)) = self.known() {
             self.ask_drive(Ask::Everyone { name, everyone }, At::UnderWay, cx);
@@ -158,6 +161,7 @@ impl Properties {
         }
     }
 
+    /// Ejects the drive, whatever is in its Trash.
     pub(super) fn eject_now(&mut self, cx: &mut Cx<Properties>) {
         self.front = None;
         if let Some((name, _)) = self.known() {
@@ -187,6 +191,7 @@ impl Properties {
         self.ask_drive(Ask::Eject { name }, At::AfterWork(place), cx);
     }
 
+    /// Empties the Trash of the drive, which is ejected once that is done.
     pub(super) fn empty_and_eject(&mut self, cx: &mut Cx<Properties>) {
         self.front = None;
         if let Some((name, _)) = self.known() {
@@ -195,6 +200,7 @@ impl Properties {
         }
     }
 
+    /// Brings the program `process`, which uses the drive, to the front.
     pub(super) fn show_program(&mut self, process: u64, cx: &mut Cx<Properties>) {
         self.front = None;
         let (Some((name, _)), Ok(process)) = (self.known(), u32::try_from(process)) else {
@@ -220,6 +226,7 @@ impl Properties {
         self.read_again(cx);
     }
 
+    /// Says why the drive service would not do what was asked.
     fn drive_refused(&mut self, cx: &mut Cx<Properties>) {
         let common = self.common.get();
         let Some((ask, why)) = common.asking().refused(|id| id == self.by) else { return };
@@ -247,6 +254,7 @@ pub(super) fn can_rename(drive: &Drive) -> bool {
     drive.can_be_renamed() && !drive.is_read_only()
 }
 
+/// What kind of drive it is, and who made it.
 fn what_it_is(drive: &Drive) -> Vec<Row> {
     let kind = match &drive.said.format {
         Some(format) => {

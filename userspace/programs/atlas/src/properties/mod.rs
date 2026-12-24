@@ -21,6 +21,7 @@ mod parts;
 mod people;
 mod rights;
 mod several;
+mod work;
 /// The line at the foot, with Close.
 fn foot() -> Element<PropertiesCommand> {
     let note = text(t!("atlas-properties-at-once")).caption().width(Length::Fill);
@@ -31,7 +32,6 @@ fn foot() -> Element<PropertiesCommand> {
 
 #[cfg(test)]
 mod tests;
-mod work;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

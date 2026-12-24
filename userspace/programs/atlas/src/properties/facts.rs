@@ -132,10 +132,12 @@ pub fn read(paths: &[String], apps: &[String]) -> Vec<Thing> {
     paths.iter().filter_map(|path| thing(path, apps)).collect()
 }
 
+/// The time of a file, as docd is told it.
 fn moment(seconds: i64, nanoseconds: i64) -> Moment {
     Moment(seconds, u32::try_from(nanoseconds).unwrap_or_default())
 }
 
+/// What is at `path`, unless nothing is.
 fn thing(path: &str, apps: &[String]) -> Option<Thing> {
     let meta = fs::symlink_metadata(path).ok()?;
     let name = split(path).map_or(path, |(_, name)| name).to_owned();
@@ -177,6 +179,7 @@ fn thing(path: &str, apps: &[String]) -> Option<Thing> {
     })
 }
 
+/// Whether it is a file, a folder, a link or something else.
 fn what(meta: &Metadata) -> What {
     let file_type = meta.file_type();
     if file_type.is_symlink() {
@@ -190,6 +193,7 @@ fn what(meta: &Metadata) -> What {
     }
 }
 
+/// The kind that the name, the mode and a link's target tell.
 fn kind(name: &str, what: What, mode: u32, target: Option<&Target>) -> Kind {
     match target.map(|target| target.there) {
         Some(Some(What::Folder)) => Kind::LinkToFolder,
@@ -206,6 +210,7 @@ fn kind(name: &str, what: What, mode: u32, target: Option<&Target>) -> Kind {
     }
 }
 
+/// Where the link at `path` leads.
 fn target(path: &str) -> Target {
     let to = fs::read_link(path).map_or_default(|to| to.to_string_lossy().into_owned());
     let whole = whole(split(path).map_or("/", |(folder, _)| folder), &to);
@@ -230,11 +235,13 @@ fn whole(folder: &str, to: &str) -> String {
     if path.is_empty() { "/".to_owned() } else { path }
 }
 
+/// When the file was made, where the drive keeps that.
 fn made(path: &str) -> Option<SystemTime> {
     let (folder, name) = split(path)?;
     Dir::open(folder).ok()?.made_at(name).ok()?
 }
 
+/// Where the file was downloaded from, as its marks say.
 fn origin(path: &str) -> Option<Origin> {
     let attribute = |name| sysapi::fs::xattr(Path::new(path), name, Link::Itself).ok();
     let url = attribute(ORIGIN);
@@ -258,6 +265,7 @@ fn host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| names::shown(host).into_owned())
 }
 
+/// What the app in the folder `folder` says of itself.
 fn app(folder: &str) -> Option<App> {
     let path = join(folder, MANIFEST);
     if fs::metadata(&path).ok()?.len() > MANIFEST_MAX {
@@ -274,6 +282,7 @@ fn app(folder: &str) -> Option<App> {
 /// in the folders there. What cannot be looked at counts for nothing.
 #[must_use]
 pub fn taken(folder: &str) -> u64 {
+    /// The bytes that the folder at `path` takes, with all in it.
     fn of(path: &Path) -> u64 {
         let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
         if !meta.is_dir() {
