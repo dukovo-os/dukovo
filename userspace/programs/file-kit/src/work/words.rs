@@ -150,7 +150,7 @@ pub fn state(row: &Row, places: &Places) -> Text {
         State::Clashes(count) => t!("file-kit-state-clashes", count = *count),
         State::Held { why, path, by_itself } => held(why, path, *by_itself, places),
         State::Asking => t!("file-kit-state-asking"),
-        State::Ended(end) => ended(&row.doing, end, places),
+        State::Ended(end) => row_ended(row, end, places),
         State::CutOff => cut_off(row, places),
     }
 }
@@ -166,6 +166,21 @@ fn held(why: &Why, path: &str, by_itself: bool, places: &Places) -> Text {
         Why::Denied => t!("file-kit-held-denied"),
         Why::ReadOnly => t!("file-kit-held-read-only", drive = drive),
         why => t!("file-kit-held-other", why = self::why(why)),
+    }
+}
+
+/// How the job of `row` ended: as [`ended`] says it, or "Undone: copying 14
+/// items".
+#[must_use]
+pub fn row_ended(row: &Row, end: &End, places: &Places) -> Text {
+    let is_whole = end.ended.how == How::Done && end.ended.left == 0 && end.ended.stayed == 0;
+    match row.back {
+        true if is_whole => t!("file-kit-ended-back", what = undone(&row.doing)),
+        true => {
+            let doing = Doing { act: Act::Undo, ..row.doing.clone() };
+            ended(&doing, end, places)
+        }
+        false => ended(&row.doing, end, places),
     }
 }
 
@@ -266,6 +281,7 @@ pub fn why(why: &Why) -> Text {
         Why::Differs => t!("file-kit-why-differs"),
         Why::DriveGone => t!("file-kit-why-drive-gone"),
         Why::ServerGone => t!("file-kit-why-server-gone"),
+        Why::Kept(keeper) => kept(*keeper),
         Why::Other(words) => t!("file-kit-why-other", words = words.clone()),
     }
 }

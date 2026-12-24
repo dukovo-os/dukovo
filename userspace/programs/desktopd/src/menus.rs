@@ -23,6 +23,7 @@ use settings_file::desktop::Desktop;
 use window_protocols::shell::How;
 
 use crate::apps::{App, Apps};
+use crate::files::Opens;
 use crate::preferences::{Bar, Part, Pins};
 use crate::session::Ask;
 use crate::startup::APPS_MOST;
@@ -183,6 +184,14 @@ pub enum Action {
     Desktop,
     /// Ask the session.
     Session(Ask),
+    /// Open Atlas.
+    Files(Opens),
+}
+
+impl From<Opens> for Action {
+    fn from(opens: Opens) -> Action {
+        Action::Files(opens)
+    }
 }
 
 /// The icon of a line.
@@ -211,6 +220,7 @@ impl Action {
             Action::CopyTime => "edit-copy",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
+            Action::Files(opens) => opens.icon(),
             // A task has its app's icon.
             Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
             Action::Raise(_)

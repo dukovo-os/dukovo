@@ -29,6 +29,7 @@ use sysapi::time::monotonic_ns;
 
 use crate::apps::{self, Apps, Follow};
 use crate::copies::Copies;
+use crate::files::ATLAS;
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -942,6 +943,11 @@ impl Desk {
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
+            Action::Files(opens) => {
+                let (task, _) = opens.start();
+                self.start_app(ATLAS, task, How::Person, "", cx);
+                Ok(())
+            }
             Action::Startup(id, on) => self.preferences.start_at_sign_in(&id, on),
             Action::Remove(id) => {
                 self.remove_own(&id, cx);

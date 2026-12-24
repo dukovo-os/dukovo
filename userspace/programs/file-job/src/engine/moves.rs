@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use file_work::plan::{Item, Seen, Step};
 use file_work::said::Why;
-use file_work::split;
+use file_work::{places, split};
 
 use super::clashes::Over;
 use super::copy::{Taken, To};
-use super::{At, Done, Halt, Job, goes_into_itself};
+use super::{At, Done, Halt, Job, Place, goes_into_itself};
 use crate::files::{Facts, Files, Kind};
 use crate::talk::Talk;
 
@@ -24,7 +24,7 @@ const WAITING: (usize, u64) = if cfg!(test) { (3, 64) } else { (1000, 64 << 20) 
 
 /// How often a file that was just made is looked at before a job goes on
 /// without having seen it.
-const LOOKS: usize = 3;
+pub(super) const LOOKS: usize = 3;
 
 /// How a copy came to be where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.count();
             return Ok(());
         }
-        if from.id.0 != into.id.0 {
+        if from.id.0 != into.id.0 || self.as_root() && is_opened(from, into) {
             return self.carry(from, name, facts, into, to);
         }
         if facts.kind == Kind::Folder && !to.free && to.over == Over::Nothing && !self.undoing() {
@@ -156,6 +156,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let Some((source, _)) = self.enter(from, name, Some(facts.id()))? else { return Ok(()) };
         let new = self.known_name(into, new);
         let Some((target, _)) = self.enter(into, &new, None)? else { return Ok(()) };
+        if let Some(keeper) = self.closed(&target.path) {
+            self.leave(&path, Some(&target.path), Why::Kept(keeper));
+            return Ok(());
+        }
         let (source, target) = (Arc::new(source), Arc::new(target));
         let names = self.tried(&path, None, |files| files.names(&source.folder))?;
         for name in names.unwrap_or_default() {
@@ -496,6 +500,25 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.files.facts(&at.folder, name).ok()
         })?
     }
+}
+
+/// Whether a file that root moves as it is from the folder `from` to `into`
+/// could be written there by somebody who cannot write to another file in
+/// there: its owner, whom its mode and lists name, or whoever has it open or
+/// has another name of it. A copy has none of these.
+fn is_opened<F: Files>(from: &Place<F>, into: &Place<F>) -> bool {
+    // A new name in its own folder changes nothing.
+    if from.id == into.id {
+        return false;
+    }
+    // The system does what its settings say, whoever a file in there belongs
+    // to, and a folder of root's elsewhere may hold anyone's.
+    if places::is_of_settings(&from.path) != places::is_of_settings(&into.path) {
+        return true;
+    }
+    // A mode without the group's bit says that no list lets anyone write.
+    let is_theirs_alone = from.owner == into.owner && from.mode & 0o022 == 0;
+    into.mode & 0o002 == 0 && !is_theirs_alone
 }
 
 /// Whether `step`, one of a move of the folder `path` to `copy`, says no more

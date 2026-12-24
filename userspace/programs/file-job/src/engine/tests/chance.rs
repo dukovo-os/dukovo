@@ -7,7 +7,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use file_work::plan::Moment;
+use file_work::{is_in, split};
+
 use super::*;
+
+const SETTINGS: &str = "/system/settings";
+
+/// So late that nothing changes after it.
+const ALWAYS: Moment = Moment(i64::MAX, 0);
 
 /// The content of every file, wherever it is.
 pub(super) fn contents(tree: &BTreeMap<String, What>) -> BTreeSet<Vec<u8>> {
@@ -64,10 +72,14 @@ pub(super) struct Case {
     pub choice: Choice,
 }
 
+/// A copy or a move by chance. One in four is root's, about folders of
+/// anyone's and at times the system's settings.
 pub(super) fn case(seed: u64) -> Case {
     let mut rng = Rng::new(seed ^ 0xa71a5);
     let mut computer = computer(seed);
-    let places = [HOME, HOME, STICK, DISK, NAS, SHARED];
+    let as_root = Rng::new(seed ^ 0x2007).one_in(4);
+    let system = if as_root { SETTINGS } else { SHARED };
+    let places = [HOME, HOME, STICK, DISK, NAS, system];
     let (from, to) = (*rng.of(&places), *rng.of(&places));
     let (from, to) = (format!("{from}/from"), format!("{to}/to"));
     computer.put(&from, folder());
@@ -91,7 +103,36 @@ pub(super) fn case(seed: u64) -> Case {
     let items = items.collect();
     let choices = [Choice::Replace, Choice::KeepBoth, Choice::LeaveOut, Choice::ReplaceOlder];
     let choice = *rng.of(&choices);
-    Case { computer, plan: plan(act), items, choice }
+    let mut plan = plan(act);
+    if as_root {
+        plan.as_of = Some(ALWAYS);
+        let of = |path: &&String| is_in(path, &from) || is_in(path, &to);
+        for path in computer.everything().keys().filter(of) {
+            let owner = *rng.of(&[(0, 0), (1000, 1000), (1001, 1001)]);
+            computer.give(path, owner, *rng.of(&[0o755, 0o775, 0o777, 0o600, 0o1777]));
+        }
+    }
+    Case { computer, plan, items, choice }
+}
+
+/// What root brought to the settings since they were as in `before` is not
+/// for anyone else to change. What it says that it `left` may not have its
+/// owner yet, which is root then.
+fn check_settings(seed: u64, before: &BTreeMap<String, What>, after: &Computer, left: &[Left]) {
+    for (path, what) in after.everything() {
+        let is_new = path.starts_with(&format!("{SETTINGS}/to/")) && !before.contains_key(&path);
+        let is_said = left.iter().any(|left| left.path == path);
+        if is_new && !is_said && !matches!(what, What::Link(_)) {
+            let path = path.as_str();
+            let facts = after.facts_of(path).unwrap();
+            // Whoever has the folder that was there has all that came to it.
+            let mut above = std::iter::successors(split(path), |(above, _)| split(above));
+            let there = above.find(|(above, _)| before.contains_key(*above)).unwrap().0;
+            let folder = after.facts_of(there).unwrap();
+            assert_eq!(facts.owner, folder.owner, "{seed}: {path}");
+            assert_eq!(facts.mode & 0o022, 0, "{seed}: {path}");
+        }
+    }
 }
 
 /// Whether the person was told that what a file replaces is gone for good,
@@ -137,6 +178,7 @@ fn check_same(seed: u64, now: &BTreeMap<String, What>, then: &BTreeMap<String, W
 /// Runs a case with `trouble`, and checks what has to be true of any.
 fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) -> u64 {
     let mut case = case(seed);
+    let gone = matches!(trouble, Some((_, Trouble::Gone(_))));
     case.computer.trouble = trouble;
     let model = Model::new(case.computer);
     let all = model.now().everything();
@@ -147,8 +189,12 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
     let came = Came::of(starter.said);
     // A drive that went before the job knew it is missing, and that is that.
     model.now().put_in();
+    if !case.items[0].path.starts_with(SETTINGS) {
+        check_settings(seed, &all, &model.now(), &came.left);
+    }
     let lossy = may_lose(&came.said, case.choice);
     let calls = model.now().calls;
+    let undo = |steps| undo_with(&model, &case.plan, steps);
     check_whole(seed, &all, &model.now(), "after");
     if !lossy {
         check_kept(seed, &all, &model.now(), "after");
@@ -167,9 +213,16 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
         return calls;
     }
     let done = model.now().tree();
+    if gone && case.plan.as_of.is_some() {
+        // An administrator's yes is for the very file, and on a drive that
+        // came back each is another one.
+        undo(came.steps);
+        check_kept(seed, &all, &model.now(), "undo");
+        return calls;
+    }
     if case.items[0].to.as_deref().is_some_and(|to| to.starts_with(NAS)) {
         // What a job made where there is no Trash stays.
-        let back = undo(&model, came.steps);
+        let back = undo(came.steps);
         let stays = |why| back.left.iter().any(|left| left.why == why);
         let other = |left: &Left| !matches!(left.why, Why::NoTrash | Why::Changed);
         assert!(!back.left.iter().any(other), "{seed}: {:?}", back.left);
@@ -177,14 +230,17 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
         check_kept(seed, &all, &model.now(), "undo");
         return calls;
     }
-    let back = undo(&model, came.steps);
+    let back = undo(came.steps);
     assert_eq!(back.left, [], "{seed}: undo leaves nothing");
     let undone = model.now().tree();
     check_same(seed, &undone, &tree, "undo");
-    let again = undo(&model, back.steps);
-    // Nor does what the undo made there, since the job had found its like.
-    let stays = |left: &Left| left.why == Why::NoTrash && left.path.starts_with(NAS);
-    if !again.left.is_empty() && again.left.iter().all(stays) {
+    let again = undo(back.steps);
+    // Nor does what the undo made there, since the job had found its like,
+    // and the folders it is in.
+    let is_there =
+        |left: &Left| matches!(left.why, Why::NoTrash | Why::Changed) && left.path.starts_with(NAS);
+    let stays = again.left.iter().any(|left| left.why == Why::NoTrash);
+    if stays && again.left.iter().all(is_there) {
         return calls;
     }
     assert_eq!(again.left, [], "{seed}: redo leaves nothing");
@@ -373,11 +429,11 @@ fn what_others_change_meanwhile_is_not_lost() {
         }
         check("after");
         let calls = Model::new(model.now().clone());
-        undo(&calls, came.steps.clone());
+        undo_with(&calls, &plan, came.steps.clone());
         let undoing = (calls.now().calls - model.now().calls).max(1);
         let at = model.now().calls + 1 + rng.next() % undoing;
         model.now().trouble = Some((at, Trouble::Others(rng.next())));
-        undo(&model, came.steps);
+        undo_with(&model, &plan, came.steps);
         check("undo");
     });
 }
@@ -398,14 +454,14 @@ fn an_undo_that_is_stopped_can_be_finished() {
         let done = model.now().calls;
         let calls = {
             let twin = Model::new(model.now().clone());
-            undo(&twin, came.steps.clone());
+            undo_with(&twin, &plan, came.steps.clone());
             let calls = twin.now().calls;
             calls - done
         };
         let at = done + 1 + Rng::new(seed).next() % calls.max(1);
         let mut starter =
             Starter { says: Some((at, Word::Stop)), ..Starter::new(&model, Choice::LeaveOut) };
-        let undo_plan = super::plan(Act::Undo);
+        let undo_plan = Plan { as_of: plan.as_of, ..super::plan(Act::Undo) };
         Job::new(&model, &mut starter, &undo_plan).run(&[], came.steps);
         let stopped = Came::of(starter.said);
         let mut starter = Starter::new(&model, Choice::LeaveOut);
@@ -521,10 +577,10 @@ fn one_job() {
     let came = Came::of(starter.said);
     eprintln!("{came:#?}");
     show("after");
-    let back = undo(&model, came.steps);
+    let back = undo_with(&model, &case.plan, came.steps);
     eprintln!("{back:#?}");
     show("undone");
-    let again = undo(&model, back.steps);
+    let again = undo_with(&model, &case.plan, back.steps);
     eprintln!("{again:#?}");
     show("again");
 }

@@ -24,8 +24,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn undo(&mut self, mut steps: Vec<Step>) -> Done<()> {
         self.pace.of = steps.len() as u64;
         let done = self.undo_all(&mut steps);
-        // Those it was stopped before were taken before the others.
+        // Those it was stopped before were taken before the others, and a
+        // folder that had something else in it goes last.
         self.rest.extend(steps.into_iter().rev());
+        self.rest.extend(self.full.take().unwrap_or_default());
         self.rest.reverse();
         done
     }

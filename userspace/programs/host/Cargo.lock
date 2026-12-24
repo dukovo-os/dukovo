@@ -1609,6 +1609,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "dukui-render",
+ "file-kit",
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
