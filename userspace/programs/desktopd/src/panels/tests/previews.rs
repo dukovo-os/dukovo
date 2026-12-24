@@ -114,6 +114,18 @@ fn a_rest_of_500_ms_on_a_card_peeks_at_its_window_until_another_is_chosen() {
 }
 
 #[test]
+fn the_previews_stay_while_the_pointer_is_on_a_card() {
+    let mut stage = open_web();
+    // The way there is over what is no card, for less than 300 ms.
+    stage.app.window(0);
+    stage.app.hover(Role::Button, "Volume 60%");
+    stage.app.window(2);
+    stage.app.hover(Role::ListItem, "Projects, Web");
+    wait(&mut stage, 1000);
+    assert_eq!(stage.open(), 3);
+}
+
+#[test]
 fn another_button_changes_open_previews_at_once() {
     let mut windows = three();
     windows.push(titled(4, "notes", "Shopping"));

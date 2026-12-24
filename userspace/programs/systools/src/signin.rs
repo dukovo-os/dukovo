@@ -1162,9 +1162,9 @@ pub struct InScreen<'a> {
     pub domain: Option<u32>,
     /// Its path and its arguments.
     pub command: &'a [&'a str],
-    /// The folder it starts in, an absolute path, if one was chosen: the
-    /// person's home folder where they may not enter it.
-    pub folder: Option<&'a str>,
+    /// The folder it starts in, an absolute path: the person's home folder
+    /// where they may not enter it.
+    pub folder: &'a str,
 }
 
 /// Starts the program `runs` in `user`'s screen session. It starts as
@@ -1200,7 +1200,7 @@ pub fn start_in_screen(
         divides: true,
         login: Login::Join(number),
     };
-    let folder = folder.map(str::to_owned);
+    let folder = Some(folder.to_owned());
     launch_then(names, user, groups, &program, |_| Ok(Late { folder, ..Late::default() }))
 }
 

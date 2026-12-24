@@ -15,6 +15,7 @@ use super::super::*;
 use super::desktop_quick::{answers, power_off, refused_behind};
 use super::desktop_start::{alice_has_a_desktop, boot_untouched};
 use super::desktop_windows::CARD_AND_TABLET;
+use super::help_session::as_root;
 use super::session_prompts::terminal;
 
 /// Dukovo's root, as session-sign-in has it, and the stick.
@@ -76,17 +77,25 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     refused_behind(vm, alice, "eject HOLIDAY")?;
 
-    vm.type_text("exec 9> /volumes/HOLIDAY/open\n")?;
+    // What is on a FAT volume is root's to change and everyone's to read.
+    vm.type_text(&format!(
+        "{}; exec 9< /volumes/HOLIDAY/note; logger opened $?\n",
+        as_root("touch /volumes/HOLIDAY/note")
+    ))?;
+    vm.expect("alice: opened 0")?;
     answers(vm, "busy", "eject HOLIDAY", "no Terminal still uses HOLIDAY.")?;
     told(vm, "still", "Terminal still uses HOLIDAY")?;
-    vm.type_text("exec 9>&-\n")?;
+    vm.type_text("exec 9<&-\n")?;
     answers(vm, "out", "eject HOLIDAY", "ok HOLIDAY can be pulled out.")?;
     told(vm, "safe", "HOLIDAY can be pulled out")?;
 
     vm.monitor("device_del again")?;
     plugged(vm, case, "third")?;
-    vm.type_text("head -c 4000000 /dev/zero > /volumes/HOLIDAY/cut; logger copied\n")?;
-    vm.expect("alice: copied")?;
+    vm.type_text(&format!(
+        "{}; logger copied $?\n",
+        as_root("dd if=/devices/zero of=/volumes/HOLIDAY/cut bs=1M count=4")
+    ))?;
+    vm.expect("alice: copied 0")?;
     pulled(vm, "third")?;
     told(vm, "cut", "HOLIDAY was pulled out too soon")?;
     power_off(vm)
