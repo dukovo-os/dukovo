@@ -58,6 +58,7 @@ ansible 121
 app-data 559
 atlas-drives 260
 atlas-files 420
+atlas-phone 300
 atlas-small 240
 atlas-tour 900
 atlas-troubles 300

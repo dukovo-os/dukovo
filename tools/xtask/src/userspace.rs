@@ -161,6 +161,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/nfs", "nfs"),
     ("system/commands/nfsd", "nfsd"),
     ("system/commands/nukesh", "nukesh"),
+    ("system/commands/phone-files", "phone-files"),
     ("system/commands/screen-check", "screen-check"),
     ("system/commands/sessiond", "sessiond"),
     ("system/commands/smb", "smb"),
