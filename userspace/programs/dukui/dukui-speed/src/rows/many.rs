@@ -27,8 +27,9 @@ const THEMED: usize = 5;
 /// The counters of the ten that are minimized.
 const MINIMIZED: usize = 7;
 
-/// How long after a switch each app has drawn its window anew.
-const SWITCHED: Duration = Duration::from_millis(500);
+/// How long after a switch each app has drawn its window anew. As with
+/// [`Pace::slow`], the switches come at every moment of a refresh.
+const SWITCHED: Duration = Duration::from_millis(503);
 
 /// The switches before those that are timed.
 const FIRST_SWITCHES: u32 = 2;
