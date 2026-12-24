@@ -1,0 +1,239 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The SDK's jobs alone, on this branch, before its pull request opens.
+name: SDK trial
+
+on:
+  push:
+    branches: [claude/project-thread-h8coh2]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: 22.23.4
+
+jobs:
+  ports:
+    name: Ports
+    uses: ./.github/workflows/ports.yml
+
+  # The SDK's packages from the ports this run built, listed in an index
+  # signed with keys made here, and the developer key with which the three
+  # hosts below sign: the .dkv files are the same only when the key is. A
+  # push to main leaves these jobs out. The nightly run has them, for a
+  # change that none of the files above names, and for main's cache of
+  # dukovo's crates, from which a pull request starts.
+  sdk-packages:
+    name: SDK packages
+    needs: ports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            gcc flex gawk scdoc mandoc minisign
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      # For the ports' fallback, as in the wheels job.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      # ob as the scope job built it for this run.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: scope
+          save-if: false
+
+      - name: Restore the built ports
+        id: ports
+        uses: ./.github/actions/restore-ports
+        with:
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      - name: ./ob ports --no-python-apps
+        if: steps.ports.outputs.cache-hit != 'true'
+        timeout-minutes: 120
+        run: ./ob ports --no-python-apps
+
+      - name: ./ob sdk
+        run: ./ob sdk --local out/sdk-mirror
+
+      # The key signs nothing that anyone trusts, and is gone with the
+      # artifact. The keys of the index stay here: the hosts need only
+      # its root.
+      - name: Gather what the hosts take
+        run: |
+          mkdir -p out/sdk-ci
+          cp -r out/sdk-mirror out/sdk-ci/mirror
+          rm out/sdk-ci/mirror/keys/*.key
+          minisign -G -W -s out/sdk-ci/developer.key -p out/sdk-ci/developer.pub
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk
+          path: out/sdk-ci/
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-patched-crates
+          path: userspace/programs/patched/
+          retention-days: 1
+
+  # A developer's computer: dukovo, built for the host, and the SDK, with
+  # no source tree on the disk once dukovo is built. macOS builds the
+  # counter alone, as its minutes cost ten times Linux's. Tests of an app
+  # with a window build on Linux alone, as DukUI draws on no other host
+  # yet.
+  sdk-hosts:
+    name: SDK on ${{ matrix.name }}
+    needs: sdk-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tree
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-patched-crates
+          path: tree/userspace/programs/patched
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+          path: ${{ runner.temp }}/sdk
+
+      - name: Install the pinned Rust toolchain
+        working-directory: tree
+        run: rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/dukovo-target
+          key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
+
+      - name: Build dukovo
+        working-directory: tree
+        run: |
+          # The host lock as a path Cargo reads on every host.
+          lock="$PWD/userspace/programs/host/Cargo.lock"
+          if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
+          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml -p dukovo \
+            --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          mkdir "$RUNNER_TEMP/bin"
+          cp "$RUNNER_TEMP/dukovo-target/release/dukovo$exe" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install the library that DukUI's tests link
+        if: runner.os == 'Linux'
+        uses: ./tree/.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev
+
+      - name: Remove the source tree
+        run: rm -rf tree
+
+      - name: Set up the SDK
+        run: |
+          {
+            echo "DUKOVO_HOME=$RUNNER_TEMP/dukovo-home"
+            echo "DUKOVO_SDK_MIRROR=$RUNNER_TEMP/sdk/mirror"
+            echo "DUKOVO_SDK_ROOT=$RUNNER_TEMP/sdk/mirror/keys/root.json"
+            # One build folder for all the apps, so DukUI is built once for
+            # Dukovo and once for the tests, which take over 2 GB. dukovo
+            # does not pass CARGO_TARGET_DIR on to the tests' build.
+            echo "CARGO_BUILD_TARGET_DIR=$RUNNER_TEMP/apps-target"
+          } >> "$GITHUB_ENV"
+
+      - name: Take the developer key
+        run: dukovo key use "$RUNNER_TEMP/sdk/developer.key"
+
+      - name: The counter, packed
+        run: |
+          mkdir "$RUNNER_TEMP/apps" "$RUNNER_TEMP/dkv"
+          cd "$RUNNER_TEMP/apps"
+          dukovo new counter --from counter
+          cd counter
+          dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
+
+      - name: A new app and the samples
+        if: matrix.name != 'macOS'
+        run: |
+          cd "$RUNNER_TEMP/apps"
+          dukovo new fresh-app
+          dukovo new fresh-command --kind command
+          for sample in clock hello-http notes pictures preferences tasks wordcount; do
+            dukovo new "$sample" --from "$sample"
+          done
+          for app in *; do
+            echo "::group::$app"
+            (
+              cd "$app"
+              dukovo build
+              dukovo pack
+              # An app with a window names DukUI, and its tests draw. The
+              # mirror has no test machine, so its tests are left out: the
+              # macro of #[dukui::test(machine)] names each on_a_dukovo.
+              if [ "$RUNNER_OS" = Linux ] || ! grep -q '^dukui' Cargo.toml; then
+                dukovo test -- --skip on_a_dukovo
+              fi
+            )
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-counter-${{ matrix.name }}
+          path: ${{ runner.temp }}/dkv/counter.dkv
+          retention-days: 3
+
+  # The same sources, SDK and key pack to the same bytes on every host
+  # (ADR 1241).
+  sdk-same-bytes:
+    name: SDK packs alike
+    needs: sdk-hosts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sdk-counter-*
+          path: counters
+
+      - name: Compare the counter of the three hosts
+        run: |
+          sha256sum counters/*/counter.dkv
+          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-macOS/counter.dkv
+          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-Windows/counter.dkv
+

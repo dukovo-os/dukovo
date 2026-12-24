@@ -12,7 +12,6 @@
 
 use std::io;
 
-use dkv::develop::{id_of, is_developed};
 use dkv::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
 use dkv::sums::{self, Entry};
 use manifest::bundle::Manifest;
@@ -83,10 +82,7 @@ impl<'a> Reader<'a> {
     ) -> Result<(Installed, Option<Offered>), String> {
         let (manifest, listed) = self.manifest(source)?;
         let id = source.id.split_once('@').map_or(source.id.as_str(), |(id, _)| id);
-        // One that runs from its developer's folder has the ID of its
-        // release in the manifest there (ADR 1244).
-        let named = if is_developed(id) { id_of(&manifest.id.0) } else { manifest.id.0.clone() };
-        if named != id || manifest.version.0 != source.version {
+        if manifest.id.0 != id || manifest.version.0 != source.version {
             return Err("its manifest is of another app or version than the one installed".into());
         }
         let offers = |actions: &Actions| !actions.list.is_empty() || !actions.skills.is_empty();

@@ -70,7 +70,6 @@ pub fn init() {
                 id: next_id(),
                 device: radix_vfs::device_number(1, minor),
                 fill: crate::user::random::fill,
-                mix: radix_random::mix,
             })?;
             root.add(name, random)?;
         }

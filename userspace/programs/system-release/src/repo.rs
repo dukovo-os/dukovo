@@ -404,7 +404,6 @@ pub fn publish_with(
     out: &Path,
     signatures: Option<&[u8]>,
 ) -> Result<Published, String> {
-    release.check_source()?;
     if out.exists() {
         std::fs::remove_dir_all(out).map_err(|err| format!("{}: {err}", out.display()))?;
     }
