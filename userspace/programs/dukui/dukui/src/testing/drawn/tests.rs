@@ -19,8 +19,8 @@ use crate::style::Outline;
 use crate::testing::{Modifiers, TestApp};
 use crate::widget::Length;
 use crate::{
-    Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Mark, Part, Text,
-    button, canvas, col, row, stack, text,
+    Attributes, CommandState, Commands, Component, Cx, Element, InfoKind, IntoElement, Mark, Part,
+    Text, button, canvas, col, info_bar, row, stack, text,
 };
 
 const WHITE: Color = Color::rgb8(255, 255, 255);
@@ -271,10 +271,25 @@ fn words_that_are_trimmed_are_cut() {
     assert_eq!(broken(|| col![label(LONG).width(Length::Fixed(120.0))].into_element()), []);
 }
 
+/// What asks for all the room there is leaves the words above it less than
+/// they need.
+#[test]
+fn words_that_go_past_the_edge_of_their_own_element_are_found() {
+    fn squeezed(rest: Length) -> Element<Press> {
+        let blank = canvas(|_, _| {}).height(rest);
+        col![info_bar(InfoKind::Info, Text::verbatim(LONG)), blank]
+    }
+    let found = the_one(broken(|| squeezed(Length::Fixed(2000.0))), "cut-words");
+    assert!(found.what.contains(" pixels past the edge of its own element"), "{}", found.what);
+    assert_eq!(broken(|| squeezed(Length::Fill)), []);
+}
+
 #[test]
 fn words_whose_tooltip_has_them_whole_are_not_cut() {
     let told = || col![on_a_short_line().tooltip(Text::verbatim(LONG))].into_element();
     assert_eq!(broken(told), []);
+    // Who hears the words is not told them twice.
+    assert_eq!(TestApp::showing(Page(told)).find(Role::Label, LONG).description(), "");
     // A tooltip that says something else does not tell the rest.
     let other = || col![on_a_short_line().tooltip(Text::verbatim("A song"))].into_element();
     the_one(broken(other), "cut-words");

@@ -112,7 +112,7 @@ fn read(
 /// Whether braces before `next` are a number in a type, as in `Few<{ N + 1
 /// }>`, and no body. What is before them does not tell: a `where` often ends
 /// in a comma.
-fn is_in_a_type(next: Option<&TokenTree>) -> bool {
+pub(super) fn is_in_a_type(next: Option<&TokenTree>) -> bool {
     matches!(next, Some(TokenTree::Punct(sign)) if matches!(sign.as_char(), '>' | ','))
 }
 

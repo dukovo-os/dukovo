@@ -42,6 +42,7 @@ mod allowed;
 mod licenses;
 mod previews;
 mod takes;
+mod unrecorded;
 mod weight;
 
 pub use previews::{CLOCK, Looked};
@@ -601,7 +602,10 @@ pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
 /// If something of the SDK cannot be had, or a program cannot be run.
 pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Result<Looked> {
     let Some(project) = &read.project else { return Ok(Looked::default()) };
-    let mut looked = previews::look(env, project, ready, timed)?;
+    let sources = sources(&project.folder)?;
+    let unrecorded = unrecorded::look(&sources);
+    let mut looked = previews::look(env, project, ready, sources, timed)?;
+    looked.findings.extend(unrecorded);
     looked.findings.extend(licenses::look(read, ready)?);
     cut(&mut looked.findings);
     Ok(looked)

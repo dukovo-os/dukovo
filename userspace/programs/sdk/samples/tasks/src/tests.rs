@@ -50,3 +50,22 @@ fn an_empty_title_adds_nothing_and_a_long_one_is_cut() {
     assert_eq!(app.stored::<Tasks>().tasks[0].title.len(), MOST_TITLE);
     assert_eq!(tidy("  a\tb\n "), "ab");
 }
+
+#[test]
+fn a_recording_brings_the_table_back_as_it_was_sorted() {
+    let mut app = TestApp::new(tasks());
+    add(&mut app, "Water the plants");
+    add(&mut app, "Call the bakery");
+    app.click(Role::ColumnHeader, "Task");
+    app.click(Role::Row, "Water the plants");
+    app.click(Role::Button, "Delete");
+    app.press("Ctrl+Z");
+    let recording = app.recording();
+    drop(app);
+    let mut app = TestApp::new(tasks());
+    let played = app.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    app.expect(Role::Row, "Water the plants");
+    app.expect(Role::Row, "Call the bakery");
+    assert_eq!(app.stored::<Tasks>().last, 2);
+}

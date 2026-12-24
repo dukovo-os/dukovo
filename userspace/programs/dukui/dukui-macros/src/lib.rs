@@ -163,9 +163,9 @@ pub fn preview(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 ///
 /// On a function with `#[dukui::preview]` it is also for what is wrong with
-/// the whole window: `refused` and `restless`. It changes nothing in the
-/// app, and several rules take a line each. `dukovo check` says when a line
-/// lets nothing through any more.
+/// the whole window: `refused` and `restless`. `unrecorded` is for what the
+/// function calls. It changes nothing in the app, and several rules take a
+/// line each. `dukovo check` says when a line lets nothing through any more.
 #[proc_macro_attribute]
 pub fn allow(attr: TokenStream, item: TokenStream) -> TokenStream {
     finish(allow::expand(attr.into(), item.into()))

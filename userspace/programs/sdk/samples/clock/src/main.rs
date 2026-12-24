@@ -5,6 +5,8 @@
 
 mod face;
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::format::DurationStyle;
