@@ -5,7 +5,7 @@
 //! step of it, to go on from there (design 8.4).
 //!
 //! It opens in a window of this computer's, where DukUI's own feature for
-//! that ([`WINDOW`]) stands in for Dukovo. On a Dukovo, and with `--on` or
+//! that ([`kit::WINDOW`]) stands in for Dukovo. On a Dukovo, and with `--on` or
 //! `--machine`, it runs from its bundle's folder as with `dukovo run`, which
 //! holds the recording then.
 
@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Instant;
 
 use app_build::bundle::{Bundle, Kind};
-use app_build::{Context, Error, Result};
+use app_build::{Context, Error, Result, kit};
 use app_watch::previews;
 use serde_json::json;
 
@@ -31,9 +31,6 @@ use crate::run::{self, Begins};
 use crate::say::{self, Say};
 use crate::work;
 
-/// The feature of DukUI's that has an app open its windows on a computer
-/// that is no Dukovo.
-const WINDOW: &str = "dukui/window";
 /// How many lines of the app's wait to be shown.
 const LINES: usize = 64;
 
@@ -66,7 +63,7 @@ fn replay(env: &Env, given: &Given) -> Result<()> {
     let ready = work::ready(env)?;
     let resources = Some(ready.kit.resources()?);
     let began = Instant::now();
-    let path = ready.cargo().host_program(WINDOW)?;
+    let path = ready.cargo().host_program(kit::WINDOW)?;
     let took = began.elapsed().as_secs_f32();
     env.say.done("built", &format!("{} in {took:.1} s", ready.package.name));
     let project = ready.package.manifest.parent().unwrap_or(&ready.package.workspace);

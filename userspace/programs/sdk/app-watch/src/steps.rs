@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
 use app_build::cargo::{Cargo, Crates, Package, Profile};
-use app_build::{Context, Error, Result};
+use app_build::{Context, Error, Result, kit};
 use serde_json::Value;
 
 use crate::files::Followed;
@@ -83,12 +83,12 @@ impl Commands for Sdk {
             Wanted::Previews => {
                 let mut cmd = self.cargo().host_with("test", Profile::Watch);
                 cmd.args(library.then_some("--lib"));
-                cmd.args(["--bins", "--no-run", "--features", PREVIEW]);
+                cmd.args(["--bins", "--no-run", "--features", kit::PREVIEW]);
                 cmd
             }
             Wanted::Program => {
                 let mut cmd = self.cargo().host_with("build", Profile::Watch);
-                cmd.args(["--bin", program, "--features", PREVIEW]);
+                cmd.args(["--bin", program, "--features", kit::PREVIEW]);
                 cmd
             }
             Wanted::ForDukovo => {
@@ -105,10 +105,6 @@ impl Commands for Sdk {
         self.what == Wanted::Previews
     }
 }
-
-/// The feature of DukUI's that has an app's programs show themselves on the
-/// developer's own computer.
-const PREVIEW: &str = "dukui/preview";
 
 /// A build that ended well.
 #[derive(Debug, Default)]
