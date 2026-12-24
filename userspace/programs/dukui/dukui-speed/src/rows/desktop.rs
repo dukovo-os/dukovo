@@ -61,8 +61,11 @@ const STARTS: usize = 5;
 /// the desktop's.
 const STARTS_APART: Duration = Duration::from_secs(21);
 
-/// When the desktop starts in a minute, for a count.
+/// When the desktop starts, for a count: this far into ten minutes. Its
+/// clock then goes through the same digits, of which each costs to draw what
+/// it costs.
 const STARTS_AT: Duration = Duration::from_secs(2);
+const DIGITS: Duration = Duration::from_mins(10);
 
 /// The new titles of a window.
 const TITLES: u32 = 50;
@@ -85,6 +88,8 @@ const APART: Duration = Duration::from_millis(10);
 
 /// The least the desktop takes to draw a panel.
 const DRAWN: Duration = Duration::from_millis(1);
+
+const MINUTE: Duration = Duration::from_mins(1);
 
 /// When in a minute the row `previews` begins to measure. What the desktop
 /// does once a minute, by the clock or by its own start at [`STARTS_AT`], is
@@ -154,12 +159,12 @@ pub(super) const ROWS: &[Row] = &[
     },
 ];
 
-/// Starts the desktop. For a count it starts at the same second of a minute
-/// whichever rows came before: what it does each minute then falls on the
-/// same steps.
+/// Starts the desktop. For a count it starts at the same moment of ten
+/// minutes whichever rows came before: what it does each minute is then the
+/// same, and falls on the same steps.
 fn begin(stage: &mut Stage) -> Result<(), String> {
     if stage.way() == Way::Counted {
-        wait_for_second(STARTS_AT);
+        wait_until(STARTS_AT, DIGITS);
     }
     stage.start_shell()
 }
@@ -306,7 +311,7 @@ fn alt_tab(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
 }
 
 fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    wait_for_second(STARTS_AT);
+    wait_until(STARTS_AT, MINUTE);
     stage.start_shell()?;
     wait_at_rest(stage)?;
     let mut window = stage.open(MOVES, &[])?;
@@ -319,7 +324,7 @@ fn previews(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Stri
     let button = second_button(stage, window)?;
     stage.put_pointer_away()?;
     std::thread::sleep(SETTLE);
-    wait_for_second(MEASURED_AT);
+    wait_until(MEASURED_AT, MINUTE);
     let without = rest(stage, SPAN)?;
     stage.screen_frames()?;
     // It rests there, and the desktop, which has nothing else to do, draws
@@ -356,12 +361,13 @@ fn second_button(stage: &mut Stage, window: u32) -> Result<Place, String> {
     Ok(Place { x: area.corner.x + buttons.center(1), y })
 }
 
-/// Waits until the clock is `second` into a minute.
-fn wait_for_second(second: Duration) {
-    let minute = Duration::from_mins(1).as_nanos();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % minute;
-    // It is less than a minute.
-    std::thread::sleep(Duration::from_nanos(((second.as_nanos() + minute - now) % minute) as u64));
+/// Waits until the clock is `at` into a time that comes again `every` so
+/// often, counted from midnight.
+fn wait_until(at: Duration, every: Duration) {
+    let every = every.as_nanos();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % every;
+    // It is less than `every`.
+    std::thread::sleep(Duration::from_nanos(((at.as_nanos() + every - now) % every) as u64));
 }
 
 fn search(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
