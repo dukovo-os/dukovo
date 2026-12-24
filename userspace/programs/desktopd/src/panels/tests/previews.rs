@@ -126,6 +126,20 @@ fn the_previews_stay_while_the_pointer_is_on_a_card() {
 }
 
 #[test]
+fn the_menu_of_a_button_opens_with_no_previews_over_it() {
+    for waited in [100, 1000] {
+        let mut stage = desktop_with(three());
+        stage.app.hover(Role::Button, WEB);
+        wait(&mut stage, waited);
+        stage.app.window(0);
+        stage.app.right_click(Role::Button, WEB);
+        wait(&mut stage, 1000);
+        assert_eq!(stage.open(), 2, "after {waited} ms");
+        stage.app.expect(Role::MenuItem, "Close all 3 windows");
+    }
+}
+
+#[test]
 fn another_button_changes_open_previews_at_once() {
     let mut windows = three();
     windows.push(titled(4, "notes", "Shopping"));
@@ -200,7 +214,9 @@ fn grouped() -> Vec<ShellWindow> {
     windows.truncate(2);
     windows.push(titled(4, "notes", "Shopping"));
     windows[0].group = 7;
+    windows[0].place = (0, 0, 850, 720);
     windows[2].group = 7;
+    windows[2].place = (850, 0, 430, 720);
     windows
 }
 
@@ -208,8 +224,17 @@ fn grouped() -> Vec<ShellWindow> {
 fn a_layout_group_has_a_card_that_brings_all_of_it_back() {
     let mut stage = desktop_with(grouped());
     rest_on(&mut stage, "Web, 2 windows");
-    stage.app.click(Role::ListItem, "Group of 2 windows");
+    stage.app.click(Role::ListItem, "Web and Notes, group of 2 windows");
     assert!(matches!(stage.asked()[..], [ShellRequest::ShowGroup(7)]));
+}
+
+#[test]
+fn a_layout_groups_close_button_closes_all_its_windows() {
+    let mut stage = desktop_with(grouped());
+    rest_on(&mut stage, "Web, 2 windows");
+    stage.app.hover(Role::ListItem, "Web and Notes, group of 2 windows");
+    stage.app.click(Role::Button, "Close both windows");
+    assert!(matches!(stage.asked()[..], [ShellRequest::Close(1), ShellRequest::Close(4)]));
 }
 
 #[test]
@@ -298,6 +323,9 @@ fn more_than_twelve_windows_are_a_list_of_titles() {
 
 #[test]
 fn a_group_has_a_card_with_all_its_windows() {
-    let open = |stage: &mut Stage| rest_on(stage, "Web, 2 windows");
+    let open = |stage: &mut Stage| {
+        rest_on(stage, "Web, 2 windows");
+        stage.app.hover(Role::ListItem, "Web and Notes, group of 2 windows");
+    };
     pictures("previews-group", || desktop_with(grouped()), open);
 }

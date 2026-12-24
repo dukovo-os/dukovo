@@ -178,8 +178,9 @@ impl WindowHost {
         (chain, at): (&[Vec<usize>], Point),
         offered: &Offered,
     ) -> Option<Over> {
-        let Target { path, dragging, takes, moved } = self.target_of(view, chain, offered)?;
-        let (over, between) = self.pointed_at(&path, at)?;
+        let target = self.target_of(view, chain, offered)?;
+        let (over, between) = self.pointed_at(&target, at)?;
+        let Target { path, dragging, takes, moved } = target;
         // Rows of the target's own list are offered to it only where they
         // go onto a row; between its rows they are put in another order.
         let onto = over.named != path;
@@ -239,18 +240,20 @@ impl WindowHost {
         })
     }
 
-    /// The place at `at` of the target at `path`, with no operation yet,
-    /// and for a place on a row the one between rows nearest to it, with
-    /// its highlight.
-    fn pointed_at(&self, path: &[usize], at: Point) -> Option<(Over, Option<Between>)> {
+    /// The place at `at` of `target`, with no operation yet, and for a
+    /// place on a row the one between rows nearest to it, with its
+    /// highlight.
+    fn pointed_at(&self, target: &Target, at: Point) -> Option<(Over, Option<Between>)> {
+        let path = &target.path[..];
         let point = self.tree.local_point(path, at)?;
+        let whole = (!target.dragging.unmarked).then(|| self.tree.window_place(path));
         let mut over = Over {
             path: path.to_vec(),
             named: path.to_vec(),
             place: PlaceAny::default(),
             point,
             operation: None,
-            highlight: self.tree.window_place(path),
+            highlight: whole.flatten(),
             spring: None,
             own: false,
         };

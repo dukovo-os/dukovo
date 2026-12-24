@@ -22,7 +22,7 @@ use dukui::{Commands, Element, IntoElement, Text};
 use window_protocols::shell::Progress;
 
 use super::held::SWIPE;
-use super::on_button::{badge, bar};
+use super::on_button::{badge, progress, starting};
 use super::{black, shine, white};
 
 /// The Super button's ball, across.
@@ -127,6 +127,8 @@ pub struct Plate<C> {
     arrows: Option<C>,
     /// What a drag upward sends.
     lifts: Option<C>,
+    /// What the button that opens its menu sends as it goes down.
+    menus: Option<C>,
     /// Where it says whether it is read from right to left.
     mirrored: Option<Mirrored>,
 }
@@ -159,6 +161,7 @@ pub fn mark<C: Commands>(face: Face, name: Text) -> Plate<C> {
         rests: None,
         arrows: None,
         lifts: None,
+        menus: None,
         mirrored: None,
     }
 }
@@ -254,6 +257,13 @@ impl<C: Commands> Plate<C> {
         Plate { lifts: Some(command), ..self }
     }
 
+    /// Sends `command` as the button that opens the menu around it goes
+    /// down, for what else shows over it and is to make room.
+    #[must_use]
+    pub fn menus(self, command: C) -> Plate<C> {
+        Plate { menus: Some(command), ..self }
+    }
+
     /// Says in `mirrored` whether it is read from right to left, which the
     /// panel over it needs to lie where it does.
     #[must_use]
@@ -320,6 +330,12 @@ impl<C: Commands> Pressed<C> {
         };
         if !pressed {
             // Its menu, or nothing.
+            if button == Some(PointerButton::Secondary)
+                && pointer.phase() == PointerPhase::Down
+                && let Some(command) = self.plate.menus.clone()
+            {
+                cx.send(command);
+            }
             return Handled::No;
         }
         let at = pointer.position();
@@ -471,9 +487,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             cx.paint_child_of_item(child, selected, painter);
         }
         painter.transform(Transform::scale(point), |painter| {
-            if let Face::App(AppFace { progress: Some(progress), phase, .. }) = face {
-                bar(cx, painter, bounds, progress, phase, right_to_left);
-            }
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);
             match face {
                 Face::App(AppFace { active: true, .. }) => ember(cx, painter, bounds),
@@ -605,12 +618,7 @@ fn app(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace
         for behind in 1..face.edges {
             stacked(painter, bounds, behind, color);
         }
-        if let Some(filled) = face.filled {
-            let height = 3.0;
-            let done = Point::new(bounds.left() + 3.0, bounds.bottom() - height - 3.0);
-            let width = (bounds.width() - 6.0) * f64::from(filled.clamp(0.0, 1.0));
-            painter.fill(&Rect::new(done, Size::new(width, height)), color);
-        }
+        fills(cx, painter, bounds, face);
         return;
     }
     let shape = RoundedRect::new(bounds, CORNER);
@@ -634,19 +642,24 @@ fn app(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace
         painter.stroke(&RoundedRect::new(bounds.inset(0.5), CORNER - 0.5), edge, &line);
     }
     painter.clip(&shape, |painter| {
-        if let Some(filled) = face.filled {
-            let width = bounds.width() * f64::from(filled.clamp(0.0, 1.0));
-            let done = Rect::new(bounds.origin, Size::new(width, bounds.height()));
-            let from = Color::rgb8(120, 235, 120).with_alpha(0.55);
-            let to = Color::rgb8(40, 170, 50).with_alpha(0.45);
-            painter.fill(&done, super::down(&done, [(0.0, from), (1.0, to)]));
-        }
+        fills(cx, painter, bounds, face);
         if hovered {
             let under = Point::new(bounds.center().x, bounds.bottom());
             let glow = [(0.0, face.glow.with_alpha(0.8)), (0.75, face.glow.with_alpha(0.0))];
             painter.fill(&bounds, Gradient::radial(under, bounds.width() * 0.7, glow));
         }
     });
+}
+
+/// How far the app of the button at `bounds` has started, and how far
+/// something of its windows is.
+fn fills(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace) {
+    if let Some(share) = face.filled {
+        starting(cx, painter, bounds, share);
+    }
+    if let Some(of) = face.progress {
+        progress(cx, painter, bounds, of, face.phase);
+    }
 }
 
 /// The edge of the window number `behind` behind the button at `bounds`, at

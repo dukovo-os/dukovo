@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dukui_render::tiles::{CallingThread, Pixels, Renderer};
 
@@ -305,6 +306,59 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     app.click(Role::RadioMenuItem, "Date");
     assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
+}
+
+/// How long the pointer is on an item in these tests: a little more than
+/// its submenu takes to open.
+const RESTS: Duration = Duration::from_millis(300);
+
+#[test]
+fn a_submenu_opens_under_a_pointer_that_stays_and_closes_when_it_stays_on_another() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.expect_none(Role::RadioMenuItem, "Title");
+    app.advance(RESTS);
+    app.expect(Role::RadioMenuItem, "Title");
+    // Another submenu takes its place, and an item with none ends it.
+    app.hover(Role::MenuItem, "Move To");
+    app.expect(Role::RadioMenuItem, "Title");
+    app.advance(RESTS);
+    app.expect_none(Role::RadioMenuItem, "Title");
+    assert_eq!(app.surfaces().len(), 2, "the folders show");
+    app.hover(Role::MenuItem, "Empty Trash");
+    app.advance(RESTS);
+    assert_eq!(app.surfaces().len(), 1);
+    assert_eq!(ran(), vec![], "pointing runs nothing");
+}
+
+#[test]
+fn a_submenu_stays_while_the_pointer_crosses_another_item_on_its_way_into_it() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.advance(RESTS);
+    app.hover(Role::MenuItem, "Move To");
+    app.advance(RESTS / 4);
+    app.hover(Role::RadioMenuItem, "Title");
+    app.advance(RESTS * 4);
+    app.expect(Role::RadioMenuItem, "Title");
+}
+
+#[test]
+fn a_submenu_that_a_key_closed_or_opened_goes_by_the_pointer_only_once_it_moves_elsewhere() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.hover(Role::MenuItem, "Sort By");
+    app.advance(RESTS);
+    app.press("Left");
+    app.advance(RESTS * 4);
+    app.expect_none(Role::RadioMenuItem, "Title");
+    // The pointer lies on Sort By while the keys open Move To.
+    app.press("Down");
+    app.press("Right");
+    app.advance(RESTS * 4);
+    assert_eq!(app.surfaces().len(), 2, "the folders show");
 }
 
 /// Two items of a choice of their own, and a submenu with an icon.
@@ -630,7 +684,7 @@ fn an_entry_that_repeats_a_standard_item_of_its_menu_is_shown_once() {
 fn a_split_buttons_command_shows_its_tooltip_on_the_rest() {
     let mut app = app();
     app.hover(Role::PopupButton, "Share");
-    app.advance(std::time::Duration::from_millis(600));
+    app.advance(Duration::from_millis(600));
     app.expect(Role::Label, "Share the note with the team");
 }
 
