@@ -295,7 +295,9 @@ impl Atlas {
     /// Opens the sheet for the names of `chosen`, in the folder in use.
     pub(crate) fn rename_several(&mut self, chosen: &[Arc<Item>], cx: &mut Cx<Atlas>) {
         let pane = self.used();
-        let Some(folder) = pane.path().map(str::to_owned) else { return };
+        // Files that were found in several folders have no names in common.
+        let first = chosen.first().and_then(|item| pane.own().folder_of(item));
+        let Some(folder) = first.map(str::to_owned) else { return };
         let drive = self.common.get().names_at(&folder);
         let listed = pane.keys().iter().map(ToString::to_string).collect();
         let sheet = RenameMany::new(chosen).of_folder(&folder, listed, drive);

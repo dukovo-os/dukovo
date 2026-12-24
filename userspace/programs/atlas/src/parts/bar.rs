@@ -29,13 +29,15 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, details_fit: bool) -> Element<A
     let about = About::Chosen;
     let places = sidebar_is_away.then(|| places(atlas).icon("sidebar-pane").icon_only());
     let lines: Vec<_> = around.bar().iter().map(|part| entry(&in_words(part), &about)).collect();
-    let pictures = matches!(pane.place(), Where::Folder(_)).then_some(PICTURES);
+    let has_files = matches!(pane.place(), Where::Folder(_) | Where::Search(_));
+    let pictures = has_files.then_some(PICTURES);
     let pictures = pictures
         .into_iter()
         .flatten()
         .map(|does| entry(&Part::Line(around.line(does)), &about).icon_only());
     let pictures: Vec<_> = pictures.collect();
-    let details = details_fit.then(|| {
+    // What is said of a search stands where the details would.
+    let details = (details_fit && pane.search().is_none()).then(|| {
         let line = Line { icon: Some("details-pane"), ..around.line(Does::Details) };
         entry(&Part::Line(line), &about).icon_only()
     });

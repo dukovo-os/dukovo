@@ -25,6 +25,10 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.looked-for]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
 [internal.drives]
 args = [{ name = "value", type = "native" }]
 value = "value"

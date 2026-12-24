@@ -33,11 +33,11 @@ fn a_link_opens_the_window_that_it_is_for() {
     let properties = link("properties", "documents/plan.txt");
     let rename = link("rename", "documents/letters/anna.txt");
     let mut app = opened(&home, &["atlas://computer", &properties, &rename]);
-    assert_eq!(titles(&mut app), ["This computer", "Properties of plan.txt", "letters"]);
+    assert_eq!(titles(&mut app), ["Computer", "Properties of plan.txt", "letters"]);
     // What is to be done is begun, with the file chosen.
-    let row = app.window(3).find(Role::Row, "anna.txt");
-    assert!(row.is_selected());
-    app.window(3).expect(Role::TextField, "Name");
+    app.window(3);
+    assert!(app.find(Role::Row, "anna.txt").is_selected());
+    app.expect(Role::TextField, "Rename");
 }
 
 #[test]

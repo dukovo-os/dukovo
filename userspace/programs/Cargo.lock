@@ -395,6 +395,7 @@ dependencies = [
  "file-kit",
  "file-types",
  "file-work",
+ "finding",
  "launchers",
  "libc",
  "manifest",

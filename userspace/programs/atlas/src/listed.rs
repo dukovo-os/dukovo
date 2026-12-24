@@ -18,6 +18,7 @@ use file_kit::list::{Folder, Heard, Item, News, Only, Phase};
 use file_kit::names::Name;
 use file_kit::order::Order;
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::views::View;
 
 use crate::pane::With;
@@ -73,6 +74,9 @@ impl Listed {
                 Some(Folder::as_administrator(path, common.docd().clone(), setup))
             }
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
+            Where::Search(search) => {
+                Some(Folder::search(common.finder().clone(), Arc::clone(search), setup))
+            }
             Where::Computer => {
                 // The free room is what is looked at here.
                 common.drives().ask_room();
@@ -97,6 +101,16 @@ impl Listed {
     #[must_use]
     pub fn path(&self) -> Option<&str> {
         path(&self.place)
+    }
+
+    /// The path of the folder that `item`, a row of it, is in: of a search
+    /// each may be in another.
+    #[must_use]
+    pub fn folder_of<'a>(&'a self, item: &'a Item) -> Option<&'a str> {
+        match (&self.place, &item.found) {
+            (Where::Search(_), Some(_)) => file_work::split(&item.key).map(|(folder, _)| folder),
+            _ => self.path(),
+        }
     }
 
     /// The rows, while they are read or followed.
@@ -182,8 +196,22 @@ impl Listed {
         true
     }
 
-    /// Shows hidden files, or does not.
+    /// Looks for `search`, where it looked for something else, with the best
+    /// that fits at the top.
+    pub fn look_for(&mut self, search: Arc<Search>, cx: &mut Cx<Atlas>) {
+        self.place = Where::Search(Arc::clone(&search));
+        if let Some(rows) = &mut self.rows {
+            rows.look_for(search);
+            cx.scroll_to(self.id, Edge::Top);
+        }
+    }
+
+    /// Shows hidden files, or does not. A search says itself whether it
+    /// finds them.
     pub fn show_hidden(&mut self, show: bool, cx: &mut Cx<Atlas>) {
+        if matches!(self.place, Where::Search(_)) {
+            return;
+        }
         let Some(rows) = &mut self.rows else { return };
         for key in rows.show_hidden(show, cx).gone {
             self.chosen.remove(&key);
@@ -204,6 +232,6 @@ impl Listed {
 pub fn path(place: &Where) -> Option<&str> {
     match place {
         Where::Folder(path) | Where::Administrator(path) => Some(path),
-        Where::Computer | Where::Trash => None,
+        Where::Computer | Where::Trash | Where::Search(_) => None,
     }
 }

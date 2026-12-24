@@ -162,6 +162,7 @@ pub fn written(place: &Where, words: impl Fn(&Text) -> String) -> String {
         Where::Folder(path) | Where::Administrator(path) => path.clone(),
         Where::Computer => words(&places::computer()),
         Where::Trash => words(&places::trash()),
+        Where::Search(search) => search.folder.clone(),
     }
 }
 

@@ -58,7 +58,11 @@ impl WorkWindow {
 fn bar_of(row: &Row) -> Option<(f64, bool)> {
     let held = match row.state {
         State::Ended(_) | State::CutOff => return None,
-        State::Paused | State::Held { .. } | State::Before(_) | State::Clashes(_) => true,
+        State::Paused
+        | State::Held { .. }
+        | State::Before(_)
+        | State::Clashes(_)
+        | State::Locked { .. } => true,
         State::Waiting | State::Running | State::Stopping | State::Asking => false,
     };
     Some((f64::from(work::jobs::progress(row).unwrap_or(0.0)), held))
@@ -110,7 +114,7 @@ fn buttons(row: &Row, left: &LeftOut) -> impl Iterator<Item = WorkCommand> {
             both(go(t!("atlas-work-try-now")))
         }
         State::Held { .. } => both(go(t!("atlas-work-go"))),
-        State::Asking => [Some(stop.clone()), None, None],
+        State::Asking | State::Locked { .. } => [Some(stop.clone()), None, None],
         State::Stopping => [None, None, None],
         State::Ended(_) => {
             let again = (row.left > 0).then_some(WorkCommand::TryAgain(job, false));

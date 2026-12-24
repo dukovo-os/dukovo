@@ -56,7 +56,8 @@ Each is one JSON object, which has no comments:
     "battery": true,
     "add": ["/shared/plans"],
     "skip": ["/users/ada/documents/old"],
-    "remember": false
+    "remember": false,
+    "kept": [{ "name": "Big videos", "looks_for": "kind:video size:>1gb" }]
   }
 }
 ```
@@ -187,6 +188,13 @@ is said there.
 *search.remember*
 	Whether Atlas offers what was looked for before. *false* as built, and
 	then it keeps none of it.
+
+*search.kept*
+	The searches that stand among the favorites of Atlas: a list of objects,
+	each with its *name*, what it *looks_for* as it can be typed (see
+	*search*(1)), and *in*, the whole path of the folder it looks in, without
+	which it looks everywhere. With *names_alone* *true* it does not look
+	inside files, and with *hidden* *true* it looks at hidden ones, too.
 
 Each list has 256 entries at the most.
 

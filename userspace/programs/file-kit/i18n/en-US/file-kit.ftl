@@ -43,6 +43,7 @@ file-kit-line-forward = Forward
 file-kit-line-up = The folder above
 file-kit-line-home = Home
 file-kit-line-edit-path = Edit the path
+file-kit-line-search = Search
 file-kit-line-open = Open
 file-kit-line-open-with = Open with
 file-kit-line-open-with-other = Choose another app...
@@ -56,6 +57,7 @@ file-kit-line-open-beside = Open on the other side
 file-kit-line-open-its-folder = Open its folder
 # The same on the desktop, whose files Atlas has too.
 file-kit-line-show = Show in Atlas
+file-kit-line-show-in-its-folder = Show in its folder
 file-kit-line-open-in-terminal = Open in Terminal
 file-kit-line-run = Run…
 file-kit-line-look-inside = Look inside
@@ -173,6 +175,8 @@ file-kit-cannot-empty = The Trash is empty
 file-kit-cannot-paste = Nothing was cut or copied
 file-kit-cannot-paste-link = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
+file-kit-cannot-with-several = Choose one file alone
+file-kit-cannot-in-several-folders = These are in several folders. Choose those of one
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
 
@@ -705,6 +709,11 @@ file-kit-paste-not-kept = This could not be pasted: { $why }
 ## Search. What can be typed as well, such as kind:picture, is not
 ## translated.
 
+# The name of a window or a tab: what is looked for, and in which folder.
+file-kit-search-title = { $typed }, in { $place }
+file-kit-search-title-everywhere = { $typed }, everywhere
+file-kit-search-in = Search in { $place }
+file-kit-search-in-everything = Search everywhere
 file-kit-search-this-folder = This folder
 file-kit-search-home = Home
 file-kit-search-everywhere = Everywhere
@@ -725,14 +734,14 @@ file-kit-search-begins = Looking…
 # A folder or a drive that is in no index, and how many files were looked at.
 file-kit-search-looking = Looking through { $place }, { $seen } so far
 file-kit-search-nothing = Nothing found
-file-kit-search-found = { $found } found in { $took } ms
-file-kit-search-found-seconds = { $found } found in { NUMBER($took, maximumFractionDigits: 1) } s
-file-kit-search-first = The first { $listed } of { $found }. More words find fewer
-file-kit-search-stopped = Stopped. { $found } found so far
-file-kit-search-half = The names of your files are still being collected, so this may not be all
+file-kit-search-found = { $found } found in { $took } ms.
+file-kit-search-found-seconds = { $found } found in { NUMBER($took, maximumFractionDigits: 1) } s.
+file-kit-search-first = The first { $listed } of { $found }. More words find fewer.
+file-kit-search-stopped = Stopped. { $found } found so far.
+file-kit-search-half = The names of your files are still being collected, so this may not be all.
 file-kit-search-unread = { $count ->
-    [one] { $count } file is not read yet and was looked at by name alone
-   *[other] { $count } files are not read yet and were looked at by name alone
+    [one] { $count } file is not read yet and was looked at by name alone.
+   *[other] { $count } files are not read yet and were looked at by name alone.
 }
 
 ## Files and folders as they were.

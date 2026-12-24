@@ -22,9 +22,11 @@ use finding::question::{Field, Kind, Question};
 use finding::sizes::Sizes;
 use finding::walk::is_far;
 use finding::when::{Date as Named, When};
+use settings_file::files::Kept;
 
 use crate::names::{self, Units};
 use crate::order::{Band, Group};
+use crate::places::{Places, Where};
 
 /// The kinds that the button for them offers.
 pub const KINDS: [Class; 8] = [
@@ -61,7 +63,14 @@ impl Finder {
     /// The findd of the person with the number `uid`, whose home is `home`.
     #[must_use]
     pub fn of(uid: u32, home: impl Into<String>) -> Finder {
-        Finder { socket: finding::client::socket(uid), home: home.into() }
+        Finder::at(finding::client::socket(uid), home)
+    }
+
+    /// The one that answers at `socket`, for the person whose home is
+    /// `home`.
+    #[must_use]
+    pub fn at(socket: impl Into<PathBuf>, home: impl Into<String>) -> Finder {
+        Finder { socket: socket.into(), home: home.into() }
     }
 }
 
@@ -131,6 +140,64 @@ impl Search {
         }
     }
 
+    /// The search that begins at `at`: in the whole home if that is where the
+    /// person is, everywhere from a place that is no folder, and else in the
+    /// folder alone.
+    #[must_use]
+    pub fn begun_at(at: &Where, places: &Places) -> Search {
+        let home = places.home();
+        match at {
+            Where::Search(search) => Search::clone(search),
+            Where::Folder(path) | Where::Administrator(path) => {
+                let within = if path == home { Within::Home } else { Within::Folder };
+                Search { within, ..Search::from(path) }
+            }
+            Where::Computer | Where::Trash => {
+                Search { within: Within::Everywhere, ..Search::from(home) }
+            }
+        }
+    }
+
+    /// The search that is kept as `kept`.
+    #[must_use]
+    pub fn of_kept(kept: &Kept, home: &str) -> Search {
+        let within = match kept.folder.as_deref() {
+            None => Within::Everywhere,
+            Some(folder) if folder == home => Within::Home,
+            Some(_) => Within::Folder,
+        };
+        Search {
+            typed: kept.looks_for.clone(),
+            within,
+            inside: !kept.names_alone,
+            hidden: kept.hidden,
+            ..Search::from(kept.folder.as_deref().unwrap_or(home))
+        }
+    }
+
+    /// The search as it is kept with the name `name`. What the buttons say
+    /// is written as it can be typed.
+    #[must_use]
+    pub fn kept(&self, name: impl Into<String>, home: &str) -> Kept {
+        Kept {
+            name: name.into(),
+            looks_for: self.question().to_string(),
+            folder: match self.within {
+                Within::Folder => Some(self.folder.clone()),
+                Within::Home => Some(home.to_owned()),
+                Within::Everywhere => None,
+            },
+            names_alone: !self.inside,
+            hidden: self.hidden,
+        }
+    }
+
+    /// Whether it looks for anything.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.question().is_empty()
+    }
+
     /// What is asked for: what is typed, and what the buttons say beside.
     #[must_use]
     pub fn question(&self) -> Question {
@@ -159,6 +226,35 @@ impl Search {
     pub fn set_size(&mut self, size: Option<Band>) {
         self.typed = Question::typed_without(&self.typed, Field::Size);
         self.size = size.map(sizes);
+    }
+
+    /// What it is called: "tax, in Documents".
+    #[must_use]
+    pub fn title(&self, places: &Places) -> Text {
+        let typed = self.typed.trim();
+        match self.place(places) {
+            _ if typed.is_empty() => self.address(places),
+            Some(place) => t!("file-kit-search-title", typed = typed, place = place),
+            None => t!("file-kit-search-title-everywhere", typed = typed),
+        }
+    }
+
+    /// Where it looks, for the address: "Search in Documents".
+    #[must_use]
+    pub fn address(&self, places: &Places) -> Text {
+        match self.place(places) {
+            Some(place) => t!("file-kit-search-in", place = place),
+            None => t!("file-kit-search-in-everything"),
+        }
+    }
+
+    /// The words of the folder it looks in, unless it looks everywhere.
+    fn place(&self, places: &Places) -> Option<Text> {
+        match self.within {
+            Within::Folder => Some(places.words(&self.folder)),
+            Within::Home => Some(places.words(places.home())),
+            Within::Everywhere => None,
+        }
     }
 
     /// The folders it looks in, of the person whose home is `home`.
@@ -379,6 +475,51 @@ mod tests {
     }
 
     #[test]
+    fn where_it_begins_says_how_far_it_looks() {
+        let places = Places::new("/users/dana");
+        let begun = |at: Where| {
+            let search = Search::begun_at(&at, &places);
+            (search.within, search.folder)
+        };
+        let folder = |path: &str| Where::Folder(path.into());
+        assert_eq!(begun(folder("/users/dana")), (Within::Home, "/users/dana".into()));
+        assert_eq!(begun(folder("/volumes/A")), (Within::Folder, "/volumes/A".into()));
+        assert_eq!(begun(Where::Computer), (Within::Everywhere, "/users/dana".into()));
+    }
+
+    #[test]
+    fn a_search_that_is_kept_finds_the_same_again() {
+        let home = "/users/dana";
+        let mut search = Search::from("/users/dana/documents");
+        search.typed = "tax \"last year\" -old".into();
+        search.set_kind(Some(Class::Picture));
+        search.set_size(Some(Band::Huge));
+        search.inside = false;
+        for within in [Within::Folder, Within::Home, Within::Everywhere] {
+            search.within = within;
+            let again = Search::of_kept(&search.kept("Mine", home), home);
+            assert_eq!(again.question(), search.question());
+            assert_eq!(again.folders(home), search.folders(home));
+            assert_eq!((again.within, again.inside), (within, false));
+        }
+    }
+
+    #[test]
+    fn it_is_called_by_what_is_typed_and_where_it_looks() {
+        let places = Places::new("/users/dana");
+        let mut search = Search::from("/users/dana/documents");
+        let words = |search: &Search| [search.title(&places), search.address(&places)];
+        let words = |search: &Search| words(search).map(|text| said(&text));
+        assert_eq!(words(&search), ["Search in Documents", "Search in Documents"]);
+        search.typed = " tax".into();
+        assert_eq!(words(&search), ["tax, in Documents", "Search in Documents"]);
+        search.within = Within::Home;
+        assert_eq!(words(&search), ["tax, in dana", "Search in dana"]);
+        search.within = Within::Everywhere;
+        assert_eq!(words(&search), ["tax, everywhere", "Search everywhere"]);
+    }
+
+    #[test]
     fn it_looks_where_the_buttons_say() {
         let mut search = Search::from("/users/dana/documents");
         let home = "/users/dana";
@@ -451,22 +592,22 @@ mod tests {
         assert_eq!(words(&Progress::default(), 0), "Looking…");
         let took = Duration::from_millis(24);
         let done = Progress { is_done: true, found: 31, took, ..Progress::default() };
-        assert_eq!(words(&done, 31), "31 found in 24 ms");
+        assert_eq!(words(&done, 31), "31 found in 24 ms.");
         // One of them was deleted since.
-        assert_eq!(words(&done, 30), "30 found in 24 ms");
+        assert_eq!(words(&done, 30), "30 found in 24 ms.");
         let many = Progress { found: 81_000, ..done.clone() };
-        assert_eq!(words(&many, 10_000), "The first 10,000 of 81,000. More words find fewer");
+        assert_eq!(words(&many, 10_000), "The first 10,000 of 81,000. More words find fewer.");
         let slow = Progress { took: Duration::from_millis(1_240), ..done.clone() };
-        assert_eq!(words(&slow, 31), "31 found in 1.2 s");
+        assert_eq!(words(&slow, 31), "31 found in 1.2 s.");
         assert_eq!(words(&done, 0), "Nothing found");
         let stopped = Progress { is_stopped: true, ..done.clone() };
-        assert_eq!(words(&stopped, 4), "Stopped. 4 found so far");
+        assert_eq!(words(&stopped, 4), "Stopped. 4 found so far.");
 
         let search = Search { typed: "tax".into(), ..Search::from("/volumes/STICK") };
         assert_eq!(done.note(&search), None);
         let unread = Progress { unread: 1200, ..done.clone() };
         let note = said(&unread.note(&search).unwrap());
-        assert_eq!(note, "1,200 files are not read yet and were looked at by name alone");
+        assert_eq!(note, "1,200 files are not read yet and were looked at by name alone.");
         assert_eq!(unread.note(&Search { inside: false, ..search.clone() }), None);
         assert!(!done.may_read(&search));
         let walked = Progress { walked: vec!["/volumes/STICK".into()], ..done };

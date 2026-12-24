@@ -44,7 +44,7 @@ impl Atlas {
     pub(crate) fn above_of<'a>(&self, pane: &'a Pane) -> Option<(Where, &'a str)> {
         let common = self.common.get();
         match pane.place() {
-            Where::Computer | Where::Trash => None,
+            Where::Computer | Where::Trash | Where::Search(_) => None,
             place @ (Where::Folder(path) | Where::Administrator(path)) => {
                 let Some((above, name)) =
                     split(path).filter(|_| common.top_of_drive(path).is_none())

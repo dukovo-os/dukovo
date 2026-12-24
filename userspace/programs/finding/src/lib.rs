@@ -34,6 +34,8 @@ pub mod names;
 pub mod order;
 pub mod question;
 pub mod sizes;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod text;
 pub mod walk;
 pub mod when;

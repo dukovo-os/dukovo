@@ -48,6 +48,9 @@ impl Atlas {
     }
 
     pub(super) fn remove_favorites(&mut self, about: &About, cx: &mut Cx<Atlas>) {
+        if let About::Place(Where::Search(search)) = about {
+            return self.forget_search(search, cx);
+        }
         for path in self.paths_of(about) {
             self.remove_favorite(path, cx);
         }
@@ -59,6 +62,9 @@ impl Atlas {
 
     /// Asks for the name that a favorite has in the sidebar alone.
     pub(super) fn rename_favorite(&mut self, about: &About, cx: &mut Cx<Atlas>) {
+        if let About::Place(Where::Search(search)) = about {
+            return self.rename_search(search, cx);
+        }
         let Some(path) = self.paths_of(about).into_iter().next() else { return };
         let common = self.common.get();
         let favorites = &common.files().sidebar.favorites;

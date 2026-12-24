@@ -210,7 +210,12 @@ impl Atlas {
                 Some(Where::Folder(folder.path(path)))
             }
             (Where::Folder(path), _) => Some(Where::Folder(path.clone())),
-            (Where::Trash, Place::On(_)) | (Where::Computer | Where::Administrator(_), _) => None,
+            (Where::Search(_), Place::On(key)) => {
+                let folder = listed.get(key).filter(|item| item.is_folder())?;
+                Some(Where::Folder(folder.key.to_string()))
+            }
+            (Where::Trash, Place::On(_))
+            | (Where::Computer | Where::Administrator(_) | Where::Search(_), _) => None,
             (Where::Trash, _) => Some(Where::Trash),
         }
     }
@@ -230,7 +235,7 @@ impl Atlas {
                 cx.show_drop_menu(MenuOf::Dropped, data);
             }
             Where::Folder(into) => self.bring(&Paste::dropped(into.clone(), data), cx),
-            Where::Administrator(_) | Where::Computer => {}
+            Where::Administrator(_) | Where::Computer | Where::Search(_) => {}
         }
     }
 

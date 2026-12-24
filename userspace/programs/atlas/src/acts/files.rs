@@ -168,8 +168,10 @@ impl Atlas {
         name: impl Fn(&Item, &Cx<Atlas>) -> String,
         cx: &mut Cx<Atlas>,
     ) {
-        let Some(folder) = self.folder() else { return };
-        let items = self.planned(|item| Some(join(&folder, &name(item, cx)))).into_iter();
+        // What was found goes beside itself, wherever that is.
+        let own = self.used().own();
+        let beside = |item: &Item| Some(join(own.folder_of(item)?, &name(item, cx)));
+        let items = self.planned(beside).into_iter().filter(|item| item.to.is_some());
         let items = items.map(|item| Planned { free: true, ..item }).collect();
         self.ask(act, items, cx);
     }
@@ -260,7 +262,8 @@ impl Atlas {
     /// The row `key` of the pane in use was given the name `name`.
     pub(crate) fn renamed(&mut self, key: &Name, name: &str, cx: &mut Cx<Atlas>) {
         let pane = self.used();
-        let (Some(folder), Some(item)) = (pane.path(), pane.get(key)) else { return };
+        let Some(item) = pane.get(key) else { return };
+        let Some(folder) = pane.own().folder_of(item) else { return };
         if *name != *item.name {
             let item = item.planned(folder, Some(join(folder, name)));
             self.ask(&Act::Rename, vec![item], cx);

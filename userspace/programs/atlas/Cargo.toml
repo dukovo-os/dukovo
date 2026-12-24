@@ -19,6 +19,7 @@ acl = { path = "../acl" }
 dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
 # What a folder holds, the menus, the client of docd and files.json.
 file-kit = { path = "../file-kit" }
+finding = { path = "../finding" }
 file-types = { path = "../file-types" }
 # The words between the programs that work on files.
 file-work = { path = "../file-work" }
@@ -42,6 +43,7 @@ serde_json = "1.0.140"
 # Windows driven without a window server, with golden pictures.
 dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
 file-work = { path = "../file-work", features = ["testing"] }
+finding = { path = "../finding", features = ["testing"] }
 
 [lints]
 workspace = true

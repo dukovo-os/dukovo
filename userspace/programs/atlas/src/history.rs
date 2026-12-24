@@ -69,6 +69,14 @@ impl<L> History<L> {
         true
     }
 
+    /// Has `place` be the one where the view is, in its stead, as one step
+    /// of the way. Answers whether that is another.
+    pub fn instead(&mut self, place: Where) -> bool {
+        let is_other = place != self.now;
+        self.now = place;
+        is_other
+    }
+
     /// The nearest places `along` the way, the next one first.
     pub fn list(&self, along: Along) -> impl Iterator<Item = &Where> {
         let way = match along {

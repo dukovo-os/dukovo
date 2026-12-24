@@ -108,6 +108,7 @@ impl Atlas {
             self.open_in_chooser(&chosen, cx);
             return;
         }
+        self.remember_search(self.used().id(), cx);
         if *self.used().place() == Where::Computer {
             if let Some(drive) = self.drive_of(&About::Chosen) {
                 self.open_drive(&drive, cx);

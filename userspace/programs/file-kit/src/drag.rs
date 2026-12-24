@@ -82,7 +82,7 @@ impl Target<'_> {
         match at {
             Where::Folder(path) => Some(Target::Folder(path)),
             Where::Trash => Some(Target::Trash),
-            Where::Administrator(_) | Where::Computer => None,
+            Where::Administrator(_) | Where::Computer | Where::Search(_) => None,
         }
     }
 }

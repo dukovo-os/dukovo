@@ -289,6 +289,7 @@ impl Atlas {
             }),
             Said::PutBack => self.put_folder_back(cx),
             Said::Address(said) => self.addressed(id, said, cx),
+            Said::Search(said) => self.searched(id, said, cx),
         }
     }
 

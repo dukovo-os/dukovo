@@ -742,3 +742,34 @@ atlas-chooser-not-here = You may not save in “{ $folder }”.
 atlas-chooser-on-its-way = Your choice is on its way.
 atlas-chooser-link = “{ $name }” is a link that leads nowhere. Give the file another name.
 atlas-chooser-trouble = That could not be looked at: { $why }.
+
+## Looking for files
+
+# In the field over a window.
+atlas-search-hint = Search { $place }
+atlas-search-hint-everywhere = Search this computer
+atlas-search-hint-trash = Search the Trash
+atlas-search-field = Search
+# The buttons under it, for what the files are to be like.
+atlas-search-kind = Kind
+atlas-search-changed = Changed
+atlas-search-size = Size
+atlas-search-inside = Inside files
+atlas-search-keep = Keep it
+# What there is to say under what was found, and what can be done about it.
+atlas-search-stop = Stop
+atlas-search-left-out = Left out: { $these }.
+atlas-search-left-and = { $these }, { $next }
+atlas-search-hidden = hidden files
+atlas-search-there-too = Look there too
+atlas-search-read = Look inside files too
+atlas-search-empty = Type what you are looking for
+atlas-search-empty-how = A name, words from inside a file, or both. kind:picture and changed:week work here, too.
+atlas-search-begins = Looking…
+atlas-search-nothing = Nothing found
+atlas-search-nothing-how = Fewer words, or only their beginnings, find more.
+atlas-search-everywhere = Look everywhere
+# The sheets for a search that is kept.
+atlas-keep-search = Keep this search
+atlas-keep-search-where = It stands under Favorites and looks anew each time. One with the same name makes way for it.
+atlas-name-search = Rename the search

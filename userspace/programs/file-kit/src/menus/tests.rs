@@ -10,17 +10,19 @@ use std::sync::Arc;
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
 use file_work::plan::Act;
+use finding::order::{Rank, Why};
 use settings_file::desktop::Hidden;
 use settings_file::files::Look;
 
 use super::edited::EDITED;
 use super::{Around, Does, Goal, Line, Menu, Part, Template};
 use crate::drives::Drive;
-use crate::list::{Facts, Item, Leads, There, What};
+use crate::list::{Facts, Found, FoundIn, Item, Leads, There, What};
 use crate::order::{Column, Groups};
 use crate::paste::Pasting;
 use crate::places::{Places, Where};
 use crate::scratch::{facts, item, said};
+use crate::search::Search;
 use crate::settings::Favorite;
 use crate::views::{View, first};
 
@@ -269,6 +271,42 @@ fn the_trash_puts_back_and_empties() {
     let sorts: Vec<_> = empty.lines().map(|line| line.does.clone()).collect();
     assert!(sorts.contains(&Does::Sort(Column::Deleted)));
     assert!(!sorts.contains(&Does::Sort(Column::Changed)));
+}
+
+#[test]
+fn what_was_found_is_worked_with_where_it_lies() {
+    let found = |path: &str| {
+        let (_, name) = file_work::split(path).unwrap();
+        let rank = Rank::new(false, Why::Begins, 0, 0);
+        let found = Found { at: FoundIn::Names, rank, line: None };
+        Item { key: path.into(), found: Some(Arc::new(found)), ..file(name) }
+    };
+    let at = || Where::Search(Arc::new(Search::from("/users/dana")));
+    let window = Window::at(at(), [found("/users/dana/documents/list.txt")]);
+    let menu = window.around().menu();
+    for does in [Does::OpenItsFolder, Does::Rename, Does::Trash, Does::Duplicate, Does::Copy] {
+        assert_eq!(line(&menu, &does).refusal, None, "{does:?}");
+    }
+    let show = &window.around().bar()[1];
+    let Part::Line(show) = show else { panic!("{show:?} is no line") };
+    assert_eq!((said(&show.words).as_str(), &show.refusal), ("Show in its folder", &None));
+
+    // One that Dukovo keeps is among several.
+    let kept = found("/system/commands/ls");
+    let window = Window::at(at(), [found("/users/dana/documents/list.txt"), kept]);
+    let menu = window.around().menu();
+    assert!(line(&menu, &Does::Trash).refusal.is_some());
+    assert_eq!(line(&menu, &Does::Copy).refusal, None);
+    let several = window.around().refusal(&Does::OpenItsFolder);
+    assert_eq!(several.map(|why| said(&why)).as_deref(), Some("Choose one file alone"));
+
+    // Nothing is made or put where files of many folders are.
+    let window = Window::at(at(), []);
+    let around = window.around();
+    assert!(!has(&around.menu(), &Does::Paste) && !has(&around.menu(), &Does::NewFolder));
+    assert!(around.refusal(&Does::NewFolder).is_some());
+    assert!(has(&around.menu(), &Does::Sort(Column::Best)));
+    assert!(has(&around.menu(), &Does::Group(Groups::Found)));
 }
 
 #[test]

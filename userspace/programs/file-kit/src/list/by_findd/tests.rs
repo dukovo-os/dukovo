@@ -5,18 +5,14 @@
 //! what a test wants.
 
 use std::collections::BTreeMap;
-use std::io::BufReader;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
-use file_work::lines;
-use finding::ask::{Answer, Answered, Ask, Asked, Done, Find, Hello, Row, VERSION};
-use finding::class::Class;
+use finding::ask::{Answer, Ask, Find, Row};
 use finding::lines::Line as Shown;
 use finding::order::Why;
+use finding::testing::{self, Says, done, row};
 use futures_core::Stream;
 use tokio::runtime::{Builder, Runtime};
 
@@ -55,7 +51,7 @@ impl Window {
         let top = folder.path("");
         let line = Arc::new(Line::new(Language::new("en-US"), Order::BEST, false));
         line.look_for(Arc::new(Search::from(top.as_str())));
-        let finder = Finder { socket: folder.path(".find").into(), home: top.clone() };
+        let finder = Finder::at(folder.path(".find"), top.clone());
         let news = Box::pin(line::start(&line, Source::Search(finder)));
         let mut window = Window {
             line,
@@ -140,46 +136,9 @@ impl Window {
     }
 }
 
-/// Serves the socket in `folder` as findd does. `says` gives the answers to
-/// each question after the pause before each; with none the connection
-/// ends.
-fn findd(folder: &Scratch, says: impl Fn(&Ask) -> Vec<(u64, Answer)> + Send + Sync + 'static) {
-    let socket = UnixListener::bind(folder.path(".find")).unwrap();
-    let says = Arc::new(says);
-    // Both end with the test's process.
-    thread::spawn(move || {
-        for stream in socket.incoming().flatten() {
-            let says = Arc::clone(&says);
-            // The other end may be gone at any time.
-            thread::spawn(move || serve(&stream, &*says).ok());
-        }
-    });
-}
-
-fn serve(stream: &UnixStream, says: &dyn Fn(&Ask) -> Vec<(u64, Answer)>) -> std::io::Result<()> {
-    let (mut hears, mut tells) = (BufReader::new(stream), stream);
-    let _: Option<Hello> = lines::read(&mut hears)?;
-    lines::write(&mut tells, &Hello { version: VERSION })?;
-    while let Some(Asked { id, ask }) = lines::read(&mut hears)? {
-        let answers = says(&ask);
-        if answers.is_empty() {
-            return Ok(());
-        }
-        for (pause, answer) in answers {
-            thread::sleep(Duration::from_millis(pause));
-            lines::write(&mut tells, &Answered { id, answer })?;
-        }
-    }
-    Ok(())
-}
-
-fn row(folder: &str, name: &str, why: Why) -> Row {
-    let path = format!("{folder}/{name}");
-    Row { path, class: Class::of(name), size: 1, changed: 7, why, opened: 0 }
-}
-
-fn done(found: u64) -> (u64, Answer) {
-    (0, Answer::Done(Done { found, ..Done::default() }))
+/// Serves the socket in `folder` as findd does.
+fn findd(folder: &Scratch, says: impl Fn(&Ask) -> Says + Send + Sync + 'static) {
+    testing::findd(folder.path(".find"), says);
 }
 
 #[test]

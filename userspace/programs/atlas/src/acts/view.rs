@@ -111,6 +111,9 @@ impl Atlas {
     }
 
     pub(super) fn toggle_hidden(&mut self, cx: &mut Cx<Atlas>) {
+        if let Some(search) = self.used().search().cloned() {
+            return self.toggle_hidden_found(&search, cx);
+        }
         let show = !self.shows_hidden();
         self.hidden = Some(show);
         self.halves_mut().iter_mut().for_each(|pane| pane.show_hidden(show, cx));

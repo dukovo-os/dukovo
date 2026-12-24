@@ -249,6 +249,14 @@ impl TestApp {
         self.none(scope, Search { role, name: Match::Whole(name) });
     }
 
+    /// Whether the window has an element of `role` named `name`, for a test
+    /// that runs the app until something from outside shows in it.
+    pub fn has(&mut self, role: Role, name: &str) -> bool {
+        self.show();
+        let scope = Scope { node: self.window_node(), itself: true, named: "in the window" };
+        !search_in(self.tree(), scope, Search { role, name: Match::Whole(name) }).is_empty()
+    }
+
     /// The one element of `role` named `name`, whose `find`, `expect` and
     /// the rest search only inside it.
     ///

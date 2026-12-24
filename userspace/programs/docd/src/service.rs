@@ -407,7 +407,7 @@ impl Service {
             Heard::Allowed { job, allowed } => self.allowed(job, allowed),
             Heard::Real { conn, id, folder } => self.look(conn, id, folder),
             Heard::Came { conn, id, came } => self.came(conn, id, came),
-            Heard::Listed { conn, id } => self.close(conn, id),
+            Heard::Listed { conn, id } => drop(self.close(conn, id)),
             Heard::Renewed(files) => {
                 self.history.renew(&files);
                 self.renews = None;

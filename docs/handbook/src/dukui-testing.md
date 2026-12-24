@@ -26,6 +26,8 @@ starts a whole `App`, with its models and windows.
 - `find(role, name)` gives an element, with `value()`, `description()`,
   `items()`, `is_enabled()`, `reason()` and `is_checked()`.
 - `expect(role, name)` and `expect_none(role, name)` assert.
+- `has(role, name)` says whether it is there, for a test that waits for
+  something from outside.
 - `within(role, name)` looks inside one element.
 - `click`, `double_click`, `right_click`, `press("Ctrl+S")` and
   `type_text("..")` act as the person does.

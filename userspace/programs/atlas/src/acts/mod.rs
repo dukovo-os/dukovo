@@ -53,6 +53,7 @@ impl Atlas {
             Does::Home => self.home(cx),
             Does::Go(path) => self.go_to(path, cx),
             Does::EditPath => self.edit_path(about, cx),
+            Does::Search => self.turn_to_search(cx),
             Does::ReadAgain => self.read_again(),
 
             Does::Open => self.open(about, cx),

@@ -15,7 +15,7 @@ use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
 use file_kit::naming;
 use file_kit::order::Column;
-use file_kit::places::Place;
+use file_kit::places::{Place, Where};
 use file_kit::{kinds, marks};
 use file_work::names::stem_and_ending;
 
@@ -52,13 +52,13 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
 /// The place that `item` in the list `list` is, if it is one: a folder that
 /// each home has, or one at the top of the main disk.
 fn place_of(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Place> {
-    let folder = atlas.listed(list)?.path()?;
+    let folder = atlas.listed(list)?.folder_of(item)?;
     common.places().place_in(folder, &item.name).filter(|_| item.kind.class() == Class::Folder)
 }
 
 /// What people call `item` in the list `list`, if that is not its name: the
 /// words of a place, or of the app that it is.
-fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Text> {
+pub(super) fn called(atlas: &Atlas, common: &Common, list: ListId, item: &Item) -> Option<Text> {
     let app = atlas.app(common, list, item).map(|app| Text::data(&app.name));
     app.or_else(|| place_of(atlas, common, list, item).map(Place::words))
 }
@@ -158,7 +158,7 @@ impl Atlas {
         list: ListId,
         item: &Item,
     ) -> Option<&'a Installed> {
-        common.apps().get(self.listed(list)?.path()?, &item.name)
+        common.apps().get(self.listed(list)?.folder_of(item)?, &item.name)
     }
 
     /// How much of `name`, that of the row `key` in the list `list`, is marked
@@ -174,8 +174,14 @@ impl Atlas {
     /// What is wrong with `name` for the row `key` of the list `list`.
     fn wrong_name(&self, list: ListId, key: &Name, name: &str) -> Option<Text> {
         let listed = self.listed(list)?;
-        let other = listed.get(name).filter(|other| other.key != *key);
-        let rules = self.common.get().names_at(listed.path()?);
+        let folder = listed.folder_of(listed.get(key)?)?;
+        // What was found is known by its path.
+        let taken = match listed.place() {
+            Where::Search(_) => listed.get(&file_work::join(folder, name)),
+            _ => listed.get(name),
+        };
+        let other = taken.filter(|other| other.key != *key);
+        let rules = self.common.get().names_at(folder);
         naming::wrong(name, rules)
             .or_else(|| other.map(|other| naming::is_there(other.what == What::Folder)))
     }

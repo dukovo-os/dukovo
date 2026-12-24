@@ -23,6 +23,9 @@ use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
 use crate::work::words;
 
+/// Of how many files that were found is asked who looks after them.
+const KEEPERS_ASKED: usize = 500;
+
 /// A folder that files can be sent to from a menu: a drive, a favorite, one
 /// of the folders used last.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +117,7 @@ impl<'a> Around<'a> {
     pub fn folder(&self) -> Option<&'a str> {
         match self.at {
             Where::Folder(path) => Some(path),
-            Where::Administrator(_) | Where::Computer | Where::Trash => None,
+            Where::Administrator(_) | Where::Computer | Where::Trash | Where::Search(_) => None,
         }
     }
 
@@ -123,7 +126,7 @@ impl<'a> Around<'a> {
         let folder = match self.at {
             Where::Folder(path) | Where::Administrator(path) => path.as_str(),
             // A row of these is known by its whole path.
-            Where::Computer | Where::Trash => "/",
+            Where::Computer | Where::Trash | Where::Search(_) => "/",
         };
         self.chosen.iter().map(move |item| item.path(folder))
     }
@@ -132,8 +135,10 @@ impl<'a> Around<'a> {
     #[must_use]
     pub fn is_app(&self) -> bool {
         let [item] = self.chosen else { return false };
-        let Some(folder) = self.folder() else { return false };
-        item.is_folder() && is_app(&item.path(folder), self.places.home())
+        if !matches!(self.at, Where::Folder(_) | Where::Search(_)) || !item.is_folder() {
+            return false;
+        }
+        self.paths().next().is_some_and(|path| is_app(&path, self.places.home()))
     }
 
     /// Whether what is chosen is a favorite, for one thing.
@@ -218,11 +223,21 @@ impl<'a> Around<'a> {
             Does::Copy | Does::CopyTo | Does::CopyInto(_) | Does::CopyBeside => Act::Copy,
             Does::Duplicate | Does::MakeLink | Does::UseAsTemplate => Act::Copy,
             Does::PutBack | Does::PutBackTo => Act::PutBack,
-            Does::CopyPath | Does::Open | Does::OpenWith(_) | Does::OpenWithOther => Act::Look,
+            Does::CopyPath
+            | Does::Open
+            | Does::OpenWith(_)
+            | Does::OpenWithOther
+            | Does::OpenItsFolder => Act::Look,
             _ => return None,
         };
         if self.chosen.is_empty() {
             return Some(t!("file-kit-cannot-with-nothing"));
+        }
+        if *does == Does::OpenItsFolder && self.chosen.len() > 1 {
+            return Some(t!("file-kit-cannot-with-several"));
+        }
+        if *does == Does::Rename && !self.are_in_one_folder() {
+            return Some(t!("file-kit-cannot-in-several-folders"));
         }
         if matches!(self.at, Where::Administrator(_)) && !matches!(act, Act::Look) {
             return Some(t!("file-kit-cannot-looking"));
@@ -235,11 +250,23 @@ impl<'a> Around<'a> {
         if *self.at == Where::Trash {
             return None;
         }
-        let beside = matches!(does, Does::Duplicate | Does::MakeLink | Does::NewFolderWithThese);
+        let beside = match does {
+            // Each goes beside its own file, wherever that was found.
+            Does::Duplicate | Does::MakeLink => !matches!(self.at, Where::Search(_)),
+            _ => *does == Does::NewFolderWithThese,
+        };
         if beside && let Some(why) = self.shut_here() {
             return Some(why);
         }
         self.keeper_of_chosen(&act).map(words::kept)
+    }
+
+    /// Whether what is chosen is in one folder: what was found may not be.
+    fn are_in_one_folder(&self) -> bool {
+        let mut folders =
+            self.chosen.iter().map(|item| file_work::split(&item.key).map(|its| its.0));
+        let first = folders.next();
+        !matches!(self.at, Where::Search(_)) || folders.all(|folder| Some(folder) == first)
     }
 
     /// Whose place stands in the way of doing `act` with what is chosen.
@@ -249,6 +276,12 @@ impl<'a> Around<'a> {
     /// or nobody's, but for a few names: so a single file tells.
     fn keeper_of_chosen(&self, act: &Act) -> Option<Keeper> {
         let home = self.places.home();
+        if let Where::Search(_) = self.at {
+            // These lie anywhere. Of very many the first tell, and docd says
+            // which of the others it left out.
+            let paths = self.paths().take(KEEPERS_ASKED);
+            return paths.map(Planned::new).find_map(|item| in_the_way(act, &item, home));
+        }
         let folder = self.folder()?;
         let apart = names_apart(folder, home);
         let is_apart = |item: &&Arc<Item>| apart.contains(&&*item.name);
@@ -261,7 +294,7 @@ impl<'a> Around<'a> {
         match self.at {
             Where::Folder(path) => self.shut(path),
             Where::Administrator(_) => Some(t!("file-kit-cannot-looking")),
-            Where::Computer | Where::Trash => Some(t!("file-kit-cannot-here")),
+            Where::Computer | Where::Trash | Where::Search(_) => Some(t!("file-kit-cannot-here")),
         }
     }
 

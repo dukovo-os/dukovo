@@ -193,6 +193,17 @@ pub fn missing_in(name: &str, question: &Question) -> u16 {
     Typed::new(question).held(&names).missing(0)
 }
 
+/// Whether `name` holds each word of `question` that has to be there, and
+/// none that must not be.
+#[must_use]
+pub fn is_in_name(name: &str, question: &Question) -> bool {
+    let mut names = Names::default();
+    names.add(name);
+    let typed = Typed::new(question);
+    typed.held(&names).missing(0) == 0
+        && typed.left_out(&names).is_none_or(|left_out| left_out == [false])
+}
+
 /// Where a file stands among those that were found: the least comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {

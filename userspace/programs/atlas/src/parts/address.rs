@@ -83,6 +83,9 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         Where::Administrator(path) => as_administrator(common.places().steps(path)),
         Where::Computer => vec![Step { to: Where::Computer, words: places::computer() }],
         Where::Trash => vec![Step { to: Where::Trash, words: places::trash() }],
+        place @ Where::Search(search) => {
+            vec![Step { to: place.clone(), words: search.address(common.places()) }]
+        }
     };
     let (_, icon) = name_at(pane.place(), common.places());
     let begin = choices(pane, first_places(atlas));
@@ -110,7 +113,7 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let behind = match &step.to {
             Where::Folder(path) => Some(arrow(pane, at + 1, words, beneath, Some(path.clone()))),
             Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
-            Where::Administrator(_) | Where::Trash => None,
+            Where::Administrator(_) | Where::Trash | Where::Search(_) => None,
         };
         row(row![self::step(atlas, pane, step), behind]).key(at)
     });

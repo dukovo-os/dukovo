@@ -3,7 +3,8 @@
 
 //! The folders that were opened last, the newest first: where a new window
 //! opens if the person wants the last folder, and what Atlas's button on
-//! the taskbar lists.
+//! the taskbar lists. With them is what the person looked for last, if
+//! `search.remember` of files.json(5) says so.
 //!
 //! They are the state of the windows and no setting, so they are kept in
 //! [`FILE`] of the home folder. Atlas writes it at each folder it opens, and
@@ -30,6 +31,20 @@ pub const MOST: usize = 20;
 struct Kept {
     /// The paths, the newest first.
     folders: Vec<String>,
+    /// What was typed to look for files, the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    searches: Vec<String>,
+}
+
+/// Something that is new to the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum New {
+    /// A window opened the folder with this path.
+    Folder(String),
+    /// The person looked for this.
+    Search(String),
+    /// What they looked for is no longer to be kept.
+    NoSearches,
 }
 
 impl Kept {
@@ -37,14 +52,20 @@ impl Kept {
         let mut kept: Kept = serde_json::from_str(text).unwrap_or_default();
         kept.folders.retain(|path| path.starts_with('/'));
         kept.folders.truncate(MOST);
+        kept.searches.truncate(MOST);
         kept
     }
 
-    /// Puts `path` in front.
-    fn opened(&mut self, path: &str) {
-        self.folders.retain(|its| its != path);
-        self.folders.insert(0, path.to_owned());
-        self.folders.truncate(MOST);
+    /// Puts what is `new` in front.
+    fn hear(&mut self, new: &New) {
+        let (list, first) = match new {
+            New::Folder(path) => (&mut self.folders, path),
+            New::Search(typed) => (&mut self.searches, typed),
+            New::NoSearches => return self.searches.clear(),
+        };
+        list.retain(|its| its != first);
+        list.insert(0, first.clone());
+        list.truncate(MOST);
     }
 }
 
@@ -55,17 +76,16 @@ pub struct Lately {
     kept: Kept,
 }
 
-/// A folder that is still to be written down.
-#[must_use = "the folder is not remembered when the program ends"]
+/// What is still to be written down.
+#[must_use = "it is not remembered when the program ends"]
 #[derive(Debug)]
 pub struct Write {
     file: PathBuf,
-    path: String,
+    new: New,
 }
 
 impl Write {
-    /// Writes it before those that other windows opened. It waits for the
-    /// disk.
+    /// Writes it before what other windows wrote. It waits for the disk.
     ///
     /// # Errors
     ///
@@ -73,7 +93,7 @@ impl Write {
     pub fn write(self) -> Result<(), String> {
         change(&self.file, |before| {
             let mut kept = before.map_or_default(Kept::of);
-            kept.opened(&self.path);
+            kept.hear(&self.new);
             serde_json::to_string(&kept).map(Some).map_err(|error| error.to_string())
         })
         .map(|_| ())
@@ -107,8 +127,33 @@ impl Lately {
         if self.kept.folders.first() == Some(path) {
             return None;
         }
-        self.kept.opened(path);
-        Some(Write { file: self.file.clone(), path: path.clone() })
+        Some(self.hear(New::Folder(path.clone())))
+    }
+
+    /// What the person looked for, as they typed it, the newest first.
+    pub fn searches(&self) -> impl Iterator<Item = &str> {
+        self.kept.searches.iter().map(String::as_str)
+    }
+
+    /// Notes that the person looked for `typed`, and gives what writes it
+    /// down, unless it is the newest already or nothing.
+    pub fn looked_for(&mut self, typed: &str) -> Option<Write> {
+        let typed = typed.trim();
+        if typed.is_empty() || self.searches().next() == Some(typed) {
+            return None;
+        }
+        Some(self.hear(New::Search(typed.to_owned())))
+    }
+
+    /// Forgets what the person looked for, and gives what takes it out of
+    /// the file, if there is anything.
+    pub fn forget_searches(&mut self) -> Option<Write> {
+        (!self.kept.searches.is_empty()).then(|| self.hear(New::NoSearches))
+    }
+
+    fn hear(&mut self, new: New) -> Write {
+        self.kept.hear(&new);
+        Write { file: self.file.clone(), new }
     }
 
     /// Where a new window opens that nobody gave a folder, by `open_at` of
@@ -169,6 +214,24 @@ mod tests {
         assert_eq!(folders(&Lately::of(scratch.path("folders.json").into())), ["/b"]);
         scratch.write("folders.json", "[");
         assert!(folders(&Lately::of(scratch.path("folders.json").into())).is_empty());
+    }
+
+    #[test]
+    fn what_was_looked_for_is_kept_until_it_is_forgotten() {
+        let scratch = Scratch::new();
+        let file = PathBuf::from(scratch.path("folders.json"));
+        let mut lately = Lately::of(file.clone());
+        lately.opened(&at("/a")).unwrap().write().unwrap();
+        lately.looked_for("tax ").unwrap().write().unwrap();
+        lately.looked_for("kind:picture").unwrap().write().unwrap();
+        assert!(lately.looked_for(" kind:picture").is_none(), "it is the newest already");
+        assert!(lately.looked_for(" ").is_none());
+        let mut other = Lately::of(file.clone());
+        assert_eq!(other.searches().collect::<Vec<_>>(), ["kind:picture", "tax"]);
+        other.forget_searches().unwrap().write().unwrap();
+        assert!(other.forget_searches().is_none());
+        let after = Lately::of(file);
+        assert_eq!((after.searches().count(), folders(&after)), (0, vec!["/a"]));
     }
 
     #[test]

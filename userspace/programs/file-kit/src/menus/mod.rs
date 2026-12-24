@@ -192,6 +192,8 @@ does! {
     Home, "home", Some("go-home"), ["Alt+Home"];
     /// Turns the address into a field with the path.
     EditPath, "edit-path", None, ["Ctrl+L", "F4"];
+    /// Goes to the field for what to look for.
+    Search, "search", Some("edit-find"), ["Ctrl+F", "F3"];
 
     /// Opens what is chosen.
     Open, "open", Some("document-open"), ["Enter"];
@@ -452,6 +454,7 @@ fn plain_words(does: &Does) -> Text {
         Does::Up => t!("file-kit-line-up"),
         Does::Home => t!("file-kit-line-home"),
         Does::EditPath => t!("file-kit-line-edit-path"),
+        Does::Search => t!("file-kit-line-search"),
         Does::Open => t!("file-kit-line-open"),
         Does::OpenWithOther => t!("file-kit-line-open-with-other"),
         Does::Install => t!("file-kit-line-install"),

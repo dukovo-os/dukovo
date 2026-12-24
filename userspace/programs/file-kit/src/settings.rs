@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::{Commands, Subscription};
 use settings_file::desktop::{self, Desktop, Hidden};
 pub use settings_file::files::{
-    Favorite, Files, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
+    Favorite, Files, Kept, Look, NewIn, OpenAt, PLACES_MOST, Sidebar, Trash, When,
 };
 use settings_file::files::{PERSONAL, SYSTEM};
 use settings_file::{change, with, without};
@@ -87,6 +87,17 @@ pub enum Change {
     },
     /// Takes the favorite with this path out.
     NoFavorite(String),
+    /// Keeps a search, in place of the one that has its name.
+    KeepSearch(Kept),
+    /// Gives the search `from` the name `to`, which no other has.
+    NameSearch {
+        /// Its name.
+        from: String,
+        /// The new one.
+        to: String,
+    },
+    /// Keeps the search with this name no longer.
+    NoSearch(String),
     /// `sidebar.order`: the home folder's folders, in this order.
     Order(Vec<String>),
     /// Leaves the place with this path out of the sidebar.
@@ -116,6 +127,9 @@ impl Change {
             Change::Join(_) => "sidebar.join",
             Change::Favorite { .. } | Change::NameFavorite { .. } | Change::NoFavorite(_) => {
                 "sidebar.favorites"
+            }
+            Change::KeepSearch(_) | Change::NameSearch { .. } | Change::NoSearch(_) => {
+                "search.kept"
             }
             Change::Order(_) => "sidebar.order",
             Change::Hide(_) | Change::Show(_) => "sidebar.hidden",
@@ -149,6 +163,23 @@ impl Change {
                 }
             }
             Change::NoFavorite(path) => sidebar.favorites.retain(|its| its.path != *path),
+            Change::KeepSearch(search) => {
+                let kept = &mut files.search.kept;
+                match kept.iter().position(|its| its.name == search.name) {
+                    Some(at) => kept[at].clone_from(search),
+                    None if kept.len() < PLACES_MOST => kept.push(search.clone()),
+                    None => {}
+                }
+            }
+            Change::NameSearch { from, to } => {
+                let kept = &mut files.search.kept;
+                if kept.iter().all(|its| its.name != *to)
+                    && let Some(its) = kept.iter_mut().find(|its| its.name == *from)
+                {
+                    its.name.clone_from(to);
+                }
+            }
+            Change::NoSearch(name) => files.search.kept.retain(|its| its.name != *name),
             Change::Order(order) => sidebar.order.clone_from(order),
             Change::Hide(path) => {
                 if !sidebar.hidden.contains(path) {
@@ -414,6 +445,22 @@ mod tests {
         std::fs::read_to_string(scratch.path("person.json")).unwrap()
     }
 
+    fn kept(name: &str) -> Kept {
+        let (looks_for, folder) = ("tax kind:text".to_owned(), Some("/shared".to_owned()));
+        Kept { name: name.into(), looks_for, folder, names_alone: false, hidden: true }
+    }
+
+    #[test]
+    fn a_kept_search_has_a_name_of_its_own() {
+        let mut files = Files::default();
+        for name in ["Tax", "Old", "Tax"] {
+            Change::KeepSearch(kept(name)).make(&mut files);
+        }
+        Change::NameSearch { from: "Tax".into(), to: "Old".into() }.make(&mut files);
+        let names: Vec<_> = files.search.kept.iter().map(|its| &*its.name).collect();
+        assert_eq!(names, ["Tax", "Old"]);
+    }
+
     #[test]
     fn every_change_is_there_at_once_and_reads_back_from_the_file() {
         let path = || "/shared/work".to_owned();
@@ -435,6 +482,9 @@ mod tests {
             Change::Favorite { path: path(), before: None },
             Change::Favorite { path: "/shared".into(), before: Some(path()) },
             Change::NameFavorite { path: path(), name: Some("Work".into()) },
+            Change::KeepSearch(kept("Tax")),
+            Change::NameSearch { from: "Tax".into(), to: "Taxes".into() },
+            Change::NoSearch("Taxes".into()),
             Change::Order(vec![path()]),
             Change::Hide(path()),
         ];

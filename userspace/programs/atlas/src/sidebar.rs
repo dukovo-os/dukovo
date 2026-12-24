@@ -16,6 +16,7 @@ use file_kit::drives::Drive;
 use file_kit::list::{Folder, News, Phase};
 use file_kit::order::Order;
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::views::View;
 use file_work::join;
 
@@ -38,6 +39,8 @@ pub enum Row {
     Trash,
     /// The favorite with this path.
     Favorite(Arc<str>),
+    /// The search that is kept with this name.
+    Search(Arc<str>),
     /// The folder with this path, in the home or beneath.
     Folder(Arc<str>),
     /// The drive with this device.
@@ -207,6 +210,9 @@ pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => return Some(Row::Computer),
         Where::Trash => return Some(Row::Trash),
+        Where::Search(search) => {
+            return common.kept_search(search).map(|kept| Row::Search(kept.name.as_str().into()));
+        }
     };
     if path == common.places().home() {
         return Some(Row::Home);
@@ -234,6 +240,10 @@ pub fn place_of(row: &Row, common: &Common) -> Option<Where> {
         Row::Computer => Some(Where::Computer),
         Row::Trash => Some(Where::Trash),
         Row::Favorite(path) | Row::Folder(path) => Some(Where::Folder(path.to_string())),
+        Row::Search(name) => {
+            let kept = common.files().search.kept.iter().find(|kept| kept.name == **name)?;
+            Some(Where::Search(Arc::new(Search::of_kept(kept, common.places().home()))))
+        }
         Row::Drive(device) => {
             let path = common.drive(device)?.path()?.to_owned();
             Some(Where::Folder(path))

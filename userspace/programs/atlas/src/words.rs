@@ -54,7 +54,7 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
         }),
         Column::Folder => {
             item.found.as_ref()?;
-            file_work::split(&item.key).map(|(folder, _)| before(folder, common))
+            Some(before(&item.key, common))
         }
         // Nothing but the order says it.
         Column::Best => None,

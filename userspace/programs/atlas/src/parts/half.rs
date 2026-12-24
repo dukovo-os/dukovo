@@ -13,7 +13,7 @@ use file_kit::names;
 use file_kit::places::Where;
 use settings_file::files::Look;
 
-use super::{address, drops, name_of, trouble};
+use super::{address, drops, name_of, search, trouble};
 use crate::commands::{About, AtlasCommand, MenuOf};
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
 use crate::menu::put;
@@ -27,7 +27,16 @@ use crate::words;
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool) -> Element<AtlasCommand> {
     let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
     let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
-    let half = col![address, head(atlas, pane), trash, folder(atlas, pane)].spacing(0.0);
+    let half = match pane.search() {
+        Some(search) => col![
+            address,
+            search::chips(atlas, pane, search),
+            folder(atlas, pane),
+            search::foot(atlas, pane, search),
+        ],
+        None => col![address, head(atlas, pane), trash, folder(atlas, pane)],
+    }
+    .spacing(0.0);
     let half = drops::onto(half.into_element(), pane.place());
     if two {
         let used = pane.id() == atlas.used().id();

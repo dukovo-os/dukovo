@@ -237,7 +237,7 @@ impl Folder {
     /// them are shown, since they were asked for.
     #[must_use]
     pub fn search(finder: Finder, search: Arc<Search>, setup: Setup) -> Folder {
-        let folder = Folder::of(Source::Search(finder), setup);
+        let folder = Folder::of(Source::Search(finder), Setup { hidden: true, ..setup });
         folder.line.look_for(search);
         folder
     }

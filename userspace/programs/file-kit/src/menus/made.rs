@@ -28,9 +28,21 @@ const COLUMNS: [Column; 8] = [
 /// Those of the Trash.
 const TRASH_COLUMNS: [Column; 6] =
     [Column::Name, Column::Deleted, Column::From, Column::Size, Column::Goes, Column::Kind];
+/// Those of what was found.
+const SEARCH_COLUMNS: [Column; 6] =
+    [Column::Best, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
 
 /// The groups, in the order of the menu.
 const GROUPS: [Groups; 5] = [Groups::No, Groups::Name, Groups::Kind, Groups::Day, Groups::Size];
+
+/// What the files at `at` can be sorted by, in the order of the menus.
+fn columns(at: &Where) -> &'static [Column] {
+    match at {
+        Where::Trash => &TRASH_COLUMNS,
+        Where::Search(_) => &SEARCH_COLUMNS,
+        _ => &COLUMNS,
+    }
+}
 
 impl Around<'_> {
     fn parts(&self, does: impl IntoIterator<Item = Does>) -> Vec<Part> {
@@ -91,6 +103,9 @@ impl Around<'_> {
             parts.extend([self.part(Does::Open), self.open_with()]);
             "file"
         };
+        if let Where::Search(_) = self.at {
+            parts.push(self.part(Does::OpenItsFolder));
+        }
         match item.there() {
             Some(There::Nothing) => parts.push(self.part(Does::PointElsewhere)),
             Some(_) => parts.push(self.part(Does::ShowTarget)),
@@ -187,6 +202,10 @@ impl Around<'_> {
             parts.push(self.part(Does::EmptyTrash));
             return Menu { name: "trash-empty-part", row: Vec::new(), parts };
         }
+        if let Where::Search(_) = self.at {
+            parts.extend(self.parts([Does::Undo, Does::SelectAll]));
+            return Menu { name: "search-empty-part", row: Vec::new(), parts };
+        }
         parts.push(self.news());
         parts.extend(self.parts([Does::Paste, Does::PasteLink, Does::Undo]));
         parts.push(Part::Rule);
@@ -215,8 +234,7 @@ impl Around<'_> {
     /// "Sort", with the columns and the two ways around.
     #[must_use]
     pub fn sorts(&self) -> Part {
-        let columns = if *self.at == Where::Trash { &TRASH_COLUMNS[..] } else { &COLUMNS };
-        let mut parts = self.parts(columns.iter().map(|&column| Does::Sort(column)));
+        let mut parts = self.parts(columns(self.at).iter().map(|&column| Does::Sort(column)));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::Down(false), Does::Down(true)]));
         let words = t!("file-kit-line-sort");
@@ -225,7 +243,8 @@ impl Around<'_> {
 
     /// "Group", with what groups can be made by.
     fn groups(&self) -> Part {
-        let parts = self.parts(GROUPS.map(Does::Group));
+        let found = matches!(self.at, Where::Search(_)).then_some(Groups::Found);
+        let parts = self.parts(found.into_iter().chain(GROUPS).map(Does::Group));
         Part::More { id: "group", words: t!("file-kit-line-group"), icon: None, parts }
     }
 
@@ -303,8 +322,10 @@ impl Around<'_> {
     /// The menu of the header of a column. The name always shows.
     #[must_use]
     pub fn header(&self) -> Menu {
-        let columns = if *self.at == Where::Trash { &TRASH_COLUMNS[..] } else { &COLUMNS };
-        let mut parts = self.parts(columns[1..].iter().map(|&column| Does::ShowColumn(column)));
+        // What fits best is an order and shows nothing.
+        let others =
+            columns(self.at).iter().filter(|column| !matches!(column, Column::Name | Column::Best));
+        let mut parts = self.parts(others.map(|&column| Does::ShowColumn(column)));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::FitColumn, Does::FitColumns, Does::ColumnsBack]));
         Menu { name: "column", row: Vec::new(), parts }
@@ -324,6 +345,12 @@ impl Around<'_> {
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::RenameHere, Does::RemoveFavorite]));
         Menu { name: "favorite", row: Vec::new(), parts }
+    }
+
+    /// The menu of a search that is kept among the favorites.
+    #[must_use]
+    pub fn kept_search(&self) -> Menu {
+        Menu { name: "kept-search", ..self.favorite() }
     }
 
     /// The menu of a folder of the home in the sidebar.
@@ -390,6 +417,10 @@ impl Around<'_> {
                 if self.drive.is_some_and(|drive| drive.path().is_some()) {
                     parts.push(self.part(Does::WhatUsesSpace));
                 }
+            }
+            Where::Search(_) => {
+                let words = t!("file-kit-line-show-in-its-folder");
+                parts.push(Part::Line(Line { words, ..self.line(Does::OpenItsFolder) }));
             }
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
@@ -471,8 +502,10 @@ impl Around<'_> {
     pub fn views(&self) -> Menu {
         let mut parts = self.parts(Look::WORDS.map(|(_, look)| Does::Look(look)));
         parts.push(Part::Rule);
-        parts.extend([self.sorts(), self.groups(), self.part(Does::ShowHidden), Part::Rule]);
-        parts.push(self.part(Does::ViewForAll));
+        parts.extend([self.sorts(), self.groups(), self.part(Does::ShowHidden)]);
+        if !matches!(self.at, Where::Search(_)) {
+            parts.extend([Part::Rule, self.part(Does::ViewForAll)]);
+        }
         Menu { name: "views", row: Vec::new(), parts }
     }
 

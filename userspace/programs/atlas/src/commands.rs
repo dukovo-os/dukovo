@@ -43,6 +43,7 @@ use crate::opening::with::OnWith;
 use crate::pane::PaneId;
 use crate::questions::{Question, Reply};
 use crate::rename_many::OnNames;
+use crate::searching::OnSearch;
 use crate::sidebar::OnSidebar;
 use crate::tabs::TabId;
 use crate::uninstalling::OnUninstall;
@@ -161,6 +162,12 @@ pub enum MenuOf {
     Dots(PaneId),
     /// How a pane's folder is sorted.
     Sort(PaneId),
+    /// The kinds that a pane can look for.
+    Kinds(PaneId),
+    /// The days that it can look for.
+    Days(PaneId),
+    /// The sizes that it can look for.
+    Sizes(PaneId),
     /// What becomes of files that were dropped with the other button.
     Dropped,
 }
@@ -221,6 +228,8 @@ pub enum Said {
     StopLooking,
     /// Its address is to be written, or was.
     Address(OnAddress),
+    /// It is to look for something.
+    Search(OnSearch),
 }
 
 /// What is said in a list of files.
@@ -449,6 +458,9 @@ impl SetsValue<String> for AtlasCommand {
         match self {
             AtlasCommand::Pane(pane, Said::Address(OnAddress::Typed(_))) => {
                 AtlasCommand::Pane(pane, Said::Address(OnAddress::Typed(value)))
+            }
+            AtlasCommand::Pane(pane, Said::Search(OnSearch::Typed(_))) => {
+                AtlasCommand::Pane(pane, Said::Search(OnSearch::Typed(value)))
             }
             AtlasCommand::Sheet(OnSheet::Typed(_)) => AtlasCommand::Sheet(OnSheet::Typed(value)),
             AtlasCommand::Names(OnNames::Typed(field, _)) => {

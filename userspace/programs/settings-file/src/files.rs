@@ -45,8 +45,12 @@ const DRIVES_MOST: usize = 256;
 /// How many bytes a path has at the most, which is the kernel's limit.
 const PATH_MOST: usize = 4_096;
 
-/// How many bytes the person's own name for a favorite has at the most.
+/// How many bytes the person's own name for a favorite or a search has at
+/// the most.
 const NAME_MOST: usize = 255;
+
+/// How many bytes there are at the most in what a kept search looks for.
+const WORDS_MOST: usize = 4_096;
 
 /// What a new window opens on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,6 +199,23 @@ pub struct Search {
     pub skip: Vec<String>,
     /// Whether Atlas remembers what the person looked for.
     pub remember: bool,
+    /// The searches that the person keeps, in their order.
+    pub kept: Vec<Kept>,
+}
+
+/// A search that the person keeps in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Its name, by which it is known.
+    pub name: String,
+    /// What is looked for, as it can be typed.
+    pub looks_for: String,
+    /// The path of the folder it looks in; none for the whole computer.
+    pub folder: Option<String>,
+    /// Whether it looks at names alone, and not inside files.
+    pub names_alone: bool,
+    /// Whether it looks at hidden files, too.
+    pub hidden: bool,
 }
 
 impl Default for Search {
@@ -206,6 +227,7 @@ impl Default for Search {
             add: Vec::new(),
             skip: Vec::new(),
             remember: false,
+            kept: Vec::new(),
         }
     }
 }
@@ -335,6 +357,7 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     ("search.remember", |set, file, key, value| {
         put(&mut set.search.remember, file.flag(key, value));
     }),
+    ("search.kept", |set, file, key, value| put(&mut set.search.kept, file.kept(key, value))),
     ("drives.everyone", |set, file, key, value| {
         put(&mut set.drives.everyone, file.drives(key, value));
     }),
@@ -445,6 +468,16 @@ impl Reading<'_> {
         self.list(key, value, ("whole paths or objects with a \"path\"", PLACES_MOST), favorite)
     }
 
+    /// `value`, which is to be a list of searches, each with a name of its
+    /// own.
+    fn kept(&mut self, key: &str, value: &Value) -> Option<Vec<Kept>> {
+        let what = ("searches with a \"name\" and what it \"looks_for\"", PLACES_MOST);
+        let mut searches = self.list(key, value, what, kept)?;
+        let mut names = BTreeSet::new();
+        searches.retain(|one| names.insert(one.name.clone()));
+        Some(searches)
+    }
+
     /// `value`, which is to be a list of drives' numbers.
     fn drives(&mut self, key: &str, value: &Value) -> Option<BTreeSet<String>> {
         let drives = self.list(key, value, ("drives' numbers", DRIVES_MOST), |entry| {
@@ -472,8 +505,47 @@ fn favorite(entry: &Value) -> Option<Favorite> {
     }
 }
 
-/// Whether `name` can be the person's name for a favorite.
-fn is_name(name: &str) -> bool {
+/// The search that `entry` of the list holds.
+fn kept(entry: &Value) -> Option<Kept> {
+    let entry = entry.as_object()?;
+    let text = |key| entry.get(key).and_then(Value::as_str);
+    let is = |key| entry.get(key).map_or(Some(false), Value::as_bool);
+    let folder = match text("in") {
+        Some(path) => Some(is_path(path).then(|| path.to_owned())?),
+        None if entry.contains_key("in") => return None,
+        None => None,
+    };
+    Some(Kept {
+        name: text("name").filter(|name| is_name(name))?.to_owned(),
+        looks_for: text("looks_for").filter(|words| words.len() <= WORDS_MOST)?.to_owned(),
+        folder,
+        names_alone: is("names_alone")?,
+        hidden: is("hidden")?,
+    })
+}
+
+impl Kept {
+    /// The search as an entry of `search.kept`.
+    #[must_use]
+    pub fn entry(&self) -> Value {
+        let mut entry = Map::new();
+        entry.insert("name".into(), self.name.clone().into());
+        entry.insert("looks_for".into(), self.looks_for.clone().into());
+        if let Some(folder) = &self.folder {
+            entry.insert("in".into(), folder.clone().into());
+        }
+        for (key, is) in [("names_alone", self.names_alone), ("hidden", self.hidden)] {
+            if is {
+                entry.insert(key.into(), true.into());
+            }
+        }
+        entry.into()
+    }
+}
+
+/// Whether `name` can be the person's name for a favorite or a search.
+#[must_use]
+pub fn is_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= NAME_MOST && !name.chars().any(char::is_control)
 }
 
@@ -580,6 +652,10 @@ mod tests {
                 "add": ["/shared/b"],
                 "skip": ["/home/dana/old"],
                 "remember": true,
+                "kept": [
+                    {"name": "Big videos", "looks_for": "kind:video size:>1gb"},
+                    {"name": "Tax", "looks_for": "tax", "in": "/home/dana", "names_alone": true},
+                ],
             },
         });
         let (files, wrong) = laid(&json!({"drives": {"everyone": ["1A2B-3C4D"]}}), &person);
@@ -614,6 +690,22 @@ mod tests {
                 add: vec!["/shared/b".to_owned()],
                 skip: vec!["/home/dana/old".to_owned()],
                 remember: true,
+                kept: vec![
+                    Kept {
+                        name: "Big videos".to_owned(),
+                        looks_for: "kind:video size:>1gb".to_owned(),
+                        folder: None,
+                        names_alone: false,
+                        hidden: false,
+                    },
+                    Kept {
+                        name: "Tax".to_owned(),
+                        looks_for: "tax".to_owned(),
+                        folder: Some("/home/dana".to_owned()),
+                        names_alone: true,
+                        hidden: false,
+                    },
+                ],
             },
             drives: Drives { everyone: BTreeSet::from(["1A2B-3C4D".to_owned()]) },
             fixed: BTreeSet::new(),
@@ -626,6 +718,20 @@ mod tests {
         for entry in [json!("/a"), json!({"path": "/b", "name": "B"})] {
             assert_eq!(favorite(&entry).map(|read| read.entry()), Some(entry));
         }
+    }
+
+    #[test]
+    fn a_kept_search_is_written_as_it_is_read_and_its_name_is_its_own() {
+        let whole = json!({"name": "Old", "looks_for": "-new", "in": "/a", "hidden": true});
+        assert_eq!(kept(&whole).map(|read| read.entry()), Some(whole.clone()));
+        let other = json!({"name": "Old", "looks_for": "old"});
+        let person = json!({"search": {"kept": [whole, other, {"name": "None"}]}});
+        let (files, wrong) = laid(&json!({}), &person);
+        assert_eq!(
+            files.search.kept.iter().map(|one| &*one.looks_for).collect::<Vec<_>>(),
+            ["-new"]
+        );
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
     }
 
     #[test]

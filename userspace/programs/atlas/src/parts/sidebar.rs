@@ -89,6 +89,8 @@ impl Atlas {
             Row::Favorites => {
                 let favorites = common.files().sidebar.favorites.iter();
                 let rows = favorites.map(|one| Row::Favorite(one.path.as_str().into()));
+                let searches = common.files().search.kept.iter();
+                let rows = rows.chain(searches.map(|one| Row::Search(one.name.as_str().into())));
                 TreeChildren::Keys(rows.collect())
             }
             Row::Home => match self.sidebar.folders(common.places().home()) {
@@ -107,7 +109,7 @@ impl Atlas {
                 self.sidebar.folders(path).map_or(TreeChildren::Loading, folders)
             }
             Row::Folder(_) => TreeChildren::Loading,
-            Row::Trash | Row::Favorite(_) | Row::Drive(_) => TreeChildren::None,
+            Row::Trash | Row::Favorite(_) | Row::Search(_) | Row::Drive(_) => TreeChildren::None,
         }
     }
 
@@ -122,6 +124,7 @@ impl Atlas {
             Row::Computer => (t!("atlas-this-computer"), "computer"),
             Row::Trash => (places::trash(), "user-trash"),
             Row::Favorite(path) => (favorite_words(path, &common), common.places().icon(path)),
+            Row::Search(name) => (Text::data(name), "edit-find"),
             Row::Folder(path) => (common.places().words(path), common.places().icon(path)),
             Row::Drive(device) => match common.drive(device) {
                 Some(drive) => (drive.words(), drive.icon()),
@@ -215,6 +218,7 @@ impl Atlas {
             Row::Drive(device) => return self.drive_menu(device),
             Row::Trash => Around { rows: self.sidebar.in_trash(), ..around }.sidebar_trash(),
             Row::Favorite(_) => around.favorite(),
+            Row::Search(_) => around.kept_search(),
             _ => around.sidebar_folder(),
         };
         self.context(&common, menu, &About::Place(place))

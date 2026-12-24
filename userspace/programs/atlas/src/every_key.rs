@@ -90,7 +90,7 @@ impl Group {
     fn of(does: &Does) -> Option<Group> {
         use Does as D;
         Some(match does {
-            D::Back | D::Forward | D::Up | D::Home | D::EditPath => Group::Going,
+            D::Back | D::Forward | D::Up | D::Home | D::EditPath | D::Search => Group::Going,
             D::NewWindow
             | D::NewTab
             | D::CloseTab

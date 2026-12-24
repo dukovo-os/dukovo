@@ -24,6 +24,7 @@ use file_kit::list::{Folder, Item, News, Only, Phase};
 use file_kit::names::Name;
 use file_kit::order::{Column, Groups, Order};
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::views::View;
 use settings_file::files::Look;
 
@@ -139,6 +140,8 @@ pub struct Pane {
     coming: Option<Left>,
     looking: Option<Looking>,
     gone: Option<Gone>,
+    /// What is typed that the rows of the Trash are to fit.
+    sifted: String,
 }
 
 impl Pane {
@@ -173,6 +176,7 @@ impl Pane {
             coming: Some(coming),
             looking: None,
             gone: None,
+            sifted: String::new(),
         }
     }
 
@@ -324,6 +328,7 @@ impl Pane {
     pub fn go(&mut self, to: Where, coming: Left, with: With<'_>, cx: &mut Cx<Atlas>) {
         if self.history.go(to, self.left()) {
             self.arrive(coming, with, cx);
+            cx.focus(self.list());
         } else {
             // It is there already, and stays as it is where nothing more is
             // said of it.
@@ -345,12 +350,53 @@ impl Pane {
 
     /// Goes `steps` places `along` its history.
     pub fn walk(&mut self, along: Along, steps: usize, with: With<'_>, cx: &mut Cx<Atlas>) {
+        self.step(along, steps, with, cx);
+        cx.focus(self.list());
+    }
+
+    /// The same, and leaves the keyboard where it is.
+    pub(crate) fn step(&mut self, along: Along, steps: usize, with: With<'_>, cx: &mut Cx<Atlas>) {
         if let Some(coming) = self.history.step(along, steps, self.left()) {
             self.arrive(coming, with, cx);
         }
     }
 
+    /// Goes to `to` and leaves the keyboard where it is.
+    pub(crate) fn come_to(&mut self, to: Where, with: With<'_>, cx: &mut Cx<Atlas>) {
+        if self.history.go(to, self.left()) {
+            self.arrive(Left::default(), with, cx);
+        }
+    }
+
+    /// Looks for `search` from now on, and leaves the keyboard where it is.
+    /// If it looks for something already, that is the same place still.
+    pub fn look_for(&mut self, search: Arc<Search>, with: With<'_>, cx: &mut Cx<Atlas>) {
+        let to = Where::Search(Arc::clone(&search));
+        if self.search().is_none() {
+            return self.come_to(to, with, cx);
+        }
+        if self.history.instead(to) {
+            self.own.look_for(search, cx);
+        }
+    }
+
+    /// Shows what `typed` fits, of what is in the Trash: no other place is
+    /// sifted.
+    pub fn sift(&mut self, typed: String, cx: &mut Cx<Atlas>) {
+        if *self.place() == Where::Trash && self.sifted != typed {
+            self.own.show_only(Only::fitting(&typed), cx);
+            self.sifted = typed;
+        }
+    }
+
+    /// What is typed that the rows of the Trash are to fit.
+    #[must_use]
+    pub fn sifted(&self) -> &str {
+        &self.sifted
+    }
+
     fn arrive(&mut self, coming: Left, with: With<'_>, cx: &mut Cx<Atlas>) {
+        self.sifted.clear();
         self.field = None;
         self.beneath = None;
         self.naming = None;
@@ -364,7 +410,6 @@ impl Pane {
         // The rows of a column are there already.
         self.come(cx);
         self.lay_columns(with);
-        cx.focus(self.list());
     }
 
     /// Takes in what the reader of the list `list` found. True once the place

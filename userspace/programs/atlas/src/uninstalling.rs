@@ -159,7 +159,7 @@ impl Atlas {
     pub(crate) fn chosen_app(&self) -> Option<Installed> {
         let [item]: [Arc<Item>; 1] = self.used().chosen_items().try_into().ok()?;
         let common = self.common.get();
-        common.apps().get(self.used().path()?, &item.name).cloned()
+        common.apps().get(self.used().own().folder_of(&item)?, &item.name).cloned()
     }
 
     /// Asks whether the app that is chosen is to be uninstalled.

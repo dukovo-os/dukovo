@@ -10,11 +10,13 @@ use file_kit::list::{Folder, Phase};
 use file_kit::menus::{Does, Line};
 use file_kit::names;
 use file_kit::places::Where;
+use file_kit::search::{Search, Within};
 use file_kit::work::words;
 
 use crate::commands::{About, AtlasCommand, Said};
 use crate::pane::Pane;
 use crate::parts::name_at;
+use crate::searching::{OnSearch, says};
 use crate::window::Atlas;
 
 /// What shows in place of the rows of `pane`, if they cannot be there.
@@ -106,7 +108,12 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let Some(rows) = pane.rows().filter(|rows| *rows.phase() == Phase::Ready) else {
         return Element::empty();
     };
-    let page = if *pane.place() == Where::Trash {
+    if let Some(search) = pane.search() {
+        return nothing_found(pane, search, rows).into_element();
+    }
+    let page = if *pane.place() == Where::Trash && !pane.sifted().is_empty() {
+        status_page("edit-find", t!("atlas-search-nothing"))
+    } else if *pane.place() == Where::Trash {
         status_page("user-trash", t!("atlas-trash-empty"))
     } else if rows.hidden_count() > 0 && !rows.shows_hidden() {
         let show = named(atlas, pane, Does::ShowHidden, t!("atlas-show-them"));
@@ -126,6 +133,24 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         status_page("folder", t!("atlas-empty"))
     };
     page.into_element()
+}
+
+/// What is said where nothing fits, or nothing is asked for yet.
+fn nothing_found(pane: &Pane, search: &Search, rows: &Folder) -> StatusPage<AtlasCommand> {
+    if search.is_empty() {
+        return status_page("edit-find", t!("atlas-search-empty"))
+            .description(t!("atlas-search-empty-how"));
+    }
+    if !rows.progress().is_done {
+        return status_page("edit-find", t!("atlas-search-begins"));
+    }
+    let page = status_page("edit-find", t!("atlas-search-nothing"))
+        .description(t!("atlas-search-nothing-how"));
+    if search.within == Within::Everywhere {
+        return page;
+    }
+    let everywhere = says(pane.id(), OnSearch::Within(Within::Everywhere));
+    page.command(AtlasCommand::choice(t!("atlas-search-everywhere"), "computer", everywhere))
 }
 
 fn command(atlas: &Atlas, pane: &Pane, does: Does) -> AtlasCommand {

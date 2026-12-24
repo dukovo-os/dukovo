@@ -11,6 +11,7 @@ mod foot;
 mod half;
 mod header;
 mod notices;
+mod search;
 mod sidebar;
 mod trouble;
 
@@ -94,6 +95,9 @@ fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {
     let folders = pane(folders.height(Length::Fill).holds_notes()).min_height(FOLDERS);
     let details = details.then(|| pane(foot::foot(atlas)).fits().key("details"));
     // The two have keys, so that details that come back leave the folders be.
+    // What was found says the same whatever is chosen in it, so that no row
+    // moves between the two presses that open one.
+    let details = if atlas.used().search().is_some() { None } else { details };
     split([folders.key("folders")].into_iter().chain(details))
         .down()
         .id("atlas.foot")
@@ -111,6 +115,7 @@ pub(crate) fn name_at(at: &Where, names: &Places) -> (Text, &'static str) {
         Where::Folder(path) | Where::Administrator(path) => (names.words(path), names.icon(path)),
         Where::Computer => (places::computer(), "computer"),
         Where::Trash => (places::trash(), "user-trash"),
+        Where::Search(search) => (search.title(names), "edit-find"),
     }
 }
 

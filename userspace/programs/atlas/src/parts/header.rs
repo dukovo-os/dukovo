@@ -11,7 +11,7 @@ use dukui::style::Token;
 use file_kit::menus::Does;
 use file_kit::places::Where;
 
-use super::{address, name_of};
+use super::{address, name_of, search};
 use crate::commands::{About, AtlasCommand, OnTab, Said};
 use crate::halves::Halves;
 use crate::history::Along;
@@ -102,9 +102,13 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
     let pane = atlas.used();
     let rest =
         if atlas.halves().are_two() { both_names(atlas) } else { address::address(atlas, pane) };
-    let row = row![ball(atlas, pane, Along::Back), ball(atlas, pane, Along::Forward), rest]
-        .spacing(Space::Related)
-        .align(Align::Center);
+    let row = row![
+        ball(atlas, pane, Along::Back),
+        ball(atlas, pane, Along::Forward),
+        rest,
+        search::field(atlas, pane),
+    ];
+    let row = row.spacing(Space::Related).align(Align::Center);
     Inset { top: 0.0, end: 2.0, bottom: 5.0, start: 2.0 }.around(row).extend_glass()
 }
 

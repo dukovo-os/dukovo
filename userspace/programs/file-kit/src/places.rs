@@ -9,10 +9,13 @@
 //! in the person's language; the path stays what it is, and the address
 //! bar's field shows it so.
 
+use std::sync::Arc;
+
 use dukui::{Text, t};
 use file_work::is_in;
 
 use crate::names;
+use crate::search::Search;
 
 /// Where drives are attached.
 pub(crate) const VOLUMES: &str = "/volumes";
@@ -31,6 +34,8 @@ pub enum Where {
     Computer,
     /// In the Trash.
     Trash,
+    /// At the files that this finds.
+    Search(Arc<Search>),
 }
 
 /// A folder that has words of its own.

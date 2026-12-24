@@ -28,6 +28,7 @@ use file_kit::names::Units;
 use file_kit::naming;
 use file_kit::opening::Table;
 use file_kit::places::{Places, Where};
+use file_kit::search::Finder;
 use file_kit::settings::{self, Change, Settings};
 use file_kit::views::{self, View, Views};
 use file_kit::work::{Docd, Jobs, JobsNews, Step};
@@ -55,6 +56,8 @@ pub struct Common {
     /// Where bundled(8) is asked.
     bundled: Arc<Path>,
     drives: Drives,
+    /// Who is asked for files that are looked for.
+    finder: Finder,
     /// What the drives are asked for.
     asking: Asking,
     /// The name of this computer.
@@ -111,6 +114,9 @@ pub enum CommonCommand {
     /// A window opened this place.
     #[command(internal)]
     Opened(Where),
+    /// The person looked for this and found it.
+    #[command(internal)]
+    LookedFor(String),
     /// The drives changed, or the room on them.
     #[command(internal)]
     Drives(drives::News),
@@ -172,6 +178,7 @@ impl Common {
             openers: Table::default(),
             bundled: Path::new(uninstall::SOCKET).into(),
             drives: Drives::new(uid),
+            finder: Finder::of(uid, places.home()),
             asking: Asking::default(),
             computer: sysapi::system::host_name().unwrap_or_default(),
             language: Language::of_person(),
@@ -201,6 +208,12 @@ impl Common {
         Common { drives, ..self }
     }
 
+    /// The same with `finder` to find files with.
+    #[cfg(test)]
+    pub(crate) fn with_finder(self, finder: Finder) -> Common {
+        Common { finder, ..self }
+    }
+
     /// The same with a bundled that answers at `socket`.
     #[cfg(test)]
     pub(crate) fn with_bundled(self, socket: &Path) -> Common {
@@ -223,6 +236,12 @@ impl Common {
     #[must_use]
     pub fn docd(&self) -> &Docd {
         &self.docd
+    }
+
+    /// Who is asked for files that are looked for.
+    #[must_use]
+    pub fn finder(&self) -> &Finder {
+        &self.finder
     }
 
     /// The settings of files.
@@ -335,6 +354,13 @@ impl Common {
     /// The folders used last, the newest first.
     pub fn lately(&self) -> impl Iterator<Item = &str> {
         self.lately.folders()
+    }
+
+    /// What the person looked for last that goes on from `typed`, if they
+    /// want that remembered.
+    pub fn searches_like(&self, typed: &str) -> impl Iterator<Item = &str> {
+        let is_like = move |search: &&str| search.starts_with(typed) && *search != typed;
+        self.lately.searches().filter(|_| self.files().search.remember).filter(is_like)
     }
 
     /// Where a window opens that nobody gave a folder.
@@ -540,6 +566,11 @@ impl Model for Common {
             CommonCommand::Settings(_) if self.has_settings_to_write() => {}
             CommonCommand::Settings(news) => {
                 self.settings.hear(news);
+                if !self.files().search.remember
+                    && let Some(write) = self.lately.forget_searches()
+                {
+                    self.write(Write::Folder(write), cx);
+                }
             }
             CommonCommand::Change(change) => {
                 if let Some(write) = self.settings.change(change) {
@@ -565,6 +596,13 @@ impl Model for Common {
                     self.write(Write::Folder(write), cx);
                 }
                 self.drives.ask_room();
+            }
+            CommonCommand::LookedFor(typed) => {
+                if self.files().search.remember
+                    && let Some(write) = self.lately.looked_for(&typed)
+                {
+                    self.write(Write::Folder(write), cx);
+                }
             }
             CommonCommand::Drives(news) => {
                 self.drives.hear(news);

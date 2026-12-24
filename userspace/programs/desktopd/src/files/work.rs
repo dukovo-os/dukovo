@@ -55,7 +55,9 @@ enum Need {
 impl Need {
     fn of(row: &Row) -> Option<Need> {
         match row.state {
-            State::Before(_) | State::Clashes(_) | State::Held { .. } => Some(Need::Answer),
+            State::Before(_) | State::Clashes(_) | State::Held { .. } | State::Locked { .. } => {
+                Some(Need::Answer)
+            }
             State::CutOff => Some(Need::CutOff),
             State::Waiting
             | State::Running

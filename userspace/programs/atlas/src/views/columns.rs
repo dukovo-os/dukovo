@@ -31,11 +31,23 @@ const OF_FOLDER: [Column; 8] = [
 const OF_TRASH: [Column; 6] =
     [Column::Name, Column::Deleted, Column::From, Column::Size, Column::Goes, Column::Kind];
 
+/// Those of what was found.
+const OF_SEARCH: [Column; 7] = [
+    Column::Name,
+    Column::Folder,
+    Column::Changed,
+    Column::Made,
+    Column::Kind,
+    Column::Size,
+    Column::Owner,
+];
+
 /// The columns that the place `at` can show.
 #[must_use]
 pub fn offered(at: &Where) -> &'static [Column] {
     match at {
         Where::Trash => &OF_TRASH,
+        Where::Search(_) => &OF_SEARCH,
         _ => &OF_FOLDER,
     }
 }

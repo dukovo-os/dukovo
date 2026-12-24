@@ -111,6 +111,10 @@ const TRASH_COLUMNS: [Column; 5] =
 /// they are for.
 const MAIN_DISK_COLUMNS: [Column; 2] = [Column::Name, Column::Kind];
 
+/// The columns that show what was found at first.
+const SEARCH_COLUMNS: [Column; 5] =
+    [Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
+
 /// The view of the place `at` until the person changes it there.
 #[must_use]
 pub fn first(at: &Where, files: &Files, places: &Places) -> View {
@@ -122,6 +126,10 @@ pub fn first(at: &Where, files: &Files, places: &Places) -> View {
         Where::Trash => {
             let newest = Order { folders_first: false, ..order.sorted_by(Column::Deleted) };
             View { columns: TRASH_COLUMNS.to_vec(), ..view(Look::Details, newest) }
+        }
+        // It has room for the words that were found in a file.
+        Where::Search(_) => {
+            View { columns: SEARCH_COLUMNS.to_vec(), ..view(Look::Content, Order::BEST) }
         }
         Where::Folder(path) if !files.view.same => match places.place(path) {
             Some(Place::Pictures | Place::Videos) => view(Look::Large, order),
@@ -321,7 +329,7 @@ impl Views {
     #[must_use]
     pub fn view(&self, at: &Where, files: &Files, places: &Places) -> View {
         let first = first(at, files, places);
-        if files.view.same && *at != Where::Trash {
+        if files.view.same && !matches!(at, Where::Trash | Where::Search(_)) {
             return first;
         }
         let name = name_of(at);
@@ -383,6 +391,8 @@ fn name_of(at: &Where) -> &str {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
         Where::Trash => "trash",
+        // Whatever is looked for, it is shown in one way.
+        Where::Search(_) => "search",
     }
 }
 
