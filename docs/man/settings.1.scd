@@ -98,7 +98,8 @@ with no row.
 	tick out.
 
 *Delete*
-	In the list of the sidebar: remove the favorite.
+	In the list of places: take out a folder that you added. In the list
+	of the sidebar: remove the favorite.
 
 # OPTIONS
 
@@ -202,7 +203,7 @@ with no row.
 
 *super-menu*
 	What the Super menu shows, its power button, and the places on its
-	left.
+	left, with folders of your own among them.
 
 *layouts*
 	How windows snap into the parts of a screen and stay together, the keys

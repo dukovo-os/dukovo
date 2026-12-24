@@ -40,7 +40,7 @@ use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
 use crate::machine::{AUDIO, Machine, POLL_EVERY};
-use crate::menus::{Action, MenuName, RowAct, Rules};
+use crate::menus::{Action, MenuName, RowAct, Rules, TERMINAL};
 use crate::person::{Person, Places};
 use crate::pictures::{Own, Pictures, Portrait};
 use crate::preferences::{Pins, Preferences, set_dark};
@@ -917,6 +917,13 @@ impl Desk {
         self.list.windows.iter().any(busy) && !system::accessibility().reduce_motion()
     }
 
+    /// What the person's folders are called, and where they are.
+    #[must_use]
+    pub fn home_folders(&self) -> file_kit::places::Places {
+        // A home is called as its account is, which is always text.
+        file_kit::places::Places::new(self.places.home.to_string_lossy())
+    }
+
     /// What the Super menu shows at `now`.
     #[must_use]
     pub fn super_menu(&self, now: DateTime) -> crate::super_menu::Model {
@@ -925,6 +932,7 @@ impl Desk {
             usage: &self.usage,
             settings: &self.settings().super_menu,
             person: &self.person.shown,
+            folders: &self.home_folders(),
             language: &self.language,
             administrator: self.person.administrator,
             now: seconds(now),
@@ -1159,6 +1167,10 @@ impl Desk {
             Action::Files(opens) => {
                 let (task, folder) = opens.start();
                 self.start_app(ATLAS, task, folder, How::Person, "", cx);
+                Ok(())
+            }
+            Action::Terminal(folder) => {
+                self.start_app(TERMINAL, None, Some(folder), How::Person, "", cx);
                 Ok(())
             }
             Action::Startup(id, on) => self.preferences.start_at_sign_in(&id, on),

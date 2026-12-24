@@ -474,7 +474,7 @@ power-sleep = Sleep
 power-sign-out = Sign out
 power-lock = Lock
 places = Places
-places-words = folders shortcuts
+places-words = folders shortcuts home documents pictures music downloads computer
 places-note = The column on the left of the Super menu. Turn a place on or off, or drag it to where you want it.
 place-settings = Settings
 place-help = Help
@@ -482,9 +482,18 @@ place-run = Run
 place-show = Show in the Super menu
 place-shown = Shown
 place-hidden = Not shown
+place-own-shown = Shown, added by you
+place-own-hidden = Not shown, added by you
 place-up = Move up
 place-down = Move down
 place-none = Select a place first
+# At the end of the row of a folder.
+place-own = Added by you
+place-add = Add a folder...
+place-add-title = Choose a folder for the Super menu
+place-remove = Take out of the list
+place-none-own = Select a folder that you added first
+places-full = No more than { $most } folders can be added.
 
 ## Window layouts
 

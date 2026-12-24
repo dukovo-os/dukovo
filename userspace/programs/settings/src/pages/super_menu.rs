@@ -7,9 +7,11 @@
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use file_kit::places::Places as Folders;
 use serde_json::Value;
-use settings_file::desktop::{Places, SYSTEM_PLACES};
+use settings_file::desktop::{PLACES_MOST, Places, SYSTEM_PLACES};
 
+use super::wallpaper::path_of;
 use super::{Group, Page};
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
@@ -28,6 +30,8 @@ const SIDE: f64 = 10.0;
 /// What the list itself moves the picked place by.
 const UP: &[&str] = &["Alt+Up"];
 const DOWN: &[&str] = &["Alt+Down"];
+/// And what takes a folder out of it.
+const REMOVE: &[&str] = &["Delete"];
 
 pub(super) const PAGE: Page = Page {
     id: "super-menu",
@@ -67,10 +71,9 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The places as built with the folders that the person added, which putting
-/// the page back leaves in the file, though they are not listed until
-/// something opens a folder. The person's value is laid whole over the
-/// system's, so it starts from the system's.
+/// The places as built with the folders that the person added, which are
+/// theirs as the pins are, so putting the page back leaves them. The person's
+/// value is laid whole over the system's, so it starts from the system's.
 fn stays(key: Key, built: &Value, value: &Value, _plugged: Option<&[String]>) -> Option<Value> {
     let words = |list: &Value| list.get("added").and_then(Value::as_array).cloned();
     let mut folders = (key == PLACES).then(|| words(value)).flatten()?;
@@ -131,6 +134,21 @@ pub(super) fn stepped(mut all: Vec<String>, moved: &str, up: bool) -> Vec<String
     all
 }
 
+/// Whether the person added `place`, which is a folder then.
+fn is_added(place: &str) -> bool {
+    place.starts_with('/')
+}
+
+/// Has the folder `path` be among `places`: as the system's place that it
+/// is, if it is one of `folders`, and else as itself.
+fn add(places: &mut Places, path: &str, folders: &Folders) {
+    let is_its = |(word, _): &&(&str, bool)| folders.of_word(word).as_deref() == Some(path);
+    match SYSTEM_PLACES.iter().find(is_its) {
+        Some((word, built)) => places.show(word, *built, true),
+        None => places.show(path, false, true),
+    }
+}
+
 /// What is done with the list.
 #[derive(Clone, Debug, PartialEq)]
 enum ListCommand {
@@ -144,6 +162,12 @@ enum ListCommand {
     Up,
     /// The place that is picked goes after the one below it.
     Down,
+    /// Ask for a folder to add.
+    Ask,
+    /// This folder was chosen, or none.
+    Add(Option<FileRef>),
+    /// The folder that is picked goes out of the list.
+    Remove,
     /// The person went to another row.
     Pick(SelectionChange<String>),
 }
@@ -156,16 +180,20 @@ impl Commands for ListCommand {
             ListCommand::Move(..) => "places.move",
             ListCommand::Up => "places.up",
             ListCommand::Down => "places.down",
+            ListCommand::Ask => "places.ask",
+            ListCommand::Add(_) => "places.add",
+            ListCommand::Remove => "places.remove",
             ListCommand::Pick(_) => "places.pick",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            ListCommand::Pick(_) => Attributes::new().internal(),
+            ListCommand::Pick(_) | ListCommand::Add(_) => Attributes::new().internal(),
             // What dragging a place does, for who does not drag.
             ListCommand::Up => Attributes::new().standard("file.move-to").shortcuts(UP),
             ListCommand::Down => Attributes::new().standard("file.move-to").shortcuts(DOWN),
+            ListCommand::Remove => Attributes::new().shortcuts(REMOVE),
             _ => Attributes::new(),
         }
     }
@@ -176,6 +204,8 @@ impl Commands for ListCommand {
             ListCommand::Show(..) => Some(Text::verbatim("")),
             ListCommand::Up => Some(t!("place-up")),
             ListCommand::Down => Some(t!("place-down")),
+            ListCommand::Ask => Some(t!("place-add")),
+            ListCommand::Remove => Some(t!("place-remove")),
             _ => None,
         }
     }
@@ -197,19 +227,19 @@ struct List {
     picked: Selection<String>,
 }
 
-/// What a place of the system's is called, and its icon.
-fn face(place: &str) -> (Text, &'static str) {
+/// What `place` is called, and its icon, for the person whose folders are
+/// `folders`.
+fn face(place: &str, folders: &Folders) -> (Text, &'static str) {
     match place {
+        "computer" => (file_kit::places::computer(), "computer"),
         "settings" => (t!("place-settings"), "preferences-system"),
         "help" => (t!("place-help"), "help-browser"),
-        _ => (t!("place-run"), "utilities-terminal"),
+        "run" => (t!("place-run"), "utilities-terminal"),
+        _ => {
+            let path = folders.of_word(place).unwrap_or_else(|| place.to_owned());
+            (folders.words_in_list(&path), folders.icon(&path))
+        }
     }
-}
-
-/// Whether `place` is listed: one of the system's. A folder that was added
-/// is not, as nothing opens a folder yet.
-fn is_listed(place: &str) -> bool {
-    SYSTEM_PLACES.iter().any(|(its, _)| *its == place)
 }
 
 impl List {
@@ -218,30 +248,41 @@ impl List {
     }
 
     fn places(&self) -> Vec<(String, bool)> {
-        let mut all = self.store.get().desktop().super_menu.places.all(&SYSTEM_PLACES);
-        all.retain(|(place, _)| is_listed(place));
-        all
+        self.store.get().desktop().super_menu.places.all(&SYSTEM_PLACES)
     }
 
-    fn row(_: &List, (place, shown): &(String, bool)) -> Element<ListCommand> {
-        let (name, picture) = face(place);
+    fn folders(&self) -> Folders {
+        // A home is called as its account is, which is always text.
+        Folders::new(self.store.get().home().to_string_lossy())
+    }
+
+    fn row(&self, (place, shown): &(String, bool)) -> Element<ListCommand> {
+        let (name, picture) = face(place, &self.folders());
         let its = place.clone();
         let tick = toggle(*shown, move |on| ListCommand::Show(its.clone(), on))
             .accessible_name(t!("place-show"));
         let words = text(name).single_line().width(Length::Fill);
+        let own = is_added(place);
         let its = row![
             grip(),
             tick,
             decorative(picture),
             if *shown { words } else { words.opacity(0.65) },
+            own.then(|| text(t!("place-own")).caption().single_line()),
         ]
         .spacing(12.0)
         .align(Align::Center)
         .width(Length::Fill);
         let side = || Element::empty().width(Length::Fixed(SIDE));
         let its = row![side(), its, side()].spacing(0.0).align(Align::Center);
-        // A row is read as one, so its words say what its box shows.
-        let said = if *shown { t!("place-shown") } else { t!("place-hidden") };
+        // A row is read as one, so its words say what its box shows, and the
+        // words at its end.
+        let said = match (*shown, own) {
+            (true, false) => t!("place-shown"),
+            (false, false) => t!("place-hidden"),
+            (true, true) => t!("place-own-shown"),
+            (false, true) => t!("place-own-hidden"),
+        };
         Ground::Line.under(its.min_height(ROW)).description(said)
     }
 
@@ -253,6 +294,7 @@ impl List {
         context_menu![
             (!first).then(|| item(ListCommand::Up)),
             (!last).then(|| item(ListCommand::Down)),
+            is_added(&place).then(|| item(ListCommand::Remove)),
         ]
     }
 
@@ -289,7 +331,7 @@ impl Component for List {
         let count = self.places().len();
         let places = list(Self::places, Self::row)
             .key_by(|(place, _): &(String, bool)| place.clone())
-            .row_name(|_: &List, (place, _): &(String, bool)| face(place).0)
+            .row_name(|list: &List, (place, _): &(String, bool)| face(place, &list.folders()).0)
             .selection(&self.picked, ListCommand::Pick)
             .single()
             .on_activate(ListCommand::Turn)
@@ -309,8 +351,10 @@ impl Component for List {
             .context_menu(Self::menu)
             .offer(ListCommand::Up)
             .offer(ListCommand::Down)
+            .offer(ListCommand::Remove)
             .height(Length::Fixed(ROW * count as f64));
-        Ground::Edge.under(places).max_width(LIST)
+        let places = Ground::Edge.under(places).max_width(LIST);
+        col![places, button(ListCommand::Ask)].spacing(10.0).align(Align::Start)
     }
 
     fn command_state(&self, command: &ListCommand) -> CommandState {
@@ -321,6 +365,12 @@ impl Component for List {
         match command {
             ListCommand::Up | ListCommand::Down if self.picked.only().is_none() => {
                 CommandState::unavailable(t!("place-none"))
+            }
+            ListCommand::Remove if !self.picked.only().is_some_and(|its| is_added(its)) => {
+                CommandState::unavailable(t!("place-none-own"))
+            }
+            ListCommand::Ask if store.desktop().super_menu.places.added.len() >= PLACES_MOST => {
+                CommandState::unavailable(t!("places-full", most = PLACES_MOST))
             }
             _ => CommandState::available(),
         }
@@ -344,6 +394,24 @@ impl Component for List {
                 let Some(place) = self.picked.only().cloned() else { return };
                 let up = command == ListCommand::Up;
                 self.orders(move |all| stepped(all, &place, up), cx);
+            }
+            ListCommand::Ask => {
+                let request = FolderRequest::new().title(t!("place-add-title"));
+                cx.choose_folder(request, ListCommand::Add);
+            }
+            ListCommand::Add(Some(folder)) => match path_of(&folder) {
+                Some(path) => {
+                    let folders = self.folders();
+                    self.does(move |places| add(places, &path, &folders), cx);
+                }
+                None => {
+                    cx.show_note(t!("folder-unnamed"));
+                }
+            },
+            ListCommand::Add(None) => {}
+            ListCommand::Remove => {
+                let Some(place) = self.picked.only().cloned() else { return };
+                self.does(move |places| places.remove(&place), cx);
             }
             ListCommand::Pick(change) => self.picked.apply(change),
         }

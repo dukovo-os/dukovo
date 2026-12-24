@@ -218,6 +218,17 @@ impl Places {
         &self.home
     }
 
+    /// The whole path of the folder that a list of places in a settings file
+    /// calls `word`: `home`, or one that each home is made with, such as
+    /// `documents`.
+    #[must_use]
+    pub fn of_word(&self, word: &str) -> Option<String> {
+        if word == "home" {
+            return Some(self.home.clone());
+        }
+        Place::in_home(word).map(|_| format!("{}/{word}", self.home))
+    }
+
     /// The place that the folder `path` is, if it is one.
     #[must_use]
     pub fn place(&self, path: &str) -> Option<Place> {
@@ -252,6 +263,14 @@ impl Places {
                 Text::from(names::shown(name).into_owned())
             }
         }
+    }
+
+    /// What the folder `path` is called in a list of places that everybody
+    /// has, such as the Super menu's, which has the person's name over it:
+    /// as [`Places::words`], but for the home, which is "Home".
+    #[must_use]
+    pub fn words_in_list(&self, path: &str) -> Text {
+        self.place(path).map_or_else(|| self.words(path), Place::words)
     }
 
     /// The icon of the folder `path`.

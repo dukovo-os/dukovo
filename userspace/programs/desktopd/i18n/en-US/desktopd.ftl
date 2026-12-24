@@ -513,6 +513,7 @@ not-now = Not now
 
 ## Places of the Super menu, and what Settings has in its search
 
+open-in-terminal = Open in Terminal
 remove-from-menu = Remove from Super menu
 choose-places = Choose places...
 settings-heading = SETTINGS

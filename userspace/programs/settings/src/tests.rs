@@ -475,6 +475,9 @@ fn a_number_is_typed_as_well_as_dragged_to() {
     assert_eq!(stage.app.find(Role::Slider, "Transparency").value(), "70%");
 }
 
+/// The places that open Atlas, in the system's order.
+const ATLAS_PLACES: [&str; 6] = ["home", "documents", "pictures", "music", "downloads", "computer"];
+
 #[test]
 fn a_place_is_turned_off_and_moved() {
     let mut stage = Stage::new();
@@ -491,18 +494,50 @@ fn a_place_is_turned_off_and_moved() {
     stage.app.click(Role::ListItem, "Run");
     stage.app.press("Alt+Up");
     stage.app.settle();
-    let order = json!({"order": ["settings", "run", "help"], "hidden": ["help"]});
+    let mut order = ATLAS_PLACES.to_vec();
+    order.extend(["settings", "run", "help"]);
+    let order = json!({"order": order, "hidden": ["help"]});
     assert_eq!(stage.folder.has(places), Some(order));
 }
 
-/// Nothing opens a folder yet, so one that the file has is no row, and none
-/// can be added.
 #[test]
-fn a_folder_of_the_places_is_not_listed_and_none_can_be_added() {
-    let mut stage = Stage::with(r#"{"super_menu": {"places": {"added": ["/data"]}}}"#, "");
+fn a_folder_is_added_to_the_places_and_taken_out_again() {
+    let mut stage = Stage::new();
+    stage.app.resize(1000, 1000);
+    let places = Key::Desktop("super_menu.places");
     stage.go("Super menu");
-    assert_eq!(stage.app.find(Role::List, "Places").items(), ["Settings", "Help", "Run"]);
-    stage.app.expect_none(Role::Button, "Add a folder...");
+    let listed = |stage: &mut Stage| stage.app.find(Role::List, "Places").items().join(" ");
+    let built = "Home Documents Pictures Music Downloads Computer Settings Help Run";
+    assert_eq!(listed(&mut stage), built);
+    let add = |stage: &mut Stage, folder: &str| {
+        stage.app.click(Role::Button, "Add a folder...");
+        stage.app.answer_file_chooser([folder]);
+        stage.app.settle();
+    };
+    add(&mut stage, "/shared/Projects");
+    assert_eq!(stage.folder.has(places), Some(json!({"added": ["/shared/Projects"]})));
+    let with = "Home Documents Pictures Music Downloads Projects Computer Settings Help Run";
+    assert_eq!(listed(&mut stage), with);
+    let projects = stage.app.find(Role::ListItem, "Projects").description();
+    assert_eq!(projects, "Shown, added by you");
+    // One of the system's is that place, and shows again if it did not.
+    let home = stage.folder.path().to_str().unwrap().to_owned();
+    stage.app.click(Role::ListItem, "Music");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(places).unwrap()["hidden"], json!(["music"]));
+    add(&mut stage, &home);
+    assert_eq!(listed(&mut stage), with);
+    add(&mut stage, &format!("{home}/music"));
+    assert_eq!(stage.folder.has(places), Some(json!({"added": ["/shared/Projects"]})));
+    // Only what was added can be taken out.
+    stage.app.right_click(Role::ListItem, "Music");
+    stage.app.expect_none(Role::MenuItem, "Take out of the list");
+    stage.app.press("Escape");
+    stage.app.right_click(Role::ListItem, "Projects");
+    stage.app.click(Role::MenuItem, "Take out of the list");
+    stage.app.settle();
+    assert_eq!(listed(&mut stage), built);
 }
 
 #[test]
@@ -515,14 +550,17 @@ fn a_place_is_dragged_to_where_the_person_wants_it() {
     // From the middle of a row on, the place goes after it.
     stage.app.drag((Role::ListItem, "Run"), (Role::ListItem, "Settings"));
     stage.app.settle();
-    assert_eq!(order(&stage), json!(["settings", "run", "help"]));
+    let atlas_then = |rest: [&str; 3]| json!([&ATLAS_PLACES[..], &rest].concat());
+    assert_eq!(order(&stage), atlas_then(["settings", "run", "help"]));
     // The row's menu does the same, and has no line that does nothing.
     stage.app.right_click(Role::ListItem, "Run");
     stage.app.expect(Role::MenuItem, "Move down");
     stage.app.click(Role::MenuItem, "Move up");
     stage.app.settle();
-    assert_eq!(order(&stage), json!(["run", "settings", "help"]));
-    stage.app.right_click(Role::ListItem, "Run");
+    assert_eq!(order(&stage), atlas_then(["run", "settings", "help"]));
+    // The first has no line to move it up.
+    stage.app.press("Escape");
+    stage.app.right_click(Role::ListItem, "Home");
     stage.app.expect_none(Role::MenuItem, "Move up");
 }
 

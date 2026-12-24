@@ -353,16 +353,18 @@ opens the Super menu over it, and closes it again. So does a press
 anywhere else. It opens at the top, with an empty search field.
 
 At the left are the person's picture and name, which open a menu of
-*Lock*, *Switch user* and *Sign out*; the places, which as built are
-*Settings* and *Help*, the manual, and can have *Run*, which opens the Run
-box; and at the foot *Lock* and the power button with an
-arrow. The power button does what *super_menu.power_button* says
+*Lock*, *Switch user* and *Sign out*; the places; and at the foot *Lock*
+and the power button with an arrow. The power button does what *super_menu.power_button* says
 (*desktop.json*(5)), *Shut down* as built, and the arrow lists *Lock*,
 *Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*.
 
-The places are the person's to choose, on the Super menu's page of
-*settings*(1). In the menu a place is dragged onto another to take its
-place in the order, and a right press takes it out.
+The places as built are *Home*, *Documents*, *Pictures*, *Music*,
+*Downloads* and *Computer*, which open there in the file manager, then
+*Settings* and *Help*, the manual. They can have *Run*, which opens the
+Run box, and any other folder. They are the person's to choose, on the
+Super menu's page of *settings*(1). In the menu a place is dragged onto
+another to take its place in the order, and a right press takes it out.
+More of them than there is room for scroll.
 
 At the right are the search field and:
 
@@ -492,7 +494,8 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *Change...*, *Remove*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
-- A place: *Open*, *Remove from Super menu*, *Choose places...*.
+- A place: *Open*, for a folder *Open in Terminal*, *Remove from Super
+  menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
   *All apps*; in the list of all apps, *Add a program...*, which opens an
   empty row on the page Added by you of *settings*(1); *Super menu

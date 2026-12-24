@@ -547,7 +547,7 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         app("a/x", &apps, &desktop, rules),
         app("own/mine", &apps, &desktop, rules),
         recent("a/x", &apps, &desktop),
-        place(Place::Help, &places_apps(), &desktop, rules),
+        place(&Place::Help, &places_apps(), &desktop, rules),
         empty_part(&desktop, rules, true),
         account(),
         power(),
@@ -589,6 +589,11 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
 
 /// Settings and the manual, which the places open.
 fn places_apps() -> Apps {
+    systems(&["settings", "help"])
+}
+
+/// The programs `ids` of the system's alone.
+fn systems(ids: &[&str]) -> Apps {
     let system = |id: &str| System {
         launcher: Launcher { id: id.into(), name: id.into(), ..Launcher::default() },
         program: "/system/commands/x".into(),
@@ -596,7 +601,8 @@ fn places_apps() -> Apps {
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
     };
-    Apps::join(&[], &["settings", "help"].map(system), &[], &Language::new("en"))
+    let systems: Vec<System> = ids.iter().map(|id| system(id)).collect();
+    Apps::join(&[], &systems, &[], &Language::new("en"))
 }
 
 fn fixed(key: &str) -> Desktop {
@@ -619,14 +625,34 @@ fn hiding(menu: MenuName, lines: &[&str]) -> Desktop {
 #[test]
 fn a_places_menu_opens_it_takes_it_out_and_goes_to_choose_places() {
     let (apps, desktop) = (places_apps(), Desktop::default());
-    let menu = place(Place::Help, &apps, &desktop, rules());
+    let menu = place(&Place::Help, &apps, &desktop, rules());
     assert_eq!(ids(&menu), ["open", "-", "remove-place", "-", "choose-places"]);
     assert_eq!(found(&menu, "remove-place").action, Some(Action::RemovePlace("help".into())));
-    let run = place(Place::Run, &apps, &desktop, rules());
+    let run = place(&Place::Run, &apps, &desktop, rules());
     assert_eq!(found(&run, "open").action, Some(Action::Run));
     // Nothing is changed of a fixed list, and no page is where Settings is not.
-    let menu = place(Place::Help, &apps, &fixed("super_menu.places"), Rules::default());
+    let menu = place(&Place::Help, &apps, &fixed("super_menu.places"), Rules::default());
     assert_eq!(ids(&menu), ["open"]);
+}
+
+#[test]
+fn a_folders_menu_opens_it_in_atlas_or_the_terminal() {
+    let folder = Place::Folder { word: "music".into(), path: "/users/ana/music".into() };
+    let (all, desktop) = (systems(&["atlas", "terminal", "settings"]), Desktop::default());
+    let menu = place(&folder, &all, &desktop, rules());
+    let lines = ["open", "open-in-terminal", "-", "remove-place", "-", "choose-places"];
+    assert_eq!(ids(&menu), lines);
+    let path = std::path::PathBuf::from("/users/ana/music");
+    let opens = Action::Files(crate::files::Opens::Folder(path.clone()));
+    assert_eq!(found(&menu, "open").action, Some(opens));
+    assert_eq!(found(&menu, "open-in-terminal").action, Some(Action::Terminal(path)));
+    assert_eq!(found(&menu, "remove-place").action, Some(Action::RemovePlace("music".into())));
+    // The computer is no folder, so no terminal opens in it.
+    let menu = place(&Place::Computer, &all, &desktop, rules());
+    assert_eq!(ids(&menu), ["open", "-", "remove-place", "-", "choose-places"]);
+    // Without the program there is no line.
+    let menu = place(&folder, &systems(&["atlas"]), &desktop, Rules::default());
+    assert_eq!(ids(&menu), ["open", "-", "remove-place"]);
 }
 
 #[test]

@@ -252,11 +252,13 @@ The menu that the Super button and the Super key open.
 *super_menu.places*
 	What the person changed of the places at its left: an object of the
 	lists *order*, *hidden* and *added*, 64 entries each at the most. A
-	place is *"settings"*, *"help"* or *"run"*, or a folder's whole path.
-	*order* is the places as the person ordered them, *hidden* those that
-	do not show, and *added* those that show though they are off as
-	built, which *"run"* is. A folder is kept and not shown, as nothing
-	opens a folder yet. *{}* as built.
+	place is *"home"*, *"documents"*, *"pictures"*, *"music"*,
+	*"downloads"*, *"computer"*, *"settings"*, *"help"* or *"run"*, or a
+	folder's whole path. *order* is the places as the person ordered
+	them, *hidden* those that do not show, and *added* those that show
+	though they are off as built, which *"run"* and every folder of the
+	person's own are. A folder that is in no *order* follows
+	*"downloads"*. *{}* as built.
 
 *super_menu.power_button*
 	What the power button in it does: *"shut-down"*, *"restart"*,
