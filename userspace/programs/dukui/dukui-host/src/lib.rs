@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 mod desk;
+mod icon;
 mod paint;
 mod region;
 pub mod report;
@@ -41,6 +42,7 @@ pub mod window;
 pub mod wire;
 
 pub use desk::{Cursor, Desk, Dress, Field, Input, News, Placed, Room, Side};
+pub use icon::{Icon, Kit};
 pub use paint::{Painter, Picture};
 pub use stage::Stage;
 pub use still::{Drawn, Still};

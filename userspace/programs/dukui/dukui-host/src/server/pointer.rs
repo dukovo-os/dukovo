@@ -7,7 +7,9 @@
 //! A press holds the pointer until every button is up again: what it began
 //! on, a window's content, its title bar, an edge or a button, hears of it
 //! wherever the pointer goes. A press on nothing of the app's takes the
-//! grab of its menus, as a press in another program does on Dukovo.
+//! grab of its menus, as a press in another program does on Dukovo. Where
+//! the pointer leaves with a button down, somebody took it away, and what
+//! was held is let go of with nothing done.
 
 use std::time::Duration;
 
@@ -128,6 +130,7 @@ impl Server {
         }
         self.pointer.inside = kind != PointerKind::Leave;
         match kind {
+            PointerKind::Leave if self.pointer.down > 0 => self.take_away(),
             PointerKind::Enter | PointerKind::Move | PointerKind::Leave => self.carry(),
             PointerKind::Button { button, pressed: true } => self.press(button),
             PointerKind::Button { button, pressed: false } => self.release(button),
@@ -142,6 +145,36 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// The pointer is gone in the middle of a press: its releases will not
+    /// come, and the press does nothing.
+    fn take_away(&mut self) {
+        self.pointer.down = 0;
+        if self.pointer.drag.is_some() {
+            if let Some(window) = self.pointer.drag.and_then(|drag| drag.over) {
+                self.events.push(Event::Drag { window, event: DragEvent::Leave });
+            }
+            self.end_drag(true);
+        }
+        match std::mem::take(&mut self.pointer.grip) {
+            Grip::Content(window) => {
+                self.pointer.over = None;
+                self.tell_pointer(window, PointerKind::Leave);
+            }
+            Grip::Edge { window, .. } => self.stretched(window),
+            Grip::None | Grip::Bar { .. } | Grip::Knob(..) | Grip::Dead => {}
+        }
+        self.hover();
+        self.moved();
+    }
+
+    /// The edge of the window is let go of.
+    fn stretched(&mut self, window: WindowId) {
+        if let Some(held) = self.windows.get_mut(&window) {
+            held.resizing = false;
+        }
+        self.configure(window);
     }
 
     /// The pointer moved: what it holds goes with it.
@@ -324,12 +357,7 @@ impl Server {
                     self.act(window, held);
                 }
             }
-            Grip::Edge { window, .. } => {
-                if let Some(held) = self.windows.get_mut(&window) {
-                    held.resizing = false;
-                }
-                self.configure(window);
-            }
+            Grip::Edge { window, .. } => self.stretched(window),
             _ => {}
         }
         self.hover();

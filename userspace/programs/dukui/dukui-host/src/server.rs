@@ -25,9 +25,11 @@ use window_frame::{Bar, Colour, Margins, Rect, Shape, Theme, Zoom, theme};
 use crate::desk::{Cursor, Dress, Field, Input, News, Placed, Room};
 use crate::region::Region;
 use pointer::Pointer;
+use told::Told;
 
 mod place;
 mod pointer;
+mod told;
 
 /// How long a frame shows unless whoever shows the stage says otherwise.
 const REFRESH: Duration = Duration::from_nanos(16_666_667);
@@ -71,6 +73,8 @@ impl Content {
 pub(crate) struct Window {
     pub role: Role,
     pub title: String,
+    /// The icon of the system's set it has in place of the app's own.
+    pub icon: Option<String>,
     pub hints: Hints,
     pub limits: Limits,
     pub above: bool,
@@ -168,6 +172,9 @@ pub(crate) struct Rings {
 pub(crate) struct Server {
     dress: Dress,
     room: Size,
+    /// The largest room there can be, where it is made as large as the
+    /// app's windows need.
+    most: Option<Size>,
     zoom: Zoom,
     look: Look,
     pub dressing: Dressing,
@@ -189,7 +196,7 @@ pub(crate) struct Server {
     pointer: Pointer,
     reading: bool,
     /// What the UI thread, the render thread and the desk are to hear.
-    events: Vec<Event>,
+    events: Told,
     presented: Vec<Event>,
     news: Vec<News>,
     /// The windows of whose trees something found no room among the news.
@@ -215,12 +222,15 @@ pub(crate) struct Server {
 impl Server {
     pub fn new(dress: Dress, look: Look) -> Server {
         let zoom = Zoom::ONE;
+        let mut events = Told::default();
+        events.push(Event::Look(look.clone()));
         Server {
             dress,
             room: ROOM,
+            most: None,
             zoom,
             dressing: Dressing::of(&look, zoom),
-            look: look.clone(),
+            look,
             windows: BTreeMap::new(),
             order: Vec::new(),
             main: None,
@@ -233,7 +243,7 @@ impl Server {
             keys: None,
             pointer: Pointer::default(),
             reading: false,
-            events: vec![Event::Look(look)],
+            events,
             presented: Vec::new(),
             news: Vec::new(),
             torn: BTreeSet::new(),
@@ -275,7 +285,7 @@ impl Server {
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
-        mem::take(&mut self.events)
+        self.events.take()
     }
 
     pub fn has_events(&self) -> bool {
@@ -320,11 +330,18 @@ impl Server {
         (room.w, room.h)
     }
 
-    /// The size, in points, no window is larger than as it opens: the room's.
-    /// There is none for the app's first window, whose size makes the room:
-    /// who shows the picture hears of it ([`News::Main`]).
+    /// The size, in points, no menu is larger than: the room's, once the
+    /// app's first window made it one.
     pub fn screen(&self) -> Option<Size> {
         self.main.map(|_| self.room)
+    }
+
+    /// The size, in points, no window is larger than as it opens: that of
+    /// the largest room. Where nobody makes the room larger, the app's first
+    /// window still makes it: who shows the picture hears of its size
+    /// ([`News::Main`]).
+    pub fn window_most(&self) -> Option<Size> {
+        self.most.or_else(|| self.screen())
     }
 
     /// Says what is only of use as it is now, in the place of what was said
@@ -389,14 +406,11 @@ impl Server {
         };
         let asked = self.sized.filter(|_| first).unwrap_or(options.size);
         let asked = options.limits.fit(asked);
-        let size = match () {
-            () if bare => self.room,
-            () if first || popup => asked,
-            () => options.limits.fit(self.inside(shape, asked)),
-        };
+        let size = if bare { self.room } else { asked };
         let window = Window {
             role: options.role,
             title: options.title.clone(),
+            icon: None,
             hints: options.hints,
             limits: options.limits,
             above: options.above,
@@ -427,7 +441,7 @@ impl Server {
             if first {
                 self.main = Some(id);
             }
-            self.put(id);
+            self.fit_in(id);
             let behind = options.claim == Some(Claim::Nobody) && self.active().is_some();
             self.order.insert(if behind { 0 } else { self.order.len() }, id);
             if !behind {
@@ -476,9 +490,17 @@ impl Server {
         }
         self.keys = self.keys.filter(|keys| *keys != id);
         self.front = self.front.filter(|front| *front != id);
+        self.stand();
         self.refocus();
         self.moved();
         self.hover();
+    }
+
+    /// Gives the window the icon `icon` of the system's set.
+    pub fn set_icon(&mut self, id: WindowId, icon: &str) -> Result<(), PlatformError> {
+        self.framed_mut(id)?.icon = Some(icon.to_owned());
+        self.moved();
+        Ok(())
     }
 
     pub fn set_title(&mut self, id: WindowId, title: &str) -> Result<(), PlatformError> {
@@ -491,9 +513,7 @@ impl Server {
         let window = self.framed_mut(id)?;
         let size = window.limits.fit(size);
         window.asked = size;
-        let (shape, limits) = (window.shape, window.limits);
-        let is_main = self.main == Some(id);
-        self.give(id, if is_main { size } else { limits.fit(self.inside(shape, size)) })
+        self.give(id, self.within_room(id, size))
     }
 
     /// Makes the window `size`, which its limits allow.
@@ -573,6 +593,7 @@ impl Server {
             window.before = before.or(Some((window.at, window.size)));
             self.stretch(id);
         }
+        self.stand();
         self.configure(id);
         self.moved();
     }
@@ -723,6 +744,12 @@ impl Server {
     pub fn input(&mut self, input: Input) {
         match input {
             Input::Room(room) => self.set_room(room),
+            Input::Most(most) => {
+                // A window with no dress has the size the app gave it.
+                self.most = (self.dress == Dress::Dukovo).then_some(most);
+                self.stand();
+                self.moved();
+            }
             Input::Size(size) => {
                 self.sized = size;
                 if let Some((main, own)) =
@@ -799,15 +826,17 @@ impl Server {
         }
         for id in self.order.clone() {
             let window = &self.windows[&id];
-            let fills = window.bare || window.before.is_some();
+            let (fills, had) = (window.bare || window.before.is_some(), window.size);
             if window.bare {
                 self.windows.entry(id).and_modify(|window| window.size = size);
             } else if fills {
                 self.stretch(id);
-            } else if !window.moved {
-                self.put(id);
+            } else if window.moved {
+                self.keep(id);
+            } else {
+                self.fit_in(id);
             }
-            if fills || scaled {
+            if fills || scaled || self.windows[&id].size != had {
                 self.configure(id);
             }
         }
@@ -982,24 +1011,35 @@ impl Server {
             Shape::Full => Margins::of(&self.dressing.theme, Shape::Full, Bar::Full),
             _ => Margins::of(&self.dressing.theme, Shape::Normal, Bar::Full),
         };
+        let size = size_of(margins.around(pair(window.asked)));
         Some(News::Main {
             title: window.title.clone(),
-            size: size_of(margins.around(pair(window.asked))),
+            size,
+            room: self.most.map_or(size, |most| at_most(self.wanted(), most)),
             limits: window.limits,
             edited: window.hints.edited,
         })
     }
 }
 
+/// The longest side a window is reckoned with: longer than any screen's, and
+/// short enough to add up those of every window.
+const LONGEST: i32 = 1 << 20;
+
 /// A size as the frames reckon.
 fn pair(size: Size) -> (i32, i32) {
-    let side = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
+    let side = |length: u32| i32::try_from(length).unwrap_or(LONGEST).min(LONGEST);
     (side(size.width), side(size.height))
 }
 
 /// A size as a window is told it: a point each way at the least.
 fn size_of((width, height): (i32, i32)) -> Size {
     Size { width: width.max(1).unsigned_abs(), height: height.max(1).unsigned_abs() }
+}
+
+/// `size`, and no longer each way than `most`.
+fn at_most(size: Size, most: Size) -> Size {
+    Size { width: size.width.min(most.width), height: size.height.min(most.height) }
 }
 
 /// The time on the clock events are told by.

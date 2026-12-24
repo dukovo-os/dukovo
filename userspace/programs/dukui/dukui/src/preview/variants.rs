@@ -18,7 +18,7 @@ use dukui_host::report::{Ask, Finding, Level, Listed, Seen, Told, Variant, stem}
 use dukui_render::golden;
 
 use super::stay::Stay;
-use super::{named_fonts, shared};
+use super::{kit, shared};
 use crate::App;
 use crate::inspector::check::Rule;
 use crate::testing::TestApp;
@@ -111,7 +111,7 @@ fn show(
     drop(app.scene());
     seen.opened = began.elapsed();
     if ask.pictures {
-        let still = app.still(named_fonts().as_deref())?;
+        let still = app.still(&kit())?;
         let file = format!("{}-{}.png", stem(&preview.test), variant.name);
         golden::save(&ask.out.join(&file), (still.width, still.height), &still.pixels)?;
         seen.picture = Some(PathBuf::from(file));

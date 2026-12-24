@@ -1019,6 +1019,24 @@ pub trait Platform {
         None
     }
 
+    /// The size, in points, no window is larger than as it opens, if the
+    /// platform knows it: the screen's, or that of the room a stage in a
+    /// window of another system can have.
+    fn window_most(&self) -> Option<Size> {
+        self.screen()
+    }
+
+    /// Has the frame of `window` show `icon` of the system's set in place of
+    /// the app's own, as a window has it that is a tool's and not the app's.
+    /// Dukovo's frames show no app's icon yet, so its platform does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn set_icon(&mut self, _window: WindowId, _icon: &str) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
     /// Hands over the window's next frame, drawn for the window's last
     /// configure. Returns whether it was taken: with no buffer free, it
     /// is not, and [`Event::Free`] says when one is.

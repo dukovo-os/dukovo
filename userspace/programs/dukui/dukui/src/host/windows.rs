@@ -1050,7 +1050,7 @@ impl WindowHost {
             log::info(format_args!("the window's limits could not be told: {error}"));
         }
         if !self.configured {
-            self.size = self.sizes.first(text_size, app.platform.screen());
+            self.size = self.sizes.first(text_size, app.platform.window_most());
         }
     }
 

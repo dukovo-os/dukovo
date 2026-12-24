@@ -8,15 +8,23 @@
 //! its window. A modal dialog is fastened under its window's title bar,
 //! and a popup goes where its placement says, on the room as its screen:
 //! all as windowd has them.
+//!
+//! A room is hardly larger than the app's first window, where a screen has
+//! place for several. So where whoever shows the picture makes the room for
+//! all of them ([`Input::Most`](crate::Input::Most)), the windows stand side
+//! by side, as a person has an app and its inspector.
 
 use dukui_platform::{Area, Event, Placement, Role, Size, WindowId};
 use window_frame::{Bar, Layout, Margins, Rect, Shape};
 
-use super::{Server, pair, size_of};
+use super::{Server, Window, pair, size_of};
 use crate::desk::{News, Placed};
 
 /// How far each window is from the one before it, in points.
 const STEP: i32 = 32;
+
+/// How far windows are from each other that stand side by side, in points.
+const BETWEEN: i32 = 24;
 
 /// How much of a window's title bar stays in the room, in points.
 const KEPT: i32 = 64;
@@ -34,24 +42,55 @@ impl Server {
         Rect::new(0, 0, width, height)
     }
 
-    /// The size of a window that asks for `size` and is not the first: its
-    /// frame is no larger than the room, which nothing makes larger for it.
-    pub(super) fn inside(&self, shape: Shape, size: Size) -> Size {
-        let frame = Margins::of(&self.dressing.theme, shape, Bar::Full).around((0, 0));
-        let (room, size) = (pair(self.room), pair(size));
-        size_of((size.0.min(room.0 - frame.0), size.1.min(room.1 - frame.1)))
+    /// The size of the frame of a window of `size`.
+    fn framed(&self, shape: Shape, size: Size) -> (i32, i32) {
+        Margins::of(&self.dressing.theme, shape, Bar::Full).around(pair(size))
+    }
+
+    /// The size the window has that asks for `asked`: its frame is no larger
+    /// than the room. The app's first window makes the room, where nobody
+    /// makes it for all of them, and is as large as it asks.
+    pub(super) fn within_room(&self, id: WindowId, asked: Size) -> Size {
+        let window = &self.windows[&id];
+        if self.most.is_none() && self.main == Some(id) {
+            return asked;
+        }
+        let (room, asked) = (pair(self.room), pair(asked));
+        let frame = self.framed(window.shape, Size::default());
+        let side = |asked: i32, room: i32, frame: i32| asked.min(room - frame);
+        window.limits.fit(size_of((side(asked.0, room.0, frame.0), side(asked.1, room.1, frame.1))))
+    }
+
+    /// Has the window be as large as the app asks and the room lets it, and
+    /// where such a window opens.
+    pub(super) fn fit_in(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else { return };
+        if !window.bare && window.before.is_none() {
+            self.have(id, self.within_room(id, window.asked));
+            self.put(id);
+        }
+    }
+
+    /// Has the window be `size` large, and tells the app if that is another.
+    fn have(&mut self, id: WindowId, size: Size) {
+        let Some(window) = self.windows.get_mut(&id) else { return };
+        let another = std::mem::replace(&mut window.size, size) != size;
+        if another && window.configured {
+            self.configure(id);
+        }
     }
 
     /// Puts a window of its own where it opens: all of it in the room, if it
     /// fits.
     pub(super) fn put(&mut self, id: WindowId) {
-        let theme = &self.dressing.theme;
         let Some(window) = self.windows.get(&id) else { return };
         if window.shape != Shape::Normal {
             return;
         }
-        let around = |shape, size| Margins::of(theme, shape, Bar::Full).around(pair(size));
-        let (width, height) = around(Shape::Normal, window.size);
+        if self.most.is_some() && window.role == Role::Toplevel {
+            return self.stand();
+        }
+        let (width, height) = self.framed(Shape::Normal, window.size);
         let middle =
             |over: Rect| (over.x + (over.w - width) / 2, over.y + (over.h - height).max(0) / 2);
         let last = self.order.iter().rev().filter(|other| **other != id).find_map(|other| {
@@ -60,7 +99,7 @@ impl Server {
         let at = match (window.role, last) {
             (Role::Dialog { .. }, _) if let Some(parent) = self.holder(id) => {
                 let parent = &self.windows[&parent];
-                let (width, height) = around(parent.shape, parent.size);
+                let (width, height) = self.framed(parent.shape, parent.size);
                 middle(Rect::new(parent.at.0, parent.at.1, width, height))
             }
             (Role::Toplevel, Some(last)) if self.main != Some(id) => {
@@ -68,13 +107,77 @@ impl Server {
             }
             _ => middle(self.room_rect()),
         };
+        let at = self.whole(at, (width, height));
+        self.windows.entry(id).and_modify(|window| window.at = at);
+    }
+
+    /// The nearest place to `at` where all of a frame of this size is in the
+    /// room. Of a larger one the right end of the title bar is, which has the
+    /// buttons.
+    fn whole(&self, at: (i32, i32), (width, height): (i32, i32)) -> (i32, i32) {
         let room = pair(self.room);
-        let within = |at: i32, side: i32, room: i32| match room - side {
-            spare if spare >= 0 => at.clamp(0, spare),
-            _ => at,
+        (at.0.max(0).min(room.0 - width), at.1.min(room.1 - height).max(0))
+    }
+
+    /// The windows that stand side by side, in the order they opened.
+    fn row(&self) -> impl Iterator<Item = (WindowId, &Window)> {
+        let stands = |window: &Window| window.role == Role::Toplevel && !window.bare;
+        self.windows.iter().filter(move |(_, window)| stands(window)).map(|(id, it)| (*id, it))
+    }
+
+    /// The size of a room with place for each of the app's windows as large
+    /// as it asks to be, side by side, and for its dialogs over them.
+    pub(super) fn wanted(&self) -> Size {
+        let frames = self.row().map(|(_, window)| self.framed(Shape::Normal, window.asked));
+        let row = frames.reduce(|row, frame| (row.0 + BETWEEN + frame.0, row.1.max(frame.1)));
+        let dialogs = self.windows.values().filter(|it| matches!(it.role, Role::Dialog { .. }));
+        let dialogs = dialogs.map(|window| self.framed(window.shape, window.asked));
+        size_of(dialogs.fold(row.unwrap_or_default(), |all, dialog| {
+            (all.0.max(dialog.0), all.1.max(dialog.1))
+        }))
+    }
+
+    /// Stands the app's windows side by side, from the left, in the middle of
+    /// a room that is made for them. In one too small for that they are
+    /// spread over it, each a step lower than the one before, so that some of
+    /// every title bar shows. A window that the person moved or sized stays
+    /// as it is.
+    pub(super) fn stand(&mut self) {
+        if self.most.is_none() {
+            return;
+        }
+        let sized = |(id, window): (WindowId, &Window)| {
+            let size = self.within_room(id, window.asked);
+            (id, size, self.framed(Shape::Normal, size))
         };
-        let at = (within(at.0, width, room.0), within(at.1, height, room.1));
-        let at = self.kept(at, width);
+        let row: Vec<(WindowId, Size, (i32, i32))> = self.row().map(sized).collect();
+        let Some((.., last)) = row.last() else { return };
+        let (width, height) = pair(self.room);
+        // Where the last begins, from where the first does: as they are
+        // wanted, and as the room has it.
+        let wanted: i32 = row.iter().rev().skip(1).map(|(.., frame)| frame.0 + BETWEEN).sum();
+        let spare = (width - last.0).max(0);
+        let edge = if wanted <= spare { (spare - wanted) / 2 } else { BETWEEN.min(spare / 2) };
+        let (least, step) = if wanted <= spare { (wanted, 0) } else { (spare - 2 * edge, STEP) };
+        let highest = row.iter().map(|(.., frame)| frame.1).max().unwrap_or_default();
+        let (mut passed, mut top) = (0, (height - highest).max(0) / 2);
+        for (id, size, frame) in row {
+            let across = i64::from(passed) * i64::from(least) / i64::from(wanted.max(1));
+            let at = self.whole((edge + across as i32, top), frame);
+            (passed, top) = (passed + frame.0 + BETWEEN, top + step);
+            let window = &self.windows[&id];
+            if !window.moved && window.shape == Shape::Normal {
+                self.windows.entry(id).and_modify(|window| window.at = at);
+                self.have(id, size);
+            }
+        }
+    }
+
+    /// Has a part of the title bar of a window that the person moved stay in
+    /// the room.
+    pub(super) fn keep(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else { return };
+        let at = self.kept(window.at, self.framed(Shape::Normal, window.size).0);
         self.windows.entry(id).and_modify(|window| window.at = at);
     }
 
@@ -123,6 +226,12 @@ impl Server {
             None => self.zoom.size(pair(window.size)),
         };
         Layout::of(&self.dressing.themed, size, window.shape, Bar::Full, None)
+    }
+
+    /// The side of the icon in the window's frame, in the picture's pixels: 0
+    /// for a window whose frame has none.
+    pub fn icon_side(&self, id: WindowId) -> i32 {
+        self.layout(id).icon.w
     }
 
     /// Where the window's corner is in the picture, in pixels.

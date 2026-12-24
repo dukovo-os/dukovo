@@ -27,11 +27,13 @@ mod past;
 mod stay;
 mod variants;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, PROJECT, RESOURCES};
 use dukui_host::shown::{Allowed, Shown};
+use dukui_host::{Icon, Kit};
 use dukui_platform::Platform;
 use dukui_render::icon::IconSet;
 use dukui_text::{Fonts, Shaper};
@@ -128,9 +130,26 @@ fn catalog() -> Catalog {
     project().as_deref().map_or_else(Catalog::new, Catalog::read)
 }
 
-/// The folder of Dukovo's fonts as the window frames find them.
-fn named_fonts() -> Option<PathBuf> {
-    resources().map(|folder| folder.join("fonts"))
+/// What the frames of the app's windows are drawn with.
+fn kit() -> Kit {
+    let resources = resources();
+    let icon = project().and_then(|project| own_icon(&project, resources.as_deref()));
+    Kit { resources, icon }
+}
+
+/// The icon that _bundle.toml_ in the folder `project` names: one of the set
+/// in `resources`, or a file of the project. What is wrong with it `dukovo
+/// check` says, and the frames then have none.
+fn own_icon(project: &Path, resources: Option<&Path>) -> Option<Icon> {
+    let bundle: toml::Table = fs::read_to_string(project.join("bundle.toml")).ok()?.parse().ok()?;
+    let name = bundle.get("icon")?.as_str()?;
+    let is_file = Path::new(name).extension().is_some();
+    let file = match resources {
+        _ if is_file => project.join(name),
+        Some(folder) => folder.join("icons").join(format!("{name}.svg")),
+        None => return None,
+    };
+    Icon::new(fs::read(file).ok()?)
 }
 
 /// The project's folder.
@@ -157,7 +176,7 @@ fn resources() -> Option<PathBuf> {
 /// the one that has them is beside. None for a toolchain of Rust's own.
 fn of_toolchain(cargo: &Path) -> Option<PathBuf> {
     let made_of = cargo.parent()?.with_file_name("dukovo.toml");
-    let made_of: toml::Table = std::fs::read_to_string(made_of).ok()?.parse().ok()?;
+    let made_of: toml::Table = fs::read_to_string(made_of).ok()?.parse().ok()?;
     let package = Path::new(made_of.get("package")?.as_str()?);
     Some(package.with_file_name("dev")).filter(|folder| folder.join("fonts/index").is_file())
 }
@@ -183,8 +202,6 @@ fn icons(resources: Option<&PathBuf>) -> IconSet {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     #[test]
@@ -203,6 +220,33 @@ mod tests {
         assert_eq!(of_toolchain(&cargo), None, "it has no fonts");
         fs::write(dev.join("fonts/index"), "").unwrap();
         assert_eq!(of_toolchain(&cargo), Some(dev));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_icon_is_the_one_bundle_toml_names_from_the_set_or_the_project() {
+        const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#;
+        let home = std::env::temp_dir().join(format!("dukui-icon-{}", std::process::id()));
+        let (project, set) = (home.join("notes"), home.join("dev"));
+        for folder in [&project, &set.join("icons")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let has = |bundle: &str| {
+            fs::write(project.join("bundle.toml"), bundle).unwrap();
+            own_icon(&project, Some(&set)).is_some()
+        };
+        assert!(own_icon(&project, Some(&set)).is_none(), "no bundle.toml is there");
+        assert!(!has("icon = \"note\""), "the set has no such icon");
+        fs::write(set.join("icons/note.svg"), ICON).unwrap();
+        assert!(has("icon = \"note\""));
+        assert!(own_icon(&project, None).is_none(), "there is no set");
+        assert!(!has("icon = \"art/notes.svg\""), "the project has no such file");
+        fs::create_dir_all(project.join("art")).unwrap();
+        fs::write(project.join("art/notes.svg"), ICON).unwrap();
+        assert!(has("icon = \"art/notes.svg\""));
+        fs::write(project.join("art/notes.svg"), "<svg").unwrap();
+        assert!(!has("icon = \"art/notes.svg\""), "it is no picture");
+        assert!(!has("icon = 7") && !has("icon ="));
         fs::remove_dir_all(home).unwrap();
     }
 }

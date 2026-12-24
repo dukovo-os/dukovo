@@ -466,7 +466,7 @@ impl WindowHost {
         }
         let sizes = Sizes::of(spec, base.size);
         let text_size = tree.env().text_size;
-        let size = sizes.first(text_size, app.platform.screen());
+        let size = sizes.first(text_size, app.platform.window_most());
         let title = base.title.clone();
         let hints = windows::hints_of(spec);
         let panel = spec.panel.as_deref().copied().map(desktop::Placed::opening);

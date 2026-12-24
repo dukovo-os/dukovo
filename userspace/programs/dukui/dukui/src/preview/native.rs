@@ -16,12 +16,12 @@ use std::path::PathBuf;
 use dukui_host::report::HOME;
 use dukui_host::shown::{Allowed, Shown};
 use dukui_host::window::{self, Show};
-use dukui_host::{Dress, Stage};
+use dukui_host::{Dress, Kit, Stage};
 use dukui_platform::{Size, WindowOptions};
 
 #[cfg(not(target_os = "macos"))]
 use super::stay::Stay;
-use super::{allow, named_fonts, no_window, shared_of};
+use super::{allow, kit, no_window, shared_of};
 use crate::app::{App, Folders, opening_title};
 #[cfg(not(target_os = "macos"))]
 use crate::app::{
@@ -53,7 +53,8 @@ const FIRST: Size = Size { width: 960, height: 640 };
 /// app has no window.
 pub fn launch(id: &str, data: PathBuf, make: impl FnOnce() -> App + Send + 'static) -> Result {
     settings::follow_computer();
-    let show = showing(id, Dress::Bare);
+    // It is no app of the project in the current folder.
+    let show = showing(id, Dress::Bare, Kit { icon: None, ..kit() });
     let ran = window::show(show, move |stage| kept(make(), stage, data));
     ran.unwrap_or_else(|error| Err(not_shown(id, &error)))
 }
@@ -80,7 +81,7 @@ pub(crate) fn run(mut app: App) -> Result {
     let stay = Stay::new(shared).map_err(failed)?;
     let past = Asked::of(&app, &stay.data())?;
     past.begins(&mut app);
-    let ran = window::show_beside(showing(&id, Dress::Dukovo), |stage| {
+    let ran = window::show_beside(showing(&id, Dress::Dukovo, kit()), |stage| {
         let (mut host, windows, _) = super::alive::start(app, stage, &freely(), &stay)?;
         let failed = |error| Error::new(format!("{id} could not start"), error);
         if past.records() && !is_past {
@@ -102,16 +103,10 @@ fn freely() -> Shown {
     Shown { allowed: Allowed::Everything, ..Shown::default() }
 }
 
-/// How the window of the app `id` is shown.
-fn showing(id: &str, dress: Dress) -> Show {
-    Show {
-        id: id.to_owned(),
-        dress,
-        look: Shown::default().look(),
-        follow: true,
-        fonts: named_fonts(),
-        size: FIRST,
-    }
+/// How the window of the app `id` is shown, whose frames are drawn with
+/// `kit`.
+fn showing(id: &str, dress: Dress, kit: Kit) -> Show {
+    Show { id: id.to_owned(), dress, look: Shown::default().look(), follow: true, kit, size: FIRST }
 }
 
 /// Runs `app` on `stage` with its files in `data`.

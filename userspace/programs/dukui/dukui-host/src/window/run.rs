@@ -130,8 +130,8 @@ impl Program {
         let window = view::window(event_loop, &self.show)?;
         let mut reader = Reader::new(event_loop, &window, &self.desk, &self.wakes);
         let theme = window.theme().filter(|_| self.show.follow);
-        let fonts = self.show.fonts.as_deref();
-        let view = View::new(event_loop, window, self.desk.clone(), self.show.dress, fonts)?;
+        let (dress, kit) = (self.show.dress, &self.show.kit);
+        let view = View::new(event_loop, window, self.desk.clone(), dress, kit)?;
         let (size, zoom) = view.picture();
         reader.set_picture(size, zoom);
         // The stage tells of a field once there is one.
@@ -170,9 +170,9 @@ impl Program {
         let Some(Shown { view, reader }) = &mut self.shown else { return };
         for news in self.desk.news() {
             match news {
-                News::Main { title, size, limits, edited } => {
+                News::Main { title, size, room, limits, edited } => {
                     view.name(&title, edited);
-                    view.adopt(size, limits);
+                    view.adopt(size, room, limits);
                     reader.set_title(&title);
                 }
                 News::Empty => view.open(false),
@@ -216,6 +216,8 @@ impl Program {
             // The app lets go of its keys itself as it hears of the loss: a
             // release told before would press the button that Space holds.
             self.keys.forget();
+            let told = self.pointer.taken_away(System::HERE);
+            self.point(told);
         }
         self.desk.input(Input::Focus(focused));
         if let Some(Shown { view, .. }) = &mut self.shown {

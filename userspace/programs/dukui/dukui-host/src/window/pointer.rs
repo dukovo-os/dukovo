@@ -6,7 +6,8 @@
 //!
 //! On Dukovo a press holds the pointer: the window hears of it until the
 //! last button is up, wherever it goes. Here the system may say at once
-//! that the pointer left, and that is told when the buttons are up.
+//! that the pointer left, and that is told when the buttons are up. That it
+//! left with a button down is told where the button's release will not come.
 
 use dukui_platform::{Button, CursorShape, PointerKind, ScrollPhase};
 use winit::event::{MouseButton, MouseScrollDelta, TouchPhase};
@@ -74,6 +75,16 @@ impl Pointer {
             told.push(PointerKind::Leave);
         }
         told
+    }
+
+    /// The window lost the keyboard. A window of Windows' lost the pointer
+    /// with it, and hears of no release outside; elsewhere a press goes on.
+    pub fn taken_away(&mut self, system: System) -> Vec<PointerKind> {
+        if system != System::Windows || self.held.is_empty() {
+            return Vec::new();
+        }
+        self.held.clear();
+        self.left()
     }
 
     /// A button went down or up. `second` makes a press of the first one
@@ -245,6 +256,18 @@ mod tests {
         pointer.left();
         pointer.entered();
         assert_eq!(pointer.button(LEFT, false, false), [let_go(Button::Primary)]);
+    }
+
+    #[test]
+    fn a_press_ends_with_the_keyboard_where_its_release_would_be_lost() {
+        let mut pointer = over();
+        assert_eq!(pointer.taken_away(System::Windows), [], "nothing is held");
+        pointer.button(LEFT, true, false);
+        assert_eq!(pointer.taken_away(System::Linux), [], "its release comes");
+        assert_eq!(pointer.taken_away(System::Windows), [PointerKind::Leave]);
+        assert_eq!(pointer.button(LEFT, false, false), []);
+        assert_eq!(pointer.moved((9.0, 9.0)), Some(PointerKind::Enter));
+        assert_eq!(pointer.button(LEFT, true, false), [press(Button::Primary)]);
     }
 
     #[test]

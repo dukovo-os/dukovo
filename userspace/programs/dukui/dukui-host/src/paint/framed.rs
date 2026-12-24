@@ -13,8 +13,12 @@ use window_frame::{
 };
 
 use super::{Layer, PIXEL};
+use crate::icon::Drawn;
 use crate::region::Region;
 use crate::server::{Content, Server};
+
+/// What does not show.
+const NOTHING: Colour = Colour::BLACK.covering(0);
 
 /// All that a window's frame is drawn from.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +32,7 @@ struct Face {
 /// What the title bar alone shows of it.
 #[derive(Clone, Debug, PartialEq)]
 struct Bar {
+    icon: Option<Drawn>,
     title: String,
     edited: bool,
     lit: Option<Button>,
@@ -89,19 +94,20 @@ pub(super) struct Framed {
 }
 
 impl Framed {
-    /// The window `id` for the next picture, from how it was in the last.
-    /// Adds where it differs to `changed`, and what its frame is made from
+    /// The window `id` with its `icon` for the next picture, from how it was
+    /// in the last. Adds where it differs to `changed`, and what its frame is made from
     /// to `composed`.
     pub(super) fn next(
         server: &Server,
-        id: WindowId,
+        (id, icon): (WindowId, Option<Drawn>),
         before: Option<Framed>,
         changed: &mut Region,
         composed: &mut Region,
     ) -> Framed {
         let window = &server.windows[&id];
         let (lit, pressed) = server.buttons(id);
-        let bar = Bar { title: window.title.clone(), edited: window.hints.edited, lit, pressed };
+        let (title, edited) = (window.title.clone(), window.hints.edited);
+        let bar = Bar { icon, title, edited, lit, pressed };
         let face = Face {
             layout: server.layout(id),
             theme: server.dressing.themed,
@@ -212,8 +218,14 @@ impl Framed {
         if again == Again::Nothing {
             return;
         }
-        let Face { layout, theme, .. } = &self.face;
+        let Face { layout, theme, bar, .. } = &self.face;
         let look = self.face.look();
+        // An icon of the window's own is in the place of the one that windows
+        // without have, which would show around it.
+        let theme = &match bar.icon {
+            Some(_) => Theme { icon: [NOTHING; 3], ..*theme },
+            None => *theme,
+        };
         let strip = |rect: Rect| {
             let beneath = theme.pane.map(|pane| {
                 let band = backdrop::band(rect, pane.blur);
@@ -222,9 +234,16 @@ impl Framed {
                 let which = usize::from(!look.active);
                 Beneath::of(band, &seen, pane.blur, pane.saturate[which], pane.brighten[which])
             });
-            Part::of(rect, |canvas| match &beneath {
-                Some(beneath) => draw::frame_over(theme, letters, layout, &look, beneath, canvas),
-                None => draw::frame(theme, letters, layout, &look, canvas),
+            Part::of(rect, |canvas| {
+                match &beneath {
+                    Some(beneath) => {
+                        draw::frame_over(theme, letters, layout, &look, beneath, canvas);
+                    }
+                    None => draw::frame(theme, letters, layout, &look, canvas),
+                }
+                if let Some(icon) = &bar.icon {
+                    canvas.picture(layout.icon, icon);
+                }
             })
         };
         let rects = layout.strips();

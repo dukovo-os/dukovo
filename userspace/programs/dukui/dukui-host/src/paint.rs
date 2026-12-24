@@ -14,13 +14,13 @@
 //! under them from the picture itself.
 
 use std::fmt;
-use std::path::Path;
 
 use dukui_platform::{Rect as Changed, WindowId};
 use window_frame::letters::{Fixed, Fonts, Letters};
 use window_frame::{Rect, theme};
 
 use crate::desk::{Desk, Dress};
+use crate::icon::{Icons, Kit};
 use crate::region::Region;
 use crate::server::{Server, now};
 use crate::wallpaper;
@@ -56,6 +56,7 @@ pub struct Picture<'a> {
 pub struct Painter {
     desk: Desk,
     letters: Box<dyn Letters>,
+    icons: Icons,
     size: (i32, i32),
     /// The wallpaper alone, and the picture.
     ground: Vec<u32>,
@@ -74,19 +75,20 @@ impl fmt::Debug for Painter {
 }
 
 impl Painter {
-    /// A painter of what `desk` is the desk of. The titles are written in
-    /// Dukovo's fonts, whose files are below `fonts`, and in the letters of
-    /// its consoles without them.
+    /// A painter of what `desk` is the desk of, whose frames are drawn with
+    /// `kit`.
     #[must_use]
-    pub fn new(desk: &Desk, fonts: Option<&Path>) -> Painter {
+    pub fn new(desk: &Desk, kit: &Kit) -> Painter {
         let named = theme::Source::built_in().fonts();
-        let letters: Box<dyn Letters> = match fonts.map(|folder| Fonts::load(folder, &named)) {
+        let letters: Box<dyn Letters> = match kit.fonts().map(|folder| Fonts::load(&folder, &named))
+        {
             Some(Ok(fonts)) => Box::new(fonts),
             Some(Err(_)) | None => Box::new(Fixed::new()),
         };
         Painter {
             desk: desk.clone(),
             letters,
+            icons: Icons::new(kit.clone()),
             size: (0, 0),
             ground: Vec::new(),
             pixels: Vec::new(),
@@ -153,7 +155,8 @@ impl Painter {
         for id in stack {
             let kept = before.iter().position(|(other, _)| *other == id);
             let kept = kept.map(|at| before.swap_remove(at).1);
-            let framed = Framed::next(server, id, kept, &mut changed, &mut composed);
+            let icon = self.icons.of(server.windows[&id].icon.as_deref(), server.icon_side(id));
+            let framed = Framed::next(server, (id, icon), kept, &mut changed, &mut composed);
             now.push((id, framed));
         }
         composed.add_all(&changed);

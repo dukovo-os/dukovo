@@ -27,7 +27,6 @@
 use std::cell::Cell;
 #[cfg(not(target_os = "macos"))]
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(not(target_os = "macos"))]
 use std::{
@@ -42,6 +41,7 @@ use dukui_platform::{Look, Size};
 use winit::event_loop::EventLoopProxy;
 
 use crate::desk::Dress;
+use crate::icon::Kit;
 use crate::stage::Stage;
 use run::Wake;
 
@@ -75,8 +75,9 @@ pub struct Show {
     pub look: Look,
     /// The app is light or dark as the developer's system is.
     pub follow: bool,
-    /// Where Dukovo's fonts are, for the titles in frames.
-    pub fonts: Option<PathBuf>,
+    /// What the frames are drawn with. The window has the app's icon too,
+    /// where the system shows one: X11 and Windows do.
+    pub kit: Kit,
     /// The size its window opens with until the app's first window says
     /// one, in points.
     pub size: Size,

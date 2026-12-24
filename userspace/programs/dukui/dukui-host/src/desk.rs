@@ -47,6 +47,11 @@ pub struct Room {
 pub enum Input {
     /// The picture is this large now.
     Room(Room),
+    /// The picture is made as large as the app's windows need
+    /// ([`News::Main`]'s `room`), up to this size in points. Until this is
+    /// said the app's first window alone makes it, and what opens after it
+    /// keeps to that. It counts with [`Dress::Dukovo`] alone.
+    Most(Size),
     /// The app's first window is to be this large, now or once it opens, as
     /// a preview shown in another size is; with none it is as large as the
     /// app opens it.
@@ -161,6 +166,10 @@ pub enum News {
         /// opened with, or was last told to be ([`Input::Size`]) or made
         /// itself. What the person or the picture made of it is not told.
         size: Size,
+        /// The size of a room, in points, in which all of the app's windows
+        /// stand side by side in their frames, and which is no larger than
+        /// [`Input::Most`]. It is `size` until that is said.
+        room: Size,
         /// The sizes it can have, without its frame.
         limits: Limits,
         /// Whether it has changes not saved.

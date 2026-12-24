@@ -72,6 +72,23 @@ fn what_the_person_does_comes_out_as_it_went_in() {
 }
 
 #[test]
+fn what_the_window_was_not_told_yet_gives_way_to_what_follows_it() {
+    let notice = |id: &str, title: &str| {
+        Say::Notice(Notice { id: id.into(), title: title.into(), ..Notice::default() })
+    };
+    let past = |step| Say::Past { file: "steps".into(), step };
+    let gone = |id: &str| Say::NoticeGone(id.into());
+    assert!(past(3).replaces(&past(2)) && Say::PastEnd.replaces(&past(2)));
+    assert!(past(2).replaces(&Say::PastEnd));
+    assert!(notice("sync", "Done").replaces(&notice("sync", "Syncing")));
+    assert!(gone("sync").replaces(&notice("sync", "Done")) && gone("sync").replaces(&gone("sync")));
+    assert!(!notice("sync", "Again").replaces(&gone("sync")), "the one that shows is to go");
+    assert!(!notice("sync", "Done").replaces(&notice("mail", "Done")));
+    let test = |step| Say::Test { file: "steps".into(), step };
+    assert!(!test(2).replaces(&test(1)) && !past(2).replaces(&test(1)), "each is asked for");
+}
+
+#[test]
 fn a_picture_changes_only_where_it_is_another() {
     let pixels: Vec<u32> = (0..12).collect();
     let picture = Picture {
