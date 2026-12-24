@@ -14,9 +14,10 @@ use file_work::plan::{Act, May, Rights, Whom};
 use super::access::{self, Bit, Line, Owned};
 use super::facts::Thing;
 use super::front::Front;
-use super::parts::{line, pressed};
+use super::parts::{framed, line, pressed};
 use super::work::After;
 use super::{Properties, PropertiesCommand};
+use crate::look::Inset;
 use crate::look::{Sign, sign, sized};
 
 /// How large the icon of a line of the list is, in points.
@@ -85,7 +86,7 @@ impl Properties {
 
     /// The groups the person who looks is in.
     pub(super) fn my_groups(&self) -> Vec<u32> {
-        self.read.as_ref().map(|read| read.people.groups_of(self.me)).unwrap_or_default()
+        self.read.as_ref().map_or_default(|read| read.people.groups_of(self.me))
     }
 
     /// Whether the drive that the files are on keeps no rights of its own.
@@ -110,12 +111,8 @@ impl Properties {
         }
         let sentences = col(self.sentences()).spacing(Space::Tight);
         let lines = self.lines();
-        let list = card(
-            col(lines.iter().enumerate().map(|(at, line)| self.line_of(at, *line).key(at)))
-                .spacing(0.0),
-        )
-        .into_element()
-        .width(Length::Fill);
+        let rows = lines.iter().enumerate();
+        let list = framed(rows.map(|(at, line)| self.line_of(at, *line).key(at)));
         let add = row![button(PropertiesCommand::AddPerson)];
         col![sentences, line(), list, add, line(), self.for_all(), self.detailed_rights()]
             .spacing(7.0)
@@ -227,7 +224,8 @@ impl Properties {
         };
         let who = col![text(name), text(below).caption()].spacing(0.0).width(Length::Fill);
         let icon = sized(icon::decorative(icon), WHO_ICON);
-        row![icon, who, value.min_width(CHOICE)].spacing(9.0).align(Align::Center).padding(4.0)
+        let line = row![icon, who, value.min_width(CHOICE)].spacing(9.0).align(Align::Center);
+        Inset::of(6.0, 9.0).around(line)
     }
 
     /// "May be run as a program" for files, "Use for everything inside" for
@@ -359,8 +357,14 @@ fn shared_owner(items: &[Owned]) -> bool {
 /// A sentence that begins with who it is about, in heavier letters.
 fn strong_then(subject: Text, rest: Text) -> Element<PropertiesCommand> {
     let subject = text(subject).style(dukui::TextStyle::body().weight(dukui::Weight::Semibold));
-    wrap![subject, text(rest)].spacing(Space::Label).line_spacing(0.0)
+    wrap![subject, text(rest)].spacing(4.0).line_spacing(0.0)
 }
+
+/// The narrowest the column of the classes is, in points.
+const WHO_COLUMN: f64 = 83.0;
+
+/// The narrowest a column of one right is, in points.
+const BIT_COLUMN: f64 = 52.0;
 
 /// The grid of the nine bits, with the letters and the number beside it.
 fn bits(mode: u32, is_shared: bool) -> Element<PropertiesCommand> {
@@ -378,11 +382,11 @@ fn bits(mode: u32, is_shared: bool) -> Element<PropertiesCommand> {
         t!("atlas-properties-run-bit"),
     ];
     let mut head = vec![Element::empty()];
-    head.extend(rights.iter().map(|right| heading(right.clone())));
+    head.extend(rights.iter().map(|right| heading(right.clone()).min_width(BIT_COLUMN)));
     head.push(Element::empty());
     let mut rows = vec![head];
     for (class, (who, beside)) in classes.into_iter().enumerate() {
-        let mut row = vec![heading(who.clone())];
+        let mut row = vec![heading(who.clone()).min_width(WHO_COLUMN)];
         for (right, name) in rights.iter().enumerate() {
             let bit = Bit { class: class as u32, right: right as u32 };
             let number = bit.number();

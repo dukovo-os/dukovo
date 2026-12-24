@@ -62,7 +62,7 @@ impl People {
     /// The numbers of the people in the group `gid`, whose own group it is
     /// or who are listed in it.
     fn members(&self, gid: u32) -> Vec<u32> {
-        let listed = self.group(gid).map(|group| &group.members[..]).unwrap_or_default();
+        let listed = self.group(gid).map_or_default(|group| &group.members[..]);
         let in_it = |user: &&User| user.gid == gid || listed.contains(&user.name);
         self.users.iter().filter(in_it).map(|user| user.uid).collect()
     }

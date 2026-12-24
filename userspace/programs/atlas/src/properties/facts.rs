@@ -207,12 +207,12 @@ fn kind(name: &str, what: What, mode: u32, target: Option<&Target>) -> Kind {
 }
 
 fn target(path: &str) -> Target {
-    let to = fs::read_link(path).map(|to| to.to_string_lossy().into_owned()).unwrap_or_default();
+    let to = fs::read_link(path).map_or_default(|to| to.to_string_lossy().into_owned());
     let whole = whole(split(path).map_or("/", |(folder, _)| folder), &to);
     let meta = fs::metadata(path).ok();
     let there = meta.as_ref().map(what);
     let items = (there == Some(What::Folder))
-        .then(|| fs::read_dir(path).ok().map(|entries| entries.count()))
+        .then(|| fs::read_dir(path).ok().map(Iterator::count))
         .flatten();
     Target { to, path: whole, there, items }
 }

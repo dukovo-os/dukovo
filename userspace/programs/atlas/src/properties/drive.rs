@@ -33,8 +33,8 @@ impl Properties {
         let mut rows = vec![Row::Line];
         rows.extend(what_it_is(drive));
         rows.extend(self.room(drive));
-        rows.extend(self.limits(drive));
-        rows.extend(self.whose(drive));
+        rows.extend(limits(drive));
+        rows.extend(whose(drive));
         let eject = drive.can_be_ejected().then(|| button(PropertiesCommand::Eject));
         col![head, facts(rows), row![eject]].spacing(7.0)
     }
@@ -92,40 +92,6 @@ impl Properties {
             rows.push(Row::Fact(t!("atlas-properties-its-trash"), value.into_element()));
         }
         rows
-    }
-
-    /// The largest file that the format of the drive takes.
-    fn limits(&self, drive: &Drive) -> Vec<Row> {
-        let largest = match drive.said.format.as_deref() {
-            Some("FAT32") => Some(1 << 32),
-            Some("FAT16") => Some(1 << 31),
-            Some("FAT12") => Some(32 << 20),
-            _ => None,
-        };
-        // As FAT counts: in 1,024s, and 4 GB is said.
-        let largest = largest.map(|bytes: u64| names::size(bytes, names::Units::Binary));
-        let row = largest.map(|size| {
-            fact(t!("atlas-properties-files"), t!("atlas-properties-up-to", size = size))
-        });
-        row.map_or_else(Vec::new, |row| vec![Row::Line, row])
-    }
-
-    /// Only me, or everyone here.
-    fn whose(&self, drive: &Drive) -> Vec<Row> {
-        let Some(everyone) = drive.is_everyones() else { return Vec::new() };
-        let choice = choice(everyone, PropertiesCommand::Everyone)
-            .of([false, true])
-            .label(|&everyone| {
-                if everyone {
-                    t!("atlas-properties-everyone-here")
-                } else {
-                    t!("atlas-properties-me")
-                }
-            })
-            .radio()
-            .into_element()
-            .accessible_name(t!("atlas-properties-for"));
-        vec![Row::Line, Row::Fact(t!("atlas-properties-for"), choice)]
     }
 
     /// The folder of the person's Trash on the drive `device`.
@@ -293,4 +259,33 @@ fn what_it_is(drive: &Drive) -> Vec<Row> {
         rows.push(fact(t!("atlas-properties-made-by"), Text::data(&names::shown(maker))));
     }
     rows
+}
+
+/// The largest file that the format of the drive takes.
+fn limits(drive: &Drive) -> Vec<Row> {
+    let largest = match drive.said.format.as_deref() {
+        Some("FAT32") => Some(1 << 32),
+        Some("FAT16") => Some(1 << 31),
+        Some("FAT12") => Some(32 << 20),
+        _ => None,
+    };
+    // As FAT counts: in 1,024s, and 4 GB is said.
+    let largest = largest.map(|bytes: u64| names::size(bytes, names::Units::Binary));
+    let row = largest
+        .map(|size| fact(t!("atlas-properties-files"), t!("atlas-properties-up-to", size = size)));
+    row.map_or_else(Vec::new, |row| vec![Row::Line, row])
+}
+
+/// Only me, or everyone here.
+fn whose(drive: &Drive) -> Vec<Row> {
+    let Some(everyone) = drive.is_everyones() else { return Vec::new() };
+    let choice = choice(everyone, PropertiesCommand::Everyone)
+        .of([false, true])
+        .label(|&everyone| {
+            if everyone { t!("atlas-properties-everyone-here") } else { t!("atlas-properties-me") }
+        })
+        .radio()
+        .into_element()
+        .accessible_name(t!("atlas-properties-for"));
+    vec![Row::Line, Row::Fact(t!("atlas-properties-for"), choice)]
 }

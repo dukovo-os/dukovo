@@ -4,6 +4,7 @@
 //! The SHA-256 of a file, counted in pieces on a thread of its own, which
 //! says how far it is and ends when nobody wants it any more.
 
+use std::fmt::Write;
 use std::fs::File;
 use std::io::{self, Read};
 
@@ -39,7 +40,11 @@ pub fn sum(path: &str, mut go_on: impl FnMut(f64) -> bool) -> io::Result<Option<
             return Ok(None);
         }
     }
-    Ok(Some(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()))
+    let mut sum = String::new();
+    for byte in digest.finalize() {
+        write!(sum, "{byte:02x}").map_err(io::Error::other)?;
+    }
+    Ok(Some(sum))
 }
 
 /// Whether `text`, as somebody copied it, is the sum `sum`: in either case,

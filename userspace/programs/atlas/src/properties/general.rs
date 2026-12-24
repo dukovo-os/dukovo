@@ -7,9 +7,12 @@
 use std::path::Path;
 
 use dukui::clipboard::{ClipboardData, PasteError};
+use dukui::format::{self, DateStyle};
 use dukui::icon;
+use dukui::layout::Anchor;
 use dukui::prelude::*;
-use file_kit::kinds::Kind;
+use dukui::time::Date;
+use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_kit::names;
 use file_kit::places::Where;
@@ -38,7 +41,7 @@ impl Properties {
     }
 
     fn thing_page(&self, thing: &Thing) -> Element<PropertiesCommand> {
-        let icon = sized(icon::decorative(thing.kind.icon()), ICON);
+        let icon = picture(thing);
         let head = row![icon, self.name_field(thing)].spacing(13.0).align(Align::Center);
         let mut rows = vec![Row::Line];
         rows.extend(self.what_it_is(thing));
@@ -263,7 +266,7 @@ impl Properties {
     fn came_from(&self, thing: &Thing) -> Vec<Row> {
         let Some(origin) = &thing.origin else { return Vec::new() };
         let date = thing.made.unwrap_or(thing.changed);
-        let day = names::day(date.date(), self.now.date());
+        let day = plain_day(date.date(), self.now.date());
         let from = match origin {
             Origin::Host(host) => {
                 t!("atlas-properties-from-host", host = host.clone(), day = day)
@@ -324,21 +327,44 @@ impl Properties {
         }
     }
 
-    /// Shows the folder `folder` in a window of Atlas, with `name` chosen.
-    pub(super) fn show_folder(
-        &mut self,
-        folder: String,
-        name: Option<String>,
-        cx: &mut Cx<Properties>,
-    ) {
-        let coming = name.map_or_else(Left::default, |name| Left::on(name.into()));
-        cx.open_window(Atlas::at(Where::Folder(folder), coming).window());
-    }
-
+    /// Shows in Atlas what the link leads to.
     pub(super) fn show_target(&mut self, cx: &mut Cx<Properties>) {
         let target = self.one().and_then(|thing| thing.target.as_ref());
         let Some((folder, name)) = target.and_then(|target| split(&target.path)) else { return };
         let (folder, name) = (folder.to_owned(), name.to_owned());
-        self.show_folder(folder, Some(name).filter(|name| !name.is_empty()), cx);
+        show_folder(folder, Some(name).filter(|name| !name.is_empty()), cx);
     }
+}
+
+/// Shows the folder `folder` in a window of Atlas, with `name` chosen.
+pub(super) fn show_folder(folder: String, name: Option<String>, cx: &mut Cx<Properties>) {
+    let coming = name.map_or_else(Left::default, |name| Left::on(name.into()));
+    cx.open_window(Atlas::at(Where::Folder(folder), coming).window());
+}
+
+/// A day by its date, also when it is today or yesterday: within a sentence
+/// those words would not read right.
+pub(super) fn plain_day(day: Date, today: Date) -> Text {
+    if day.year() == today.year() {
+        format::month_day(day)
+    } else {
+        format::date(day, DateStyle::Long)
+    }
+}
+
+/// The icon of `thing`. A link has the icon of what it leads to, as far as
+/// that name tells, with the link's mark on it.
+fn picture(thing: &Thing) -> Element<PropertiesCommand> {
+    let large = |name| sized(icon::decorative(name), ICON);
+    if thing.what != What::Link {
+        return large(thing.kind.icon());
+    }
+    let to = thing.target.as_ref().and_then(|target| target.to.rsplit('/').next());
+    let below = if thing.kind == Kind::LinkToFolder {
+        Kind::LinkToFolder
+    } else {
+        kinds::of(to.unwrap_or(&thing.name), What::File, None)
+    };
+    let mark = sized(icon::decorative(Kind::Link.icon()), ICON / 3.0);
+    large(below.icon()).overlay(mark, Anchor::BottomStart)
 }

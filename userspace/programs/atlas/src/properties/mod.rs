@@ -21,6 +21,14 @@ mod parts;
 mod people;
 mod rights;
 mod several;
+/// The line at the foot, with Close.
+fn foot() -> Element<PropertiesCommand> {
+    let note = text(t!("atlas-properties-at-once")).caption().width(Length::Fill);
+    let close = button(PropertiesCommand::Close).primary();
+    let row = row![note, close].spacing(Space::Related).align(Align::Center);
+    ground(Ground::Foot, Inset::of(9.0, 13.0).around(row)).width(Length::Fill)
+}
+
 #[cfg(test)]
 mod tests;
 mod work;
@@ -351,9 +359,9 @@ impl Properties {
     /// How large the window is at first.
     fn size(&self) -> (f64, f64) {
         match &self.subject {
-            Subject::Drive(_) => (400.0, 560.0),
-            Subject::Files(paths) if paths.len() > 1 => (400.0, 470.0),
-            Subject::Files(_) => (460.0, 580.0),
+            Subject::Drive(_) => (400.0, 520.0),
+            Subject::Files(paths) if paths.len() > 1 => (400.0, 430.0),
+            Subject::Files(_) => (460.0, 560.0),
         }
     }
 
@@ -457,7 +465,9 @@ impl Properties {
         match &self.subject {
             Subject::Drive(device) => {
                 let common = self.common.get();
-                common.drive(device).map_or_else(|| Text::data(device), |drive| drive.words())
+                common
+                    .drive(device)
+                    .map_or_else(|| Text::data(device), file_kit::drives::Drive::words)
             }
             Subject::Files(paths) if paths.len() == 1 => {
                 let path = paths.first().map_or("/", String::as_str);
@@ -488,7 +498,9 @@ impl Properties {
                 tab(t!("properties-page-rights"), rights),
             ],
         );
-        col![tabs.height(Length::Fill), self.foot()].spacing(0.0)
+        let tabs = tabs.height(Length::Fill);
+        let top = Inset { top: 8.0, end: 0.0, bottom: 0.0, start: 0.0 };
+        col![top.around(tabs).height(Length::Fill), foot()].spacing(0.0)
     }
 
     /// A page with what it has to say first, which scrolls.
@@ -508,13 +520,6 @@ impl Properties {
         let inside = Inset { top: 13.0, end: 16.0, bottom: 13.0, start: 16.0 }.around(content);
         let inside = col![trouble, inside].spacing(0.0).width(Length::Fill);
         scroll(inside).into_element().height(Length::Fill)
-    }
-
-    fn foot(&self) -> Element<PropertiesCommand> {
-        let note = text(t!("atlas-properties-at-once")).caption().width(Length::Fill);
-        let close = button(PropertiesCommand::Close).primary();
-        let row = row![note, close].spacing(Space::Related).align(Align::Center);
-        ground(Ground::Foot, Inset::of(9.0, 13.0).around(row)).width(Length::Fill)
     }
 
     fn run_more(&mut self, command: PropertiesCommand, cx: &mut Cx<Properties>) {
@@ -574,7 +579,7 @@ impl Component for Properties {
             PropertiesCommand::Focused(false) => self.rename(cx),
             PropertiesCommand::Focused(true) => {}
             PropertiesCommand::Revert => self.typed = None,
-            PropertiesCommand::ShowFolder(folder, name) => self.show_folder(folder, name, cx),
+            PropertiesCommand::ShowFolder(folder, name) => general::show_folder(folder, name, cx),
             PropertiesCommand::Count => self.count(cx),
             PropertiesCommand::StopCounting => {
                 cx.cancel("sum");

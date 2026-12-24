@@ -13,7 +13,10 @@ use file_work::plan::May;
 
 use super::facts::Thing;
 use super::parts::{Row, fact, facts};
-use super::{Properties, PropertiesCommand, general::ICON};
+use super::{
+    Properties, PropertiesCommand,
+    general::{ICON, plain_day},
+};
 use crate::look::sized;
 
 impl Properties {
@@ -69,7 +72,7 @@ impl Properties {
         let today = self.now.date();
         match (days().min(), days().max()) {
             (Some(first), Some(last)) if first != last => {
-                let (first, last) = (names::day(first, today), names::day(last, today));
+                let (first, last) = (plain_day(first, today), plain_day(last, today));
                 t!("atlas-properties-between", first = first, last = last)
             }
             (Some(day), _) => names::day(day, today),
