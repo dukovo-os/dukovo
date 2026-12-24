@@ -362,7 +362,9 @@ a header as a heading with its count.
 The wheel, the arrow keys, _Page Up_, _Page Down_, _Home_ and _End_
 scroll a list. A notch of the wheel moves three lines of text. A drag
 with a finger, or two fingers on a touchpad, moves the content with
-them, a flick keeps it moving, and it stretches a little at the ends.
+them, a flick keeps it moving, and it stretches a little at the ends. The
+pointer drags the thumb of a scroll bar, and a press beside the thumb
+moves the content by a page.
 
 The scroll bar's thumb, the pinned header and the section index's
 highlight move with a coasting scroll while the app is busy. An app may
