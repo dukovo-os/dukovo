@@ -11,7 +11,7 @@
 //! windows on their way into an overview, no program draws: of that it tells
 //! how its own frames came (`screen_late` and `screen_longest`).
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dukui::measure::Frame;
 use dukui_speed::window::RETITLE_KEYS;
@@ -55,6 +55,9 @@ const STARTS: usize = 5;
 /// three times in a minute at the most, and the time it lets one wait is not
 /// the desktop's.
 const STARTS_APART: Duration = Duration::from_secs(21);
+
+/// When the desktop starts in a minute, for a count.
+const STARTS_AT: Duration = Duration::from_secs(2);
 
 /// The new titles of a window.
 const TITLES: u32 = 50;
@@ -120,10 +123,24 @@ pub(super) const ROWS: &[Row] = &[
     },
 ];
 
+/// Starts the desktop. For a count it starts at the same second of a minute
+/// whichever rows came before: what it does each minute then falls on the
+/// same steps.
+fn begin(stage: &mut Stage) -> Result<(), String> {
+    if stage.way() == Way::Counted {
+        let minute = Duration::from_mins(1).as_nanos();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let left = (minute + STARTS_AT.as_nanos() - now % minute) % minute;
+        // It is less than a minute.
+        std::thread::sleep(Duration::from_nanos(left as u64));
+    }
+    stage.start_shell()
+}
+
 /// Starts the desktop and opens a window over it that has the keyboard, and
 /// waits until the desktop has drawn what it has to. Returns the window.
 fn set(stage: &mut Stage) -> Result<u32, String> {
-    stage.start_shell()?;
+    begin(stage)?;
     let window = stage.open(BELOW, &[])?;
     stage.find(window, "tab", "First")?;
     stage.wait_active(window)?;
@@ -227,7 +244,7 @@ fn center(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
 }
 
 fn spread(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    stage.start_shell()?;
+    begin(stage)?;
     let mut window = 0;
     for number in 0..COUNTERS.len() {
         window = open_counter(stage, number)?;
@@ -297,7 +314,7 @@ fn super_menu_first(stage: &mut Stage, way: Way, report: &mut Report) -> Result<
 
 fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     // The first start reads the program and its pictures from a disk.
-    stage.start_shell()?;
+    begin(stage)?;
     wait_at_rest(stage)?;
     stage.end_shell()?;
     if way == Way::Counted {
@@ -329,13 +346,17 @@ fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String>
     Ok(())
 }
 
-fn at_rest(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     let window = set(stage)?;
     let before = cost::settled(stage)?;
     say_memory(stage, report, "")?;
     // Nothing is asked of it for the minute until the second reading.
     let passed = cost::settled_since(stage, &before)?.since(&before);
-    report.say("wakes", Amount::Times(passed.wakes));
+    // Which of the render pool's threads take part in a frame is chance: a
+    // count of them is not one to hold.
+    if way == Way::Timed {
+        report.say("wakes", Amount::Times(passed.wakes));
+    }
     report.say_cost(&passed, 1);
     opens_and_closes(stage, "Super", window)?;
     cost::settled(stage)?;
