@@ -632,9 +632,11 @@ boots.
 	pattern and checking it before the free, then maps 200 areas in the
 	mapping window, checks they read as zero, and unmaps them, which
 	shoots each down on every CPU. With 4 CPUs that is over 20 million
-	objects allocated and freed. It then checks that every frame is back
-	in the frame allocator, that the free lists are consistent and that
-	no object was damaged, and reports *selftest mm-stress: passed*.
+	objects allocated and freed. One CPU then maps 576 areas in a row and
+	gives back every other one first, which leaves the window's free space
+	in more pieces than its table holds. It then checks that every frame
+	is back in the frame allocator, that the free lists are consistent and
+	that no object was damaged, and reports *selftest mm-stress: passed*.
 
 *fpu*
 	Runs three threads on every CPU that fill the x87, SSE and AVX
