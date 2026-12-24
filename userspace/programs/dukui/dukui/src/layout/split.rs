@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `split![a, b, c]`: panes side by side with handles between them
-//! (section 11.5 of the design), and `.compact_pane(..)`, which turns the
-//! split into a stack of pages in a compact room (section 11.7).
+//! (section 11.5 of the design), or with `.down()` one under the other, and
+//! `.compact_pane(..)`, which turns the split into a stack of pages in a
+//! compact room (section 11.7).
+//!
+//! What follows says it of panes side by side. In a split that runs down
+//! ([`Runs::Down`]) a pane's width is its height, and the up and down keys
+//! move a handle.
 //!
 //! A split holds one node for each pane, then one for each handle, so a
 //! handle is drawn and hit over the panes beside it. A handle is a 1 px
@@ -28,7 +33,8 @@
 //! When the panes sit wrong, read the widths the last layout wrote
 //! (`Instance::laid`) against the specs the split was built with: a pane
 //! takes its stored width, else its own `Length`, else a share of what is
-//! left.
+//! left. A pane that `.fits()` has the width of what it holds as both, which
+//! only a layout knows (`Instance::least`).
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -86,6 +92,46 @@ const MOST_SPLITS: usize = 64;
 /// The most panes of a split whose sizes the table keeps.
 const MOST_PANES: usize = 16;
 
+/// Which way the panes of a split follow each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runs {
+    /// Side by side, in the reading direction.
+    Across,
+    /// One under the other.
+    Down,
+}
+
+impl Runs {
+    /// How far `size` goes along the split, and how far across it.
+    fn of(self, size: Size) -> (f64, f64) {
+        match self {
+            Runs::Across => (size.width, size.height),
+            Runs::Down => (size.height, size.width),
+        }
+    }
+
+    /// The size that goes `along` the split and `across` it.
+    fn size(self, along: f64, across: f64) -> Size {
+        match self {
+            Runs::Across => Size::new(along, across),
+            Runs::Down => Size::new(across, along),
+        }
+    }
+
+    /// The place `along` the split and `across` it from `corner`.
+    fn at(self, corner: Point, along: f64, across: f64) -> Point {
+        let by = self.size(along, across);
+        Point::new(corner.x + by.width, corner.y + by.height)
+    }
+
+    /// The strip of `bounds` that begins `from` along the split and is
+    /// `wide`.
+    fn strip(self, bounds: Rect, from: f64, wide: f64) -> Rect {
+        let (_, across) = self.of(bounds.size);
+        Rect::new(self.at(bounds.origin, from, 0.0), self.size(wide, across))
+    }
+}
+
 /// What a split knows of a pane before it is laid out.
 #[derive(Clone, Debug, PartialEq)]
 struct PaneSpec {
@@ -93,6 +139,9 @@ struct PaneSpec {
     min: f64,
     /// How wide the pane is before the person chooses.
     width: Length,
+    /// Whether the pane is at least as wide as what it holds, and as wide
+    /// before the person chooses.
+    fits: bool,
     /// Whether the pane folds to a rail.
     collapsible: bool,
     /// The pane's name for a screen reader and for the page it becomes in a
@@ -103,20 +152,31 @@ struct PaneSpec {
 /// A pane of a split with the options a bare child has none of:
 /// `pane(list).min_width(220.0).collapsible()`. A split's child that is not
 /// a pane takes its `.min_width(..)` and `.width(..)` from its own
-/// modifiers.
+/// modifiers, or its `.min_height(..)` and `.height(..)` in a split that runs
+/// down.
 pub struct Pane<C> {
     content: Element<C>,
     spec: PaneSpec,
+    tall: Tall,
     /// Where the app's code made it.
     made: MadeAt,
+}
+
+/// What a split that runs down knows of a pane in place of its widths.
+#[derive(Clone, Copy)]
+struct Tall {
+    /// The least the pane is high.
+    min: f64,
+    /// How high the pane is before the person chooses.
+    height: Length,
 }
 
 /// A pane of `content`.
 #[track_caller]
 pub fn pane<C>(content: impl IntoElement<C>) -> Pane<C> {
     let content = content.into_element();
-    let spec = spec_of(&content);
-    Pane { content, spec, made: MadeAt::here() }
+    let (spec, tall) = spec_of(&content);
+    Pane { content, spec, tall, made: MadeAt::here() }
 }
 
 impl<C> Pane<C> {
@@ -125,6 +185,23 @@ impl<C> Pane<C> {
     #[must_use]
     pub fn min_width(mut self, px: f64) -> Pane<C> {
         self.spec.min = px.max(0.0);
+        self
+    }
+
+    /// The least the pane is high in a split that runs down
+    /// ([`Split::down`]), in logical pixels.
+    #[must_use]
+    pub fn min_height(mut self, px: f64) -> Pane<C> {
+        self.tall.min = px.max(0.0);
+        self
+    }
+
+    /// Makes the pane as large as what it holds until the person moves a
+    /// handle beside it, and never smaller: a row of details under a list,
+    /// which can be pulled up to show more.
+    #[must_use]
+    pub fn fits(mut self) -> Pane<C> {
+        self.spec.fits = true;
         self
     }
 
@@ -149,7 +226,7 @@ impl<C> Pane<C> {
 impl<C> IntoElement<C> for Pane<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let mark = PaneMark { spec: self.spec };
+        let mark = PaneMark { spec: self.spec, tall: self.tall };
         Element::new(Kind::Widget(Rc::new(mark)), vec![self.content], false).made(made)
     }
 }
@@ -159,6 +236,7 @@ impl<C> IntoElement<C> for Pane<C> {
 #[derive(Clone)]
 struct PaneMark {
     spec: PaneSpec,
+    tall: Tall,
 }
 
 impl ElementKind for PaneMark {
@@ -172,14 +250,18 @@ impl ElementKind for PaneMark {
 }
 
 /// The spec a bare child gives its pane, from its own modifiers.
-fn spec_of<C>(content: &Element<C>) -> PaneSpec {
+fn spec_of<C>(content: &Element<C>) -> (PaneSpec, Tall) {
     let modifiers = &content.node.modifiers;
-    PaneSpec {
+    let spec = PaneSpec {
         min: modifiers.min_width.unwrap_or(0.0).max(0.0),
         width: modifiers.width,
+        fits: false,
         collapsible: false,
         title: None,
-    }
+    };
+    let tall =
+        Tall { min: modifiers.min_height.unwrap_or(0.0).max(0.0), height: modifiers.height };
+    (spec, tall)
 }
 
 /// The panes of `children` as a split of them: `split![a, b]`. Each child
@@ -193,7 +275,7 @@ pub fn split<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Spl
             let marked = match &child.node.kind {
                 Kind::Widget(kind) => {
                     let kind: &dyn Any = &**kind;
-                    kind.downcast_ref::<PaneMark>().map(|mark| mark.spec.clone())
+                    kind.downcast_ref::<PaneMark>().map(|mark| (mark.spec.clone(), mark.tall))
                 }
                 _ => None,
             };
@@ -203,15 +285,17 @@ pub fn split<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Spl
             }
         })
         .collect();
-    Split { panes, id: None, compact: None, made: MadeAt::here() }
+    Split { panes, runs: Runs::Across, id: None, compact: None, made: MadeAt::here() }
 }
 
 /// What sends the command that shows a pane of a compact split.
 type SetsPane = Rc<dyn Fn(usize) -> Act>;
 
-/// Panes side by side with handles between them, from `split![..]`.
+/// Panes with handles between them, from `split![..]`: side by side, or
+/// with [`Split::down`] one under the other.
 pub struct Split<C> {
-    panes: Vec<(PaneSpec, Element<C>)>,
+    panes: Vec<((PaneSpec, Tall), Element<C>)>,
+    runs: Runs,
     id: Option<ElementKey>,
     /// The pane a compact room shows, and what sets it.
     compact: Option<(usize, SetsPane)>,
@@ -228,6 +312,14 @@ impl<C> Split<C> {
     #[must_use]
     pub fn id<N: Hash + Eq + std::fmt::Debug + 'static>(mut self, name: N) -> Split<C> {
         self.id = Some(ElementKey::new(name));
+        self
+    }
+
+    /// Puts the panes one under the other: each goes by its
+    /// `.min_height(..)` and `.height(..)`, and a handle moves up and down.
+    #[must_use]
+    pub fn down(mut self) -> Split<C> {
+        self.runs = Runs::Down;
         self
     }
 }
@@ -250,17 +342,24 @@ impl<C: 'static> Split<C> {
 
 impl<C: 'static> IntoElement<C> for Split<C> {
     fn into_element(self) -> Element<C> {
-        let made = self.made;
-        let specs: Rc<[PaneSpec]> = self.panes.iter().map(|(spec, _)| spec.clone()).collect();
+        let (made, runs) = (self.made, self.runs);
+        let along = |((spec, tall), content): ((PaneSpec, Tall), Element<C>)| match runs {
+            Runs::Across => (spec, content),
+            Runs::Down => (PaneSpec { min: tall.min, width: tall.height, ..spec }, content),
+        };
+        let panes: Vec<(PaneSpec, Element<C>)> = self.panes.into_iter().map(along).collect();
+        let specs: Rc<[PaneSpec]> = panes.iter().map(|(spec, _)| spec.clone()).collect();
         let instance = Instance {
             nest: Vec::new(),
-            key: key_of(self.id.as_ref(), &specs, &[]),
+            key: key_of(self.id.as_ref(), runs, &specs, &[]),
             laid: Vec::new(),
+            least: Vec::new(),
         };
-        let here = Here { instance: Rc::new(RefCell::new(instance)), specs: Rc::clone(&specs) };
+        let instance = Rc::new(RefCell::new(instance));
+        let here = Here { instance, runs, specs: Rc::clone(&specs) };
         let count = specs.len();
         let mut children = Vec::with_capacity(count * 2);
-        for (index, (spec, content)) in self.panes.iter().enumerate() {
+        for (index, (spec, content)) in panes.iter().enumerate() {
             let kind = PaneKind { here: here.clone(), index, spec: spec.clone() };
             children.push(Element::new(Kind::Widget(Rc::new(kind)), vec![content.clone()], false));
         }
@@ -276,7 +375,7 @@ impl<C: 'static> IntoElement<C> for Split<C> {
             element = Element::from_rc(Rc::new(node));
         }
         match self.compact {
-            Some((shown, make)) => compact_element(&element, &self.panes, shown, make),
+            Some((shown, make)) => compact_element(&element, &panes, shown, make),
             None => element,
         }
     }
@@ -291,10 +390,14 @@ impl<C: 'static> From<Split<C>> for Element<C> {
 /// The key of a split's sizes: its name, else the shape of its panes and
 /// `nest`, the panes of other splits it stands in, so that a split inside
 /// one of the same shape keeps sizes of its own.
-fn key_of(id: Option<&ElementKey>, specs: &[PaneSpec], nest: &[usize]) -> ElementKey {
+fn key_of(id: Option<&ElementKey>, runs: Runs, specs: &[PaneSpec], nest: &[usize]) -> ElementKey {
     id.cloned().unwrap_or_else(|| {
         let mins: Vec<u64> = specs.iter().map(|spec| spec.min.to_bits()).collect();
-        ElementKey::new(("split", mins, nest.to_vec()))
+        let shape = match runs {
+            Runs::Across => "split",
+            Runs::Down => "split-down",
+        };
+        ElementKey::new((shape, mins, nest.to_vec()))
     })
 }
 
@@ -307,12 +410,15 @@ struct Instance {
     key: ElementKey,
     /// The widths of its last layout, which its handles move from.
     laid: Vec<f64>,
+    /// The narrowest its panes went in that layout.
+    least: Vec<f64>,
 }
 
 /// A split's own state, which it, its panes and its handles share.
 #[derive(Clone)]
 struct Here {
     instance: Rc<RefCell<Instance>>,
+    runs: Runs,
     specs: Rc<[PaneSpec]>,
 }
 
@@ -486,17 +592,17 @@ impl Sizes {
     /// pane and narrows the next), within both panes' smallest widths.
     /// Returns how far `by` went past what the panes allowed, with the
     /// sign of `by`.
-    fn moved(&mut self, specs: &[PaneSpec], handle: usize, by: f64) -> f64 {
+    fn moved(&mut self, least: &[f64], handle: usize, by: f64) -> f64 {
         let (left, right) = (handle, handle + 1);
-        if right >= specs.len() || self.is_collapsed(left) || self.is_collapsed(right) {
+        if right >= least.len() || self.is_collapsed(left) || self.is_collapsed(right) {
             return 0.0;
         }
         let (was_left, was_right) = (self.width_of(left), self.width_of(right));
         let total = was_left + was_right;
-        let least = specs[left].min.min(total);
-        let most = (total - specs[right].min).max(least);
+        let narrowest = least[left].min(total);
+        let most = (total - least[right]).max(narrowest);
         let wanted = was_left + by;
-        let now = wanted.clamp(least, most);
+        let now = wanted.clamp(narrowest, most);
         self.set_wanted(left, now);
         self.set_wanted(right, total - now);
         wanted - now
@@ -535,8 +641,8 @@ impl Sizes {
 /// person chose in `sizes`: a pane takes its stored width, else its own
 /// fixed length, else a share of what is left; a collapsed pane is a
 /// rail. When the widths do not add up to the room the last panes give
-/// way down to their smallest, or, when none is flexible, the last pane
-/// takes up the slack.
+/// way down to their smallest. Room left over that no pane has a share of
+/// goes to the last pane that fills, or else to the last.
 fn distribute(room: f64, specs: &[PaneSpec], sizes: &Sizes) -> Vec<f64> {
     let count = specs.len();
     let gaps = DIVIDER * count.saturating_sub(1) as f64;
@@ -562,8 +668,13 @@ fn distribute(room: f64, specs: &[PaneSpec], sizes: &Sizes) -> Vec<f64> {
         for (index, share) in shares.iter().enumerate().filter(|(_, share)| **share > 0.0) {
             widths[index] = (left * share / share_total).max(specs[index].min);
         }
-    } else if let Some(last) = (0..count).rev().find(|pane| !sizes.is_collapsed(*pane)) {
-        widths[last] = (widths[last] + room - fixed).max(specs[last].min);
+    } else {
+        let open = |pane: &usize| !sizes.is_collapsed(*pane);
+        let fills = |pane: &usize| open(pane) && specs[*pane].width.shares().is_some();
+        let last = (0..count).rev().find(fills).or_else(|| (0..count).rev().find(open));
+        if let Some(last) = last {
+            widths[last] = (widths[last] + room - fixed).max(specs[last].min);
+        }
     }
     let mut excess = widths.iter().sum::<f64>() - room;
     for index in (0..count).rev() {
@@ -603,7 +714,10 @@ impl AnyWidget for SplitWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         if let Some(kind) = element.downcast_ref::<SplitKind>() {
-            if kind.here.specs != self.kind.here.specs || kind.id != self.kind.id {
+            let same = kind.here.runs == self.kind.here.runs
+                && kind.here.specs == self.kind.here.specs
+                && kind.id == self.kind.id;
+            if !same {
                 cx.relayout();
             }
             // The new view's panes and handles read the state this split
@@ -613,14 +727,16 @@ impl AnyWidget for SplitWidget {
                 let mut new = kind.here.instance.borrow_mut();
                 new.nest.clone_from(&old.nest);
                 new.laid.clone_from(&old.laid);
-                new.key = key_of(kind.id.as_ref(), &kind.here.specs, &new.nest);
+                new.least.clone_from(&old.least);
+                new.key = key_of(kind.id.as_ref(), kind.here.runs, &kind.here.specs, &new.nest);
             }
             self.kind = kind.clone();
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let specs = Rc::clone(&self.kind.here.specs);
+        let runs = self.kind.here.runs;
+        let mut specs = self.kind.here.specs.to_vec();
         let count = specs.len();
         let nest = {
             let mut instance = self.kind.here.instance.borrow_mut();
@@ -629,7 +745,7 @@ impl AnyWidget for SplitWidget {
             let around = NEST.with_borrow(Clone::clone);
             if !around.is_empty() {
                 instance.nest = around;
-                instance.key = key_of(self.kind.id.as_ref(), &specs, &instance.nest);
+                instance.key = key_of(self.kind.id.as_ref(), runs, &specs, &instance.nest);
             }
             instance.nest.clone()
         };
@@ -641,43 +757,52 @@ impl AnyWidget for SplitWidget {
         };
         let key = self.kind.here.key();
         let stored = sizes(&key);
-        let finite = room.max.width.is_finite();
-        let widths = if finite {
-            distribute(room.max.width, &specs, &stored)
+        // `along` is the way the panes follow each other, `across` the other.
+        let (along, across) = runs.of(room.max);
+        for (index, spec) in specs.iter_mut().enumerate().filter(|(_, spec)| spec.fits) {
+            let loose = Constraints::loose(runs.size(f64::INFINITY, across));
+            let (holds, _) = runs.of(measure(cx, index, loose));
+            spec.min = spec.min.max(holds);
+            spec.width = Length::Fixed(spec.min);
+        }
+        let widths = if along.is_finite() {
+            distribute(along, &specs, &stored)
         } else {
-            let loose = Constraints::loose(Size::new(f64::INFINITY, room.max.height));
-            (0..count).map(|index| measure(cx, index, loose).width).collect()
+            let loose = Constraints::loose(runs.size(f64::INFINITY, across));
+            (0..count).map(|index| runs.of(measure(cx, index, loose)).0).collect()
         };
-        let height = if room.max.height.is_finite() { room.max.height } else { 0.0 };
-        let mut x = 0.0;
-        let mut tallest = height;
+        let least_across = if across.is_finite() { across } else { 0.0 };
+        let mut at = 0.0;
+        let mut widest = least_across;
         let mut places = Vec::with_capacity(count);
         for (index, width) in widths.iter().enumerate() {
             let fit = Constraints {
-                min: Size::new(*width, height),
-                max: Size::new(*width, room.max.height),
+                min: runs.size(*width, least_across),
+                max: runs.size(*width, across),
             };
-            let size = measure(cx, index, fit);
-            tallest = tallest.max(size.height);
-            places.push((x, size));
-            x += width + DIVIDER;
+            let (width, goes) = runs.of(measure(cx, index, fit));
+            widest = widest.max(goes);
+            places.push((at, width));
+            at += width + DIVIDER;
         }
-        for (index, (at, size)) in places.iter().enumerate() {
-            cx.place(index, Point::new(*at, 0.0), Size::new(size.width, tallest));
+        let corner = Point::default();
+        for (index, (at, width)) in places.iter().enumerate() {
+            cx.place(index, runs.at(corner, *at, 0.0), runs.size(*width, widest));
         }
-        for (handle, (at, size)) in places.iter().take(count.saturating_sub(1)).enumerate() {
-            let middle = at + size.width + DIVIDER / 2.0;
-            let origin = Point::new(middle - GRAB / 2.0, 0.0);
-            let strip = Size::new(GRAB, tallest);
+        for (handle, (at, width)) in places.iter().take(count.saturating_sub(1)).enumerate() {
+            let middle = at + width + DIVIDER / 2.0;
+            let strip = runs.size(GRAB, widest);
             cx.measure(count + handle, Constraints::tight(strip));
-            cx.place(count + handle, origin, strip);
+            cx.place(count + handle, runs.at(corner, middle - GRAB / 2.0, 0.0), strip);
         }
-        let total = (x - DIVIDER).max(0.0);
+        let total = (at - DIVIDER).max(0.0);
         // A layout counts as a write, so a split on screen is not the one a
         // full table gives up.
         keep(&key, |_| {});
-        self.kind.here.instance.borrow_mut().laid = widths;
-        room.fit(Size::new(total, tallest))
+        let mut instance = self.kind.here.instance.borrow_mut();
+        instance.laid = widths;
+        instance.least = specs.iter().map(|spec| spec.min).collect();
+        room.fit(runs.size(total, widest))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut crate::render::Painter<'_>) {
@@ -740,6 +865,10 @@ impl AnyWidget for PaneWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        // The split asks how large the pane's content is.
+        if self.kind.spec.fits && !self.kind.here.runs.of(room.max).0.is_finite() && cx.len() > 0 {
+            return cx.measure(0, room);
+        }
         let all = |most: f64| if most.is_finite() { most } else { 0.0 };
         let size = room.fit(Size::new(all(room.max.width), all(room.max.height)));
         if cx.len() > 0 && !self.collapsed() {
@@ -756,18 +885,22 @@ impl AnyWidget for PaneWidget {
         }
         let bounds = cx.bounds();
         painter.fill(&bounds, cx.color(Token::Background));
-        let toward_start = cx.direction() == Direction::RightToLeft;
+        let runs = self.kind.here.runs;
+        let from_right = cx.direction() == Direction::RightToLeft;
         let (tall, wide) = (10.0, 6.0);
-        let middle = Point::new(bounds.left() + bounds.width() / 2.0, bounds.top() + 20.0);
-        let (near, far) = if toward_start {
-            (middle.x + wide / 2.0, middle.x - wide / 2.0)
-        } else {
-            (middle.x - wide / 2.0, middle.x + wide / 2.0)
-        };
+        let middle = runs.of(bounds.size).0 / 2.0;
+        let (mut near, mut far) = (middle - wide / 2.0, middle + wide / 2.0);
+        let mut across = 20.0;
+        match runs {
+            Runs::Across if from_right => (near, far) = (far, near),
+            Runs::Down if from_right => across = bounds.width() - across,
+            Runs::Across | Runs::Down => {}
+        }
+        let corner = bounds.origin;
         let mut chevron = Path::new();
-        chevron.move_to(Point::new(near, middle.y - tall / 2.0));
-        chevron.line_to(Point::new(far, middle.y));
-        chevron.line_to(Point::new(near, middle.y + tall / 2.0));
+        chevron.move_to(runs.at(corner, near, across - tall / 2.0));
+        chevron.line_to(runs.at(corner, far, across));
+        chevron.line_to(runs.at(corner, near, across + tall / 2.0));
         let ink = if self.hot { Token::Text } else { Token::Muted };
         painter.stroke(&chevron, cx.color(ink), &StrokeStyle::new(1.5));
     }
@@ -850,11 +983,12 @@ struct HandleWidget {
 }
 
 impl HandleWidget {
-    /// The pointer's place along the reading direction in the strip.
-    fn along(position: Point, direction: Direction) -> f64 {
-        match direction {
-            Direction::LeftToRight => position.x,
-            Direction::RightToLeft => GRAB - position.x,
+    /// The pointer's place in the strip along the split.
+    fn along(&self, position: Point, direction: Direction) -> f64 {
+        match (self.kind.here.runs, direction) {
+            (Runs::Across, Direction::LeftToRight) => position.x,
+            (Runs::Across, Direction::RightToLeft) => GRAB - position.x,
+            (Runs::Down, _) => position.y,
         }
     }
 
@@ -863,7 +997,10 @@ impl HandleWidget {
     fn move_by(&mut self, cx: &mut EventCx<'_>, by: f64) {
         let HandleKind { here, index } = &self.kind;
         let (key, specs) = (here.key(), &here.specs);
-        let laid = here.instance.borrow().laid.clone();
+        let (laid, least) = {
+            let instance = here.instance.borrow();
+            (instance.laid.clone(), instance.least.clone())
+        };
         let mut over = 0.0;
         let mut folded = false;
         keep(&key, |kept| {
@@ -871,7 +1008,7 @@ impl HandleWidget {
                 return;
             }
             kept.laid = laid;
-            over = kept.moved(specs, *index, by);
+            over = kept.moved(&least, *index, by);
             self.overshoot = if over == 0.0 { 0.0 } else { self.overshoot + over };
             let pane = if self.overshoot < -COLLAPSE_PAST {
                 Some(*index)
@@ -912,12 +1049,15 @@ impl HandleWidget {
             return Handled::No;
         }
         let direction = cx.direction();
-        let along = HandleWidget::along(pointer.position(), direction);
+        let along = self.along(pointer.position(), direction);
         let was = (self.hot, self.grab.is_some());
         match pointer.phase() {
             PointerPhase::Enter | PointerPhase::Move => {
                 self.hot = true;
-                cx.set_cursor(CursorShape::ColumnResize);
+                cx.set_cursor(match self.kind.here.runs {
+                    Runs::Across => CursorShape::ColumnResize,
+                    Runs::Down => CursorShape::RowResize,
+                });
                 if let Some(grab) = self.grab {
                     let by = along - grab;
                     if sizes(&self.kind.here.key()).folds_beside(self.kind.index) {
@@ -964,13 +1104,14 @@ impl HandleWidget {
             return Handled::No;
         }
         let Key::Named(named) = key.key() else { return Handled::No };
-        let forward = match cx.direction() {
-            Direction::LeftToRight => Named::Right,
-            Direction::RightToLeft => Named::Left,
+        let (forward, back) = match (self.kind.here.runs, cx.direction()) {
+            (Runs::Across, Direction::LeftToRight) => (Named::Right, Named::Left),
+            (Runs::Across, Direction::RightToLeft) => (Named::Left, Named::Right),
+            (Runs::Down, _) => (Named::Down, Named::Up),
         };
         match *named {
-            Named::Right | Named::Left => {
-                let by = if *named == forward { KEY_STEP } else { -KEY_STEP };
+            named if named == forward || named == back => {
+                let by = if named == forward { KEY_STEP } else { -KEY_STEP };
                 if sizes(&self.kind.here.key()).folds_beside(self.kind.index) {
                     keep(&self.kind.here.key(), |kept| kept.open_beside(self.kind.index));
                     cx.relayout();
@@ -1005,9 +1146,10 @@ impl HandleWidget {
         let stored = self.kind.here.sizes();
         let (left, right) = (self.kind.index, self.kind.index + 1);
         let total = stored.width_of(left) + stored.width_of(right);
-        let specs = &self.kind.here.specs;
-        let least = specs[left].min.min(total);
-        (least, (total - specs[right].min).max(least))
+        let instance = self.kind.here.instance.borrow();
+        let least = |pane: usize| instance.least.get(pane).copied().unwrap_or(0.0);
+        let narrowest = least(left).min(total);
+        (narrowest, (total - least(right)).max(narrowest))
     }
 }
 
@@ -1023,15 +1165,13 @@ impl AnyWidget for HandleWidget {
     }
 
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        room.fit(Size::new(GRAB, room.max.height))
+        let runs = self.kind.here.runs;
+        room.fit(runs.size(GRAB, runs.of(room.max).1))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut crate::render::Painter<'_>) {
-        let bounds = cx.bounds();
-        let line = Rect::new(
-            Point::new(bounds.left() + (GRAB - DIVIDER) / 2.0, bounds.top()),
-            Size::new(DIVIDER, bounds.height()),
-        );
+        let (bounds, runs) = (cx.bounds(), self.kind.here.runs);
+        let line = runs.strip(bounds, (GRAB - DIVIDER) / 2.0, DIVIDER);
         let held = self.grab.is_some();
         let lit = held || self.hot;
         if lit {
@@ -1040,10 +1180,7 @@ impl AnyWidget for HandleWidget {
             } else {
                 ("button.hover.1", "button.hover.border")
             };
-            let strip = Rect::new(
-                Point::new(bounds.left() + 0.5, bounds.top()),
-                Size::new(GRAB - 1.0, bounds.height()),
-            );
+            let strip = runs.strip(bounds, 0.5, GRAB - 1.0);
             painter.fill(&strip, cx.color_named(fill));
             painter.stroke(&strip, cx.color_named(edge), &StrokeStyle::new(1.0));
         }
@@ -1051,18 +1188,14 @@ impl AnyWidget for HandleWidget {
         if lit || cx.ringed() {
             // Dots on the divider say it can be moved without relying on
             // color.
-            let middle = bounds.top() + bounds.height() / 2.0;
-            let x = bounds.left() + GRAB / 2.0;
+            let middle = runs.of(bounds.size).1 / 2.0;
             for step in [-6.0, 0.0, 6.0] {
-                painter
-                    .fill(&Circle::new(Point::new(x, middle + step), 1.0), cx.color(Token::Muted));
+                let dot = runs.at(bounds.origin, GRAB / 2.0, middle + step);
+                painter.fill(&Circle::new(dot, 1.0), cx.color(Token::Muted));
             }
         }
         if cx.ringed() {
-            let ring = Rect::new(
-                Point::new(bounds.left() + (GRAB - 3.0) / 2.0, bounds.top()),
-                Size::new(3.0, bounds.height()),
-            );
+            let ring = runs.strip(bounds, (GRAB - 3.0) / 2.0, 3.0);
             painter.stroke(
                 &RoundedRect::new(ring.inset(-1.0), 2.0),
                 cx.color(Token::Focus),
@@ -1165,6 +1298,9 @@ fn compact_element<C: 'static>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod down_tests;
 
 #[cfg(all(test, feature = "testing"))]
 mod golden;

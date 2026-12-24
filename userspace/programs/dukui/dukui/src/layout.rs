@@ -259,7 +259,8 @@ macro_rules! stack {
 
 /// Puts its children side by side as panes with handles between them. A
 /// child is any element, or a `pane(..)` with its own minimum width and
-/// `.collapsible()`; the result takes `.id(..)` and `.compact_pane(..)`.
+/// `.collapsible()`; the result takes `.id(..)`, `.compact_pane(..)` and
+/// `.down()`, which puts them one under the other.
 #[macro_export]
 macro_rules! split {
     ($($child:expr),* $(,)?) => {
