@@ -16,36 +16,60 @@ use std::time::{Duration, Instant};
 /// How many folders are kept, the newest.
 const FOLDERS_MAX: usize = 16;
 
+/// How long a folder is kept at the most, by who looks at its files one
+/// after the other all the while.
+const LONGEST: Duration = Duration::from_secs(10);
+
+struct Folder<V> {
+    since: Instant,
+    used: Instant,
+    files: HashMap<OsString, V>,
+}
+
 /// What is kept of the files `V` in each folder `K`.
 pub struct Kept<K, V> {
     keeps: Duration,
-    folders: HashMap<K, (Instant, HashMap<OsString, V>)>,
+    folders: HashMap<K, Folder<V>>,
 }
 
 impl<K: Eq + Hash + Clone, V> Kept<K, V> {
-    /// Nothing yet; each folder is kept for `keeps`.
+    /// Nothing yet. Each folder is kept until nobody looked at a file in it
+    /// for `keeps`.
     #[must_use]
     pub fn new(keeps: Duration) -> Kept<K, V> {
         Kept { keeps, folders: HashMap::new() }
     }
 
+    fn is_good(&self, folder: &Folder<V>) -> bool {
+        folder.used.elapsed() < self.keeps && folder.since.elapsed() < LONGEST
+    }
+
     /// Keeps what `folder` was found to hold just now.
     pub fn put(&mut self, folder: K, files: HashMap<OsString, V>) {
-        self.folders.retain(|_, (since, _)| since.elapsed() < self.keeps);
-        while self.folders.len() >= FOLDERS_MAX {
-            let oldest = self.folders.iter().min_by_key(|(_, (since, _))| *since);
+        let mut folders = std::mem::take(&mut self.folders);
+        folders.retain(|_, folder| self.is_good(folder));
+        while folders.len() >= FOLDERS_MAX {
+            let oldest = folders.iter().min_by_key(|(_, folder)| folder.since);
             let Some(oldest) = oldest.map(|(folder, _)| folder.clone()) else { break };
-            self.folders.remove(&oldest);
+            folders.remove(&oldest);
         }
-        self.folders.insert(folder, (Instant::now(), files));
+        let now = Instant::now();
+        folders.insert(folder, Folder { since: now, used: now, files });
+        self.folders = folders;
     }
 
     /// What `name` in `folder` is, if that is kept. A name that a kept
     /// folder does not have may be there all the same: another program made
     /// it since, or the server takes the letters of a name as equal.
-    pub fn find(&self, folder: &K, name: &OsStr) -> Option<&V> {
-        let (since, files) = self.folders.get(folder)?;
-        (since.elapsed() < self.keeps).then(|| files.get(name)).flatten()
+    pub fn find(&mut self, folder: &K, name: &OsStr) -> Option<&V> {
+        if !self.is_good(self.folders.get(folder)?) {
+            self.folders.remove(folder);
+            return None;
+        }
+        let kept = self.folders.get_mut(folder)?;
+        let found = kept.files.get(name)?;
+        kept.used = Instant::now();
+        Some(found)
     }
 
     /// Lets go of what is kept of `folder`, in which something changed.

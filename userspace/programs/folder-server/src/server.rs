@@ -214,14 +214,23 @@ fn read_on(
     node: u64,
     cursor: i64,
 ) -> Result<Vec<(i64, Listed)>, Errno> {
-    let Worker { files, listings } = worker;
+    let Worker { files, listings, .. } = worker;
     let mut cursor = cursor;
     if cursor == 0 || listings.from(node, cursor).is_none() {
         let from = listing::place(cursor);
-        cursor = listings.keep(node, files.list(who, node)?, from);
+        let mut listed = files.list(who, node)?;
+        // Another computer says what is in it: what is no name goes.
+        listed.retain(|listed| is_name(&listed.name));
+        cursor = listings.keep(node, listed, from);
     }
     let names = listings.from(node, cursor).unwrap_or_default().iter().take(LISTED_AT_ONCE);
     Ok(names.enumerate().map(|(i, listed)| (cursor + i as i64 + 1, listed.clone())).collect())
+}
+
+/// Whether `name` can be a file's.
+fn is_name(name: &OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    !matches!(bytes, b"" | b"." | b"..") && !bytes.iter().any(|byte| matches!(byte, b'/' | 0))
 }
 
 fn who(request: &Request<'_>) -> Who {
@@ -342,6 +351,7 @@ impl Filesystem for Server {
             let now = if changes.is_empty() {
                 worker.files.attributes(who, node)?
             } else {
+                worker.ahead.changed(node);
                 worker.files.set(who, node, &changes)?
             };
             Ok((now, worker.files.keeps()))
@@ -478,7 +488,12 @@ impl Filesystem for Server {
 
     fn open(&mut self, req: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
         let who = who(req);
-        let work = move |worker: &mut Worker, node| worker.files.open(who, node, flags);
+        let work = move |worker: &mut Worker, node| {
+            if flags & libc::O_TRUNC != 0 {
+                worker.ahead.changed(node);
+            }
+            worker.files.open(who, node, flags)
+        };
         self.at(ino, libc::EISDIR, work, |done| match done {
             Ok(handle) => reply.opened(handle, 0),
             Err(err) => reply.error(err),
@@ -497,8 +512,12 @@ impl Filesystem for Server {
     ) {
         let (who, name) = (who(req), name.to_owned());
         let bits = mode & !umask & 0o7777;
-        let work =
-            move |worker: &mut Worker, node| worker.files.create(who, node, &name, bits, flags);
+        let work = move |worker: &mut Worker, node| {
+            let (made, handle) = worker.files.create(who, node, &name, bits, flags)?;
+            // One that was there may be cut off.
+            worker.ahead.changed(made.ino);
+            Ok((made, handle))
+        };
         self.finds(parent, libc::EACCES, work, |done| match done {
             Ok((attributes, keeps, handle)) => reply.created(&keeps, &attributes, 0, handle, 0),
             Err(err) => reply.error(err),
@@ -517,7 +536,7 @@ impl Filesystem for Server {
         reply: ReplyData,
     ) {
         let Ok(offset) = u64::try_from(offset) else { return reply.error(libc::EINVAL) };
-        let work = move |worker: &mut Worker, _| worker.files.read(fh, offset, size);
+        let work = move |worker: &mut Worker, node| worker.read(node, fh, offset, size);
         self.at(ino, libc::EISDIR, work, data(reply));
     }
 
@@ -535,15 +554,19 @@ impl Filesystem for Server {
     ) {
         let Ok(offset) = u64::try_from(offset) else { return reply.error(libc::EINVAL) };
         let data = data.to_vec();
-        let work = move |worker: &mut Worker, _| worker.files.write(fh, offset, &data);
+        let work = move |worker: &mut Worker, node| {
+            worker.ahead.changed(node);
+            worker.files.write(fh, offset, &data)
+        };
         self.at(ino, libc::EISDIR, work, |done| match done {
             Ok(written) => reply.written(written),
             Err(err) => reply.error(err),
         });
     }
 
-    fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _owner: u64, reply: ReplyEmpty) {
-        self.at(ino, libc::EISDIR, move |worker, _| worker.files.flush(fh), empty(reply));
+    fn flush(&mut self, _: &Request<'_>, _: u64, _: u64, _: u64, reply: ReplyEmpty) {
+        // What was written has been given on already.
+        reply.ok();
     }
 
     fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _data: bool, reply: ReplyEmpty) {
@@ -564,6 +587,7 @@ impl Filesystem for Server {
         reply.ok();
         if let Ok(To::Place(place, ..)) = self.to(ino) {
             place.always(move |worker| {
+                worker.ahead.closed(fh);
                 let _ = worker.files.close(fh);
             });
         }

@@ -22,14 +22,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use fuser::{FileAttr, FileType, TimeOrNow};
 
+mod ahead;
 mod kept;
 mod listing;
 mod nodes;
+mod paths;
 mod place;
 mod server;
 mod tree;
 
 pub use kept::Kept;
+pub use paths::Paths;
 pub use server::{Begins, serve};
 pub use tree::{PlaceId, Tree};
 
@@ -214,18 +217,15 @@ pub trait Files: Send {
     /// Reads up to `size` bytes; fewer only at the end of the file.
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno>;
 
-    /// Writes `data`, and says how much of it was written.
+    /// Writes `data`, and says how much of it was written. That much is
+    /// with the other side from here on: a program hears of an error by its
+    /// write, as the kernel says nothing when it closes the file.
     fn write(&mut self, handle: u64, offset: u64, data: &[u8]) -> Result<u32, Errno>;
-
-    /// A program closed its descriptor: what it wrote is on the other side
-    /// from here on, so that an error of it is this program's to hear.
-    fn flush(&mut self, handle: u64) -> Result<(), Errno>;
 
     /// What was written lasts on the other side from here on.
     fn sync(&mut self, handle: u64) -> Result<(), Errno>;
 
-    /// The last descriptor of an open file is closed. Nobody hears of an
-    /// error. This and [`Files::forget`] never try to reach a computer that
+    /// The open file is closed. Nobody hears of an error. This and [`Files::forget`] never try to reach a computer that
     /// is lost.
     fn close(&mut self, handle: u64) -> Result<(), Errno>;
 

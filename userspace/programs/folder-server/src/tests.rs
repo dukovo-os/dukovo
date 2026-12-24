@@ -333,10 +333,6 @@ impl Files for Memory {
         Ok(u32::try_from(data.len()).unwrap())
     }
 
-    fn flush(&mut self, _: u64) -> Result<(), Errno> {
-        Ok(())
-    }
-
     fn sync(&mut self, _: u64) -> Result<(), Errno> {
         Ok(())
     }
