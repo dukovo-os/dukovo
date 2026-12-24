@@ -1334,6 +1334,7 @@ mod tests {
             wallpapers: nowhere.clone(),
             bundled: nowhere.clone(),
             sessiond: nowhere,
+            notifyd: None,
         };
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };

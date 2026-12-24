@@ -51,6 +51,7 @@ mod cost;
 mod desktop;
 mod frames;
 mod machine;
+mod notices;
 mod report;
 mod rows;
 mod settings;

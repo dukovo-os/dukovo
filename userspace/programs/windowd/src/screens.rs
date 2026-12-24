@@ -35,6 +35,8 @@ mod direct;
 mod feedback;
 pub mod layout;
 pub mod pace;
+#[cfg(feature = "test-input")]
+pub mod tally;
 
 use std::cell::Cell;
 use std::io;
@@ -931,6 +933,13 @@ where
             (screen.output.clone(), timing(screen), size)
         };
         self.shown.iter().map(beat).collect()
+    }
+
+    /// The frames of all screens since this was last called.
+    #[cfg(feature = "test-input")]
+    pub fn take_tally(&mut self) -> tally::Tally {
+        let all = self.shown.iter_mut().map(|screen| screen.pace.tally.take());
+        all.fold(tally::Tally::default(), tally::Tally::and)
     }
 
     /// The screens as a picture is taken of them, in their order.

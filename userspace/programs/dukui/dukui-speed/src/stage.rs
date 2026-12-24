@@ -17,7 +17,7 @@ use dukui_driver::command::{self, Button};
 use dukui_driver::keys::chord;
 use dukui_driver::tree::{self, Found};
 use dukui_driver::{Driver, Error};
-use window_protocols::client::{NotSent, TestInput, TreeSaid, WindowsSaid};
+use window_protocols::client::{FramesSaid, NotSent, TestInput, TreeSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
 use wire_times::{Relay, Watch, server_socket};
 
@@ -406,6 +406,16 @@ impl Stage {
             })
             .map_err(|why| why.to_string())?;
         gone.ok_or_else(|| "an app that ended still has a window".to_owned())
+    }
+
+    /// How the frames of the screens came since this was last asked, as the
+    /// window server counts them.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn screen_frames(&mut self) -> Result<FramesSaid, String> {
+        self.driver.frames().map_err(|why| why.to_string())
     }
 
     /// The numbers of the windows of `program` that are mapped.

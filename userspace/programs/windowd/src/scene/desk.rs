@@ -155,7 +155,12 @@ impl Desk<'_> {
         let asked = self.windows.output_of(screen).and_then(|screen| at_rest(screen, placed));
         let copy = asked.and_then(|asked| {
             let lies = asked.lies(there.place(framed.frame().loc), onto.zoom);
-            let copy = self.behind.panels.copies.piece(&asked, lies, lies, (there.strength, onto.pictured))?;
+            let copy = self.behind.panels.copies.piece(
+                &asked,
+                lies,
+                lies,
+                (there.strength, onto.pictured),
+            )?;
             Some((copy, lies))
         });
         let Some((copy, lies)) = copy else { return window(renderer, framed, there, line, pieces) };

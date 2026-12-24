@@ -75,6 +75,9 @@ pub struct Places {
     pub bundled: PathBuf,
     /// sessiond's socket.
     pub sessiond: PathBuf,
+    /// The socket of a notifyd that the desktop goes to itself. The system
+    /// has none: there the window server hands the connection over.
+    pub notifyd: Option<PathBuf>,
 }
 
 impl Places {
@@ -88,6 +91,7 @@ impl Places {
             wallpapers: crate::wallpaper::DIR.into(),
             bundled: crate::apps::SOCKET.into(),
             sessiond: crate::session::SOCKET.into(),
+            notifyd: None,
         }
     }
 }

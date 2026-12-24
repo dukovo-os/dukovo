@@ -55,7 +55,7 @@ pub(super) const ROWS: &[Row] = &[
 ];
 
 /// Opens the counter `number`, from 0, and waits until it shows.
-fn open_counter(stage: &mut Stage, number: usize) -> Result<u32, String> {
+pub(super) fn open_counter(stage: &mut Stage, number: usize) -> Result<u32, String> {
     let program = Program { file: "speed-counter", app_id: COUNTERS[number] };
     let window = stage.open(program, &[&format!("-{}", number + 1)])?;
     stage.find(window, "button", "Increment")?;
