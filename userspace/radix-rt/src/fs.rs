@@ -406,8 +406,8 @@ impl Dir {
         Ok(directory::make_subvolume(&SYS, self.held.slot, path.as_bytes())?)
     }
 
-    /// Makes `to` beneath `to_dir` a snapshot of the Btrfs subvolume that
-    /// holds `path`, read-only if `read_only`.
+    /// Makes `to` beneath `to_dir` a snapshot of the Btrfs subvolume whose
+    /// top `path` is, read-only if `read_only`.
     pub fn snapshot(&self, path: &str, to_dir: &Dir, to: &str, read_only: bool) -> Result<()> {
         let (slot, to_slot) = (self.held.slot, to_dir.held.slot);
         Ok(directory::snapshot(&SYS, slot, path.as_bytes(), to_slot, to.as_bytes(), read_only)?)

@@ -1391,8 +1391,8 @@ impl Vfs {
         given
     }
 
-    /// Makes `to` beneath `to_base` a snapshot of the subvolume that holds
-    /// `source` beneath `base`, read-only if `read_only`
+    /// Makes `to` beneath `to_base` a snapshot of the subvolume whose top
+    /// `source` beneath `base` is, read-only if `read_only`
     /// ([`crate::Node::snapshot`]). `who` must own `source`, as on Linux,
     /// and `to_who` change the directory the snapshot goes in.
     #[allow(clippy::too_many_arguments)]
@@ -1426,10 +1426,10 @@ impl Vfs {
         dir.node.snapshot(name, &from.node, read_only)
     }
 
-    /// Compares the subvolume `path` beneath `base` is in with the one
-    /// `parent` is in, or with nothing, as [`Node::compare`] does (ADR
-    /// 0462). The items hold every file's names, owner and data, so `who`
-    /// must pass the second gate, as Linux's `btrfs send` needs
+    /// Compares the subvolume whose top `path` beneath `base` is with the
+    /// one whose top `parent` is, or with nothing, as [`Node::compare`]
+    /// does (ADR 0462). The items hold every file's names, owner and data,
+    /// so `who` must pass the second gate, as Linux's `btrfs send` needs
     /// `CAP_SYS_ADMIN`.
     pub fn compare(
         &self,
