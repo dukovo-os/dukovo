@@ -11,6 +11,7 @@ use std::path::Path;
 
 use app_build::project::ICON_AT;
 use app_build::{Context, Error, Result};
+use dkv::sbom::SBOM;
 use dkv::sums::{self, LIST};
 
 /// The folder of a bundle with the app's words.
@@ -45,13 +46,18 @@ impl Files {
         let Files(before) = self;
         let Files(after) = next;
         let mut names = before.keys().chain(after.keys());
-        names.all(|name| before.get(name) == after.get(name) || is_read_again(name))
+        names.all(|name| before.get(name) == after.get(name) || needs_no_start(name))
     }
 }
 
-/// Whether an app reads the file `name` of its bundle again. Its own icon is
-/// a picture too, which the desktop shows and learns of when the app starts.
-fn is_read_again(name: &str) -> bool {
+/// Whether an app that runs may have another file `name` in its bundle: one
+/// that it reads again, or the list of what it is made of, which has the time
+/// of its making and which no app reads. Its own icon is a picture too, which
+/// the desktop shows and learns of when the app starts.
+fn needs_no_start(name: &str) -> bool {
+    if name == SBOM {
+        return true;
+    }
     let (Some((folder, _)), Some((path, ending))) = (name.split_once('/'), name.rsplit_once('.'))
     else {
         return false;
@@ -64,12 +70,13 @@ fn is_read_again(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    const APP: [(&str, u8); 5] = [
+    const APP: [(&str, u8); 6] = [
         ("bin/notes", 1),
         ("i18n/de/main.ftl", 2),
         ("manifest.json", 3),
         ("pictures/empty.png", 4),
         ("resources/app.svg", 5),
+        ("sbom.spdx", 6),
     ];
 
     fn files(files: &[(&str, u8)]) -> Files {
@@ -91,6 +98,12 @@ mod tests {
             assert!(app.need_no_start(&with(name)), "{name}");
             assert!(with(name).need_no_start(&app), "{name} as it was, or gone");
         }
+    }
+
+    /// It has the time at which the app was made ready.
+    #[test]
+    fn another_list_of_what_the_app_is_made_of_needs_none() {
+        assert!(files(&APP).need_no_start(&with("sbom.spdx")));
     }
 
     #[test]

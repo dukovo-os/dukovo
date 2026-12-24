@@ -121,8 +121,8 @@ fn copied(tests: Vec<Explored>, folder: &Path) -> Result<Vec<Explored>> {
 }
 
 /// Goes on for `time` with those of `tests` that did not fail in `results`,
-/// and puts the time they took and the failures they found there. `keep` is
-/// `dukovo`'s folder in Cargo's.
+/// and puts how long the longest run of each took and the failures they
+/// found there. `keep` is `dukovo`'s folder in Cargo's.
 pub fn go_on(
     env: &Env,
     pictures: &Pictures,
@@ -196,8 +196,6 @@ struct Turns {
     fared: Vec<Fared>,
     /// The seed of the next run.
     seed: u64,
-    /// The longest that a run took.
-    longest: Duration,
     /// Why no other run begins.
     over: Option<Over>,
 }
@@ -218,6 +216,8 @@ struct Fared {
     runs: usize,
     /// How long those took.
     took: Duration,
+    /// How long the longest of them took, if it did not fail.
+    longest: Duration,
     /// When those that go on began.
     begun: Vec<(u64, Instant)>,
     /// The seed of a run that did not end in the time there was.
@@ -230,6 +230,13 @@ impl Fared {
     /// How much of the time it has had.
     fn had(&self) -> Duration {
         self.begun.iter().map(|(_, began)| began.elapsed()).sum::<Duration>() + self.took
+    }
+}
+
+impl Turns {
+    /// The longest that a run of any test took.
+    fn longest(&self) -> Duration {
+        self.fared.iter().map(|fared| fared.longest).max().unwrap_or_default()
     }
 }
 
@@ -251,7 +258,7 @@ impl<'a> Exploring<'a> {
         time: Duration,
     ) -> Exploring<'a> {
         let fared = tests.iter().map(|_| Fared::default()).collect();
-        let turns = Turns { fared, seed: first, longest: Duration::ZERO, over: None };
+        let turns = Turns { fared, seed: first, over: None };
         let (turns, began) = (Mutex::new(turns), Instant::now());
         Exploring { pictures, tests, first, time, last_runs: LAST_RUNS, turns, began }
     }
@@ -301,7 +308,7 @@ impl<'a> Exploring<'a> {
                 if interrupted() {
                     (done, over) = (Ok(true), true);
                     end(Over::Interrupted);
-                } else if took >= this.time + this.last_runs + this.turns().longest {
+                } else if took >= this.time + this.last_runs + this.turns().longest() {
                     over = true;
                     end(Over::Time);
                 }
@@ -357,7 +364,7 @@ impl<'a> Exploring<'a> {
         let test = &self.tests[which];
         let end = end.context(|| format!("running {}", test.program.display()))?;
         let mut turns = self.turns();
-        let Turns { fared, longest, over, .. } = &mut *turns;
+        let Turns { fared, over, .. } = &mut *turns;
         let fared = &mut fared[which];
         let begun = fared.begun.iter().position(|(begun, _)| *begun == seed);
         let took = begun.map_or(Duration::ZERO, |at| fared.begun.swap_remove(at).1.elapsed());
@@ -380,7 +387,7 @@ impl<'a> Exploring<'a> {
             }
             End::Ended { good: true, .. } => {
                 fared.runs += 1;
-                *longest = took.max(*longest);
+                fared.longest = took.max(fared.longest);
                 return Ok(());
             }
             // It names the seed itself.
@@ -425,7 +432,8 @@ impl<'a> Exploring<'a> {
             let Some(case) = results.cases.iter_mut().rfind(|case| case.name == test.test) else {
                 continue;
             };
-            case.seconds = Some(case.seconds.unwrap_or_default() + fared.took.as_secs_f64());
+            let longest = fared.longest.as_secs_f64();
+            case.seconds = Some(case.seconds.unwrap_or_default().max(longest));
             if let Some(why) = fared.failed {
                 case.outcome = Outcome::Failed;
                 case.output = why;
@@ -582,7 +590,22 @@ mod tests {
         assert_eq!(said.len(), 3, "{said:?}");
         let case = &results.cases[0];
         assert_eq!((case.outcome, &case.output), (Outcome::Failed, &said[1]));
-        assert!(case.seconds.unwrap() > 1.0, "the time it explored is added");
+    }
+
+    #[test]
+    fn a_test_is_as_slow_as_its_longest_run_however_many_there_were() {
+        let folder = Scratch::new("explore-longest");
+        let pictures = pictures_of(&folder);
+        let tests = vec![stand_in("passes"), stand_in("never_ends")];
+        let mut results = passed(&tests);
+        let exploring = Exploring::new(&pictures, tests, 1, Duration::ZERO);
+        for (fared, longest) in exploring.turns().fared.iter_mut().zip([500, 4_000]) {
+            let longest = Duration::from_millis(longest);
+            *fared = Fared { runs: 9, took: longest * 8, longest, ..Fared::default() };
+        }
+        let ((), _) = hold(|| exploring.finish(&env(&folder), &mut results));
+        let took: Vec<_> = results.cases.iter().map(|case| case.seconds).collect();
+        assert_eq!(took, [Some(1.0), Some(4.0)], "the first took 1 s when it was run alone");
     }
 
     #[test]
