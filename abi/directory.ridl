@@ -1351,14 +1351,16 @@ interface directory = 0x000b version 20 {
     /// `/devices/fuse`, with the read and write rights) on a mount of its
     /// own in no tree, and puts a capability to its root in slot `to`,
     /// acting for this capability's name, with the read, write, copy and
-    /// transfer rights and never the control right: a view attaches it,
-    /// or a directory opened in it (ADR 0619). ADR 0226's rules hold for
-    /// it as for a mount: device nodes on it are denied, its set-ID bits
-    /// are never shown, and the owners and modes it gives are checked. The
-    /// kernel queues FUSE's `INIT` and returns; calls wait for the
-    /// program's answer. A connection is served once: a second time fails
-    /// with in_use, and one whose program has gone with not_connected.
-    /// Needs no right: only the capability reaches it. (Since Phase 18.)
+    /// transfer rights, the bypass right if this capability has it, and
+    /// never the control right: a view attaches it, or a directory opened
+    /// in it (ADR 0619), and a view made with the bypass right takes only
+    /// what has it. ADR 0226's rules hold for it as for a mount: device
+    /// nodes on it are denied, its set-ID bits are never shown, and the
+    /// owners and modes it gives are checked. The kernel queues FUSE's
+    /// `INIT` and returns; calls wait for the program's answer. A
+    /// connection is served once: a second time fails with in_use, and one
+    /// whose program has gone with not_connected. Needs no right: only the
+    /// capability reaches it. (Since Phase 18.)
     method serve_fuse = 58 (connection: u32, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, no_memory,
                 in_use, not_connected];

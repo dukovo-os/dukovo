@@ -2402,9 +2402,11 @@ fn serve_fuse_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8])
     let mount = Mount::apart(made, "fuse").map_err(|_| error(Kernel::NoMemory))?;
     let object = FileObject::new(Location::new(mount, root), dir.name.clone())
         .ok_or(error(Kernel::NoMemory))?;
-    // Never control: nothing is mounted on it, and it makes no views.
+    // Never control: nothing is mounted on it, and it makes no views. The
+    // bypass right as the caller has it, as what is opened beneath has.
+    let bypass = found.cap.rights().intersection(Rights::BYPASS);
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::COPY).union(Rights::TRANSFER);
-    install_file(user, to, ObjectKind::Directory, rights, object, false)?;
+    install_file(user, to, ObjectKind::Directory, rights.union(bypass), object, false)?;
     answer(label, 0, [0; 8])
 }
 
