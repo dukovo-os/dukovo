@@ -60,7 +60,6 @@ atlas-drives 260
 atlas-files 420
 atlas-settings 420
 atlas-small 240
-atlas-tour 900
 atlas-troubles 300
 atlas-unlock 220
 audio-cd 60

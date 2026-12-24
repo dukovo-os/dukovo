@@ -397,7 +397,7 @@ fn a_menu_names_the_keys_as_they_are_and_none_for_a_line_whose_keys_were_taken_a
     };
     let named = |keys: [&str; 3]| keys.map(|keys| (!keys.is_empty()).then(|| keys.to_owned()));
     assert_eq!(keys(&[]), named(["Super+S", "Super+D", ""]));
-    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), named(["Super+E", "", ""]));
+    assert_eq!(keys(&[("search", "Super+J"), ("clear", "")]), named(["Super+J", "", ""]));
     let built = Table::default();
     let shown = |menu, line| found(&keyed(menu, &built), line).keys.clone();
     assert_eq!(shown(account(), "lock").as_deref(), Some("Super+L"));

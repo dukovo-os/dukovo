@@ -232,7 +232,7 @@ const TASK_MOST: usize = 128;
 /// A key that the person gave to an app of their choice (`keys.own`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnKey {
-    /// The keys, as `Super+E`, or no text for none.
+    /// The keys, as `Super+J`, or no text for none.
     pub keys: String,
     /// The ID of the launcher they start.
     pub launcher: String,
@@ -268,7 +268,7 @@ pub(crate) fn own_keys(
     let entries = list.iter().take(OWN_MOST).map(|entry| {
         let own = own(entry);
         if own.is_none() {
-            let like = r#"{"keys": "Super+E", "launcher": "terminal"}"#;
+            let like = r#"{"keys": "Super+J", "launcher": "terminal"}"#;
             reading.complain(key, format_args!("has {entry}, not a key such as {like}"));
         }
         own
@@ -439,19 +439,19 @@ mod tests {
     fn an_object_is_laid_key_by_key_and_a_list_takes_the_place_of_the_other() {
         let mut windows = Windows::default();
         let system = r#"{"screens": {"a": {"scale": 2, "turn": 90}},
-            "keys": {"changed": {"clear": "Super+E"}, "own": [1]}}"#;
+            "keys": {"changed": {"clear": "Super+J"}, "own": [1]}}"#;
         windows.lay(system, Whose::System);
         let own = r#"{"screens": {"a": {"scale": 1}, "b": {}},
             "keys": {"changed": {"lock": ""}, "own": []}}"#;
         windows.lay(own, Whose::Person);
         assert_eq!(windows.value("screens"), json!({"a": {"scale": 1, "turn": 90}, "b": {}}));
-        assert_eq!(windows.value("keys.changed"), json!({"clear": "Super+E", "lock": ""}));
+        assert_eq!(windows.value("keys.changed"), json!({"clear": "Super+J", "lock": ""}));
         assert_eq!(windows.value("keys.own"), json!([]));
     }
 
     #[test]
     fn an_own_key_that_is_wrong_is_said_and_the_others_keep_their_places() {
-        let list = json!([{"keys": "Super+E", "launcher": "terminal", "task": "x"},
+        let list = json!([{"keys": "Super+J", "launcher": "terminal", "task": "x"},
             {"keys": "Super+F9"}, {"keys": 3, "launcher": "help"},
             {"keys": "F9", "launcher": "own/backup-photos"},
             {"keys": "F9", "launcher": "help", "task": ""}, {"keys": "F9", "launcher": "a/b/c"}]);
@@ -462,14 +462,14 @@ mod tests {
             [true, false, false, true, false, false]
         );
         let first = own[0].clone().unwrap();
-        assert_eq!((&first.keys[..], &first.launcher[..]), ("Super+E", "terminal"));
+        assert_eq!((&first.keys[..], &first.launcher[..]), ("Super+J", "terminal"));
         assert_eq!(first.task.as_deref(), Some("x"));
         let wrong = reading.into_wrong();
         assert_eq!(wrong.len(), 4);
         assert_eq!(
             wrong[0],
             "f: `keys.own` has {\"keys\":\"Super+F9\"}, not a key such as {\"keys\": \
-             \"Super+E\", \"launcher\": \"terminal\"}"
+             \"Super+J\", \"launcher\": \"terminal\"}"
         );
         let many = json!(vec![list[0].clone(); OWN_MOST + 1]);
         let mut reading = Reading::new("f");
@@ -483,13 +483,13 @@ mod tests {
     #[test]
     fn the_keys_show_as_the_window_server_has_them() {
         let mut windows = Windows::default();
-        let system = r#"{"keys": {"changed": {"clear": "Super+E"},
+        let system = r#"{"keys": {"changed": {"clear": "Super+J"},
             "own": [{"keys": "Super+F9", "launcher": "help"}]}}"#;
         windows.lay(system, Whose::System);
         let personal = r#"{"keys": {"changed": {"clear": "E", "lock": "Super+Y"}, "own": "none"}}"#;
         windows.lay(personal, Whose::Person);
         let table = windows.key_table();
-        assert_eq!(table.shown("clear").as_deref(), Some("Super+E"));
+        assert_eq!(table.shown("clear").as_deref(), Some("Super+J"));
         assert_eq!(table.shown("lock").as_deref(), Some("Super+Y"));
         assert_eq!(
             (windows.keys().own().len(), windows.value("keys.own")[0]["launcher"].as_str()),

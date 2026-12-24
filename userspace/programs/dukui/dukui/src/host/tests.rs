@@ -293,11 +293,6 @@ fn a_window_that_chooses_its_size_keeps_to_the_room_that_the_window_server_has()
     });
     host.turn().unwrap();
     assert_eq!(host.windows[0].size, size(960, 680));
-    // Its least size too is no more than the screen has.
-    host.windows[0].sizes.min = Some((700.0, 100.0));
-    host.app.platform.push(Event::Room { window, size: size(800, 680) });
-    host.turn().unwrap();
-    assert_eq!(host.app.platform.limits(window).unwrap().min, Some(size(800, 150)));
     // Once it is open, its size is the person's.
     host.app.platform.push(Event::Room { window, size: size(300, 200) });
     host.turn().unwrap();

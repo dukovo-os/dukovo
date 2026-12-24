@@ -244,8 +244,8 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use input::abi::{
-        KEY_2, KEY_6, KEY_A, KEY_DELETE, KEY_E, KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F9, KEY_F12, KEY_J,
-        KEY_K, KEY_L, KEY_LEFTMETA, KEY_MINUS, KEY_Q, KEY_R, KEY_SPACE, KEY_TAB, KEY_W,
+        KEY_2, KEY_6, KEY_A, KEY_DELETE, KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F9, KEY_F12, KEY_J, KEY_K,
+        KEY_L, KEY_LEFTMETA, KEY_MINUS, KEY_Q, KEY_R, KEY_SPACE, KEY_TAB, KEY_U, KEY_W,
     };
 
     use super::super::typing;
@@ -272,13 +272,13 @@ mod tests {
 
     #[test]
     fn a_changed_key_does_what_the_row_does_and_the_one_before_nothing() {
-        let table = changed(&[("clear", "Super+E"), ("lock", ""), ("app", "Ctrl+Alt+1")]);
-        assert_eq!(table.ask(&logo(), KEY_E), Some(Ask::Clear));
+        let table = changed(&[("clear", "Super+U"), ("lock", ""), ("app", "Ctrl+Alt+1")]);
+        assert_eq!(table.ask(&logo(), KEY_U), Some(Ask::Clear));
         assert!(!table.keeps(&logo(), input::abi::KEY_D) && !table.keeps(&logo(), KEY_L));
         let ctrl_alt = ModifiersState { ctrl: true, alt: true, ..Default::default() };
         assert_eq!(table.desktop(&ctrl_alt, KEY_2, false), Some((Key::App, 2)));
         assert_eq!(table.desktop(&logo(), KEY_2, false), None);
-        assert_eq!(table.words("clear", "Super+D").as_deref(), Some("Super+E"));
+        assert_eq!(table.words("clear", "Super+D").as_deref(), Some("Super+U"));
         assert_eq!(table.words("lock", "Super+L"), None);
         assert_eq!(table.words("mouse_keys", "Alt+Left Shift+Num Lock").unwrap().len(), 23);
     }

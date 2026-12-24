@@ -129,6 +129,9 @@ mod tests {
         let screen = Some(size(1280, 760));
         assert_eq!(asks.first(1.0, screen), size(1000, 600));
         assert_eq!(asks.first(1.5, screen), size(1270, 680));
+        // Nor does it need more than that in large text.
+        let needs = Sizes { min: Some((900.0, 400.0)), ..asks };
+        assert_eq!(needs.limits(1.5).min, Some(size(1270, 600)));
     }
 
     #[test]

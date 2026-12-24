@@ -315,7 +315,7 @@ fn a_place_that_is_a_folder_opens_atlas_and_closes_the_menu() {
         stage.asked();
         stage.app.click(Role::ListItem, place);
         assert_eq!(stage.launched(), [launch("atlas")], "{place}");
-        assert_eq!(stage.open(), 1, "{place}");
+        assert_eq!(stage.open(), 2, "{place}");
     }
     let mut stage = opened();
     stage.asked();

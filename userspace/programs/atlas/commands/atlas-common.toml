@@ -17,7 +17,9 @@ args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
 args = [{ name = "value", type = "native" }]
 value = "value"
 
-[internal.forget-views]
+[internal.views]
+args = [{ name = "value", type = "native" }]
+value = "value"
 
 [internal.opened]
 args = [{ name = "value", type = "native" }]

@@ -388,9 +388,12 @@ mod tests {
         }
     }
 
-    /// The file that stands first, below the names of the columns.
-    fn first(app: &mut TestApp) -> Option<String> {
-        app.find(Role::Table, "").items().get(1).cloned()
+    /// The file that stands first in the folder called `folder`, below the
+    /// names of the columns, once the window shows that folder.
+    fn first(app: &mut TestApp, folder: &str) -> Option<String> {
+        // The title has marks around the name.
+        let shows = app.window(0).title().contains(folder);
+        shows.then(|| app.find(Role::Table, folder).items().get(1).cloned())?
     }
 
     /// How many nodes are laid out from `act` until the place is `title` and
@@ -399,10 +402,9 @@ mod tests {
         let before = counts().nodes;
         act(app);
         app.settle();
-        // The title has marks around the name.
         wait_for(app, title, |app| app.window(0).title().contains(title));
         if let Some(file) = file {
-            wait_for(app, file, |app| first(app).as_deref() == Some(file));
+            wait_for(app, file, |app| first(app, title).as_deref() == Some(file));
         }
         counts().nodes - before
     }
@@ -414,10 +416,13 @@ mod tests {
         let home = std::env::temp_dir().join(format!("speed-atlas-{}", std::process::id()));
         files::furnish(&home).unwrap();
         files::fill(&home.join(FOLDER), 1_000).unwrap();
+        let called = home.file_name().unwrap().to_str().unwrap();
         let at = home.to_str().unwrap().to_owned();
         let mut app = TestApp::new(atlas::app(move || Common::new(Places::new(at), NOBODY)));
         app.settle();
-        wait_for(&mut app, "the home folder", |app| first(app).as_deref() == Some("Desktop"));
+        wait_for(&mut app, "the home folder", |app| {
+            first(app, called).as_deref() == Some("Desktop")
+        });
         assert!((HOME_SHOWN.shows)(&frame(counts().nodes)));
 
         app.click(Role::Row, "Desktop");
@@ -431,11 +436,13 @@ mod tests {
             let full = nodes(&mut app, |app| app.press("enter"), FOLDER, Some(&name));
             assert!(full >= SCREEN + empty, "a folder of files lays out {full} nodes");
             app.press("alt+up");
-            wait_for(&mut app, "the folder above", |app| first(app).as_deref() == Some("Desktop"));
+            wait_for(&mut app, "the folder above", |app| {
+                first(app, called).as_deref() == Some("Desktop")
+            });
         }
 
         app.press("enter");
-        wait_for(&mut app, "the folder opens", |app| first(app).as_deref() == Some(&name));
+        wait_for(&mut app, "the folder opens", |app| first(app, FOLDER).as_deref() == Some(&name));
         for view in ["ctrl+2", "ctrl+6"] {
             app.press(view);
             app.settle();
@@ -448,15 +455,19 @@ mod tests {
         let newest = files::name((1..=1_000).max_by_key(changed).unwrap());
         let before = counts().nodes;
         app.click(Role::ColumnHeader, "Changed");
-        wait_for(&mut app, "the newest first", |app| first(app).as_deref() == Some(&newest));
+        wait_for(&mut app, "the newest first", |app| {
+            first(app, FOLDER).as_deref() == Some(&newest)
+        });
         let sorted = counts().nodes - before;
         assert!(sorted >= SCREEN, "another order lays out {sorted} nodes");
         // The clicks on the headers leave the keyboard in the list.
         app.click(Role::ColumnHeader, "Name");
         app.press("alt+up");
-        wait_for(&mut app, "the home folder", |app| first(app).as_deref() == Some("Desktop"));
+        wait_for(&mut app, "the home folder", |app| {
+            first(app, called).as_deref() == Some("Desktop")
+        });
         app.press("enter");
-        wait_for(&mut app, "the folder again", |app| first(app).as_deref() == Some(&name));
+        wait_for(&mut app, "the folder again", |app| first(app, FOLDER).as_deref() == Some(&name));
         std::fs::remove_dir_all(&home).unwrap();
     }
 

@@ -157,6 +157,18 @@ impl Stage {
     }
 
     fn go(&mut self, page: &str) {
+        // The list of pages is higher than the window, and scrolls.
+        let low = |app: &mut TestApp, role, name| {
+            let [_, y, _, height] = app.find(role, name).place().unwrap();
+            y + height
+        };
+        let below =
+            low(&mut self.app, Role::TreeItem, page) - low(&mut self.app, Role::Window, "Settings");
+        if below > 0 {
+            // It stands still at its end, past which a touchpad pulls it.
+            self.app.scroll(Role::TreeItem, "System", Vector::new(0.0, f64::from(below)));
+            self.app.settle();
+        }
         self.app.click(Role::TreeItem, page);
         self.app.settle();
     }
@@ -1452,7 +1464,7 @@ fn a_shortcut_is_added_in_a_pane_with_what_it_opens_and_its_keys() {
     stage.app.settle();
     stage.app.expect_none(Role::Button, "Free space");
     stage.app.snapshot("shortcuts-add");
-    stage.app.resize(1040, 2830);
+    stage.app.resize(1040, 2900);
     stage.app.check_accessibility();
     assert!(!stage.app.find(Role::Button, "Add").is_enabled());
     stage.app.click(Role::Button, "Settings: Keyboard");

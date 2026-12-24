@@ -8,7 +8,7 @@
 use input::abi::{
     KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_ENTER, KEY_ESC, KEY_F4, KEY_F9, KEY_GRAVE,
     KEY_J, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N, KEY_S, KEY_SPACE, KEY_T,
-    KEY_TAB, KEY_W, KEY_X, KEY_Y,
+    KEY_TAB, KEY_U, KEY_W, KEY_X, KEY_Y,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::ShellTold as Told;
@@ -394,10 +394,10 @@ fn a_key_the_person_changed_acts_and_the_one_before_is_the_program_s() {
     let mut world = World::one_screen();
     let program = titled(&mut world, "Letter");
     let desktopd = Desktopd::on(&mut world);
-    let changed = r#"{"keys": {"changed": {"search": "Super+E", "app": "Super+Alt+1"}}}"#;
+    let changed = r#"{"keys": {"changed": {"search": "Super+U", "app": "Super+Alt+1"}}}"#;
     world.desktop.set(&settings(changed)).unwrap();
     assert_eq!(hears(&mut world, &program, &[KEY_S, KEY_1]), [KEY_S, KEY_1]);
-    chord(&mut world, SUPER, KEY_E);
+    chord(&mut world, SUPER, KEY_U);
     chord(&mut world, SUPER, KEY_T);
     chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTALT], KEY_1 + 1);
     let expected = [(Key::Menu, 0), (Key::Taskbar, 0), (Key::App, 2)];
@@ -409,9 +409,9 @@ fn a_key_that_is_changed_back_is_the_desktop_s_again() {
     let mut world = World::one_screen();
     let program = titled(&mut world, "Letter");
     let desktopd = Desktopd::on(&mut world);
-    world.desktop.set(&settings(r#"{"keys": {"changed": {"search": "Super+E"}}}"#)).unwrap();
+    world.desktop.set(&settings(r#"{"keys": {"changed": {"search": "Super+U"}}}"#)).unwrap();
     world.desktop.set(&settings("{}")).unwrap();
-    assert_eq!(hears(&mut world, &program, &[KEY_E]), [KEY_E]);
+    assert_eq!(hears(&mut world, &program, &[KEY_U]), [KEY_U]);
     chord(&mut world, SUPER, KEY_S);
     assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
 }
@@ -435,14 +435,14 @@ fn a_key_of_the_person_s_own_goes_to_desktopd_with_its_place_and_is_never_a_prog
     let mut world = World::one_screen();
     let program = titled(&mut world, "Letter");
     let own = r#"{"keys": {"own": [{"keys": "Super+D", "launcher": "a"},
-        {"keys": "Super+E", "launcher": "terminal"}]}}"#;
+        {"keys": "Super+U", "launcher": "terminal"}]}}"#;
     let mut laid = crate::settings::Settings::default();
     let whose = settings_file::desktop::Whose::Person;
     assert_eq!(laid.lay("own", own, whose).len(), 1, "`clear` has Super+D");
     world.desktop.set(&laid).unwrap();
-    assert_eq!(hears(&mut world, &program, &[KEY_E, KEY_S]), [KEY_S]);
+    assert_eq!(hears(&mut world, &program, &[KEY_U, KEY_S]), [KEY_S]);
     let desktopd = Desktopd::on(&mut world);
-    assert!(hears(&mut world, &program, &[KEY_E]).is_empty());
+    assert!(hears(&mut world, &program, &[KEY_U]).is_empty());
     assert_eq!(sent(&mut world, &desktopd), [(Key::Own, 2)]);
 }
 
@@ -566,16 +566,16 @@ fn the_views_and_the_look_through_the_windows_follow_the_keys_that_the_person_ch
     let mut world = World::one_screen();
     let program = titled(&mut world, "Letter");
     let desktopd = Desktopd::on(&mut world);
-    let changed = r#"{"keys": {"changed": {"spread": "Super+E", "spread_app": "",
-        "overview": "Super+Alt+E", "look_through": "Super+J", "center": "Super+Y"}}}"#;
+    let changed = r#"{"keys": {"changed": {"spread": "Super+U", "spread_app": "",
+        "overview": "Super+Alt+U", "look_through": "Super+J", "center": "Super+Y"}}}"#;
     world.desktop.set(&settings(changed)).unwrap();
     let before = [KEY_W, KEY_TAB, KEY_SPACE, KEY_N];
     assert_eq!(hears(&mut world, &program, &before), before);
     chord(&mut world, SUPER_SHIFT, KEY_W);
     assert_eq!(typed(&mut world, &program), [KEY_W; 2]);
-    chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTALT], KEY_E);
+    chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTALT], KEY_U);
     chord(&mut world, SUPER, KEY_Y);
-    chord(&mut world, SUPER, KEY_E);
+    chord(&mut world, SUPER, KEY_U);
     let expected = [(Key::Overview, 0), (Key::Center, 0), (Key::Spread, 0)];
     assert_eq!(sent(&mut world, &desktopd), expected);
     let still = Shot::of(&mut world, 0);
@@ -589,7 +589,7 @@ fn the_views_and_the_look_through_the_windows_follow_the_keys_that_the_person_ch
     assert_eq!(still, Shot::of(&mut world, 0));
     world.key(KEY_LEFTMETA, false);
     // One that desktopd does not answer is the list as with the key before.
-    chord(&mut world, SUPER, KEY_E);
+    chord(&mut world, SUPER, KEY_U);
     pass(&mut world, HANGS_NS);
     assert!(lists(&world));
     assert_eq!(typed(&mut world, &program), Vec::<u16>::new());
