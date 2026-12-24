@@ -149,7 +149,7 @@ fn more_files_than_a_message_takes_all_come() {
     let app = folder.app();
     let paths: Vec<PathBuf> = (0..FDS_MAX + 2).map(|n| folder.file(&format!("{n}"), "x")).collect();
     let files = paths.iter().map(|path| FileRef::chosen(path.clone())).collect();
-    let opened = Opened { files, links: Vec::new() };
+    let opened = Opened { files, ..Opened::default() };
     let launch = folder.launch(Request { opened, ..Request::default() });
     let handed = next(&app);
     let came: Vec<PathBuf> = handed.request.opened.files().iter().map(FileRef::path).collect();
@@ -244,7 +244,7 @@ fn a_name_that_is_no_text_is_handed_over_as_it_is() {
     let app = folder.app();
     let name = folder.0.join(OsString::from_vec(b"\xff.txt".to_vec()));
     fs::write(&name, "odd").unwrap();
-    let opened = Opened { files: vec![FileRef::chosen(name.clone())], links: Vec::new() };
+    let opened = Opened { files: vec![FileRef::chosen(name.clone())], ..Opened::default() };
     let launch = folder.launch(Request { opened, ..Request::default() });
     let handed = next(&app);
     assert_eq!(handed.request.opened.files()[0].path(), name);

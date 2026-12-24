@@ -1328,10 +1328,11 @@ impl<P: Platform> AppHost<P> {
         self.windows.iter().filter(|window| window.open).filter_map(|window| window.due).min()
     }
 
-    /// Whether the app goes on: a window of it is open, or it is the
-    /// desktop.
+    /// Whether the app goes on: a window of it is open, it stays without
+    /// one, or it is the desktop.
     pub(crate) fn is_running(&self) -> bool {
-        self.is_desktop() || self.windows.iter().any(|window| window.open)
+        let is_seen = self.windows.iter().any(|window| window.open);
+        is_seen || self.is_desktop() || self.goes_on_unseen()
     }
 
     /// The open windows, in the order they opened.

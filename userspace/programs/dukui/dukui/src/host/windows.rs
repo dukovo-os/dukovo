@@ -337,8 +337,9 @@ impl<P: Platform> AppHost<P> {
         self.power_is(self.app.machine.power.charged(self.charge.step()));
     }
 
-    /// Runs the app until its last window closes, or clients need one no
-    /// more that was started for them, then lets its last writes end. The
+    /// Runs the app until its last window closes and `App::stays_while` keeps
+    /// it no longer, or clients need one no more that was started for them,
+    /// then lets its last writes end. The
     /// desktop runs until the window server ends.
     ///
     /// # Errors
@@ -346,7 +347,7 @@ impl<P: Platform> AppHost<P> {
     /// When there is no window server for too long, or the render thread
     /// fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
-        while self.open_count() > 0 || self.is_quiet_start() || self.is_desktop() {
+        while self.open_count() > 0 || self.goes_on_unseen() || self.is_desktop() {
             let left = self.wake_in();
             self.wait(Instant::now() + left)?;
             self.turn()?;
