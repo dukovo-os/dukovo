@@ -12,7 +12,7 @@ use dukui::{RowEdit, RowState, Weight, icon, row_edit};
 use file_kit::list::{Item, What};
 use file_kit::marks::Mark;
 use file_kit::names::{self, Name};
-use file_kit::order::{Column, Group};
+use file_kit::order::Column;
 use file_kit::{kinds, marks};
 use file_work::names::stem_and_ending;
 
@@ -170,9 +170,9 @@ impl Atlas {
     }
 }
 
-/// The heading of the group `group`.
-pub fn group(group: &Group) -> Element<AtlasCommand> {
-    let style = TextStyle::body().weight(Weight::Semibold);
-    let words = toned(group.words(), style, Token::Instruction);
-    Inset { top: 7.0, end: 14.0, bottom: 3.0, start: 14.0 }.around(words)
+/// The heading `words` of a group of files or drives, which the list draws
+/// with an arrow and a line.
+pub fn heading(words: Text) -> Element<AtlasCommand> {
+    let words = toned(words, TextStyle::body().weight(Weight::Semibold), Token::Instruction);
+    Inset { top: 7.0, bottom: 3.0, ..Inset::default() }.around(words)
 }

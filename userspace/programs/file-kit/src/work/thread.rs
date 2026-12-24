@@ -14,7 +14,7 @@
 //! docd takes [`OPEN_MAX`] requests at a time; further ones wait here for a
 //! place.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use file_work::ask::{Answered, Ask, Asked, Hello, OPEN_MAX, VERSION};
+use file_work::ask::{Answer, Answered, Ask, Asked, Hello, OPEN_MAX, Row, State, VERSION};
 use file_work::lines;
 use file_work::wire::Reader;
 use sysapi::poll::{PollFd, poll};
@@ -71,6 +71,9 @@ pub(super) struct Thread {
     to_ask: VecDeque<u32>,
     /// How many docd was asked that are not over.
     open: usize,
+    /// The jobs in the list docd tells, if somebody follows it, that no
+    /// administrator is asked for and that are not over.
+    under_way: HashSet<u64>,
     link: Option<Link>,
     /// How many times in a row docd was not reached.
     failures: u32,
@@ -86,6 +89,7 @@ impl Thread {
             requests: HashMap::new(),
             to_ask: VecDeque::new(),
             open: 0,
+            under_way: HashSet::new(),
             link: None,
             failures: 0,
             next_try: None,
@@ -253,6 +257,7 @@ impl Thread {
             while let Some(line) = link.said.line()? {
                 if link.greeted.is_some() {
                     let Answered { id, answer } = serde_json::from_slice(line)?;
+                    let is_news = hear(&mut self.under_way, &answer);
                     let Some(mut request) = self.requests.remove(&id) else { continue };
                     match request.sink.take(answer) {
                         Some(sink) => {
@@ -260,6 +265,10 @@ impl Thread {
                             self.requests.insert(id, request);
                         }
                         None => self.open -= 1,
+                    }
+                    if is_news {
+                        let sinks = self.requests.values_mut().map(|request| &mut request.sink);
+                        sinks.for_each(|sink| sink.tell_going(&self.under_way));
                     }
                 } else {
                     let hello: Hello = serde_json::from_slice(line)?;
@@ -278,6 +287,7 @@ impl Thread {
     fn lost(&mut self) {
         let since = self.link.take().and_then(|link| link.greeted);
         self.open = 0;
+        self.under_way.clear();
         // What was asked for once has nothing left to ask, though some of
         // its items may still wait.
         let is_lost = |request: &Request| !request.sink.is_followed() && request.ask.is_none();
@@ -302,6 +312,28 @@ impl Thread {
             self.not_reached();
         }
     }
+}
+
+/// Takes what `answer` says of the jobs `under_way`. Returns whether it says
+/// something that one who asked for work may wait for.
+fn hear(under_way: &mut HashSet<u64>, answer: &Answer) -> bool {
+    let mut take = |Row { doing, state, .. }: &Row| {
+        if matches!(state, State::Asking | State::Ended(_) | State::CutOff) {
+            under_way.remove(&doing.id);
+        } else {
+            under_way.insert(doing.id);
+        }
+    };
+    match answer {
+        Answer::Jobs(group) => group.rows.iter().for_each(take),
+        Answer::Row(row) => take(row),
+        Answer::NoRow(job) => {
+            under_way.remove(job);
+        }
+        Answer::Job(_) => {}
+        _ => return false,
+    }
+    true
 }
 
 impl Link {

@@ -219,15 +219,15 @@ pub fn lift(reader: impl IntoIterator<Item = Extent>, machine: u32, count: u32) 
 /// Who writes a map, as [`permitted`] asks of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Writer {
-    /// Whether it has CAP_SETUID (CAP_SETGID for `gid_map`) in the map's
-    /// parent, which lets it map any ids of the parent's.
+    /// Whether it and the process that opened the file both have CAP_SETUID
+    /// (CAP_SETGID for `gid_map`) in the map's parent, which lets it map any
+    /// ids of the parent's.
     pub privileged: bool,
-    /// Whether its effective user is the one who made the map.
+    /// Whether the opener's effective user is the one who made the map.
     pub maker: bool,
-    /// The writer's own effective id, in the parent's ids: the only id a
-    /// writer without the capability may map. It is the writer's, as
-    /// `new_idmap_permitted` compares the line with `cred->euid` of the
-    /// process that opened the file.
+    /// The opener's own effective id, in the parent's ids: the only id that
+    /// is mapped without the capability, as `new_idmap_permitted` compares
+    /// the line with `file->f_cred`'s.
     pub own_id: u32,
     /// For `gid_map`, whether `setgroups` has been given up by writing
     /// `deny`.
@@ -236,7 +236,7 @@ pub struct Writer {
 
 /// Linux's `new_idmap_permitted` for the lines `lines`, once each is within
 /// the parent ([`within_parent`]): any lines if the writer is privileged;
-/// otherwise one line of one id, the writer's own (`own_id`), by the maker,
+/// otherwise one line of one id, the opener's own (`own_id`), by the maker,
 /// and for `gid_map` only after `setgroups` is given up.
 ///
 /// # Errors

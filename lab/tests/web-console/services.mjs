@@ -426,6 +426,9 @@ async function agrees(page, name) {
 /** `text` with each "how long ago" of a time taken out, as two readings a moment apart differ in it: "04:59:47, 2 s ago" is "04:59:47, ago". */
 const sinceLeftOut = (text) => text.replace(/, \d+ (?:s|min|h(?: \d+ min)?|days?) ago/g, ", ago");
 
+/** `words` as the page shows them: a command between backticks is in the code font, without them. */
+const asShown = (words) => words.replaceAll("`", "");
+
 /** The banner above the cards says what `GET /api/1/services/{name}/explain` says, or Spark's own words when that has none. */
 async function bannerAsExplained(t, page, name) {
   const explained = await fetchAsPage(page, "GET", pathOf(routeFor(ROUTES.explain, name)));
@@ -436,8 +439,8 @@ async function bannerAsExplained(t, page, name) {
   if (typeof sentence === "string" && sentence !== "") {
     // The page and the test each read the explanation, a moment apart: the
     // times are the same second, and how long ago they were may differ.
-    ensure(sinceLeftOut(text).includes(sinceLeftOut(sentence)), `the banner of ${name} says "${text}", and the explanation is "${sentence}"`);
-    if (typeof explained.json.fix === "string" && explained.json.fix !== "") ensure(text.includes(explained.json.fix), `the banner of ${name} leaves out the fix "${explained.json.fix}"`);
+    ensure(sinceLeftOut(text).includes(sinceLeftOut(asShown(sentence))), `the banner of ${name} says "${text}", and the explanation is "${sentence}"`);
+    if (typeof explained.json.fix === "string" && explained.json.fix !== "") ensure(text.includes(asShown(explained.json.fix)), `the banner of ${name} leaves out the fix "${explained.json.fix}"`);
   } else {
     ensure(text.includes(`${name} is not running.`), `the banner of ${name} says "${text}"`);
   }

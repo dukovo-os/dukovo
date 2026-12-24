@@ -28,6 +28,8 @@ use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Keys, Tex
 enum Shown {
     List,
     ListOnRows,
+    /// A list that asks where a drop goes and has none between its rows.
+    ListUnordered,
     Tree,
     Grid,
     Table,
@@ -181,7 +183,7 @@ impl Shelves {
                 .padding(12.0)
                 .accessible_name(Text::verbatim("Shelf"))
                 .into_element(),
-            Shown::List | Shown::ListOnRows => {
+            Shown::List | Shown::ListOnRows | Shown::ListUnordered => {
                 let rows = list(Shelves::things, |shelves: &Shelves, key: &u32| shelves.row(key))
                     .selection(&self.selection, Shelf::Select)
                     .row_name(|shelves: &Shelves, key: &u32| Text::data(&shelves.name(key)))
@@ -191,6 +193,13 @@ impl Shelves {
                 if self.shown == Shown::ListOnRows {
                     return rows
                         .accepts(Shelves::allows)
+                        .accessible_name(Text::verbatim("Shelf"))
+                        .into_element();
+                }
+                if self.shown == Shown::ListUnordered {
+                    return rows
+                        .accepts(Shelves::allows)
+                        .unordered_drops()
                         .accessible_name(Text::verbatim("Shelf"))
                         .into_element();
                 }
@@ -404,6 +413,39 @@ fn a_drop_refused_onto_a_row_goes_between_rows_where_the_list_takes_it() {
     assert_eq!(drops[0].place::<u32, ()>(), Place::Before(3), "the nearer place between rows");
     drag_onto(&mut app, "Alpha", "Charlie", 0.6);
     assert_eq!(dropped()[1].place::<u32, ()>(), Place::Before(4));
+}
+
+/// Whether the whole shelf is marked, to the nearest point.
+fn marks_all(app: &mut TestApp) -> bool {
+    let shelf = place_of(app, Role::List, "Shelf");
+    app.drop_highlight().is_some_and(|mark| {
+        let mark = [mark.left(), mark.top(), mark.size.width, mark.size.height];
+        mark.iter().zip(shelf).all(|(marked, whole)| (marked - whole).abs() < 1.0)
+    })
+}
+
+#[test]
+fn a_list_in_no_order_of_the_person_s_takes_a_drop_on_a_row_or_as_a_whole() {
+    let mut app = Shelves::showing(Shown::ListUnordered);
+    drag_onto(&mut app, "Alpha", "Charlie", 0.1);
+    assert_eq!(dropped()[0].place::<u32, ()>(), Place::On(3), "to the row's very edge");
+    let at = down_row(&mut app, ROW, "Echo", 1.5);
+    hold(&mut app, ROW, "Alpha", at);
+    assert!(marks_all(&mut app), "below the rows");
+    release(&mut app, at);
+    assert_eq!(dropped()[1].place::<u32, ()>(), Place::End);
+}
+
+#[test]
+fn an_unordered_list_takes_a_drop_as_a_whole_where_a_row_does_not() {
+    // As a folder of files takes one held over a file.
+    let mut app = Shelves::showing_with(Shown::ListUnordered, Refuses::OnRows);
+    let at = down_row(&mut app, ROW, "Charlie", 0.4);
+    hold(&mut app, ROW, "Alpha", at);
+    assert!(marks_all(&mut app));
+    release(&mut app, at);
+    assert!(ASKED.with_borrow(|asked| asked.contains(&Place::On(3))));
+    assert_eq!(dropped()[0].place::<u32, ()>(), Place::End);
 }
 
 #[test]

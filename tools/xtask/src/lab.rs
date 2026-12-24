@@ -468,6 +468,18 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
                 Err(why) => eprintln!("    note: performance tests will skip: {why}"),
             }
         }
+        // The toolkit comparison's kit, once `ob twins` was run here.
+        let given = rest.windows(2).any(|pair| pair[0] == "--kit" && pair[1].starts_with("twins="));
+        if !given && crate::twins::was_made(ctx) {
+            match twins_kit(ctx, no_build) {
+                Ok(kit) => {
+                    let mut value = std::ffi::OsString::from("twins=");
+                    value.push(kit);
+                    lab.arg("--kit").arg(value);
+                }
+                Err(why) => eprintln!("    note: the toolkit comparison will skip: {why}"),
+            }
+        }
         // The console's fonts, the kernel's and consoled's own, for the
         // steps that read the screen.
         if !rest.iter().any(|arg| arg == "--fonts") {
@@ -715,41 +727,32 @@ const PORTS_ENV: &str = "DUKOVO_LAB_PORTS";
 /// test program (ADR 1039).
 const PROGRAMS_ENV: &str = "DUKOVO_LAB_PROGRAMS";
 
-/// The test programs the lab's tests copy onto the machine.
-const LAB_PROGRAMS: [&str; 1] = ["dukui-test"];
+/// The folder in [`programs_dir`] of what DukUI's speed is measured with
+/// (`dukui_speed::kit`), which its tests copy whole.
+const SPEED_KIT: &str = "dukui-speed";
 
 /// Where the lab's test programs are put.
 fn programs_dir(ctx: &Ctx) -> PathBuf {
     ctx.out.join("lab/programs")
 }
 
-/// Builds [`LAB_PROGRAMS`] for Dukovo, optimized, as the service bundles'
-/// programs are, and puts each in [`programs_dir`] by its name.
+/// Builds the test programs the lab's tests copy onto the machine, for
+/// Dukovo and optimized, into [`programs_dir`], which is made afresh so
+/// that a program the lab no longer copies is not left in it.
 ///
 /// # Errors
 ///
 /// If a program does not build or cannot be copied.
 fn lab_programs(ctx: &Ctx) -> Result<PathBuf> {
-    let mut built = Vec::new();
-    for name in LAB_PROGRAMS {
-        built.push((name, crate::userspace::std_program(ctx, name)?));
-    }
+    crate::userspace::install_headers(ctx)?;
+    let ports = crate::ports::build_all(ctx, &[])?;
+    crate::userspace::forget_stale_programs(ctx, &ports.toolchain)?;
     let dir = programs_dir(ctx);
-    stage_programs(&dir, &built)?;
-    Ok(dir)
-}
-
-/// Puts each program of `built`, a name and the file Cargo made, in `dir`
-/// under its name, which is made afresh so that a program the lab no
-/// longer copies is not left in it.
-fn stage_programs(dir: &Path, built: &[(&str, PathBuf)]) -> Result<()> {
     if dir.exists() {
-        std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
+        std::fs::remove_dir_all(&dir).context(|| format!("removing {}", dir.display()))?;
     }
-    for (name, file) in built {
-        process::copy(file, &dir.join(name))?;
-    }
-    Ok(())
+    crate::dukui_speed::kit::lay_out(ctx, &dir.join(SPEED_KIT))?;
+    Ok(dir)
 }
 
 /// The variable that names the folder of the container tests' images,
@@ -1057,6 +1060,20 @@ fn existing_kit(ctx: &Ctx) -> std::result::Result<PathBuf, String> {
         Ok(dir)
     } else {
         Err("no Linux kit was built yet, and --no-build builds none".into())
+    }
+}
+
+/// The toolkit comparison's kit (`ob twins --kit`), made unless `no_build`
+/// says that an earlier one is to be taken.
+fn twins_kit(ctx: &Ctx, no_build: bool) -> std::result::Result<PathBuf, String> {
+    let dir = ctx.out.join("lab-twins");
+    if !no_build {
+        crate::twins::make_kit(ctx, &dir, None).map_err(|err| err.to_string())?;
+    }
+    if dir.join(KIT_FILE).is_file() {
+        Ok(dir)
+    } else {
+        Err("no kit of the comparison was made yet, and --no-build makes none".into())
     }
 }
 
@@ -1542,22 +1559,13 @@ mod tests {
     }
 
     #[test]
-    fn the_lab_programs_are_put_in_a_folder_made_afresh_under_their_names() {
-        let dir = std::env::temp_dir().join(format!("ob-lab-programs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let from = dir.join("built");
-        std::fs::create_dir_all(&from).unwrap();
-        std::fs::write(from.join("dukui-test"), "program").unwrap();
-        let programs = dir.join("lab/programs");
-        std::fs::create_dir_all(&programs).unwrap();
-        std::fs::write(programs.join("stale"), "old").unwrap();
-        stage_programs(&programs, &[("dukui-test", from.join("dukui-test"))]).unwrap();
-        assert_eq!(std::fs::read_to_string(programs.join("dukui-test")).unwrap(), "program");
-        assert!(!programs.join("stale").exists());
-        let why = stage_programs(&programs, &[("gone", from.join("gone"))]).unwrap_err();
-        assert!(why.to_string().contains("gone"), "{why}");
-        assert_eq!(LAB_PROGRAMS, ["dukui-test"]);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn the_dukui_tests_copy_and_run_the_kit_the_lab_builds() {
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lab/tests/dukui");
+        for name in ["speed.toml", "soak.toml"] {
+            let text = std::fs::read_to_string(tests.join(name)).unwrap();
+            assert!(text.contains(&format!("copy-program.sh {SPEED_KIT} ")), "{name}");
+            assert!(text.contains(&format!("{SPEED_KIT}/dukui-speed desktop ")), "{name}");
+        }
     }
 
     #[test]

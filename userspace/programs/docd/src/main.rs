@@ -10,6 +10,7 @@ use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use docd::authd::Authd;
 use docd::bundled::Bundled;
@@ -41,6 +42,7 @@ fn given() -> io::Result<Given> {
         known: state.join("trash.json"),
         settings: (files::SYSTEM.into(), home.join(files::PERSONAL)),
         clock: CLOCK.into(),
+        turn: Arc::default(),
     };
     let authd = Authd::at(Path::new(accounts::SOCKET));
     let bundled = Bundled::of(authd.clone());

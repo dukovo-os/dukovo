@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0049. The programs a machine starts with come in a ustar boot archive that GRUB loads as a module, checked whole before use
 
-- Status: Accepted
+- Status: Accepted; files may be packed since [0939](0939-rescues-files-are-packed-in-pieces-and-the-kernel-unpacks-what-is-read.md)
 - Date: 2026-10-21
 
 ## Context

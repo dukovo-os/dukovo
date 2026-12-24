@@ -39,7 +39,7 @@ const notForReaders = (session, name) => new ApiError({
 
 export async function show(view, { owner, name }) {
   view.head({
-    title: name, crumbs: [{ title: 'Containers', path: '/containers' }], commands: true, pill: { words: owner.words },
+    title: name, crumbs: [{ title: 'Containers', path: '/containers' }], commands: true, pill: { words: owner.words, kind: 'ct-owner' },
   });
   if (owner.admin && !view.session.admin) {
     view.problem(notForReaders(view.session, name));
@@ -57,7 +57,7 @@ export async function show(view, { owner, name }) {
 
   const status = h('p', { class: 'ct-status', role: 'status', hidden: true });
   const locked = h('div', {}, owner.admin && lockedWords(view, name));
-  const podman = h('div', {});
+  const podman = h('div', { class: 'ct-notes' });
   const usage = makeUsage();
   const log = makeLog(view, name);
   const actions = makeActions(view, owner, name, {

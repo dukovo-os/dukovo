@@ -305,7 +305,7 @@ test('a profile that waits says why, and a lost answer says to look before sendi
   await openDialog(waits);
   sendButton(waits).click();
   await settle();
-  assert.match(text(waits.dialog()), /The profile waits to be sent: the server did not answer\. reportd tries again by itself; it is listed under Sent profiles\./);
+  assert.match(text(waits.dialog()), /The profile waits to be sent: the server did not answer\. reportd sends it later by itself, within a few hours of when the server can be reached; it is listed under Sent profiles\./);
   assert.doesNotMatch(text(waits.dialog()), /no driver yet\. dukovo/);
   const lost = await open(context, first(), { world: { answers: { 'hardware.profile-send': { ok: false, lost: true } } } });
   await openDialog(lost);

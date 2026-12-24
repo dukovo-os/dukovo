@@ -90,9 +90,12 @@ impl Atlas {
     }
 }
 
-/// How files are chosen: with a frame, and as `settings` has it.
-fn selecting(settings: &Files) -> Selecting {
+/// How files are chosen: with a frame, and as `settings` has it. Of two
+/// folders side by side, `two`, the bright edge shows which has the
+/// keyboard.
+fn selecting(settings: &Files, two: bool) -> Selecting {
     let selecting = Selecting::new().by_frame().by_header().one_press(settings.one_press);
+    let selecting = selecting.marked_by_app(two);
     match settings.check_boxes {
         When::Fitting => selecting.check_boxes_for_fingers(),
         When::Always => selecting.check_boxes(true),
@@ -114,7 +117,7 @@ macro_rules! rows {
         let settings = settings.files();
         $view
             .selection(&$list.chosen, move |change| says(id, OnList::Select(change)))
-            .selecting(super::selecting(settings))
+            .selecting(super::selecting(settings, $atlas.halves().are_two()))
             .on_activate(move |key| says(id, OnList::Open(key)))
             .on_middle_press(move |key| Some(says(id, OnList::OpenBehind(key))))
             .row_name(move |atlas: &Atlas, key: &Name| cells::spoken(atlas, id, key))
@@ -128,6 +131,7 @@ macro_rules! rows {
             .accepts(move |atlas: &Atlas, offer: &DropOffer| {
                 atlas.takes(&atlas.drop_target(id, &offer.place::<Name, Group>())?, offer)
             })
+            .unordered_drops()
             .drop_words(move |atlas: &Atlas, offer: &DropOffer| {
                 let target = atlas.drop_target(id, &offer.place::<Name, Group>());
                 target
@@ -161,7 +165,7 @@ macro_rules! grouped {
             $view
                 .sections(
                     move |atlas: &Atlas| atlas.groups(id),
-                    move |_: &Atlas, group: &Group| cells::group(group),
+                    move |_: &Atlas, group: &Group| cells::heading(group.words()),
                 )
                 .collapsible()
                 .into_element()

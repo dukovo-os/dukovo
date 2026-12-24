@@ -26,6 +26,8 @@ pub struct Selecting {
     pub(super) headers: bool,
     pub(super) check_boxes: CheckBoxes,
     pub(super) one_press: bool,
+    /// Whether the app shows itself that the collection has the keyboard.
+    pub(super) marked: bool,
 }
 
 /// When items have check boxes.
@@ -67,6 +69,16 @@ impl Selecting {
     /// Whether frames choose items, which the rows' names are then found for.
     pub(crate) fn draws_frames(self) -> bool {
         self.frame
+    }
+
+    /// While `marked`, the collection draws no ring inside its edges when it
+    /// has the keyboard and none of its items does: the app shows that in
+    /// its own way, as with a bright edge around the side of the window that
+    /// is in use.
+    #[must_use]
+    pub fn marked_by_app(mut self, marked: bool) -> Selecting {
+        self.marked = marked;
+        self
     }
 
     /// A press on a section's header selects every item of the section, with

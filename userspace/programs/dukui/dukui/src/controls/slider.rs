@@ -608,6 +608,10 @@ impl AnyWidget for SliderWidget {
         if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let tip = self.tip.as_ref()?;
         let along = self.along_at(tip.value, self.size.width);

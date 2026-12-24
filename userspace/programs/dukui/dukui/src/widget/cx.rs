@@ -13,7 +13,6 @@
 //! own send commands of any group, each with its route (`EventCx<()>`).
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -35,13 +34,12 @@ use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, Stashed};
 use crate::render::Painter;
-use crate::render::ScrollLayer;
 use crate::standard::Standard;
 use crate::style::ControlSize;
 use crate::widget::Constraints;
 use crate::window_tree::drawings::{Stamp, paint_or_repeat};
 use crate::window_tree::env::{Direction, Env, Inherited};
-use crate::window_tree::paint::{self as painting, PaintWalk};
+use crate::window_tree::paint::{self as painting, PaintWalk, Scrolls};
 use crate::window_tree::pass::{self, Measure, Pass};
 use crate::{Text, icon};
 
@@ -477,10 +475,27 @@ impl PaintCx<'_> {
         self.serial
     }
 
-    /// Where the widget puts the layers it draws its scrolling content
-    /// into, when the window draws scrolling content so.
-    pub(crate) fn layers(&self) -> Option<&RefCell<Vec<ScrollLayer>>> {
-        self.walk.layers
+    /// Paints the widget's scrolling content: `layered` into a layer of
+    /// its own, when the window draws scrolling content so, or `flat` into
+    /// the window's scene, as while something is drawn over the widget,
+    /// which its layer would hide.
+    ///
+    /// A scroll or a list among the children draws into the same scene
+    /// either way: a layer of its own would sit in the window at the place
+    /// it has before this widget's scroll moves it.
+    pub(crate) fn scrolling(
+        &self,
+        painter: &mut Painter<'_>,
+        layered: impl FnOnce(&PaintCx<'_>, &mut Painter<'_>, &Scrolls),
+        flat: impl FnOnce(&PaintCx<'_>, &mut Painter<'_>),
+    ) {
+        let layers = self.walk.layers.filter(|layers| !layers.flat(self.serial, self.bounds));
+        let walk = PaintWalk { layers: None, over: layers, ..*self.walk };
+        let cx = PaintCx { walk: &walk, ..*self };
+        match layers {
+            Some(layers) => layered(&cx, painter, layers),
+            None => flat(&cx, painter),
+        }
     }
 
     /// Whether the focus ring is drawn around the widget, which the widget
@@ -573,35 +588,21 @@ impl PaintCx<'_> {
         }
     }
 
-    /// Paints every child as [`PaintCx::paint_children`] does, into the
-    /// scene of a scroll layer `painter` records. A scroll or a list among
-    /// the children draws into that scene too: a layer of its own would sit
-    /// in the window at the place it has before the layer's scroll moves
-    /// it.
-    pub(crate) fn paint_children_in_layer(&self, painter: &mut Painter<'_>) {
-        let walk = PaintWalk { layers: None, ..*self.walk };
-        for child in self.children.iter().filter(|child| child.laid.placed) {
-            painting::paint_node(&walk, child, painter, self.inherited);
-        }
-    }
-
     /// Draws `draw` over the widget's scroll layer, within `area` of the
     /// window: what the widget draws into `painter` is under the rows it
     /// drew into that layer. It is called after the layer was made. Where
-    /// the window has no layers, `draw` goes into `painter`. `serial` is the
+    /// the widget has no layer, `draw` goes into `painter`. `serial` is the
     /// number of the node drawn so, which keys its layer.
     pub(crate) fn paint_over(
         &self,
         painter: &mut Painter<'_>,
-        (serial, area): (u64, Rect),
+        over: (u64, Rect),
         draw: impl FnOnce(&mut Painter<'_>),
     ) {
-        let (Some(layers), Some(over)) = (self.walk.layers, self.walk.over) else {
-            draw(painter);
-            return;
-        };
-        let after = layers.borrow().len();
-        over.borrow_mut().push(painting::still_layer(self.scale(), serial, after, area, draw));
+        match self.walk.over {
+            Some(scrolls) => scrolls.push_over(self.scale(), over, draw),
+            None => draw(painter),
+        }
     }
 
     /// The layout data of child `index`, which its parent reads.
@@ -730,6 +731,8 @@ pub(crate) enum Effect {
     Confirmed(bool),
     /// The person pressed the button of the bar at the window's foot.
     BarPressed,
+    /// The person pressed the undo bar's close mark.
+    BarClosed,
     /// The person pressed a button of a notice of DukUI's.
     NoticeAnswered(crate::host::NoticeAnswer),
     /// A menu item chose a standard command, which goes to the nearest

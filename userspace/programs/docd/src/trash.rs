@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use file_job::bins;
 use file_job::files::Files;
@@ -97,12 +98,21 @@ impl Known {
         old
     }
 
-    /// When `trashed` goes for good, in seconds from 1970, if it goes after
-    /// `days` and it is known since when it is there.
-    #[must_use]
-    pub fn until(&self, trashed: &Trashed, days: Option<u32>) -> Option<i64> {
-        let first = self.files.get(&trashed.at).filter(|first| first.when == trashed.when)?;
-        Some((first.day + i64::from(days?)) * DAY)
+    /// Takes what is `new` there, but for what is known by now.
+    fn add(&mut self, new: BTreeMap<String, First>) {
+        for (path, first) in new {
+            if self.files.get(&path).is_none_or(|known| known.when != first.when) {
+                self.files.insert(path, first);
+            }
+        }
+    }
+}
+
+impl First {
+    /// When a file that goes after `days` goes for good, in seconds from
+    /// 1970.
+    fn until(&self, days: Option<u32>) -> Option<i64> {
+        Some((self.day + i64::from(days?)) * DAY)
     }
 }
 
@@ -130,6 +140,8 @@ pub struct Trash {
     pub settings: (PathBuf, PathBuf),
     /// What timed(8) says of itself.
     pub clock: PathBuf,
+    /// Held by the one who changes what is known.
+    pub turn: Arc<Mutex<()>>,
 }
 
 impl Trash {
@@ -139,13 +151,40 @@ impl Trash {
         settings_file::files::Files::read(system, Some(own)).0.trash.days
     }
 
-    /// Gives all that is there to `each`, in groups.
-    pub fn list<F: Files>(&self, files: &F, mut each: impl FnMut(Group<Trashed>)) {
-        let (known, days) = (Known::read(&self.known), self.days());
+    /// The day of the moment `now`, in seconds from 1970, unless the clock
+    /// may be wrong.
+    fn today(&self, now: i64) -> Option<i64> {
+        is_clock_set(&fs::read_to_string(&self.clock).unwrap_or_default()).then(|| day(now))
+    }
+
+    /// Gives all that is there at the moment `now`, in seconds from 1970, to
+    /// `each`, in groups. The days of what is new there count from now on.
+    ///
+    /// # Errors
+    ///
+    /// When what is new cannot be written down. All of it was given then.
+    pub fn list<F: Files>(
+        &self,
+        files: &F,
+        now: i64,
+        mut each: impl FnMut(Group<Trashed>),
+    ) -> io::Result<()> {
+        let (known, days, today) = (Known::read(&self.known), self.days(), self.today(now));
+        let mut new = BTreeMap::new();
         let (mut rows, mut bytes) = (Vec::new(), 0);
         let bins = bins::all(files, &self.person);
         bins::trashed(files, &bins, |mut trashed, _| {
-            trashed.until = known.until(&trashed, days);
+            let first = known.files.get(&trashed.at).filter(|first| first.when == trashed.when);
+            trashed.until = match (first, today) {
+                (Some(first), _) => first.until(days),
+                (None, Some(day)) => {
+                    let first = First { day, when: trashed.when.clone() };
+                    let until = first.until(days);
+                    new.insert(trashed.at.clone(), first);
+                    until
+                }
+                (None, None) => None,
+            };
             let size = 300 + 2 * trashed.at.len() + trashed.from.as_ref().map_or(0, String::len);
             if bytes + size > ROWS_BYTES {
                 bytes = 0;
@@ -155,6 +194,13 @@ impl Trash {
             rows.push(trashed);
         });
         each(Group { rows, more: false });
+        if new.is_empty() {
+            return Ok(());
+        }
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = Known::read(&self.known);
+        known.add(new);
+        known.write(&self.known)
     }
 
     /// Gives what has been there for too long at the moment `now`, in
@@ -164,11 +210,10 @@ impl Trash {
     ///
     /// When what is known cannot be written.
     pub fn old<F: Files>(&self, files: &F, now: i64) -> io::Result<Vec<Item>> {
-        if !is_clock_set(&fs::read_to_string(&self.clock).unwrap_or_default()) {
-            return Ok(Vec::new());
-        }
+        let Some(today) = self.today(now) else { return Ok(Vec::new()) };
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         let mut known = Known::read(&self.known);
-        let old = known.look(files, &self.person, day(now), self.days());
+        let old = known.look(files, &self.person, today, self.days());
         known.write(&self.known)?;
         Ok(old)
     }
@@ -179,6 +224,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use file_job::system::System;
     use file_work::plan::Person;
@@ -268,23 +314,30 @@ mod tests {
             known: home.0.join("trash.json"),
             settings: (home.0.join("system.json"), home.0.join("own.json")),
             clock: home.0.join("clock"),
+            turn: Arc::default(),
         };
         fs::write(&trash.settings.0, "{\"trash\": {\"days\": 2}}").unwrap();
-        let until = || {
+        let until = |now| {
             let mut rows = Vec::new();
-            trash.list(&System, |group| rows.extend(group.rows));
+            trash.list(&System, now, |group| rows.extend(group.rows)).unwrap();
             assert_eq!((rows.len(), &rows[0].at), (1, &path));
             rows[0].until
         };
         let day = 24 * 60 * 60;
         assert_eq!(trash.old(&System, 20 * day).unwrap(), []);
-        assert_eq!(until(), None);
+        assert_eq!(until(20 * day), None);
         fs::write(&trash.clock, "Synchronized: yes, at 10:00").unwrap();
-        assert_eq!(trash.old(&System, 20 * day + 5).unwrap(), []);
-        assert_eq!(until(), Some(22 * day));
+        // The first who looks says since when it is there.
+        assert_eq!(until(20 * day + 5), Some(22 * day));
+        assert_eq!(trash.old(&System, 21 * day).unwrap(), []);
+        assert_eq!(until(21 * day), Some(22 * day));
         assert_eq!(trash.old(&System, 22 * day).unwrap().len(), 1);
+        // Another file with its name has days of its own.
+        home.throw("a", "2026-12-25T10:00:00");
+        assert_eq!(until(22 * day), Some(24 * day));
+        assert_eq!(trash.old(&System, 23 * day).unwrap(), []);
         fs::write(&trash.settings.0, "{\"trash\": {\"days\": \"never\"}}").unwrap();
-        assert_eq!((trash.old(&System, 99 * day).unwrap(), until()), (vec![], None));
+        assert_eq!((trash.old(&System, 99 * day).unwrap(), until(99 * day)), (vec![], None));
         assert!(!is_clock_set("Synchronized: no; at 10:00 no server gave the time"));
     }
 }

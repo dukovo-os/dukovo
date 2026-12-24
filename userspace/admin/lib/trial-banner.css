@@ -16,6 +16,8 @@
 .try-h:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .try-words, .try-step, .try-link, .try-over-words { margin: 0; overflow-wrap: anywhere; }
 .try-link a { overflow-wrap: anywhere; }
+/* A step that is done has a dot, as the one above it. */
+.try-step.ok::before { content: ""; display: inline-block; width: .571rem; height: .571rem; margin-right: .429rem; border-radius: 50%; background: currentColor; }
 .try-reason:empty { display: none; }
 
 /* The meter is the time left: it moves a second at a time, and in whole steps with less motion. */

@@ -13,7 +13,7 @@ resolver = "3"
 # The crates `ob` patches (tools/xtask/src/patched.rs): dependencies, not
 # members of the workspace.
 exclude = ["patched"]
-members = ["accounts", "acl", "actions", "actionsd", "aids", "atlas", "audio", "authenticode", "catalog-repo", "consent", "consoled", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "docd", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-macros", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "file-job", "file-kit", "file-types", "file-work", "font-index", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "launchers", "linuxd", "manifest", "mcp", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "notifications", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-colors", "screen-loan", "session-screens", "sessiond", "settings-file", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tuf", "uninstall", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
+members = ["accounts", "acl", "actions", "actionsd", "aids", "atlas", "audio", "authenticode", "catalog-repo", "consent", "consoled", "desktop-reader", "desktopd", "disk", "display", "display-pattern", "display-test", "dkv", "docd", "dukui/dukui", "dukui/dukui-actions-protocol", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-macros", "dukui/dukui-notes", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-speed", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "dukui/wire-times", "file-job", "file-kit", "file-types", "file-work", "font-index", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "launchers", "linuxd", "manifest", "mcp", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "notifications", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-colors", "screen-loan", "session-screens", "sessiond", "settings-file", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tuf", "uninstall", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
@@ -91,6 +91,11 @@ tiny-skia = { path = "patched/tiny-skia-0.12.0" }
 usvg = { path = "patched/usvg-0.50.0" }
 vello_common = { path = "patched/vello_common-0.5.0" }
 vello_cpu = { path = "patched/vello_cpu-0.5.0" }
+
+# `ob image` packs Rescue's files with zstd (ADR 0939): minutes in a debug
+# build, which the host's system-release is.
+[profile.dev.package.zstd-sys]
+opt-level = 3
 
 [profile.release]
 # Symbols stay, so that backtraces name functions; debug info goes.

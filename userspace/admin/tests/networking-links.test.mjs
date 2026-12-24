@@ -10,6 +10,7 @@ import test from 'node:test';
 import {
   bondState, bondsPill, carriesWords, errorWords, failoverWords, linkOf, newBondName, notOfferedWords, freePorts, partnerOf,
   portNames, problemWords, rateWords, shareOfPorts, stackedAreas, vlanNumbers, waitingWords,
+  bondsOf,
 } from '../pages/networking/links-model.js';
 import {
   adviceOf, chartOf, detailOf, fallOf, gaugeOf, lightOf, opticsPill, past, receiveState,
@@ -145,4 +146,13 @@ test('a bond with no spare says which port has no link and which the switch has 
   const said = (port) => problemWords({ ...bond, problem: 'no-spare', ports: [first, { ...second, carries: false, ...port }] }, () => null).rest;
   assert.equal(said({ up: false }), 'Slot 3, port 2 has no link. Check the cable and the switch port.');
   assert.equal(said({ lacp: 'silent' }), 'Slot 3, port 2 is not agreed with the switch. Set the switch port up for LACP, in one group with the others.');
+});
+
+test('a bond whose ports come in another order is not changed', () => {
+  const [bond] = bondsOf(bonds());
+  const names = bond.ports.map((one) => one.name);
+  const values = {
+    name: bond.name, ports: [...names].reverse(), mode: bond.mode, hash: bond.hash, rate: bond.rate, primary: null,
+  };
+  assert.deepEqual(setArgs(bond, values), { name: bond.name });
 });

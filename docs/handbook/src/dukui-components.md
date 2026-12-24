@@ -51,11 +51,11 @@ model has commands of its own, and a component reaches it with
 `cx.send(&self.library, command)`. The notes app keeps its notes in one:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/library.rs:model-commands}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/library.rs:model-commands}}
 ```
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/library.rs:model}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/library.rs:model}}
 ```
 
 A component reads a model with `get()` in its view, which rebuilds that

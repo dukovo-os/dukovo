@@ -45,7 +45,7 @@ fn changes(nodes: Vec<(NodeId, KitNode)>) -> TreeUpdate {
 
 fn listening() -> Listener {
     let mut listener = Listener::default();
-    assert!(listener.listen(true));
+    assert!(listener.listen(true, true));
     listener
 }
 
@@ -348,8 +348,8 @@ fn nobody_listening_is_sent_nothing_and_a_new_listener_waits_for_the_whole_tree(
     let mut listener = Listener::default();
     let tree = || whole(vec![(NodeId(2), node(Kit::Button))]);
     assert!(listener.take(tree(), WHOLE_MOST).is_none(), "nobody listens");
-    assert!(listener.listen(true));
-    assert!(!listener.listen(true), "it listened already");
+    assert!(listener.listen(true, true));
+    assert!(!listener.listen(true, false), "it listened already");
     assert!(listener.take(changes(vec![(NodeId(2), node(Kit::Label))]), WHOLE_MOST).is_none());
     assert!(sent(&mut listener, tree()).is_some_and(|update| update.root == Some(1)));
     assert!(listener.take(changes(vec![(NodeId(2), node(Kit::Label))]), WHOLE_MOST).is_some());
@@ -366,14 +366,29 @@ fn the_stop_at_64_waiting_updates_starts_the_reader_over_with_the_whole_tree() {
         assert!(listener.take(change(Kit::Button), WHOLE_MOST).is_some());
     }
     // windowd's `wanted` without the tree: 64 updates wait.
-    assert!(listener.listen(false));
+    assert!(listener.listen(false, false));
     assert!(listener.take(change(Kit::Label), WHOLE_MOST).is_none());
     assert!(listener.request(2, Reader::Press, "").is_none(), "nobody listens to ask");
     // The reader read them, and windowd wants the tree again.
-    assert!(listener.listen(true));
+    assert!(listener.listen(true, true));
     assert!(listener.take(change(Kit::Button), WHOLE_MOST).is_none(), "a change of a tree it lost");
     let again = sent(&mut listener, tree()).unwrap();
     assert_eq!((again.root, again.nodes.len()), (Some(1), 2));
+}
+
+#[test]
+fn a_reader_that_stopped_and_began_between_two_looks_is_sent_the_whole_tree() {
+    let mut listener = listening();
+    let tree = || whole(vec![(NodeId(2), node(Kit::Button))]);
+    sent(&mut listener, tree()).unwrap();
+    assert!(listener.listen(true, true), "the app is told, though a reader listens as before");
+    let change = changes(vec![(NodeId(2), node(Kit::Label))]);
+    assert!(listener.take(change, WHOLE_MOST).is_none(), "a change of a tree the reader never had");
+    let again = sent(&mut listener, tree()).unwrap();
+    assert_eq!((again.root, again.nodes.len()), (Some(1), 2));
+    // One that began and stopped again is not there to be told anything.
+    assert!(listener.listen(false, true));
+    assert!(!listener.listen(false, true));
 }
 
 #[test]

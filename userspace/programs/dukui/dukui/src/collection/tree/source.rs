@@ -77,6 +77,11 @@ pub(super) fn asked_branch<K: Hash + Eq + Clone>(
     node.branch(&asked.borrow())
 }
 
+/// What the app says under an expanded item without children, which the
+/// rows being described read: the option for it comes after the rows'
+/// function is made.
+pub(super) type EmptyWords<T, K> = Rc<RefCell<Option<Box<dyn Fn(&T, &K) -> Option<Text>>>>>;
+
 /// Where a tree's expansion lives.
 pub(super) enum Kept<K, C> {
     /// In the widget: the items expanded are kept in the tree's snapshot.
@@ -132,6 +137,7 @@ pub(crate) struct TreeSource<T, C, K> {
     pub(super) handoff: Handoff<K>,
     /// Where the rows described record what they ask of `children`.
     pub(super) describing: Describing<K>,
+    pub(super) empty_words: EmptyWords<T, K>,
     pub(super) expansion: Kept<K, C>,
     pub(super) on_expand: Option<Make<K, C>>,
     pub(super) reorder: Option<Make<Move<K>, C>>,

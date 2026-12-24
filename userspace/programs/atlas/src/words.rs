@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use file_kit::list::{Facts, Item, There, What};
 use file_kit::names;
 use file_kit::order::Column;
+use file_kit::places::Where;
 use file_work::names::stem_and_ending;
 use file_work::plan::Moment;
 use file_work::split;
@@ -46,7 +47,7 @@ pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Opti
         Column::From => trashed?.from.as_deref().map(|from| before(from, common)),
         Column::Goes => trashed?.goes.map(|goes| {
             let at = names::instant(goes);
-            names::day(at.date(), now.date())
+            names::coming(at.date(), now.date())
         }),
     }
 }
@@ -96,9 +97,17 @@ fn ending(item: &Item) -> Option<Text> {
     (item.what == What::File && !ending.is_empty()).then(|| Text::data(&names::shown(ending)))
 }
 
-/// The folder that something in the Trash was in.
+/// The folder that something in the Trash was in, with those it is in from
+/// the home or the drive on: "Pictures / Walks".
 fn before(from: &str, common: &Common) -> Text {
-    split(from).map_or_else(none, |(above, _)| common.places().words(above))
+    let Some((above, _)) = split(from) else { return none() };
+    let steps = common.places().steps(above);
+    let words = steps.into_iter().filter_map(|step| match step.to {
+        // The home goes without saying, but for what was right in it.
+        Where::Folder(path) if path != common.places().home() || path == above => Some(step.words),
+        _ => None,
+    });
+    words.reduce(|above, name| t!("atlas-within", above = above, name = name)).unwrap_or_else(none)
 }
 
 /// `rwxr-xr-x`, as `ls -l` writes the rights.
@@ -127,4 +136,21 @@ pub fn rights(facts: &Facts) -> String {
     ]
     .into_iter()
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::before;
+    use crate::scratch::{Scratch, said};
+
+    #[test]
+    fn the_trash_says_which_folders_a_thing_was_in() {
+        let home = Scratch::new();
+        let common = home.common();
+        let was_in = |path: &str| said(&before(path, &common));
+        assert_eq!(was_in(&home.path("pictures/Walks/duke.jpg")), "Pictures / Walks");
+        assert_eq!(was_in("/volumes/SANDISK/Camera/lake.jpg"), "SANDISK / Camera");
+        assert_eq!(was_in(&home.path("list.txt")), said(&common.places().words(&home.path(""))));
+        assert_eq!(was_in("no path"), "");
+    }
 }

@@ -8,16 +8,16 @@
 // POSIX timers, relative sleeps that keep their end across a stop, futexes
 // with absolute timeouts, bit sets, requeues and wake-ops, robust futex
 // lists, what an unprivileged program may not do, the descriptor and
-// identity rules, a pseudo-terminal's settings, waits on thousands of
-// descriptors, vectored reads and writes, sendfile, fallocate, a descriptor's
-// owner, getcpu, the vDSO, a PID namespace's numbers, sequenced packet
-// sockets, a Unix socket's peer as a program in namespaces of its own reads
-// it, the interface requests of ioctl, System V shared memory and
-// semaphores, the namespace links of /proc/self/ns,
-// user namespaces and their maps, unshare and setns of every kind, a child
-// that is process 1 of a new PID namespace, bind mounts in a mount
-// namespace of the program's own, and a container's credentials, host name
-// and seccomp profile.
+// identity rules, descriptors made by several threads at once, a
+// pseudo-terminal's settings, waits on thousands of descriptors, vectored
+// reads and writes, sendfile, fallocate, a descriptor's owner, getcpu, the
+// vDSO, a PID namespace's numbers, sequenced packet sockets, a Unix
+// socket's peer as a program in namespaces of its own reads it, the
+// interface requests of ioctl, System V shared memory and semaphores, the
+// namespace links of /proc/self/ns, user namespaces and their maps, unshare
+// and setns of every kind, a child that is process 1 of a new PID
+// namespace, bind mounts in a mount namespace of the program's own, and a
+// container's credentials, users, host name and seccomp profile.
 // Where a C library would hide a call's own rules (the raw clone, brk,
 // getcwd, getdents64, statx, futex, the interval timers), the program
 // makes the call itself, so that it is the system's answer that is checked.
@@ -36,16 +36,18 @@
 //   linux-core [--native PROGRAM] [--native-pwd PROGRAM] [--started-in DIR]
 //              [--no-files] [CASE...]
 //
-// With case names it runs only those; `credentials`, `uts` and
-// `exec_filter` run only when named, in a container. `--native` names a
-// program of the Dukovo system that exits with 0 when run without
-// arguments, and `--native-pwd` one that prints its working directory
-// when given `-P` (the cases exec_native and native_cwd have nothing to
-// run without them); `--started-in` names the directory the shell that
-// started this program was in (the case started_in); `--no-files` makes
-// no directory of files for the run, as `exec_filter` needs under a
-// profile that refuses mkdir. `--exit N` and `--cwd` are what the program
-// runs itself with: exit with N at once, and print the working directory.
+// With case names it runs only those; `credentials`, `users`, `uts`,
+// `exec_filter` and `memory_full` run only when named, in a container.
+// `--native` names a program of the Dukovo system that exits with 0 when
+// run without arguments, and `--native-pwd` one that prints its working
+// directory when given `-P` (the cases exec_native and native_cwd have
+// nothing to run without them); `--started-in` names the directory the shell
+// that started this program was in (the case started_in); `--no-files` makes
+// no directory of files for the run, as `exec_filter` and `memory_full`
+// need under a profile that refuses mkdir. `--exit N`, `--cwd` and
+// `--runs-as=USER:EFFECTIVE:SECURE` are what the program runs itself with:
+// exit with N at once, print the working directory, and exit with 0 if it
+// was started as those users and AT_SECURE.
 
 #include <errno.h>
 #include <dirent.h>
@@ -75,6 +77,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/syscall.h>
@@ -278,6 +282,23 @@ static int wait_raw(pid_t pid) {
 		return -1;
 	}
 	return status;
+}
+
+// Runs `body` in a child process that ends with 1 if a check of it failed
+// (it says which, with the case's name): what a case does to the
+// namespaces of its process is no concern of the cases after it.
+static void in_child(void (*body)(void)) {
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		case_failures = 0;
+		body();
+		fflush(stdout);
+		_exit(case_failures ? 1 : 0);
+	}
+	CHECK(child > 0);
+	if(child > 0)
+		CHECK_EXITED(child, 0);
 }
 
 // The path of `name` in this run's directory, in `buffer`.
@@ -1181,12 +1202,49 @@ static void getdents64_case(void) {
 	char tiny[4];
 	CHECK(lseek(fd, 0, SEEK_SET) == 0);
 	CHECK_ERROR(syscall(SYS_getdents64, fd, tiny, sizeof(tiny)), EINVAL);
+	// Nor is a buffer too small for the entry after the first the end.
+	char one[24];
+	CHECK(syscall(SYS_getdents64, fd, one, sizeof(one)) == sizeof(one));
+	CHECK_ERROR(syscall(SYS_getdents64, fd, one, 16), EINVAL);
 	CHECK(close(fd) == 0);
 	snprintf(path, sizeof(path), "%s/a", directory);
 	fd = open(path, O_RDONLY);
 	CHECK(fd >= 0);
 	CHECK_ERROR(syscall(SYS_getdents64, fd, first.names, sizeof(first.names)), ENOTDIR);
 	CHECK(close(fd) == 0);
+}
+
+// A file's mode, owner and times change through a descriptor opened only to
+// read it, and a directory's too, one its owner may not write in; not
+// through one opened to name it, which is EBADF, on Dukovo EACCES.
+static void changes_by_descriptor(void) {
+	char path[PATH_MAX];
+	struct stat status;
+	in_scratch(path, sizeof(path), "read-only");
+	make_file(path, 1, 'x', 0644);
+	int fd = open(path, O_RDONLY);
+	CHECK(fd >= 0);
+	CHECK(fchmod(fd, 0600) == 0);
+	CHECK(fchown(fd, -1, -1) == 0);
+	struct timespec times[2] = {{1000, 0}, {2000, 0}};
+	CHECK(futimens(fd, times) == 0);
+	CHECK(fstat(fd, &status) == 0);
+	CHECK((status.st_mode & 07777) == 0600 && status.st_mtim.tv_sec == 2000);
+	CHECK(close(fd) == 0);
+	fd = open(path, O_PATH);
+	CHECK(fd >= 0);
+	CHECK(fchmod(fd, 0644) == -1 && (errno == EBADF || errno == EACCES));
+	CHECK(close(fd) == 0);
+	CHECK(unlink(path) == 0);
+
+	make_directory(path, sizeof(path), "read-only-directory");
+	CHECK(chmod(path, 0500) == 0);
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	CHECK(fd >= 0);
+	CHECK(fchmod(fd, 0700) == 0);
+	CHECK(fstat(fd, &status) == 0 && (status.st_mode & 07777) == 0700);
+	CHECK(close(fd) == 0);
+	CHECK(rmdir(path) == 0);
 }
 
 // statx as the raw call makes it: the basic statistics are all given and a
@@ -1815,6 +1873,57 @@ static void fd_lowest(void) {
 		close(open_fds[i]);
 }
 
+// How many threads make files at once, and how many each makes.
+enum { MAKERS = 4, FILES_EACH = 200 };
+
+struct maker {
+	const char *directory;
+	int number;
+	int failed;
+	int error;
+};
+
+// Makes new files, each of which only this thread makes, and closes them:
+// how many could not be made, and the last errno.
+static void *make_files(void *argument) {
+	struct maker *maker = argument;
+	char path[PATH_MAX];
+	for(int i = 0; i < FILES_EACH; i++) {
+		snprintf(path, sizeof(path), "%s/%d-%d", maker->directory, maker->number, i);
+		int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+		if(fd < 0) {
+			maker->failed++;
+			maker->error = errno;
+			continue;
+		}
+		close(fd);
+	}
+	return NULL;
+}
+
+// Threads that make files at the same moment do not get in each other's
+// way: no open finds that its descriptor went to another thread, and with
+// it the file that it has just made.
+static void opens_at_once(void) {
+	char directory[512];
+	make_directory(directory, sizeof(directory), "at-once");
+	struct maker makers[MAKERS];
+	pthread_t threads[MAKERS];
+	int made = 0;
+	for(; made < MAKERS; made++) {
+		makers[made] = (struct maker){.directory = directory, .number = made};
+		if(pthread_create(&threads[made], NULL, make_files, &makers[made]) != 0) {
+			FAIL("a thread is made");
+			break;
+		}
+	}
+	for(int i = 0; i < made; i++) {
+		CHECK(pthread_join(threads[i], NULL) == 0);
+		errno = makers[i].error;
+		CHECK(makers[i].failed == 0);
+	}
+}
+
 // umask returns the old mask and sets the new one, which clears bits of the
 // mode a file or directory is made with.
 static void umask_case(void) {
@@ -2315,15 +2424,43 @@ static void fallocate_case(void) {
 	close(fd);
 }
 
+// The NUMA node whose directory in /sys lists CPU `cpu`; -1 if none does,
+// as where there is no /sys.
+static int node_of_cpu(unsigned cpu) {
+	for(int node = 0; node < 64; node++) {
+		char path[64];
+		snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/cpulist", node);
+		FILE *list = fopen(path, "r");
+		if(!list)
+			continue;
+		unsigned first, last;
+		int found = 0;
+		while(!found && fscanf(list, "%u", &first) == 1) {
+			last = first;
+			int next = fgetc(list);
+			if(next == '-') {
+				if(fscanf(list, "%u", &last) != 1)
+					break;
+				next = fgetc(list);
+			}
+			found = cpu >= first && cpu <= last;
+			if(next != ',')
+				break;
+		}
+		fclose(list);
+		if(found)
+			return node;
+	}
+	return -1;
+}
+
 // getcpu names the CPU the thread runs on, which a thread pinned to one
-// finds again, and a NUMA node; either pointer may be null, and one that
-// cannot be written is EFAULT.
+// finds again, and that CPU's NUMA node; either pointer may be null, and
+// one that cannot be written is EFAULT.
 static void getcpu_case(void) {
 	unsigned cpu = ~0u, node = ~0u;
 	CHECK(syscall(SYS_getcpu, &cpu, &node, NULL) == 0);
 	CHECK(cpu < 4096 && node < 1024);
-	if(on_dukovo)
-		CHECK(node == 0);
 	CHECK(syscall(SYS_getcpu, &cpu, NULL, NULL) == 0);
 	CHECK(syscall(SYS_getcpu, NULL, &node, NULL) == 0);
 	CHECK(syscall(SYS_getcpu, NULL, NULL, NULL) == 0);
@@ -2350,13 +2487,15 @@ static void getcpu_case(void) {
 		// The thread is on the CPU as the call returns on Linux; give
 		// another system a moment to move it.
 		for(int tries = 0; tries < 100; tries++) {
-			cpu = ~0u;
-			CHECK(syscall(SYS_getcpu, &cpu, NULL, NULL) == 0);
+			cpu = node = ~0u;
+			CHECK(syscall(SYS_getcpu, &cpu, &node, NULL) == 0);
 			if(cpu == (unsigned)wanted[round])
 				break;
 			sleep_ms(1);
 		}
 		CHECK(cpu == (unsigned)wanted[round]);
+		int listed = node_of_cpu(cpu);
+		CHECK(listed < 0 || node == (unsigned)listed);
 	}
 	CHECK(sched_setaffinity(0, sizeof(allowed), &allowed) == 0);
 }
@@ -2453,7 +2592,7 @@ static void vdso_case(void) {
 	// The CPU it runs on, pinned there.
 	cpu_set_t allowed, only;
 	CHECK(sched_getaffinity(0, sizeof(allowed), &allowed) == 0);
-	unsigned here = ~0u, cpu = ~0u, node = ~0u;
+	unsigned here = ~0u, cpu = ~0u, node = ~0u, node_here = ~0u;
 	CHECK(syscall(SYS_getcpu, &here, NULL, NULL) == 0);
 	CPU_ZERO(&only);
 	CPU_SET(here, &only);
@@ -2464,7 +2603,8 @@ static void vdso_case(void) {
 				sleep_ms(1);
 		}
 		CHECK(cpu == here);
-		CHECK(node < 1024 && (!on_dukovo || node == 0));
+		CHECK(syscall(SYS_getcpu, NULL, &node_here, NULL) == 0);
+		CHECK(node == node_here);
 		CHECK(sched_setaffinity(0, sizeof(allowed), &allowed) == 0);
 	}
 	// A child reads it too, from where the parent's clock was.
@@ -2884,12 +3024,14 @@ static void posix_timers(void) {
 #define LINUX_PR_SET_PDEATHSIG 1
 #define LINUX_PR_GET_PDEATHSIG 2
 #define LINUX_PR_GET_DUMPABLE 3
+#define LINUX_PR_SET_DUMPABLE 4
 #define LINUX_PR_CAPBSET_READ 23
 #define LINUX_PR_SET_TIMERSLACK 29
 #define LINUX_PR_GET_TIMERSLACK 30
 #define LINUX_PR_SET_MM 35
 #define LINUX_PR_SET_CHILD_SUBREAPER 36
 #define LINUX_PR_GET_CHILD_SUBREAPER 37
+#define LINUX_PR_GET_NO_NEW_PRIVS 39
 
 // prctl, made without the C library's wrapper, whose arguments differ
 // between them.
@@ -3082,7 +3224,8 @@ _Static_assert(sizeof(struct linux_statfs) == 120, "the statfs record is 120 byt
 
 // statfs and fstatfs say the same of one filesystem, a file's and its
 // folder's alike, and refuse a path that leads nowhere and a descriptor
-// that is not open.
+// that is not open. statfs opens nothing: a file it may not read and a pipe
+// that nobody has open answer too.
 static void statfs_case(void) {
 	struct linux_statfs by_path, by_fd, of_file;
 	memset(&by_path, 0xaa, sizeof(by_path));
@@ -3099,12 +3242,52 @@ static void statfs_case(void) {
 	CHECK(file >= 0);
 	CHECK(syscall(SYS_fstatfs, file, &of_file) == 0);
 	CHECK(of_file.f_type == by_path.f_type && of_file.f_blocks == by_path.f_blocks);
+	CHECK(fchmod(file, 0) == 0);
+	CHECK(syscall(SYS_statfs, path, &of_file) == 0 && of_file.f_type == by_path.f_type);
 	close(file);
 	close(dir);
+	CHECK(unlink(path) == 0);
+	CHECK(mkfifo(path, 0200) == 0);
+	CHECK(syscall(SYS_statfs, path, &of_file) == 0 && of_file.f_type == by_path.f_type);
 	CHECK(unlink(path) == 0);
 	CHECK_ERROR(syscall(SYS_statfs, in_scratch(path, sizeof(path), "nothing-here"), &by_path),
 			ENOENT);
 	CHECK_ERROR(syscall(SYS_fstatfs, 9999, &by_fd), EBADF);
+}
+
+// epoll_wait with an array that ends at memory it cannot write returns the
+// events before that, and reports the others to the next call, those of
+// registrations that are told of an event once among them; only with no
+// event written is it EFAULT.
+static void epoll_short_array(void) {
+	long page = sysconf(_SC_PAGESIZE);
+	char *memory = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(memory != MAP_FAILED);
+	if(memory == MAP_FAILED)
+		return;
+	CHECK(mprotect(memory + page, page, PROT_NONE) == 0);
+	int epfd = epoll_create1(EPOLL_CLOEXEC), fds[2][2];
+	CHECK(epfd >= 0);
+	static const uint32_t ONCE[2] = {EPOLLIN | EPOLLET, EPOLLIN | EPOLLONESHOT};
+	for(int i = 0; i < 2; i++) {
+		CHECK(pipe(fds[i]) == 0);
+		CHECK(write(fds[i][1], "x", 1) == 1);
+		struct epoll_event event = {.events = ONCE[i], .data = {.u64 = 1 + i}};
+		CHECK(epoll_ctl(epfd, EPOLL_CTL_ADD, fds[i][0], &event) == 0);
+	}
+	struct epoll_event *end = (struct epoll_event *)(void *)(memory + page);
+	CHECK_ERROR(epoll_wait(epfd, end, 2, 0), EFAULT);
+	CHECK(epoll_wait(epfd, end - 1, 2, 0) == 1);
+	struct epoll_event rest[2];
+	CHECK(epoll_wait(epfd, rest, 2, 0) == 1);
+	CHECK(end[-1].data.u64 + rest[0].data.u64 == 3);
+	CHECK(epoll_wait(epfd, rest, 2, 0) == 0);
+	for(int i = 0; i < 2; i++) {
+		close(fds[i][0]);
+		close(fds[i][1]);
+	}
+	close(epfd);
+	CHECK(munmap(memory, 2 * page) == 0);
 }
 
 #ifndef SYS_close_range
@@ -3483,6 +3666,72 @@ static int connected_to(const struct sockaddr_un *addr) {
 	return fd;
 }
 
+// A thread that takes a connection, and the descriptor accept gave it.
+struct taker {
+	int listener;
+	int conn;
+};
+
+static void *take_connection(void *argument) {
+	struct taker *taker = argument;
+	taker->conn = accept(taker->listener, NULL, NULL);
+	return NULL;
+}
+
+// dup2 as the system answers it: musl's makes the call again for as long as
+// the answer is EBUSY.
+static int dup2_once(int fd, int number) {
+	return (int)syscall(SYS_dup2, fd, number);
+}
+
+// The number that a call of another thread has set aside, waited for for up
+// to ten seconds: `lowest`, the lowest that was free, or the one after it,
+// if the call came while this looked at `lowest`. A copy of `fd` goes onto
+// each in turn and is closed again, until one is refused. -1 if none is.
+static int number_set_aside(int fd, int lowest) {
+	for(int tries = 0; tries < 5000; tries++) {
+		for(int number = lowest; number <= lowest + 1; number++) {
+			if(dup2_once(fd, number) != number)
+				return errno == EBUSY ? number : -1;
+			close(number);
+		}
+		sleep_ms(2);
+	}
+	return -1;
+}
+
+// A call that waits has its new descriptor's number from the start: while
+// a thread waits in accept, dup2 onto the number is EBUSY, however often,
+// it is not open, new descriptors of another thread pass it over, and the
+// connection that comes at last has it.
+static void fd_set_aside(void) {
+	struct sockaddr_un addr;
+	struct taker taker = {.listener = listen_at("set-aside", &addr), .conn = -1};
+	if(taker.listener < 0)
+		return;
+	int lowest = dup(taker.listener);
+	CHECK(lowest >= 0 && close(lowest) == 0);
+	pthread_t thread;
+	if(pthread_create(&thread, NULL, take_connection, &taker) != 0) {
+		FAIL("a thread is made");
+		return;
+	}
+	int held = number_set_aside(taker.listener, lowest);
+	CHECK(held >= 0);
+	CHECK_ERROR(dup2_once(taker.listener, held), EBUSY);
+	CHECK_ERROR(fcntl(held, F_GETFD), EBADF);
+	int next = dup(taker.listener), after = dup(taker.listener);
+	CHECK(next == (held == lowest ? lowest + 1 : lowest));
+	CHECK(after == lowest + 2);
+	int conn = connected_to(&addr);
+	CHECK(conn == lowest + 3);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(taker.conn == held);
+	const int open_fds[] = {next, after, conn, taker.conn, taker.listener};
+	for(size_t i = 0; i < sizeof(open_fds) / sizeof(open_fds[0]); i++)
+		close(open_fds[i]);
+}
+
 // What a child that has made itself user `real` with effective user
 // `effective` (and group 0) does at the socket `addr`: it connects, reads
 // this process at the other end as the user it is (root of the namespace),
@@ -3642,11 +3891,315 @@ static void credentials(void) {
 	peer_as_another_user();
 }
 
+// The user the case `users` starts most of its children as, and another; a
+// group of the same number each.
+#define ONE_USER 1000
+#define OTHER_USER 33
+
+// Makes the calling process user and group `id`, root no longer. 1 if it
+// is.
+static int become(uid_t id) {
+	return setresgid(id, id, id) == 0 && setresuid(id, id, id) == 0;
+}
+
+// Runs `body` as user `id` in a child process, as in_child does.
+static void as_user(uid_t id, void (*body)(void)) {
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		case_failures = 0;
+		CHECK(become(id));
+		if(!case_failures)
+			body();
+		fflush(stdout);
+		_exit(case_failures ? 1 : 0);
+	}
+	CHECK(child > 0);
+	if(child > 0)
+		CHECK_EXITED(child, 0);
+}
+
+// The process the bodies below reach for: a child that is ONE_USER.
+static pid_t resting;
+
+// A child that becomes ONE_USER, makes a user namespace of its own if
+// `apart`, and rests until it is killed. Its /proc files are its own, as
+// they are root's of a process that has changed its user and does not say
+// that it may be looked at (PR_SET_DUMPABLE).
+static pid_t start_resting(int apart) {
+	int ready[2];
+	CHECK(pipe(ready) == 0);
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		if(!become(ONE_USER) || raw_prctl(LINUX_PR_SET_DUMPABLE, 1, 0) != 0)
+			_exit(2);
+		if(apart && syscall(SYS_unshare, CLONE_NEWUSER) != 0)
+			_exit(3);
+		if(write(ready[1], "r", 1) != 1)
+			_exit(4);
+		for(;;)
+			pause();
+	}
+	CHECK(child > 0);
+	close(ready[1]);
+	char byte;
+	CHECK(read(ready[0], &byte, 1) == 1);
+	close(ready[0]);
+	return child;
+}
+
+// Ends the child start_resting made.
+static void end_resting(pid_t child) {
+	CHECK(kill(child, SIGKILL) == 0);
+	int status = wait_raw(child);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
+// The file `name` of the resting process's folder in /proc.
+static const char *of_resting(const char *name) {
+	static char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/%s", (int)resting, name);
+	return path;
+}
+
+// The links of /proc that lead into a process.
+static const char *const INTO[] = {"cwd", "root", "exe", "fd/0"};
+
+// The files of the resting process in /proc are its user's, as the calling
+// user sees them.
+static void resting_owns_its_files(void) {
+	static const char *const files[] = {"", "status", "maps", "fd", "task"};
+	struct stat held;
+	for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		CHECK(stat(of_resting(files[i]), &held) == 0);
+		CHECK(held.st_uid == ONE_USER && held.st_gid == ONE_USER);
+	}
+}
+
+// Another user of the container's reaches none of ONE_USER's processes: not
+// with a signal but SIGCONT in its session, nor to change its scheduling
+// or read its limits, nor to see its memory's places, its files and where
+// it is in the file system. What /proc shows everyone it reads.
+static void another_users_process(void) {
+	struct rlimit limit;
+	char target[PATH_MAX];
+	resting_owns_its_files();
+	CHECK_ERROR(open(of_resting("maps"), O_RDONLY), EACCES);
+	CHECK_ERROR(open(of_resting("environ"), O_RDONLY), EACCES);
+	CHECK_ERROR(open(of_resting("fd"), O_RDONLY | O_DIRECTORY), EACCES);
+	for(size_t i = 0; i < sizeof(INTO) / sizeof(INTO[0]); i++)
+		CHECK_ERROR(readlink(of_resting(INTO[i]), target, sizeof(target)), EACCES);
+	int status = open(of_resting("status"), O_RDONLY);
+	CHECK(status >= 0 && read(status, target, sizeof(target)) > 0);
+	close(status);
+	CHECK_ERROR(kill(resting, 0), EPERM);
+	CHECK_ERROR(kill(resting, SIGTERM), EPERM);
+	CHECK(kill(resting, SIGCONT) == 0);
+	CHECK_ERROR(setpriority(PRIO_PROCESS, (id_t)resting, 5), EPERM);
+	CHECK_ERROR(setpriority(PRIO_USER, ONE_USER, 5), EPERM);
+	CHECK_ERROR(syscall(SYS_prlimit64, (long)resting, (long)RLIMIT_NOFILE, NULL, &limit), EPERM);
+}
+
+// The same user's process it may reach; and PRIO_USER names the user's own
+// processes, by the user's number here or by 0.
+static void own_users_process(void) {
+	struct rlimit limit;
+	char target[PATH_MAX];
+	resting_owns_its_files();
+	int maps = open(of_resting("maps"), O_RDONLY);
+	CHECK(maps >= 0 && read(maps, target, sizeof(target)) > 0);
+	close(maps);
+	for(size_t i = 0; i < sizeof(INTO) / sizeof(INTO[0]); i++)
+		CHECK(readlink(of_resting(INTO[i]), target, sizeof(target)) > 0);
+	CHECK(kill(resting, 0) == 0);
+	CHECK(syscall(SYS_prlimit64, (long)resting, (long)RLIMIT_NOFILE, NULL, &limit) == 0);
+	CHECK(setpriority(PRIO_PROCESS, (id_t)resting, 3) == 0);
+	CHECK(getpriority(PRIO_PROCESS, (id_t)resting) == 3);
+	CHECK(setpriority(PRIO_USER, 0, 4) == 0);
+	CHECK(getpriority(PRIO_PROCESS, (id_t)resting) == 4 && getpriority(PRIO_PROCESS, 0) == 4);
+	CHECK(setpriority(PRIO_USER, ONE_USER, 6) == 0);
+	CHECK(getpriority(PRIO_PROCESS, (id_t)resting) == 6 && getpriority(PRIO_PROCESS, 0) == 6);
+	CHECK_ERROR(setpriority(PRIO_USER, 54321, 6), ESRCH);
+}
+
+#ifndef SYS_faccessat2
+#define SYS_faccessat2 439
+#endif
+#define LINUX_AT_EACCESS 0x200
+
+// access asks for the real user, as a set-user-ID program calls it to learn
+// what its caller may do, and AT_EACCESS for the effective one.
+static void access_as_the_real_user(void) {
+	char path[PATH_MAX];
+	int fd = open(in_scratch(path, sizeof(path), "roots-own"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	CHECK(fd >= 0);
+	close(fd);
+	CHECK(setresuid(ONE_USER, 0, 0) == 0);
+	fd = open(path, O_RDONLY);
+	CHECK(fd >= 0);
+	close(fd);
+	CHECK_ERROR(syscall(SYS_access, path, (long)R_OK), EACCES);
+	CHECK_ERROR(syscall(SYS_faccessat, (long)AT_FDCWD, path, (long)R_OK), EACCES);
+	CHECK_ERROR(syscall(SYS_faccessat2, (long)AT_FDCWD, path, (long)R_OK, 0L), EACCES);
+	CHECK(syscall(SYS_faccessat2, (long)AT_FDCWD, path, (long)R_OK, (long)LINUX_AT_EACCESS) == 0);
+	CHECK(unlink(path) == 0);
+}
+
+// A process that becomes another user has the signal it asked for at its
+// parent's end no longer.
+static void another_user_leaves_its_parent(void) {
+	int value = -1;
+	CHECK(raw_prctl(LINUX_PR_SET_PDEATHSIG, SIGUSR1, 0) == 0);
+	CHECK(become(ONE_USER));
+	CHECK(raw_prctl(LINUX_PR_GET_PDEATHSIG, (unsigned long)&value, 0) == 0 && value == 0);
+	CHECK(raw_prctl(LINUX_PR_SET_PDEATHSIG, SIGUSR1, 0) == 0);
+	CHECK(raw_prctl(LINUX_PR_GET_PDEATHSIG, (unsigned long)&value, 0) == 0 && value == SIGUSR1);
+}
+
+// A write to a map file is judged by who opened the file as well as by who
+// writes: root maps nothing for a user it has opened the file as, but that
+// user's own id.
+static void map_opened_by_another_user(void) {
+	pid_t apart = start_resting(1);
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/uid_map", (int)apart);
+	CHECK(seteuid(ONE_USER) == 0);
+	int fd = open(path, O_WRONLY);
+	CHECK(fd >= 0);
+	CHECK(seteuid(0) == 0);
+	CHECK_ERROR(write(fd, "0 0 1\n", 6), EPERM);
+	CHECK(write(fd, "0 1000 1\n", 9) == 9);
+	close(fd);
+	end_resting(apart);
+}
+
+// Exits with 0 if the program was started as `users`, which is
+// `USER:EFFECTIVE:SECURE`: the calls, and the auxiliary vector a C library
+// goes by, which a set-user-ID program's is told AT_SECURE in.
+static int runs_as(const char *users) {
+	unsigned user, effective, secure;
+	if(sscanf(users, "%u:%u:%u", &user, &effective, &secure) != 3)
+		return 2;
+	if(getuid() != user || geteuid() != effective)
+		return 3;
+	if(getauxval(AT_UID) != user || getauxval(AT_EUID) != effective)
+		return 4;
+	if(getauxval(AT_GID) != getgid() || getauxval(AT_EGID) != getegid())
+		return 5;
+	return getauxval(AT_SECURE) == secure ? 0 : 6;
+}
+
+// Runs `path` with the one argument `argument`, if there is one, as user
+// ONE_USER: what it exited with.
+static int run_as_one_user(const char *path, const char *argument) {
+	fflush(stdout);
+	pid_t child = fork();
+	if(child == 0) {
+		if(!become(ONE_USER))
+			_exit(20);
+		execl(path, path, argument, (char *)NULL);
+		_exit(21);
+	}
+	int status = wait_raw(child);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : 100;
+}
+
+// Copies this program to `path`, as user `owner`'s with mode `mode`.
+static void copy_self(const char *path, uid_t owner, mode_t mode) {
+	int from = open(self_path, O_RDONLY), to = open(path, O_WRONLY | O_CREAT | O_EXCL, 0700);
+	CHECK(from >= 0 && to >= 0);
+	char buffer[4096];
+	ssize_t got;
+	while((got = read(from, buffer, sizeof(buffer))) > 0)
+		if(write(to, buffer, (size_t)got) != got)
+			break;
+	CHECK(got == 0);
+	CHECK(fchown(to, owner, owner) == 0 && fchmod(to, mode) == 0);
+	close(from);
+	close(to);
+}
+
+// Makes the script `path`, OTHER_USER's with the set-user-ID bit, whose
+// interpreter `interpreter` checks that it runs as `users`.
+static void make_script(const char *path, const char *interpreter, const char *users) {
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+	CHECK(fd >= 0);
+	dprintf(fd, "#!%s --runs-as=%s\n", interpreter, users);
+	CHECK(fchown(fd, OTHER_USER, OTHER_USER) == 0 && fchmod(fd, 04755) == 0);
+	close(fd);
+}
+
+// A set-user-ID program runs as its owner and is told so (AT_SECURE); a
+// program without the bit runs as its runner; a script's own bit gives
+// nothing, and its interpreter's does.
+static void set_user_id_programs(void) {
+	struct statvfs held;
+	if(statvfs(scratch, &held) != 0 || (!on_dukovo && held.f_flag & ST_NOSUID)) {
+		note("set-user-ID programs are not tried in a file system mounted nosuid");
+		return;
+	}
+	char plain[PATH_MAX], set[PATH_MAX], script[PATH_MAX];
+	copy_self(in_scratch(plain, sizeof(plain), "plain"), OTHER_USER, 0755);
+	copy_self(in_scratch(set, sizeof(set), "set-user-id"), OTHER_USER, 04755);
+	in_scratch(script, sizeof(script), "script");
+	CHECK(run_as_one_user(plain, "--runs-as=1000:1000:0") == 0);
+	CHECK(run_as_one_user(set, "--runs-as=1000:33:1") == 0);
+	make_script(script, plain, "1000:1000:0");
+	CHECK(run_as_one_user(script, NULL) == 0);
+	make_script(script, set, "1000:33:1");
+	CHECK(run_as_one_user(script, NULL) == 0);
+	CHECK(unlink(plain) == 0 && unlink(set) == 0 && unlink(script) == 0);
+}
+
+// Two users of a container, whom its user namespace maps, keep apart as two
+// users of a Linux machine do, though each process of the container acts
+// for the one person who runs it: what a process may do to another's and
+// see of it in /proc, whom `access` asks for, what a set-user-ID program is
+// told, and what root may do with a map file it opened as a user. Run
+// outside a container it has nothing to run on.
+static void users(void) {
+	if(!in_container() || map_holds(ONE_USER) != 1 || map_holds(OTHER_USER) != 1) {
+		skip("not in a container's user namespace with users of its own");
+		return;
+	}
+	CHECK(chmod(scratch, 0755) == 0);
+	resting = start_resting(0);
+	as_user(OTHER_USER, another_users_process);
+	as_user(ONE_USER, own_users_process);
+	// Root here reaches every user's.
+	CHECK(setpriority(PRIO_USER, ONE_USER, 7) == 0);
+	CHECK(getpriority(PRIO_PROCESS, (id_t)resting) == 7 && getpriority(PRIO_PROCESS, 0) == 0);
+	CHECK(kill(resting, 0) == 0);
+	end_resting(resting);
+	in_child(access_as_the_real_user);
+	in_child(another_user_leaves_its_parent);
+	in_child(map_opened_by_another_user);
+	set_user_id_programs();
+}
+
+// In a user namespace a program made inside a container it is privileged
+// over nothing of the container's: not over the host name, nor over the
+// network's interfaces.
+static void container_from_below(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK_ERROR(sethostname("linux-core-below", 16), EPERM);
+	int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	struct ifreq request;
+	memset(&request, 0, sizeof(request));
+	strcpy(request.ifr_name, "lo");
+	// A program with no linuxd has none of the interface requests.
+	if(udp >= 0 && ioctl(udp, SIOCGIFFLAGS, &request) == 0)
+		CHECK_ERROR(ioctl(udp, SIOCSIFFLAGS, &request), EPERM);
+	close(udp);
+}
+
 // A container's host name (ADR 0634): uname gives the name the container
 // was given, and sethostname and setdomainname change it for the
 // container alone, which the test that runs the case checks outside. A
-// name longer than 64 bytes is EINVAL. Run outside a container it has
-// nothing to run on.
+// name longer than 64 bytes is EINVAL, and a program in a user namespace of
+// its own below the container's changes nothing of it. Run outside a
+// container it has nothing to run on.
 static void uts(void) {
 	if(!in_container()) {
 		skip("not in a container's user namespace");
@@ -3673,8 +4226,77 @@ static void uts(void) {
 	memset(long_name, 'n', sizeof(long_name));
 	CHECK_ERROR(sethostname(long_name, 65), EINVAL);
 	CHECK(sethostname(long_name, 64) == 0);
+	in_child(container_from_below);
+	CHECK(gethostname(name, sizeof(name)) == 0 && strlen(name) == 64);
 	CHECK(sethostname(before.nodename, strlen(before.nodename)) == 0);
 	CHECK(setdomainname(before.domainname, strlen(before.domainname)) == 0);
+}
+
+// How much of a container's memory the case `memory_full` leaves for
+// itself once it has filled the rest, and the netlink sockets and requests
+// on each whose answers linuxd is to keep then, which take more than that.
+#define FULL_ROOM (64 * 1024)
+#define FULL_SOCKETS 16
+#define FULL_REQUESTS 128
+
+// Writes to `file` until the system has no room for more.
+static void fill(int file) {
+	static char block[65536];
+	memset(block, 1, sizeof(block));
+	for(size_t size = sizeof(block); size >= 4096; size /= 2)
+		while(write(file, block, size) == (ssize_t)size)
+			;
+	CHECK(errno == ENOSPC);
+}
+
+// In a container whose memory is full, /proc and netlink still answer: what
+// linuxd takes to do it is not the container's to use up. A memory file that
+// takes all there is fills it. Linux ends a program of the container there
+// instead of the write, and has no linuxd; run elsewhere it has nothing to
+// run on.
+static void memory_full(void) {
+	if(!in_container() || !on_dukovo) {
+		skip("not in a container of Dukovo's");
+		return;
+	}
+	// RTM_GETLINK of the first interface, lo, by its number: the headers of
+	// musl do not have it.
+	struct {
+		uint32_t length;
+		uint16_t type, flags;
+		uint32_t sequence, port;
+		uint8_t family, padding;
+		uint16_t kind;
+		int32_t index;
+		uint32_t state, change;
+	} request = {.length = sizeof(request), .type = 18, .flags = 1, .index = 1};
+	int sockets[FULL_SOCKETS];
+	for(int i = 0; i < FULL_SOCKETS; i++) {
+		sockets[i] = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 0);
+		CHECK(sockets[i] >= 0);
+	}
+	const char *path = "/dev/shm/linux-core-full";
+	int file = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	CHECK(file >= 0);
+	fill(file);
+	CHECK(ftruncate(file, lseek(file, 0, SEEK_CUR) - FULL_ROOM) == 0);
+	int refused = 0;
+	for(int turn = 0; turn < FULL_REQUESTS; turn++)
+		for(int i = 0; i < FULL_SOCKETS; i++)
+			refused += send(sockets[i], &request, sizeof(request), 0) != sizeof(request);
+	CHECK(refused == 0);
+	char text[2048];
+	int meminfo = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+	CHECK(meminfo >= 0 && read(meminfo, text, sizeof(text)) > 9);
+	CHECK(!memcmp(text, "MemTotal:", 9));
+	close(meminfo);
+	for(int i = 0; i < FULL_SOCKETS; i++) {
+		// RTM_NEWLINK, from the very linuxd that was asked.
+		CHECK(recv(sockets[i], text, sizeof(text), 0) > 32 && text[4] == 16);
+		close(sockets[i]);
+	}
+	close(file);
+	CHECK(unlink(path) == 0);
 }
 
 // A container's seccomp profile that refuses mkdir with EPERM, which the
@@ -3909,23 +4531,6 @@ static int map_to_root(uid_t uid, gid_t gid) {
 	return write_once("/proc/self/uid_map", line);
 }
 
-// Runs `body` in a child process that ends with 1 if a check of it failed
-// (it says which, with the case's name): what a case does to the
-// namespaces of its process is no concern of the cases after it.
-static void in_child(void (*body)(void)) {
-	fflush(stdout);
-	pid_t child = fork();
-	if(child == 0) {
-		case_failures = 0;
-		body();
-		fflush(stdout);
-		_exit(case_failures ? 1 : 0);
-	}
-	CHECK(child > 0);
-	if(child > 0)
-		CHECK_EXITED(child, 0);
-}
-
 // Whether a program may make user namespaces and be privileged in them. On
 // Dukovo it may; on a Linux machine it may unless the machine forbids it
 // (a container's profile, or Ubuntu's AppArmor, which takes the privilege
@@ -3975,15 +4580,40 @@ static void unshare_user_threads(void) {
 	pthread_join(thread, NULL);
 }
 
+#ifndef SYS_seccomp
+#define SYS_seccomp 317
+#endif
+
+// Sets a seccomp filter that allows every call, as seccomp(2) with
+// SECCOMP_SET_MODE_FILTER: a program of one BPF_RET.
+static long allow_every_call(void) {
+	struct {
+		uint16_t code;
+		uint8_t jump_true, jump_false;
+		uint32_t value;
+	} allow = {0x06, 0, 0, 0x7fff0000};
+	struct {
+		unsigned short length;
+		void *filter;
+	} program = {1, &allow};
+	return syscall(SYS_seccomp, 1L, 0L, &program);
+}
+
 // A new user namespace has no ids mapped: every id is the overflow id and
-// the program is privileged in it. Its maps are written once and the ids
-// an unprivileged program may map are its own.
+// the program is privileged in it: it may set a seccomp filter without
+// giving up new privileges first. Its maps are written once and the ids an
+// unprivileged program may map are its own.
 static void unshare_user_map(void) {
 	uid_t uid = geteuid();
 	gid_t gid = getegid();
 	unsigned long before = namespace_number("user");
 	CHECK(before != 0);
+	int given_up = raw_prctl(LINUX_PR_GET_NO_NEW_PRIVS, 0, 0) == 1;
+	if(!has_admin() && !given_up)
+		CHECK_ERROR(allow_every_call(), EACCES);
 	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(allow_every_call() == 0);
+	CHECK((raw_prctl(LINUX_PR_GET_NO_NEW_PRIVS, 0, 0) == 1) == given_up);
 	unsigned long after = namespace_number("user");
 	CHECK(after != 0 && after != before);
 	CHECK(getuid() == LINUX_OVERFLOW_ID && geteuid() == LINUX_OVERFLOW_ID);
@@ -4103,9 +4733,81 @@ static void unshare_kinds_together(void) {
 	CHECK(namespace_number("net") != net);
 }
 
+// What the second thread of unshare_kinds_threads does: it waits until
+// `go`, and leaves its working directory in `path`.
+struct directory_seen {
+	atomic_int go;
+	char path[PATH_MAX];
+};
+
+static void *see_directory(void *argument) {
+	struct directory_seen *seen = argument;
+	while(!atomic_load(&seen->go))
+		sleep_ms(1);
+	if(syscall(SYS_getcwd, seen->path, sizeof(seen->path)) <= 0)
+		seen->path[0] = 0;
+	return NULL;
+}
+
+// In a process of several threads Linux gives the calling thread alone what
+// unshare and setns make its own. Dukovo's processes have one of each, so
+// that a call answers EINVAL and never that a thread has its own.
+static void unshare_kinds_threads(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	CHECK(chdir(scratch) == 0);
+	static struct directory_seen seen;
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, see_directory, &seen) == 0);
+	if(on_dukovo) {
+		CHECK_ERROR(syscall(SYS_unshare, CLONE_FS), EINVAL);
+		CHECK_ERROR(syscall(SYS_unshare, CLONE_FILES), EINVAL);
+		for(int i = 0; i < KIND_COUNT; i++)
+			CHECK_ERROR(syscall(SYS_unshare, KINDS[i].flag), EINVAL);
+		CHECK(syscall(SYS_unshare, 0L) == 0);
+	} else {
+		CHECK(syscall(SYS_unshare, CLONE_FS) == 0);
+		CHECK(chdir("/") == 0);
+	}
+	atomic_store(&seen.go, 1);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(strcmp(seen.path, scratch) == 0);
+}
+
+// A program whose descriptors are all taken makes namespaces and changes
+// its root all the same.
+static void unshare_kinds_full(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	int next = dup(0);
+	CHECK(next > 0 && close(next) == 0);
+	struct rlimit full;
+	CHECK(getrlimit(RLIMIT_NOFILE, &full) == 0);
+	full.rlim_cur = (rlim_t)next;
+	CHECK(setrlimit(RLIMIT_NOFILE, &full) == 0);
+	CHECK_ERROR(dup(0), EMFILE);
+	CHECK(syscall(SYS_unshare, CLONE_NEWUTS | CLONE_NEWNET | CLONE_NEWNS) == 0);
+	CHECK(chroot("/") == 0);
+	CHECK_ERROR(dup(0), EMFILE);
+}
+
+// Network namespaces made one inside the other: Dukovo has at most 32, and
+// says ENOSPC for one more. Linux keeps no count of them.
+static void unshare_kinds_deep(void) {
+	enum { TRIES = 40, DEEPEST = 32 };
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	int made = 0;
+	errno = 0;
+	while(made < TRIES && syscall(SYS_unshare, CLONE_NEWNET) == 0)
+		made++;
+	if(on_dukovo)
+		CHECK(made > 0 && made <= DEEPEST && errno == ENOSPC);
+	else
+		CHECK(made == TRIES);
+}
+
 // unshare of the other namespaces: EPERM without privilege, a new
 // namespace for each in a user namespace of the program's own, and a host
-// name the old space does not see change.
+// name the old space does not see change; with a second thread, with no
+// descriptor left, and network namespaces one inside the other.
 static void unshare_kinds(void) {
 	if(!namespaces_allowed())
 		return;
@@ -4117,6 +4819,12 @@ static void unshare_kinds(void) {
 		in_child(unshare_kinds_refused);
 	in_child(unshare_kinds_each);
 	in_child(unshare_kinds_together);
+	if(no_files)
+		note("a second thread is not tried without a directory of files");
+	else
+		in_child(unshare_kinds_threads);
+	in_child(unshare_kinds_full);
+	in_child(unshare_kinds_deep);
 	CHECK(gethostname(now, sizeof(now)) == 0 && strcmp(now, host) == 0);
 }
 
@@ -4282,6 +4990,17 @@ static void clone_newpid_body(void) {
 			code |= 1;
 		if(namespace_number("pid") == outer || namespace_number("pid") == 0)
 			code |= 2;
+		// Its number is its own to give capset and the CPU-time clocks,
+		// and one that no process here has names no clock.
+		struct cap_header header = {LINUX_CAP_VERSION_3, getpid()};
+		struct cap_data data[2];
+		if(syscall(SYS_capget, &header, data) != 0 || syscall(SYS_capset, &header, data) != 0)
+			code |= 8;
+		struct timespec used;
+		clockid_t none = ~(clockid_t)1234567 * 8 | 2;
+		if(syscall(SYS_clock_gettime, (long)(~(clockid_t)getpid() * 8 | 2), &used) != 0 ||
+				syscall(SYS_clock_gettime, (long)none, &used) != -1 || errno != EINVAL)
+			code |= 16;
 		// What it makes is process 2.
 		pid_t next = (pid_t)syscall(SYS_clone, (long)SIGCHLD, 0L, 0L, 0L, 0L);
 		if(next == 0)
@@ -5020,6 +5739,7 @@ static const struct test_case CASES[] = {
 	{"uname", uname_case},
 	{"getcwd", getcwd_case},
 	{"getdents64", getdents64_case},
+	{"changes_by_descriptor", changes_by_descriptor},
 	{"statx", statx_case},
 	{"signals", signals},
 	{"futex_bitset", futex_bitset},
@@ -5030,6 +5750,7 @@ static const struct test_case CASES[] = {
 	{"refused", refused},
 	{"ids", ids},
 	{"fd_lowest", fd_lowest},
+	{"opens_at_once", opens_at_once},
 	{"umask", umask_case},
 	{"terminal", terminal},
 	{"poll_many", poll_many},
@@ -5051,6 +5772,7 @@ static const struct test_case CASES[] = {
 	{"capabilities", capabilities},
 	{"close_range_unshare", close_range_unshare},
 	{"statfs", statfs_case},
+	{"epoll_short_array", epoll_short_array},
 	{"numbers", numbers},
 	{"seqpacket", seqpacket},
 	{"sysv", sysv},
@@ -5062,6 +5784,7 @@ static const struct test_case CASES[] = {
 	{"setns_errors", setns_errors},
 	{"clone_newpid", clone_newpid},
 	{"terminal_numbers", terminal_numbers},
+	{"fd_set_aside", fd_set_aside},
 	{"peer_numbers", peer_numbers},
 	{"mount_rules", mount_rules},
 	{"unshare_nested", unshare_nested},
@@ -5080,8 +5803,10 @@ enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };
 // tests of containers run them in.
 static const struct test_case NAMED_ONLY[] = {
 	{"credentials", credentials},
+	{"users", users},
 	{"uts", uts},
 	{"exec_filter", exec_filter},
+	{"memory_full", memory_full},
 };
 
 enum { NAMED_COUNT = sizeof(NAMED_ONLY) / sizeof(NAMED_ONLY[0]) };
@@ -5162,6 +5887,8 @@ static int find_self(const char *argv0) {
 int main(int argc, char **argv) {
 	if(argc == 3 && !strcmp(argv[1], "--exit"))
 		_exit(atoi(argv[2]));
+	if(argc >= 2 && !strncmp(argv[1], "--runs-as=", 10))
+		return runs_as(argv[1] + 10);
 	if(argc == 2 && !strcmp(argv[1], "--cwd")) {
 		char directory[PATH_MAX];
 		if(!getcwd(directory, sizeof(directory)))

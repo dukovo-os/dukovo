@@ -108,12 +108,12 @@ impl Mode {
 pub enum Hash {
     /// The two machines' MAC addresses: one port for all that goes through
     /// a router.
+    #[default]
     Layer2,
     /// Their MAC and IP addresses.
     Layer23,
     /// Their IP addresses and TCP's or UDP's ports, so that two connections
     /// between two machines can have a port each.
-    #[default]
     Layer34,
 }
 
@@ -526,7 +526,11 @@ impl<S: AsRef<[Slot]> + AsMut<[Slot]>> Bond<S> {
         let Some(index) = self.index(number) else { return Verdict::Drop };
         let Some((to, _)) = layer2::addresses(frame) else { return Verdict::Drop };
         if frame.get(12..14) == Some(&lacp::TYPE) {
+            // Only the machine at the port's other end is a partner, and
+            // no switch passes on what is sent to this address: one sent
+            // to another came from anyone on the network.
             if self.settings.mode == Mode::Lacp
+                && to == lacp::ADDRESS
                 && let Some(answer) = self.lacp.hear(index, frame, now)
             {
                 out(number, &Packet::new(&answer, Note::MADE));

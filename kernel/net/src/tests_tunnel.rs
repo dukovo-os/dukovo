@@ -25,7 +25,7 @@ type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 /// One end of a tunnel: packets sent go into `out`, packets received
 /// come from `inbox`.
 pub(crate) struct Tun {
-    inbox: Queue,
+    pub(crate) inbox: Queue,
     out: Queue,
 }
 

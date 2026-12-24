@@ -11,8 +11,8 @@
 //! the windows, waits for one, finds controls in their trees, presses
 //! keys, types, plays an input method (composes, commits, deletes around
 //! the cursor) and says what a window's text input holds, moves and clicks
-//! the pointer, turns the wheel, and passes a line to a `dukui-test`
-//! window. Each command says what it did in one line a test can wait for.
+//! the pointer, turns the wheel, scrolls as two fingers on a touchpad do,
+//! and passes a line to a `dukui-test` window. Each command says what it did in one line a test can wait for.
 //! When a command fails, the driver says why on its standard error and
 //! ends with status 1.
 
