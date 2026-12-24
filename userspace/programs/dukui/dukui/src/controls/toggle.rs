@@ -26,7 +26,7 @@ use dukui_tokens::Token;
 
 use super::look::{
     Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face, same_act,
-    spoken_shortcut, two_stops,
+    two_stops,
 };
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
@@ -201,7 +201,7 @@ impl ToggleWidget {
 
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.shown.command);
-        self.shortcut = spoken_shortcut(&*self.kind.shown.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.shown.command);
         self.tooltip = env.command_attribute(&*self.kind.shown.command, "tooltip");
         self.shown = Shown::of(env, &self.kind.change);
     }

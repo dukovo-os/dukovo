@@ -22,6 +22,8 @@ use std::sync::OnceLock;
 
 use dukui_platform::{Key, KeyEvent, Named};
 
+use crate::command::AnyCommand;
+
 #[path = "../../interface/shortcut.rs"]
 pub(crate) mod written;
 
@@ -80,6 +82,16 @@ impl Keymap {
             return style().get(standard).cloned().unwrap_or_default();
         }
         own.iter().filter_map(|written| written::parse_sequence(written).ok()).collect()
+    }
+
+    /// The first keys that reach `command`, which a menu, a tip and the
+    /// screen reader say: the person's, those of the standard command it
+    /// handles, its own, or those that `bind` gives the value it has.
+    pub(crate) fn first(&self, command: &dyn AnyCommand) -> Option<Vec<Shortcut>> {
+        let attributes = command.attributes();
+        let keys = self.keys(command.id(), attributes.standard, attributes.shortcuts);
+        let bound = || written::parse_sequence(command.bound().first()?).ok();
+        keys.into_iter().next().or_else(bound)
     }
 
     /// The keys of one of the style's own entries, such as the palette's.
@@ -178,14 +190,19 @@ fn platform(named: written::Named) -> Named {
 
 /// How a shortcut reads in a menu, a tooltip and the palette: `Ctrl+Shift+S`.
 pub(crate) fn spelled(sequence: &[Shortcut]) -> String {
-    sequence.iter().map(spell_chord).collect::<Vec<_>>().join(" ")
+    sequence.iter().map(|chord| spell_chord(chord, "Ctrl")).collect::<Vec<_>>().join(" ")
 }
 
-fn spell_chord(chord: &Shortcut) -> String {
+/// How the screen reader says it: `Control+Shift+S`.
+pub(crate) fn spoken(sequence: &[Shortcut]) -> String {
+    sequence.iter().map(|chord| spell_chord(chord, "Control")).collect::<Vec<_>>().join(" ")
+}
+
+fn spell_chord(chord: &Shortcut, control: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     let held = chord.modifiers;
     for (on, name) in
-        [(held.control, "Ctrl"), (held.alt, "Alt"), (held.shift, "Shift"), (held.logo, "Super")]
+        [(held.control, control), (held.alt, "Alt"), (held.shift, "Shift"), (held.logo, "Super")]
     {
         if on {
             parts.push(name.to_owned());

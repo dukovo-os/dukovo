@@ -87,8 +87,10 @@ impl<S: Starts + 'static> Window<S> {
             Some(since) => t!("status-shown", at = clock(since.at)),
             None => t!("status-builds-first"),
         };
-        let hint = if self.is_inside { t!("status-leave") } else { t!("status-alive") };
-        Line { first: (first, Look::Strong), more, also: None, hint: Some(hint) }
+        let hint = session
+            .since()
+            .map(|_| if self.is_inside { t!("status-leave") } else { t!("status-alive") });
+        Line { first: (first, Look::Strong), more, also: None, hint }
     }
 
     /// How long after the person saved it was there.
@@ -120,7 +122,8 @@ impl<S: Starts + 'static> Window<S> {
         };
         let line = self.shown(width);
         let more = line.more.filter(|_| width != Width::Narrow);
-        Line { more, also: Some(also), hint: Some(t!("status-enter-opens")), ..line }
+        let hint = (count > 0).then(|| t!("status-enter-opens"));
+        Line { more, also: Some(also), hint, ..line }
     }
 
     fn differences_line(&self) -> Line {

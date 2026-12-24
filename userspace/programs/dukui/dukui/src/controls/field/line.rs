@@ -35,7 +35,7 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{Shown, control_height, from_start, same_act, spoken_shortcut};
+use super::super::look::{Shown, control_height, from_start, same_act};
 use super::frame::{
     AREA_LINES, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box, text_box,
 };
@@ -787,7 +787,7 @@ impl<V: Value> LineWidget<V> {
 
     fn read(&mut self, env: &Env) {
         self.label = env.label(&*self.kind.shown.command);
-        self.shortcut = spoken_shortcut(&*self.kind.shown.command);
+        self.shortcut = env.spoken_shortcut(&*self.kind.shown.command);
         self.shown = Shown::of(env, &self.kind.shown);
     }
 

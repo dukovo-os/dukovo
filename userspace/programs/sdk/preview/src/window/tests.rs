@@ -85,13 +85,17 @@ impl Rig {
 
 #[test]
 fn the_window_says_what_happens_until_the_first_picture() {
+    const HINT: &str = "Press, type and scroll in it: it is the app itself";
     let mut rig = Rig::new(View::One);
     rig.app.expect(Role::Label, "Building the previews…");
+    rig.app.expect_none(Role::Label, "0 previews");
     rig.hears(|script| {
         script.builds(&[]);
         script.lists(1, &["editor::empty", "library::one_note"]);
     });
     rig.app.expect(Role::Label, "Starting the app…");
+    rig.app.expect(Role::Label, "2 previews");
+    rig.app.expect_none(Role::Label, HINT);
     let title = rig.app.window(0).title();
     assert_eq!(title.replace(['\u{2068}', '\u{2069}'], ""), "notes: preview");
     assert_eq!(rig.app.find(Role::List, "Previews").items(), ["Empty", "One note"]);
@@ -99,6 +103,7 @@ fn the_window_says_what_happens_until_the_first_picture() {
     rig.hears(|script| script.paints(1));
     rig.app.expect(Role::Group, PICTURE);
     rig.app.expect_none(Role::Label, "Starting the app…");
+    rig.app.expect(Role::Label, HINT);
 }
 
 #[test]
@@ -154,11 +159,11 @@ fn what_is_pressed_in_the_picture_is_pressed_in_the_app_at_its_own_pixels() {
 fn the_keyboard_is_the_apps_once_the_person_is_in_it_and_escape_twice_leaves() {
     /// The keys that went down, by what they type, or none for the others.
     fn typed(inputs: &[Input]) -> Vec<Option<&str>> {
-        let of = |input| match input {
-            &Input::Key(ref key) if key.pressed => Some(key.text.as_deref()),
+        let keys = inputs.iter().filter_map(|input| match input {
+            Input::Key(key) if key.pressed => Some(key.text.as_deref()),
             _ => None,
-        };
-        inputs.iter().filter_map(of).collect()
+        });
+        keys.collect()
     }
     let mut rig = Rig::showing(View::One);
     rig.app.press("F9");
@@ -370,4 +375,16 @@ fn what_the_app_printed_is_shown_until_the_person_closes_it() {
     rig.app.expect(Role::Label, "loaded 3 notes");
     rig.app.press("Escape");
     rig.app.expect_none(Role::Label, "loaded 3 notes");
+}
+
+#[test]
+fn the_window_closes_when_dukovo_ends_and_with_it_the_app_as_it_was() {
+    let mut rig = Rig::showing(View::One);
+    rig.hears(|script| script.goes_back(1, 2));
+    assert_eq!(rig.app.windows(), 2);
+    rig.asked();
+    rig.hears(Script::ends);
+    assert!(!rig.app.is_running());
+    let asked = rig.log.take();
+    assert!([1, 2].iter().all(|&one| asked.contains(&(one, Asked::Dropped))), "{asked:?}");
 }

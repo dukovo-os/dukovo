@@ -24,10 +24,11 @@ impl<S: Starts + 'static> Window<S> {
             _ => PreviewCommand::SavePicture,
         };
         let bar = command_bar![
-            submenu(t!("bar-file"), Self::file_menu),
+            submenu(t!("bar-file"), |_: &Self| Self::file_menu()),
             submenu(t!("bar-view"), Self::view_menu),
             separator(),
-            radio_items_of(view, self.views(), ViewingCommand::View).keep_visible(),
+            radio_items_of(view, Self::views(), ViewingCommand::View).keep_visible(),
+            radio_items_of(view, self.differences_view(), ViewingCommand::View),
         ];
         // Both are in the menu "File" too.
         bar.end((width == Width::Wide).then(|| item(most_used)))
@@ -35,21 +36,23 @@ impl<S: Starts + 'static> Window<S> {
             .into_element()
     }
 
-    /// What can be in the middle: the pictures that differ only when there
-    /// are some.
-    fn views(&self) -> Vec<(View, Text)> {
-        let count = self.session.golden().seen().differing.len();
-        let differs = count > 0 || self.viewing.get().view == View::Differences;
-        let differences = if count > 0 {
-            t!("bar-differences", count = count)
-        } else {
-            View::Differences.label()
-        };
-        let views = [View::One, View::All, View::Reader].map(|view| (view, view.label()));
-        views.into_iter().chain(differs.then_some((View::Differences, differences))).collect()
+    /// What can be in the middle.
+    fn views() -> [(View, Text); 3] {
+        [View::One, View::All, View::Reader].map(|view| (view, view.label()))
     }
 
-    fn file_menu(&self) -> Menu<PreviewCommand> {
+    /// And the pictures that differ, when there are some.
+    fn differences_view(&self) -> Option<(View, Text)> {
+        let count = self.session.golden().seen().differing.len();
+        let is_offered = count > 0 || self.viewing.get().view == View::Differences;
+        let label = || match count {
+            0 => View::Differences.label(),
+            _ => t!("bar-differences", count = count),
+        };
+        is_offered.then(|| (View::Differences, label()))
+    }
+
+    fn file_menu() -> Menu<PreviewCommand> {
         use PreviewCommand as Does;
         menu![
             t!("bar-file"),

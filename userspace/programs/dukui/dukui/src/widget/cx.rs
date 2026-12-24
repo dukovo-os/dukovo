@@ -27,9 +27,10 @@ use dukui_tokens::Token;
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::{AnyCommand, Commands, Route, label_message};
-use crate::controls::look::{LEAST_CONTRAST, apart, spoken_shortcut, text_options};
+use crate::controls::look::{LEAST_CONTRAST, apart, text_options};
 use crate::element::{Act, RunMark};
 use crate::key::ElementKey;
+use crate::keymap::{self, Keymap};
 use crate::layout::{Align, Gap, Point, Rect, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, Stashed};
@@ -946,6 +947,8 @@ impl<C> EventCx<'_, C> {
 pub struct AccessCx {
     /// Where the widget draws, in the window, before any transform.
     pub(crate) bounds: Rect,
+    /// The keys that reach the commands.
+    pub(crate) keymap: Keymap,
 }
 
 impl AccessCx {
@@ -970,14 +973,7 @@ impl AccessCx {
 
     /// The keys of `command`'s first shortcut as the screen reader says
     /// them ("Control+R"), or none for a command without one.
-    #[cfg_attr(
-        not(feature = "unstable-widget-api"),
-        expect(
-            clippy::unused_self,
-            reason = "a method of the context, as section 22.3 names it, which reads no window yet"
-        )
-    )]
     pub fn shortcut<C: Commands>(&self, command: &C) -> Option<String> {
-        spoken_shortcut(command)
+        self.keymap.first(command).map(|keys| keymap::spoken(&keys))
     }
 }

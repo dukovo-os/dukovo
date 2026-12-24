@@ -28,6 +28,7 @@ use crate::access_keys::AccessKey;
 use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
+use crate::keymap::{self, Keymap};
 use crate::style::{ControlSize, Scheme};
 use crate::time::settings::locale_and_extensions;
 
@@ -189,6 +190,8 @@ pub(crate) struct Env {
     pub(crate) icons: Rc<IconSet>,
     /// The app's pictures and their cache.
     pub(crate) pictures: Rc<Pictures>,
+    /// The keys that reach the commands.
+    pub(crate) keymap: Keymap,
     states: Option<CommandStates>,
     /// The access key of each button's command, by its ID.
     access_keys: Rc<HashMap<&'static str, AccessKey>>,
@@ -219,6 +222,7 @@ impl Env {
             translations: Rc::clone(&shared.translations),
             icons: Rc::clone(&shared.icons),
             pictures: Rc::clone(&shared.pictures),
+            keymap: Keymap::default(),
             states: None,
             access_keys: Rc::new(HashMap::new()),
             access_keys_shown: false,
@@ -283,6 +287,12 @@ impl Env {
     /// as its message's ID (`note-pin`).
     pub(crate) fn label(&self, command: &dyn AnyCommand) -> String {
         self.text(&label_message(command))
+    }
+
+    /// The first shortcut of `command` as the screen reader says it after a
+    /// control's role ("Increment, button, Control+Up", section 5).
+    pub(crate) fn spoken_shortcut(&self, command: &dyn AnyCommand) -> Option<String> {
+        self.keymap.first(command).map(|keys| keymap::spoken(&keys))
     }
 
     /// `command`'s attribute `name` (`tooltip`, `keywords`, `undo`,

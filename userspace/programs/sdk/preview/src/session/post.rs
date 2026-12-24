@@ -55,6 +55,15 @@ pub fn row<T>() -> (Post<T>, Taken<T>) {
     (Post(Arc::clone(&shared)), Taken(shared))
 }
 
+/// Lets go of `row`, and wakes who reads.
+fn wake<T>(mut row: MutexGuard<'_, Row<T>>) {
+    let reader = row.reader.take();
+    drop(row);
+    if let Some(reader) = reader {
+        reader.wake();
+    }
+}
+
 impl<T> Post<T> {
     /// Puts `one` at the end, once there is room. Nobody has it any more
     /// once the row is closed.
@@ -66,11 +75,17 @@ impl<T> Post<T> {
             return;
         }
         row.waits.push_back(one);
-        let reader = row.reader.take();
-        drop(row);
-        if let Some(reader) = reader {
-            reader.wake();
+        wake(row);
+    }
+
+    /// Puts `one` before all that waits, whether there is room or not.
+    pub fn put_first(&self, one: T) {
+        let mut row = self.0.lock();
+        if row.closed {
+            return;
         }
+        row.waits.push_front(one);
+        wake(row);
     }
 
     /// Closes the row: what waits is gone, and nobody waits for room.
@@ -187,5 +202,16 @@ mod tests {
         drop(taken);
         waits.join().unwrap();
         post.put(1);
+        post.put_first(1);
+    }
+
+    #[test]
+    fn what_is_put_first_comes_before_all_that_waits_in_a_full_row() {
+        let (post, mut taken) = row();
+        for one in 0..MOST {
+            post.put(one);
+        }
+        post.put_first(MOST);
+        assert_eq!([taken.wait(), taken.wait()], [Some(MOST), Some(0)]);
     }
 }

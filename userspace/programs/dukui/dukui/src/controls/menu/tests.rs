@@ -874,6 +874,7 @@ fn drawn_menu(direction: Direction) -> WindowTree {
         entries.push(menu::submenu_of(Text::verbatim("More"), |more| {
             more.push(menu::item(Files));
         }));
+        entries.push(menu::item(Standard::Close));
     });
     let mut env = Env::for_tests();
     env.direction = direction;
@@ -884,9 +885,9 @@ fn drawn_menu(direction: Direction) -> WindowTree {
 }
 
 #[test]
-fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
+fn a_menu_s_rows_are_25_high_and_each_item_is_read_with_its_shortcut() {
     let mut window = drawn_menu(Direction::LeftToRight);
-    for item in [0, 2] {
+    for item in [0, 2, 3] {
         assert_eq!(window.node(&[item]).expect("an item").place.height(), 25.0);
     }
     let mut nodes = window.access_nodes();
@@ -895,7 +896,7 @@ fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
         shortcuts.extend(node.node.shortcut().map(str::to_owned));
         nodes.extend(node.children);
     }
-    assert_eq!(shortcuts, ["Super+E"]);
+    assert_eq!(shortcuts, ["Control+W", "Super+E"], "from the end");
 }
 
 #[test]

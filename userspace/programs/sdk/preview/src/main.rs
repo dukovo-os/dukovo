@@ -8,7 +8,6 @@
 
 use std::io::{self, BufReader, Read};
 use std::process::ExitCode;
-use std::thread;
 
 use app_watch::Opening;
 use dukovo_preview::window;
@@ -23,16 +22,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let waits = move || {
-        // Nothing else comes on it but its end.
-        _ = input.read_to_end(&mut Vec::new());
-        window::close();
-    };
-    let shown = match thread::Builder::new().name("dukovo-ends".into()).spawn(waits) {
-        Ok(_) => window::show(opening).map_err(|error| error.to_string()),
-        Err(why) => Err(why.to_string()),
-    };
-    match shown {
+    // Nothing else comes on it but its end.
+    let ends = move || _ = input.read_to_end(&mut Vec::new());
+    match window::show(opening, ends) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("error: {why}");

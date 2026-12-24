@@ -248,6 +248,24 @@ fn a_modal_dialog_lies_under_the_title_bar_and_keeps_the_person_from_its_window(
 }
 
 #[test]
+fn a_later_window_opens_all_of_it_in_the_room() {
+    let mut rig = Rig::new(Dress::Dukovo, 1.0);
+    rig.open(Role::Toplevel, (1200, 300));
+    for asked in [(300, 200), (900, 600), (5000, 5000)] {
+        let window = rig.open(Role::Toplevel, asked);
+        let (corner, frame) = (rig.0.corner(window), rig.0.layout(window).frame);
+        let (room_width, room_height) = pair(rig.0.room);
+        assert!(corner.0 >= 0 && corner.0 + frame.w <= room_width, "{asked:?}: {corner:?}");
+        assert!(corner.1 >= 0 && corner.1 + frame.h <= room_height, "{asked:?}: {corner:?}");
+        let size = configured(&rig.told(), window).unwrap().0;
+        let as_asked = (size.width, size.height) == asked;
+        assert_eq!(as_asked, asked.0 < 1000, "{size:?}");
+        rig.0.resize(window, Size { width: 5000, height: 200 }).unwrap();
+        assert!(rig.0.corner(window).0 + rig.0.layout(window).frame.w <= room_width);
+    }
+}
+
+#[test]
 fn the_pointer_is_told_in_the_window_s_points_and_a_press_holds_it() {
     let mut rig = Rig::new(Dress::Dukovo, 2.0);
     let window = rig.window();
@@ -561,6 +579,15 @@ fn the_desk_hears_the_size_the_app_asks_for_and_not_what_was_made_of_it() {
     assert!(configured(&rig.told(), window).unwrap().0.width > 400);
     rig.0.set_title(window, "Shopping").unwrap();
     assert_eq!(asks_for(&rig.news()), asked, "the person made it larger");
+}
+
+#[test]
+fn the_apps_first_window_makes_the_room_and_what_opens_after_it_keeps_to_it() {
+    let mut rig = Rig::new(Dress::Bare, 2.0);
+    assert_eq!(rig.0.screen(), None);
+    rig.open(Role::Toplevel, (1200, 900));
+    assert_eq!(asks_for(&rig.news()), Some(Size { width: 1200, height: 900 }));
+    assert_eq!(rig.0.screen(), Some(Size { width: 1000, height: 700 }));
 }
 
 #[test]

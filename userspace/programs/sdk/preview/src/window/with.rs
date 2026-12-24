@@ -338,7 +338,8 @@ impl Model for With {
             WithCommand::Clock(clock) => self.clock = clock,
             WithCommand::Region(region) => self.region = region,
             WithCommand::LongWords(long) => {
-                self.language = if long { LONG_WORDS } else { ENGLISH }.to_owned();
+                let language = if long { LONG_WORDS } else { ENGLISH };
+                language.clone_into(&mut self.language);
             }
             WithCommand::Variant(name) => {
                 let mut variants = app_watch::variants().into_iter();

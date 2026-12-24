@@ -11,7 +11,7 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use app_watch::pictures::{Difference, Pictures};
+use app_watch::pictures::{Change, Difference, Pictures};
 use app_watch::previews::{Program, Stop};
 use dukui_host::report::Listed;
 
@@ -20,9 +20,9 @@ use dukui_host::report::Listed;
 pub enum Said {
     /// These differ.
     Differ(io::Result<Seen>),
-    /// The pictures of these names were taken or left, and the next one was
-    /// not for this reason.
-    Settled(Vec<String>, io::Result<()>),
+    /// The pictures of these names were taken or left. The project has so
+    /// many now, or the next one was not settled for this reason.
+    Settled(Vec<String>, io::Result<usize>),
 }
 
 /// What was seen of the pictures.
@@ -30,13 +30,24 @@ pub enum Said {
 pub struct Seen {
     /// Those that differ, by their names.
     pub differing: Vec<Difference>,
-    /// How many there are.
+    /// How many there are, with those that are new.
     pub count: usize,
     /// When they were compared, and how long that took. None when an
     /// earlier test did.
     pub compared: Option<(SystemTime, Duration)>,
     /// A preview did not open, so its pictures were not compared.
     pub part: bool,
+}
+
+impl Seen {
+    /// What there is where these differ and the project has `kept` pictures.
+    fn of(differing: Vec<Difference>, kept: usize) -> Seen {
+        Seen { count: kept + new_in(&differing), differing, ..Seen::default() }
+    }
+}
+
+fn new_in(differing: &[Difference]) -> usize {
+    differing.iter().filter(|one| one.change == Change::New).count()
 }
 
 /// The golden pictures of the project.
@@ -80,8 +91,7 @@ impl Golden {
     /// Has `said` told of what the last tests left.
     pub fn read(&mut self, said: impl Fn(u64, Said) + Send + 'static) {
         self.begin(said, |pictures, _| {
-            let differing = pictures.differing()?;
-            Ok(Some(Seen { differing, count: pictures.count()?, ..Seen::default() }))
+            Ok(Some(Seen::of(pictures.differing()?, pictures.count()?)))
         });
     }
 
@@ -96,10 +106,9 @@ impl Golden {
             let began = Instant::now();
             let Some(looked) = pictures.look(&programs, stop)? else { return Ok(None) };
             Ok(Some(Seen {
-                differing: looked.differing,
-                count: pictures.count()?,
                 compared: Some((SystemTime::now(), began.elapsed())),
                 part: !looked.whole,
+                ..Seen::of(looked.differing, pictures.count()?)
             }))
         });
     }
@@ -140,7 +149,7 @@ impl Golden {
     ) {
         let all = self.seen.differing.iter();
         let these: Vec<Difference> = all.filter(|one| names.contains(&one.name)).cloned().collect();
-        let number = self.number;
+        let (number, pictures) = (self.number, self.pictures.clone());
         let settles = move || {
             let mut done = Vec::new();
             let result = these.into_iter().try_for_each(|one| {
@@ -148,7 +157,7 @@ impl Golden {
                 done.push(one.name);
                 Ok(())
             });
-            said(number, Said::Settled(done, result));
+            said(number, Said::Settled(done, result.and_then(|()| pictures.count())));
         };
         if let Err(error) = thread::Builder::new().name("preview-take".into()).spawn(settles) {
             self.hear(number, Said::Settled(Vec::new(), Err(error)));
@@ -167,7 +176,7 @@ impl Golden {
             }
             Said::Settled(names, result) => {
                 self.seen.differing.retain(|one| !names.contains(&one.name));
-                result.err()
+                result.map(|kept| self.seen.count = kept + new_in(&self.seen.differing)).err()
             }
         };
         self.failed = error.map(|error| error.to_string());
@@ -235,12 +244,14 @@ mod tests {
         let mut project = Project::new("settled");
         project.hears(Golden::read);
         assert_eq!(project.names(), ["a", "b"]);
+        assert_eq!(project.golden.seen().count, 2, "with those that are new");
         assert!(!project.golden.is_looking());
         project.hears(|golden, said| golden.settle(&["a".into()], true, said));
-        assert_eq!(project.names(), ["b"]);
+        assert_eq!((project.names(), project.golden.seen().count), (vec!["b"], 2));
         assert_eq!(fs::read(project.folder.join("tests/pictures/a.png")).unwrap(), b"a");
         project.hears(|golden, said| golden.settle(&["b".into()], false, said));
         assert!(project.names().is_empty());
+        assert_eq!(project.golden.seen().count, 1);
         assert!(!project.folder.join("tests/pictures/b.png").exists());
     }
 

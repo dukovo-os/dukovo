@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
-use super::keys::{command_keys, node_at};
+use super::keys::node_at;
 use super::{Common, WindowHost};
 use crate::element::{Act, Kind, Node};
 use crate::keymap;
@@ -183,9 +183,8 @@ impl WindowHost {
         }
         let env = self.tree.env();
         let words = env.command_attribute(command, "tooltip").unwrap_or_else(|| env.label(command));
-        let keys = command_keys(&self.keys.keymap, command, command.attributes().shortcuts);
-        Some(Tip::Words(match keys.first() {
-            Some(keys) => format!("{words} ({})", keymap::spelled(keys)),
+        Some(Tip::Words(match env.keymap.first(command) {
+            Some(keys) => format!("{words} ({})", keymap::spelled(&keys)),
             None => words,
         }))
     }

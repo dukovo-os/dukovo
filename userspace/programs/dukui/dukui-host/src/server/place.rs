@@ -9,7 +9,7 @@
 //! and a popup goes where its placement says, on the room as its screen:
 //! all as windowd has them.
 
-use dukui_platform::{Area, Event, Placement, Role, WindowId};
+use dukui_platform::{Area, Event, Placement, Role, Size, WindowId};
 use window_frame::{Bar, Layout, Margins, Rect, Shape};
 
 use super::{Server, pair, size_of};
@@ -34,7 +34,16 @@ impl Server {
         Rect::new(0, 0, width, height)
     }
 
-    /// Puts a window of its own where it opens.
+    /// The size of a window that asks for `size` and is not the first: its
+    /// frame is no larger than the room, which nothing makes larger for it.
+    pub(super) fn inside(&self, shape: Shape, size: Size) -> Size {
+        let frame = Margins::of(&self.dressing.theme, shape, Bar::Full).around((0, 0));
+        let (room, size) = (pair(self.room), pair(size));
+        size_of((size.0.min(room.0 - frame.0), size.1.min(room.1 - frame.1)))
+    }
+
+    /// Puts a window of its own where it opens: all of it in the room, if it
+    /// fits.
     pub(super) fn put(&mut self, id: WindowId) {
         let theme = &self.dressing.theme;
         let Some(window) = self.windows.get(&id) else { return };
@@ -59,6 +68,12 @@ impl Server {
             }
             _ => middle(self.room_rect()),
         };
+        let room = pair(self.room);
+        let within = |at: i32, side: i32, room: i32| match room - side {
+            spare if spare >= 0 => at.clamp(0, spare),
+            _ => at,
+        };
+        let at = (within(at.0, width, room.0), within(at.1, height, room.1));
         let at = self.kept(at, width);
         self.windows.entry(id).and_modify(|window| window.at = at);
     }
