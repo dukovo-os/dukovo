@@ -5,8 +5,10 @@
 //! (`Selecting::check_boxes`).
 //!
 //! A list's, a table's or a tree's rows leave room for theirs at the start
-//! (`row.rs`), so that nothing moves when one shows; a grid's is over the
-//! start corner of its cell. One shows on the item under the pointer and on
+//! (`row.rs`), so that nothing moves when one shows, and so do a grid's
+//! cells that what they show fills, as a name beside its icon does
+//! (`grid/cells.rs`). Where a cell shows its item in the middle, as an icon
+//! over its name, the box is over the start corner of the cell. One shows on the item under the pointer and on
 //! those selected, and on every item once a finger has touched the
 //! collection, which has no other way to select many. The reader hears
 //! whether an item is selected without them.
@@ -25,10 +27,13 @@ use super::widget::ListWidget;
 /// The room that a row leaves at its start for its check box.
 pub(super) const CHECK_ROOM: f64 = 26.0;
 
-/// How far a grid's check box is from the corner of its cell.
+/// How much of it is before the box.
+const BEFORE: f64 = 8.0;
+
+/// How far a check box over the corner of a cell is from it.
 const CORNER: f64 = 5.0;
 
-/// How large the place is where a press is on a grid's check box.
+/// How large the place is where a press is on such a check box.
 const CORNER_PLACE: f64 = 24.0;
 
 impl ListWidget {
@@ -47,12 +52,26 @@ impl ListWidget {
         if self.has_checks() && self.source.grid().is_none() { CHECK_ROOM } else { 0.0 }
     }
 
+    /// Has the cells of a grid leave the room for their check boxes, as the
+    /// host describes them next, if they have any.
+    pub(super) fn note_checks(&self) {
+        if let Some(grid) = self.source.grid() {
+            grid.leave_check_room(self.has_checks());
+        }
+    }
+
+    /// Whether the check boxes are over the corners of a grid's cells.
+    fn checks_in_corners(&self) -> bool {
+        self.source.grid().is_some_and(|grid| !grid.shape().cells_fill())
+    }
+
     /// Where a press is on the check box of the item whose place is `item`:
-    /// all of the room before a row, and the corner of a grid's cell.
+    /// all of the room at its start, or its corner.
     fn check_place(&self, item: Rect) -> Rect {
-        let size = match self.source.grid() {
-            Some(_) => Size::new(CORNER_PLACE, CORNER_PLACE),
-            None => Size::new(CHECK_ROOM, item.height()),
+        let size = if self.checks_in_corners() {
+            Size::new(CORNER_PLACE, CORNER_PLACE)
+        } else {
+            Size::new(CHECK_ROOM, item.height())
         };
         let left = match self.direction {
             Direction::LeftToRight => item.left(),
@@ -96,11 +115,12 @@ impl ListWidget {
             }
             let room = self.check_place(self.cell_place(place, cell));
             let side = CHECK_BOX;
-            let top = match self.source.grid() {
-                Some(_) => room.top() + CORNER,
-                None => room.top() + ((room.height() - side) / 2.0).round(),
+            let (down, from_start) = if self.checks_in_corners() {
+                (CORNER, CORNER)
+            } else {
+                (((room.height() - side) / 2.0).round(), BEFORE)
             };
-            let from_start = if self.source.grid().is_some() { CORNER } else { 8.0 };
+            let top = room.top() + down;
             let left = match self.direction {
                 Direction::LeftToRight => room.left() + from_start,
                 Direction::RightToLeft => room.right() - from_start - side,

@@ -301,7 +301,8 @@ impl ListWidget {
         if pointer.kind() == PointerKind::Touch {
             if pointer.phase() == PointerPhase::Down && !self.fingers {
                 self.fingers = true;
-                // Rows may make room for check boxes now.
+                // The items may make room for check boxes now.
+                self.redescribe = true;
                 cx.relayout();
             }
             self.pointer = None;
