@@ -440,8 +440,8 @@ written as a dotted key, with a value of the kind it has:
 *tooltip.fill.1*, *tooltip.fill.2*, *command-bar.1*, *command-bar.2*, *command-bar.border*
 	A tip's fill and the command bar's.
 
-*progress.1* to *progress.3*, *progress.track*
-	A progress bar and its track.
+*progress.1* to *progress.3*, *progress.paused.1* to *progress.paused.3*, *progress.track*
+	A progress bar, one that holds still, and their track.
 
 *slider.fill.1*, *slider.fill.2*
 	The top and the bottom of the fill of a slider's filled part and of a

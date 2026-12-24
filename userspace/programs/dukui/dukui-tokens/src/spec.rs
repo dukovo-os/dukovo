@@ -219,7 +219,7 @@ const fn time(name: &'static str) -> Spec {
 }
 
 /// Every token, in the fixed order of the compact form.
-pub const SPECS: [Spec; 101] = [
+pub const SPECS: [Spec; 104] = [
     color("text"),
     color("muted"),
     color("instruction"),
@@ -274,6 +274,9 @@ pub const SPECS: [Spec; 101] = [
     color("progress.1"),
     color("progress.2"),
     color("progress.3"),
+    color("progress.paused.1"),
+    color("progress.paused.2"),
+    color("progress.paused.3"),
     color("progress.track"),
     color("slider.fill.1"),
     color("slider.fill.2"),

@@ -387,6 +387,9 @@ command-bar.border = "#2A3E5A"
 progress.1 = "#B5F5B0"
 progress.2 = "#3FCB4A"
 progress.3 = "#1E9A2B"
+progress.paused.1 = "#FFF3C4"
+progress.paused.2 = "#F0C43A"
+progress.paused.3 = "#D9A514"
 progress.track = "#0B131F"
 
 # Sliders and switches: the fill of a slider's filled part and a switch that is on,
@@ -609,6 +612,9 @@ command-bar.border = "#C3D1E1"
 progress.1 = "#DDF7DB"
 progress.2 = "#3CC23F"
 progress.3 = "#22A52A"
+progress.paused.1 = "#FFF3C4"
+progress.paused.2 = "#F0C43A"
+progress.paused.3 = "#D9A514"
 progress.track = "#E6E9EE"
 
 # Sliders and switches: the fill of a slider's filled part and a switch that is on,
@@ -906,6 +912,9 @@ command-bar.border = "#FFFFFF"
 progress.1 = "#7CFF9B"
 progress.2 = "#7CFF9B"
 progress.3 = "#7CFF9B"
+progress.paused.1 = "#FFD166"
+progress.paused.2 = "#FFD166"
+progress.paused.3 = "#FFD166"
 progress.track = "#000000"
 
 # Sliders and switches: the fill of a slider's filled part and a switch that is on,
