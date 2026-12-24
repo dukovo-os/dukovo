@@ -27,7 +27,7 @@ mod templates;
 #[cfg(test)]
 mod tests;
 
-use dukui::{Text, t};
+use dukui::{Standard, Text, t};
 use settings_file::files::Look;
 
 pub use around::{Around, Goal};
@@ -323,6 +323,26 @@ does! {
     DropLink, "drop-link", Some("emblem-symbolic-link"), [];
     /// Leaves what was dropped where it is.
     NeverMind, "never-mind", None, [];
+}
+
+impl Does {
+    /// The standard command that the line is, if it is one that every app
+    /// has: the keys that a person gives to that are the line's too, and
+    /// its files go through the clipboard as an answer to the person.
+    #[must_use]
+    pub fn standard(&self) -> Option<Standard> {
+        Some(match self {
+            Does::Cut => Standard::Cut,
+            Does::Copy => Standard::Copy,
+            Does::Paste => Standard::Paste,
+            Does::MoveTo => Standard::MoveTo,
+            Does::Duplicate => Standard::Duplicate,
+            Does::Rename => Standard::Rename,
+            Does::Trash => Standard::Delete,
+            Does::SelectAll => Standard::SelectAll,
+            _ => return None,
+        })
+    }
 }
 
 /// The key of a view: Ctrl+1 to Ctrl+9, in the order of the menu.

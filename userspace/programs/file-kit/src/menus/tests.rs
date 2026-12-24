@@ -403,3 +403,17 @@ fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
         }
     }
 }
+
+/// A standard line keeps the keys that it has here where a program names
+/// the standard command, whose keys the desktop's style gives.
+#[test]
+fn a_standard_line_has_the_keys_of_the_standard_command() {
+    let style = include_str!("../../../dukui/interface/keymap.toml");
+    for does in Does::PLAIN {
+        let Some(standard) = does.standard() else { continue };
+        let named = format!("\"{}\" = ", dukui::Commands::id(&standard));
+        let keys = style.lines().find_map(|line| line.strip_prefix(&named));
+        let ours = does.keys().first().map(|key| format!("\"{key}\""));
+        assert_eq!(keys, ours.as_deref(), "{does:?}");
+    }
+}
