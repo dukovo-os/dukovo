@@ -560,8 +560,6 @@ impl PdInterface {
 /// What a disk's medium is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaType {
-    /// Not known.
-    Unknown,
     /// A rotating disk.
     Hdd,
     /// Flash.
@@ -1690,12 +1688,12 @@ impl<'a> PdInfo<'a> {
         self.progress(2, 272)
     }
 
-    /// Its medium, if the answer has the field.
+    /// Its medium, if the answer has the field. The codes are those that a
+    /// PERC H740P gives its disks: 0 for the rotating ones, 1 for the flash.
     pub fn media_type(&self) -> Option<MediaType> {
         (self.0.len() > 370).then(|| match u8_at(self.0, 370) {
-            0 => MediaType::Unknown,
-            1 => MediaType::Hdd,
-            2 => MediaType::Ssd,
+            0 => MediaType::Hdd,
+            1 => MediaType::Ssd,
             n => MediaType::Other(n),
         })
     }

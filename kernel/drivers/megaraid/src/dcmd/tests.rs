@@ -594,7 +594,7 @@ fn pd_info() -> Vec<u8> {
     p16(&mut b, 266, 30);
     p16(&mut b, 272, 0xffff);
     p16(&mut b, 274, 600);
-    p8(&mut b, 370, 2);
+    p8(&mut b, 370, 1);
     p8(&mut b, 401, 3);
     p8(&mut b, 402, 41);
     b
@@ -658,6 +658,8 @@ fn pd_info_short_forms() {
     assert!(PdInfo::parse(&o).unwrap().sas_address(3).is_some());
     p16(&mut o, 184, 0x7777);
     assert_eq!(PdInfo::parse(&o).unwrap().state(), PdState::Other(0x7777));
+    p8(&mut o, 370, 0);
+    assert_eq!(PdInfo::parse(&o).unwrap().media_type(), Some(MediaType::Hdd));
     p8(&mut o, 370, 9);
     assert_eq!(PdInfo::parse(&o).unwrap().media_type(), Some(MediaType::Other(9)));
 }

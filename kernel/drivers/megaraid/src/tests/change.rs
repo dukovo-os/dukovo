@@ -252,7 +252,7 @@ impl Firmware for Model {
                 let serial = std::format!("SN{:04}  ", disk.serial);
                 (b[101], b[103]) = (0x80, serial.len() as u8);
                 b[104..104 + serial.len()].copy_from_slice(serial.as_bytes());
-                b[370] = if disk.ssd { 2 } else { 1 };
+                b[370] = u8::from(disk.ssd);
                 b
             }
             opcode::LD_GET_INFO => {

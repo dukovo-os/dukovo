@@ -153,7 +153,7 @@ impl Default for Pd<'_> {
             id: 0,
             state: 0x18,
             interface: 2,
-            media: 1,
+            media: 0,
             vendor: b"SEAGATE",
             model: b"ST600MM0009",
             serial: b"S0N1A2B3",
@@ -524,8 +524,8 @@ fn jbod_disks_only() {
         ld_list(&[]),
         pd_list(&[(0, 0xffff, 0, 0, 0), (1, 0xffff, 0, 1, 0)]),
     );
-    fw.disk(&Pd { id: 0, state: 0x40, interface: 5, media: 2, ..Pd::default() });
-    fw.disk(&Pd { id: 1, state: 0x40, interface: 3, media: 1, ..Pd::default() });
+    fw.disk(&Pd { id: 0, state: 0x40, interface: 5, media: 1, ..Pd::default() });
+    fw.disk(&Pd { id: 1, state: 0x40, interface: 3, media: 0, ..Pd::default() });
     fw.any(opcode::CFG_READ, config(&[], &[], &[]));
     let (result, out) = run(&mut fw);
     assert_eq!(result, Ok(Summary { task: false, battery: false, patrol: false, disks: 2 }));
