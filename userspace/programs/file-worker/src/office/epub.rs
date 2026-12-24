@@ -149,7 +149,7 @@ fn text(chapter: &[u8], page: &mut Page) {
                 };
                 space |= words.starts_with(char::is_whitespace);
                 for word in words.split_whitespace() {
-                    if space && !page.text.is_empty() && !page.text.ends_with('\n') {
+                    if space && !page.is_at_line_start() {
                         page.push(" ", None);
                     }
                     page.push(word, what);

@@ -4,15 +4,15 @@
 //! Office documents and books: Office Open XML (ECMA-376), OpenDocument,
 //! EPUB, which are XML files in a ZIP file, and RTF.
 //!
-//! Each format's text is written into a [`Page`], which holds as much as
-//! was asked for and says when to stop.
+//! Each format's text is written into a [`Page`].
 
 use file_inside::check;
 use file_inside::{Look, Pixels, Text};
-use file_work::inside::{Colored, Fact, LINES_MAX, Nothing, Part, Preview, TEXT_MAX, What};
+use file_work::inside::{Fact, LINES_MAX, Nothing, Preview, TEXT_MAX};
 
 use crate::archives::zip::Zip;
 use crate::given::Given;
+use crate::page::Page;
 use crate::pictures;
 
 mod epub;
@@ -53,84 +53,6 @@ struct Meta {
 fn shown(word: &str) -> Option<String> {
     let word = word.trim();
     (!word.is_empty() && check::word(word)).then(|| word.to_owned())
-}
-
-/// The text of a document as it is gathered, line after line.
-#[derive(Debug)]
-pub(crate) struct Page {
-    text: String,
-    parts: Vec<Part>,
-    lines: usize,
-    lines_most: usize,
-    bytes_most: usize,
-    /// Whether something did not fit.
-    full: bool,
-}
-
-impl Page {
-    fn new(lines_most: usize, bytes_most: usize) -> Page {
-        Page {
-            text: String::new(),
-            parts: Vec::new(),
-            lines: 0,
-            lines_most,
-            bytes_most,
-            full: false,
-        }
-    }
-
-    /// Whether nothing more fits, so that reading can stop.
-    fn is_full(&self) -> bool {
-        self.full
-    }
-
-    /// Adds `words`, which are `what`, without what is no letter.
-    fn push(&mut self, words: &str, what: Option<What>) {
-        let start = self.text.len();
-        for letter in words.chars() {
-            let letter = if letter == '\n' { ' ' } else { letter };
-            if letter.is_control() && letter != '\t' {
-                continue;
-            }
-            if self.lines >= self.lines_most
-                || self.text.len() + letter.len_utf8() > self.bytes_most
-            {
-                self.full = true;
-                break;
-            }
-            self.text.push(letter);
-        }
-        // The text is no longer than `u32` counts.
-        let (Some(what), Ok(start), Ok(end)) =
-            (what, u32::try_from(start), u32::try_from(self.text.len()))
-        else {
-            return;
-        };
-        match self.parts.last_mut() {
-            Some(last) if last.end == start && last.what == what => last.end = end,
-            _ if start < end => self.parts.push(Part { start, end, what }),
-            _ => {}
-        }
-    }
-
-    /// Adds a tab, between the cells of a row.
-    fn tab(&mut self) {
-        self.push("\t", None);
-    }
-
-    /// Ends the line, if it has anything.
-    fn end_line(&mut self) {
-        if self.text.is_empty() || self.text.ends_with('\n') {
-            return;
-        }
-        if self.lines + 1 < self.lines_most && self.text.len() < self.bytes_most {
-            self.text.push('\n');
-            self.lines += 1;
-        } else {
-            // Whatever follows has no line.
-            self.lines = self.lines_most;
-        }
-    }
 }
 
 /// The ZIP file in `given`.
@@ -235,12 +157,8 @@ pub fn preview(mut given: Given, side: u32) -> Result<Look, Nothing> {
         [meta.title.map(Fact::Title), meta.author.map(Fact::Author), meta.pages.map(Fact::Pages)];
     let pixels = document.picture(side).ok();
     let (picture, pixels) = pixels.map_or((None, Vec::new()), |it| (Some(it.picture), it.bytes));
-    let Page { mut text, mut parts, full, .. } = page;
-    text.truncate(text.trim_end_matches('\n').len());
-    parts.retain(|part| part.end as usize <= text.len());
-    let text = (!text.is_empty()).then_some(Colored { text, parts, code: false, more: full });
-    let preview =
-        Preview { facts: facts.into_iter().flatten().collect(), picture, text, holds: None };
+    let facts = facts.into_iter().flatten().collect();
+    let preview = Preview { facts, picture, text: page.colored(), holds: None };
     Ok(Look { preview, pixels, names: Vec::new() })
 }
 
@@ -253,5 +171,6 @@ pub fn words(mut given: Given, most: usize) -> Result<Text, Nothing> {
     let document = open(&mut given)?;
     let mut page = Page::new(usize::MAX, most);
     let meta = document.read(&mut page)?;
-    Ok(Text { more: page.full, text: page.text, title: meta.title })
+    let (text, more) = page.words();
+    Ok(Text { text, title: meta.title, more })
 }

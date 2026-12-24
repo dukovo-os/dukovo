@@ -8,7 +8,7 @@
 //! not ask whether a part of a text lies within the text, or whether the
 //! pixels are as many as the picture says.
 
-use file_work::inside::{Colored, Fact, LINES_MAX, NAMES_MAX, Name, Part, Picture};
+use file_work::inside::{Colored, Fact, LINES_MAX, NAMES_MAX, Name, PARTS_MAX, Part, Picture};
 use file_work::inside::{Preview, TEXT_MAX, Taken, WORD_MAX};
 use file_work::said::Group;
 
@@ -90,6 +90,7 @@ fn text(colored: &Colored) -> bool {
     text.len() <= TEXT_MAX
         && text.lines().count() <= LINES_MAX
         && !text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
+        && parts.len() <= PARTS_MAX
         && parts.iter().all(&mut follows)
 }
 
@@ -116,8 +117,8 @@ pub fn mend(pixels: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    use file_work::inside::{Colored, Fact, Kind, LINES_MAX, NAMES_MAX, Name, Part, Picture};
-    use file_work::inside::{Preview, SIDE_MAX, TEXT_MAX, Taken, WORD_MAX, What};
+    use file_work::inside::{Colored, Fact, Kind, LINES_MAX, NAMES_MAX, Name, PARTS_MAX, Part};
+    use file_work::inside::{Picture, Preview, SIDE_MAX, TEXT_MAX, Taken, WORD_MAX, What};
     use file_work::said::Group;
 
     use super::{PATH_MAX, mend, names, picture, preview};
@@ -190,6 +191,9 @@ mod tests {
         ] {
             assert!(!colored("fn ä()\n\tx", parts), "{parts:?}");
         }
+        let text = "x".repeat(PARTS_MAX + 1);
+        let parts: Vec<(u32, u32)> = (0..).zip(1..).take(PARTS_MAX + 1).collect();
+        assert!(colored(&text, &parts[1..]) && !colored(&text, &parts));
     }
 
     #[test]

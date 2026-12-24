@@ -25,6 +25,9 @@ pub const LINES_MAX: usize = 200;
 /// The most bytes of those.
 pub const TEXT_MAX: usize = 128 << 10;
 
+/// How many parts of it have a color of their own at the most.
+pub const PARTS_MAX: usize = 8192;
+
 /// How many names of an archive are listed at the most.
 pub const NAMES_MAX: usize = 10_000;
 

@@ -37,7 +37,8 @@ sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256
 # Office documents and books are XML in a ZIP file; books' XHTML names
 # letters as HTML does.
 quick-xml = { version = "0.41", features = ["escape-html"] }
-# The code pages of RTF's text.
+# Older encodings of texts, and which of them a text is in.
+chardetng = "1.0"
 encoding_rs = { version = "0.8", default-features = false, features = ["alloc"] }
 # DukUI's readers of pictures (ADR 1054).
 dukui-render = { path = "../dukui/dukui-render" }
@@ -49,6 +50,8 @@ jxl = { version = "0.8.0", default-features = false }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070): the numbers of limits.
 libc = "0.2.191"
+# Markdown, as it is meant.
+pulldown-cmark = { version = "0.13", default-features = false }
 # What songs say of themselves: tags, lengths and covers. Without compressed
 # ID3v2 frames.
 lofty = { version = "0.26.0", default-features = false }

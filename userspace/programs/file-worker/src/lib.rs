@@ -20,6 +20,7 @@ pub mod given;
 pub mod jpeg_xl;
 pub mod kinds;
 pub mod office;
+mod page;
 mod photo;
 pub mod pictures;
 pub mod songs;
