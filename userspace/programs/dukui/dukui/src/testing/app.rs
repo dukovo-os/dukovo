@@ -911,6 +911,38 @@ impl TestApp {
         tree.take_scroll_layers()
     }
 
+    /// The pictures of the window and of the layers its lists draw into,
+    /// first as the next frame would draw them and then with everything
+    /// drawn anew, which look alike.
+    #[cfg(test)]
+    pub(crate) fn drawn_twice(&mut self) -> [Vec<dukui_render::golden::Picture>; 2] {
+        use dukui_render::{golden, tiles::CallingThread};
+
+        let (_, window) = self.scene();
+        let tree = self.engine_mut().host.shown_mut().tree_mut();
+        tree.set_layered(true);
+        let renderer = golden::scalar_renderer();
+        [false, true].map(|anew| {
+            if anew {
+                tree.mark_whole();
+            }
+            let scene = tree.paint();
+            let layers = tree.take_scroll_layers();
+            let layers = layers.iter().map(|layer| {
+                let size = (f64::from(layer.size.0), layer.recorded.len() as f64);
+                (&*layer.content, size)
+            });
+            let scale = scene.scale();
+            std::iter::once((&scene, (window.0 * scale, window.1 * scale)))
+                .chain(layers)
+                .map(|(scene, (width, height))| {
+                    let (width, height) = (width / scene.scale(), height / scene.scale());
+                    golden::draw(scene, width, height, &renderer, &CallingThread)
+                })
+                .collect()
+        })
+    }
+
     /// The running app.
     pub(super) fn engine_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("the test app has started")

@@ -119,7 +119,9 @@ impl Layout for Label {
     fn place(&self, bounds: Rect, children: &mut Children<'_>) {
         let square = Size::new(self.icon, self.icon);
         let icon = children.measure(0, Constraints::tight(square));
-        let fixed = 2.0 * PILL_EDGE + self.icon + PILL_GAP;
+        // The pill lies on whole pixels of the screen, which may leave a part
+        // of one less than its words asked for.
+        let fixed = 2.0 * PILL_EDGE + self.icon + PILL_GAP - 1.0;
         let most = Size::new((bounds.width() - fixed).max(0.0), self.height);
         let words = children.measure(1, Constraints::loose(most));
         let middle = |height: f64| bounds.top() + ((bounds.height() - height) / 2.0).floor();

@@ -71,7 +71,7 @@ impl HeadWidget {
         let shown = self.shared.arrange();
         let Some(cell) = shown.iter().position(|column| *column == dragged.column) else { return };
         let widths = self.shared.measured().widths;
-        let Some(place) = (cell < cx.len()).then(|| cx.child_place(cell)).flatten() else { return };
+        let Some(place) = cx.child_place(cell) else { return };
         let (bounds, direction) = (cx.bounds(), cx.direction());
         let others = widths.iter().enumerate().filter(|(at, _)| *at != cell);
         let was = widths[..cell].iter().flatten().count();

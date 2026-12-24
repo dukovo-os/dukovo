@@ -39,7 +39,9 @@ mod row;
 mod row_edit;
 mod selecting;
 mod selection;
+mod sizing;
 mod source;
+mod space;
 mod state;
 mod table;
 mod tree;
@@ -61,7 +63,11 @@ mod rename_shapes_tests;
 #[cfg(all(test, feature = "testing"))]
 mod rename_tests;
 #[cfg(all(test, feature = "testing"))]
+mod repeat_tests;
+#[cfg(all(test, feature = "testing"))]
 mod scrolling_tests;
+#[cfg(all(test, feature = "testing"))]
+mod sizing_tests;
 #[cfg(all(test, feature = "testing"))]
 mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]

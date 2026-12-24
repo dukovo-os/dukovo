@@ -161,7 +161,7 @@ impl Component for Add {
         let asks = Dialog {
             title: t!("add-to-desktop"),
             picture: dialog::picture("list-add"),
-            heading: t!("add-to-desktop"),
+            heading: t!("choose-an-app"),
             says: vec![field, list],
             buttons: vec![
                 button(AddCommand::Cancel).into_element(),

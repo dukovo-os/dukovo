@@ -38,7 +38,7 @@ const LINES_PER_NOTCH: f64 = 3.0;
 
 /// How far a wheel's notch scrolls, in logical pixels: whole lines of body
 /// text, so the wheel moves by what the person reads.
-fn notch() -> f64 {
+pub(crate) fn notch() -> f64 {
     LINES_PER_NOTCH * f64::from(crate::TextStyle::body().line_height())
 }
 
@@ -149,7 +149,7 @@ impl Event {
                     Vector::new(x * notch(), y * notch())
                 };
                 let scroll = ScrollDelta::new(position, delta, precise, phase.into(), event.time);
-                return Event::Scroll(scroll);
+                return Event::Scroll(scroll.with_modifiers(event.modifiers));
             }
         };
         let pointer = PointerEvent::builder(PointerKind::Mouse, phase, position, event.time)

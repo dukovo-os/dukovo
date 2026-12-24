@@ -64,7 +64,8 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_anywhere("volumed: watching for volumes; ")?;
     let alice = alice_in_front(vm)?;
     terminal(vm, alice)?;
-    plug(vm, &stick)?;
+    vm.add_disk_file("stick-disk", &stick)?;
+    plug(vm)?;
 
     // She closes the prompt.
     vm.type_text(&unlock_typed(1))?;
@@ -100,7 +101,7 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("alice: eject ended 0")?;
     vm.monitor("device_del stick")?;
     vm.expect("Disk: sdb is gone with its USB device")?;
-    plug(vm, &stick)?;
+    plug(vm)?;
     let before = vm.log().matches("show the prompt of session").count();
     vm.type_text(&unlock_typed(3))?;
     opened(vm, "with the key in their keyring")?;
@@ -120,9 +121,8 @@ fn unlocks(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
-/// Plugs the stick in, whose file is `path`. It is locked.
-fn plug(vm: &mut Vm, path: &Path) -> Result<(), String> {
-    vm.add_disk_file("stick-disk", path)?;
+/// Plugs the stick in. It is locked.
+fn plug(vm: &mut Vm) -> Result<(), String> {
     vm.monitor("device_add usb-storage,drive=stick-disk,bus=xhci.0,port=3,id=stick")?;
     vm.expect("volumed: sdb is a locked BitLocker volume; ")
 }

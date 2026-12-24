@@ -135,3 +135,11 @@ fn lining_up_moves_each_to_its_nearest_free_cell() {
     let places = vec![("a".into(), at(0.0, 0.0)), ("b".into(), at(0.0, 1.0))];
     assert_eq!(change, Change::Place(places));
 }
+
+#[test]
+fn those_with_no_place_of_their_own_keep_the_cell_they_stand_in() {
+    let mut placed = [icon("a", 0.0, 0.0), icon("b", 0.0, 1.0), icon("c", 0.0, 2.0)];
+    placed[1].drifts = true;
+    placed[2].drifts = true;
+    assert_eq!(kept(&placed, &["a".into(), "b".into()]), [("c".into(), at(0.0, 2.0))]);
+}

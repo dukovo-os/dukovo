@@ -62,10 +62,6 @@ impl Rows {
         self.cells
     }
 
-    pub(super) fn flow(&self) -> GridFlow {
-        self.flow
-    }
-
     /// How many rows there are.
     pub(super) fn len(&self) -> usize {
         self.blocks.last().map_or(0, |block| block.row + block.rows)

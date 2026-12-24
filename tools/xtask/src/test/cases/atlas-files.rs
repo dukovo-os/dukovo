@@ -26,8 +26,8 @@
 //! opens, Space has it go on to its end.
 
 use super::super::*;
+use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
-use super::desktop_terminal::window_shows;
 use super::desktop_windows::CARD_AND_TABLET;
 use super::help_session::as_root;
 use super::session_prompts::{CARD_SHOWS, terminal};
@@ -85,6 +85,13 @@ const TRASHED: Duration = Duration::from_secs(2);
 /// key that opens it.
 pub(super) const SHOWS: Duration = Duration::from_secs(3);
 
+/// How long a window may take to come up, how much of the screen's middle it
+/// covers at the least, in percent, and how long that is the same once it is
+/// there.
+const COMES_UP: Duration = Duration::from_secs(30);
+const WINDOW: usize = 20;
+const AT_REST: Duration = Duration::from_millis(700);
+
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
     writes_large(vm, "large")?;
@@ -98,8 +105,9 @@ pub(super) fn writes_large(vm: &mut Vm, name: &str) -> Result<(), String> {
         vm,
         "$",
         &format!(
-            "clear; dd if=/devices/urandom of={name}.bin bs=1M count={LARGE}; \
-             cksum <{name}.bin >{name}.sum; echo \"{name} written $?\""
+            "clear; head -c {} /devices/urandom >{name}.bin; cksum <{name}.bin >{name}.sum; \
+             echo \"{name} written $?\"",
+            LARGE * 1024 * 1024
         ),
     )?;
     vm.expect_screen(&[&format!("{name} written 0")])
@@ -125,9 +133,34 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 
 /// Opens Atlas with Super+E.
 pub(super) fn opens_atlas(vm: &mut Vm, alice: u64) -> Result<(), String> {
-    vm.press(&["meta_l-e"])?;
-    vm.expect(&format!("sessiond: session {alice} has a new app: process "))?;
-    window_shows(vm)
+    comes_up(vm, |vm| {
+        vm.press(&["meta_l-e"])?;
+        vm.expect(&format!("sessiond: session {alice} has a new app: process "))
+    })
+}
+
+/// Waits until the screen shows the window that `opens` opens, and is at
+/// rest.
+pub(super) fn comes_up(
+    vm: &mut Vm,
+    opens: impl FnOnce(&mut Vm) -> Result<(), String>,
+) -> Result<(), String> {
+    let before = vm.screenshot()?;
+    opens(vm)?;
+    let until = Instant::now() + COMES_UP;
+    let mut last = vm.screenshot()?;
+    loop {
+        std::thread::sleep(AT_REST);
+        let now = vm.screenshot()?;
+        // A caret may blink meanwhile.
+        if changed(&before, &now) > WINDOW && changed(&last, &now) < 1 {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            return Err("no window came up, or the screen does not come to rest".into());
+        }
+        last = now;
+    }
 }
 
 /// Presses `keys` one after another in Atlas, each when what the one before
@@ -340,8 +373,7 @@ pub(super) fn goes_on(vm: &mut Vm, name: &str) -> Result<(), String> {
         "(until {}; do sleep 1; done; logger {name} is whole) &\n",
         is_whole(name)
     ))?;
-    vm.type_text("atlas atlas://work\n")?;
-    window_shows(vm)?;
+    comes_up(vm, |vm| vm.type_text("atlas atlas://work\n"))?;
     std::thread::sleep(SHOWS);
     vm.press(&["spc"])?;
     vm.expect(&format!("alice: {name} is whole"))

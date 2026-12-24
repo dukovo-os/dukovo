@@ -19,9 +19,10 @@ use std::sync::Arc;
 
 use dukui_render::geometry::Transform;
 use dukui_render::scene::Scene;
+use dukui_tokens::Token;
 
 use crate::controls::look::LookState;
-use crate::layout::{Point, Rect, Vector, paint_bar, pixels, record, rows, thumb_layer};
+use crate::layout::{Point, Rect, Size, Vector, paint_bar, pixels, record, rows, thumb_layer};
 use crate::render::{Follower, Follows, Painter, ScrollLayer, StrokeStyle};
 use crate::widget::PaintCx;
 
@@ -31,6 +32,13 @@ use super::widget::ListWidget;
 /// What the number of the ring's layer differs by from that of the list's
 /// node, which the frame's layer has.
 const RING_LAYER: u64 = 1 << 62;
+
+/// How thick the line under a row is.
+const RULE: f64 = 1.0;
+
+/// How far past its place a row may draw, as the ring around a button in it
+/// that has the focus does.
+const REACH: f64 = 8.0;
 
 impl ListWidget {
     /// Draws everything into the window's scene.
@@ -98,6 +106,7 @@ impl ListWidget {
     /// ring: but the pinned header, and in a scroll layer (`layered`) every
     /// header, which have layers or are drawn over the rows.
     fn paint_rows(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, layered: bool) {
+        self.paint_rules(cx, painter);
         let selected = |child: usize| match (&self.snapshot, self.shown.get(child)) {
             (Some(snapshot), Some(Entry::Item(index))) => self.source.selected(snapshot, *index),
             _ => false,
@@ -117,17 +126,45 @@ impl ListWidget {
             Some(child) == self.pinned
                 || (layered && matches!(self.shown.get(child), Some(Entry::Header(_))))
         };
+        // The layer has the rows that scroll into view, and the window's
+        // scene those in view.
+        let view = cx.bounds().outset(REACH);
+        let cells = self.source.grid().is_some();
         for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
-            cx.paint_child_of_item(child, selected(child), painter);
-            if let Some(place) = cx.child_place(child) {
-                self.paint_checks(cx, painter, child, place);
+            let Some(place) = cx.child_place(child) else { continue };
+            if !layered && place.intersect(&view).is_none() {
+                continue;
             }
+            // Each cell of a grid's row repeats what it holds by itself.
+            if cells {
+                cx.paint_child_of_item(child, selected(child), painter);
+            } else {
+                cx.repeat_child_of_item(child, selected(child), painter);
+            }
+            self.paint_checks(cx, painter, child, place);
         }
         if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)
             && !apart(child)
         {
             self.paint_ring(cx, painter, child);
+        }
+    }
+
+    /// Draws the line under each row that `.ruled` asks for, beneath the
+    /// ground of a row that is selected.
+    fn paint_rules(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        if !self.look.ruled || self.sideways.on {
+            return;
+        }
+        let color = cx.color(Token::Border);
+        let rows = self.shown.iter().take(cx.len()).enumerate();
+        for (child, _) in rows.filter(|(_, entry)| matches!(entry, Entry::Item(_))) {
+            let Some(place) = cx.child_place(child) else { continue };
+            let bottom = place.bottom() - self.across.gap;
+            let line =
+                Rect::new(Point::new(place.left(), bottom - RULE), Size::new(place.width(), RULE));
+            painter.fill(&line, color);
         }
     }
 
@@ -224,6 +261,6 @@ impl ListWidget {
 /// Draws a header over an opaque ground, so the rows scroll under it
 /// where it is pinned.
 fn paint_header(cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize, place: Rect) {
-    painter.fill(&place, cx.color(dukui_tokens::Token::Background));
+    painter.fill(&place, cx.color(Token::Background));
     cx.paint_child(child, painter);
 }

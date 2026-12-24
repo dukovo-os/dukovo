@@ -400,6 +400,14 @@ impl Told {
         None
     }
 
+    /// The window that the popup `id` was opened from.
+    pub(super) fn popup_parent(&self, id: WindowId) -> Option<WindowId> {
+        match self.windows.get(&id)?.shell {
+            Shell::Popup { parent, .. } => Some(parent),
+            Shell::Toplevel(..) | Shell::Panel => None,
+        }
+    }
+
     /// Ends the window `id`: the presenter finds it no more.
     pub(super) fn close_window(&mut self, id: WindowId) {
         self.doors.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);

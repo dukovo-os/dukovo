@@ -12,7 +12,7 @@ use dukui::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyEvent, KeyPhase, LayoutCx, PaintCx,
     PointerButton, PointerPhase, UpdateCx, Widget,
 };
-use dukui::{Element, Text};
+use dukui::{Element, IntoElement, Text};
 
 use super::DesktopCommand;
 use super::surface::{key_of, typed};
@@ -22,8 +22,9 @@ use crate::panels::views::parts::ember;
 /// The corners of a plate.
 const CORNER: f64 = 4.0;
 
-/// The room under a name, within its plate.
-const UNDER: f64 = 4.0;
+/// The room under a name and at its sides, within its plate.
+const UNDER: f64 = 5.0;
+const BESIDE: f64 = 2.0;
 
 /// How far the shade behind a name reaches past its letters.
 const SHADE: f64 = 4.0;
@@ -50,7 +51,7 @@ pub(super) fn cell(
     picture: Element<DesktopCommand>,
     name: Element<DesktopCommand>,
 ) -> Element<DesktopCommand> {
-    <Shown as Widget<DesktopCommand>>::element_with(cell, [picture, name])
+    <Shown as Widget<DesktopCommand>>::element_with(cell, [picture, name]).own_focus_ring()
 }
 
 /// The widget half.
@@ -130,7 +131,7 @@ impl Widget<DesktopCommand> for Shown {
         cx.layout_child(0, Constraints::tight(icon));
         let left = ((self.size.width - icon.width) / 2.0).floor();
         cx.place_child(0, Point::new(left, ABOVE));
-        let most = Size::new(self.size.width, 2.0 * LINE + UNDER);
+        let most = Size::new(self.size.width - 2.0 * BESIDE, 2.0 * LINE);
         let name = cx.layout_child(1, Constraints::loose(most));
         let at = Point::new(((self.size.width - name.width) / 2.0).floor(), ABOVE + icon.height);
         cx.place_child(1, at);
@@ -146,7 +147,10 @@ impl Widget<DesktopCommand> for Shown {
         self.behind_name(cx, painter, here(self.name));
         cx.paint_child(0, painter);
         cx.paint_child(1, painter);
-        if cx.ringed() {
+        if cx.ringed() && cx.scheme() == Scheme::HighContrast {
+            // The ember there is the edge of an icon that is chosen.
+            cx.focus_ring(painter, &RoundedRect::new(plate, CORNER));
+        } else if cx.ringed() {
             ember(cx, painter, plate, CORNER, (1.0, 0.0));
         }
     }

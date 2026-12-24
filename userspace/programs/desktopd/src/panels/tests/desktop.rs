@@ -262,6 +262,26 @@ fn delete_takes_the_chosen_off_and_undo_puts_them_back_for_ten_seconds() {
 }
 
 #[test]
+fn the_others_stay_where_they_are_when_an_icon_goes_unless_they_arrange_themselves() {
+    for arrange in [false, true] {
+        let mut stage = shown(SIX);
+        if arrange {
+            ground(&mut stage, "View", Role::CheckMenuItem, "Arrange by itself");
+        }
+        let place = |stage: &mut Stage, name| stage.app.find(Role::ListItem, name).place();
+        let (camera, mail) = (place(&mut stage, "Camera"), place(&mut stage, "Mail"));
+        stage.app.click(Role::ListItem, "Camera");
+        stage.app.press("Delete");
+        stage.app.settle();
+        let left = if arrange { camera } else { mail };
+        assert_eq!(place(&mut stage, "Mail"), left, "arranged by itself: {arrange}");
+        stage.app.click(Role::Button, "Undo");
+        stage.app.settle();
+        assert_eq!((place(&mut stage, "Camera"), place(&mut stage, "Mail")), (camera, mail));
+    }
+}
+
+#[test]
 fn an_icons_menu_opens_at_it_and_chooses_it() {
     let mut stage = shown(SIX);
     stage.app.click(Role::ListItem, "Calculator");

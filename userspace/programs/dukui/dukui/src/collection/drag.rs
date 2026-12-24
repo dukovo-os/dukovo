@@ -38,7 +38,6 @@ use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
 use crate::layout::{Point, Rect, Size};
 use crate::window_tree::DROP_LINE;
-use crate::window_tree::env::Direction;
 use crate::{Commands, Component, Text};
 
 use super::entries::Entry;
@@ -407,16 +406,13 @@ impl ListWidget {
     /// `on_rows`, else between rows.
     pub(super) fn drop_spot(&self, point: Point, on_rows: bool) -> Option<(Spot, Rect)> {
         let snapshot = self.snapshot.as_ref()?;
-        let width = self.rows_width();
-        let start = match self.direction {
-            Direction::LeftToRight => self.inset,
-            Direction::RightToLeft => self.viewport.width - self.inset - width,
-        };
         let line = |y: f64| {
             let y = (y - DROP_LINE / 2.0).clamp(0.0, (self.viewport.height - DROP_LINE).max(0.0));
-            Rect::new(Point::new(start, y), Size::new(width, DROP_LINE))
+            let size = Size::new(self.rows_width(), DROP_LINE);
+            self.placed(Rect::new(Point::new(self.inset, y), size))
         };
-        let Some(entry) = self.entry_at(point.y) else {
+        let down = self.read_from_start(point).y;
+        let Some(entry) = self.entry_at(down) else {
             let end = self.entries.bottom() - self.offset;
             return Some((self.end_spot(), line(end.min(self.viewport.height))));
         };
@@ -435,17 +431,13 @@ impl ListWidget {
         };
         if self.source.grid().is_some() {
             let (_, cell) = self.under(point)?;
-            let place = Rect::new(Point::new(start, top), Size::new(width, height));
             let item = self.source.item_of(snapshot, row, cell);
-            return Some((Spot::On(item), self.cell_place(place, cell)));
+            return Some((Spot::On(item), self.item_place(row, cell)?));
         }
-        match band(point.y - top, height, on_rows) {
+        match band(down - top, height, on_rows) {
             Band::Above => Some((Spot::Before(row), line(top))),
             Band::Below => Some((self.after(row), line(top + height))),
-            Band::Middle => {
-                let place = Rect::new(Point::new(start, top), Size::new(width, height));
-                Some((Spot::On(row), place))
-            }
+            Band::Middle => Some((Spot::On(row), self.placed(self.entry_area(at)))),
         }
     }
 
