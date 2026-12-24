@@ -33,8 +33,9 @@ updated with it. The desktop knows its window as the app
 
 A change shows at once, and is written to your own file,
 _~/.config/desktop.json_, _~/.config/windowd.json_ or
-_~/.config/files.json_. What else is in the file stays as it is, and another program may write it at the same
-time. What another program changes shows in the window.
+_~/.config/files.json_. What else is in the file stays as it is, and
+another program may write it at the same time. What another program
+changes shows in the window.
 
 A slider writes while it moves, so that the taskbar and whatever else
 follows the file change with it: the first value at once, then at most one
@@ -57,9 +58,10 @@ it, and a screen reader says each by its name.
 *Put this page back as it was built*, at the foot of each page, takes
 the page's settings out of your file, so that the system's hold again.
 What you made yourself, such as the apps that you pinned, the folders
-that you added and your favorites, stays; where a page asks, tick *And the pins too* to take
-them out as well, the folders with them. The folders that stay are written
-with the system's places, which hold as they were built. "Put back." shows,
+that you added and your favorites, stays; where a page asks, tick *And
+the pins too* to take them out as well, the folders with them. The folders
+that stay are written with the system's places, which hold as they were
+built. "Put back." shows,
 and a screen reader says it, once the change is written, and *Undo* is
 there until you leave the page or change something else.
 
@@ -127,6 +129,17 @@ with no row.
 	button and an almost empty battery do. A change of those asks for an
 	administrator's password. Whether closing the lid and every sleep
 	lock is there also on a computer without a lid.
+
+*storage*
+	Each drive with the room it has, amber when it is nearly full, and a
+	sign that ejects one you can take out. "See what uses space" opens the
+	drive in Atlas with what takes the most room first. Under them is what
+	the Trash holds, on the drives that are plugged in too. Its size is
+	counted while the page is open, and the page says so until that is
+	done. *Empty* deletes all of it for good, after a question; how far it
+	is shows until it has ended, and it can be stopped. Last is after how
+	many days something in the Trash is deleted for good by itself
+	(*files.json*(5), *trash.days*).
 
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of

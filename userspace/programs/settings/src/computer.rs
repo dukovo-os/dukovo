@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use dukui::{Text, t};
+use file_kit::drives::{Room, Source};
 use settings_file::desktop::AreaIcon;
 
 /// The most bytes of a program's answer that are read: the settings and the
@@ -66,12 +67,19 @@ pub struct Computer {
     pub reader_settings: PathBuf,
     /// The system's pictures for the wallpaper.
     pub wallpapers: PathBuf,
+    /// What is known of the drives.
+    pub drives: Source,
+    /// The socket of authd(8), which ejects them.
+    pub authd: PathBuf,
+    /// The socket of the person's docd(8), which has the Trash.
+    pub docd: PathBuf,
 }
 
 impl Computer {
     /// Those of the system.
     #[must_use]
     pub fn of_the_system() -> Computer {
+        let person = sysapi::process::uid();
         Computer {
             elevate: "/system/commands/elevate".into(),
             session: "/system/commands/session".into(),
@@ -87,6 +95,9 @@ impl Computer {
             localtime: "/system/settings/localtime".into(),
             reader_settings: "/system/state/reader/reader.toml".into(),
             wallpapers: "/system/resources/wallpapers".into(),
+            drives: Source::of_the_system(person),
+            authd: accounts::SOCKET.into(),
+            docd: file_work::allow::socket(person).into(),
         }
     }
 
@@ -109,6 +120,21 @@ impl Computer {
             localtime: at("localtime"),
             reader_settings: at("reader.toml"),
             wallpapers: at("wallpapers"),
+            // The room is always the same, for pictures of the window.
+            drives: Source {
+                list: at("drives.json"),
+                room: |path| {
+                    let (free, total) = if path == Path::new("/") {
+                        (198_000_000_000, 476_000_000_000)
+                    } else {
+                        (1_100_000_000, 59_600_000_000)
+                    };
+                    Some(Room { free, total })
+                },
+                ..Source::of_the_system(sysapi::process::uid())
+            },
+            authd: at("authd"),
+            docd: at("docd"),
         }
     }
 }

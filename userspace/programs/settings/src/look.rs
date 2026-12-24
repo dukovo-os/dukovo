@@ -22,6 +22,9 @@ use settings_file::desktop::Edge;
 /// Back and Forward, across.
 const ORB: f64 = 27.0;
 
+/// The sign for a drive to take out, across.
+const SIGN: f64 = 20.0;
+
 /// A little screen, and the bar at its edge: as high as this at the top and
 /// the bottom, and as wide at a side.
 const SCREEN: Size = Size { width: 84.0, height: 52.0 };
@@ -51,6 +54,8 @@ pub(crate) enum Face {
     },
     /// Words in the color of a link.
     Link,
+    /// The sign for a drive that can be taken out, a bar under a triangle.
+    Eject,
 }
 
 /// What one of several to choose from looks like.
@@ -213,10 +218,13 @@ impl<C: Commands> Press<C> {
 impl<C: Commands> IntoElement<C> for Press<C> {
     fn into_element(self) -> Element<C> {
         let why = self.dimmed.clone();
+        // A sign has no words of its own to be read by.
+        let tip = (self.face == Face::Eject).then(|| self.name.clone());
         let pressed = <Pressed<C> as Widget<C>>::element(self);
-        match why {
-            Some(why) => pressed.description(why),
-            None => pressed,
+        match (tip, why) {
+            (Some(name), why) => pressed.tooltip(why.unwrap_or(name)),
+            (None, Some(why)) => pressed.description(why),
+            (None, None) => pressed,
         }
     }
 }
@@ -301,6 +309,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         self.size = room.fit(match self.press.face {
             Face::Orb { .. } => Size::new(ORB, ORB),
             Face::Link => lay(room.max_width()),
+            Face::Eject => Size::new(SIGN, SIGN),
         });
         self.size
     }
@@ -321,6 +330,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                     words.draw(cx, painter, bounds.origin, cx.color(color));
                 }
             }
+            Face::Eject => eject(cx, painter, bounds, look),
         });
         if cx.ringed() {
             let corner = if matches!(self.press.face, Face::Orb { .. }) { ORB / 2.0 } else { 4.0 };
@@ -352,7 +362,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
         node.set_name(self.press.name.clone());
         node.set_role(match self.press.face {
-            Face::Orb { .. } => Role::Button,
+            Face::Orb { .. } | Face::Eject => Role::Button,
             Face::Link => Role::Link,
         });
         if self.acts() {
@@ -417,6 +427,24 @@ fn orb(
     painter.stroke(&arrow, ink, &line);
 }
 
+/// The sign of a drive to take out, on a light while the pointer is there.
+fn eject(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look) {
+    if look.lit {
+        let color = cx.color(if look.down { Token::Sunken } else { Token::Pane });
+        painter.fill(&RoundedRect::new(bounds, 4.0), color);
+        edge(cx, painter, bounds, Look { chosen: false, ..look });
+    }
+    let middle = bounds.center();
+    let at = |across: f64, down: f64| Point::new(middle.x + across, middle.y + down);
+    let mut sign = Path::new();
+    sign.move_to(at(0.0, -5.0));
+    sign.line_to(at(5.5, 1.0));
+    sign.line_to(at(-5.5, 1.0));
+    sign.close();
+    painter.fill(&sign, cx.color(Token::Text));
+    painter.fill(&Rect::new(at(-5.5, 2.5), Size::new(11.0, 2.0)), cx.color(Token::Text));
+}
+
 /// The line around one of several, which is thick around the one chosen.
 fn edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look) {
     let (color, wide) = match look {
@@ -478,17 +506,24 @@ fn screen(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look,
     edge(cx, painter, bounds, look);
 }
 
-/// Words in the blue of a heading.
+/// Words in the blue of a heading, or in the amber of a warning.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Title {
     words: Text,
     style: TextStyle,
-    level: u8,
+    color: Token,
+    /// The heading's level for the screen reader; none for a warning.
+    level: Option<u8>,
 }
 
 /// `words` in `style`, as a heading of `level` for the screen reader.
 pub(crate) fn title(words: Text, style: TextStyle, level: u8) -> Title {
-    Title { words, style, level }
+    Title { words, style, color: Token::Instruction, level: Some(level) }
+}
+
+/// A line in small print that warns.
+pub(crate) fn warning(words: Text) -> Title {
+    Title { words, style: TextStyle::caption(), color: Token::Warn, level: None }
 }
 
 impl<V: Commands> IntoElement<V> for Title {
@@ -535,7 +570,7 @@ impl<C: Commands> Widget<C> for Titled {
             Direction::LeftToRight => bounds.left(),
             Direction::RightToLeft => bounds.right() - laid.size().width,
         };
-        laid.draw(cx, painter, Point::new(left, bounds.top()), cx.color(Token::Instruction));
+        laid.draw(cx, painter, Point::new(left, bounds.top()), cx.color(self.title.color));
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_, C>, _event: &Event) -> Handled {
@@ -543,7 +578,10 @@ impl<C: Commands> Widget<C> for Titled {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
-        node.set_heading_level(self.title.level);
+        match self.title.level {
+            Some(level) => node.set_heading_level(level),
+            None => node.set_role(Role::Label),
+        }
         node.set_name(self.title.words.clone());
     }
 }

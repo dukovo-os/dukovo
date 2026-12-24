@@ -30,6 +30,7 @@ mod mouse;
 mod power;
 mod shortcuts;
 mod startup;
+mod storage;
 mod super_menu;
 mod taskbar;
 mod wallpaper;
@@ -39,6 +40,7 @@ pub const PAGES: &[Page] = &[
     display::PAGE,
     clipboard::PAGE,
     power::PAGE,
+    storage::PAGE,
     wallpaper::PAGE,
     colors::PAGE,
     taskbar::PAGE,

@@ -19,6 +19,8 @@ use launchers::own::Own;
 use launchers::run::Command;
 use serde_json::{Value, json};
 
+mod storage;
+
 use crate::app;
 use crate::computer::tests::program;
 use crate::key::{Files, Key};
