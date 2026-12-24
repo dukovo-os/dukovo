@@ -169,6 +169,8 @@ pub struct Notes {
     retry_at: Option<DateTime>,
     /// The window server's settings files, for the time a banner shows.
     windows: Vec<PathBuf>,
+    /// The notifyd to go to, in place of the window server's connection.
+    notifyd: Option<PathBuf>,
     /// The seconds they say.
     seconds: Option<u32>,
     /// Whether the person may update the computer.
@@ -194,10 +196,11 @@ pub struct Notes {
 impl Notes {
     /// No notification yet, for a person whose window server's settings are
     /// in `windows`, the system's before theirs, and who may update the
-    /// computer if `updates`.
+    /// computer if `updates`. They are told by the notifyd at the socket
+    /// `notifyd`, or else over the connection the window server hands over.
     #[must_use]
-    pub fn new(windows: Vec<PathBuf>, updates: bool) -> Notes {
-        Notes { windows, updates, ..Notes::default() }
+    pub fn new(windows: Vec<PathBuf>, updates: bool, notifyd: Option<PathBuf>) -> Notes {
+        Notes { windows, updates, notifyd, ..Notes::default() }
     }
 
     /// The kept notifications, the newest first.
@@ -655,14 +658,19 @@ impl Notes {
         self.retry_at = Some(cx.now().plus(self.retry));
     }
 
+    /// Follows the notifications over `connection`.
+    fn follow(&mut self, connection: OwnedFd, cx: &mut ModelCx<Notes>) {
+        if let Err(why) = self.link(connection, cx.sender()) {
+            log::say(&format!("the notifications are not followed: {why}"));
+            self.lost(cx);
+        }
+    }
+
     fn told(&mut self, event: ShellEvent, cx: &mut ModelCx<Notes>) {
         match event {
             ShellEvent::Notifications(Some(handed)) => {
-                if let Some(connection) = handed.take()
-                    && let Err(why) = self.link(connection, cx.sender())
-                {
-                    log::say(&format!("the notifications are not followed: {why}"));
-                    self.lost(cx);
+                if let Some(connection) = handed.take() {
+                    self.follow(connection, cx);
                 }
             }
             ShellEvent::Notifications(None) => self.lost(cx),
@@ -772,8 +780,13 @@ impl Model for Notes {
         match command {
             NotesCommand::Begin => {
                 self.retry_at = None;
-                if self.link.is_none() {
-                    cx.ask_shell(ShellRequest::Notifications);
+                if self.link.is_some() {
+                    return;
+                }
+                match self.notifyd.as_deref().map(sysapi::net::connect_now) {
+                    None => cx.ask_shell(ShellRequest::Notifications),
+                    Some(Ok(connection)) => self.follow(connection.into(), cx),
+                    Some(Err(_)) => self.lost(cx),
                 }
             }
             NotesCommand::Told(event) => self.told(event, cx),

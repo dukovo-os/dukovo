@@ -55,6 +55,7 @@ serial = "authd: lab signed out on pts/"
 [[step]]
 run = "cat sweep.report"
 expect = "SPEED-DONE"
+expect_not = "SPEED-FAILED"
 [[step]]
 run = "rm -rf dukui-speed sweep.report"
 [[step]]

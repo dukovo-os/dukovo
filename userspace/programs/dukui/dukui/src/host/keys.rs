@@ -31,7 +31,8 @@
 //! and its access keys do not show. The palette and the shortcuts window
 //! still open, and list what the keys reach there.
 //!
-//! Escape first hides the tooltip that shows, and is taken by that unless a
+//! Escape first ends what the pointer drags, and does nothing else then.
+//! Else it hides the tooltip that shows, and is taken by that unless a
 //! menu is open. Else it takes back a composition the focused control
 //! shows, then goes to the focus path like any key, and only when no widget
 //! took it closes the last surface opened that takes input (`surfaces.rs`):
@@ -159,8 +160,12 @@ impl WindowHost {
     /// Sends `key` where section 16.2 says, and runs what it reaches.
     pub(super) fn key<P: Platform>(&mut self, app: &mut Common<P>, key: &PlatformKey) {
         self.lay_out(app);
-        if key.pressed && key.key == Key::Named(Named::Escape) && self.drag_escape(app) {
-            return;
+        let escape = key.pressed && key.key == Key::Named(Named::Escape);
+        if escape {
+            let event = Event::from_platform_key(key, self.keys.down.clone());
+            if self.drag_escape(app) || self.held_escape(app, &event) {
+                return;
+            }
         }
         // Ctrl and Shift held or let go change what a drag offers, with the
         // pointer still.
@@ -210,7 +215,6 @@ impl WindowHost {
         if self.palette_key(app, key) || self.emoji_key(app, key) {
             return;
         }
-        let escape = key.pressed && key.key == Key::Named(Named::Escape);
         if escape && self.picks_none() {
             self.keys.taken.push(code);
             return;

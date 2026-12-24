@@ -94,7 +94,9 @@ impl Stage {
         Person { uid: 1000, shown, administrator: true, guest: false }
     }
 
-    /// As [`Stage::made`], for `person`.
+    /// As [`Stage::made`], for `person`. Its notifications come from the
+    /// socket `notifyd` of the home folder where `made` made one, and else
+    /// from the window server.
     fn seated(person: Person, settings: &str, made: impl FnOnce(&Path)) -> Stage {
         let home = crate::scratch::folder("panels");
         let personal = home.join(settings_file::desktop::PERSONAL);
@@ -107,6 +109,7 @@ impl Stage {
             wallpapers: wallpapers_at(&home.join("wallpapers")),
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
+            notifyd: Some(home.join("notifyd")).filter(|socket| socket.exists()),
             home: home.clone(),
         };
         let mut app =

@@ -29,7 +29,7 @@ const OLDEST: &str = "1";
 const FINGERS: f64 = 24.0;
 
 /// The steps a list is scrolled one way before it is scrolled back.
-const ONE_WAY: u32 = 100;
+pub(super) const ONE_WAY: u32 = 100;
 
 /// How far the pointer drags a window's edge in a step.
 const DRAG: f64 = 4.0;
@@ -39,7 +39,7 @@ pub(super) const DRAGS: u32 = 25;
 
 /// The word typed to the list, and the gap between its letters.
 const WORD: &str = "note 5";
-const BETWEEN_LETTERS: Duration = Duration::from_millis(100);
+const BETWEEN_LETTERS: Duration = Duration::from_millis(103);
 
 /// From one word to the next: long after the list has taken the word before
 /// as ended, and shown its match.
@@ -50,8 +50,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "typing",
         about: "a letter in a note's title, with a million notes and two windows",
         play: Play::Steps {
-            counted: Some(Pace::counted(50)),
-            timed: Some(Pace::timed(200)),
+            counted: Some(Pace::slow(50)),
+            timed: Some(Pace::slow(200)),
             wire: Some(Asks::Input(Input::Key)),
             set: typing,
         },
@@ -61,7 +61,7 @@ pub(super) const ROWS: &[Row] = &[
         about: "the same while the app keeps every core busy",
         play: Play::Steps {
             counted: None,
-            timed: Some(Pace::timed(200)),
+            timed: Some(Pace::slow(200)),
             wire: None,
             set: typing_busy,
         },
@@ -75,7 +75,7 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll",
         about: "two fingers scroll the million notes",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * ONE_WAY)),
+            counted: Some(Pace::slow(2 * ONE_WAY)),
             timed: Some(SCROLL),
             wire: Some(Asks::Input(Input::Wheel)),
             set: scroll,
@@ -100,8 +100,8 @@ pub(super) const ROWS: &[Row] = &[
         name: "resize",
         about: "the pointer drags the window's edge out and back",
         play: Play::Steps {
-            counted: Some(Pace::counted(2 * DRAGS)),
-            timed: Some(Pace::timed(8 * DRAGS)),
+            counted: Some(Pace::slow(2 * DRAGS)),
+            timed: Some(Pace::slow(8 * DRAGS)),
             wire: Some(Asks::Size),
             set: resize,
         },
@@ -109,7 +109,7 @@ pub(super) const ROWS: &[Row] = &[
 ];
 
 /// Ten seconds at the rate of a touchpad.
-const SCROLL: Pace = Pace::new(600, Duration::from_nanos(16_666_667));
+pub(super) const SCROLL: Pace = Pace::new(600, Duration::from_nanos(16_666_667));
 
 fn typing(stage: &mut Stage) -> Result<Step, String> {
     set_to_type(stage, &[])
@@ -126,7 +126,7 @@ fn typing_called(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<()
     let step = set_to_type(stage, &[])?;
     let note = Arguments::from_iter([("note".to_owned(), OLDEST.into())]);
     let caller = Caller::start(&socket, "note.text", note)?;
-    let frames = frames_of(stage, 10, Pace::timed(200), step);
+    let frames = frames_of(stage, 10, Pace::slow(200), step);
     // What the client met says more than what the frames then lack.
     let tally = caller.finish()?;
     report.say_times(&Times::of(&frames?));
@@ -180,20 +180,26 @@ fn scroll_busy(stage: &mut Stage) -> Result<Step, String> {
     set_to_scroll(stage, &["--busy"])
 }
 
-/// The pointer over the list, and the fingers down. Off the wire it is a
-/// wheel that turns, which the desktops of other toolkits have too: a frame
-/// answers a click of it, where fingers would never leave a silence.
+/// The pointer over the list, and the fingers down.
 fn set_to_scroll(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     let window = open(stage, args)?;
     let row = stage.find(window, "item", NEWEST)?;
     stage.point(row)?;
-    Ok(Box::new(|stage, number| {
+    Ok(fingers())
+}
+
+/// Two fingers over what the pointer is on, a while down and as far up again.
+/// Off the wire it is a wheel that turns, which the desktops of other toolkits
+/// have too: a frame answers a click of it, where fingers would never leave a
+/// silence.
+pub(super) fn fingers() -> Step {
+    Box::new(|stage, number| {
         let down = (number / ONE_WAY).is_multiple_of(2);
         if stage.way() == Way::Wire {
             return stage.wheel(down);
         }
         stage.fingers(if down { FINGERS } else { -FINGERS })
-    }))
+    })
 }
 
 fn resize(stage: &mut Stage) -> Result<Step, String> {

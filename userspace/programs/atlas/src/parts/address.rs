@@ -12,12 +12,14 @@ use file_kit::places::{self, Step, Where};
 
 use super::{drops, name_at};
 use crate::acts::FieldId;
+use crate::address::field::Field;
 use crate::commands::{About, AtlasCommand, MenuOf, OnAddress, Said};
 use crate::common::Common;
 use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, sized, steps};
 use crate::menu::context;
 use crate::pane::Pane;
 use crate::window::Atlas;
+use crate::words;
 
 /// How high the field is, in points.
 const HEIGHT: f64 = 24.0;
@@ -28,7 +30,7 @@ const ARROW: f64 = 9.0;
 /// The address of `pane`.
 pub fn address(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     match &pane.field {
-        Some(field) => written(pane, &field.text, field.wrong.clone()),
+        Some(field) => written(pane, field),
         None => as_steps(atlas, pane),
     }
     .width(Length::Fill)
@@ -38,19 +40,22 @@ fn said(pane: &Pane, said: OnAddress) -> AtlasCommand {
     AtlasCommand::Pane(pane.id(), Said::Address(said))
 }
 
-fn written(pane: &Pane, text_now: &str, wrong: Option<Text>) -> Element<AtlasCommand> {
+fn written(pane: &Pane, field: &Field) -> Element<AtlasCommand> {
     let id = pane.id();
     let typed = move |text| AtlasCommand::Pane(id, Said::Address(OnAddress::Typed(text)));
-    text_field(text_now, typed)
+    text_field(&field.text, typed)
         .selected()
         .suggestions(move |atlas: &Atlas, _: &str| found(atlas, id))
         .tab_completes()
-        .error(wrong)
-        .error_in_list()
         .on_submit(said(pane, OnAddress::Enter))
         .on_cancel(said(pane, OnAddress::Leave))
-        .id(FieldId(id))
-        .own_focus_ring()
+        .id(FieldId(id, field.again))
+        .popover(
+            field.wrong.is_some(),
+            |_| said(pane, OnAddress::Read),
+            || text(field.wrong.clone().unwrap_or_else(words::none)).max_width(380.0),
+        )
+        .leaves_keyboard()
 }
 
 fn found(atlas: &Atlas, id: crate::pane::PaneId) -> Vec<dukui::Suggestion<AtlasCommand>> {

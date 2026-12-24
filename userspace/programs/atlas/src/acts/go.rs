@@ -14,9 +14,14 @@ use crate::history::Along;
 use crate::pane::{Left, Pane, PaneId};
 use crate::window::Atlas;
 
-/// The name of the field of the address of a pane.
+/// The address of a pane as a field, and how often it was opened again
+/// without being left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FieldId(pub PaneId);
+pub struct FieldId(pub PaneId, pub u32);
+
+/// The look at what the address of a pane could mean, or where it leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LookId(PaneId);
 
 impl Atlas {
     /// The pane in use goes to `to`.
@@ -86,8 +91,9 @@ impl Atlas {
         };
         let text = field::written(&place, |words| cx.words(words));
         let pane = self.halves_mut().used_mut();
-        pane.field = Some(Field::of(text));
-        cx.focus(FieldId(pane.id()));
+        let field = Field::opened(text, pane.field.as_ref());
+        cx.focus(FieldId(pane.id(), field.again));
+        pane.field = Some(field);
     }
 
     /// What was typed, or found for it, in the address of the pane `id`.
@@ -118,12 +124,17 @@ impl Atlas {
                     move || field::look(&text, &ground),
                     move |leads| AtlasCommand::Pane(id, Said::Address(OnAddress::Leads(leads))),
                 )
-                .latest(FieldId(id));
+                .latest(LookId(id));
             }
             OnAddress::Leave => {
                 if let Some(pane) = self.pane_mut(id) {
                     pane.field = None;
                     cx.focus(pane.list());
+                }
+            }
+            OnAddress::Read => {
+                if let Some(field) = self.field(id) {
+                    field.wrong = None;
                 }
             }
             OnAddress::Found(text, found) => {
@@ -135,9 +146,10 @@ impl Atlas {
                 let coming = there.chosen.map_or_default(Left::on);
                 self.go(id, there.at, coming, cx);
             }
-            OnAddress::Leads(Err(astray)) => {
+            OnAddress::Leads(Err(wrong)) => {
                 if let Some(field) = self.field(id) {
-                    field.led_astray(astray);
+                    cx.announce(wrong.clone());
+                    field.wrong = Some(wrong);
                 }
             }
         }
@@ -161,7 +173,7 @@ impl Atlas {
                 AtlasCommand::Pane(id, Said::Address(OnAddress::Found(text, found)))
             },
         )
-        .latest(FieldId(id));
+        .latest(LookId(id));
     }
 
     /// What an address in the pane `id` is read against.

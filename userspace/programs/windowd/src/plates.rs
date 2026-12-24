@@ -62,10 +62,10 @@ impl Beats {
         self.screens.insert(screen.to_owned(), (now_ns, late.min(LATE_MOST - 1)));
     }
 
-    /// The windows of `screen` rest: the time until its next frame says
-    /// nothing.
-    pub fn rests(&mut self, screen: &str) {
-        self.screens.remove(screen);
+    /// The windows of the screens that none `moves` on rest: the time until
+    /// the next frame of one says nothing.
+    pub fn rest_but(&mut self, moves: impl Fn(&str) -> bool) {
+        self.screens.retain(|screen, _| moves(screen));
     }
 
     /// Whether windows that move are plates at `now_ns`.
@@ -201,7 +201,7 @@ mod tests {
         frames(&mut beats, 10, 2, 3);
         frames(&mut beats, 15, 2, 3);
         assert!(!beats.have_plates(20 * REFRESH));
-        beats.rests("s");
+        beats.rest_but(|_| false);
         let last = frames(&mut beats, 100, 2, 3);
         assert!(!beats.have_plates(last));
     }

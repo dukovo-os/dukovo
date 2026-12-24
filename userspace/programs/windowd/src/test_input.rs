@@ -44,6 +44,10 @@
 //! ([`Input::Fingers`]), and lets one that measures what programs cost
 //! say that it wants no trees, which no program then makes for it.
 //!
+//! Version 6 tells a test how the screens' frames came
+//! ([`Input::Frames`]): how many were drawn since a test last asked, how
+//! many of them were late, and how long the longest took to draw.
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -64,6 +68,7 @@ use window_protocols::test_input::{
 
 use crate::access::{Accessible, Described};
 use crate::clients::{Kind, Peer};
+use crate::screens::tally::Tally;
 use crate::shell::{Shell, app_of};
 use crate::text_input::{Field, TextInput};
 use crate::windows::{Framed, Windows};
@@ -92,6 +97,8 @@ pub enum Input {
     /// Two fingers on a touchpad scroll this many logical pixels right
     /// and down, or lift if both are 0.
     Fingers { dx: f64, dy: f64 },
+    /// How the frames came is told.
+    Frames,
 }
 
 /// A window a test was told of, and what it was told.
@@ -299,6 +306,13 @@ impl TestInput {
         self.display.backend_handle().post_error(object.clone(), request::UNTYPABLE, said);
     }
 
+    /// Tells `object` how the frames came, as it asked.
+    pub fn say_frames(&self, object: &ObjectId, tally: Tally) {
+        let longest_us = u32::try_from(tally.longest_ns / 1_000).unwrap_or(u32::MAX);
+        let args = [tally.drawn, tally.late, longest_us].map(Argument::Uint);
+        self.send(object, event::FRAMES, args);
+    }
+
     /// Sends the event `opcode` of `object` with `args`.
     fn send(
         &self,
@@ -502,6 +516,7 @@ impl TestInput {
                 };
                 Some(Input::Fingers { dx, dy })
             }
+            (request::FRAMES, []) => Some(Input::Frames),
             (request::TREES, &[Argument::Uint(wanted)]) => {
                 if wanted > 1 {
                     invalid(handle, object, c"whether the trees are wanted is 0 or 1");

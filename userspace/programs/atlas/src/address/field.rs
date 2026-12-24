@@ -18,7 +18,7 @@ use file_kit::places::{self, Places, Where};
 use file_work::split;
 
 use super::path::{Elsewhere, Here, Reading, read};
-use crate::commands::{Arrived, Astray};
+use crate::commands::Arrived;
 use crate::common::Common;
 
 /// The most folders that are offered.
@@ -36,28 +36,27 @@ pub struct Field {
     pub found: Vec<String>,
     /// Why what was entered leads nowhere.
     pub wrong: Option<Text>,
+    /// How often it was opened again without being left. Each opening is a
+    /// widget of its own, since only a new one starts with its text chosen.
+    pub again: u32,
 }
 
 impl Field {
-    /// A field with the path `path`.
+    /// A field with the path `path`, in the place of `before` where one is
+    /// open.
     #[must_use]
-    pub fn of(path: String) -> Field {
-        Field { text: path, ..Field::default() }
+    pub fn opened(path: String, before: Option<&Field>) -> Field {
+        let again = before.map_or(0, |before| before.again.wrapping_add(1));
+        Field { text: path, again, ..Field::default() }
     }
 
     /// Something else was typed.
     pub fn typed(&mut self, text: String) {
-        *self = Field { found: std::mem::take(&mut self.found), ..Field::of(text) };
+        self.text = text;
+        self.wrong = None;
         // Those that no longer fit go at once, before the new ones are here.
         let text = &self.text;
         self.found.retain(|found| found.starts_with(text.as_str()));
-    }
-
-    /// The path leads nowhere: the one that was most likely meant is
-    /// offered in its place.
-    pub fn led_astray(&mut self, Astray { why, instead }: Astray) {
-        self.wrong = Some(why);
-        self.found = instead.into_iter().collect();
     }
 }
 
@@ -165,13 +164,13 @@ pub(super) fn folders(folder: &str) -> Vec<String> {
 /// # Errors
 ///
 /// Why it leads nowhere, in words for under the field.
-pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Astray> {
+pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Text> {
     let path = match ground.read(typed) {
-        Reading::Nothing => return Err(t!("atlas-address-nothing").into()),
+        Reading::Nothing => return Err(t!("atlas-address-nothing")),
         Reading::Place(at) => return Ok(Arrived { at, chosen: None }),
         Reading::Path(path) => path,
         Reading::Elsewhere(elsewhere) => attached(&elsewhere)?,
-        Reading::NoFolder(kind) => return Err(t!("atlas-address-no-folder", kind = kind).into()),
+        Reading::NoFolder(kind) => return Err(t!("atlas-address-no-folder", kind = kind)),
     };
     match fs::metadata(&path) {
         Ok(status) if status.is_dir() => Ok(Arrived { at: Where::Folder(path), chosen: None }),
@@ -181,7 +180,7 @@ pub fn look(typed: &str, ground: &Ground) -> Result<Arrived, Astray> {
             // The folder says it, with what can be done about it.
             Ok(Arrived { at: Where::Folder(path), chosen: None })
         }
-        Err(_) => Err(missing(typed, &path, ground)),
+        Err(_) => Err(missing(&path, ground)),
     }
 }
 
@@ -197,14 +196,13 @@ fn attached(elsewhere: &Elsewhere) -> Result<String, Text> {
         .ok_or_else(|| t!("atlas-address-not-connected", computer = elsewhere.computer.clone()))
 }
 
-/// What to say of the `path` that `typed` means and that is not there: the
-/// first folder on the way that is missing, where it is missing, and one
-/// whose name is near.
-fn missing(typed: &str, path: &str, ground: &Ground) -> Astray {
+/// What to say of a path that is not there: the first folder on the way that
+/// is missing, where it is missing, and a name that is near.
+fn missing(path: &str, ground: &Ground) -> Text {
     let mut path = path;
     let (above, name) = loop {
         let Some((above, name)) = split(path) else {
-            return t!("atlas-address-nothing-there", name = path).into();
+            return t!("atlas-address-nothing-there", name = path);
         };
         if Path::new(above).is_dir() {
             break (above, name);
@@ -214,32 +212,15 @@ fn missing(typed: &str, path: &str, ground: &Ground) -> Astray {
     let folder = ground.places.words(above);
     match near(name, folders(above), ground) {
         Some(near) => {
-            let words = Text::data(&file_kit::names::shown(&near));
-            Astray {
-                why: t!("atlas-address-near", name = name, folder = folder, near = words),
-                instead: Some(instead(typed, (above, name), &near, ground)),
-            }
+            t!("atlas-address-near", name = name, folder = folder, near = near)
         }
-        None => t!("atlas-address-missing", name = name, folder = folder).into(),
-    }
-}
-
-/// `typed` up to the `name` that is not in the folder `above`, with `near` in
-/// its place; the whole path where it was typed another way.
-fn instead(typed: &str, (above, name): (&str, &str), near: &str, ground: &Ground) -> String {
-    let before = typed
-        .match_indices(name)
-        .map(|(at, _)| &typed[..at])
-        .find(|before| matches!(ground.read(before), Reading::Path(folder) if folder == above));
-    match before {
-        Some(before) => format!("{before}{near}/"),
-        None => format!("{}/{near}/", above.trim_end_matches('/')),
+        None => t!("atlas-address-missing", name = name, folder = folder),
     }
 }
 
 /// The one of `names` that `typed` was most likely meant to be: one it is a
 /// part of, or one with a letter or two changed.
-fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<String> {
+fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<Text> {
     let fold = |name: &str| ground.language.fold(name);
     let typed = fold(typed);
     let most = match typed.chars().count() {
@@ -255,21 +236,28 @@ fn near(typed: &str, names: Vec<String>, ground: &Ground) -> Option<String> {
         if begins { 0 } else { changes(&typed, &name).min(changes(&typed, first)) }
     };
     let best = names.into_iter().map(|name| (far(&name), name)).min()?;
-    (best.0 <= most).then_some(best.1)
+    (best.0 <= most).then(|| Text::data(&file_kit::names::shown(&best.1)))
 }
 
 /// How many letters are to be added, taken away or changed to make `a` of
-/// `b`.
+/// `b`. Two neighbors that changed places count as one: "wrok" for "work".
 fn changes(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    // What it takes from the letters of `a` so far to each beginning of `b`,
+    // and what it took with one letter less.
     let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (at, letter) in a.chars().enumerate() {
-        let mut diagonal = std::mem::replace(&mut row[0], at + 1);
+    let mut before = Vec::new();
+    for (at, letter) in a.iter().enumerate() {
+        let mut next = vec![at + 1];
         for (place, other) in b.iter().enumerate() {
-            let changed = diagonal + usize::from(letter != *other);
-            diagonal = row[place + 1];
-            row[place + 1] = changed.min(diagonal + 1).min(row[place] + 1);
+            let changed = row[place] + usize::from(letter != other);
+            let mut least = changed.min(row[place + 1] + 1).min(next[place] + 1);
+            if at > 0 && place > 0 && *letter == b[place - 1] && a[at - 1] == *other {
+                least = least.min(before[place - 1] + 1);
+            }
+            next.push(least);
         }
+        before = std::mem::replace(&mut row, next);
     }
     row[b.len()]
 }
@@ -336,16 +324,15 @@ mod tests {
     fn a_path_that_leads_nowhere_says_where_it_breaks_off_and_what_is_near() {
         let scratch = some();
         let ground = ground(&scratch);
-        let wrong = |typed: &str| said(&look(typed, &ground).unwrap_err().why);
+        let wrong = |typed: &str| said(&look(typed, &ground).unwrap_err());
         assert_eq!(
             wrong("~/documents/taxs/2026"),
-            "There is no folder “taxs” in Documents. Did you mean Taxes 2025?"
+            "There is no “taxs” in Documents. Did you mean “Taxes 2025”?"
         );
-        let instead = |typed: &str| look(typed, &ground).unwrap_err().instead;
-        assert_eq!(instead("~/documents/taxs/2026").as_deref(), Some("~/documents/Taxes 2025/"));
-        let whole = scratch.path("documents/Taxes 2025/");
-        assert_eq!(instead("taxs"), Some(whole), "typed as a name in the folder shown");
-        assert_eq!(instead("~/documents/zzz"), None);
+        assert_eq!(
+            wrong("~/documents/txaes"),
+            "There is no “txaes” in Documents. Did you mean “Taxes 2025”?"
+        );
         assert_eq!(wrong("~/documents/zzz"), "There is no “zzz” in Documents");
         assert_eq!(wrong("smb://nas/media"), "The folders of nas are not attached here");
         assert_eq!(
@@ -356,7 +343,7 @@ mod tests {
 
     #[test]
     fn what_was_found_before_goes_as_more_is_typed() {
-        let mut field = Field::of("/a".into());
+        let mut field = Field::opened("/a".into(), None);
         field.found = vec!["/apps/".into(), "/art/".into()];
         field.wrong = Some(Text::verbatim("no"));
         field.typed("/ap".into());
@@ -369,5 +356,12 @@ mod tests {
         assert_eq!(changes("taxs", "taxes"), 1);
         assert_eq!(changes("", "abc"), 3);
         assert_eq!(changes("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn two_letters_that_changed_places_count_as_one_change() {
+        assert_eq!(changes("wrok", "work"), 1);
+        assert_eq!(changes("owrk", "work"), 1);
+        assert_eq!(changes("form", "morf"), 2, "two that are no neighbors are two");
     }
 }

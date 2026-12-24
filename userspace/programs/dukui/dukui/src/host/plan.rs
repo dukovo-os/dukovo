@@ -164,10 +164,10 @@ mod tests {
         planner.heard(&[shown(1, (90 * MS, 90 * MS), 100 * MS)]);
         built(&mut planner, (105 * MS, 105 * MS));
         let start = planner.start(105 * MS);
-        for late in [0, 50_000, 260_000] {
+        for late in [0, 50_000, 260_000, SPARE] {
             assert_eq!(planner.shows(start + late), 100 * MS + 2 * REFRESH, "{late} ns late");
         }
-        assert_eq!(planner.shows(start + MS), 100 * MS + 3 * REFRESH, "too late to make it");
+        assert_eq!(planner.shows(start + SPARE + 1), 100 * MS + 3 * REFRESH, "too late to make it");
     }
 
     #[test]

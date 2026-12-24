@@ -41,8 +41,13 @@ const BY_SIZE: &str = "by-size";
 ///
 /// When there is no desktop to open a window on.
 pub fn launch() -> dukui::Result {
+    app(|| Common::new(Places::new(home()), sysapi::process::uid())).launch()
+}
+
+/// Atlas, with what `common` makes for all its windows to share.
+pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
     App::new(ID)
-        .model_with(|| Common::new(Places::new(home()), sysapi::process::uid()))
+        .model_with(common)
         .stored::<Kept>()
         .window(|| Atlas::first().window())
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
@@ -51,7 +56,6 @@ pub fn launch() -> dukui::Result {
         })
         .on_open(AtlasCommand::Came)
         .stays_while(|common: &Common| common.asking().any_eject())
-        .launch()
 }
 
 /// What `link` names, if it is one of Atlas's own.
@@ -59,8 +63,9 @@ fn own(link: &Url) -> Option<&str> {
     (link.scheme() == path::OWN).then(|| link.host())
 }
 
-/// The person's home, or the top of the main disk for somebody without one.
-fn home() -> String {
+/// The home of the person who runs this, or the top of the main disk for somebody without one.
+#[must_use]
+pub fn home() -> String {
     std::env::home_dir()
         .and_then(|home| home.into_os_string().into_string().ok())
         .unwrap_or_else(|| "/".into())

@@ -57,13 +57,15 @@ pub(crate) struct Popover {
     pub(crate) placement: Edge,
     /// Whether an arrow points at the element.
     pub(crate) arrow: bool,
+    /// Whether it takes the keyboard, and a press outside closes it.
+    pub(crate) grab: bool,
 }
 
 impl Popover {
-    /// A popover of `content`, below its element with an arrow, whose
-    /// dismissal sends `dismiss`.
+    /// A popover of `content`, below its element with an arrow, which takes
+    /// the keyboard and whose dismissal sends `dismiss`.
     pub(crate) fn new(content: Rc<Node>, dismiss: Act) -> Popover {
-        Popover { content, dismiss, placement: Edge::Bottom, arrow: true }
+        Popover { content, dismiss, placement: Edge::Bottom, arrow: true, grab: true }
     }
 
     /// The popover of `content` while `open` is true, whose dismissal
@@ -84,6 +86,7 @@ impl PartialEq for Popover {
             && self.dismiss.command.same(&*other.dismiss.command)
             && self.placement == other.placement
             && self.arrow == other.arrow
+            && self.grab == other.grab
     }
 }
 
@@ -93,6 +96,7 @@ impl fmt::Debug for Popover {
             .field("dismiss", &self.dismiss.command.id())
             .field("placement", &self.placement)
             .field("arrow", &self.arrow)
+            .field("grab", &self.grab)
             .finish_non_exhaustive()
     }
 }

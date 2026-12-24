@@ -3,7 +3,8 @@
 
 //! Input to a window's popups as a person gives it (sections 16.2, 16.3
 //! and 20.2 of the design): Escape reaches the field in a popover, and
-//! the composition in it, before it closes the popover; the pointer goes
+//! the composition in it, before it closes the popover; a popover that
+//! leaves the keyboard alone takes no key and no press; the pointer goes
 //! through a tooltip to the window under it, and into a hover card,
 //! whose controls it uses.
 
@@ -49,7 +50,8 @@ impl Commands for Act {
     fn attributes(&self) -> Attributes {
         match self {
             Act::Open(_) | Act::Find(_) | Act::Filter(_) => Attributes::new().view(),
-            Act::Clear | Act::Write | Act::Save => Attributes::new(),
+            Act::Save => Attributes::new().shortcuts(&["Ctrl+S"]),
+            Act::Clear | Act::Write => Attributes::new(),
         }
     }
 
@@ -133,6 +135,34 @@ impl Component for Window {
     }
 }
 
+/// A window with a field that a popover says something about, which leaves
+/// the keyboard with the field, and a button.
+struct Noted(String);
+
+impl Component for Noted {
+    type Command = Act;
+
+    fn view(&self) -> Element<Act> {
+        col![
+            button(Act::Save),
+            text_field(&self.0, Act::Find)
+                .on_cancel(Act::Clear)
+                .popover(!self.0.is_empty(), Act::Open, || {
+                    text(Text::verbatim("No such file")).into_element()
+                })
+                .leaves_keyboard(),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, command: Act, _cx: &mut Cx<Noted>) {
+        if let Act::Find(find) = &command {
+            self.0.clone_from(find);
+        }
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
 /// The window, with its popover open or not.
 fn app_of(open: bool) -> TestApp {
     RAN.with_borrow_mut(Vec::clear);
@@ -184,6 +214,24 @@ fn escape_takes_back_the_composition_in_a_popover_s_field_and_the_next_closes_th
     app.press("Escape");
     assert_eq!(ran(), [Act::Open(false)]);
     assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn a_popover_that_leaves_the_keyboard_alone_takes_no_key_and_no_press() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Noted(String::new()));
+    app.resize(260, 200);
+    app.click(Role::TextField, "Find");
+    app.type_text("a");
+    assert_eq!(app.surfaces().len(), 1, "the popover opened");
+    app.type_text("b");
+    assert_eq!(app.focused().unwrap().value(), "ab", "the field is typed in");
+    app.press("ctrl+s");
+    app.press("Escape");
+    assert_eq!(ran(), [Act::Save, Act::Clear], "the window's keys and the field's own Escape");
+    app.click(Role::Button, "Save");
+    assert_eq!(ran(), [Act::Save], "one press is enough");
+    assert_eq!(app.surfaces().len(), 1, "it shows while what it is about does");
 }
 
 #[test]

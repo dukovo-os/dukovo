@@ -53,6 +53,31 @@ over the budget and the change adds under half a percent. It passes, and
 main is what needs the fix. "Lower its budget" means that a count fell by
 over 2 percent: bless it, so that the gain is kept.
 
+## The rows with the desktop
+
+Most rows have no desktop, so that an app's count is the app's. The rows of
+the taskbar, the Super menu and the other panels start the real
+desktop(1) over the window server, for a person with 500 apps and 200
+notifications kept, and end it after them: `desktop_start`,
+`desktop_rest`, `super_menu_first`, `super_menu`, `search`, `center`,
+`alt_tab`, `spread`, `previews`, `desktop_title` and `desktop_window`.
+
+- `window` then has the desktop in it, and `desktop` is its part.
+- The desktop is never done: its clock changes each minute, and it looks
+  at the battery. These rows are read a whole number of minutes apart, so
+  each count has the same work of those minutes in it, and
+  `super_menu_first` and `desktop_start`, which are one step, have most of
+  it.
+- By the clock, `complete` is the time from a key to the last frame that the
+  desktop drew for it. What the window server moves by itself, such as
+  windows on their way into an overview, no program draws. Of that
+  `screen_late` is how many of the screen's frames showed a refresh or more
+  after they could have, and `screen_longest` how long the longest took to
+  draw.
+
+The desktop's program is `speed-desktop`: the system's desktopd(8), told
+where the apps and the notifications of the rows are.
+
 ## Finding what grew
 
 1. **Which thread.** Under the table the report names the threads that
@@ -103,6 +128,22 @@ programs for the service that brings the calls of AI clients, so that a
 row can call it. None of these does anything in an app as it ships. The
 times come from the clock, so they
 differ from machine to machine, and no timed row gates.
+
+## Atlas's rows
+
+`start_atlas`, `window_atlas`, the three `folder_` rows, `sort_date`,
+`scroll_details`, `scroll_icons` and `rest_atlas` play Atlas, the file
+manager, over files that each row makes. Nobody is signed in on the
+machine that counts, so docd(8) has no authd(8) to start it: `speed-docd`
+is docd with the little played that it asks of authd, and `speed-atlas` is
+Atlas with that docd.
+
+A folder of 100,000 files is timed and not counted, and `sort_date` counts
+10,000: without KVM the files take longer to make than the row to play.
+`first_screen` ends at the frame that laid out a full screen of files. One
+with the place alone lays out less than half as much, which is how the two
+are told apart (`SCREEN` in `dukui-speed/src/rows/atlas.rs`). A test there
+says when Atlas's window has changed so much that the number is wrong.
 
 ## Beside other toolkits
 
