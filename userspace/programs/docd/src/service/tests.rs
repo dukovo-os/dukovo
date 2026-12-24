@@ -563,6 +563,37 @@ fn a_folder_is_looked_into_after_one_prompt() {
 }
 
 #[test]
+fn a_look_ends_when_the_person_looks_elsewhere() {
+    let mut world = World::new();
+    let look = |world: &mut World, id, folder: &str| {
+        world.asks(ONE, id, Ask::Look { folder: folder.into() });
+        world.hears(Heard::Real { conn: ONE, id, folder: folder.into() });
+    };
+    // Nobody waits for the prompt any more.
+    look(&mut world, 1, "/users/kim");
+    look(&mut world, 2, "/users/kim/a");
+    world.does();
+    world.asks(ONE, 1, Ask::Close);
+    assert_eq!(world.does(), []);
+    world.asks(ONE, 2, Ask::Close);
+    assert_eq!(world.does(), [Does::Cancel { job: 1 }]);
+
+    look(&mut world, 3, "/users/kim");
+    world.hears(Heard::Allowed { job: 2, allowed: Ok(()) });
+    world.does();
+    world.asks(ONE, 4, Ask::EndLook { folder: "/users/dana".into() });
+    assert_eq!(world.answers(ONE, 4), [Answer::Ok]);
+    assert_eq!(world.does(), []);
+    world.asks(ONE, 5, Ask::EndLook { folder: "/users/kim/a".into() });
+    assert_eq!(world.answers(ONE, 5), [Answer::Ok]);
+    assert_eq!(world.does(), [Does::Tell { job: 2, word: Word::Stop }]);
+    // The next one has a prompt of its own.
+    look(&mut world, 6, "/users/kim/a");
+    let does = world.does();
+    assert!(matches!(&does[..], [Does::Real { .. }, Does::Allow { job: 3, .. }]), "{does:?}");
+}
+
+#[test]
 fn a_job_goes_on_when_its_window_closes() {
     let mut world = World::new();
     world.copies(1);

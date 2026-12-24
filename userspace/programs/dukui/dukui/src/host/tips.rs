@@ -17,10 +17,9 @@
 //! A tip is a popup that never has the keyboard. A tooltip takes no pointer
 //! either, which goes through it to the window; a card takes the pointer,
 //! so the person moves into it and uses its controls, and it stays while
-//! the pointer is over it. From the
-//! keyboard its controls are reached from Show Details, which opens the
-//! card as a popup that grabs and takes the focus, as a popover does
-//! (`WindowHost::show_details`).
+//! the pointer is over it. From the keyboard its controls are reached from
+//! Show Details, which opens the card as a popup that grabs and takes the
+//! focus, as a popover does (`WindowHost::show_details`).
 //!
 //! When a tip never shows, compare the element's path with the pointer's
 //! hovered paths and the time `due` answers; when one shows on the wrong

@@ -5,15 +5,17 @@
 //! it look into the first of them, for [`LOOK_SECONDS`], in that folder and
 //! in those beneath it. It is over sooner when the pane goes elsewhere.
 //!
-//! The one that lists the folders keeps the same time by itself. This is
-//! for what the window says of it, and so that no name stays on the screen
-//! that nobody could list any more.
+//! docd ends its look when the pane does, and the one that lists the folders
+//! keeps the same time by itself. The minutes here are for what the window
+//! says of it, and so that no name stays on the screen that nobody could
+//! list any more.
 
 use std::time::Duration;
 
 use dukui::{Cx, DateTime, Subscription, at};
 use file_kit::list::Phase;
 use file_kit::places::Where;
+use file_kit::work::{Docd, KeptLook};
 use file_work::is_in;
 use file_work::plan::LOOK_SECONDS;
 
@@ -24,19 +26,25 @@ use crate::window::Atlas;
 const MINUTE: Duration = Duration::from_mins(1);
 
 /// A look as administrator that goes on.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Looking {
     /// The folder that an administrator let the person look into.
     top: String,
     until: DateTime,
     /// How many minutes are left, with the one that has begun.
     minutes: u32,
+    _kept: KeptLook,
 }
 
 impl Looking {
-    fn from(top: &str, now: DateTime) -> Looking {
+    fn from(top: &str, docd: &Docd, now: DateTime) -> Looking {
         let time = Duration::from_secs(LOOK_SECONDS);
-        Looking { top: top.to_owned(), until: now + time, minutes: minutes(time) }
+        Looking {
+            top: top.to_owned(),
+            until: now + time,
+            minutes: minutes(time),
+            _kept: docd.keep_look(top),
+        }
     }
 
     /// How many minutes are left, with the one that has begun.
@@ -72,11 +80,11 @@ impl Pane {
     }
 
     /// The time runs from when the first folder is there.
-    pub(super) fn began_to_look(&mut self, now: DateTime) {
+    pub fn began_to_look(&mut self, docd: &Docd, now: DateTime) {
         let Where::Administrator(path) = self.history.now() else { return };
         let is_there = self.rows().is_some_and(|rows| *rows.phase() == Phase::Ready);
         if is_there && self.looking.is_none() {
-            self.looking = Some(Looking::from(path, now));
+            self.looking = Some(Looking::from(path, docd, now));
         }
     }
 

@@ -343,7 +343,6 @@ impl Pane {
             self.arrived(arrived, cx);
         }
         self.come(cx);
-        self.began_to_look(cx.now());
         is_read
     }
 

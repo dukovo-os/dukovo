@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
+use file_work::is_in;
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -72,11 +73,14 @@ pub(super) struct Queue {
 pub(super) struct Client {
     socket: PathBuf,
     queue: Arc<Mutex<Queue>>,
+    /// The folders that are looked into as an administrator now, each as
+    /// often as somebody does.
+    looks: Mutex<Vec<String>>,
 }
 
 impl Client {
     pub(super) fn new(socket: PathBuf) -> Client {
-        Client { socket, queue: Arc::default() }
+        Client { socket, queue: Arc::default(), looks: Mutex::default() }
     }
 
     /// Asks `ask` for work, and gives its steps.
@@ -118,6 +122,25 @@ impl Client {
         let id = self.request(Ask::Look { folder }, Sink::Look(Vec::new(), sender));
         let _dropped = self.dropped(id);
         answer.await.unwrap_or(Err(NoLook::Refused(Failure::NoService)))
+    }
+
+    /// Takes that somebody looks into `folder` as an administrator.
+    pub(super) fn looks(&self, folder: &str) {
+        locked(&self.looks).push(folder.to_owned());
+    }
+
+    /// Takes that they do no longer. docd hears of it once nobody looks
+    /// into the folders around and beneath either.
+    pub(super) fn looks_no_longer(&self, folder: &str) {
+        let mut looks = locked(&self.looks);
+        if let Some(at) = looks.iter().position(|look| look == folder) {
+            looks.swap_remove(at);
+        }
+        if !looks.iter().any(|look| is_in(look, folder) || is_in(folder, look)) {
+            // Nobody waits for the answer.
+            let (sender, _) = oneshot::channel();
+            self.request(Ask::EndLook { folder: folder.to_owned() }, Sink::Said(sender));
+        }
     }
 
     pub(super) fn jobs(&self) -> Told<JobsNews> {
@@ -202,10 +225,10 @@ impl std::fmt::Debug for Dropped {
     }
 }
 
-pub(super) fn locked(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
-    // No code panics while it holds the queue, and a queue is whole between
+pub(super) fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    // No code panics while it holds one, and what it holds is whole between
     // any two of its changes.
-    queue.lock().unwrap_or_else(PoisonError::into_inner)
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn ring(queue: &Queue) {

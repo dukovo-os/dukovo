@@ -268,10 +268,13 @@ mod as_administrator {
     fn it_ends_at_once_when_the_person_says_so_or_goes_elsewhere() {
         let home = home();
         let (mut app, docd) = looking(&home);
+        let folder = home.path("documents/letters");
+        while docd.asked() != (Ask::Look { folder: folder.clone() }) {}
         app.click(Role::Button, "End now");
         app.settle();
         assert_eq!(title(&mut app), "letters");
         app.expect_none(Role::Row, "secret");
+        while docd.asked() != (Ask::EndLook { folder: folder.clone() }) {}
 
         let (mut app, _docd) = {
             drop((app, docd));
