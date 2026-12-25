@@ -639,7 +639,7 @@ impl<'a> Reader<'a> {
         if was_near {
             facts.access = Some(looking::access(at, name, what, &facts));
         }
-        if row.item.what == what && row.item.facts.as_ref() == Some(&facts) {
+        if row.item.what == what && row.item.facts.as_deref() == Some(&facts) {
             return None;
         }
         let item = if row.item.what == what {

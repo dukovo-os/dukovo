@@ -151,10 +151,11 @@ pub struct Item {
     /// Whether it is hidden: its name begins with a dot, or the folder's
     /// `.hidden` file lists it.
     pub hidden: bool,
-    /// The rest, once it was asked for.
-    pub facts: Option<Facts>,
+    /// The rest, once it was asked for. In a box, since most rows of a
+    /// folder of 100,000 files are never on the screen and have none.
+    pub facts: Option<Box<Facts>>,
     /// What a folder holds, once somebody began to count.
-    pub inside: Option<Inside>,
+    pub inside: Option<Box<Inside>>,
     /// What the Trash knows of it, in the Trash.
     pub trashed: Option<Arc<InTrash>>,
     /// The place of the name in the person's language.
@@ -210,7 +211,9 @@ impl Item {
     #[must_use]
     pub fn size(&self) -> Option<u64> {
         match self.what {
-            What::Folder => self.inside.filter(|inside| inside.whole).map(|inside| inside.bytes),
+            What::Folder => {
+                self.inside.as_ref().filter(|inside| inside.whole).map(|inside| inside.bytes)
+            }
             // docd knows the size of one in the Trash that cannot be looked
             // at from here.
             What::File => match (&self.facts, &self.trashed) {
@@ -230,6 +233,6 @@ impl Item {
     /// The same with `facts`, and the kind that goes with them.
     pub(crate) fn with_facts(&self, facts: Facts) -> Item {
         let kind = kinds::of(&self.name, self.what, Some(&facts));
-        Item { kind, facts: Some(facts), ..self.clone() }
+        Item { kind, facts: Some(Box::new(facts)), ..self.clone() }
     }
 }

@@ -43,7 +43,10 @@ impl<K: Hash + Eq + Clone, S: Ord, X: PartialEq> Order<K, S, X> {
         key_of: &dyn Fn(&K) -> Option<S>,
         section_of: SectionOf<'_, S, X>,
     ) -> Order<K, S, X> {
-        let mut sort_keys = HashMap::new();
+        // The table has its room at once: one that grows holds its content
+        // twice for a moment, which counts with 100,000 keys.
+        let keys: Vec<K> = keys.collect();
+        let mut sort_keys = HashMap::with_capacity(keys.len());
         for key in keys {
             if !sort_keys.contains_key(&key)
                 && let Some(sort_key) = key_of(&key)

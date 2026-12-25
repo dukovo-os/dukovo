@@ -461,7 +461,7 @@ fn time(item: &Item, column: Column) -> Option<Moment> {
 
 /// What `item` has in `column`.
 fn value(item: &Item, column: Column) -> Value {
-    let of_facts = |value: fn(&Facts) -> Value| item.facts.as_ref().map(value);
+    let of_facts = |value: fn(&Facts) -> Value| item.facts.as_deref().map(value);
     let known = match column {
         Column::Name => Some(Value::Name),
         Column::Kind => Some(Value::Kind(item.kind)),
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn folders_come_first_whichever_way_the_list_runs() {
         let folder = Item {
-            inside: Some(Inside { bytes: 5, whole: true, ..Inside::default() }),
+            inside: Some(Box::new(Inside { bytes: 5, whole: true, ..Inside::default() })),
             ..item("m", What::Folder)
         };
         let items = [file("a", 9, "2026-12-01"), folder, file("z", 1, "2026-12-02")];
