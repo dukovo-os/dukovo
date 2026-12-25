@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config::Profile;
+use crate::licenses::{Source, TreeEntry, parse_tree_line};
 use crate::ports::{self, Ports};
 use crate::process::{self, step};
 use crate::{Context, Ctx, Error, Result, doctor, patched};
@@ -925,7 +926,7 @@ pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     let mut cmd = std_cargo(ctx, "build", &ports.toolchain)?;
     cmd.args(["-p", package, "--release"]);
     process::run(ctx, &mut cmd)?;
-    check_patched(ctx, &ports.toolchain)?;
+    check_patched(ctx, &ports.toolchain, &["-p", package])?;
     Ok(ctx.target.join("programs").join(STD_TARGET_NAME).join("release").join(package))
 }
 
@@ -942,37 +943,50 @@ pub fn port_patches(toolchain: &ports::Toolchain) -> Vec<(String, String)> {
     patched
 }
 
-/// Checks that the programs on Rust's standard library take each crate
-/// the ports patch from the port, not from crates.io: Cargo
-/// keeps a version Cargo.lock names that the port has no patch for.
-fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
-    let patched = port_patches(toolchain);
-    let path = ctx.root.join("userspace/programs/Cargo.lock");
-    let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
-    let lock: toml::Value = toml::from_str(&text)
-        .map_err(|err| crate::Error::new(format!("{}: {err}", path.display())))?;
-    for package in lock.get("package").and_then(|p| p.as_array()).into_iter().flatten() {
-        let field = |key: &str| package.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-        let (name, version) = (field("name"), field("version"));
-        if field("source").is_empty() {
-            continue;
-        }
-        let versions: Vec<&str> =
-            patched.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str()).collect();
-        if !versions.is_empty() {
-            return Err(crate::Error::new(format!(
-                "userspace/programs uses {name} {version} from crates.io, not the copy \
-                 the ports patch"
-            ))
-            .hint(format!(
-                "the ports patch {name} {}: run `cargo update --manifest-path {STD_MANIFEST} \
-                 -p {name}@{version} --precise {}`",
-                versions.join(" and "),
-                versions[0]
-            )));
-        }
+/// Checks that the programs of a build for Radix take each crate the ports
+/// patch from the port, not from crates.io: Cargo keeps a version
+/// Cargo.lock names that the port has no patch for. `programs` are the
+/// arguments that named them to `cargo build`, their packages and features.
+///
+/// Cargo says what they take, as Cargo.lock alone does not: it also names
+/// the crates that `dukovo` and its preview take on a developer's own
+/// computer, where winit makes the window, with a calloop of its own.
+fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain, programs: &[&str]) -> Result<()> {
+    let mut cmd = std_cargo(ctx, "tree", toolchain)?;
+    cmd.args(programs);
+    cmd.args(["-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}|{l}"]);
+    let output = process::output(ctx, &mut cmd)?;
+    let taken: Vec<TreeEntry> =
+        String::from_utf8_lossy(&output.stdout).lines().filter_map(parse_tree_line).collect();
+    if taken.is_empty() {
+        crate::bail!("`cargo tree` listed no crates for {}", programs.join(" "));
     }
-    Ok(())
+    let patched = port_patches(toolchain);
+    let Some((taken, versions)) = unpatched(&taken, &patched) else { return Ok(()) };
+    let (name, version) = (&taken.name, &taken.version);
+    Err(Error::new(format!(
+        "userspace/programs uses {name} {version} from crates.io, not the copy the ports patch"
+    ))
+    .hint(format!(
+        "the ports patch {name} {}: run `cargo update --manifest-path {STD_MANIFEST} -p \
+         {name}@{version} --precise {}`",
+        versions.join(" and "),
+        versions[0]
+    )))
+}
+
+/// The first of `taken` that comes from crates.io although `patched`, the
+/// names and versions of [`port_patches`], has its name, and the versions
+/// it has of it.
+fn unpatched<'a>(
+    taken: &'a [TreeEntry],
+    patched: &'a [(String, String)],
+) -> Option<(&'a TreeEntry, Vec<&'a str>)> {
+    taken.iter().filter(|entry| entry.source == Source::Registry).find_map(|entry| {
+        let versions: Vec<&str> =
+            patched.iter().filter(|(n, _)| *n == entry.name).map(|(_, v)| v.as_str()).collect();
+        (!versions.is_empty()).then_some((entry, versions))
+    })
 }
 
 /// Where the test image is installed.
@@ -1513,7 +1527,8 @@ fn build_std(
     let mut cmd = std_cargo(ctx, "build", toolchain)?;
     cmd.args(std_build_args(profile, lab));
     process::run(ctx, &mut cmd)?;
-    check_patched(ctx, toolchain)?;
+    // `cargo tree` knows no `--release`, which changes nothing it lists.
+    check_patched(ctx, toolchain, &std_build_args(Profile::Debug, lab))?;
     let built = ctx.target.join("programs").join(STD_TARGET_NAME).join(profile.dir());
     let mut files = Vec::new();
     for (path, package) in STD_ARCHIVE {
@@ -2038,6 +2053,32 @@ mod tests {
             ]
         );
         assert!(STD_ARCHIVE.contains(&("system/tests/posix/sqlite-test", "sqlite-test")));
+    }
+
+    /// What Cargo says a program for Radix takes, and one for the
+    /// developer's computer, whose window has a calloop of its own.
+    #[test]
+    fn a_crate_the_ports_patch_must_not_come_from_crates_io() {
+        let patched = [("calloop", "0.14.5"), ("nix", "0.30.1"), ("nix", "0.31.3")]
+            .map(|(name, version)| (name.to_string(), version.to_string()));
+        let read = |tree: &str| -> Vec<TreeEntry> {
+            let taken: Vec<TreeEntry> = tree.lines().filter_map(parse_tree_line).collect();
+            assert_eq!(taken.len(), tree.lines().count(), "{tree}");
+            taken
+        };
+        let radix = read(
+            "windowd v1.0.0 (/dukovo/userspace/programs/windowd)|Apache-2.0 OR MIT\n\
+             calloop v0.14.5 (/dukovo/userspace/programs/.radix-rust/crates/calloop-0.14.5)|MIT\n\
+             polling v3.11.0|Apache-2.0 OR MIT\n\
+             polling v3.11.0|Apache-2.0 OR MIT (*)",
+        );
+        assert_eq!(unpatched(&radix, &patched), None);
+        let computer = read("winit v0.30.13|Apache-2.0\ncalloop v0.13.0|MIT (*)");
+        let (taken, versions) = unpatched(&computer, &patched).unwrap();
+        assert_eq!((taken.name.as_str(), taken.version.as_str()), ("calloop", "0.13.0"));
+        assert_eq!(versions, ["0.14.5"]);
+        let nix = read("nix v0.29.0|MIT");
+        assert_eq!(unpatched(&nix, &patched).unwrap().1, ["0.30.1", "0.31.3"]);
     }
 
     #[test]

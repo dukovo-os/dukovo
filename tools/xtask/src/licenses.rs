@@ -979,23 +979,24 @@ fn through_link(path: &Path, rust: &Path) -> Option<PathBuf> {
 
 /// Where a crate came from, as `cargo tree` prints it.
 #[derive(Debug, PartialEq, Eq)]
-enum Source {
+pub(crate) enum Source {
     Path(PathBuf),
     Registry,
     Other(String),
 }
 
+/// A crate that `cargo tree` lists.
 #[derive(Debug, PartialEq, Eq)]
-struct TreeEntry {
-    name: String,
-    version: String,
-    source: Source,
-    license: String,
+pub(crate) struct TreeEntry {
+    pub name: String,
+    pub version: String,
+    pub source: Source,
+    pub license: String,
 }
 
 /// Parses `name vX.Y.Z (source)|license`, with an optional ` (*)` that
 /// marks a crate printed before.
-fn parse_tree_line(line: &str) -> Option<TreeEntry> {
+pub(crate) fn parse_tree_line(line: &str) -> Option<TreeEntry> {
     let (package, license) = line.split_once('|')?;
     // Some crates still write `MIT/Apache-2.0`, Cargo's old form.
     let license = license.trim().trim_end_matches("(*)").trim().replace('/', " OR ");
