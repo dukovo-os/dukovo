@@ -539,6 +539,14 @@ impl Computer {
         Ok(Handle { dev: at.dev, ino })
     }
 
+    /// Whether the folder `at` is `top`, or somewhere in it on the same drive.
+    fn is_in(&self, at: Handle, top: Handle) -> bool {
+        let inside = |names: &BTreeMap<String, u64>| {
+            names.values().any(|&ino| self.is_in(at, Handle { ino, ..top }))
+        };
+        at == top || self.folder(top).is_ok_and(inside)
+    }
+
     /// Every file and link, by path, with what it holds, and every folder
     /// with nothing: but for each Trash.
     pub fn tree(&self) -> BTreeMap<String, What> {
@@ -776,7 +784,8 @@ impl Files for Model {
                 return Err(error(libc::EXDEV));
             }
             computer.may_add(*to)?;
-            if computer.disk(at.dev)?.kind.fat {
+            // A folder has one name, on every drive.
+            if computer.disk(at.dev)?.kind.fat || computer.folder(at).is_ok() {
                 return Err(error(libc::EPERM));
             }
             if computer.find(*to, new)?.is_some() {
@@ -803,6 +812,10 @@ impl Files for Model {
             if folder != to {
                 // A folder's own `..` changes.
                 computer.may(at)?;
+            }
+            // Another may have moved the one into the other meanwhile.
+            if computer.is_in(*to, at) {
+                return Err(error(libc::EINVAL));
             }
             let disk = computer.disk(at.dev)?;
             if disk.kind.fat && Names::Windows.check(new).is_err() {

@@ -64,7 +64,7 @@ These have a new window of their own each time:
 With *atlas://by-size* beside them, folders open with the largest first, and
 with *atlas://bring-in* beside the folder of a phone, _/phones/NAME_, the window
 that brings in its photos opens.
-*atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following* and
+*atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following/*_N_ and
 *atlas://do/*... are for the desktop, which opens the chooser of files and what
 *docd*(8) has to ask the person by them.
 

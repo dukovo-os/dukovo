@@ -10,6 +10,8 @@
 //! from another file, and nothing asks for an administrator: where the
 //! person may not, the client hears so.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dukui::Progress;
@@ -118,6 +120,9 @@ pub struct Worker {
     pub desk: Desk,
     /// The docd that does it.
     pub docd: Docd,
+    /// Gets the number of docd's job once the work takes a while, before its
+    /// progress is told.
+    pub job: Arc<AtomicU64>,
     /// What the client is called, unless it is none.
     pub client: Option<String>,
     /// The words for the places.
@@ -308,7 +313,10 @@ impl Worker {
         let (mut job, mut stops) = (None, false);
         loop {
             match steps.wait(LOOK) {
-                Some(Step::Job(number)) => job = Some(number),
+                Some(Step::Job(number)) => {
+                    self.job.store(number, Ordering::Relaxed);
+                    job = Some(number);
+                }
                 Some(Step::Ended(end)) => {
                     // The client was told what was left out: nobody needs a
                     // row that says it.

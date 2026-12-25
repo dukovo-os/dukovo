@@ -23,6 +23,7 @@ mod tests;
 mod work;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dukui::prelude::*;
@@ -134,9 +135,10 @@ pub enum FilesCommand {
         /// The name of the ZIP file.
         name: String,
     },
-    /// The work of this call takes a while.
+    /// The work of this call takes a while, as docd's job with the number
+    /// that comes second.
     #[command(internal)]
-    GoesOn(u32),
+    GoesOn(u32, u64),
     /// The work of this call is over.
     #[command(internal)]
     Done(u32, Result<ClientDone, Text>),
@@ -227,8 +229,10 @@ impl Files {
             Origin::Client(client) => Some(line_of(client.name())),
             _ => None,
         };
+        let job = Arc::new(AtomicU64::new(0));
         let worker = Worker {
             desk: self.desk(),
+            job: job.clone(),
             docd: common.docd().clone(),
             client,
             places: common.places().clone(),
@@ -239,7 +243,7 @@ impl Files {
             move |progress| worker.do_it(&errand, &progress),
             move |done| FilesCommand::Done(number, done),
         )
-        .on_progress(move |_| FilesCommand::GoesOn(number))
+        .on_progress(move |_| FilesCommand::GoesOn(number, job.load(Ordering::Relaxed)))
         .on_end(move |_| FilesCommand::Done(number, Err(t!("atlas-client-fails"))));
     }
 }
@@ -411,11 +415,11 @@ impl Model for Files {
                 let rules = files.first().map_or(Rules::Any, |&first| self.rules(first));
                 self.begin(Errand::Compress { files, name }, rules, cx);
             }
-            FilesCommand::GoesOn(number) => {
+            FilesCommand::GoesOn(number, job) => {
                 // The person sees the work as their own, and can stop it.
                 if let Some(shown @ false) = self.under_way.get_mut(&number) {
                     *shown = true;
-                    cx.open_window(WorkWindow::window(self.common.clone()));
+                    cx.open_window(WorkWindow::window(self.common.clone(), job));
                 }
             }
             FilesCommand::Done(number, done) => {

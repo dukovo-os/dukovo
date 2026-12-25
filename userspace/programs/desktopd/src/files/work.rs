@@ -89,6 +89,12 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// The jobs there are.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
     /// Takes in what docd said, and gives what notifyd is asked for it.
     /// `in_front` is whether a window of Atlas is, which says it all by
     /// itself.

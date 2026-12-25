@@ -418,9 +418,9 @@ mod two_folders {
         let mut app = atlas(&home, "documents/letters");
         app.expect(Role::Row, "anna.txt");
         for (width, shown) in [
-            // One of two folders side by side.
-            (480, &["Changed", "Size"][..]),
-            // The largest text on a small screen.
+            // A small screen.
+            (640, &["Changed", "Size"][..]),
+            // The same with the largest text.
             (360, &[]),
             (1280, &["Changed", "Kind", "Size"]),
         ] {

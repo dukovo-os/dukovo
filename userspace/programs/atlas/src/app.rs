@@ -15,7 +15,7 @@
 //!
 //! `atlas://search?WORDS` opens the search for what was typed in the Super
 //! menu. Four more links are for the desktop, which has work done on files
-//! too: the work in a window that closes with it (`atlas://following`), the
+//! too: the work in a window that closes with it (`atlas://following/JOB`), the
 //! questions about names that are taken (`atlas://names/JOB-COUNT`) and for
 //! the password of an archive (`atlas://password/JOB`), and a line of a menu
 //! ([`asked`]).
@@ -77,7 +77,10 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
             let common = Shared::<Common>::of_app();
             match own(link)? {
                 "work" => Some(WorkWindow::by_hand(common)),
-                "following" => Some(WorkWindow::window(common)),
+                "following" => {
+                    let job = link.path().trim_start_matches('/').parse().ok()?;
+                    Some(WorkWindow::window(common, job))
+                }
                 _ => None,
             }
         })

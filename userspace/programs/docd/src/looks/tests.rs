@@ -236,7 +236,8 @@ fn play_phones(socket: &Path) {
                 continue;
             }
             let small = beside(b"small").unwrap();
-            let line = serde_json::to_vec(&Say::Small(5)).unwrap();
+            let mut line = Vec::new();
+            lines::write(&mut line, &Say::Small(5)).unwrap();
             wire::send(&stream, &line, &[small.as_fd()]).unwrap();
         }
     });

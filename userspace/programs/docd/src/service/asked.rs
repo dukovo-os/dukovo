@@ -97,6 +97,10 @@ impl Service {
                 let rows = self.jobs.iter().filter(|job| job.shown).map(Job::row).collect();
                 let size = |row: &Row| serde_json::to_vec(row).map_or(0, |line| line.len());
                 self.answer_rows(conn, id, rows, size, Answer::Jobs);
+                // Who opened something for a job that was over by now learns it.
+                if let Some(job) = self.gone {
+                    self.answer(conn, id, Answer::NoRow(job));
+                }
             }
             Ask::Clashes { job } => {
                 let job = self.jobs.get(job).filter(|job| job.halted == Some(Halted::Clashes));

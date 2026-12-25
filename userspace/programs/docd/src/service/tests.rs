@@ -167,7 +167,8 @@ impl World {
         self.asks(TWO, 998, Ask::Jobs);
         self.asks(TWO, 998, Ask::Close);
         let answers = self.answers(TWO, 998);
-        let [Answer::Jobs(Group { rows, more: false })] = &answers[..] else {
+        // One that is off the list may be told of after it.
+        let [Answer::Jobs(Group { rows, more: false }), ..] = &answers[..] else {
             panic!("{answers:?}")
         };
         rows.clone()
@@ -286,6 +287,13 @@ fn work_that_takes_longer_shows_and_goes_when_it_is_done() {
         "{rows:?}"
     );
     assert_eq!(world.rows(), []);
+    // Who asks from now on learns that it was there.
+    world.asks(TWO, 2, Ask::Jobs);
+    let rows = world.answers(TWO, 2);
+    assert!(
+        matches!(&rows[..], [Answer::Jobs(group), Answer::NoRow(1)] if group.rows.is_empty()),
+        "{rows:?}"
+    );
 }
 
 #[test]

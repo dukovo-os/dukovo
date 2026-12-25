@@ -66,7 +66,9 @@ pub enum Ask {
     Say(Say),
     /// Every job there is, and each change to one from then on: first an
     /// [`Answer::Jobs`] in groups, then an [`Answer::Row`] or
-    /// [`Answer::NoRow`] at a time, about ten a second for one job.
+    /// [`Answer::NoRow`] at a time, about ten a second for one job. The
+    /// newest one that is off the list already is told of as well, right
+    /// after the groups.
     Jobs,
     /// The names that were taken in a job, answered with
     /// [`Answer::Clashes`] groups.

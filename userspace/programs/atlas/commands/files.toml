@@ -55,8 +55,7 @@ args = [{ name = "files", type = "list", of = "file-id", description = "Their nu
 returns = "client-done"
 
 [internal.goes-on]
-args = [{ name = "value", type = "u32" }]
-value = "value"
+args = [{ name = "0", type = "u32" }, { name = "1", type = "u64" }]
 
 [internal.done]
 args = [{ name = "0", type = "u32" }, { name = "1", type = "result", of = "client-done" }]

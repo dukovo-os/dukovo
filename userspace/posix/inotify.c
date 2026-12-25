@@ -176,6 +176,27 @@ static void entries_of_a_directory(void) {
 	CHECK(n == 2);
 	EVENT(evs, n, 0, wd, IN_OPEN | IN_ISDIR, "d");
 	EVENT(evs, n, 1, wd, IN_CLOSE_NOWRITE | IN_ISDIR, "d");
+	// Its rights and times are told by its name, set by that or by a
+	// descriptor of it, and equal events in a row are one.
+	fd = open(in_dir("d"), O_RDONLY | O_DIRECTORY);
+	CHECK(fd >= 0);
+	CHECK(chmod(in_dir("d"), 0700) == 0);
+	n = drain(ifd, evs, 16);
+	CHECK(n == 2);
+	EVENT(evs, n, 1, wd, IN_ATTRIB | IN_ISDIR, "d");
+	CHECK(fchmod(fd, 0755) == 0);
+	n = drain(ifd, evs, 16);
+	CHECK(n == 1);
+	EVENT(evs, n, 0, wd, IN_ATTRIB | IN_ISDIR, "d");
+	struct timespec then[2] = {{1000, 0}, {2000, 0}};
+	CHECK(futimens(fd, then) == 0);
+	n = drain(ifd, evs, 16);
+	CHECK(n == 1);
+	EVENT(evs, n, 0, wd, IN_ATTRIB | IN_ISDIR, "d");
+	close(fd);
+	n = drain(ifd, evs, 16);
+	CHECK(n == 1);
+	EVENT(evs, n, 0, wd, IN_CLOSE_NOWRITE | IN_ISDIR, "d");
 	CHECK(rmdir(in_dir("d")) == 0);
 	n = drain(ifd, evs, 16);
 	CHECK(n == 1);
