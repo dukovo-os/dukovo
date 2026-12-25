@@ -4,11 +4,10 @@
 //! The text of every file a new project has.
 //!
 //! The text of a template is in `templates/`, with `{id}`, `{title}` and the
-//! like where the project's own words go, but for the app's code, which is
-//! the app `org.example.counter`, Counter, and is built as it stands for the
-//! developer site. That of a sample is in `userspace/programs/sdk/samples/`,
-//! a project that builds by itself. Both are built into the command, so it
-//! needs nothing from the disk to write them. `dukui new`, the tree's own tool, reads the app's templates from
+//! like where the project's own words go, and that of a sample is in
+//! `userspace/programs/sdk/samples/`, a project that builds by itself. Both
+//! are built into the command, so it needs nothing from the disk to write
+//! them. `dukui new`, the tree's own tool, reads the app's templates from
 //! here too.
 //!
 //! The list of the samples' files is written by hand; a test holds it to
@@ -24,9 +23,9 @@ use crate::cli::nearest;
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 const APP_CARGO: &str = include_str!("../../templates/app/Cargo.toml.in");
-const APP_MAIN: &str = include_str!("../../templates/app/src/main.rs");
-const APP_WORDS: &str = include_str!("../../templates/app/i18n/en-US/main.ftl");
-const APP_COMMANDS: &str = include_str!("../../templates/app/commands/counter.toml");
+const APP_MAIN: &str = include_str!("../../templates/app/main.rs.in");
+const APP_WORDS: &str = include_str!("../../templates/app/main.ftl.in");
+const APP_COMMANDS: &str = include_str!("../../templates/app/counter.toml");
 const COMMAND_CARGO: &str = include_str!("../../templates/command/Cargo.toml.in");
 const COMMAND_MAIN: &str = include_str!("../../templates/command/main.rs.in");
 const WALLPAPER: &str = include_str!("../../templates/files/wallpaper.svg");
@@ -312,11 +311,8 @@ fn app(words: &Words) -> Vec<(String, String)> {
         ("README.md", readme(&title, "An app with a window: a counter.", PROGRAM_COMMANDS)),
         ("bundle.toml", bundle(Kind::App, words)),
         ("commands/counter.toml", APP_COMMANDS.to_string()),
-        (
-            "i18n/en-US/main.ftl",
-            APP_WORDS.replace("app-name = Counter", &format!("app-name = {title}")),
-        ),
-        ("src/main.rs", APP_MAIN.replace("org.example.counter", &words.id)),
+        ("i18n/en-US/main.ftl", fill(APP_WORDS, &[("title", &title)])),
+        ("src/main.rs", fill(APP_MAIN, &[("id", &words.id)])),
     ]
     .map(|(path, text)| (path.to_string(), text))
     .into()
@@ -410,8 +406,7 @@ pub fn bundle(kind: Kind, words: &Words) -> String {
     )
 }
 
-/// The two files that have GitHub test a project of `kind`, publish it at a
-/// tag and renew its feed.
+/// The two files that have GitHub test a project of `kind`.
 pub fn github(kind: Kind) -> [(String, String); 2] {
     let run = if kind.has_program() {
         "dukovo check && dukovo test && dukovo pack"
@@ -430,10 +425,7 @@ pub fn github(kind: Kind) -> [(String, String); 2] {
         })
         .collect();
     [
-        (
-            ".github/workflows/dukovo.yml".to_string(),
-            fill(WORKFLOW, &[("run", run), ("release", RELEASE)]),
-        ),
+        (".github/workflows/dukovo.yml".to_string(), fill(WORKFLOW, &[("run", run)])),
         (
             ".github/dependabot.yml".to_string(),
             fill(DEPENDABOT, &[("updates", &updates.join("\n"))]),
@@ -446,7 +438,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::key::KEY_VARIABLE;
     use crate::project::tests::listing;
 
     fn words(name: &str) -> Words {
@@ -490,7 +481,7 @@ mod tests {
                 !path.split('/').any(|part| part == "target" || part == ".tests")
                     && !path.ends_with("Cargo.lock")
                     && !path.ends_with('/')
-                    && path != ".gitattributes"
+                    && ![".gitattributes", "rustfmt.toml"].contains(&path.as_str())
             })
             .collect();
         let mut listed: Vec<String> = SAMPLES
@@ -656,39 +647,19 @@ mod tests {
     }
 
     #[test]
-    fn the_github_workflow_tests_publishes_and_renews() {
+    fn the_github_workflow_tests_checks_and_packs() {
         let [(workflow, run), (dependabot, updates)] = github(Kind::App);
         assert_eq!(workflow, ".github/workflows/dukovo.yml");
+        assert!(run.contains("uses: dukovo-os/setup-dukovo@v1"), "{run}");
         // An action of others is one commit, which a moved tag does not
         // replace, with its release beside it for the person and Dependabot.
-        let used = run.lines().filter_map(|line| line.split_once("uses: "));
-        for (_, action) in used.filter(|(_, action)| !action.starts_with("dukovo-os/")) {
-            let (_, pin) = action.split_once('@').unwrap();
-            let (commit, release) = pin.split_once(" # v").unwrap();
-            let is_commit = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
-            assert!(is_commit && !release.is_empty(), "{action}");
-        }
-        let (before, jobs) = run.split_once("\njobs:\n").unwrap();
-        assert!(before.contains("permissions:\n  contents: read\n"), "{before}");
-        let (test, others) = jobs.split_once("\n  publish:\n").unwrap();
-        let (publish, renew) = others.split_once("\n  renew:\n").unwrap();
-        // The Action of this release, whose tag nobody can move, and which
-        // brings this very `dukovo`.
-        assert_eq!(run.matches(&format!("dukovo-os/setup-dukovo@v{RELEASE}\n")).count(), 3);
-        assert_eq!(run.matches(&format!("setup-dukovo/report@v{RELEASE}\n")).count(), 1);
-        // What another job left is in no package that is published.
-        assert!(test.contains("cache: ${{ github.ref_type != 'tag' }}\n"), "{test}");
-        assert!(test.contains("run: dukovo check && dukovo test && dukovo pack\n"), "{test}");
-        // The job that runs the app's code gets no secret, and those that
-        // have the key run none of it.
-        assert!(!test.contains("secrets."), "{test}");
-        for (job, line) in [(publish, "publish --built "), (renew, "publish --renew\n")] {
-            assert!(job.contains(&format!("run: dukovo {line}")), "{job}");
-            assert!(job.contains(&format!("{KEY_VARIABLE}: ${{{{ secrets.{KEY_VARIABLE} }}}}")));
-            assert!(job.contains("release"), "{job}");
-            assert_eq!(job.matches("run: dukovo ").count(), 1, "{job}");
-            assert!(job.contains("cache: false"), "{job}");
-        }
+        let checkout = run.lines().find(|line| line.contains("actions/checkout@")).unwrap();
+        let (_, pin) = checkout.split_once('@').unwrap();
+        let (commit, release) = pin.split_once(" # v").unwrap();
+        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "{checkout}");
+        assert!(!release.is_empty(), "{checkout}");
+        assert!(run.contains("run: dukovo check && dukovo test && dukovo pack\n"), "{run}");
+        assert!(!run.contains("publish"));
         assert_eq!(dependabot, ".github/dependabot.yml");
         assert!(updates.contains("package-ecosystem: cargo"), "{updates}");
         let [(_, run), (_, updates)] = github(Kind::Files);

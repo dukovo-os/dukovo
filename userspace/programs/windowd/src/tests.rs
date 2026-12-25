@@ -116,6 +116,9 @@ const PERSON: u32 = 1000;
 /// How long a program waits for the desktop before a test fails.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// The most that passes on the tests' clock in a turn of windowd's loop.
+const TURN_NS: u64 = 2_000_000;
+
 /// What a test asks a program to do, in the program's thread.
 type Job = Box<dyn FnOnce(&mut Client) + Send>;
 
@@ -206,7 +209,9 @@ impl World {
 
     /// One turn of windowd's loop: the programs that wrote are heard,
     /// the layer's events are, the frames that are due are drawn, and
-    /// two milliseconds pass.
+    /// [`TURN_NS`] passes, or less if something is due before, which
+    /// windowd wakes for: a frame that draws quickly is due less than that
+    /// before the last moment for it, and would miss its beat.
     fn turn(&mut self) {
         let wrote: Vec<usize> = {
             let waited_on = self.desktop.waited_on();
@@ -222,7 +227,9 @@ impl World {
         if self.desktop.due(now).is_some_and(|due| due <= now) {
             self.desktop.draw(now).unwrap();
         }
-        self.kernel.borrow_mut().pass(2_000_000);
+        let left = self.desktop.due(now).and_then(|due| due.checked_sub(now));
+        let passes = left.filter(|left| *left > 0).unwrap_or(TURN_NS).min(TURN_NS);
+        self.kernel.borrow_mut().pass(passes);
         self.hear_layer();
     }
 

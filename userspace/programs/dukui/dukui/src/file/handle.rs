@@ -26,7 +26,7 @@ use super::system::{read_at, write_all_at};
 /// The most one job reads or writes.
 const PART: usize = 256 << 10;
 
-/// Says what a file is opened for.
+/// What a file is opened for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// To read it.
@@ -45,8 +45,8 @@ enum Busy {
     Measuring(Job<io::Result<u64>>, i64),
 }
 
-/// Holds a file open for reading, writing or appending, which reads and
-/// writes through tokio's [`AsyncRead`], [`AsyncSeek`] and [`AsyncWrite`]. Its
+/// A file open for reading, writing or appending, which reads and writes
+/// through tokio's [`AsyncRead`], [`AsyncSeek`] and [`AsyncWrite`]. Its
 /// errors are `io::Error`s that hold a [`FileError`].
 pub struct FileHandle {
     file: Arc<File>,

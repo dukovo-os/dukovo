@@ -25,8 +25,8 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// Marks what the painter can fill, stroke or clip to: a [`Rect`], a [`RoundedRect`], a [`Circle`],
-/// a [`Line`] or a [`Path`].
+/// Something the painter can fill, stroke or clip to: a [`Rect`], a
+/// [`RoundedRect`], a [`Circle`], a [`Line`] or a [`Path`].
 pub trait Shape: sealed::Sealed {
     /// The shape's outline as a path.
     fn to_path(&self) -> Path;
@@ -59,7 +59,7 @@ static QUARTERS: LazyLock<[Vec<PathElement>; 4]> = LazyLock::new(|| {
     })
 });
 
-/// Describes a rectangle with rounded corners.
+/// A rectangle with rounded corners.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
     rect: Rect,
@@ -82,7 +82,7 @@ impl RoundedRect {
     }
 }
 
-/// Describes a circle.
+/// A circle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Circle {
     center: Point,
@@ -97,7 +97,7 @@ impl Circle {
     }
 }
 
-/// Describes a straight line between two points. It has no inside, so it is stroked, never filled.
+/// A straight line between two points. It has no inside, so it is stroked, never filled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
     from: Point,
@@ -112,7 +112,7 @@ impl Line {
     }
 }
 
-/// Holds lines and curves, in subpaths that each start at a `move_to`.
+/// Lines and curves, in subpaths that each start at a `move_to`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Path {
     elements: Vec<PathElement>,

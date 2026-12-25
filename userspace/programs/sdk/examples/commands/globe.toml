@@ -1,6 +1,0 @@
-format = 1
-prefix = "globe"
-
-[internal.turn]
-args = [{ name = "value", type = "native" }]
-value = "value"

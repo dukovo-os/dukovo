@@ -98,6 +98,16 @@ impl ScreensSet {
         entry(monitor).under(entry(name))
     }
 
+    /// These with nothing set of `screens`, each a name with its monitor's
+    /// maker and model: none has an entry, and no layout is for some of them
+    /// alone.
+    pub fn without(&self, screens: &[(&str, &str)]) -> ScreensSet {
+        let mut set = self.clone();
+        set.screens.retain(|key, _| !names(screens, key));
+        set.layouts.retain(|layout| !layout.keys().all(|key| names(screens, key)));
+        set
+    }
+
     /// Lays `value`, a file's `screens`, over these.
     pub(super) fn lay_screens(&mut self, reading: &mut Reading<'_>, value: &Value) {
         let Some(entries) = reading.object("screens", value) else { return };
@@ -125,6 +135,12 @@ impl ScreensSet {
             lay_layout(&mut self.layouts, places);
         }
     }
+}
+
+/// Whether the key of an entry of `screens`, or of a layout's, is for one of
+/// `screens`: its name, or its monitor's maker and model.
+pub(super) fn names(screens: &[(&str, &str)], key: &str) -> bool {
+    screens.iter().any(|&(name, monitor)| key == name || key == monitor)
 }
 
 /// The places the layout `value` has, if it is one: an object whose

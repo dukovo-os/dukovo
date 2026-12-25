@@ -12,7 +12,7 @@
 use dukui_render::geometry::{Circle, Path, Point, Rect, RoundedRect, Shape};
 use dukui_tokens::Resolved;
 
-/// Names a corner token (`corner.*` in the theme file).
+/// A corner token (`corner.*` in the theme file).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Corner {
     /// A field's corner.
@@ -41,7 +41,7 @@ impl Corner {
     }
 }
 
-/// Names the outline that `.clip(..)` cuts an element and everything in it to.
+/// The outline `.clip(..)` cuts an element and everything in it to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Outline {
     /// The element's bounds as they are.
@@ -93,7 +93,7 @@ impl Outline {
     }
 }
 
-/// Names the border that `.border(..)` draws around an element, from the tokens.
+/// The border `.border(..)` draws around an element, from the tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Border {
     /// The border of grounds (`border`).
@@ -115,7 +115,7 @@ impl Border {
     }
 }
 
-/// Names the height that `.shadow(..)` draws an element at, as the theme's shadow.
+/// The height `.shadow(..)` draws an element at, as the theme's shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Elevation {
     /// Raised a little above its ground: a card.
@@ -136,13 +136,13 @@ impl Elevation {
     }
 }
 
-/// Says how large the standard controls below `.control_size(..)` are drawn, from the theme's
-/// sizes.
+/// How large the standard controls below `.control_size(..)` are drawn,
+/// from the theme's sizes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ControlSize {
     /// Smaller, for an inspector or a dense toolbar.
     Small,
-    /// The usual size.
+    /// The spec's size.
     #[default]
     Regular,
     /// Larger.

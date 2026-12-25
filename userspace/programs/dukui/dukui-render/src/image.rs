@@ -39,7 +39,7 @@ pub use decode::{Format, Header, Limits, probe};
 pub use encode::{ImageKind, PixelFormat};
 pub use frames::{Frame, Frames, Plays};
 
-/// Says how a picture's color channels relate to its alpha.
+/// How a picture's color channels relate to its alpha.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Alpha {
     /// Each color channel is the color's own, whatever the alpha.
@@ -48,7 +48,7 @@ pub enum Alpha {
     Premultiplied,
 }
 
-/// Says how a picture's pixels encode color.
+/// The color encoding of a picture's pixels.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Profile {
@@ -71,7 +71,7 @@ pub enum Profile {
     },
 }
 
-/// Says why pixels do not make a picture.
+/// Why pixels do not make a picture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ImageError {
@@ -112,7 +112,7 @@ impl fmt::Display for ImageError {
 
 impl Error for ImageError {}
 
-/// Holds a decoded picture. Cloning shares the pixels and the converted copy.
+/// A decoded picture. Cloning shares the pixels and the converted copy.
 ///
 /// ```
 /// use dukui_render::image::{Alpha, Image};

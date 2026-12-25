@@ -11,7 +11,8 @@ use crate::key::ElementKey;
 use crate::subscription::stream::Flowed;
 use crate::text::{Reason, Text};
 
-/// Drives the app's streams of one key ([`TestApp::stream`]).
+/// What the test does with the app's streams of one key
+/// ([`TestApp::stream`]).
 pub struct TestStream<'a> {
     app: &'a mut TestApp,
     key: ElementKey,

@@ -11,6 +11,7 @@ use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use notifications::Change;
+use settings_file::before::{self, Kept};
 
 use crate::key::Key;
 use crate::last::{Last, Remember};
@@ -20,10 +21,11 @@ use crate::rows::{Owns, Row};
 use crate::search::{Found, found};
 use crate::store::{Store, StoreCommand};
 
-/// The window's size as it opens, and the least it is made: low enough in
-/// the largest text for a screen of 600 points, since each page scrolls.
-const SIZE: (f64, f64) = (1026.0, 648.0);
-const LEAST: (f64, f64) = (640.0, 320.0);
+/// The window's size as it opens, high enough that the tree of the pages
+/// has every group open, and the least it is made: low enough in the
+/// largest text for a screen of 600 points, since each page scrolls.
+const SIZE: (f64, f64) = (1026.0, 674.0);
+const LEAST: (f64, f64) = (560.0, 320.0);
 
 /// The width below which the tree is behind a button.
 const NARROW: f64 = 860.0;
@@ -83,7 +85,7 @@ pub enum WindowCommand {
     AppsToo(bool),
     /// What another program keeps was put back, with what undoes that, or
     /// why it was not.
-    Elsewhere(Result<Vec<Change>, Text>),
+    Elsewhere((Vec<Change>, Option<Text>)),
     /// A change of another program's was undone, or why it was not.
     Undone(Result<(), Text>),
     /// Puts the page back, after it asked.
@@ -218,6 +220,8 @@ pub struct Frame {
     asks: Option<bool>,
     /// What undoes the last putting back of what another program keeps.
     undoes: Vec<Change>,
+    /// Why another program did not put back all of what it keeps.
+    refused: Option<Text>,
     /// How many resets the reader was told of.
     said: u64,
     owns: Owns,
@@ -242,6 +246,49 @@ impl Layout for Beside {
             children.place(0, bounds.origin, sizes[0]);
         }
         children.place(1, Point::new(bounds.left() + tree, bounds.top()), sizes[1]);
+    }
+}
+
+/// The steps of the path in one line. In too little room the first are left
+/// out, so that the page's own name, the last, is always there.
+struct Trail;
+
+/// The room between two steps of the path.
+const STEPS_APART: f64 = 9.0;
+
+impl Layout for Trail {
+    fn size(&self, room: Constraints, children: &mut Children<'_>) -> Size {
+        let loose = Constraints::loose(Size::new(f64::INFINITY, f64::INFINITY));
+        let (mut wide, mut high) = (0.0, 0.0_f64);
+        for child in 0..children.len() {
+            let size = children.measure(child, loose);
+            wide += size.width + if child > 0 { STEPS_APART } else { 0.0 };
+            high = high.max(size.height);
+        }
+        room.fit(Size::new(wide, high))
+    }
+
+    fn place(&self, bounds: Rect, children: &mut Children<'_>) {
+        let loose = Constraints::loose(Size::new(f64::INFINITY, f64::INFINITY));
+        let sizes: Vec<Size> =
+            (0..children.len()).map(|child| children.measure(child, loose)).collect();
+        let Some(mut first) = sizes.len().checked_sub(1) else { return };
+        let mut wide = sizes[first].width;
+        while first > 0 && wide + STEPS_APART + sizes[first - 1].width <= bounds.width() {
+            first -= 1;
+            wide += STEPS_APART + sizes[first].width;
+        }
+        let mut left = bounds.left();
+        for (child, size) in sizes.iter().enumerate().skip(first) {
+            let mut size = *size;
+            if size.width > bounds.width() {
+                size.width = bounds.width();
+                children.measure(child, Constraints::tight(size));
+            }
+            let top = bounds.top() + (bounds.height() - size.height) / 2.0;
+            children.place(child, Point::new(left, top), size);
+            left += size.width + STEPS_APART;
+        }
     }
 }
 
@@ -273,6 +320,7 @@ impl Frame {
             tree: false,
             asks: None,
             undoes: Vec::new(),
+            refused: None,
             said: 0,
             owns,
         };
@@ -292,6 +340,7 @@ impl Frame {
         let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
         self.page = page;
         self.undoes.clear();
+        self.refused = None;
         cx.send(&self.store, StoreCommand::Settle);
         cx.send(&self.last, Remember::WentTo(id));
     }
@@ -337,38 +386,36 @@ impl Frame {
 
     /// `command`, with the theme that high contrast takes the place of
     /// remembered, and given back when its box is taken off.
-    fn keeping_theme(&self, command: StoreCommand, cx: &mut Cx<Frame>) -> StoreCommand {
+    fn keeping_theme(&self, command: StoreCommand) -> StoreCommand {
         let theme = Key::Windows("look.theme");
-        let contrast = "high-contrast";
-        let takes = match &command {
-            StoreCommand::Set(changes) => changes.key == theme && changes.value == contrast,
-            StoreCommand::Tick(changes, _, ticked) => changes.key == theme && *ticked,
-            _ => false,
+        let store = self.store.get();
+        let now = store.value(theme);
+        let now = now.as_str().unwrap_or_default();
+        let (command, to) = match command {
+            StoreCommand::Set(changes) if changes.key == theme => {
+                let to = changes.value.as_str().unwrap_or_default().to_owned();
+                (StoreCommand::Set(changes), to)
+            }
+            StoreCommand::Tick(changes, [on, off], ticked) if changes.key == theme => {
+                let before =
+                    if now == Kept::Theme.away() { Kept::Theme.back(store.home()) } else { off };
+                let to = if ticked { on } else { before };
+                (StoreCommand::Tick(changes, [on, before], ticked), to.to_owned())
+            }
+            other => return other,
         };
-        if takes {
-            let now = self.store.get().value(theme);
-            if let Some(now) = now.as_str().filter(|now| *now != contrast) {
-                cx.send(&self.last, Remember::Replaced(now.to_owned()));
-            }
+        if !store.is_fixed(theme)
+            && let Err(why) = before::changed(store.home(), Kept::Theme, now, &to)
+        {
+            eprintln!("settings: the theme before high contrast is not kept: {why}");
         }
-        match command {
-            StoreCommand::Tick(changes, [on, off], false) if changes.key == theme => {
-                // Dark where none is known, as the box has it.
-                let before = match self.last.get().theme_before.as_str() {
-                    "light" => "light",
-                    "by-time" => "by-time",
-                    _ => off,
-                };
-                StoreCommand::Tick(changes, [on, before], false)
-            }
-            other => other,
-        }
+        command
     }
 
     /// Puts the page back. With `pins` also what the person made
     /// themselves.
     fn put_back(&mut self, pins: bool, cx: &mut Cx<Frame>) {
-        self.asks = None;
+        (self.asks, self.refused) = (None, None);
         let page = self.page;
         let store = self.store.get();
         let stays = |key: Key| {
@@ -447,7 +494,8 @@ impl Frame {
         let step = |step| row![Step, text(step).single_line()].spacing(8.0).align(Align::Center);
         let steps = steps.into_iter().enumerate();
         let steps = steps.filter_map(|(at, its)| Some(step(its?).key(at)));
-        let path = row![decorative("preferences-system"), wrap(steps).spacing(9.0)]
+        let steps = layout(Trail, steps.collect::<Vec<_>>()).width(Length::Fill);
+        let path = row![decorative("preferences-system"), steps]
             .spacing(8.0)
             .align(Align::Center)
             .padding(Space::Tight)
@@ -485,7 +533,7 @@ impl Frame {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
-        col![trouble, page, Self::foot(&store, !self.page.keys().is_empty())].spacing(0.0)
+        col![trouble, page, self.foot(&store, !self.page.keys().is_empty())].spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
@@ -499,12 +547,15 @@ impl Frame {
     }
 
     /// The line at the foot of every page.
-    fn foot(store: &Store, put_back: bool) -> Element<WindowCommand> {
-        let (said, command, name) = if store.was_reset() {
+    fn foot(&self, store: &Store, put_back: bool) -> Element<WindowCommand> {
+        let (mut said, command, name) = if store.was_reset() {
             (t!("put-back"), WindowCommand::Store(StoreCommand::Undo), t!("undo"))
         } else {
             (t!("shows-at-once"), WindowCommand::PutBack, t!("put-page-back"))
         };
+        if let Some(why) = &self.refused {
+            said = t!("not-changed", why = why.clone());
+        }
         // A page without settings of its own has nothing to put back.
         let link = (put_back || store.was_reset())
             .then(|| press(Face::Link, name, command).into_element().key("link"));
@@ -579,9 +630,10 @@ impl Component for Frame {
         match command {
             WindowCommand::Store(command) => {
                 if command == StoreCommand::Undo {
+                    self.refused = None;
                     self.undo_elsewhere(cx);
                 }
-                let command = self.keeping_theme(command, cx);
+                let command = self.keeping_theme(command);
                 cx.send(&self.store, command);
             }
             WindowCommand::Go(id) => self.go(id, cx),
@@ -627,10 +679,13 @@ impl Component for Frame {
             }
             WindowCommand::PutBack => self.asks = Some(false),
             WindowCommand::PinsToo(too) | WindowCommand::AppsToo(too) => self.asks = Some(too),
-            WindowCommand::Elsewhere(done) => match done {
-                Ok(undoes) => self.undoes = undoes,
-                Err(why) => cx.announce(t!("not-changed", why = why)),
-            },
+            WindowCommand::Elsewhere((undoes, refused)) => {
+                self.undoes = undoes;
+                if let Some(why) = &refused {
+                    cx.announce(t!("not-changed", why = why.clone()));
+                }
+                self.refused = refused;
+            }
             WindowCommand::Undone(done) => {
                 if let Err(why) = done {
                     cx.announce(t!("not-changed", why = why));

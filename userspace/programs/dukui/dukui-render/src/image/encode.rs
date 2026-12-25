@@ -17,8 +17,7 @@ use std::vec::Vec;
 use super::scale::Pixels;
 use super::{Alpha, Image, ImageError, Profile, straighten};
 
-/// Says how the bytes of the pixels given to [`Image::from_pixels`] are laid
-/// out.
+/// How the bytes of the pixels given to [`Image::from_pixels`] are laid out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum PixelFormat {
@@ -28,7 +27,7 @@ pub enum PixelFormat {
     Rgb8,
 }
 
-/// Names a file format that [`Image::encode`] writes.
+/// A file format [`Image::encode`] writes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ImageKind {

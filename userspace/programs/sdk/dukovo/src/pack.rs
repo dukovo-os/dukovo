@@ -23,8 +23,7 @@ use app_build::cargo::{Cargo, Profile};
 use app_build::project::Project;
 use app_build::stage::{self, Stage};
 use app_build::{Context, Error, Result};
-use dkv::minisign::{PublicKey, SecretKey};
-use dkv::rollover;
+use dkv::minisign::SecretKey;
 use serde_json::{Value, json};
 
 use crate::Env;
@@ -32,8 +31,6 @@ use crate::check::{self, Weight};
 use crate::cli::{Command, Given, Group, flag};
 use crate::outside;
 use crate::packages::{self, Part};
-use crate::publish::page;
-use crate::report;
 use crate::say::{Tone, size_in_words};
 use crate::times;
 use crate::{key, work};
@@ -43,8 +40,9 @@ use crate::{key, work};
 ///
 /// It is not one that every bundle can be signed at. An install holds a
 /// bundle whose key took over from another to the times in its links
-/// (`dkv::rollover`), and refuses one signed before the last of them, so
-/// such a bundle is signed at the time of its last link ([`signing_time`]).
+/// (`dkv::rollover`), and refuses one signed before the last of them. No
+/// `rollover` file is written here; what writes one signs with the time it
+/// is, or with a `SOURCE_DATE_EPOCH` after its links.
 const EPOCH: u64 = 315_532_800;
 
 /// Where the system's icons are in the SDK's package for Rust, folder by
@@ -108,9 +106,7 @@ pub struct Staged {
     /// The program that was built, with the lines of its code; none for a
     /// bundle of files.
     pub program: Option<PathBuf>,
-    /// How many previews the check showed, for an app that is packed.
-    pub previews: usize,
-    /// How long they take to open.
+    /// How long the previews take to open, for an app that is packed.
     pub openings: check::Openings,
 }
 
@@ -145,7 +141,7 @@ pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
         } else {
             PathBuf::new()
         };
-        let builds = builds_of(env, project)?;
+        let builds = project.folder.join("target").join("dukovo");
         return Ok(Built { program: None, icons, builds, took: 0.0, ready: None });
     }
     let ready = work::ready(env)?;
@@ -154,19 +150,6 @@ pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
     let took = began.elapsed().as_secs_f32();
     let (icons, builds) = (icons_of(&ready.kit.folder), ready.cargo().folder());
     Ok(Built { program: Some(program), icons, builds, took, ready: Some(ready) })
-}
-
-/// The folder of builds for Dukovo of `project`, where what `dukovo` keeps
-/// of an app is.
-///
-/// # Errors
-///
-/// If the SDK cannot be had, or Cargo cannot read the app.
-pub fn builds_of(env: &Env, project: &Project) -> Result<PathBuf> {
-    if project.bundle.kind == Kind::Files {
-        return Ok(project.folder.join("target").join("dukovo"));
-    }
-    Ok(work::ready(env)?.cargo().folder())
 }
 
 /// The folder of the system's icons in `kit`, the SDK's package for Rust.
@@ -230,10 +213,11 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     };
     let built = build(env, project, profile)?;
     // A run is there to look at the app, and does not wait for this.
-    let mut looked = check::Looked::default();
+    let mut openings = check::Openings::new();
     if purpose == For::Pack {
-        looked = built.closer(env, &read, true)?;
-        read.findings.append(&mut looked.findings);
+        let looked = built.closer(env, &read, true)?;
+        read.findings.extend(looked.findings);
+        openings = looked.openings;
     }
     let licenses = match &built.ready {
         Some(ready) => {
@@ -249,7 +233,7 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
         None => None,
     };
     let staged = make_folder(env, &read, built, licenses.as_deref(), purpose, &mut Vec::new())?;
-    Ok(Staged { previews: looked.count, openings: looked.openings, ..staged })
+    Ok(Staged { openings, ..staged })
 }
 
 /// The licenses of the crates the app of `cargo` is built from.
@@ -348,7 +332,7 @@ fn make_folder(
     std::fs::write(&kept, &manifest).context(|| format!("writing {}", kept.display()))?;
     let project = project.clone();
     let openings = check::Openings::new();
-    Ok(Staged { folder: out, project, manifest, before, builds, program, previews: 0, openings })
+    Ok(Staged { folder: out, project, manifest, before, builds, program, openings })
 }
 
 /// Says the findings and ends with an error if one of them is an error.
@@ -381,102 +365,43 @@ pub fn metadata(cargo: &mut std::process::Command) -> Result<Value> {
         .context(|| "reading what `cargo metadata` wrote".to_string())
 }
 
-impl Staged {
-    /// What the bundle weighs and how long the app takes to open. What grew
-    /// since the version last packed is said.
-    ///
-    /// # Errors
-    ///
-    /// If a file of the bundle cannot be read.
-    pub fn weigh(&self, env: &Env) -> Result<Weight> {
-        let id = &self.project.bundle.id;
-        let openings = self.openings.clone();
-        let weight = Weight {
-            version: self.project.version()?.to_string(),
-            parts: Weight::of_bundle(&self.folder)?,
-            // An app without previews has no times that are of a computer.
-            computer: if openings.is_empty() { String::new() } else { check::computer(env)? },
-            openings,
-            packed: None,
-        };
-        if let Some(last) = Weight::last(&self.builds, id) {
-            let mut heavier: Vec<_> =
-                check::grown(&last, &weight.parts, true).into_iter().collect();
-            if last.computer == weight.computer {
-                heavier.extend(check::slower(&last, &weight.openings));
-            }
-            check::print(env, &heavier);
-        }
-        Ok(weight)
-    }
-
-    /// Keeps the manifest and `weight` as those of the version last packed.
-    ///
-    /// # Errors
-    ///
-    /// If they cannot be written.
-    pub fn remember(&self, weight: &Weight) -> Result<()> {
-        let id = &self.project.bundle.id;
-        keep(&check::packed(&self.builds, id), &self.manifest)?;
-        weight.keep(&self.builds, id)
-    }
-
-    /// What the report of a job says of the package `file` of `bytes`, which
-    /// asks for `more` than the version before, if there was one.
-    fn for_report(&self, file: &Path, bytes: u64, more: Option<Vec<String>>) -> report::Packed {
-        let permissions = &self.project.bundle.permissions;
-        let is_compared = more.is_some();
-        // Every app with windows has this one.
-        let all = || permissions.keys().filter(|name| *name != "display").cloned().collect();
-        let why = |name: &String| permissions.get(name).and_then(|asked| asked.why.clone());
-        let named = |name: String| (name.clone(), why(&name).unwrap_or_default());
-        report::Packed {
-            file: file.to_path_buf(),
-            pictures: self.builds.join(page::PICTURES),
-            bytes,
-            before: Weight::last(&self.builds, &self.project.bundle.id)
-                .and_then(|last| last.packed),
-            is_compared,
-            asks: more.unwrap_or_else(all).into_iter().map(named).collect(),
-        }
-    }
-}
-
-/// The name of the file `version` of `project` is packed into.
-#[must_use]
-pub fn file_name(project: &Project, version: &str) -> String {
-    format!("{}-{version}.{}", project.program(), dkv::EXTENSION)
-}
-
 /// `dukovo pack`.
 fn pack(env: &Env, given: &Given) -> Result<()> {
     let staged = stage_app(env, Profile::Release, For::Pack)?;
     let (id, version) = (&staged.project.bundle.id, staged.project.version()?);
-    let mut weight = staged.weigh(env)?;
-    let key = key::of_app(env, &staged.project)?;
+    let openings = staged.openings;
+    let weight = Weight {
+        version: version.to_string(),
+        parts: Weight::of_bundle(&staged.folder)?,
+        // An app without previews has no times that are of a computer.
+        computer: if openings.is_empty() { String::new() } else { check::computer(env)? },
+        openings,
+    };
+    if let Some(last) = Weight::last(&staged.builds, id) {
+        let mut heavier: Vec<_> = check::grown(&last, &weight.parts, true).into_iter().collect();
+        if last.computer == weight.computer {
+            heavier.extend(check::slower(&last, &weight.openings));
+        }
+        check::print(env, &heavier);
+    }
+    let key = key::get(env)?;
+    let name = format!("{}-{version}.{}", staged.project.program(), dkv::EXTENSION);
     let out = match given.value("out") {
         Some(file) => env.here.join(file),
-        None => staged.builds.join(file_name(&staged.project, version)),
+        None => staged.builds.join(&name),
     };
-    sign_and_pack(&staged.folder, id, key.secret(), &out)?;
+    let time = epoch(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())?;
+    sign_and_pack(&staged.folder, key.secret(), time, &out)?;
+
+    if let Some(before) = &staged.before
+        && let Some(text) = asks(&stage::asks_more(before, &staged.manifest)?)
+    {
+        env.say.news(Tone::Notice, "asks", &text, &[]);
+    }
+    keep(&check::packed(&staged.builds, id), &staged.manifest)?;
+    weight.keep(&staged.builds, id)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
-    let more = match &staged.before {
-        Some(before) => {
-            let more = stage::asks_more(before, &staged.manifest)?;
-            if let Some(text) = asks(&more) {
-                env.say.news(Tone::Notice, "asks", &text, &[]);
-            }
-            Some(more)
-        }
-        None => None,
-    };
-    report::leave("pack", || Ok(json!(staged.for_report(&out, size, more))))?;
-    weight.packed = Some(size);
-    staged.remember(&weight)?;
-    // A job of CI that publishes the package takes them with it.
-    page::take(env, &staged.project, &staged.builds)?;
-
     let file = out.file_name().map(|name| name.to_string_lossy().into_owned());
     env.say.news(
         Tone::Good,
@@ -493,21 +418,6 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     env.say.lines(&format!("  {}", check::in_words(&weight.parts)));
     env.say.lines(&out.display().to_string());
     Ok(())
-}
-
-/// The time the bundle `id`, whose key moved as the text `links` says, is
-/// signed at by `signer`: that of [`epoch`], or of the last link if that is
-/// later.
-fn signing_time(links: &str, id: &str, signer: &PublicKey, set: Option<&str>) -> Result<u64> {
-    let time = epoch(set)?;
-    if links.is_empty() {
-        return Ok(time);
-    }
-    let wrong = |why: String| Error::new(format!("{}: {why}", rollover::FILE));
-    let links = rollover::read(links).map_err(wrong)?;
-    let Some(first) = links.first() else { return Ok(time) };
-    let since = rollover::chain(&links, id, &first.from, signer, None).map_err(wrong)?;
-    Ok(time.max(since.unsigned_abs()))
 }
 
 /// The time written in the bundle: that of `SOURCE_DATE_EPOCH`, if it is
@@ -535,18 +445,11 @@ pub fn sign(folder: &Path, secret: &SecretKey, time: u64) -> Result<()> {
     Ok(())
 }
 
-/// Signs the bundle `id` in `folder` with `secret` and packs it into the
-/// file `out`, which is written beside its place and takes it once it is
-/// whole and one that an install would take: a file that was there stays
-/// until then.
-///
-/// # Errors
-///
-/// If it cannot be signed or written, or an install would refuse it.
-pub fn sign_and_pack(folder: &Path, id: &str, secret: &SecretKey, out: &Path) -> Result<()> {
-    let links = outside::read_if_there(&folder.join(rollover::FILE), rollover::FILE_MAX)?;
-    let set = std::env::var("SOURCE_DATE_EPOCH").ok();
-    let time = signing_time(&links.unwrap_or_default(), id, &secret.public(), set.as_deref())?;
+/// Signs the bundle in `folder` with `secret`, as of `time`, and packs it
+/// into the file `out`, which is written beside its place and takes it once
+/// it is whole and one that an install would take: a file that was there
+/// stays until then.
+fn sign_and_pack(folder: &Path, secret: &SecretKey, time: u64, out: &Path) -> Result<()> {
     sign(folder, secret, time)?;
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
@@ -577,13 +480,8 @@ fn pack_whole(folder: &Path, path: &Path) -> Result<()> {
         .map_err(|why| Error::new(format!("an install would refuse the file: {why}")))
 }
 
-/// Keeps `manifest` as that of the last version packed, at `path`
-/// ([`check::packed`]).
-///
-/// # Errors
-///
-/// If it cannot be written.
-pub fn keep(path: &Path, manifest: &str) -> Result<()> {
+/// Keeps `manifest` as that of the last version packed, at `path`.
+fn keep(path: &Path, manifest: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }

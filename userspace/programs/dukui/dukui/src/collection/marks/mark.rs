@@ -13,7 +13,8 @@ use crate::command::{Commands, Route};
 use crate::element::Act;
 use crate::key::ElementKey;
 
-/// Says what a mark marks, which sets how it looks and how the screen reader counts it.
+/// What a mark marks, which sets how it looks and how the reader counts
+/// it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MarkKind {
     /// A match of a search.

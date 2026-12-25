@@ -44,14 +44,14 @@ use futures_core::Stream;
 pub use stream::{Connection, Connects, Streaming, stream};
 use stream::{Flow, unboxed};
 
-/// Holds the subscriptions a component or a model asks for now, for its
-/// commands `C`. `subscriptions![..]` builds one, as do `Subscriptions::none()` and
+/// The subscriptions a component or a model asks for now, for its commands
+/// `C`. `subscriptions![..]` builds one, as do `Subscriptions::none()` and
 /// `.add(..)`.
 pub struct Subscriptions<C> {
     entries: Vec<Subscription<C>>,
 }
 
-/// Names one input a component follows, and how it becomes a command.
+/// One subscription: what it follows, and how it makes a command.
 pub struct Subscription<C> {
     what: What,
     key: Option<ElementKey>,

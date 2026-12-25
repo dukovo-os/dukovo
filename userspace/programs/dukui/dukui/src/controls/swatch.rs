@@ -46,8 +46,9 @@ pub struct Swatch {
     made: MadeAt,
 }
 
-/// Shows a color from the person's data as a dot, described for the screen reader ("Work", "blue"):
-/// a [`NamedColor`](crate::style::NamedColor) or any [`Color`].
+/// A color from the person's data shown as a dot, described for the screen
+/// reader ("Work", "blue"): a [`NamedColor`](crate::style::NamedColor) or
+/// any [`Color`].
 #[track_caller]
 pub fn swatch(color: impl Into<DataColor>, description: impl Into<Text>) -> Swatch {
     Swatch {

@@ -28,16 +28,14 @@ impl Component for Counter {
 
     fn view(&self) -> Element<CounterCommand> {
         col![
-            spacer(),
             text(t!("counter-count", count = self.count)).heading(),
             row![
                 button(CounterCommand::Decrement),
                 button(CounterCommand::Increment),
                 button(CounterCommand::Reset),
             ],
-            spacer(),
         ]
-        .align(Align::Center)
+        .padding(Space::Margin)
     }
 
     fn run(&mut self, command: CounterCommand, _cx: &mut Cx<Self>) {
@@ -59,7 +57,10 @@ impl Component for Counter {
 }
 
 fn main() -> dukui::Result {
-    App::new("org.example.counter").window(Counter::default).launch()
+    App::new("org.example.counter")
+        // What a window shows as it opens.
+        .window(Counter::default)
+        .launch()
 }
 
 // What `dukovo preview` shows as you write it, and `dukovo check` looks at.
@@ -69,7 +70,7 @@ fn nothing_counted() -> Counter {
     Counter::default()
 }
 
-#[dukui::preview(page)]
+#[dukui::preview]
 fn a_large_count() -> Counter {
     Counter { count: 1_234_567 }
 }

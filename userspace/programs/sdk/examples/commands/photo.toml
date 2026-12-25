@@ -1,5 +1,0 @@
-format = 1
-prefix = "photo"
-
-[commands.zoom-in]
-description = "Makes the photo larger."

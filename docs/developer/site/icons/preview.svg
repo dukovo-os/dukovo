@@ -1,8 +1,0 @@
-<!-- SPDX-FileCopyrightText: 2026 The Dukovo contributors
-     SPDX-License-Identifier: Apache-2.0 OR MIT -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <rect x="2" y="4" width="28" height="20" rx="3" fill="#1d4e86" stroke="#0a2242"/>
-  <rect x="5" y="7" width="22" height="14" rx="1.5" fill="#bfe0ff"/>
-  <path d="M6.5 7H16v14H6.5A1.5 1.5 0 0 1 5 19.5v-11A1.5 1.5 0 0 1 6.5 7z" fill="#16283f"/>
-  <path d="M12 28h8" stroke="#a9c1dc" stroke-width="2.4" stroke-linecap="round"/>
-</svg>

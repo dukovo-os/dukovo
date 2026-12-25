@@ -51,7 +51,7 @@ use crate::widget::{
 };
 use crate::{Reason, Text};
 
-/// Says how a picture fills the box its layout gives it.
+/// How a picture fills the box its layout gives it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Fit {
@@ -85,7 +85,7 @@ pub struct Picture<C = ()> {
     made: MadeAt,
 }
 
-/// Shows a picture that carries meaning, which the screen reader describes.
+/// A picture that carries meaning, which the screen reader describes.
 #[track_caller]
 pub fn image<C>(source: impl Into<ImageSource>, description: impl Into<Text>) -> Picture<C> {
     Picture::new(source.into(), Some(description.into()))

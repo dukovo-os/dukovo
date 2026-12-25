@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 
-/// Names a short sound from the person's sound theme, or one of the app's own.
+/// A short sound from the person's sound theme, or the app's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Sound {
@@ -41,7 +41,8 @@ impl Sound {
     }
 }
 
-/// Names a short tap on a touchpad or a pen that can give a feel, where a drag meets something.
+/// A short tap on a touchpad or a pen that can give a feel, where a drag
+/// meets something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Haptic {
@@ -53,7 +54,7 @@ pub enum Haptic {
     Generic,
 }
 
-/// Holds what a `run` asked for that the person feels or hears.
+/// What a `run` asked for that the person feels or hears.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Feedback {
     /// A sound to play.

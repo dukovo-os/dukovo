@@ -1,7 +1,0 @@
-format = 1
-prefix = "timer"
-
-[commands.minutes]
-description = "Sets how long the timer runs."
-args = [{ name = "value", type = "u32" }]
-value = "value"

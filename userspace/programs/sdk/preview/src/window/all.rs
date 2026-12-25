@@ -9,9 +9,9 @@ use std::sync::Arc;
 use dukui::menu::{self, ContextMenu};
 use dukui::prelude::*;
 use dukui::style::{Border, Corner};
-use window_parts::ground::{framed, ground};
 
 use super::command::PreviewCommand;
+use super::ground::{framed, ground};
 use super::with::{Theme, With};
 use super::words::{Look, said};
 use super::{Width, Window};

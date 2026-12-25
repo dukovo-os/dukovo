@@ -16,7 +16,7 @@ mod text;
 use convert::{Space, Vec3};
 pub use text::ColorError;
 
-/// Names the space a mix or a gradient blends its colors in.
+/// The space a mix or a gradient blends its colors in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColorSpace {
@@ -42,7 +42,7 @@ impl ColorSpace {
     }
 }
 
-/// Holds a color and its opacity, in sRGB, Display P3 or extended linear sRGB.
+/// A color and its opacity, in sRGB, Display P3 or extended linear sRGB.
 ///
 /// A color made in Oklch is stored as the sRGB color it names when that is
 /// inside sRGB, otherwise as the Display P3 color, brought inside Display P3

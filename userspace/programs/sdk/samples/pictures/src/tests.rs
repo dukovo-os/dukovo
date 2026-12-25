@@ -45,7 +45,10 @@ fn a_file_that_is_no_picture_says_why_and_keeps_the_one_shown() {
     let text = folder.file("notes.png", "not a picture at all");
     open(&mut app, text.path());
     app.expect(Role::Image, "red.png");
-    app.expect(Role::Alert, "The file is not a picture in a format this system reads.");
+    app.expect(
+        Role::Alert,
+        "The file is not a picture in a format this system reads.",
+    );
 }
 
 #[test]

@@ -27,12 +27,12 @@ fn no_notes() -> Notes {
     holding(&[])
 }
 
-#[dukui::preview(page)]
+#[dukui::preview]
 fn some_notes() -> Notes {
     holding(&NOTES)
 }
 
-#[dukui::preview(page)]
+#[dukui::preview]
 fn a_note_is_open() -> Notes {
     let mut notes = holding(&NOTES);
     notes.selection.select(1);
@@ -42,5 +42,9 @@ fn a_note_is_open() -> Notes {
 #[dukui::preview]
 fn a_full_disk_and_a_note_that_is_no_text() -> Notes {
     let error = Some("no space left on the device".into());
-    Notes { error, unread: 1, ..holding(&NOTES) }
+    Notes {
+        error,
+        unread: 1,
+        ..holding(&NOTES)
+    }
 }

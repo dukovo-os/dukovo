@@ -225,6 +225,8 @@ fn has_lid(list: &Path) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 enum PowerCommand {
+    /// What the computer says is set, asked because time has passed.
+    Seen(Result<Said, Text>),
     /// What the computer says.
     Heard(Result<Said, Text>),
     /// The person chose how long until the screen locks.
@@ -254,6 +256,7 @@ impl Commands for PowerCommand {
     fn id(&self) -> &'static str {
         match self {
             PowerCommand::Heard(_) => "power.heard",
+            PowerCommand::Seen(_) => "power.seen",
             PowerCommand::Lock(_) => "power.lock",
             PowerCommand::LockOnLid(..) => "power.lock-on-lid",
             PowerCommand::Set(..) => "power.set",
@@ -318,6 +321,8 @@ struct Power {
     /// Whether a change is on its way, while which nothing of the
     /// computer's is changed again.
     busy: bool,
+    /// Whether the question of what is set is waiting for its answer.
+    listening: bool,
     /// Why the last change was not made.
     why: Option<Text>,
     /// The power mode, on a computer that has modes.
@@ -408,7 +413,7 @@ pub(super) fn labeled<C: Commands>(label: Option<Text>, control: Element<C>) -> 
 impl Power {
     fn new(store: Shared<Store>) -> Power {
         let has = Has::of(store.get().computer());
-        Power { store, has, said: None, busy: false, why: None, mode: None }
+        Power { store, has, said: None, busy: false, listening: false, why: None, mode: None }
     }
 
     fn ask_mode(&self, line: String, cx: &mut Cx<Power>) {
@@ -438,9 +443,17 @@ impl Power {
         )
     }
 
-    fn listen(&self, cx: &mut Cx<Power>) {
+    fn listen(&self, heard: fn(Result<Said, Text>) -> PowerCommand, cx: &mut Cx<Power>) {
         let session = self.store.get().computer().session.clone();
-        cx.spawn_blocking(move || hear(&session), PowerCommand::Heard);
+        cx.spawn_blocking(move || hear(&session), heard);
+    }
+
+    /// Asks again for what others may have changed, one question at a time.
+    fn look(&mut self, cx: &mut Cx<Power>) {
+        if !self.busy && !self.listening {
+            self.listening = true;
+            self.listen(PowerCommand::Seen, cx);
+        }
     }
 
     /// The longest the computer lets a session go without locking, in
@@ -478,7 +491,14 @@ impl Power {
         col![
             heading(t!("lock-heading"), false),
             labeled(Some(t!("lock-screen")), combo),
-            (most > 0).then(|| note(t!("lock-most", minutes = most.div_ceil(60)))),
+            // A longer time, or none, is cut to the computer's most.
+            (most > 0).then(|| {
+                note(if now == 0 || now > most {
+                    t!("lock-really", after = after(most))
+                } else {
+                    t!("lock-most", minutes = most.div_ceil(60))
+                })
+            }),
             fixed.then(|| note(t!("fixed"))),
             labeled(None, ticked.into_element()),
         ]
@@ -565,7 +585,7 @@ impl Component for Power {
     type Command = PowerCommand;
 
     fn start(&self, cx: &mut Cx<Power>) {
-        self.listen(cx);
+        self.listen(PowerCommand::Heard, cx);
         self.ask_mode("power-mode".into(), cx);
     }
 
@@ -616,9 +636,12 @@ impl Component for Power {
                 cx.send(&self.store, changes(LOCK_ON_LID, t!("lock-on-lid"), json!(on)));
             }
             PowerCommand::Set(of, value) => {
-                let unchanged = matches!(&self.said, Some(Ok(said)) if said.value(of) == value);
-                if self.busy || unchanged {
+                if self.busy {
                     return;
+                }
+                // What shows may be older than what is set.
+                if matches!(&self.said, Some(Ok(said)) if said.value(of) == value) {
+                    return self.look(cx);
                 }
                 (self.busy, self.why) = (true, None);
                 let elevate = self.store.get().computer().elevate.clone();
@@ -642,7 +665,17 @@ impl Component for Power {
                 self.why = None;
                 self.ask_mode(format!("power-mode {}", mode.name()), cx);
             }
-            PowerCommand::Tick => self.ask_mode("power-mode".into(), cx),
+            PowerCommand::Tick => {
+                self.ask_mode("power-mode".into(), cx);
+                self.look(cx);
+            }
+            // A service that is away for a moment leaves what it said.
+            PowerCommand::Seen(said) => {
+                self.listening = false;
+                if !self.busy && (said.is_ok() || !matches!(self.said, Some(Ok(_)))) {
+                    self.said = Some(said);
+                }
+            }
             PowerCommand::Uses => {
                 let terminal = self.store.get().computer().terminal.clone();
                 cx.spawn_blocking(move || uses(&terminal), PowerCommand::Used);
@@ -660,7 +693,7 @@ impl Component for Power {
                     self.why = Some(why);
                 }
                 // What the file says now is what shows.
-                self.listen(cx);
+                self.listen(PowerCommand::Heard, cx);
             }
         }
     }

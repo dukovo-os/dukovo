@@ -29,7 +29,7 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
-/// Arranges children in a way of the app's own.
+/// An arrangement of an app's own.
 pub trait Layout {
     /// How big the layout is within `room`, measuring its children with
     /// `children.measure` as it needs.
@@ -56,8 +56,8 @@ pub(crate) trait ChildSource {
     fn space(&self, space: Space) -> f64;
 }
 
-/// Gives a [`Layout`] its children: their number, their sizes under constraints, their places, and
-/// the values `.layout_data(..)` gave them.
+/// A layout's children: their number, their sizes under constraints,
+/// their places, and the values `.layout_data(..)` gave them.
 pub struct Children<'a> {
     source: &'a mut dyn ChildSource,
 }

@@ -16,29 +16,19 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-use app_build::project::Project;
 use app_build::{Error, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use dkv::developer::{self, Key, NotTaken};
-use dkv::minisign::{PublicKey, SecretKey};
+use dkv::minisign::SecretKey;
 use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
-use crate::publish::moved;
 use crate::say::{Tone, shown_path};
 use crate::times;
 
-/// The variables a CI job has the key in, as its file has it, and what it is
-/// locked with.
-pub const KEY_VARIABLE: &str = "DUKOVO_KEY";
-pub const PASSWORD_VARIABLE: &str = "DUKOVO_KEY_PASSWORD";
-/// How many characters of a key a person is shown to compare.
-const SHOWN: usize = 12;
-/// The name of a copy that goes in a folder.
-const COPY: &str = "dukovo-key";
 /// The longest password typed, far longer than any passphrase.
 const PASSWORD_MAX: usize = 1024;
 
@@ -77,31 +67,6 @@ pub const KEY: Command = Command {
             words: &[],
             run: Some(take),
         },
-        Command {
-            name: "move",
-            group: None,
-            operands: "",
-            brief: "give a published app another key",
-            help: "Moves the app at hand from the key it is published with to your developer key,\n\
-                   or to a new one if that is it. The old key signs a link to the new one, in the\n\
-                   file `rollover` beside bundle.toml, and computers that have the app follow it.\n\
-                   Nothing helps once the old key is lost.",
-            flags: &[],
-            words: &[],
-            run: Some(moved::move_key),
-        },
-        Command {
-            name: "github",
-            group: None,
-            operands: "",
-            brief: "let the repository's release job sign with it",
-            help: "Gives the key the app is published with to its repository on GitHub, as a secret\n\
-                   that only the jobs of version tags and of the main branch get. The workflow of\n\
-                   `dukovo new --github` publishes with it.",
-            flags: &[],
-            words: &[],
-            run: Some(moved::to_github),
-        },
     ],
     run: Some(show),
 };
@@ -136,110 +101,6 @@ pub fn get(env: &Env) -> Result<Key> {
         &fields(&key),
     );
     Ok(key)
-}
-
-/// The key that signs the packages of `project`: the one its `[publish]`
-/// names, if this computer has it, or else the developer key. What is signed
-/// with that is to be tried, and `dukovo publish` signs it with the other.
-///
-/// # Errors
-///
-/// If a key cannot be read or made.
-pub fn of_app(env: &Env, project: &Project) -> Result<Key> {
-    let Some(publish) = &project.bundle.publish else { return get(env) };
-    let wanted = PublicKey::decode(&publish.key).map_err(Error::new)?;
-    if let Some(key) = kept(env, |public| *public == wanted)? {
-        return Ok(key);
-    }
-    let key = get(env)?;
-    let text = "the key this app is published with is not on this computer, so yours signs the \
-                package, and an update of the app it is not";
-    env.say.news(Tone::Notice, "note", text, &[]);
-    Ok(key)
-}
-
-/// The key whose public half is `wanted`, which `[publish]` names: from the
-/// file `given`, or else from the environment, as a CI job has it, or from
-/// this computer.
-///
-/// # Errors
-///
-/// If there is none, or the one given is another.
-pub fn to_publish(env: &Env, given: Option<&str>, wanted: &PublicKey) -> Result<SecretKey> {
-    let (named, secret) = if let Some(file) = given {
-        let path = env.here.join(file);
-        let text = developer::text_of(&path).map_err(Error::new)?;
-        let text = text.ok_or_else(|| Error::new(format!("{} is not there", path.display())))?;
-        (path.display().to_string(), opened(&path.display().to_string(), &text, None)?)
-    } else if let Some(text) = variable(KEY_VARIABLE) {
-        let password = variable(PASSWORD_VARIABLE);
-        (KEY_VARIABLE.into(), opened(KEY_VARIABLE, &text, password.as_deref().map(String::as_str))?)
-    } else {
-        return find(env, |public| public == wanted)?.ok_or_else(|| {
-            Error::new(format!(
-                "the key bundle.toml names, {}, is not on this computer",
-                wanted.encoded()
-            ))
-            .hint(
-                "`dukovo key use FILE` takes it from a copy, and `--key FILE` signs with it once.",
-            )
-        });
-    };
-    if secret.public() != *wanted {
-        return Err(Error::new(format!(
-            "{named} holds the key {}, and bundle.toml names {}",
-            secret.public().encoded(),
-            wanted.encoded()
-        ))
-        .hint("Computers that have the app take updates signed with the key it came with alone."));
-    }
-    Ok(secret)
-}
-
-/// The key of this computer that `is_wanted` picks: the developer key, or one
-/// that another took the place of.
-///
-/// # Errors
-///
-/// If the folder of keys cannot be read.
-pub fn find(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<SecretKey>> {
-    Ok(kept(env, is_wanted)?.map(Key::into_secret))
-}
-
-/// The same with where it is and what is known of it.
-///
-/// # Errors
-///
-/// As for [`find`].
-pub fn kept(env: &Env, is_wanted: impl Fn(&PublicKey) -> bool) -> Result<Option<Key>> {
-    Key::find(&folder(env), is_wanted).map_err(Error::new)
-}
-
-/// The value of the environment's `name`, if it is not empty.
-fn variable(name: &str) -> Option<Zeroizing<String>> {
-    std::env::var(name).ok().filter(|value| !value.trim().is_empty()).map(Zeroizing::new)
-}
-
-/// Whether the environment holds a key, which a program of the app's own
-/// must not be able to read.
-#[must_use]
-pub fn is_in_the_environment() -> bool {
-    variable(KEY_VARIABLE).is_some()
-}
-
-/// The secret key in `text`, which `named` says the place of. A locked one
-/// is opened with `password`, or with one that is asked for.
-fn opened(named: &str, text: &str, password: Option<&str>) -> Result<SecretKey> {
-    let secret = if SecretKey::is_locked(text) {
-        let asked = match password {
-            Some(password) => Zeroizing::new(password.to_string()),
-            None => ask_password(&format!("Password of {named}:"))?,
-        };
-        SecretKey::read_locked(text, asked.as_bytes())
-    } else {
-        SecretKey::read(text)
-    };
-    secret.map_err(|why| Error::new(format!("{named}: {why}")))
 }
 
 /// The folder the key is in.
@@ -310,58 +171,6 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
     let key = on_this_computer(env)?.ok_or_else(|| {
         Error::new("you have no developer key yet").hint("`dukovo pack` makes one.")
     })?;
-    write_copy(env, &key, &file)
-}
-
-/// The first characters of a key's public half, as a person compares them:
-/// `RWS4 kT9e 2Fqa`.
-#[must_use]
-pub fn short(public: &PublicKey) -> String {
-    in_groups(&public.encoded(), SHOWN)
-}
-
-/// The first `most` characters of `encoded` in groups of four.
-#[must_use]
-pub fn in_groups(encoded: &str, most: usize) -> String {
-    let letters: Vec<char> = encoded.chars().take(most).collect();
-    letters.chunks(4).map(String::from_iter).collect::<Vec<_>>().join(" ")
-}
-
-/// Offers to write a copy of `key`, of which there is none, before the first
-/// app is published with it.
-///
-/// # Errors
-///
-/// If the copy cannot be written, or nobody is there to answer.
-pub fn offer_copy(env: &Env, key: &Key) -> Result<()> {
-    if key.copied {
-        return Ok(());
-    }
-    let short = short(&key.public);
-    let lost = "If this computer\nis lost, nobody gets your updates any more.";
-    if env.say.is_agreed() || env.say.is_json() {
-        let text = format!("your key {short} has no copy: `dukovo key copy FILE` writes one");
-        env.say.news(Tone::Notice, "note", &text, &[]);
-        return Ok(());
-    }
-    env.say.lines(&format!("Your key {short} has no copy. {lost}"));
-    if !env.say.agree("  Write a copy now, with a password?")? {
-        return Ok(());
-    }
-    let Some(file) = env.say.ask("  Where to? A folder on a stick, or a file.") else {
-        return Ok(());
-    };
-    let mut file = env.here.join(file);
-    if file.is_dir() {
-        file.push(COPY);
-    }
-    write_copy(env, key, &file)?;
-    env.say.lines("Keep it somewhere that is not this computer.\n");
-    Ok(())
-}
-
-/// Writes a copy of `key` to `file`, locked with a password that is typed.
-fn write_copy(env: &Env, key: &Key, file: &Path) -> Result<()> {
     if file.exists() {
         return Err(Error::new(format!("{} is there already", file.display()))
             .hint("Name a file that does not exist."));
@@ -373,7 +182,7 @@ fn write_copy(env: &Env, key: &Key, file: &Path) -> Result<()> {
     if *ask_password("The same again:")? != *password {
         return Err(Error::new("the two passwords differ"));
     }
-    key.copy(file, password.as_bytes(), &*random()?).map_err(Error::new)?;
+    key.copy(&file, password.as_bytes(), &*random()?).map_err(Error::new)?;
     env.say.news(
         Tone::Good,
         "copied",
@@ -388,7 +197,13 @@ fn take(env: &Env, given: &Given) -> Result<()> {
     let file = env.here.join(given.only_operand("the file with the key")?);
     let text = developer::text_of(&file).map_err(Error::new)?;
     let text = text.ok_or_else(|| Error::new(format!("{} is not there", file.display())))?;
-    let secret = opened(&file.display().to_string(), &text, None)?;
+    let secret = if SecretKey::is_locked(&text) {
+        let password = ask_password("Password of the key:")?;
+        SecretKey::read_locked(&text, password.as_bytes())
+    } else {
+        SecretKey::read(&text)
+    }
+    .map_err(|why| Error::new(format!("{}: {why}", file.display())))?;
     let public = secret.public();
     let kept = use_in(&folder(env), &secret, given.has("replace"))?;
     let mut text = format!("this key signs your apps: {}", public.encoded());
@@ -397,19 +212,6 @@ fn take(env: &Env, given: &Given) -> Result<()> {
     }
     env.say.news(Tone::Good, "using", &text, &[("public", json!(public.encoded()))]);
     Ok(())
-}
-
-/// Makes a new developer key, and keeps the one there was beside it.
-///
-/// # Errors
-///
-/// If it cannot be made or written.
-pub fn make_another(env: &Env) -> Result<Key> {
-    let folder = folder(env);
-    let secret = SecretKey::generate(&Zeroizing::new(random::<40>()?)).map_err(Error::new)?;
-    use_in(&folder, &secret, true)?;
-    let made = Key::read(&folder).map_err(Error::new)?;
-    made.ok_or_else(|| Error::new("the new key was not made"))
 }
 
 /// Makes `secret` the key in `folder`, and gives where the one it replaced

@@ -43,12 +43,12 @@ use app_build::cargo::{Cargo, Package};
 use app_build::kit::Kit;
 use serde::{Deserialize, Serialize};
 
-pub use job::{end, in_a_group};
+pub use job::in_a_group;
 pub use once::{Built, build_once};
 pub use opening::Opening;
 pub use problem::{Level, Problem};
 pub use variants::variants;
-pub use watch::{Watch, is_progress};
+pub use watch::Watch;
 
 /// An app, and the SDK it is built with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

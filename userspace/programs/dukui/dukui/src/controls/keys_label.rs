@@ -57,7 +57,7 @@ pub struct KeysLabel {
     made: MadeAt,
 }
 
-/// Draws `shortcut`, such as `Ctrl+Shift+S`, as key caps.
+/// `shortcut`, such as `Ctrl+Shift+S`, drawn as key caps.
 #[must_use]
 #[track_caller]
 pub fn keys_label(shortcut: &str) -> KeysLabel {

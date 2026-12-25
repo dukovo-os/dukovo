@@ -8,7 +8,7 @@
 use super::TestApp;
 use super::found::as_read;
 
-/// Holds the bar at a window's foot, as `cx.offer_undo` or `cx.show_note` made
+/// The bar at a window's foot, as `cx.offer_undo` or `cx.show_note` made
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownNote {

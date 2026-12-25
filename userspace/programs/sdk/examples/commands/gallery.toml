@@ -1,7 +1,0 @@
-format = 1
-prefix = "gallery"
-
-[commands.open]
-description = "Opens the album of a year."
-args = [{ name = "value", type = "u32" }]
-value = "value"

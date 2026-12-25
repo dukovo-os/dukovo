@@ -22,7 +22,7 @@ mod transform;
 pub use shape::{Circle, Line, Path, RoundedRect, Shape};
 pub use transform::Transform;
 
-/// Names a point in logical pixels, from the top left of what it is drawn in.
+/// A point in logical pixels, from the top left of what it is drawn in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     /// From the left.
@@ -31,7 +31,7 @@ pub struct Point {
     pub y: f64,
 }
 
-/// Holds a distance in logical pixels: how far, and which way.
+/// A distance in logical pixels: how far, and which way.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vector {
     /// To the right.
@@ -40,7 +40,7 @@ pub struct Vector {
     pub y: f64,
 }
 
-/// Holds a size in logical pixels.
+/// A size in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
     /// How wide.
@@ -49,7 +49,7 @@ pub struct Size {
     pub height: f64,
 }
 
-/// Holds a rectangle in logical pixels, its sides along the axes.
+/// A rectangle in logical pixels, its sides along the axes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     /// The top left corner.

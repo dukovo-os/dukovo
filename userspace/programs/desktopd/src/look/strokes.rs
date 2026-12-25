@@ -9,7 +9,7 @@ use dukui::access::Node;
 use dukui::layout::{Point, Size};
 use dukui::render::Painter;
 use dukui::widget::{
-    AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, KeyCode, KeyEvent,
+    AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, Key, KeyCode, KeyEvent,
     KeyPhase, LayoutCx, PaintCx, UpdateCx, Widget,
 };
 use dukui::{Commands, Element, IntoElement};
@@ -18,7 +18,7 @@ use dukui::{Commands, Element, IntoElement};
 /// held is another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stroke {
-    /// The key.
+    /// The key; a letter's is that of its place on the US layout.
     pub code: KeyCode,
     /// Ctrl is held.
     pub control: bool,
@@ -26,13 +26,35 @@ pub struct Stroke {
     pub shift: bool,
 }
 
+/// The places of the letters on the US layout, from A to Z.
+const LETTERS: [KeyCode; 26] = {
+    use KeyCode::*;
+    [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,
+        KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+    ]
+};
+
+/// The letter that a shortcut calls `key` by, in lower case: the one it
+/// types on the person's layout, or, where it types no Latin letter there,
+/// the one of its place on the US layout.
+pub fn letter(key: &KeyEvent) -> Option<char> {
+    let typed = match key.key() {
+        Key::Character(typed) if typed.is_ascii() => typed.chars().next(),
+        _ => key.latin(),
+    };
+    typed.filter(char::is_ascii_alphabetic).map(|typed| typed.to_ascii_lowercase())
+}
+
 impl Stroke {
     /// The stroke that `key` is, if nothing but Ctrl and Shift is held.
     fn of(key: &KeyEvent) -> Option<Stroke> {
         let held = key.modifiers();
-        let code = match key.code() {
-            KeyCode::NumpadEnter => KeyCode::Enter,
-            code => code,
+        let code = match (letter(key), key.code()) {
+            // A letter is looked up in the table by its US place.
+            (Some(letter), _) => LETTERS[usize::from(letter as u8 - b'a')],
+            (None, KeyCode::NumpadEnter) => KeyCode::Enter,
+            (None, code) => code,
         };
         let plain = !held.alt && !held.logo && !held.alt_graph;
         plain.then_some(Stroke { code, control: held.control, shift: held.shift })

@@ -41,15 +41,15 @@ mod value;
 
 use proc_macro::TokenStream;
 
-/// Makes an enum the commands of a component or a model (section 9.1).
+/// `#[derive(Commands)]` on an enum of commands (section 9.1).
 #[proc_macro_derive(Commands, attributes(commands, command, value, arg))]
 pub fn derive_commands(input: TokenStream) -> TokenStream {
     derive(input, commands::derive)
 }
 
-/// Makes a type a value that a person, a script or a client can give a
-/// command: an enum of plain variants, a record, or a newtype ID (section
-/// 9.4).
+/// `#[derive(CommandArg)]` on a value a person, a script or a client can
+/// give a command: an enum of plain variants, a record, or a newtype ID
+/// (section 9.4).
 ///
 /// It writes serde's `Serialize` and `Deserialize` too, with each field
 /// and variant under its name in kebab case, so the type can be a field
@@ -61,7 +61,7 @@ pub fn derive_command_arg(input: TokenStream) -> TokenStream {
     derive(input, arg::derive_command_arg)
 }
 
-/// Makes a type what a query answers with (section 9.12).
+/// `#[derive(QueryValue)]` on what a query answers with (section 9.12).
 ///
 /// It writes serde's `Serialize` and `Deserialize` too, as
 /// `#[derive(CommandArg)]` does, so the type derives neither.
@@ -70,20 +70,21 @@ pub fn derive_query_value(input: TokenStream) -> TokenStream {
     derive(input, arg::derive_query_value)
 }
 
-/// Gives an error the sentence a person reads of it (section 25.5).
+/// `#[derive(Reason)]` on an error a person may read (section 25.5).
 #[proc_macro_derive(Reason, attributes(reason, source))]
 pub fn derive_reason(input: TokenStream) -> TokenStream {
     derive(input, reason::derive)
 }
 
-/// Makes a type a value that DukUI keeps between runs (sections 8.8 and
+/// `#[derive(Stored)]` on what an app keeps between runs (sections 8.8 and
 /// 21.1).
 #[proc_macro_derive(Stored, attributes(stored))]
 pub fn derive_stored(input: TokenStream) -> TokenStream {
     derive(input, stored::derive)
 }
 
-/// Makes a model of a set of plain settings (section 8.8): one command for each field, named after it, that sets
+/// `#[derive(Settings)]` on a model that is a set of plain settings
+/// (section 8.8): one command for each field, named after it, that sets
 /// it, and the `impl Model`. The type derives `Stored` too, and each field
 /// is a `CommandArg`.
 ///
@@ -135,8 +136,6 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   name as words.
 /// - `golden` keeps its pictures in `tests/pictures/`, and a test fails
 ///   when it looks otherwise.
-/// - `page` puts its picture on the page of the app that `dukovo publish`
-///   makes, in the order of the code.
 /// - `variants` are the looks whose pictures are kept, `dukui::testing`'s
 ///   `Variants`: the usual one alone without it.
 ///
@@ -170,15 +169,14 @@ pub fn allow(attr: TokenStream, item: TokenStream) -> TokenStream {
     finish(allow::expand(attr.into(), item.into()))
 }
 
-/// Makes a translated message, checked against the app's English Fluent
-/// files (section 9.2): `t!("message-id", name = value, ..)`.
+/// `t!("message-id", name = value, ..)`: a translated message, checked
+/// against the app's English Fluent files (section 9.2).
 #[proc_macro]
 pub fn t(input: TokenStream) -> TokenStream {
     finish(text::t(input.into()))
 }
 
-/// Names a library crate, so that its messages never clash with an app's:
-/// `dukui::library!("acme-chat")` at the crate's root (section 9.15).
+/// `dukui::library!("acme-chat")` at a library crate's root (section 9.15).
 #[proc_macro]
 pub fn library(input: TokenStream) -> TokenStream {
     finish(text::library(input.into()))

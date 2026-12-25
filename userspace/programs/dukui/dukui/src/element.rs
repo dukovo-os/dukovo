@@ -570,9 +570,7 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.align_self = Some(align))
     }
 
-    /// Centers the element in the room its parent gives it: both ways in a
-    /// window and in `stack!`, across a column or a row. What a column holds
-    /// comes to its middle with a [`spacer`](crate::spacer) at each end.
+    /// Centers the element both ways in the room its parent gives it.
     #[track_caller]
     fn center(self) -> Element<C> {
         self.align_self(Align::Center)

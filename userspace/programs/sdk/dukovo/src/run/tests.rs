@@ -31,7 +31,6 @@ impl Bench {
             home: Home::in_folder(&folder.path().join("home")),
             here: folder.path().to_path_buf(),
             package: None,
-            confined: None,
         };
         let bundle = folder.path().join("bundle");
         std::fs::create_dir_all(bundle.join("bin")).unwrap();
@@ -71,7 +70,7 @@ impl Bench {
         let machine = machine::stand_in(client_of(&self.server, &self.folder), "alex@desk");
         hold(|| {
             let app = self.app(kind);
-            develop(&self.env, machine.as_ref(), &app, options, self.making()).map(|ran| ran.code)
+            develop(&self.env, machine.as_ref(), &app, options, self.making())
         })
     }
 
@@ -286,34 +285,6 @@ fn an_app_is_asked_for_a_recording_when_its_next_version_follows() {
 }
 
 #[test]
-fn an_app_is_traced_to_its_bad_end_with_the_data_that_was_asked_for() {
-    let bench = Bench::new("run-traced");
-    let whole = trace_model::sample::bytes();
-    let whole = whole.strip_prefix(dkv::trace::HEAD).unwrap();
-    let mut out = Vec::new();
-    for piece in [&started().line(), "\n"] {
-        out.extend_from_slice(piece.as_bytes());
-    }
-    out.extend(whole.chunks(4096).flat_map(dkv::develop::between_lines));
-    out.extend_from_slice(ended(101, Some("it panicked")).line().as_bytes());
-    out.push(b'\n');
-    let command = format!("{} --trace --data", plain_command());
-    bench.server.script(&command, Script { out, err: Vec::new(), code: Some(101) });
-    let machine = machine::stand_in(client_of(&bench.server, &bench.folder), "alex@desk");
-    let app = App { asked: None, ..bench.app(Kind::App) };
-    let watched = Watched { data: true, profile: Profile::Run };
-    let options = Options { trace: Some(watched), ..Options::default() };
-    let (ran, said) =
-        hold(|| develop(&bench.env, machine.as_ref(), &app, &options, bench.making()));
-    let Ran { code, trace } = ran.unwrap();
-    assert_eq!(code, Some(1));
-    assert!(said.iter().any(|line| line.contains("it panicked")), "{said:?}");
-    let (file, trace) = trace.unwrap().finish(None).unwrap();
-    assert_eq!(file, bench.kept(crate::trace::FILE));
-    assert_eq!(trace.calls_made(), trace_model::sample::notes().calls_made());
-}
-
-#[test]
 fn an_app_begins_with_the_recording_in_its_folder_or_says_why_not() {
     let bench = Bench::new("run-replay");
     let begins = Begins { recording: "a.recording".into(), to: Some(12) };
@@ -443,9 +414,9 @@ fn ctrl_c_is_no_bad_end() {
         meanwhile: Mutex::new(None),
     };
     let app = bench.app(Kind::App);
-    let (ran, _) =
+    let (code, _) =
         hold(|| develop(&bench.env, &machine, &app, &Options::default(), bench.making()));
-    assert_eq!(ran.unwrap().code, None);
+    assert_eq!(code.unwrap(), None);
     assert!(bench.reports().is_empty());
 }
 
@@ -462,9 +433,9 @@ fn a_run_whose_place_a_later_one_took_says_so_and_exits_with_0() {
         }))),
     };
     let app = bench.app(Kind::App);
-    let (ran, said) =
+    let (code, said) =
         hold(|| develop(&bench.env, &machine, &app, &Options::default(), bench.making()));
-    assert_eq!(ran.unwrap().code, None);
+    assert_eq!(code.unwrap(), None);
     let said = said.join("\n");
     assert!(said.contains("another `dukovo run` of this app started it again"), "{said}");
 }

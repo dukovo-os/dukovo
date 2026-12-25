@@ -9,7 +9,7 @@ use std::io;
 use super::FileErrorKind;
 use crate::{Reason, Text};
 
-/// Says why a file call failed. What a person reads is its [`Reason`]; `kind`
+/// Why a file call failed. What a person reads is its [`Reason`]; `kind`
 /// is what code matches on, and the system's own code is kept for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileError {

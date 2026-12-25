@@ -55,6 +55,7 @@ pub mod session;
 pub mod settings_pages;
 pub mod spread;
 pub mod startup;
+pub mod steady;
 mod store;
 pub mod super_menu;
 pub mod switcher;

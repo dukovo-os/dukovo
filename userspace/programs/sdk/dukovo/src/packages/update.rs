@@ -13,13 +13,13 @@
 use std::path::{Component, Path, PathBuf};
 
 use app_build::{Context, Error, Result};
-use sdk_index::{Channel, DUKOVO, Program};
+use sdk_index::{Channel, Program};
 
 use super::index::{self, Index, Offer, older};
 use super::outside::Outside;
 use super::{config, download, store};
 use crate::Env;
-use crate::say::Tone;
+use crate::say::{Tone, size_in_words};
 
 /// The newest program the index offers for this system that is newer than
 /// this one: a pre-release only to a person who follows the betas, or has
@@ -34,7 +34,7 @@ pub(crate) fn newer<'a>(
     index
         .programs
         .iter()
-        .filter(|offer| offer.about.name == DUKOVO && offer.about.system == sdk_index::system())
+        .filter(|offer| offer.about.system == sdk_index::system())
         .filter(|offer| takes || !pre(&offer.about.version))
         .filter(|offer| older(outside.version, &offer.about.version))
         .max_by_key(|offer| semver::Version::parse(&offer.about.version).ok())
@@ -106,9 +106,17 @@ pub(crate) fn update(env: &Env, outside: &Outside) -> Result<()> {
         url: &offer.url,
         length: offer.length,
         sha256: &offer.sha256,
-        what: &format!("dukovo {version}"),
+        what: "the new dukovo",
     };
-    download::fetch_saying(env, &wanted, &beside).map_err(|why| {
+    let fetched = download::fetch(&wanted, &beside, &mut |have| {
+        env.say.progress(&format!(
+            "fetching dukovo {version}  {} of {}",
+            size_in_words(have),
+            size_in_words(offer.length)
+        ));
+    });
+    env.say.progress("");
+    fetched.map_err(|why| {
         if outside.program.parent().is_some_and(writable) {
             why
         } else {
@@ -132,7 +140,11 @@ fn writable(folder: &Path) -> bool {
 /// Puts the file `new` in the place of `program`.
 fn replace(program: &Path, new: &Path) -> Result<()> {
     let placing = || format!("replacing {}", program.display());
-    store::let_run(new).context(placing)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755)).context(placing)?;
+    }
     if !cfg!(windows) {
         return std::fs::rename(new, program).context(placing);
     }

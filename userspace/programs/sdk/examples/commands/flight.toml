@@ -1,5 +1,0 @@
-format = 1
-prefix = "flight"
-
-[commands.copy-time]
-description = "Copies when the flight leaves."

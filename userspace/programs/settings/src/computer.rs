@@ -68,6 +68,8 @@ pub struct Computer {
     pub localtime: PathBuf,
     /// The locale whose formats the session has, if it names one.
     pub formats: Option<String>,
+    /// The keyboard's setting, keymap(1)'s.
+    pub keyboard: PathBuf,
     /// The screen reader's reader.toml(5).
     pub reader_settings: PathBuf,
     /// The system's pictures for the wallpaper.
@@ -101,6 +103,7 @@ impl Computer {
             zoneinfo: "/system/resources/zoneinfo".into(),
             localtime: "/system/settings/localtime".into(),
             formats: formats_of_session(&|name| std::env::var(name).ok()),
+            keyboard: keymap::SETTING.into(),
             reader_settings: "/system/state/reader/reader.toml".into(),
             wallpapers: "/system/resources/wallpapers".into(),
             sessiond: "/system/live/sessiond/socket".into(),
@@ -129,6 +132,7 @@ impl Computer {
             zoneinfo: at("zoneinfo"),
             localtime: at("localtime"),
             formats: None,
+            keyboard: at("keyboard"),
             reader_settings: at("reader.toml"),
             wallpapers: at("wallpapers"),
             sessiond: at("sessiond.sock"),

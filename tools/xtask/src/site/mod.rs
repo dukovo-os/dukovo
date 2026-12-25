@@ -14,10 +14,9 @@
 
 mod advisories;
 pub mod check;
-pub mod include;
-pub mod layout;
-pub mod man;
-pub mod markdown;
+mod layout;
+mod man;
+mod markdown;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -448,12 +447,6 @@ fn markdown_doc(
     let from_dir = Path::new(&source).parent().unwrap_or(Path::new("")).to_path_buf();
     let root = layout::root_of(&site_path);
     let link = |url: &str| resolve_link(url, &from_dir, &root, sites);
-    let text = include::expand(&text, &mut |named| {
-        let path = normalize(&from_dir.join(named.path));
-        let text = taken(&read(ctx, Path::new(&path))?, &path, named)?;
-        Ok(include::Taken { text, ..include::Taken::default() })
-    })
-    .map_err(|error| Error::new(format!("{source}: {error}")))?;
     let rendered = markdown::render(&text, &link);
     let title = if rendered.title.is_empty() { source.clone() } else { rendered.title };
     let mut doc = Doc::new(site_path, title, kind);
@@ -464,15 +457,8 @@ fn markdown_doc(
     Ok(doc)
 }
 
-/// What an include takes from the file at `path`.
-pub fn taken(text: &str, path: &str, named: &include::Named) -> Result<String> {
-    let Some(part) = named.part else { return Ok(include::whole(text)) };
-    include::part(text, part)
-        .ok_or_else(|| Error::new(format!("{path} has no `ANCHOR: {part}` with its end")))
-}
-
 /// Where a link in a Markdown file under `from_dir` should go on the site.
-pub fn resolve_link(
+fn resolve_link(
     url: &str,
     from_dir: &Path,
     root: &str,
@@ -494,7 +480,7 @@ pub fn resolve_link(
 }
 
 /// `docs/handbook/src/../../adr/x.md` becomes `docs/adr/x.md`.
-pub fn normalize(path: &Path) -> String {
+fn normalize(path: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     for part in path.components() {
         match part {
@@ -565,7 +551,7 @@ fn search_index(docs: &[Doc]) -> String {
     js
 }
 
-pub fn json_string(text: &str) -> String {
+fn json_string(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -581,12 +567,12 @@ pub fn json_string(text: &str) -> String {
     out
 }
 
-pub fn read(ctx: &Ctx, path: &Path) -> Result<String> {
+fn read(ctx: &Ctx, path: &Path) -> Result<String> {
     let path = ctx.root.join(path);
     std::fs::read_to_string(&path).context(|| format!("reading {}", ctx.display(&path)))
 }
 
-pub fn write(path: &Path, text: &str) -> Result<()> {
+fn write(path: &Path, text: &str) -> Result<()> {
     process::create_dir(path.parent().expect("a page is in a folder"))?;
     std::fs::write(path, text).context(|| format!("writing {}", path.display()))
 }

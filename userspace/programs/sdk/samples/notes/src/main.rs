@@ -11,9 +11,8 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use dukui::menu::{self, MenuBar};
+use dukui::app;
 use dukui::prelude::*;
-use dukui::{app, menu_bar};
 
 use store::{Loaded, MOST_CHARS, MOST_NOTES};
 
@@ -67,10 +66,6 @@ struct Notes {
 }
 
 impl Notes {
-    fn menus() -> MenuBar<NotesCommand> {
-        menu_bar![menu::file![], menu::edit![], menu::help![]]
-    }
-
     /// The note that is open: the only one selected.
     fn open(&self) -> Option<(u32, &str)> {
         let &note = self.selection.only()?;
@@ -117,7 +112,10 @@ impl Notes {
 
     fn row(&self, note: u32) -> Element<NotesCommand> {
         let title = title_of(&self.notes[&note]);
-        text(title.clone()).single_line().tooltip(title).padding(Space::Related)
+        text(title.clone())
+            .single_line()
+            .tooltip(title)
+            .padding(Space::Related)
     }
 
     fn editor(&self) -> Element<NotesCommand> {
@@ -148,7 +146,10 @@ impl Component for Notes {
     fn view(&self) -> Element<NotesCommand> {
         let problems = col![
             self.error.as_ref().map(|reason| {
-                info_bar(InfoKind::Error, t!("notes-disk-error", reason = Text::data(reason)))
+                info_bar(
+                    InfoKind::Error,
+                    t!("notes-disk-error", reason = Text::data(reason)),
+                )
             }),
             (self.unread > 0)
                 .then(|| { info_bar(InfoKind::Warning, t!("notes-unread", count = self.unread)) }),
@@ -168,7 +169,7 @@ impl Component for Notes {
             col![self.editor()].padding(Space::Margin),
         ]
         .height(Length::Fill);
-        col![Notes::menus(), problems, panes]
+        col![problems, panes]
     }
 
     fn run(&mut self, command: NotesCommand, cx: &mut Cx<Notes>) {
@@ -205,7 +206,11 @@ impl Component for Notes {
             }
             NotesCommand::Select(change) => self.selection.apply(change),
             NotesCommand::Loaded(found) => match found.into_inner() {
-                Ok(Loaded { notes, last, unread }) => {
+                Ok(Loaded {
+                    notes,
+                    last,
+                    unread,
+                }) => {
                     self.notes = notes;
                     self.last = last;
                     self.unread = unread;
@@ -244,29 +249,12 @@ impl Component for Notes {
 }
 
 fn notes() -> App {
-    App::new("org.example.notes").window(Notes::default).single_window()
+    App::new("org.example.notes")
+        // The notes are in one window: New Window opens no other.
+        .window(Notes::default)
+        .single_window()
 }
 
 fn main() -> dukui::Result {
     notes().launch()
-}
-
-/// The app over a few notes, one of them open, for `dukovo preview`.
-#[dukui::preview]
-fn library() -> App {
-    let window = || {
-        let words = [
-            "Packing list\nPassport, charger, walking boots",
-            "Ideas for Sunday\nThe market, then the river path",
-            "Shopping\nMilk, eggs, coffee",
-        ];
-        let folder = app::data_folder();
-        for (note, text) in (1..).zip(words) {
-            store::save(&folder, note, text).expect("the preview's folder takes a note");
-        }
-        let mut notes = Notes::default();
-        notes.selection.select(3);
-        Window::new(notes).size(640.0, 400.0)
-    };
-    App::new("org.example.notes").window(window).single_window()
 }

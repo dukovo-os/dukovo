@@ -111,7 +111,7 @@ pub struct Pane<C> {
     made: MadeAt,
 }
 
-/// Makes a pane of `content` for a split.
+/// A pane of `content`.
 #[track_caller]
 pub fn pane<C>(content: impl IntoElement<C>) -> Pane<C> {
     let content = content.into_element();
@@ -182,7 +182,8 @@ fn spec_of<C>(content: &Element<C>) -> PaneSpec {
     }
 }
 
-/// Puts `children` side by side as panes: `split![a, b]`. Each child is a [`Pane`] or any element.
+/// The panes of `children` as a split of them: `split![a, b]`. Each child
+/// is a [`Pane`] or any element.
 #[track_caller]
 pub fn split<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Split<C> {
     let panes = children

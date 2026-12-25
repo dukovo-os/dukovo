@@ -11,9 +11,10 @@
 
 use crate::clipboard::ClipboardData;
 
-/// Puts `rows`, each a list of its cells' text, in the form the clipboard holds: plain text with
-/// tabs between cells and a line for each row, and an HTML table. A tab or a line break inside a
-/// cell becomes a space in the plain text, which would otherwise split the cell.
+/// The rows `rows`, each a list of its cells' text, as the clipboard holds
+/// them: plain text with tabs between cells and a line for each row, and
+/// an HTML table. A tab or a line break inside a cell becomes a space in
+/// the plain text, which would otherwise split the cell.
 pub fn table_copy<R, C>(rows: impl IntoIterator<Item = R>) -> ClipboardData
 where
     R: IntoIterator<Item = C>,

@@ -11,7 +11,7 @@ use super::{FileError, FileErrorKind};
 use crate::CommandArg;
 use crate::folder::{FolderType, TypeRef, Types};
 
-/// Holds the names below a folder that lead to a file inside it, as
+/// The names below a folder that lead to a file inside it, as
 /// `Albums/Blue/01.flac`. It cannot name anything outside the folder.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RelativePath(String);

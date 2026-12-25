@@ -33,9 +33,6 @@ pub const SECRET: &str = "developer.key";
 pub const PUBLIC: &str = "developer.pub";
 /// Holds the public half once a copy of the key was written.
 const COPIED: &str = "developer.copied";
-/// How the name of a key begins and ends that another took the place of; its
-/// ID stands between.
-const KEPT: (&str, &str) = ("developer-", ".key");
 /// The comment in the key's file.
 const COMMENT: &str = "Dukovo developer key: it signs your own builds; keep it to yourself";
 /// The most of a key's file that is read: minisign's are under 300 bytes.
@@ -114,32 +111,6 @@ impl Key {
         let copied = copied.is_some_and(|text| text.trim() == public.encoded());
         let made = fs::metadata(&path).and_then(|meta| meta.modified()).ok();
         Ok(Some(Key { public, path, copied, made, secret }))
-    }
-
-    /// The key in `folder` whose public half `is_wanted` picks: the
-    /// developer's, or one that another took the place of ([`take`]).
-    ///
-    /// # Errors
-    ///
-    /// When the developer's key does not read.
-    pub fn find(
-        folder: &Path,
-        is_wanted: impl Fn(&PublicKey) -> bool,
-    ) -> Result<Option<Key>, String> {
-        if let Some(key) = Key::read(folder)?.filter(|key| is_wanted(&key.public)) {
-            return Ok(Some(key));
-        }
-        let Ok(entries) = fs::read_dir(folder) else { return Ok(None) };
-        let is_kept = |name: &str| name.starts_with(KEPT.0) && name.ends_with(KEPT.1);
-        let kept =
-            entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(is_kept));
-        let mut kept = kept.filter_map(|entry| {
-            // One that does not read is not the one looked for.
-            let secret = SecretKey::read(&text_of(&entry.path()).ok()??).ok()?;
-            let public = secret.public();
-            Some(Key { public, path: entry.path(), copied: false, made: None, secret })
-        });
-        Ok(kept.find(|key| is_wanted(&key.public)))
     }
 
     /// Makes a key in `folder` from random bytes: 40 for the key and 32 for
@@ -255,7 +226,7 @@ fn put(
 /// Keeps `old`, the key in `folder`, in a file of its own there, which it
 /// gives. One that is there already is that file only if this key is in it.
 fn keep(folder: &Path, old: &Key) -> Result<PathBuf, String> {
-    let beside = folder.join(format!("{}{}{}", KEPT.0, old.public.id, KEPT.1));
+    let beside = folder.join(format!("developer-{}.key", old.public.id));
     let text = text_of(&old.path)?.unwrap_or_default();
     match secret_file::write(&beside, &text) {
         Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {
@@ -375,13 +346,8 @@ mod tests {
         assert_eq!(Key::read(&folder.0).unwrap().unwrap().public, first.public());
         let kept = take(&folder.0, &second, &SALT, true).unwrap().unwrap();
         assert_eq!(Key::read(&folder.0).unwrap().unwrap().public, second.public());
-        let found = SecretKey::read(&fs::read_to_string(&kept).unwrap()).unwrap();
-        assert_eq!(found.public(), first.public());
-        // The one that was replaced still signs the apps published with it.
-        let find = |wanted: PublicKey| Key::find(&folder.0, |key| *key == wanted).unwrap();
-        assert_eq!(find(first.public()).unwrap().path, kept);
-        assert_eq!(find(second.public()).unwrap().path, folder.0.join(SECRET));
-        assert!(find(SecretKey::generate(&[3; 40]).unwrap().public()).is_none());
+        let kept = SecretKey::read(&fs::read_to_string(kept).unwrap()).unwrap();
+        assert_eq!(kept.public(), first.public());
     }
 
     #[test]

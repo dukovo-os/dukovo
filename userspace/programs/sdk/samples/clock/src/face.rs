@@ -18,7 +18,10 @@ pub struct Face {
 /// `center`.
 fn at(center: Point, turn: f64, radius: f64) -> Point {
     let angle = turn * std::f64::consts::TAU;
-    Point::new(center.x + radius * angle.sin(), center.y - radius * angle.cos())
+    Point::new(
+        center.x + radius * angle.sin(),
+        center.y - radius * angle.cos(),
+    )
 }
 
 pub fn draw(face: Face, painter: &mut Painter<'_>, canvas: &CanvasCx<'_, '_>) {
@@ -31,7 +34,10 @@ pub fn draw(face: Face, painter: &mut Painter<'_>, canvas: &CanvasCx<'_, '_>) {
     painter.stroke(&Circle::new(center, radius), muted, &StrokeStyle::new(2.0));
     for hour in 0..12 {
         let turn = f64::from(hour) / 12.0;
-        let mark = Line::new(at(center, turn, radius * 0.86), at(center, turn, radius * 0.94));
+        let mark = Line::new(
+            at(center, turn, radius * 0.86),
+            at(center, turn, radius * 0.94),
+        );
         painter.stroke(&mark, muted, &StrokeStyle::new(2.0));
     }
     for minute in 0..face.minutes_left.min(60) {

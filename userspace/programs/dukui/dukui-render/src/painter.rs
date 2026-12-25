@@ -30,7 +30,7 @@ use crate::stroke::{self, Expanded, StrokeStyle};
 /// device pixels.
 const STROKE_TOLERANCE: f64 = 0.25;
 
-/// Says what a shape is filled or stroked with.
+/// What a shape is filled or stroked with.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Paint {
@@ -61,7 +61,8 @@ impl From<Image> for Paint {
     }
 }
 
-/// Cuts a layer to a coverage: what is drawn shows only where the mask does.
+/// The coverage a layer is cut to: what is drawn shows only where the mask
+/// does.
 #[derive(Clone, Debug)]
 pub struct Mask {
     source: MaskSource,
@@ -94,7 +95,7 @@ impl Mask {
     }
 }
 
-/// Describes a shadow as CSS `box-shadow` draws it.
+/// A shadow as CSS `box-shadow` draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     offset: Vector,
@@ -214,7 +215,7 @@ impl<'a> Painter<'a> {
     /// Draws `run` in `color`, each glyph's origin where the painter's space
     /// puts it. Where the transform only moves and scales evenly, the
     /// glyphs come from the cache of rasterized coverage, smoothed by
-    /// `antialias` (LCD only where it can be right);
+    /// `antialias` (LCD only where it can be right, section 36.2);
     /// elsewhere, and for glyphs too large to cache, each glyph's outline is
     /// filled, in gray.
     pub fn glyphs(&mut self, run: &GlyphRun, color: Color, antialias: Antialias) {

@@ -6,8 +6,8 @@
 
 use crate::layout::Size;
 
-/// Holds the smallest and the largest size a parent allows a child, in logical pixels. A largest
-/// size may be infinite: a column in a scroll has no end.
+/// The smallest and the largest size a parent allows a child, in logical
+/// pixels. A largest size may be infinite: a column in a scroll has no end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Constraints {
     /// The smallest size the child may take.
@@ -96,7 +96,7 @@ impl Constraints {
     }
 }
 
-/// Says how long an element is on one axis (section 11.2).
+/// How long an element is on one axis (section 11.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Length {
     /// As small as its content allows.

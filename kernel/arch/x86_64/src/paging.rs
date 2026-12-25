@@ -637,6 +637,18 @@ fn window_alloc(state: &mut State, pages: u64) -> Option<u64> {
     Some(start + PAGE)
 }
 
+/// Gives back the `pages` pages at `area` in the mapping window, unmapped
+/// and flushed from every TLB, with the guard page [`window_alloc`] took
+/// below them. A window whose free space is in too many pieces to take them
+/// back keeps them out of use: that costs only addresses, of which the
+/// window has 512 GiB. Panics if they are not all taken.
+fn window_release(state: &mut State, area: u64, pages: u64) {
+    match state.window.release(area - PAGE, (pages + 1) * PAGE) {
+        Ok(()) | Err(RangeError::TooFragmented) => {}
+        Err(err) => panic!("releasing the area at {area:#x}: {err:?}"),
+    }
+}
+
 /// Maps `len` bytes of physical memory from `phys` into the mapping window
 /// and returns the virtual address of `phys`. For device memory and
 /// firmware tables at boot; panics if the window or memory is exhausted.
@@ -692,10 +704,7 @@ pub fn unmap_physical(virt: usize, len: usize) {
         }
     }
     shootdown(first..last);
-    // The guard page below goes back with it, as `window_alloc` took it.
-    if let Err(err) = STATE.lock().window.release(first - PAGE, last - first + PAGE) {
-        panic!("unmapping {first:#x}: {err:?}");
-    }
+    window_release(&mut STATE.lock(), first, (last - first) / PAGE);
 }
 
 /// Allocates a stack of `pages` pages in the mapping window, with an
@@ -771,9 +780,7 @@ pub fn unmap_area(virt: usize, pages: usize) {
             memory::free_pages(phys, 1, Owner::Area);
         }
     }
-    if let Err(err) = state.window.release(area - PAGE, (pages + 1) * PAGE) {
-        panic!("unmapping {area:#x}: {err:?}");
-    }
+    window_release(&mut state, area, pages);
 }
 
 /// Reserves an area of `pages` pages in the mapping window, with an
@@ -859,13 +866,8 @@ pub fn release_area(
             freed(entry & ADDRESS);
         }
     }
-    // A window whose free space is in too many pieces to take the area
-    // back keeps it out of use: that costs only addresses, of which the
-    // window has 512 GiB.
-    match state.window.release(guard, len + PAGE) {
-        Ok(()) | Err(RangeError::TooFragmented) => Ok(()),
-        Err(err) => panic!("releasing the area at {area:#x}: {err:?}"),
-    }
+    window_release(&mut state, area, pages as u64);
+    Ok(())
 }
 
 /// Points the page at `virt` (from [`map_area`]) to frame `phys` on every

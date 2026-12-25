@@ -69,9 +69,6 @@ pub struct Listed {
     pub line: u32,
     /// Its pictures are kept.
     pub golden: bool,
-    /// Its picture is on the page people get the app from.
-    #[serde(default)]
-    pub page: bool,
 }
 
 /// What a variant's preview is asked for.
@@ -259,7 +256,6 @@ mod tests {
             file: "src/editor.rs".into(),
             line: 12,
             golden: true,
-            page: false,
         }
     }
 

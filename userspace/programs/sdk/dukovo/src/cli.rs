@@ -57,8 +57,7 @@ pub struct Command {
     /// Where the list has it. None for one it leaves out.
     pub group: Option<Group>,
     /// Its operands as `--help` writes them: `NAME`, `[NAME]` for one that
-    /// may be left out, `[WORDS...]` for any number of them, `NUMBER|--all`
-    /// where an option may stand for it.
+    /// may be left out, `NUMBER|--all` where an option may stand for it.
     pub operands: &'static str,
     /// What it does, in the few words of the list.
     pub brief: &'static str,
@@ -218,9 +217,6 @@ fn no_operand(path: &[&'static Command], command: &Command, word: &str) -> Wrong
 #[must_use]
 pub fn takes_as_many(path: &[&'static Command], given: &Given) -> bool {
     let Some(command) = path.last() else { return true };
-    if any_number(command.operands).is_some() {
-        return true;
-    }
     // `NUMBER|--all` takes no word where `--all` is given, and `[NAME]` may
     // be left out.
     let stands_for = |word: &str| {
@@ -229,13 +225,6 @@ pub fn takes_as_many(path: &[&'static Command], given: &Given) -> bool {
     let words = || command.operands.split_whitespace().filter(|word| !stands_for(word));
     let least = words().filter(|word| !word.starts_with('[')).count();
     (least..=words().count()).contains(&given.operands.len())
-}
-
-/// What the operands of a command are called that takes any number of them:
-/// `WORDS` for `[WORDS...]`.
-#[must_use]
-pub fn any_number(operands: &'static str) -> Option<&'static str> {
-    operands.strip_prefix('[')?.strip_suffix("...]")
 }
 
 /// The command `path` as it is typed.
@@ -288,13 +277,30 @@ fn unknown_option(path: &[&'static Command], word: &str) -> Wrong {
 /// The one of `names` that `word` is one or two letters away from, if one
 /// is.
 pub fn nearest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let far = |name: &str| dev_pages::distance(word, name);
+    let far = |name: &str| distance(word, name);
     names
         .into_iter()
         .map(|name| (far(name), name))
         .filter(|(far, name)| *far <= 2 && *far < name.len().min(word.len()))
         .min()
         .map(|(_, name)| name)
+}
+
+/// How many letters must be added, taken away or changed to make `a` of
+/// `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut above_left = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let changed = above_left + usize::from(x != *y);
+            above_left = row[j + 1];
+            row[j + 1] = changed.min(above_left + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
 }
 
 #[cfg(test)]
@@ -329,16 +335,6 @@ mod tests {
                 words: &[],
                 run: None,
             }],
-            run: None,
-        },
-        Command {
-            name: "docs",
-            group: Some(Group::TheKit),
-            operands: "[WORDS...]",
-            brief: "pages",
-            help: "",
-            flags: &[],
-            words: &[],
             run: None,
         },
     ];
@@ -408,8 +404,6 @@ mod tests {
             ("machine add --all", true),
             ("machine add --all ADDRESS", false),
             ("machine add ADDRESS more", false),
-            ("docs", true),
-            ("docs save a file", true),
         ] {
             let (path, given) = read(TABLE, &line(text)).unwrap();
             assert_eq!(takes_as_many(&path, &given), right, "{text}");

@@ -32,8 +32,8 @@ thread_local! {
     static ENGLISH: Translations = Translations::english();
 }
 
-/// Holds something a person reads: a translated message, data, or words
-/// that are never translated.
+/// Something a person reads: a translated message, data, or words that
+/// are never translated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text(Words);
 

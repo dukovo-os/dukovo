@@ -1,5 +1,0 @@
-format = 1
-prefix = "recipe"
-
-[commands.add]
-description = "Adds a recipe."

@@ -45,8 +45,8 @@ use crate::keep::Place;
 /// The largest file read as a recording: twice what one holds.
 const LARGEST: u64 = 128 << 20;
 
-/// Holds what entered an app while it ran, by which the app is brought to
-/// the same state again.
+/// What entered an app while it ran, by which the app is brought to the
+/// same state again.
 ///
 /// A test takes the one of its app with `TestApp::recording`, reads one
 /// that was saved with [`Recording::read`], and plays it with

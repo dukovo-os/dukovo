@@ -87,7 +87,8 @@ pub struct Calendar<C, G> {
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
-/// Shows a month with `date` chosen. A press on another day sends the command `make` gives for it.
+/// A month grid with `date` chosen, whose press on another day sends the
+/// command `make` gives for it.
 ///
 /// # Panics
 ///

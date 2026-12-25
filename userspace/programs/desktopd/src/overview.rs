@@ -14,10 +14,9 @@
 mod pointer;
 pub mod row;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dukui::layout::{Point, Rect, Size};
-use dukui::prelude::DateTime;
 use dukui::shell::{SceneKind, SceneStep, SceneTarget, SceneTold, ShellRequest, WHOLE};
 use settings_file::desktop::{DESKTOP_NAME_MOST, DESKTOPS_MOST};
 use window_protocols::shell::ScreenId;
@@ -410,7 +409,7 @@ impl Overview {
 
     /// Takes in what the person did at `now`, and says what the window
     /// server is asked.
-    pub fn input(&mut self, input: Input, now: DateTime) -> Vec<ShellRequest> {
+    pub fn input(&mut self, input: Input, now: Instant) -> Vec<ShellRequest> {
         if self.closing || self.over {
             return Vec::new();
         }

@@ -25,7 +25,6 @@ pub mod sbom;
 pub mod secret_file;
 pub mod signed;
 pub mod sums;
-pub mod trace;
 pub mod wheels;
 pub mod zip;
 

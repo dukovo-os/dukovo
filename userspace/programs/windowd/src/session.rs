@@ -1184,6 +1184,12 @@ impl Session {
             desktopd.end();
         }
         kept::finish(&mut self.desktop, &mut self.files);
+        // After what the person chose, as it may take longest: a picture of
+        // the screen taken just before is saved as well.
+        self.save_pictures();
+        if self.saver.take().is_some_and(|saver| !saver.finish()) {
+            eprintln!("desktop: the last picture of the screen may not be saved: it takes long");
+        }
     }
 }
 

@@ -89,11 +89,8 @@ ridlc = { path = "../ridlc" }
 app-build = { path = "../../userspace/programs/sdk/app-build" }
 # The SDK's packages packed, and their index signed, as `dukovo` reads it.
 sdk-index = { path = "../../userspace/programs/sdk/sdk-index", features = ["make"] }
-# The index of the developer site's pages, as `dukovo docs` reads it (ADR
-# 1254).
-dev-pages = { path = "../../userspace/programs/sdk/dev-pages" }
 # Markdown for the support center's pages, from the handbook, the design
-# notes and the decision records (ADR 0419), and for the developer site's.
+# notes and the decision records (ADR 0419).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # The boot screens' mark, drawn from image/boot/mark.svg as
 # window-pointers draws its drawings (ADR 0964); and the boot menu's
@@ -105,13 +102,6 @@ rustc-demangle = "0.1"
 # SHA-256, for the restic-backup boot test's S3 server, which checks AWS's
 # signatures (ADR 0465).
 sha2 = "0.10"
-# The developer site's pictures: read as previews are written, and written
-# as WebP without loss (MIT OR Apache-2.0).
-image-webp = "0.2"
-# How large the search index is when a server compresses it (MIT OR Zlib
-# OR Apache-2.0).
-miniz_oxide = "0.9"
-png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"

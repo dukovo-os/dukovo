@@ -170,6 +170,8 @@ fn network(status: &str) -> Option<bool> {
 enum ClockCommand {
     /// Whether the clock is set over the network.
     Heard(Result<bool, Text>),
+    /// The same, asked because time has passed.
+    Seen(Result<bool, Text>),
     /// The search box holds this.
     Typed(String),
     /// The person chose a zone.
@@ -199,15 +201,17 @@ impl Commands for ClockCommand {
             ClockCommand::Set => "clock.set",
             ClockCommand::Changed(_) => "clock.changed",
             ClockCommand::Tick => "clock.tick",
+            ClockCommand::Seen(_) => "clock.seen",
             ClockCommand::Read(..) => "clock.read",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            ClockCommand::Heard(_) | ClockCommand::Changed(_) | ClockCommand::Tick => {
-                Attributes::new().internal()
-            }
+            ClockCommand::Heard(_)
+            | ClockCommand::Seen(_)
+            | ClockCommand::Changed(_)
+            | ClockCommand::Tick => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -259,6 +263,8 @@ struct Clock {
     by_hand: String,
     network: Option<Result<bool, Text>>,
     busy: bool,
+    /// Whether the question of the network's clock waits for its answer.
+    listening: bool,
     why: Option<Text>,
 }
 
@@ -275,6 +281,7 @@ impl Clock {
             by_hand: String::new(),
             network: None,
             busy: false,
+            listening: false,
             why: None,
         };
         clock.look();
@@ -293,14 +300,14 @@ impl Clock {
         self.zone = zone;
     }
 
-    fn listen(&self, cx: &mut Cx<Clock>) {
+    fn listen(&self, heard: fn(Result<bool, Text>) -> ClockCommand, cx: &mut Cx<Clock>) {
         let timedatectl = self.computer.timedatectl.clone();
         cx.spawn_blocking(
             move || {
                 let status = computer::ask(&timedatectl, &[])?;
                 network(&status).ok_or_else(|| t!("computer-unread"))
             },
-            ClockCommand::Heard,
+            heard,
         );
     }
 
@@ -365,7 +372,7 @@ impl Component for Clock {
     type Command = ClockCommand;
 
     fn start(&self, cx: &mut Cx<Clock>) {
-        self.listen(cx);
+        self.listen(ClockCommand::Heard, cx);
     }
 
     fn subscriptions(&self) -> Subscriptions<ClockCommand> {
@@ -453,10 +460,23 @@ impl Component for Clock {
                     }
                 }
                 self.look();
-                self.listen(cx);
+                self.listen(ClockCommand::Heard, cx);
             }
             // Something else than this page may set the zone.
-            ClockCommand::Tick => self.look(),
+            ClockCommand::Tick => {
+                self.look();
+                if !self.busy && !self.listening {
+                    self.listening = true;
+                    self.listen(ClockCommand::Seen, cx);
+                }
+            }
+            // A service that is away for a moment leaves what it said.
+            ClockCommand::Seen(network) => {
+                self.listening = false;
+                if !self.busy && (network.is_ok() || !matches!(self.network, Some(Ok(_)))) {
+                    self.network = Some(network);
+                }
+            }
             ClockCommand::Read(key, value) => self.choose(key, &value, cx),
         }
     }

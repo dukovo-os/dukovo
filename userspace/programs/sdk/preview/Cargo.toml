@@ -26,7 +26,6 @@ dukui-platform = { path = "../../dukui/dukui-platform" }
 futures-core = "0.3"
 # What the screen reader says of a tree.
 reading = { path = "../../reading" }
-window-parts = { path = "../window-parts" }
 
 [target.'cfg(not(target_os = "radix"))'.dependencies]
 # On the person's own computer it is in a window of their system's.

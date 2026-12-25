@@ -79,20 +79,6 @@
 //! started; the children it forks have no such part in their records,
 //! and neither has the process itself once it acts for another user than
 //! its maker did.
-//!
-//! Without `refused`, a trace with the `caller` flag has this part in the
-//! record of every call (ADR 1249), so it is kept small: in place of the
-//! stack come the words of it that unwinding can need, those that point
-//! into a part of a file the process runs or back into the stack, at most
-//! TRACE_WORDS_MAX of the lowest. Each is one 64-bit number with the word
-//! in its low 48 bits and its place in the high 16: how many words it is
-//! above the stack pointer. Nothing else the program holds is in them. The
-//! mappings come with the first such record of a program, and again after
-//! a call that mapped a file to run; the ones between have none.
-//!
-//! The value of a call's record says how much of the call its thread spent
-//! off the processor: asleep until what it waited for came, or waiting for
-//! its turn.
 
 module trace;
 
@@ -113,13 +99,9 @@ const TRACE_BUFFER: u64 = 65536;
 const TRACE_STACK_MAX: u64 = 16384;
 /// The size of the largest `caller` part: a TraceCaller, MAPPINGS_MAX
 /// Mapping structures (radix-crashes(4)) and the stack.
-const TRACE_CALLER_MAX: u64 = 25136;
-/// The most words of a stack a record's `caller` part carries in a trace of
-/// all calls: many times what the frames that TRACE_STACK_MAX bytes have
-/// room for save.
-const TRACE_WORDS_MAX: u64 = 512;
-/// The most records of a trace of refusals that carry a `caller` part, so
-/// that what a program is slowed by has an end.
+const TRACE_CALLER_MAX: u64 = 25120;
+/// The most records of a trace that carry a `caller` part, so that what a
+/// program is slowed by has an end.
 const TRACE_CALLERS_MAX: u64 = 1024;
 /// The most calls that went through a trace with `reached` records: each
 /// is another place the program reached.
@@ -137,9 +119,8 @@ flags TraceFlags: u32 {
     /// With `refused`, also record the first call that went through for
     /// each place a program connects to, sends to or listens at.
     reached = 3;
-    /// Add to a call's record where in the program it was made: its
-    /// registers, and its stack or the words of it that lead there. Only
-    /// `trace_new` takes it.
+    /// With `refused`, add to a record where in the program the call was
+    /// made: its registers and its stack. Only `trace_new` takes it.
     caller = 4;
 }
 
@@ -222,9 +203,9 @@ struct TraceRecord {
     data_in: u32;
     /// The bytes of output data after the input data.
     data_out: u32;
-    /// The bytes at the end of the record that say where the call was
-    /// made: a TraceCaller and what follows it. 0 in a trace without the
-    /// `caller` flag, and for a kind of refusal it told of before.
+    /// The bytes at the end of the record that say where a refused call
+    /// was made: a TraceCaller and what follows it. 0 in a trace without
+    /// the `caller` flag, and for a kind of refusal it told of before.
     caller: u32;
     /// The call's status: 0 for success, else an error of
     /// radix-errors(2). A call a signal interrupted fails with
@@ -232,9 +213,8 @@ struct TraceRecord {
     /// calls, runs again after it (radix-signal(2)), with a record of its
     /// own.
     status: u64;
-    /// What the event says: for a call in a trace of all calls, how many
-    /// nanoseconds of it the thread was off the processor; a signal's
-    /// TraceSignal, a forked child's number, the wait status of the end.
+    /// What the event says: a signal's TraceSignal, a forked child's
+    /// number, the wait status of the end.
     value: u64;
     /// The call's argument registers as it began.
     args: [u64; 10];
@@ -242,12 +222,10 @@ struct TraceRecord {
     results: [u64; 10];
 }
 
-/// Where in a program a call was made. `mappings` Mapping structures
-/// (radix-crashes(4)) follow it, then `stack_len` bytes of the thread's
-/// stack from `sp` up in a trace of refusals, and in one of all calls
-/// `words` 64-bit numbers, each a word of that stack with its place. The
-/// program can write anything on its stack, so a tracer reads it as it
-/// would a stranger's file.
+/// Where in a program a refused call was made. `mappings` Mapping
+/// structures (radix-crashes(4)) follow it, then `stack_len` bytes of the
+/// thread's stack from `sp` up. The program can write anything on its
+/// stack, so a tracer reads it as it would a stranger's file.
 struct TraceCaller {
     /// The address of the instruction after the system call.
     pc: u64;
@@ -256,16 +234,8 @@ struct TraceCaller {
     /// The register a program built with frame pointers keeps the
     /// caller's frame in.
     fp: u64;
-    /// How many nanoseconds the calls before this one were longer for being
-    /// traced, those of every process the trace follows together. 0 in a
-    /// trace of refusals.
-    spent_ns: u64;
     /// How many Mapping structures follow.
     mappings: u32;
     /// How many bytes of stack follow them.
     stack_len: u32;
-    /// How many words of the stack follow them.
-    words: u32;
-    /// Zero.
-    reserved: u32;
 }

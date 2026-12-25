@@ -470,8 +470,9 @@ impl Prompt {
     }
 }
 
-/// The ID DukUI gives a document when it opens, which is the first
-/// argument of each query of a document type (section 9.12).
+/// The ID DukUI gives a document when it opens (section 9.12), the first
+/// argument of each query of a document type. It names nothing yet:
+/// documents come with the document windows of Phase 24.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DocumentId(u64);
 

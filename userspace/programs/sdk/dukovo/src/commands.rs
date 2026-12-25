@@ -8,12 +8,12 @@
 
 use std::path::Path;
 
-use crate::cli::{Command, EVERYWHERE, Flag, Group, any_number, typed};
+use crate::cli::{Command, EVERYWHERE, Flag, Group, typed};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, docs, doctor, key, machine, mcp, outside, pack, packages, permissions,
-    preview, publish, replay, report, run, test, trace, words, work,
+    check, completions, doctor, key, machine, outside, pack, packages, permissions, preview,
+    replay, run, test, words, work,
 };
 
 /// The first line of the list.
@@ -46,17 +46,12 @@ pub const COMMANDS: &[Command] = &[
     words::WORDS,
     test::TEST,
     check::CHECK,
-    trace::TRACE,
     replay::REPLAY,
     work::BUILD,
     pack::PACK,
-    publish::PUBLISH,
     key::KEY,
     machine::commands::MACHINE,
     packages::SDK,
-    report::REPORT,
-    docs::DOCS,
-    mcp::MCP,
     completions::COMPLETIONS,
 ];
 
@@ -134,12 +129,9 @@ fn list(say: Say, commands: &[Command], app: Option<&str>) -> String {
         }
         text.push_str(&format!("{}\n", say.tone(Tone::Strong, heading)));
         for command in commands {
-            // The list shows what a command needs, or is given most of the
-            // time; `--help` shows what it may be given besides, in
-            // brackets.
-            let typed = if let Some(words) = any_number(command.operands) {
-                format!("{} {words}", command.name)
-            } else if command.operands.starts_with('[') {
+            // The list shows what a command needs; `--help` shows what it
+            // may be given besides, in brackets.
+            let typed = if command.operands.starts_with('[') {
                 command.name.to_string()
             } else {
                 usage(command)
@@ -235,15 +227,12 @@ Write
 Look closer
   test             run its tests
   check            what a compiler cannot see
-  trace            what it asked of the system, and when
   replay FILE      go back through a recording
 Hand it out
   pack             one signed file
-  publish          a page with updates, from your own site
 The kit
   machine          test machines and Dukovo computers
   sdk              versions of the SDK
-  docs WORDS       the developer pages, also without a network
 
 Each has --help and --json. In ~/notes: Notes 0.1.0, SDK 1.1."
         );

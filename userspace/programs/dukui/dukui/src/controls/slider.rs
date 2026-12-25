@@ -173,7 +173,7 @@ mod sealed {
     }
 }
 
-/// Marks the values a slider can hold: an integer, a float, or a `Duration`.
+/// A value a slider can hold: an integer, a float, or a `Duration`.
 pub trait SliderValue: sealed::Position + PartialOrd + fmt::Debug + 'static {}
 
 impl<V: sealed::Position + PartialOrd + fmt::Debug + 'static> SliderValue for V {}
@@ -248,7 +248,8 @@ pub struct Slider<C, G, V> {
     _commands: PhantomData<fn() -> C>,
 }
 
-/// Shows a slider at `value`. A change sends the command `make` gives for it.
+/// A slider showing `value`, whose change sends the command `make` gives
+/// for it.
 ///
 /// # Panics
 ///

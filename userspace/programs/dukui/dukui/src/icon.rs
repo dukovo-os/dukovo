@@ -46,8 +46,8 @@ pub(crate) fn side(size: ControlSize) -> f64 {
     }
 }
 
-/// Shows the icon called `name` of the system set, described to a screen
-/// reader by `description`: `icon("pin", t!("notes-pinned"))`.
+/// The icon called `name` in the system set, described to a screen reader
+/// by `description`: `icon("pin", t!("notes-pinned"))`.
 ///
 /// # Panics
 ///
@@ -58,7 +58,7 @@ pub fn icon<C>(name: &str, description: Text) -> Element<C> {
     element(name, Some(description))
 }
 
-/// Shows the icon called `name`, which only decorates: the screen reader skips
+/// The icon called `name`, which only decorates: the screen reader skips
 /// it, as for the icon beside a labeled menu item.
 ///
 /// # Panics

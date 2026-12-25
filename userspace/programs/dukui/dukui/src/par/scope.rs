@@ -13,8 +13,7 @@ use crate::pool;
 /// Work spawned in a scope, which gets the scope to spawn more.
 type Spawned<'env> = Box<dyn FnOnce(&Scope<'env>) + Send + 'env>;
 
-/// Runs closures that borrow from the caller, all of them before [`scope`]
-/// returns.
+/// Where a scope's closures wait until they run.
 pub struct Scope<'env> {
     waiting: Mutex<Vec<Spawned<'env>>>,
 }

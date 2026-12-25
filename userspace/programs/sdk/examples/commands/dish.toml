@@ -1,5 +1,0 @@
-format = 1
-prefix = "dish"
-
-[commands.cook]
-description = "Starts cooking."

@@ -5,79 +5,70 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Accessibility
 
-A DukUI app is read by a screen reader, driven by keyboard and resized
-without extra work, as long as its elements say what they are. You give
-names to what has no words, keep every action within reach of the keyboard,
-and let a test hold the window to these rules.
+A DukUI app is read, driven by keyboard and resized without work of its
+own, as long as its elements say what they are. What the person can do
+with the keyboard, pointer and touch is in dukui(7).
+
+## Names, roles and descriptions
+
+A widget has a role, and a button or a toggle takes its name from its
+command. What has no words needs them:
+
+- `.accessible_name(..)` names a list or a field with no visible label.
+- `.description(..)` adds what a name does not say, such as a row's
+  preview.
+- `icon(name, description)` takes the description a screen reader reads.
+  A decorative picture is left unread.
 
 ```rust
-{{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:names}}
+use dukui::prelude::*;
+
+fn pin<C: 'static>() -> Element<C> {
+    icon("pin", t!("note-pinned")).into_element()
+}
 ```
-
-## Names and descriptions
-
-A button or a toggle takes its name from its command. What has no words
-needs one. `.accessible_name(..)` names a field or a list with no visible
-label. `.description(..)` adds what a name leaves out, such as a row's
-preview. `icon(name, description)` takes the words a screen reader reads; a
-decorative picture is left unread.
 
 A name holds the label that shows, so that a person who speaks to the
-computer can say what they see. When something changes without moving the
-focus, `cx.announce(text)` tells a screen reader:
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:announce}}
-```
+machine can say what they see. `cx.announce(text)` tells a screen reader
+of a change that moves no focus.
 
 ## Keyboard and touch
 
-Focus or a shortcut reaches every control, and commands give you both: a
-button is focusable, and `#[command(shortcut = "Ctrl+Enter")]` adds keys to
-it. What can be dragged also has a Cut, Copy or Move To command, so that it
-can be moved without a pointer.
-
-A finger needs at least 24 by 24 logical pixels for every control. DukUI's
-own targets are 40 by 40 where there is room, so a widget of your own is the
-thing to measure.
+Every control is reached by focus or by a shortcut, and what can be dragged
+also has a Cut, Copy or Move To command. A finger has at least 24 by 24
+logical pixels for every control; DukUI's own targets are 40 by 40 where
+there is room.
 
 ## Contrast, text size and motion
 
-Widgets follow the person's color scheme, high contrast among them, their
-text size, and their choices to reduce motion and transparency. Lay out with
-`Space` and text styles rather than fixed heights, so that text at 200
-percent has room.
-
-What you draw yourself uses the theme's colors and reads
-`system::accessibility()`: `reduce_motion()`, `reduce_transparency()`, and
-`timeout(base)` for something that hides by itself.
-
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:motion}}
-```
+Widgets follow the person's scheme, high contrast among them, their text
+size, and their choices to reduce motion and transparency. An app's own
+drawing uses the theme's colors and reads `system::accessibility()`:
+`reduce_motion()`, `reduce_transparency()`, and `timeout(base)` for
+something that hides by itself. Lay out with `Space` and text styles, not
+fixed heights, so that text at 200 percent has room.
 
 ## The check
 
-`check_accessibility()` in a test, and the Accessibility panel of the
-[inspector](dukui-inspector.md), apply the same rules. Every control has a
-name and room for a finger, every image and icon that is read has a
-description, a name holds the label it shows, names tell controls apart, and
-the keyboard reaches every control and every drag.
+`app.check_accessibility()` in a test, and the Accessibility panel of the
+[inspector](dukui-inspector.md), apply seven rules:
 
-```rust
-{{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:check}}
-```
+1. Every control has a name.
+2. Every image and icon that is read has a description.
+3. Every control has at least 24 by 24 logical pixels for a finger.
+4. A control's name holds the label it shows.
+5. Names tell controls apart, unless a named group around each does. Rows
+   of a list, tree or table and cells of a grid are told apart by their
+   places, so two notes named "Untitled" pass.
+6. The keyboard reaches every control that can be used.
+7. Everything that can be dragged has a keyboard twin.
 
-Call it in each state that a test reaches. It does not judge whether a name
-is a good one, so also listen to the window with the screen reader, and try
-it at large text and in high contrast.
+Each failure names the element by its role, name and place. The check does
+not judge whether a name is a good one: listen to the window with the
+screen reader too, and try it at large text and in high contrast.
 
 ## Troubleshooting
 
-- "has no name": the control has neither a label nor a name. Add
-  `.accessible_name(..)` or a label.
-- Two controls with one name: they cannot be told apart. Put each group in
-  a named element, or name them differently. Rows of a list, tree or table
-  and cells of a grid are told apart by their places.
-- A screen reader says nothing after a change: nothing moved the focus.
-  Call `cx.announce`.
+- "has no name": add `.accessible_name(..)` or a label.
+- Two controls with one name: put each group in a named element, or name
+  them apart.

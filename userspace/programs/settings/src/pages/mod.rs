@@ -155,6 +155,9 @@ pub struct Page {
     pub elsewhere: Option<Elsewhere>,
 }
 
+/// What undoes what another program put back, and why it did not do all.
+pub type PutBack = (Vec<Change>, Option<Text>);
+
 /// What of a page another program keeps.
 #[derive(Clone, Copy)]
 pub struct Elsewhere {
@@ -162,7 +165,7 @@ pub struct Elsewhere {
     pub too: fn() -> Text,
     /// Puts it back through the socket given, with what the person made if
     /// the box is ticked, and gives what undoes it.
-    pub put_back: fn(&Path, bool) -> Result<Vec<Change>, Text>,
+    pub put_back: fn(&Path, bool) -> PutBack,
     /// Makes those changes.
     pub undo: fn(&Path, Vec<Change>) -> Result<(), Text>,
 }

@@ -285,21 +285,13 @@ impl Window {
         refresh: Option<std::time::Duration>,
     ) {
         self.pacing.presented(time, refresh);
-        self.timeline(|timeline| {
-            if let Some(record) = timeline.presented(number, time) {
-                crate::marks::shown(self.id, record, refresh);
-            }
-        });
+        self.timeline(|timeline| timeline.presented(number, time));
         measure!(self.tell_of(number));
     }
 
     /// The frame `number` never showed.
     pub(crate) fn discarded(&mut self, number: u64) {
-        self.timeline(|timeline| {
-            if let Some(record) = timeline.discarded(number) {
-                crate::marks::shown(self.id, record, None);
-            }
-        });
+        self.timeline(|timeline| timeline.discarded(number));
         measure!(self.tell_of(number));
     }
 
@@ -451,7 +443,6 @@ impl Window {
             (None, None) => return Ok(()),
         };
         let began = (self.clock)();
-        let _marked = crate::marks::draw(self.id, self.number + 1);
         let held = presenter.held(self.id).buffers;
         let Some(mut canvas) = presenter.canvas(self.id, u32::from(size.0), u32::from(size.1))?
         else {

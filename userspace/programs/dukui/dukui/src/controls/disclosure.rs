@@ -43,9 +43,10 @@ const GAP: f64 = 6.0;
 /// Room between the header and the details under it.
 const BELOW: f64 = 6.0;
 
-/// Shows a header named `title` that opens and closes the details under it. `make` gives the
-/// command that sets the value, which a press sends with the other one. A component passes its
-/// method as `|| self.details()`.
+/// A header of `title` that shows `open`, and the details under it while
+/// they show: `make` gives the command that sets the value, which a press
+/// sends with the other one. A component passes its method as
+/// `|| self.details()`.
 ///
 /// # Panics
 ///

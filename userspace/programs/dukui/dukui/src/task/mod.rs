@@ -41,7 +41,7 @@ use crate::key::ElementKey;
 use crate::subscription::stream::Flow;
 use crate::{Commands, Text};
 
-/// Says how soon a task's work is wanted. Each priority runs on threads of its
+/// How soon a task's work is wanted. Each priority runs on threads of its
 /// own class, so a raise moves queued work to the higher threads and never
 /// changes a running thread's class (ADR 1028).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,7 +73,8 @@ impl Priority {
     }
 }
 
-/// Says why a task ended without its result, as its `on_end` maker is told.
+/// Why a task ended without its result: the command that its `on_end`
+/// maker receives.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TaskEnd {
@@ -87,8 +88,8 @@ pub enum TaskEnd {
     CallerCanceled,
 }
 
-/// Holds a task's progress report, which `.on_progress` hands its owner: how
-/// far it is, when it knows, and what it is doing.
+/// A task's progress report, which `.on_progress` hands its owner: how far
+/// it is, when it knows, and what it is doing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     fraction: Option<f64>,
@@ -118,9 +119,9 @@ impl Report {
     }
 }
 
-/// Reports how far a long task has come, and says whether it was canceled.
-/// It is `Send`, `Sync` and `Clone`, so the pieces of a parallel loop can
-/// share it.
+/// What a long task reports through: how far it has come, and whether it
+/// was canceled. It is `Send`, `Sync` and `Clone`, so the pieces of a
+/// parallel loop can share it.
 #[derive(Clone)]
 pub struct Progress {
     task: Arc<TaskShared>,
@@ -222,7 +223,7 @@ impl<C> fmt::Debug for Sender<C> {
     }
 }
 
-/// Sets the key, the priority and the endings of a task just spawned.
+/// A task just spawned, whose key, priority and endings may still be set.
 pub struct Spawning<'a, C> {
     task: &'a mut TaskRecord,
     command: PhantomData<fn(C) -> C>,

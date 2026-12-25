@@ -65,7 +65,7 @@ const LEAST_FIRST: f64 = 2.0 * PADDING + SEPARATOR + 12.0;
 /// end.
 const MOST_PLACES: usize = 256;
 
-/// Gives each place of a path the name that a breadcrumb shows.
+/// What a path holds: a name for each place, which the breadcrumb shows.
 pub trait Crumb: Clone {
     /// What the place reads as.
     fn name(&self) -> Text;
@@ -83,8 +83,8 @@ impl<T: Choices> Crumb for T {
     }
 }
 
-/// Shows the places of `path` as links, the last one being the current place. Choosing one sends
-/// the command `make` gives for the path up to it.
+/// The places of `path` as links, the last the current place: choosing
+/// one sends the command `make` gives for the path up to it.
 ///
 /// # Panics
 ///

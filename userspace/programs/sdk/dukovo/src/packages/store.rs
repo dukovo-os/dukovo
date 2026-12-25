@@ -104,17 +104,6 @@ fn existing(path: &Path) -> Option<PathBuf> {
     path.ancestors().find(|folder| folder.is_dir()).map(Path::to_path_buf)
 }
 
-/// Makes `file` a program that everybody may run, where a file says so.
-pub(crate) fn let_run(file: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
-    }
-    let _ = file;
-    Ok(())
-}
-
 /// The bytes a person may still write below `path`, if the system says.
 pub(crate) fn room(path: &Path) -> Option<u64> {
     room_at(&existing(path)?)

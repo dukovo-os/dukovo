@@ -67,7 +67,12 @@ const OWN_SIZE: usize = 3;
 
 impl Pictures {
     fn new(first: Option<FileRef>) -> Pictures {
-        Pictures { first, shown: None, zoom: OWN_SIZE, error: None }
+        Pictures {
+            first,
+            shown: None,
+            zoom: OWN_SIZE,
+            error: None,
+        }
     }
 
     /// Reads and decodes `file` off the window's thread. A later choice
@@ -116,7 +121,9 @@ impl Component for Pictures {
                 button(PicturesCommand::ZoomIn),
                 button(PicturesCommand::ZoomReset),
             ],
-            self.error.clone().map(|reason| info_bar(InfoKind::Error, reason)),
+            self.error
+                .clone()
+                .map(|reason| info_bar(InfoKind::Error, reason)),
             self.picture(),
         ]
         .padding(Space::Margin)
@@ -125,8 +132,10 @@ impl Component for Pictures {
 
     fn run(&mut self, command: PicturesCommand, cx: &mut Cx<Pictures>) {
         match command {
-            PicturesCommand::Open => cx
-                .choose_file(FileRequest::open().kinds([FileKind::Image]), PicturesCommand::Chosen),
+            PicturesCommand::Open => cx.choose_file(
+                FileRequest::open().kinds([FileKind::Image]),
+                PicturesCommand::Chosen,
+            ),
             PicturesCommand::ZoomIn => self.zoom = (self.zoom + 1).min(ZOOMS.len() - 1),
             PicturesCommand::ZoomOut => self.zoom = self.zoom.saturating_sub(1),
             PicturesCommand::ZoomReset => self.zoom = OWN_SIZE,

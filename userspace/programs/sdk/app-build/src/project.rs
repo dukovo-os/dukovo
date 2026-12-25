@@ -380,10 +380,6 @@ impl Project {
                 out.keyed(key, value);
             }
         }
-        if let Some(publish) = &bundle.publish {
-            let update = json!({ "feed": publish.address, "key": publish.key });
-            out.field("update", &update, Some(Origin::Bundle("publish".into())));
-        }
         let translations = translations(&self.folder, &self.asked())?;
         if !translations.is_empty() {
             let languages = translations.into_iter().map(|(language, texts)| {

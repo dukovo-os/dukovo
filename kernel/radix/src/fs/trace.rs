@@ -31,14 +31,8 @@
 //! time, and [`end`] looks at the status and returns. The record is made
 //! after a refusal alone ([`end_refused`]). What such a trace tells of
 //! once, and what an error means to it, is `radix_posix::trace`'s.
-//!
-//! With TraceFlags::CALLER a record says where in the program its call was
-//! made: a refusal's by a copy of the stack ([`put_stack`]), and in a trace
-//! of all calls (ADR 1249) each by the few words of it that lead there
-//! ([`put_words`]). Such a trace also counts what it costs the program, the
-//! waiting for its reader included.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_abi::Status;
 use radix_abi::catalog;
@@ -47,13 +41,13 @@ use radix_abi::errors::Kernel;
 use radix_abi::syscalls as sys;
 use radix_abi::trace::{
     TRACE_CALLER_MAX, TRACE_CALLERS_MAX, TRACE_DATA_MAX, TRACE_REACHED_MAX, TRACE_RECORD_MAX,
-    TRACE_STACK_MAX, TRACE_WORDS_MAX, TraceCaller, TraceEvent, TraceFlags, TraceRecord,
-    TraceRecordFlags, TraceSignal,
+    TRACE_STACK_MAX, TraceCaller, TraceEvent, TraceFlags, TraceRecord, TraceRecordFlags,
+    TraceSignal,
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_mm::Kmalloc;
-use radix_posix::trace::{self as rules, Told, Words};
+use radix_posix::trace::{self as rules, Told};
 use radix_sync::SpinLock;
 use radix_vfs::{KArc, Slice};
 
@@ -78,10 +72,6 @@ const _: () = assert!(
 // bytes, which the room of one without it is.
 const _: () = assert!(TRACE_RECORD_MAX.is_multiple_of(8));
 
-/// The bytes that say where a call was made in a trace of all calls,
-/// without mappings.
-const WORDS_ROOM: usize = TraceCaller::SIZE + TRACE_WORDS_MAX as usize * size_of::<u64>();
-
 /// A trace.
 pub struct Trace {
     /// The pipe its records go through. Its one writing end is the
@@ -96,44 +86,21 @@ pub struct Trace {
     reached: Option<Keys>,
     /// Whose callers it shows, with TraceFlags::CALLER.
     callers: Option<Callers>,
-    /// How many nanoseconds longer calls took for being traced, in a trace
-    /// of all calls.
-    spent_ns: AtomicU64,
 }
 
 /// The keys of what a trace told of once. A leaf lock, held for one look.
 type Keys = SpinLock<Told<alloc::vec::Vec<u64, Kmalloc>>>;
 
-/// The process whose calls a trace shows the place in the program of.
+/// The process whose refused calls a trace shows the place in the
+/// program of.
 struct Callers {
     /// Its number: the children it forks are not it.
     process: u64,
     /// The user its maker acted for as it made the trace. What the process
     /// does for another user is not its maker's to read.
     user: u32,
-    /// Which of its calls.
-    of: CallersOf,
-}
-
-/// Which calls a trace shows the place in the program of.
-enum CallersOf {
-    /// The first refusal of each kind: those told of.
-    Refusals(Keys),
-    /// All.
-    Calls(Code),
-}
-
-/// Where the code of the process a trace shows the callers of is. Each is
-/// a number of its own, and a call that reads one while another changes it
-/// has a record that leads less far.
-struct Code {
-    /// The first address a file is mapped to run at.
-    start: AtomicU64,
-    /// The end of the last. What lies between the files is taken for code
-    /// too: the tracer knows better.
-    end: AtomicU64,
-    /// Whether the files are to be looked for again, and told of.
-    moved: AtomicBool,
+    /// The refusals told of so.
+    told: Keys,
 }
 
 /// Room for `most` keys.
@@ -157,30 +124,22 @@ impl Trace {
         self.flags.contains(TraceFlags::CHILDREN)
     }
 
-    /// Which calls of `process` this trace shows the callers of: some for
-    /// the process it was made with, while it acts for its maker's user.
-    fn callers_of(&self, process: &ProcessObject) -> Option<&CallersOf> {
-        let callers = self.callers.as_ref()?;
-        let shown = process.number() == callers.process && process.identity().user == callers.user;
-        shown.then_some(&callers.of)
-    }
-
     /// The program counter, stack pointer and frame pointer of `process`'s
     /// running thread, whose call was refused, if its record is to show
-    /// them: the first time it is refused as `words` and `place` say from
-    /// there. The program counter is the C library's, whichever call of the
-    /// program's led to it; the stack pointer tells most of these apart.
-    fn refused_from(
-        &self,
-        process: &ProcessObject,
-        words: [u64; 2],
-        place: &[u8],
-    ) -> Option<[u64; 3]> {
-        let CallersOf::Refusals(told) = self.callers_of(process)? else { return None };
+    /// them: for the process this trace was made with, while it acts for
+    /// its maker's user, the first time it is refused as `words` and
+    /// `place` say from there. The program counter is the C library's,
+    /// whichever call of the program's led to it; the stack pointer tells
+    /// most of these apart.
+    fn caller(&self, process: &ProcessObject, words: [u64; 2], place: &[u8]) -> Option<[u64; 3]> {
+        let callers = self.callers.as_ref()?;
+        if process.number() != callers.process || process.identity().user != callers.user {
+            return None;
+        }
         let registers = Arch::frame_registers(&Arch::user_registers()?);
         let [pc, sp, _] = registers;
         let key = rules::key(&[words[0], words[1], pc, sp], place);
-        told.lock().first(key).then_some(registers)
+        callers.told.lock().first(key).then_some(registers)
     }
 }
 
@@ -239,7 +198,8 @@ fn begin_trace(
     flags: TraceFlags,
     to: u32,
 ) -> Result<(), Status> {
-    if flags.contains(TraceFlags::REACHED) && !flags.contains(TraceFlags::REFUSED) {
+    let of_refusals = TraceFlags::REACHED.union(TraceFlags::CALLER);
+    if flags.bits() & of_refusals.bits() != 0 && !flags.contains(TraceFlags::REFUSED) {
         return Err(Kernel::InvalidArgument.status(1));
     }
     if target.with_trace(|trace| trace.as_ref().is_some_and(|trace| trace.live())) {
@@ -248,19 +208,13 @@ fn begin_trace(
     let reached =
         if flags.contains(TraceFlags::REACHED) { Some(keys(TRACE_REACHED_MAX)?) } else { None };
     let callers = if flags.contains(TraceFlags::CALLER) {
-        let of = if flags.contains(TraceFlags::REFUSED) {
-            CallersOf::Refusals(keys(TRACE_CALLERS_MAX)?)
-        } else {
-            let (start, end) = (AtomicU64::new(0), AtomicU64::new(0));
-            CallersOf::Calls(Code { start, end, moved: AtomicBool::new(true) })
-        };
-        Some(Callers { process: target.number(), user: user.process.identity().user, of })
+        let told = keys(TRACE_CALLERS_MAX)?;
+        Some(Callers { process: target.number(), user: user.process.identity().user, told })
     } else {
         None
     };
     let (pipe, reader) = pipe::for_kernel()?;
-    let (lost, spent_ns) = (AtomicBool::new(false), AtomicU64::new(0));
-    let trace = Trace { pipe, flags, lost, reached, callers, spent_ns };
+    let trace = Trace { pipe, flags, lost: AtomicBool::new(false), reached, callers };
     let trace =
         alloc::sync::Arc::try_new_in(trace, heap()).map_err(|_| Kernel::NoMemory.status(0))?;
     // Another tracer may have come first meanwhile.
@@ -320,10 +274,6 @@ pub struct Begun {
     number: u64,
     args: [u64; 10],
     time_ns: u64,
-    /// What noting it took, and how long the thread had run as the call
-    /// began, in a trace of all calls.
-    noted_ns: u64,
-    ran_ns: u64,
     object: u32,
     flags: TraceRecordFlags,
     /// The record so far: room for its header, then its input data.
@@ -421,21 +371,15 @@ fn copy_in(bytes: &mut alloc::vec::Vec<u8, Kmalloc>, address: u64, len: usize) -
 /// lost, if there is no memory for them.
 fn new_record(trace: &Trace) -> Option<alloc::vec::Vec<u8, Kmalloc>> {
     let mut bytes = alloc::vec::Vec::new_in(heap());
-    let words = trace.callers.as_ref().is_some_and(|c| matches!(c.of, CallersOf::Calls(_)));
-    let room = TRACE_RECORD_MAX as usize + if words { WORDS_ROOM } else { 0 };
-    if bytes.try_reserve_exact(room).is_err() {
+    if bytes.try_reserve_exact(TRACE_RECORD_MAX as usize).is_err() {
         trace.lost.store(true, Ordering::Relaxed);
         return None;
     }
-    zeros(&mut bytes, TraceRecord::SIZE);
-    Some(bytes)
-}
-
-/// Adds zeros to `bytes` until it is `len` long. There is room for them.
-fn zeros(bytes: &mut alloc::vec::Vec<u8, Kmalloc>, len: usize) {
-    while bytes.len() < len {
+    while bytes.len() < TraceRecord::SIZE {
+        // Room was reserved above.
         let _ = bytes.push_within_capacity(0);
     }
+    Some(bytes)
 }
 
 /// A traced process's thread begins system call `number` with `args`:
@@ -443,39 +387,19 @@ fn zeros(bytes: &mut alloc::vec::Vec<u8, Kmalloc>, len: usize) {
 /// follows a trace, or there is no memory for the record.
 pub fn begin(user: &UserRef, number: u64, args: &[u64; 10]) -> Option<Begun> {
     let trace = trace_of(&user.process)?;
-    let entered_ns = sched::now_ns();
-    if trace.flags.contains(TraceFlags::REFUSED) {
-        // [`end_refused`] makes the record, if there is to be one.
-        return Some(Begun {
-            trace,
-            number,
-            args: *args,
-            time_ns: entered_ns,
-            noted_ns: 0,
-            ran_ns: 0,
-            object: NO_OBJECT,
-            flags: TraceRecordFlags::NONE,
-            bytes: alloc::vec::Vec::new_in(heap()),
-        });
-    }
     let mut flags = TraceRecordFlags::NONE;
-    let mut bytes = new_record(&trace)?;
-    let object = object_of(user, number, args);
-    if trace.flags.contains(TraceFlags::DATA) {
-        flags = copy_inputs(&mut bytes, number, args);
-    }
-    let time_ns = sched::now_ns();
-    Some(Begun {
-        trace,
-        number,
-        args: *args,
-        time_ns,
-        noted_ns: time_ns - entered_ns,
-        ran_ns: sched::ran_ns(time_ns),
-        object,
-        flags,
-        bytes,
-    })
+    let (object, bytes) = if trace.flags.contains(TraceFlags::REFUSED) {
+        // [`end_refused`] makes the record, if there is to be one.
+        (NO_OBJECT, alloc::vec::Vec::new_in(heap()))
+    } else {
+        let mut bytes = new_record(&trace)?;
+        let object = object_of(user, number, args);
+        if trace.flags.contains(TraceFlags::DATA) {
+            flags = copy_inputs(&mut bytes, number, args);
+        }
+        (object, bytes)
+    };
+    Some(Begun { trace, number, args: *args, time_ns: sched::now_ns(), object, flags, bytes })
 }
 
 /// The call [`begin`] noted returned with `status` (0 for success) and
@@ -484,11 +408,8 @@ pub fn end(user: &UserRef, begun: Begun, status: u64, results: &[u64; 10]) {
     if begun.trace.flags.contains(TraceFlags::REFUSED) {
         return end_refused(user, begun, Status(status));
     }
-    let Begun { trace, number, args, time_ns, noted_ns, ran_ns, object, mut flags, mut bytes } =
-        begun;
-    let ended_ns = sched::now_ns();
-    let duration_ns = ended_ns.saturating_sub(time_ns);
-    let ran_ns = sched::ran_ns(ended_ns).saturating_sub(ran_ns);
+    let Begun { trace, number, args, time_ns, object, mut flags, mut bytes } = begun;
+    let duration_ns = sched::now_ns().saturating_sub(time_ns);
     let data_in = bytes.len() - TraceRecord::SIZE;
     let label = label_of(number, &args);
     if status == 0 && number == sys::CAP_CALL && trace.flags.contains(TraceFlags::DATA) {
@@ -506,33 +427,24 @@ pub fn end(user: &UserRef, begun: Begun, status: u64, results: &[u64; 10]) {
         }
     }
     let data_out = bytes.len() - TraceRecord::SIZE - data_in;
-    let caller = if let Some(CallersOf::Calls(code)) = trace.callers_of(&user.process) {
-        if status == 0 && rules::maps_to_run(label, &args[2..]) {
-            code.moved.store(true, Ordering::Relaxed);
-        }
-        put_words(&mut bytes, user, code, trace.spent_ns.load(Ordering::Relaxed))
-    } else {
-        0
-    };
+    let thread = running_id();
     let header = Header {
         event: TraceEvent::Call,
         flags,
         process: user.process.number(),
-        thread: running_id(),
+        thread,
         time_ns,
         duration_ns,
         number: number as u32,
         label,
         object,
         data: (data_in, data_out),
-        caller,
+        caller: 0,
         status,
-        value: duration_ns.saturating_sub(ran_ns),
+        value: 0,
     };
     header.put(&mut bytes, &args, results);
     write(&user.process, &trace, bytes, true);
-    let spent_ns = noted_ns + sched::now_ns().saturating_sub(ended_ns);
-    trace.spent_ns.fetch_add(spent_ns, Ordering::Relaxed);
 }
 
 /// [`end`] in a trace of refusals: writes a record only if the call was
@@ -567,11 +479,11 @@ fn end_refused(user: &UserRef, begun: Begun, status: Status) {
     let caller = if refused {
         // A call that is no method's has label 0, which no method has.
         let words = [number << 32 | u64::from(label), status.0];
-        trace.refused_from(&user.process, words, place)
+        trace.caller(&user.process, words, place)
     } else {
         None
     };
-    let caller = caller.map_or(0, |registers| put_stack(&mut bytes, user, registers));
+    let caller = caller.map_or(0, |registers| put_caller(&mut bytes, user, registers));
     let header = Header {
         event: TraceEvent::Call,
         flags,
@@ -596,7 +508,7 @@ fn end_refused(user: &UserRef, begun: Begun, status: Status) {
 /// mappings and the stack. Returns how many bytes those are: 0, and
 /// `bytes` with no more than its padding, without memory for them, as a
 /// record without its caller tells of the refusal all the same.
-fn put_stack(
+fn put_caller(
     bytes: &mut alloc::vec::Vec<u8, Kmalloc>,
     user: &UserRef,
     registers: [u64; 3],
@@ -605,10 +517,17 @@ fn put_stack(
     let Ok(mut part) = radix_mm::bytes::zeroed(TRACE_CALLER_MAX as usize, heap()) else {
         return 0;
     };
-    let [_, sp, _] = registers;
+    let [pc, sp, fp] = registers;
     let (header, frames) = part.split_at_mut(TraceCaller::SIZE);
     let (mappings, stack) = crash::put_frames(user, sp, frames, TRACE_STACK_MAX as usize);
-    put_caller(header, registers, 0, [mappings, stack, 0]);
+    let mut set = |offset: usize, value: &[u8]| {
+        header[offset..offset + value.len()].copy_from_slice(value);
+    };
+    set(TraceCaller::OFFSET_PC, &pc.to_le_bytes());
+    set(TraceCaller::OFFSET_SP, &sp.to_le_bytes());
+    set(TraceCaller::OFFSET_FP, &fp.to_le_bytes());
+    set(TraceCaller::OFFSET_MAPPINGS, &(mappings as u32).to_le_bytes());
+    set(TraceCaller::OFFSET_STACK_LEN, &(stack as u32).to_le_bytes());
     let size = TraceCaller::SIZE + mappings * Mapping::SIZE + stack;
     if radix_mm::bytes::extend(bytes, &part[..size]).is_err() {
         return 0;
@@ -616,102 +535,12 @@ fn put_stack(
     size
 }
 
-/// Adds where the running thread of `user` made its call to `bytes`, a
-/// record with its data, in a trace of all calls that cost the program
-/// `spent_ns` so far: a TraceCaller, then the mappings if they are not as
-/// the record before this one said, and the words of the stack that point
-/// into `code` or the stack. Returns how many bytes those are: 0, and
-/// `bytes` with no more than its padding, without memory for them.
-fn put_words(
-    bytes: &mut alloc::vec::Vec<u8, Kmalloc>,
-    user: &UserRef,
-    code: &Code,
-    spent_ns: u64,
-) -> usize {
-    // A page of the stack is read in this many parts, which fit on the
-    // kernel's own.
-    const PART: usize = 512;
-    let Some(registers) = Arch::user_registers() else { return 0 };
-    let registers = Arch::frame_registers(&registers);
-    let [_, sp, _] = registers;
-    pad(bytes);
-    let at = bytes.len();
-    let moved = code.moved.swap(false, Ordering::Relaxed);
-    let for_mappings = if moved { MAPPINGS_MAX as usize * Mapping::SIZE } else { 0 };
-    if bytes.try_reserve_exact(WORDS_ROOM + for_mappings).is_err() {
-        code.moved.fetch_or(moved, Ordering::Relaxed);
-        return 0;
-    }
-    let mut mappings = 0;
-    if moved {
-        zeros(bytes, at + TraceCaller::SIZE + for_mappings);
-        let place = &mut bytes[at + TraceCaller::SIZE..];
-        (mappings, _) = crash::put_frames(user, sp, place, 0);
-        // They come lowest first.
-        let (mapped, _) = place.as_chunks::<{ Mapping::SIZE }>();
-        if let [first, ..] = &mapped[..mappings] {
-            let last = &mapped[mappings - 1];
-            let word = |mapping: &[u8; Mapping::SIZE], offset: usize| {
-                mapping[offset..].first_chunk().map_or(0, |bytes| u64::from_le_bytes(*bytes))
-            };
-            code.start.store(word(first, Mapping::OFFSET_START), Ordering::Relaxed);
-            code.end.store(word(last, Mapping::OFFSET_END), Ordering::Relaxed);
-        }
-    }
-    let words_at = at + TraceCaller::SIZE + mappings * Mapping::SIZE;
-    bytes.truncate(words_at);
-    zeros(bytes, words_at);
-    let most = sp.saturating_add(TRACE_STACK_MAX);
-    let end = user.space().region_end(sp).unwrap_or(sp).min(most);
-    let words = Words {
-        code: (code.start.load(Ordering::Relaxed), code.end.load(Ordering::Relaxed)),
-        stack: (sp, end),
-    };
-    let mut count = 0;
-    let mut part = [0u8; PART];
-    let mut from = sp;
-    // A stack pointer that is none leads nowhere.
-    while sp.is_multiple_of(8) && from < end && count < TRACE_WORDS_MAX as usize {
-        let part = &mut part[..PART.min((end - from) as usize)];
-        // The next page may not be there, and then nothing above is needed.
-        if !Arch::copy_from_user(part, from) {
-            break;
-        }
-        words.kept(from - sp, part, |word| {
-            // Room for TRACE_WORDS_MAX was reserved above.
-            let _ = radix_mm::bytes::extend(bytes, &word.to_le_bytes());
-            count += 1;
-            count < TRACE_WORDS_MAX as usize
-        });
-        from += part.len() as u64;
-    }
-    debug_assert_eq!(bytes.len(), words_at + count * size_of::<u64>());
-    put_caller(&mut bytes[at..], registers, spent_ns, [mappings, 0, count]);
-    bytes.len() - at
-}
-
-/// Writes the TraceCaller of `registers` at the start of `place`, which is
-/// all zero there: with what the trace cost so far, and how many mappings,
-/// bytes of the stack and words of it follow.
-fn put_caller(place: &mut [u8], registers: [u64; 3], spent_ns: u64, follow: [usize; 3]) {
-    let mut set = |offset: usize, value: &[u8]| {
-        place[offset..offset + value.len()].copy_from_slice(value);
-    };
-    let [pc, sp, fp] = registers;
-    let [mappings, stack, words] = follow.map(|count| (count as u32).to_le_bytes());
-    set(TraceCaller::OFFSET_PC, &pc.to_le_bytes());
-    set(TraceCaller::OFFSET_SP, &sp.to_le_bytes());
-    set(TraceCaller::OFFSET_FP, &fp.to_le_bytes());
-    set(TraceCaller::OFFSET_SPENT_NS, &spent_ns.to_le_bytes());
-    set(TraceCaller::OFFSET_MAPPINGS, &mappings);
-    set(TraceCaller::OFFSET_STACK_LEN, &stack);
-    set(TraceCaller::OFFSET_WORDS, &words);
-}
-
 /// Adds zeros to `bytes`, whose room is a multiple of 8 bytes, up to the
 /// next multiple.
 fn pad(bytes: &mut alloc::vec::Vec<u8, Kmalloc>) {
-    zeros(bytes, bytes.len().next_multiple_of(8));
+    while !bytes.len().is_multiple_of(8) {
+        let _ = bytes.push_within_capacity(0);
+    }
 }
 
 /// A record's header, but for its arguments and results.
@@ -851,9 +680,6 @@ pub fn forked(parent: &ProcessObject, child: &ProcessObject) {
 /// C library named it.
 pub fn exec(process: &ProcessObject, thread: u64, path: &[u8]) {
     if let Some(trace) = trace_of(process) {
-        if let Some(CallersOf::Calls(code)) = trace.callers_of(process) {
-            code.moved.store(true, Ordering::Relaxed);
-        }
         event(process, &trace, thread, TraceEvent::Exec, 0, 0, path, true);
     }
 }

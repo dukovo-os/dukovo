@@ -15,7 +15,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use dkv::actions::{COMMANDS, Declared, Finding, Severity, sockets};
-use dkv::rollover::FILE as ROLLOVER;
 use manifest::bundle::actions::SKILLS;
 use manifest::bundle::{Manifest, from_json};
 use serde_json::Value;
@@ -75,8 +74,14 @@ pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result
         std::fs::remove_dir_all(folder).context(|| format!("removing {}", folder.display()))?;
     }
     make_folder(folder)?;
-    let manifest = manifest(project, stage.defaults, stage.program, say)?;
-    write(&folder.join(dkv::MANIFEST), &manifest)?;
+    let programs: Vec<PathBuf> = stage.program.map(Path::to_path_buf).into_iter().collect();
+    let manifest = project.manifest(stage.defaults)?;
+    let added = add_actions(&project.folder, &manifest, &project.bundle.actions, &programs)?;
+    added.findings.iter().for_each(say);
+    if let Some(error) = refusal(&project.bundle.id, &added.findings) {
+        return Err(error);
+    }
+    write(&folder.join(dkv::MANIFEST), &added.manifest)?;
     if let Some(program) = stage.program {
         let installed = folder.join("bin").join(project.program());
         copy(program, &installed)?;
@@ -88,31 +93,7 @@ pub fn stage(stage: &Stage<'_>, folder: &Path, say: &dyn Fn(&Finding)) -> Result
     if let Some(text) = stage.licenses {
         write(&folder.join(LICENSES), text)?;
     }
-    Ok(manifest)
-}
-
-/// The text of the manifest of `project`'s bundle, with what the app offers
-/// AI clients. It is made of the project's files alone: `program`, the built
-/// one, is only read for the sockets it opens itself, which `say` is told of.
-///
-/// # Errors
-///
-/// If the app breaks a rule, after `say` has been told of each, or a file
-/// cannot be read.
-pub fn manifest(
-    project: &Project,
-    defaults: &Defaults,
-    program: Option<&Path>,
-    say: &dyn Fn(&Finding),
-) -> Result<String> {
-    let programs: Vec<PathBuf> = program.map(Path::to_path_buf).into_iter().collect();
-    let manifest = project.manifest(defaults)?;
-    let added = add_actions(&project.folder, &manifest, &project.bundle.actions, &programs)?;
-    added.findings.iter().for_each(say);
-    match refusal(&project.bundle.id, &added.findings) {
-        Some(error) => Err(error),
-        None => Ok(added.manifest),
-    }
+    Ok(added.manifest)
 }
 
 /// A manifest with what the app offers AI clients, and what there is to say
@@ -454,9 +435,8 @@ pub fn named_icon(project: &Project, icons: &Path) -> Result<Option<(String, Pat
 }
 
 /// The files that the bundle of `project` takes from it as they are, each by
-/// its path in the bundle: an icon of its own, the translations, the skills,
-/// the folders of `[files]`, and the `rollover` file of an app that moved to
-/// a new key (ADR 0592).
+/// its path in the bundle: an icon of its own, the translations, the skills
+/// and the folders of `[files]`.
 ///
 /// # Errors
 ///
@@ -485,9 +465,6 @@ pub fn own_files(project: &Project) -> Result<BTreeMap<String, PathBuf>, Wrong> 
             return Err(wrong.at(bundle.at(&format!("files.folders.{i}"))));
         }
         tree(&project.folder, name, &mut files)?;
-    }
-    if is_there(&project.folder, Path::new(ROLLOVER), std::fs::Metadata::is_file)? {
-        files.insert(ROLLOVER.to_string(), PathBuf::from(ROLLOVER));
     }
     Ok(files)
 }

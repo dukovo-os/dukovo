@@ -4,8 +4,7 @@
 //! An app that runs from its developer's folder (ADR 1244): the ID it has
 //! while it does, and what `bundle develop --news` writes about it, for
 //! `dukovo` on the developer's computer to read, one object of JSON a line
-//! on standard output. With `--trace`, pieces of the app's trace
-//! ([`crate::trace`]) come between the lines ([`Told`]).
+//! on standard output.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,14 +12,6 @@ pub use manifest::bundle::{DEVELOPED as SUFFIX, DEVELOPING, is_developed};
 
 /// The longest line of news. A longer one is not news of ours.
 pub const LINE_MOST: usize = 256 << 10;
-
-/// What a piece of a trace starts with, in place of the `{` of a line: a
-/// byte that no JSON has. The piece's length follows, four bytes with the
-/// lowest first, then the piece.
-const TRACE: u8 = 0x1e;
-
-/// The longest piece of a trace.
-pub const TRACE_MOST: usize = 256 << 10;
 
 /// How many return addresses a refusal has at most.
 pub const FRAMES_MOST: usize = 64;
@@ -140,87 +131,6 @@ impl News {
     }
 }
 
-/// `piece` of a trace as it goes between lines of news, at most
-/// [`TRACE_MOST`] bytes of it.
-#[must_use]
-pub fn between_lines(piece: &[u8]) -> Vec<u8> {
-    let piece = &piece[..piece.len().min(TRACE_MOST)];
-    let mut bytes = Vec::with_capacity(piece.len() + 5);
-    bytes.push(TRACE);
-    bytes.extend_from_slice(&(piece.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(piece);
-    bytes
-}
-
-/// What `bundle develop --news` writes, taken apart as it comes.
-#[derive(Debug, Default)]
-pub struct Told {
-    /// The start of what is not whole yet.
-    held: Vec<u8>,
-    /// It is in a line that is longer than one may be.
-    in_long: bool,
-}
-
-/// One of the things that [`Told`] takes apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Said<'a> {
-    /// A line, without its end.
-    Line(&'a [u8]),
-    /// The next piece of the trace.
-    Trace(&'a [u8]),
-}
-
-impl Told {
-    /// Takes in `bytes`, and gives `each` what is whole with them, in
-    /// order. A line that is longer than [`LINE_MOST`] is left out, and so
-    /// is a piece that is longer than [`TRACE_MOST`], which nobody writes,
-    /// with the rest of its line.
-    pub fn take(&mut self, bytes: &[u8], mut each: impl FnMut(Said<'_>)) {
-        // Most of the time nothing is held, and nothing is copied.
-        let held = std::mem::take(&mut self.held);
-        let whole;
-        let mut rest = if held.is_empty() {
-            bytes
-        } else {
-            whole = [&held, bytes].concat();
-            &whole
-        };
-        while let Some(said) = self.next(&mut rest) {
-            each(said);
-        }
-        self.held = rest.to_vec();
-    }
-
-    /// The next thing that `rest` starts with, if it is whole: `rest` is
-    /// what is behind it.
-    fn next<'a>(&mut self, rest: &mut &'a [u8]) -> Option<Said<'a>> {
-        loop {
-            if !self.in_long && rest.first() == Some(&TRACE) {
-                let length = u32::from_le_bytes(*rest[1..].first_chunk()?) as usize;
-                if length <= TRACE_MOST {
-                    let (piece, after) = rest[5..].split_at_checked(length)?;
-                    *rest = after;
-                    return Some(Said::Trace(piece));
-                }
-                self.in_long = true;
-            }
-            let end = rest.iter().position(|&byte| byte == b'\n');
-            let Some(end) = end else {
-                if self.in_long || rest.len() > LINE_MOST {
-                    self.in_long = true;
-                    *rest = &[];
-                }
-                return None;
-            };
-            let line = &rest[..end];
-            *rest = &rest[end + 1..];
-            if !std::mem::take(&mut self.in_long) && line.len() <= LINE_MOST {
-                return Some(Said::Line(line));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,56 +172,5 @@ mod tests {
         assert_eq!(News::read("no JSON"), None);
         let more = "{\"kind\":\"out\",\"text\":\"a\",\"at\":3}";
         assert_eq!(News::read(more), Some(News::Out { text: "a".into() }));
-    }
-
-    /// What [`Told`] makes of `bytes` that come `at_once` at a time.
-    fn told(bytes: &[u8], at_once: usize) -> Vec<(bool, Vec<u8>)> {
-        let (mut told, mut all) = (Told::default(), Vec::new());
-        for some in bytes.chunks(at_once) {
-            told.take(some, |said| {
-                all.push(match said {
-                    Said::Line(line) => (false, line.to_vec()),
-                    Said::Trace(piece) => (true, piece.to_vec()),
-                });
-            });
-        }
-        all
-    }
-
-    #[test]
-    fn lines_and_pieces_of_a_trace_come_apart_however_they_are_cut() {
-        let piece = b"{\n\x1e\0\xff\n";
-        let mut bytes = b"{\"a\":1}\n".to_vec();
-        bytes.extend(between_lines(piece));
-        bytes.extend(between_lines(b""));
-        bytes.extend(b"\n{}\n{\"rest");
-        let expected = [
-            (false, b"{\"a\":1}".to_vec()),
-            (true, piece.to_vec()),
-            (true, Vec::new()),
-            (false, Vec::new()),
-            (false, b"{}".to_vec()),
-        ];
-        for at_once in [1, 2, 5, 7, bytes.len()] {
-            assert_eq!(told(&bytes, at_once), expected, "{at_once} at a time");
-        }
-    }
-
-    #[test]
-    fn what_is_too_long_is_left_out_with_its_line_and_never_kept() {
-        let mut bytes = vec![b'a'; LINE_MOST + 10];
-        bytes.extend(b"\n{}\n");
-        bytes.push(TRACE);
-        bytes.extend((TRACE_MOST as u32 + 1).to_le_bytes());
-        bytes.extend(b"more\n[]\n");
-        let expected = [(false, b"{}".to_vec()), (false, b"[]".to_vec())];
-        for at_once in [1000, bytes.len()] {
-            assert_eq!(told(&bytes, at_once), expected, "{at_once} at a time");
-        }
-        let mut endless = Told::default();
-        for _ in 0..4 {
-            endless.take(&vec![b'a'; LINE_MOST], |said| panic!("{said:?}"));
-            assert!(endless.held.len() <= LINE_MOST);
-        }
     }
 }

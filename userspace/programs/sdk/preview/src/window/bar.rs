@@ -8,9 +8,9 @@ use dukui::Choices;
 use dukui::layout::Edge;
 use dukui::menu::{Menu, check_item, item, radio_items, radio_items_of, separator, submenu};
 use dukui::prelude::*;
-use window_parts::ground::ground;
 
 use super::command::PreviewCommand;
+use super::ground::ground;
 use super::viewing::{View, ViewingCommand};
 use super::with::WithCommand;
 use super::{PANEL, Width, Window};

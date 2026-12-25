@@ -36,6 +36,10 @@ pub struct Reading<'a> {
 ///
 /// The line that says why the text is no settings file.
 pub fn object_of(file: &str, text: &str) -> Result<Map<String, Value>, String> {
+    // An empty file sets nothing, as one that is not there.
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(root)) => Ok(root),
         Ok(_) => Err(format!("{file}: not a JSON object")),

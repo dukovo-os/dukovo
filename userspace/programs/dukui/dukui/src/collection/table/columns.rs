@@ -23,8 +23,8 @@ pub(super) const LEAST_WIDTH: f64 = 32.0;
 /// than any screen.
 const MOST_WIDTH: f64 = 32_768.0;
 
-/// Holds the order, widths and hiding of a table's columns, which the app keeps when it makes the
-/// layout its own state with `.columns(value, make)`.
+/// The order, widths and hiding of a table's columns, which the app holds
+/// when it makes the layout its own state with `.columns(value, make)`.
 ///
 /// A layout names only what differs from the columns' own defaults, by the
 /// ids `table_column(..).id(key)` gave them; a column it does not name

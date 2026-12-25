@@ -34,8 +34,8 @@ enum Source {
     Done,
 }
 
-/// Gives the files and folders in a folder ([`FileRef::children`]), one at
-/// a time, in no set order. An entry that cannot be read gives its error and
+/// The files and folders in a folder ([`FileRef::children`]), one at a
+/// time, in no set order. An entry that cannot be read gives its error and
 /// the rest follow. Entries are read a batch at a time, as they are asked
 /// for, and reading stops when this is dropped.
 pub struct Files {

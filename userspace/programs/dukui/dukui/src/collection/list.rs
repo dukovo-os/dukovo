@@ -41,9 +41,9 @@ pub struct List<T: Component, I, K = I, S = ()> {
     pub(super) made: MadeAt,
 }
 
-/// Shows the items `items` gives as a list, each as `row` describes it. Both are methods of the
-/// component whose view shows the list, which DukUI calls for just the rows that come into view,
-/// without calling `view` again.
+/// A list of the items `items` gives, each described by `row`: both are
+/// methods of the component whose view shows the list, which DukUI calls
+/// for just the rows that come into view, without calling `view` again.
 ///
 /// `items` returns a slice borrowed from the component or a [`Keys`];
 /// when it is the same `Keys` as last time, nothing changed.
@@ -488,6 +488,7 @@ where
 
     /// Lets the person zoom out, with Zoom Out (Ctrl+Minus), to see only
     /// the sections' headers as a grid, and pick one to zoom back in at.
+    /// A pinch does the same once gestures arrive (Phase 26).
     #[must_use]
     pub fn sections_zoom(mut self) -> Self {
         if self.source.sections.is_none() {

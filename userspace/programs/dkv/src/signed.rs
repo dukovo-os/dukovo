@@ -320,11 +320,12 @@ pub trait Target {
     fn free(&self) -> Option<u64>;
 }
 
-/// A folder this program reaches by path, as tests, the build machine and
-/// `dukovo` do. bundled, which installs what others made, reaches its folder
-/// by capability alone.
+/// A folder this program reaches by path, as tests and the build machine
+/// do; on Dukovo the unpacker reaches its folder by capability alone.
+#[cfg(any(test, not(target_os = "radix")))]
 pub struct FolderTarget<'a>(pub &'a Path);
 
+#[cfg(any(test, not(target_os = "radix")))]
 impl Target for FolderTarget<'_> {
     fn make_folder(&mut self, path: &str) -> Result<(), String> {
         #[cfg(windows)]

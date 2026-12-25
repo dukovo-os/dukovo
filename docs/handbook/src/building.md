@@ -318,10 +318,10 @@ CI uses it.
 The first makes the packages of the SDK ([The SDK](sdk.md)) from what the
 tree builds, building the ports first where they are not built: the
 standard library and the C library, the crates that are changed for Dukovo
-and DukUI go into `out/sdk/<number>/`, with the icons, fonts, manual
-pages and developer pages beside them. The second makes the disk of the
-test machine that `dukovo run` starts, an installed system of the tree,
-and needs `qemu-img`. The third lists what the other two made in an index in
+and DukUI go into `out/sdk/<number>/`, with the icons, fonts and manual
+pages beside them. The second makes the disk of the test machine that
+`dukovo run` starts, an installed system of the tree, and needs
+`qemu-img`. The third lists what the other two made in an index in
 `out/sdk-mirror/`, signed with keys made for that folder, and prints the
 two variables, `DUKOVO_SDK_MIRROR` and `DUKOVO_SDK_ROOT`, with which
 `dukovo` takes the packages from there. After a change to the tree, run
@@ -341,15 +341,6 @@ cargo build --release -p dukovo \
 It is then `target/programs-host/release/dukovo`, one file to put in a
 folder of your `PATH`. With it and the two variables you write and run an
 app in any folder, with no more of the tree.
-
-`dukovo preview` opens a window of its own program. Add `-p dukovo-preview`
-to the line above and put it beside `dukovo`. In a release of the SDK
-`dukovo` fetches it from the index when it is first opened.
-
-The workflow `sdk-release.yml` makes all of a release in one run, for every
-system, and tries it by writing an app with it. It publishes nothing: a
-person signs the index of what it made and uploads it. `./ob sdk --action
-FOLDER` lays out the GitHub Action of that release.
 
 ## Configuration
 

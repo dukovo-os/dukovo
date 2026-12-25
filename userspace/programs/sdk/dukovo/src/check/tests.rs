@@ -317,7 +317,6 @@ fn a_finding_is_shown_without_what_would_steer_the_terminal() {
         home: crate::home::Home::in_folder(&folder.0),
         here: folder.0.clone(),
         package: None,
-        confined: None,
     };
     let place = Place::new(&Path::new("src").join("a\x1b[2J.rs"), 3);
     let finding = Finding::new(Level::Advice, "words", "it says \x07")

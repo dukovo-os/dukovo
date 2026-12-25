@@ -3,8 +3,7 @@
 
 //! `bundle develop --news`: a run of an app, followed and written down as
 //! lines of news (`dkv::develop::News`) for `dukovo` on the developer's
-//! computer, usually at the other end of an SSH connection. The pieces of a
-//! trace (`--trace`) come between the lines as its runner says them.
+//! computer, usually at the other end of an SSH connection.
 //!
 //! The run is a `bundle run` of its own, whose standard output and error are
 //! pipes of this program's and which writes what happens to the app (it runs,
@@ -23,7 +22,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use dkv::develop::{News, Said, Told, between_lines};
+use dkv::develop::{LINE_MOST, News};
 use sysapi::numbered;
 use sysapi::poll::{PollFd, poll};
 
@@ -40,12 +39,8 @@ const LAST_WORDS: Duration = Duration::from_secs(1);
 /// that says so.
 const LOOK: Duration = Duration::from_millis(100);
 /// The most read at once of what the app writes. Every byte of it may take
-/// six in a line of news, which is well within the longest there is
-/// (`dkv::develop::LINE_MOST`).
+/// six in a line of news, which is well within [`LINE_MOST`].
 const READ_MOST: usize = 16 << 10;
-/// The most read at once of the news, where a trace comes in larger pieces: as
-/// much as a pipe holds.
-const NEWS_MOST: usize = 64 << 10;
 /// How much of the end of its standard error is kept for a panic's message.
 const ERROR_KEPT: usize = 16 << 10;
 
@@ -88,7 +83,7 @@ pub(super) fn follow(
         to,
         is_read: true,
         pipes: [Some(news), out, err],
-        told: Told::default(),
+        news: Vec::new(),
         texts: [Text::default(), Text::default()],
         error: String::new(),
         end: None,
@@ -114,8 +109,8 @@ struct Following<'a> {
     is_read: bool,
     /// The pipes of [`PIPES`], each until its end.
     pipes: [Option<OwnedFd>; 3],
-    /// What came of the news.
-    told: Told,
+    /// What came of a line of news that is not whole yet.
+    news: Vec<u8>,
     /// What came of its output and its error.
     texts: [Text; 2],
     /// The end of its standard error.
@@ -209,7 +204,7 @@ impl Following<'_> {
     /// Reads what `pipe` has, once, and says it.
     fn read(&mut self, pipe: Pipe) -> io::Result<()> {
         let Some(from) = self.pipe(pipe) else { return Ok(()) };
-        let mut buffer = vec![0u8; if pipe == Pipe::News { NEWS_MOST } else { READ_MOST }];
+        let mut buffer = vec![0u8; READ_MOST];
         let read = match sysapi::fd::read(from, &mut buffer) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
             read => read?,
@@ -240,44 +235,27 @@ impl Following<'_> {
     /// Takes in `bytes` of the news of its runner: what it says of the end
     /// is kept, as the end is said last.
     fn hear(&mut self, bytes: &[u8]) {
-        let mut told = std::mem::take(&mut self.told);
-        told.take(bytes, |said| match said {
-            Said::Line(line) => {
-                if let Some(news) = std::str::from_utf8(line).ok().and_then(News::read) {
-                    self.heard(news);
+        self.news.extend_from_slice(bytes);
+        while let Some(end) = self.news.iter().position(|&byte| byte == b'\n') {
+            let line: Vec<u8> = self.news.drain(..=end).collect();
+            let news = std::str::from_utf8(&line[..end]).ok().and_then(News::read);
+            match news {
+                Some(ended @ News::Ended { .. }) => self.end = Some(ended),
+                Some(News::Started { id, name, version, .. }) => {
+                    let process = Some(std::process::id());
+                    self.say(&News::Started { id, name, version, process });
                 }
+                Some(news) => self.say(&news),
+                None => {}
             }
-            Said::Trace(piece) => {
-                // The rest of a trace comes after the app has ended, and may
-                // take a while. While it comes, the run has the time.
-                if self.kill_at.is_some() {
-                    self.kill_at = Some(Instant::now() + STOP_TIME);
-                }
-                self.write(&between_lines(piece));
-            }
-        });
-        self.told = told;
-    }
-
-    /// The runner says `news`.
-    fn heard(&mut self, news: News) {
-        match news {
-            News::Ended { .. } => self.end = Some(news),
-            News::Started { id, name, version, .. } => {
-                let process = Some(std::process::id());
-                self.say(&News::Started { id, name, version, process });
-            }
-            news => self.say(&news),
+        }
+        if self.news.len() > LINE_MOST {
+            self.news.clear();
         }
     }
 
     fn say(&mut self, news: &News) {
-        self.write(format!("{}\n", news.line()).as_bytes());
-    }
-
-    /// Writes `bytes`, as long as somebody reads them.
-    fn write(&mut self, bytes: &[u8]) {
-        if self.is_read && self.to.write_all(bytes).is_err() {
+        if self.is_read && writeln!(self.to, "{}", news.line()).is_err() {
             self.is_read = false;
         }
     }

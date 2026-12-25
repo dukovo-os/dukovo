@@ -21,8 +21,7 @@ const LEAVING_WAIT: Duration = Duration::from_millis(200);
 /// The next sign-out's serial.
 static SERIAL: AtomicU32 = AtomicU32::new(1);
 
-/// Holds what the app told the session of a sign-out
-/// ([`TestApp::sign_out`]).
+/// What the app told the session of a sign-out ([`TestApp::sign_out`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignOut {
     /// The titles of the windows it said hold the sign-out back, in the

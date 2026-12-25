@@ -64,7 +64,7 @@ impl Desk {
 
     /// When the slide show is next to be looked at.
     pub(super) fn slides_due(&self) -> Option<DateTime> {
-        self.slides.due().map(|due| self.clock.time_of(due))
+        self.slides.due().map(|due| self.clock.time_of(due, self.now))
     }
 
     pub(super) fn slides_command(&mut self, command: SlidesCommand, cx: &mut ModelCx<Desk>) {

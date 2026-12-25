@@ -1,7 +1,0 @@
-format = 1
-prefix = "lap"
-owner = "model"
-
-[commands.mark]
-description = "Counts one lap."
-global-shortcut = "Super+Alt+L"

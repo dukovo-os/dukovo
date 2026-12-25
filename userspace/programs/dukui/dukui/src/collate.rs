@@ -49,9 +49,9 @@ fn collator(language: &LanguageIdentifier) -> Option<Rc<CollatorBorrowed<'static
     })
 }
 
-/// Compares two texts as the person's language orders names and titles.
-/// Text that differs only in case or accents sorts apart, and equal only
-/// when it is the same text.
+/// How `first` and `second` sort in the person's language: the order a
+/// list of names or titles has for them. Text that differs only in case or
+/// accents sorts apart, and equal only when it is the same text.
 #[must_use]
 pub fn compare(first: &str, second: &str) -> Ordering {
     match collator(&i18n::locale()) {
@@ -60,8 +60,8 @@ pub fn compare(first: &str, second: &str) -> Ordering {
     }
 }
 
-/// Holds a text's place in the order of the person's language, as bytes
-/// that compare in that order: for sorting a long list by the same text again and
+/// A text's place in the person's language's order, as bytes that compare
+/// in that order: for sorting a long list by the same text again and
 /// again, or keeping an index, where [`compare`] would redo its work at
 /// every comparison. A key is for the language it was made in; keys of
 /// another language are not comparable with it.

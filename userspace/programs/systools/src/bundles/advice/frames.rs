@@ -20,7 +20,7 @@ use std::fs::File;
 
 use dkv::develop::FRAMES_MOST;
 
-use crate::reportd::record::{Mapping, Record};
+use crate::reportd::record::Record;
 use crate::reportd::unwind::{self, Files};
 
 /// The folder of the system's files, which an app's view has as they are and
@@ -72,7 +72,14 @@ impl Program {
                 eprintln!("bundle: {}: no places in the code: {why}", self.path);
             }
         }
-        name_files(&mut record.mappings, &self.path, &self.tail);
+        // The kernel names a file by the path it was opened by, which for
+        // the program is one of the runner's own, and none when it is long.
+        for mapping in &mut record.mappings {
+            if mapping.path.as_ref().is_none_or(|path| path.ends_with(&self.tail)) {
+                mapping.path = Some(self.path.clone());
+            }
+            mapping.path.take_if(|path| *path != self.path && !path.starts_with(SYSTEM));
+        }
         let mut found = Caller::default();
         for frame in unwind::trace(&record, &mut self.files) {
             if let Some(place) = frame.file.filter(|place| place.path == self.path) {
@@ -85,31 +92,66 @@ impl Program {
     }
 }
 
-/// Gives each of `mappings`, a process's, the path of a file that may be
-/// read for it, or none: the program's own, `path`, whose every path ends in
-/// `tail`, and those of the system's files.
-pub(in crate::bundles) fn name_files(mappings: &mut [Mapping], path: &str, tail: &str) {
-    // The kernel names a file by the path it was opened by, which for the
-    // program is one of the runner's own, and none when it is long.
-    for mapping in mappings {
-        if mapping.path.as_ref().is_none_or(|path| path.ends_with(tail)) {
-            mapping.path = Some(path.to_string());
-        }
-        mapping.path.take_if(|named| named != path && !named.starts_with(SYSTEM));
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::FileExt;
+
+    use object::{Object, ObjectSymbol};
+
     use super::*;
-    use crate::reportd::record::encode_caller;
-    use crate::reportd::unwind::here;
+    use crate::reportd::record::{Mapping, encode_caller};
+
+    /// A stack of this test's own, as the kernel copies one for a refused
+    /// call: this program's registers and the memory above its stack
+    /// pointer.
+    #[inline(never)]
+    fn refused_here() -> Record {
+        let sysapi::process::Registers { pc, sp, fp } = sysapi::process::registers();
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let range = |line: &str| -> (u64, u64) {
+            let (start, end) = line.split_once(' ').unwrap().0.split_once('-').unwrap();
+            (u64::from_str_radix(start, 16).unwrap(), u64::from_str_radix(end, 16).unwrap())
+        };
+        let end = maps.lines().map(range).find(|&(start, end)| start <= sp && sp < end).unwrap().1;
+        let mut stack = vec![0u8; ((end - sp) as usize).min(16 << 10)];
+        File::open("/proc/self/mem").unwrap().read_exact_at(&mut stack, sp).unwrap();
+        let mappings = maps
+            .lines()
+            .filter(|line| line.contains(" r-xp ") && line.contains(" /"))
+            .map(|line| {
+                let offset = line.split_whitespace().nth(2).unwrap();
+                let (start, end) = range(line);
+                Mapping {
+                    start,
+                    end,
+                    offset: u64::from_str_radix(offset, 16).unwrap(),
+                    path: line.find('/').map(|at| line[at..].to_string()),
+                }
+            })
+            .collect();
+        Record { pc, sp, fp, mappings, stack, ..Record::default() }
+    }
 
     #[inline(never)]
     fn caller_of_it() -> Record {
-        let record = here::stack();
+        let record = refused_here();
         assert!(!record.stack.is_empty());
         record
+    }
+
+    /// The name of the function of this program `address` is in, by its
+    /// file's addresses.
+    fn named(address: u64) -> String {
+        let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let elf = object::File::parse(&*bytes).unwrap();
+        let symbol = elf
+            .symbols()
+            .filter(|symbol| {
+                symbol.address() < address && symbol.kind() == object::SymbolKind::Text
+            })
+            .max_by_key(ObjectSymbol::address)
+            .unwrap();
+        format!("{:#}", rustc_demangle::demangle(symbol.name().unwrap()))
     }
 
     #[test]
@@ -129,9 +171,8 @@ mod tests {
                 own.filter(|m| m.path.as_deref() == Some(exe)).for_each(|m| m.path = None);
             }
             let found = program.caller(&encode_caller(&record));
-            let names: Vec<String> =
-                found.frames.iter().take(3).map(|&at| here::named(at)).collect();
-            assert!(names[0].ends_with("here::stack"), "{names:?}");
+            let names: Vec<String> = found.frames.iter().take(3).map(|&at| named(at)).collect();
+            assert!(names[0].ends_with("refused_here"), "{names:?}");
             assert!(names[1].ends_with("caller_of_it"), "{names:?}");
             assert!(names[2].contains("a_recorded_stack"), "{names:?}");
             assert!(found.frames.len() <= FRAMES_MOST);

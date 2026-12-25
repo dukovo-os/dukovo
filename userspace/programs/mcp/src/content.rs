@@ -4,7 +4,6 @@
 //! What results are made of, as more than one part of MCP writes it: the
 //! server's own name, icons and blocks of content.
 
-use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
 use crate::prompt::Role;
@@ -102,13 +101,6 @@ impl Implementation {
 pub enum Block {
     /// Text.
     Text(String),
-    /// A picture, which every revision has.
-    Image {
-        /// Its media type, such as `image/png`.
-        mime_type: String,
-        /// The bytes of its file, which go out in base64.
-        bytes: Vec<u8>,
-    },
     /// A link to a resource the client may read. Revisions before
     /// 2025-06-18 have no such block, and it is left out of what their
     /// clients get, so what a client must know is in another block too.
@@ -122,10 +114,6 @@ impl Block {
     pub(crate) fn json(&self) -> Value {
         match self {
             Block::Text(text) => json!({ "type": "text", "text": text }),
-            Block::Image { mime_type, bytes } => {
-                let coded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                json!({ "type": "image", "data": coded, "mimeType": mime_type })
-            }
             Block::Link(resource) => {
                 let mut link = resource.json();
                 link["type"] = "resource_link".into();
@@ -138,19 +126,5 @@ impl Block {
                 Value::Object(block)
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_picture_goes_out_in_base64_with_its_type() {
-        let picture = Block::Image { mime_type: "image/png".into(), bytes: vec![0x89, b'P', 0xff] };
-        assert_eq!(
-            picture.json(),
-            json!({ "type": "image", "data": "iVD/", "mimeType": "image/png" })
-        );
     }
 }

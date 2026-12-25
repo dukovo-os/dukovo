@@ -53,7 +53,6 @@ pub const KEYS: &[&str] = &[
     "provides",
     "uses",
     "update",
-    "publish",
 ];
 
 /// The keys of a permission written as a table.
@@ -61,13 +60,6 @@ pub const PERMISSION_KEYS: &[&str] = &["why", "need", "folders", "ports", "apps"
 
 /// The keys of `[data]`.
 pub const DATA_KEYS: &[&str] = &["settings", "data", "cache"];
-
-/// The keys of `[publish]`.
-pub const PUBLISH_KEYS: &[&str] = &["to", "address", "key", "page"];
-
-/// The word of `publish.to` for the project's own repository on GitHub: its
-/// releases, and its site on GitHub Pages.
-pub const GITHUB: &str = "github";
 
 /// The keys of `[files]`.
 pub const FILES_KEYS: &[&str] = &["folders"];
@@ -159,20 +151,6 @@ pub struct Permission {
     pub takes: BTreeMap<String, Json>,
 }
 
-/// Where `dukovo publish` puts the app (ADR 1248). Its update feed is there
-/// too, so the manifest's `update` is made from it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Publish {
-    /// [`GITHUB`], or a folder that a web server serves.
-    pub to: String,
-    /// The address people find it at.
-    pub address: String,
-    /// The public half of the key that signs the app and its feed.
-    pub key: String,
-    /// Whether `dukovo` makes a page of the app there.
-    pub page: bool,
-}
-
 /// What `bundle.toml` says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bundle {
@@ -230,8 +208,6 @@ pub struct Bundle {
     pub uses: Option<Json>,
     /// Its own update feed, as `manifest.json` has it.
     pub update: Option<Json>,
-    /// Where it is published.
-    pub publish: Option<Publish>,
     /// Where each key is, by its dotted path, such as
     /// `permissions.network.outbound.why`.
     pub places: BTreeMap<String, At>,
@@ -564,7 +540,6 @@ impl Reader<'_> {
             provides: json("provides")?,
             uses: json("uses")?,
             update: json("update")?,
-            publish: self.publish(table)?,
             places: BTreeMap::new(),
         })
     }
@@ -742,40 +717,6 @@ impl Reader<'_> {
         Ok(Some(kept))
     }
 
-    fn publish(&self, table: &toml::Table) -> Result<Option<Publish>, Problem> {
-        let Some(publish) = self.table(table, "publish")? else { return Ok(None) };
-        self.only("publish", publish, PUBLISH_KEYS)?;
-        if table.contains_key("update") {
-            return Err(self.wrong(
-                "update",
-                "`[publish]` says where the app updates from; take `update` out",
-            ));
-        }
-        let text = |key: &str| match publish.get(key) {
-            Some(toml::Value::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
-            Some(_) => Err(self.wrong(
-                &format!("publish.{key}"),
-                format!("`publish.{key}` is a text, and not an empty one"),
-            )),
-            None => Err(self.wrong("publish", format!("`[publish]` has no `{key}`"))),
-        };
-        let to = text("to")?;
-        if to != GITHUB && !to.contains(['/', '\\']) {
-            return Err(self.wrong(
-                "publish.to",
-                format!(
-                    "`publish.to` is \"{GITHUB}\" or the path of a folder, such as \"../site/notes\""
-                ),
-            ));
-        }
-        let page = match publish.get("page") {
-            None => true,
-            Some(toml::Value::Boolean(page)) => *page,
-            Some(_) => return Err(self.wrong("publish.page", "`publish.page` is true or false")),
-        };
-        Ok(Some(Publish { to, address: text("address")?, key: text("key")?, page }))
-    }
-
     fn commands(
         &self,
         table: &toml::Table,
@@ -907,8 +848,8 @@ mod tests {
             assert!(page.contains(&format!("\n*{key}* = ")), "{key}");
         }
         let lists =
-            [PERMISSION_KEYS, DATA_KEYS, PUBLISH_KEYS, FILES_KEYS, COMMAND_KEYS, SERVICE_KEYS];
-        for word in lists.into_iter().flatten().chain(&Kind::WORDS) {
+            [PERMISSION_KEYS, DATA_KEYS, FILES_KEYS, COMMAND_KEYS, SERVICE_KEYS, &Kind::WORDS];
+        for word in lists.into_iter().flatten() {
             let bold = page.contains(&format!("*{word}*"));
             assert!(bold || page.contains(&format!("_\"{word}\"_")), "{word}");
         }
@@ -976,31 +917,6 @@ mod tests {
         assert_eq!(problem.at.line, 2, "a file that is no TOML names the line");
         let big = "#".repeat(FILE_MAX + 1);
         assert!(Bundle::parse(&big).unwrap_err().message.contains("bigger"));
-    }
-
-    #[test]
-    fn where_it_is_published_is_said_once_and_whole() {
-        let publish = "[publish]\nto = \"github\"\naddress = \"https://alex.example.org/notes/\"\n\
-                       key = \"RWS4\"\n";
-        let read = with(publish).unwrap().publish.unwrap();
-        assert_eq!((read.to.as_str(), read.key.as_str(), read.page), (GITHUB, "RWS4", true));
-        assert!(!with(&format!("{publish}page = false\n")).unwrap().publish.unwrap().page);
-        assert_eq!(with("").unwrap().publish, None);
-        for (more, line, said) in [
-            (publish.replace("github", "gitlab"), 6, "the path of a folder"),
-            (publish.replace("key = \"RWS4\"\n", ""), 5, "`[publish]` has no `key`"),
-            (publish.replace("\"RWS4\"", "7"), 8, "`publish.key` is a text, and not an empty one"),
-            (format!("{publish}page = \"no\"\n"), 9, "`publish.page` is true or false"),
-            (format!("{publish}adress = \"\"\n"), 9, "`adress` is not a key of [publish]"),
-            (format!("{publish}[update]\nfeed = \"\"\n"), 9, "take `update` out"),
-        ] {
-            let problem = wrong(&more);
-            assert!(problem.message.contains(said), "{}", problem.message);
-            assert_eq!(problem.at.line, line, "{}", problem.message);
-        }
-        assert!(with(&publish.replace("github", "../site/notes")).is_ok());
-        let of_the_guide = with(include_str!("bundle/published.toml")).unwrap().publish.unwrap();
-        assert_eq!(of_the_guide.address, "https://alex.github.io/notes/");
     }
 
     #[test]

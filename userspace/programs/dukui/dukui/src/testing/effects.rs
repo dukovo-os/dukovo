@@ -22,7 +22,7 @@ use crate::task::tasks::task_priority;
 use crate::task::{KeyMode, TaskRecord};
 use crate::{Commands, PermissionKind, Priority, Report, Text};
 
-/// Records what a command run alone asked for: see the module's `testing::run`.
+/// What a command run alone asked for: see the module's `testing::run`.
 /// `C` is the owner's command group, the type of its undo step.
 pub struct Effects<C> {
     undo: Vec<C>,
@@ -107,7 +107,7 @@ impl<C: Commands> Effects<C> {
     }
 
     /// The inverses the step holds, in the order recorded (an undo runs
-    /// them in reverse); empty when nothing was recorded.
+    /// them in reverse, section 9.10); empty when nothing was recorded.
     #[must_use]
     pub fn undo_step(&self) -> &[C] {
         &self.undo
@@ -278,7 +278,7 @@ impl<C> fmt::Debug for Effects<C> {
     }
 }
 
-/// Describes a task `run` spawned, which `testing::run` records and does not start.
+/// A task `run` spawned, which `testing::run` records and does not start.
 #[derive(Debug)]
 pub struct SpawnedTask {
     key: Option<(ElementKey, KeyMode)>,

@@ -19,8 +19,8 @@ use crate::window_tree::env::Direction;
 
 macro_rules! key_codes {
     ($($name:ident = $evdev:literal,)*) => {
-        /// Names a key's place on the keyboard, as the web's `KeyboardEvent.code` names it,
-        /// whatever the person's layout.
+        /// A key's place on the keyboard, named as the web's
+        /// `KeyboardEvent.code` names it, whatever the person's layout.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[non_exhaustive]
         pub enum KeyCode {
@@ -192,8 +192,8 @@ impl KeyCode {
     }
 }
 
-/// Names the phase of a key's life: every `Down` is followed by an `Up`, or by a `Cancel` when the
-/// element loses the focus while the key is held.
+/// The phase of a key's life: every `Down` is followed by an `Up`, or by a
+/// `Cancel` when the element loses the focus while the key is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyPhase {
@@ -208,7 +208,7 @@ pub enum KeyPhase {
     Cancel,
 }
 
-/// Holds the keys held at one moment, by place.
+/// The keys held at one moment, by place.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeySet(BTreeSet<KeyCode>);
 
@@ -235,7 +235,8 @@ impl KeySet {
     }
 }
 
-/// Holds a key event, read through methods so it can grow without breaking an app.
+/// A key event, read through methods so it can grow without breaking an
+/// app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     key: Key,

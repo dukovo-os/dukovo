@@ -16,7 +16,6 @@ use syn::{Error, Expr, Ident, ItemFn, LitStr, Result, ReturnType, Token};
 struct Said {
     name: Option<LitStr>,
     golden: bool,
-    page: bool,
     variants: Option<Expr>,
 }
 
@@ -28,10 +27,6 @@ impl Parse for Said {
             let twice = || Error::new_spanned(&word, format!("`{word}` is said twice"));
             if word == "golden" {
                 if std::mem::replace(&mut said.golden, true) {
-                    return Err(twice());
-                }
-            } else if word == "page" {
-                if std::mem::replace(&mut said.page, true) {
                     return Err(twice());
                 }
             } else if word == "name" {
@@ -51,7 +46,7 @@ impl Parse for Said {
             } else {
                 return Err(Error::new_spanned(
                     &word,
-                    "a preview takes `name = \"..\"`, `golden`, `page` and `variants = Variants::..`",
+                    "a preview takes `name = \"..\"`, `golden` and `variants = Variants::..`",
                 ));
             }
             if !input.is_empty() {
@@ -79,7 +74,7 @@ pub fn expand(attribute: TokenStream, item: TokenStream) -> Result<TokenStream> 
     }
     let name = &signature.ident;
     let shown = said.name.unwrap_or_else(|| LitStr::new(&words(&name.to_string()), name.span()));
-    let (golden, page) = (said.golden, said.page);
+    let golden = said.golden;
     let variants = said.variants.map_or_else(
         || quote!(::dukui::testing::Variants::DEFAULT),
         |variants| quote!({ #variants }),
@@ -92,7 +87,7 @@ pub fn expand(attribute: TokenStream, item: TokenStream) -> Result<TokenStream> 
         #[allow(dead_code)]
         #function
 
-        ::dukui::#test! { #name #shown #golden #page #variants }
+        ::dukui::#test! { #name #shown #golden #variants }
     })
 }
 
@@ -131,7 +126,7 @@ mod tests {
                 app()
             }
             ::dukui::__preview_test! {
-                long_titles "Long titles" false false ::dukui::testing::Variants::DEFAULT
+                long_titles "Long titles" false ::dukui::testing::Variants::DEFAULT
             }
         };
         assert_eq!(made, wanted.to_string());
@@ -139,9 +134,9 @@ mod tests {
 
     #[test]
     fn the_attribute_names_it_and_says_which_pictures_are_kept() {
-        let said = quote!(name = "Many", golden, page, variants = Variants::SCHEMES);
+        let said = quote!(name = "Many", golden, variants = Variants::SCHEMES);
         let made = expand(said, item()).unwrap().to_string();
-        let end = quote!({ long_titles "Many" true true { Variants::SCHEMES } }).to_string();
+        let end = quote!({ long_titles "Many" true { Variants::SCHEMES } }).to_string();
         assert!(made.ends_with(&end), "{made}");
     }
 

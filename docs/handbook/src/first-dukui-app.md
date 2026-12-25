@@ -46,15 +46,48 @@ there is Git:
 SDK and is not on crates.io, so build and test with `dukovo`, which gives
 Cargo the SDK's copy.
 
-`src/main.rs` is the whole app, with its test at the end, and
-`i18n/en-US/main.ftl` holds its words:
+`src/main.rs` is the whole app:
 
 ```rust
-{{#include ../../../userspace/programs/sdk/dukovo/templates/app/src/main.rs}}
-```
+use dukui::prelude::*;
 
-```ftl
-{{#include ../../../userspace/programs/sdk/dukovo/templates/app/i18n/en-US/main.ftl}}
+#[derive(Default)]
+struct Counter {
+    count: i64,
+}
+
+#[derive(Commands)]
+enum CounterCommand {
+    /// Adds one to the count.
+    #[command(shortcut = "Ctrl+Up")]
+    Increment,
+    /// Takes one from the count.
+    #[command(shortcut = "Ctrl+Down")]
+    Decrement,
+}
+
+impl Component for Counter {
+    type Command = CounterCommand;
+
+    fn view(&self) -> Element<CounterCommand> {
+        col![
+            text(t!("counter-count", count = self.count)).heading(),
+            row![button(CounterCommand::Decrement), button(CounterCommand::Increment)],
+        ]
+        .padding(Space::Margin)
+    }
+
+    fn run(&mut self, command: CounterCommand, _cx: &mut Cx<Self>) {
+        match command {
+            CounterCommand::Increment => self.count += 1,
+            CounterCommand::Decrement => self.count -= 1,
+        }
+    }
+}
+
+fn main() -> dukui::Result {
+    App::new("org.example.counter").window(Counter::default).launch()
+}
 ```
 
 The parts of it:
@@ -66,8 +99,8 @@ The parts of it:
   its description, and checks at compile time that the label exists and
   the shortcut parses.
 - `view` describes the window from the state. `col!` stacks its children
-  down and `row!` along the reading direction, and a `spacer()` at
-  each end keeps what is between them in the middle. `button(..)` takes its label, tooltip, shortcut hint and accessible name from the command.
+  down and `row!` along the reading direction. `button(..)` takes
+  its label, tooltip, shortcut hint and accessible name from the command.
 - `run` is the only place the state changes. After it returns, DukUI
   calls `view` again and draws what changed.
 - `t!` looks up a message, checked at compile time against the English
@@ -75,15 +108,42 @@ The parts of it:
 - `App::new` names the app with the ID in `bundle.toml`, and `launch`
   refuses to start, naming both, if the two differ.
 
+The messages are in `i18n/en-US/main.ftl`:
+
+```
+app-name = Counter
+counter-count = Count: { $count }
+counter-increment = Increment
+    .tooltip = Add one to the count
+counter-decrement = Decrement
+    .tooltip = Take one from the count
+```
+
 Other languages are more files of the same kind, in `i18n/<language>/`
 in the bundle. A message that a language lacks shows in English.
 
 ## Test it
 
 The test at the end of `src/main.rs` finds what a person sees, by role and
-name, and drives it as a person would. `TestApp::showing` opens the
-component, `click` and `press` use it, and `expect` fails with a list of
-what the window shows if the words are not there.
+name, and drives it as a person would:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dukui::access::Role;
+    use dukui::testing::TestApp;
+
+    #[test]
+    fn the_buttons_and_the_shortcuts_count() {
+        let mut app = TestApp::showing(Counter::default());
+        app.click(Role::Button, "Increment");
+        app.press("Ctrl+Up");
+        app.press("Ctrl+Down");
+        app.expect(Role::Heading, "Count: 1");
+    }
+}
+```
 
 Run it in the app's folder. It runs on the headless engine, on your own
 computer, with no display:
@@ -101,8 +161,7 @@ built without it offers no command to scripts or AI clients. Keep it in
 the source tree: a test fails when the commands and their file differ,
 and shows the difference. `DUKUI_BLESS=1 dukovo test` writes the file
 again from the code, and with the `CI` variable set a missing file fails
-like a difference. On Windows, delete the file and run `dukovo test`, which
-writes a missing one.
+like a difference.
 
 ## See it as you write it
 
@@ -144,6 +203,9 @@ It is signed with your developer key, which `dukovo` makes the first time:
 `dukovo key copy` saves a copy, without which the people who have your app
 get no more updates from you.
 
+Inside a checkout of the Dukovo source tree, `dukui new` and `dukui run`
+(dukui(1)) work with the tree's own DukUI in place of an SDK's.
+
 ## More windows
 
 Every window has New Window (Ctrl+Shift+N), which opens another window
@@ -163,7 +225,7 @@ one that opened it, and `.unique(key)`, with which a second ask for the
 same key brings the open window forward rather than opening another:
 
 ```rust
-{{#include ../../../userspace/programs/sdk/examples/src/guides/first_app.rs:open_window}}
+cx.open_window(Window::new(Inspector::default()).min_size(320.0, 240.0).unique("inspector"));
 ```
 
 The view says what the window shows beside its content:
@@ -178,15 +240,14 @@ drives window `n` from then on.
 
 ## Next
 
-The tutorial "The Notes app, in nine steps" on developer.dukovo.org builds a
-larger app from here. For one subject at a time, begin with
-[Commands and menus](dukui-commands.md) and
-[Components and models](dukui-components.md). Then read what your app needs:
-[Lists, tables and trees](dukui-lists.md), [Forms](dukui-forms.md),
-[Layout](dukui-layout.md), [Words and languages](dukui-words.md),
-[Windows and dialogs](dukui-windows.md),
-[Tasks and subscriptions](dukui-subscriptions.md), [Files](dukui-files.md) or
-[Testing](dukui-testing.md).
+[Components and commands](dukui-components.md) goes on from here, followed
+by [Layout and text](dukui-layout.md),
+[Lists](dukui-lists.md), [Forms](dukui-forms.md),
+[Windows](dukui-windows.md),
+[Subscriptions](dukui-subscriptions.md), [Testing](dukui-testing.md),
+[Previews](dukui-previews.md), the [inspector](dukui-inspector.md) and
+[Accessibility](dukui-accessibility.md). dukui-gallery(1) shows DukUI's
+widgets.
 
 ## When something goes wrong
 

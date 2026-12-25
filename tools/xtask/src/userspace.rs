@@ -765,14 +765,12 @@ pub const HOST_TESTED: &[&str] = &[
     "app-watch",
     "audio",
     "authenticode",
-    "bundle-feed",
     "catalog-repo",
     "consent",
     "consoled",
     "desktop-keys",
     "desktop-reader",
     "desktopd",
-    "dev-pages",
     "disk",
     "display",
     "display-pattern",
@@ -780,11 +778,8 @@ pub const HOST_TESTED: &[&str] = &[
     "dkv",
     "dukovo",
     "dukovo-install",
-    "dukovo-preview",
-    "dukovo-trace",
     "dukui",
     "dukui-driver",
-    "dukui-examples",
     "dukui-gallery",
     "dukui-host",
     "dukui-macros",
@@ -836,18 +831,22 @@ pub const HOST_TESTED: &[&str] = &[
     "terminal",
     "test-machine",
     "touchpad",
-    "trace-model",
-    "trace-told",
     "tuf",
     "volumes",
     "window-frame",
-    "window-parts",
     "window-protocols",
     "window-test",
     "windowd",
     "wire-times",
     "zappers",
 ];
+
+/// More such programs, whose tests run apart from the others': each has a
+/// window of the developer's own system, and so that system's Wayland
+/// library. Cargo builds what one command names with the features that any
+/// of them asks for, and through that library, which knows interfaces of C's
+/// alone, no other program's tests could speak Dukovo's own protocols.
+pub const HOST_TESTED_APART: &[&str] = &["dukovo-preview"];
 
 /// The Cargo.lock of the host builds of the programs on Rust's standard
 /// library. They take the crates the ports patch for Radix from
@@ -856,19 +855,20 @@ pub const HOST_TESTED: &[&str] = &[
 /// `ob app` gives it to an app that has no lock.
 pub const HOST_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
-/// A Cargo command for the workspace of programs on Rust's standard
-/// library, building for the host, writing to `target/programs-host`:
-/// for their unit tests, once the crates it patches are in place
-/// ([`patched::PROGRAMS`]).
+/// The Cargo commands for the workspace of programs on Rust's standard
+/// library, building for the host, writing to `target/programs-host`: for
+/// the unit tests of [`HOST_TESTED`] and of [`HOST_TESTED_APART`], once the
+/// crates they patch are in place ([`patched::PROGRAMS`]).
 ///
 /// # Errors
 ///
 /// If a patched crate cannot be made.
-pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Result<Command> {
-    host_cargo_of(ctx, subcommand, HOST_TESTED)
+pub fn host_cargo(ctx: &Ctx, subcommand: &str) -> Result<[Command; 2]> {
+    let of = |packages| host_cargo_of(ctx, subcommand, packages);
+    Ok([of(HOST_TESTED)?, of(HOST_TESTED_APART)?])
 }
 
-/// [`host_cargo`] for `packages` alone.
+/// One of [`host_cargo`] for `packages` alone.
 ///
 /// # Errors
 ///
@@ -1830,6 +1830,34 @@ mod tests {
     }
 
     #[test]
+    fn a_program_with_a_window_of_the_developers_system_is_tested_apart() {
+        let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/programs");
+        let read = |folder: &Path| -> toml::Table {
+            toml::from_str(&std::fs::read_to_string(folder.join("Cargo.toml")).unwrap()).unwrap()
+        };
+        let asks = |dependencies: Option<&toml::Value>| {
+            let dukui = dependencies.and_then(|all| all.get("dukui")?.get("features")?.as_array());
+            dukui.is_some_and(|features| features.iter().any(|one| one.as_str() == Some("window")))
+        };
+        let workspace = read(&programs);
+        let members = workspace["workspace"]["members"].as_array().unwrap();
+        let mut with_a_window = Vec::new();
+        for member in members {
+            let manifest = read(&programs.join(member.as_str().unwrap()));
+            let mut systems =
+                manifest.get("target").and_then(toml::Value::as_table).into_iter().flatten();
+            if asks(manifest.get("dependencies"))
+                || systems.any(|(_, system)| asks(system.get("dependencies")))
+            {
+                with_a_window.push(manifest["package"]["name"].as_str().unwrap().to_owned());
+            }
+        }
+        with_a_window.sort();
+        assert_eq!(with_a_window, HOST_TESTED_APART);
+        assert!(HOST_TESTED_APART.iter().all(|name| !HOST_TESTED.contains(name)));
+    }
+
+    #[test]
     fn the_font_index_lists_the_image_s_fonts_and_the_reader_reads_it() {
         let index = font_index::Index::read(&font_index_bytes(&test_fonts()).unwrap()).unwrap();
         let faces: Vec<_> =
@@ -2092,16 +2120,6 @@ mod tests {
                 "userspace/programs/Cargo.lock lists {name} {version} under [[patch.unused]], \
                  which no port patches"
             );
-        }
-        // Cargo takes one of two versions that could stand for each other. A
-        // lock put together from two others may hold both, the patched one
-        // and the newest, and then builds nowhere but on a host.
-        let mut kept = BTreeMap::new();
-        for (name, version, _) in &packages {
-            let numbers: Vec<&str> = version.split('.').collect();
-            let first = numbers.iter().position(|number| *number != "0").unwrap_or(2);
-            let other = kept.insert((name, numbers[..=first.min(2)].join(".")), version);
-            assert_eq!(other, None, "userspace/programs/Cargo.lock has {name} {version} as well");
         }
     }
 

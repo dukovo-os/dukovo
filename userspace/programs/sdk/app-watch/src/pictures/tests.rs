@@ -64,14 +64,7 @@ fn leave(folder: &Scratch, kind: Kind, package: &str, name: &str, shade: u8) {
 
 fn listed(test: &str) -> Listed {
     let test = format!("{test}{}", dukui_host::report::TEST);
-    Listed {
-        test,
-        name: String::new(),
-        file: "src/main.rs".into(),
-        line: 1,
-        golden: true,
-        page: false,
-    }
+    Listed { test, name: String::new(), file: "src/main.rs".into(), line: 1, golden: true }
 }
 
 fn names_of(differing: &[Difference]) -> Vec<(&str, String)> {

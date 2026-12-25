@@ -12,7 +12,7 @@ use jiff::civil;
 use super::settings::time_settings;
 use super::{DateTime, ParseError, Time, TimeZone};
 
-/// Names a day of the week. The week it makes starts on Monday, as ISO 8601's
+/// A day of the week. The week it makes starts on Monday, as ISO 8601's
 /// does; a person's own first day is [`TimeSettings::first_day`].
 ///
 /// [`TimeSettings::first_day`]: super::TimeSettings::first_day
@@ -100,7 +100,7 @@ impl FromStr for Weekday {
 
 as_text!(Weekday, "the English name of a day of the week");
 
-/// Holds a day of the ISO calendar, from the year -9999 to 9999: what a calendar
+/// A day in the ISO calendar, from the year -9999 to 9999: what a calendar
 /// on a wall shows, with no zone. `Date::new(2026, 12, 9)` makes one, and
 /// it prints and reads as `2026-12-09`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

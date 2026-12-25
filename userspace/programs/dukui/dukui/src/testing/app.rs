@@ -119,6 +119,17 @@ thread_local! {
     /// the monotonic clock: the waits for frames it skipped. Each
     /// `TestApp` keeps its own, and sets it here before its host runs.
     static AHEAD: Cell<u64> = const { Cell::new(0) };
+    /// What [`advanced`] reads.
+    static ADVANCED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How far [`TestApp::advance`] has moved the clock of the app that the test
+/// started last on this thread, in nanoseconds. [`TestApp::set_now`] does not
+/// move it, and no clock of the system is part of it, so a model that counts
+/// spans on it is tested the same way at every run, also as the clock is set.
+#[must_use]
+pub fn advanced() -> u64 {
+    ADVANCED.with(Cell::get)
 }
 
 /// The frames' clock: the monotonic clock and the waits skipped.
@@ -567,6 +578,8 @@ impl TestApp {
     fn try_move_on(&mut self, by: Duration) -> Result<(), String> {
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("it is no later than the end of the way"));
+        let way = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        ADVANCED.set(ADVANCED.get().saturating_add(way));
         if let Some(engine) = &mut self.engine {
             let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
             let last = engine.animation / REFRESH;
@@ -613,7 +626,7 @@ impl TestApp {
     }
 
     /// Has the person use the machine as `idiom`: the couch shows text at
-    /// 175 percent.
+    /// 175 percent, as section 11.7 of the design says.
     pub fn set_idiom(&mut self, idiom: crate::Idiom) {
         crate::system::choose_idiom(idiom);
         self.look.text_size = if idiom == crate::Idiom::Couch { 175 } else { 100 };
@@ -636,7 +649,7 @@ impl TestApp {
     /// Has the screen the window is on be `width` by `height` points, with
     /// the window's corner `left` and `top` points from the screen's: a
     /// popup that would cross the screen's edge is flipped or slid to
-    /// stay on it, as on a Dukovo. Popups open already keep their place.
+    /// stay on it, as windowd would. Popups open already keep their place.
     pub fn set_screen(&mut self, left: i32, top: i32, width: u32, height: u32) {
         self.start();
         let screen = dukui_platform::Area { x: -left, y: -top, width, height };
@@ -919,6 +932,7 @@ impl TestApp {
             runtime.stand_in(key);
         }
         AHEAD.set(0);
+        ADVANCED.set(0);
         let platform = if panels.is_empty() {
             Headless::with_scale(self.scale)
         } else {
@@ -1225,7 +1239,7 @@ impl Engine {
     }
 }
 
-/// Reads and finds in one of a test app's windows.
+/// One of a test app's windows.
 pub struct TestWindow<'a> {
     app: &'a mut TestApp,
 }

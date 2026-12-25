@@ -23,7 +23,7 @@ use vello_common::peniko::{self, Compose, Fill as FillRule, Mix};
 
 use crate::glyph::{Antialias, Run};
 
-/// Says how a group's pixels combine with what is under them: the sixteen
+/// How a group's pixels combine with what is under them: the sixteen
 /// modes of CSS Compositing, each composited source over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]

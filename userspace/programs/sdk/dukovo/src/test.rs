@@ -38,7 +38,6 @@ use crate::machine::{self, Machine, Stream, Wanted};
 use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
-use crate::report;
 use crate::say::{Tone, printable};
 use crate::times;
 use crate::work::{self, Ready};
@@ -75,57 +74,19 @@ pub const TEST: Command = Command {
     run: Some(test),
 };
 
-/// What the tests of an app that all passed were.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ran {
-    /// How many ran.
-    tests: usize,
-    /// How many of them ran on a machine.
-    on_a_machine: usize,
-    /// How many golden pictures the app has, which they compare.
-    pictures: usize,
-}
-
-impl Ran {
-    /// `62 tests, 31 pictures, 9 on the test machine`.
-    #[must_use]
-    pub fn in_words(self) -> String {
-        let mut text = tests_in_words(self.tests);
-        if self.pictures > 0 {
-            let s = if self.pictures == 1 { "" } else { "s" };
-            text.push_str(&format!(", {} picture{s}", self.pictures));
-        }
-        if self.on_a_machine > 0 {
-            text.push_str(&format!(", {} on the test machine", self.on_a_machine));
-        }
-        text
-    }
-}
-
-/// Runs every test of the app at hand, as `dukovo test` does.
-///
-/// # Errors
-///
-/// If one fails, or they cannot be run.
-pub fn all(env: &Env) -> Result<Ran> {
-    run_tests(env, &Given::default(), None)
-}
-
 fn test(env: &Env, given: &Given) -> Result<()> {
     let name = match given.operands.as_slice() {
         [] => None,
         [name] => Some(name.as_str()),
         [_, more, ..] => return Err(Error::new(format!("`{more}` is one word too many"))),
     };
-    has_tests(env)?;
+    if Bundle::read(&work::app_folder(env)?)?.kind == Kind::Files {
+        return Err(Error::new("a bundle of files has nothing to test")
+            .hint("`dukovo check` says what is wrong with it."));
+    }
     if given.has("accept") {
         return pictures::accept(env, given, name, std::env::var_os("CI").is_some());
     }
-    run_tests(env, given, name).map(drop)
-}
-
-/// Runs the tests whose names contain `name`, or all of them.
-fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     let time = given.value("explore").map(explore::time).transpose()?;
     let ready = work::ready(env)?;
     // A name of a machine that there is not is said before the tests run.
@@ -150,15 +111,13 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     let machine_tests: Vec<String> = results
         .cases
         .iter()
-        .filter(|case| wants_a_dukovo(case))
+        .filter(|case| case.outcome == Outcome::Skipped && case.name.ends_with(ON_A_DUKOVO))
         .map(|case| case.name.clone())
         .collect();
-    let mut on_a_machine = 0;
     if !machine_tests.is_empty() {
         match wanted {
             Some(wanted) => {
                 machine_tests_run(env, &ready, &wanted, &machine_tests, &given.rest, &mut results)?;
-                on_a_machine = machine_tests.len();
             }
             None => env.say.news(
                 Tone::Notice,
@@ -170,76 +129,7 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
         }
     }
     pictures::say(env, &pictures)?;
-    report::leave("test", || Ok(json!(for_report(&results, on_a_machine, &pictures)?)))?;
-    finish(env, given.value("junit"), &ready, &results, began.elapsed())?;
-    let pictures = pictures.count().context(|| "counting the golden pictures".to_string())?;
-    Ok(Ran { tests: results.count(Outcome::Passed), on_a_machine, pictures })
-}
-
-/// What the report of a job says of `results`, of which `on_a_dukovo` ran on
-/// a machine, and of the pictures the tests left.
-fn for_report(
-    results: &Results,
-    on_a_dukovo: usize,
-    pictures: &Pictures,
-) -> Result<report::Tested> {
-    let failed = results.cases.iter().filter(|case| case.outcome == Outcome::Failed);
-    let failed = failed.map(|case| report::FailedTest {
-        name: shown(&case.name).to_string(),
-        output: case.output.clone(),
-    });
-    let (count, differing) = pictures::for_report(pictures)?;
-    Ok(report::Tested {
-        passed: results.count(Outcome::Passed),
-        on_a_dukovo,
-        failed: failed.collect(),
-        pictures: count,
-        differing,
-        is_fast: machine::is_fast(),
-    })
-}
-
-/// Runs the tests of the app whose names contain `name`, or all of them, on
-/// this computer alone, as a client of `dukovo mcp` asks: a test machine is
-/// the person's to start, and what is sent to it is signed with their key.
-///
-/// # Errors
-///
-/// If a test fails, or the tests cannot be run.
-pub fn on_this_computer(env: &Env, name: Option<&str>) -> Result<()> {
-    has_tests(env)?;
-    let ready = work::ready(env)?;
-    let began = Instant::now();
-    let pictures = Pictures::of(&ready.package);
-    pictures::forget(&pictures)?;
-    let mut tests = ready.cargo().host("test");
-    // Without it DukUI's own test writes the app's missing `commands` files.
-    tests.envs([pictures.variable()]).env("CI", "true");
-    let results = host_tests(tests, name, &[], |results, line| hear(env, results, line, "here"))?;
-    let there = results.cases.iter().filter(|case| wants_a_dukovo(case)).count();
-    if there > 0 {
-        let text = format!(
-            "{} for a Dukovo did not run: `dukovo test` in a terminal runs them on a test machine",
-            tests_in_words(there)
-        );
-        env.say.news(Tone::Notice, "note", &text, &[]);
-    }
-    pictures::say(env, &pictures)?;
-    finish(env, None, &ready, &results, began.elapsed())
-}
-
-/// Says why a bundle of files cannot be tested.
-fn has_tests(env: &Env) -> Result<()> {
-    if Bundle::read(&work::app_folder(env)?)?.kind == Kind::Files {
-        return Err(Error::new("a bundle of files has nothing to test")
-            .hint("`dukovo check` says what is wrong with it."));
-    }
-    Ok(())
-}
-
-/// Whether `case` was ignored here since it is a test for a Dukovo.
-fn wants_a_dukovo(case: &Case) -> bool {
-    case.outcome == Outcome::Skipped && case.name.ends_with(ON_A_DUKOVO)
+    finish(env, given, &ready, &results, began.elapsed())
 }
 
 /// The test machine the tests that want a Dukovo run on, or none on a
@@ -465,15 +355,15 @@ fn tests_in_words(count: usize) -> String {
 }
 
 /// Says what ran, how long it took and which tests were slowest, writes the
-/// JUnit file `junit`, and ends with an error if a test failed.
+/// JUnit file, and ends with an error if a test failed.
 fn finish(
     env: &Env,
-    junit: Option<&str>,
+    given: &Given,
     ready: &Ready,
     results: &Results,
     took: Duration,
 ) -> Result<()> {
-    if let Some(file) = junit {
+    if let Some(file) = given.value("junit") {
         let path = env.here.join(file);
         let xml = results::junit(&ready.package.name, &results.cases, ON_A_DUKOVO);
         crate::outside::replace(&path, xml.as_bytes())?;

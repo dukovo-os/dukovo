@@ -48,7 +48,7 @@ const SECONDS: &str = "dukui-duration-seconds = { $count ->\n    [one] { $count 
     *[other] { $count } seconds\n}\n";
 const JOIN: &str = "dukui-duration-join = { $first } { $second }\n";
 
-/// Says how [`duration`] writes a length of time.
+/// How [`duration`] writes a length of time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DurationStyle {
@@ -60,8 +60,8 @@ pub enum DurationStyle {
     Spoken,
 }
 
-/// Writes a length of time in `style`, to the whole second below it: 61.5
-/// seconds read as one minute and one second.
+/// A length of time in `style`, to the whole second below it: a minute
+/// and a half a second reads one minute.
 #[must_use]
 pub fn duration(length: Duration, style: DurationStyle) -> Text {
     let total = length.as_secs();

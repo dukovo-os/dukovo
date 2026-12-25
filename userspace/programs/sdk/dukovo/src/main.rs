@@ -9,10 +9,12 @@
 //!
 //! [`commands`] is the table of what can be typed and [`cli`] reads a line
 //! by it. A command is a function in the module of its name, which is given
-//! an [`Env`]. Two other programs are in this one, since a developer has
+//! an [`Env`]. Three other programs are in this one, since a developer has
 //! but the one file: Cargo runs rustc through it ([`app_build::identity`]),
-//! and it compiles C for Dukovo when it is started by the name
-//! [`app_build::toolchain::compiler_name`] ([`cc`]).
+//! and in the SDK's toolchain it goes by two other names: as
+//! [`app_build::toolchain::compiler_name`] it compiles C for Dukovo
+//! ([`cc`]), and as `cargo` it runs Rust's with the SDK's crates
+//! ([`app_build::as_cargo`]).
 #![forbid(unsafe_code)]
 
 mod advice;
@@ -21,13 +23,11 @@ mod check;
 mod cli;
 mod commands;
 mod completions;
-mod docs;
 mod doctor;
 mod hash;
 mod home;
 mod key;
 mod machine;
-mod mcp;
 mod outside;
 mod pack;
 mod packages;
@@ -36,14 +36,11 @@ mod played;
 mod preview;
 mod problems;
 mod project;
-mod publish;
 mod replay;
-mod report;
 mod run;
 mod say;
 mod test;
 mod times;
-mod trace;
 mod words;
 mod work;
 
@@ -51,8 +48,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use app_build::toolchain::compiler_name;
-use app_build::{Context, Error, cargo};
-use app_watch::previews::Stop;
+use app_build::{Context, Error, as_cargo, cargo};
 use serde_json::json;
 
 use crate::cli::{VERSION, Wrong};
@@ -70,11 +66,6 @@ pub struct Env {
     pub here: PathBuf,
     /// The app `--package` names.
     pub package: Option<String>,
-    /// Set where a client of `dukovo mcp` asks, and nobody is there to say
-    /// yes: nothing is fetched, made or changed but in the project's folder
-    /// for builds, and what is missing is an error that says what to type.
-    /// What the client no longer waits for is stopped through it.
-    pub confined: Option<Stop>,
 }
 
 fn main() -> ExitCode {
@@ -82,6 +73,9 @@ fn main() -> ExitCode {
     let started_as = arguments.first().map_or_default(PathBuf::from);
     if started_as.file_name().is_some_and(|name| *name == *compiler_name()) {
         return cc::run(&arguments[1..]);
+    }
+    if as_cargo::is_cargo(started_as.as_os_str()) {
+        return as_cargo::run(&arguments[1..]);
     }
     let line: Vec<String> =
         arguments.iter().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
@@ -157,9 +151,8 @@ fn typed(line: &[String]) -> Result<(), Failed> {
     };
     let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;
     let package = given.value("package").map(ToString::to_string);
-    let env = Env { say, home: Home::find()?, here, package, confined: None };
-    let name = if let [command] = path.as_slice() { command.name } else { "" };
-    report::during(&env, name, || run(&env, &given)).map_err(|mut error| {
+    let env = Env { say, home: Home::find()?, here, package };
+    run(&env, &given).map_err(|mut error| {
         if cli::takes_as_many(&path, &given) {
             return Failed::Work(error);
         }

@@ -36,11 +36,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use iter::Iter;
 use node::Node;
 
-/// Holds the keys of a selection, of the items a model's command touched, or of a sorted view: a
-/// shared list that clones in constant time and compares by identity first. A control that offers
-/// `Delete { notes: self.selection.keys() }` costs nothing per view however many rows are selected,
-/// and when a list's `items` returns the same `Keys` as last time, DukUI knows nothing changed
-/// without reading them.
+/// The keys of a selection, or of the items a model's command touched, or
+/// of a sorted view: a shared list that clones in constant time and
+/// compares by identity first. A control that offers `Delete { notes:
+/// self.selection.keys() }` costs nothing per view however many rows are
+/// selected, and when a list's `items` returns the same `Keys` as last
+/// time, DukUI knows nothing changed without reading them.
 ///
 /// It is made from a `Vec`, an array or an iterator (`[note].into()`,
 /// `.collect()`); `Keys::new()` is empty. The keys sit in chunks that a

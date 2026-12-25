@@ -218,17 +218,6 @@ impl LayoutCx<'_> {
         icon::side(self.inherited.control_size)
     }
 
-    /// The direction of this region, for a widget whose places in it are its
-    /// own.
-    #[cfg_attr(
-        not(feature = "unstable-widget-api"),
-        expect(dead_code, reason = "a custom widget with places of its own reads it")
-    )]
-    #[must_use]
-    pub fn direction(&self) -> Direction {
-        self.inherited.direction
-    }
-
     /// `text` in the person's language, for
     /// [`layout_text`](LayoutCx::layout_text): a widget is laid out again
     /// when the language or the formats change.

@@ -133,8 +133,6 @@ fn icon(number: usize) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use desktopd::apps::fetch_icon;
-
     use super::*;
 
     /// An empty folder of the test `name`'s own.
@@ -168,12 +166,12 @@ mod tests {
         let mut icons = BTreeSet::new();
         for number in [0, 7, APPS - 1] {
             let app = app(number);
-            let bytes = fetch_icon(&socket, &app.id, &app.icon).unwrap();
+            let bytes = app_icon::fetch(&socket, &app.id, &app.icon).unwrap();
             dukui::image::Image::decode_within(&bytes, 48, 48).unwrap();
             icons.insert(bytes);
         }
         assert_eq!(icons.len(), 3);
-        assert!(fetch_icon(&socket, "org.example.none/main", "icon.svg").is_err());
+        assert!(app_icon::fetch(&socket, "org.example.none/main", "icon.svg").is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 }

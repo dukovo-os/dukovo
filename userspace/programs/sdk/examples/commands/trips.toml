@@ -1,8 +1,0 @@
-format = 1
-prefix = "trips"
-
-[commands.open]
-description = "Opens the trip to Lisbon."
-
-[commands.toggle-map]
-description = "Opens or closes the map."

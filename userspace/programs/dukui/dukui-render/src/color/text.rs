@@ -13,7 +13,7 @@ use core::fmt;
 
 use super::{Color, Space};
 
-/// Says why a text is not a color: which part of it is wrong.
+/// Why a text is not a color: which part of it is wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColorError {

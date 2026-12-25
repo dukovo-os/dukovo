@@ -16,7 +16,7 @@
 //! again at each change of the code ([`watch`]).
 
 mod advice;
-pub mod frames;
+mod frames;
 mod log;
 mod package;
 mod recorded;
@@ -44,7 +44,6 @@ use crate::permissions::{self, Asked};
 use crate::played::{self, Played};
 use crate::say::{Held, Tone};
 use crate::times;
-use crate::trace::{self, Kept, Watched};
 use crate::work;
 
 use self::advice::Seen;
@@ -242,8 +241,6 @@ struct Options<'a> {
     watched: bool,
     /// The recording it begins with.
     begins: Option<&'a Begins>,
-    /// What of it is traced.
-    trace: Option<Watched>,
 }
 
 impl<'a> Options<'a> {
@@ -260,7 +257,6 @@ impl<'a> Options<'a> {
             words: &given.rest,
             watched: given.has("watch"),
             begins: None,
-            trace: None,
         })
     }
 
@@ -317,94 +313,40 @@ pub fn replay(env: &Env, given: &Given, begins: &Begins) -> Result<()> {
     Ok(())
 }
 
-/// A run that was traced, and what tells its lines.
-#[derive(Debug)]
-pub struct Traced {
-    /// What came of it.
-    pub kept: Kept,
-    /// The program, with the lines of its code.
-    pub program: Option<PathBuf>,
-    /// The folder of the project.
-    pub project: PathBuf,
-}
-
-/// Runs the app of the project at hand until it ends, traced as `watched`
-/// says. One that ends badly has said so, and its trace is as good as any.
-///
-/// # Errors
-///
-/// If it does not build or start.
-pub fn trace(env: &Env, given: &Given, watched: Watched) -> Result<Traced> {
-    let ready = Ready::at_hand(env, given)?;
-    let options = Options { trace: Some(watched), ..Options::of(env, given)? };
-    let (app, ran) = ready.run(env, &options)?;
-    let kept = ran.trace.ok_or_else(|| Error::new("nothing of the app was traced"))?;
-    Ok(Traced { kept, program: app.program, project: ready.folder })
-}
-
 /// Runs the app of the project at hand, which may begin with a recording.
 fn project(env: &Env, given: &Given, begins: Option<&Begins>) -> Result<Option<u8>> {
-    let ready = Ready::at_hand(env, given)?;
+    let folder = work::app_folder(env)?;
+    let bundle = Bundle::read(&folder)?;
+    if bundle.kind == Kind::Files {
+        return Err(Error::new("a bundle of files has nothing to run")
+            .hint("`dukovo pack` puts the files in a .dkv file."));
+    }
+    let place = Where::of(env, given, &bundle.sdk, std::env::consts::OS)?;
+    // A mistake in the project is said before anything is fetched or
+    // started.
+    pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
     let options = Options { begins, ..Options::of(env, given)? };
+    // Both are needed before the two threads start, which then ask nothing
+    // and make nothing twice.
+    let key = key::get(env)?;
+    packages::need(env, &bundle.sdk, &place.parts(bundle.kind))?;
     if given.has("watch") {
-        let Ready { folder, bundle, place, key } = &ready;
-        return watch::run(env, place, folder, bundle, &options, key);
+        return watch::run(env, &place, &folder, &bundle, &options, &key);
     }
-    Ok(ready.run(env, &options)?.1.code)
-}
-
-/// A project that can be run, with all that running it takes.
-struct Ready {
-    folder: PathBuf,
-    bundle: Bundle,
-    place: Where,
-    key: dkv::developer::Key,
-}
-
-impl Ready {
-    /// The project at hand, to be run where the line says.
-    fn at_hand(env: &Env, given: &Given) -> Result<Ready> {
-        let folder = work::app_folder(env)?;
-        let bundle = Bundle::read(&folder)?;
-        if bundle.kind == Kind::Files {
-            return Err(Error::new("a bundle of files has nothing to run")
-                .hint("`dukovo pack` puts the files in a .dkv file."));
-        }
-        let place = Where::of(env, given, &bundle.sdk, std::env::consts::OS)?;
-        // A mistake in the project is said before anything is fetched or
-        // started.
-        pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
-        // Both are needed before the two threads of a build start, which then
-        // ask nothing and make nothing twice.
-        let key = key::get(env)?;
-        packages::need(env, &bundle.sdk, &place.parts(bundle.kind))?;
-        Ok(Ready { folder, bundle, place, key })
+    let making = making(env, &bundle.id)?;
+    let (machine, staged) = build_and_open(env, &place, &bundle.sdk)?;
+    if let Some(begins) = begins {
+        // Before it is signed: a folder holds only what was. The next run
+        // makes the folder anew without it.
+        let recording = std::fs::read(&begins.recording)
+            .context(|| format!("reading {}", begins.recording.display()))?;
+        let there = staged.folder.join(RECORDING);
+        std::fs::write(&there, recording).context(|| format!("writing {}", there.display()))?;
     }
-
-    /// Builds it and runs it once.
-    fn run(&self, env: &Env, options: &Options<'_>) -> Result<(App, Ran)> {
-        let Ready { folder, bundle, place, key } = self;
-        let making = making(env, &bundle.id)?;
-        let profile = options.trace.map_or(Profile::Run, |watched| watched.profile);
-        let (machine, staged) = build_and_open(env, place, &bundle.sdk, profile)?;
-        if let Some(begins) = options.begins {
-            // Before it is signed: a folder holds only what was. The next run
-            // makes the folder anew without it.
-            let recording = std::fs::read(&begins.recording)
-                .context(|| format!("reading {}", begins.recording.display()))?;
-            let there = staged.folder.join(RECORDING);
-            std::fs::write(&there, recording).context(|| format!("writing {}", there.display()))?;
-        }
-        pack::sign(&staged.folder, key.secret(), times::now())?;
-        // Of an app that is traced the machine does not say what it used.
-        let asked = match options.trace {
-            Some(_) => None,
-            None => Some(permissions::asked(&permissions::read_bundle(folder)?)),
-        };
-        let app = app_of(staged, bundle, asked)?;
-        let ran = develop(env, machine.as_ref(), &app, options, making)?;
-        Ok((app, ran))
-    }
+    pack::sign(&staged.folder, key.secret(), times::now())?;
+    let asked = permissions::asked(&permissions::read_bundle(&folder)?);
+    let app = app_of(staged, &bundle, asked)?;
+    develop(env, machine.as_ref(), &app, &options, making)
 }
 
 /// Holds off every other run of the app `id` on this computer until what it
@@ -429,7 +371,7 @@ fn making(env: &Env, id: &str) -> Result<File> {
 }
 
 /// The app `staged` is, with what it asks for.
-fn app_of(staged: Staged, bundle: &Bundle, asked: Option<Vec<Asked>>) -> Result<App> {
+fn app_of(staged: Staged, bundle: &Bundle, asked: Vec<Asked>) -> Result<App> {
     let target = staged.builds.parent().unwrap_or(&staged.builds).to_path_buf();
     Ok(App {
         folder: staged.folder,
@@ -440,19 +382,14 @@ fn app_of(staged: Staged, bundle: &Bundle, asked: Option<Vec<Asked>>) -> Result<
         kind: bundle.kind,
         program: staged.program,
         target,
-        asked,
+        asked: Some(asked),
     })
 }
 
-/// Builds the app as `profile` and opens the machine. A test machine starts while Cargo
+/// Builds the app and opens the machine. A test machine starts while Cargo
 /// builds, and what it says waits until the build has ended.
-fn build_and_open(
-    env: &Env,
-    place: &Where,
-    sdk: &str,
-    profile: Profile,
-) -> Result<(Box<dyn Machine>, Staged)> {
-    let build = || pack::stage_app(env, profile, For::Run);
+fn build_and_open(env: &Env, place: &Where, sdk: &str) -> Result<(Box<dyn Machine>, Staged)> {
+    let build = || pack::stage_app(env, Profile::Run, For::Run);
     if *place == Where::Here {
         // A computer that is no Dukovo is said before the build, not after.
         let machine = place.open(env, sdk)?;
@@ -478,15 +415,6 @@ fn build_and_open(
     })
 }
 
-/// What came of a run.
-#[derive(Debug)]
-struct Ran {
-    /// The exit code the command has when that is not 0.
-    code: Option<u8>,
-    /// The trace, for a run that was to have one.
-    trace: Option<Kept>,
-}
-
 /// Sends the app to `machine`, which ends its [`making`], runs it there until
 /// it ends, and says what the run showed.
 fn develop(
@@ -495,10 +423,9 @@ fn develop(
     app: &App,
     options: &Options<'_>,
     making: File,
-) -> Result<Ran> {
+) -> Result<Option<u8>> {
     let asks = options.asks(app.kind, false);
     let words = with(asks, send(machine, app, options, true)?);
-    let trace = options.trace.map(|_| Kept::begin(&app.keep().join(trace::FILE))).transpose()?;
     drop(making);
 
     let turn = Turn::take(&app.keep(), machine.name())?;
@@ -506,26 +433,11 @@ fn develop(
     let name = machine.name().to_string();
     let asked = options.begins.is_some();
     let shown = Shown { machine: name, command, told: false, asked };
-    let mut log = Log::new(env.say, shown, seen_before(env, app)).tracing(trace);
+    let mut log = Log::new(env.say, shown, seen_before(env, app));
     let mut hear = |stream, bytes: &[u8]| log.hear(stream, bytes);
     let code = machine.run(&words, &mut hear, &mut machine::ctrl_c())?;
-    let mut outcome = log.finish();
-    let trace = outcome.trace.take();
-    let code = say_end(env, machine, app, options, &outcome, code, &turn)?;
-    Ok(Ran { code, trace })
-}
+    let outcome = log.finish();
 
-/// Says how a run ended with `code`, and gives the exit code the command has
-/// for it when that is not 0.
-fn say_end(
-    env: &Env,
-    machine: &dyn Machine,
-    app: &App,
-    options: &Options<'_>,
-    outcome: &Outcome,
-    code: i32,
-    turn: &Turn,
-) -> Result<Option<u8>> {
     let stopped = machine.interrupted();
     if !outcome.started && !stopped && code != 0 {
         return Err(not_started(machine.name()));
@@ -548,10 +460,9 @@ fn say_end(
         env.say.news(Tone::Notice, "ended", STARTED_BY_ANOTHER, &[]);
         return Ok(None);
     }
-    let command = app.kind == Kind::Command;
     // A command says by its code what it found, which is no bad end.
     if why.is_some() || (code != 0 && !(command && ended.is_some())) {
-        say_bad_end(env, machine.name(), app, outcome, code)?;
+        say_bad_end(env, machine.name(), app, &outcome, code)?;
         return Ok(Some(exit_code(command, code)));
     }
     if begins {
@@ -579,10 +490,6 @@ fn send(
     }
     if options.release_id {
         words.push("--release-id".into());
-    }
-    if let Some(watched) = options.trace {
-        words.push("--trace".into());
-        words.extend(watched.data.then(|| "--data".into()));
     }
     if !options.words.is_empty() {
         words.push("--".into());

@@ -40,7 +40,6 @@
 // the dkv crate's, which ob packs the catalog's bundles with too.
 #[allow(unused_imports)]
 pub(crate) use dkv::{base64, minisign, rollover, sbom, signed, sums, zip};
-mod address;
 pub(crate) mod advice;
 pub(crate) mod app_data;
 pub(crate) mod as_service;
@@ -72,7 +71,6 @@ pub(crate) mod snapshots;
 pub(crate) mod started;
 pub(crate) mod stops;
 pub(crate) mod tonight;
-pub(crate) mod tracing;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, IsTerminal, Write};
@@ -108,7 +106,6 @@ const USAGE: &str =
        bundle feed FOLDER [FILE.dkv...] [--key SECRET-KEY-FILE] [--days N]
        bundle unpack FILE.dkv FOLDER
        bundle install FILE.dkv [--unsigned] [--for-everyone] [--yes]
-       bundle install https://ADDRESS/FILE.dkv [--for-everyone] [--yes]
        bundle install ID [--from CATALOG] [--sha256 HEX] [--for-everyone] [--yes]
        bundle search WORD...
        bundle search --json [WORD...]
@@ -130,8 +127,8 @@ const USAGE: &str =
        bundle remove ID [--for-everyone] [--keep-data | --purge]
        bundle forget ID [--for-everyone]
        bundle run [--command NAME | --launcher ID [--task ID]] ID [ARGUMENT...]
-       bundle develop FOLDER [--news] [--trace [--data]] [--fresh] [--open FILE]...
-                      [--command NAME] [--release-id] [-- ARGUMENT...]
+       bundle develop FOLDER [--news] [--fresh] [--open FILE]... [--command NAME]
+                      [--release-id] [-- ARGUMENT...]
        bundle develop --add-key [--from NAME]
        bundle develop --keys [--json]
        bundle develop --remove-key KEY
@@ -150,6 +147,7 @@ use dkv::EXTENSION;
 /// says, and the most it may say; its root is good for a year.
 const FEED_DAYS: u32 = 30;
 const FEED_DAYS_MOST: u32 = 180;
+const FEED_ROOT_DAYS: i64 = 365;
 
 /// Where random bytes come from.
 #[cfg(target_os = "radix")]
@@ -353,17 +351,6 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         (Some("unpack"), []) if confined => Ok(confine::confined()),
         (Some("unpack"), [archive, folder]) => unpack(archive, folder),
-        (Some("install"), [what])
-            if from.is_none() && sha256.is_none() && address::is_one(what) =>
-        {
-            if unsigned {
-                return Err(fail("--unsigned takes a file that is here, not an address".into()));
-            }
-            let file = address::fetch(what)?;
-            let request = Request::Install { everyone, yes };
-            let (stream, input) = ask(&request, Some(&file)).map_err(fail)?;
-            installing(what, &stream, input)
-        }
         (Some("install"), [what]) if from.is_none() && sha256.is_none() && is_file(what) => {
             install(what, everyone, yes, unsigned)
         }
@@ -413,13 +400,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 /// `bundle run [--command NAME | --launcher ID [--task ID]] ID
 /// [ARGUMENT...]`: what follows the bundle's ID is the program's, options
 /// included. `bundle develop` says by `--news-to` which descriptor it handed
-/// down for the news of the app, and by `--trace` that its trace goes there
-/// too, by `--data` with the data of its reads and writes.
+/// down for the news of the app.
 fn run_main(args: &mut Args) -> Result<i32, Fail> {
     args.stop_at_operand();
     let mut chosen = run::ChoiceOptions::default();
     let mut news = None;
-    let mut trace = None;
     let id = loop {
         match args.next()? {
             Some(Arg::Long(l)) if chosen.takes(&l, args)? => {}
@@ -427,12 +412,6 @@ fn run_main(args: &mut Args) -> Result<i32, Fail> {
                 let number = args.text()?.parse().map_err(|_| usage(USAGE.into()))?;
                 let handed = sysapi::fd::handed_down(number);
                 news = Some(File::from(handed.map_err(|e| util::failed(&"the news", e))?));
-            }
-            Some(Arg::Long(l)) if l == "trace" => {
-                trace.get_or_insert(tracing::Wanted::default());
-            }
-            Some(Arg::Long(l)) if l == "data" => {
-                trace.get_or_insert(tracing::Wanted::default()).data = true;
             }
             Some(Arg::Long(l)) if l == "help" => {
                 println!("{USAGE}");
@@ -442,11 +421,7 @@ fn run_main(args: &mut Args) -> Result<i32, Fail> {
             _ => return Err(usage(USAGE.into())),
         }
     };
-    let hearing = news.as_ref().map(|to| started::Hearing { to, trace });
-    if hearing.is_none() && trace.is_some() {
-        return Err(usage(USAGE.into()));
-    }
-    run::run(&id, chosen.choice()?, args.rest(), hearing)
+    run::run(&id, chosen.choice()?, args.rest(), news.as_ref())
 }
 
 /// The manifest `what` names: a folder's manifest.json, or a file.
@@ -1037,7 +1012,7 @@ fn installing(
             }
             Answer::Error(why) => {
                 eprintln!("bundle: {what}: {why}");
-                if why.ends_with(signed::NO_SIGNATURE) && is_file(what) && !address::is_one(what) {
+                if why.ends_with(signed::NO_SIGNATURE) && is_file(what) {
                     eprintln!(
                         "bundle: if you trust where it came from, `bundle install --unsigned \
                          {what}` signs it with your developer key and installs it"
@@ -1185,9 +1160,6 @@ fn update(ids: &[String], everyone: bool, check: bool, yes: bool) -> Result<i32,
             );
             if let Some(why) = row.rebuild_reason.as_ref().filter(|_| rebuilt) {
                 println!("  rebuilt: {why}");
-            }
-            if let Some(news) = &row.news {
-                println!("  new: {news}");
             }
             // Why, only where the hold keeps a reason.
             if let Some(why) = row.held_reason.as_ref().filter(|_| row.held) {
@@ -1866,56 +1838,71 @@ fn verify(what: &str, key: Option<&str>) -> Result<i32, Fail> {
 }
 
 /// `bundle feed FOLDER [FILE.dkv...]`: the update feed of bundles from no
-/// catalog (ADR 0390), a small TUF repository in `FOLDER/site`, which is
-/// served at the address the bundles' manifests name. Each run adds the
-/// files given and signs the feed anew with `--key`'s key or the developer
-/// key, which must be the key the files' manifests name, good for `days`
-/// days.
+/// catalog (ADR 0390), a small TUF repository in FOLDER: `repository`,
+/// its signed metadata and key; `store`, the files it lists; and `site`,
+/// what is served at the address the bundles' manifests name. Each run
+/// adds the files given and signs every role anew with `--key`'s key or
+/// the developer key, which must be the key the files' manifests name,
+/// good for `days` days.
 fn feed(folder: &str, files: &[String], key: Option<&str>, days: u32) -> Result<i32, Fail> {
-    use bundle_feed::{Changes, Feed, Folder, Keys, Term};
+    use catalog_repo::keys::{self as repo_keys, KeyFile, Signers};
     let secret = signing_key(key)?;
     let public = secret.public();
-    let folder = Path::new(folder);
-    let site = folder.join("site");
-    let at_site = |why: String| fail(format!("{}: {why}", site.display()));
-    let old = Feed::read(&Folder(&site)).map_err(at_site)?;
-    if old.as_ref().is_some_and(|old| !old.is_signed_by(&public)) {
-        return Err(fail(format!(
-            "{}: this feed is signed by another key: sign with that one, with --key",
-            folder.display()
-        )));
-    }
+    let encoded = public.encoded();
     let mut named = false;
-    let mut changes = Changes::default();
     for path in files {
-        let bytes = fs::read(path).map_err(|e| util::failed(path, e))?;
-        let at_file = |why: String| fail(format!("{path}: {why}"));
-        let checked = signed::check_archive(bytes.as_slice()).map_err(at_file)?;
+        let file = File::open(path).map_err(|e| util::failed(path, e))?;
+        let checked = signed::check_archive(&file).map_err(|why| fail(format!("{path}: {why}")))?;
         if let Some(update) = &checked.manifest.update {
-            if update.key.0 != public.encoded() {
+            if update.key.0 != encoded {
                 return Err(fail(format!(
-                    "{path}: its manifest names another key for its feed, {}, not {}: \
+                    "{path}: its manifest names another key for its feed, {}, not {encoded}: \
                      sign with that one, with --key",
-                    update.key,
-                    public.encoded()
+                    update.key
                 )));
             }
             named = true;
         }
-        changes.add.extend(new_in(old.as_ref(), &site, path, bytes).map_err(at_file)?);
     }
-    let (now, days, added) = (tuf::time::now(), i64::from(days), changes.add.len());
-    let keys = Keys::new(&secret, None).map_err(fail)?;
-    // A folder on the publisher's own computer keeps every file it signed.
-    let term = Term { now, days, kept: usize::MAX };
-    let made = bundle_feed::make(old.as_ref(), changes, &keys, term).map_err(fail)?;
-    Folder(&site).take(&made).map_err(fail)?;
-    let listed = made.feed.listed().len();
+    let folder = Path::new(folder);
+    let repo = catalog_repo::Repo::new(&folder.join("repository"));
+    let tuf_key = repo_keys::minisign_key(&public);
+    if repo.keys_dir().exists() {
+        let keys = repo_keys::read_all(&repo.keys_dir()).map_err(fail)?;
+        if !keys.iter().any(|k| k.key == tuf_key) {
+            return Err(fail(format!(
+                "{}: this feed is signed by another key: sign with that one, with --key",
+                folder.display()
+            )));
+        }
+    } else {
+        let roles = catalog_repo::ROLES.iter().map(|r| (*r).to_string()).collect();
+        let file = KeyFile { name: "publisher".into(), roles, yubikey: None, key: tuf_key };
+        file.write(&repo.keys_dir()).map_err(fail)?;
+    }
+    let mut signers = Signers::default();
+    signers.add(repo_keys::from_minisign(&secret).map_err(fail)?);
+    let now = tuf::time::now();
+    let days = i64::from(days);
+    // The root outlasts the rest by a month at least.
+    let root = repo.root().map_err(fail)?;
+    if root.is_none_or(|r| r.signed.expires - now < (days + 30) * 86_400) {
+        repo.sign_root(&signers, FEED_ROOT_DAYS).map_err(fail)?;
+    }
+    let paths: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+    let (store, site) = (folder.join("store"), folder.join("site"));
+    // The store holds what the feed signed, so that a later build of a
+    // version is refused when its files are the same (ADR 0595).
+    let changes = repo.changes(&paths, &[], &[], Some(&store)).map_err(fail)?;
+    repo.sign_targets(&changes, &paths, &store, &signers, days).map_err(fail)?;
+    repo.publish(&store, &site, &signers, (days, days)).map_err(fail)?;
+    let listed = repo.targets().map_err(fail)?.map_or(0, |t| t.signed.signed.targets.len());
     println!(
-        "signed the feed in {}: {listed} file{}, {added} new, good until {}; serve that folder at \
+        "signed the feed in {}: {listed} file{}, {} new, good until {}; serve that folder at \
          the address update.feed names, and run bundle feed {} again before then",
         site.display(),
         if listed == 1 { "" } else { "s" },
+        changes.added.len(),
         tuf::time::format(now + days * 86_400),
         folder.display()
     );
@@ -1926,41 +1913,6 @@ fn feed(folder: &str, files: &[String], key: Option<&str>, days: u32) -> Result<
         );
     }
     Ok(0)
-}
-
-/// What the feed `old`, whose files are in `site`, is to list for `bytes`,
-/// the bundle in the file `path`: nothing for a version it lists already,
-/// which stays as it was signed. A version's later build must have other
-/// files than the build it follows, whose bytes are in `site` (ADR 0595).
-fn new_in(
-    old: Option<&bundle_feed::Feed>,
-    site: &Path,
-    path: &str,
-    bytes: Vec<u8>,
-) -> Result<Option<bundle_feed::Parcel>, String> {
-    use bundle_feed::{Folder, Parcel, Served as _, listing};
-    let (target, described) = listing::bundle_target(&bytes, false)?;
-    let mut rebuild = None;
-    if let Some(old) = old {
-        if old.listed().contains_key(&target) {
-            return Ok(None);
-        }
-        let text = |field: &str| described["custom"][field].as_str().unwrap_or_default();
-        let (release, _) = manifest::bundle::split_build(text("version"));
-        if let Some(before) = listing::newest_build(old.listed(), text("id"), release) {
-            let sha256 = listing::sha256_of(&before.target.hashes);
-            let file = format!("targets/{}", listing::served_path(before.path, &sha256));
-            let signed = Folder(site).read(&file, before.target.length)?;
-            if signed.is_some_and(|signed| listing::changed_files(&bytes, &signed) == Ok(vec![])) {
-                return Err(format!(
-                    "it has the same files as {}, which is signed: nothing to rebuild",
-                    before.version
-                ));
-            }
-            rebuild = listing::rebuild_reason(Path::new(path))?;
-        }
-    }
-    Ok(Some(Parcel { bytes, notes: None, rebuild }))
 }
 
 /// `bundle unpack FILE.dkv FOLDER`: checks the archive and unpacks it into

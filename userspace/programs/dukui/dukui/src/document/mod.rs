@@ -54,7 +54,7 @@ fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Holds text as a rope: a plain value in a component's state. Cloning
+/// Text held as a rope: a plain value in a component's state. Cloning
 /// shares the rope, so a clone costs no more for a 100 MB file than for an
 /// empty one, and an edit rebuilds only the leaves it touches.
 ///

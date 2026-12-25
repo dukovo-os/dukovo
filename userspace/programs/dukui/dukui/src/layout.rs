@@ -167,8 +167,8 @@ pub fn arrange<C>(
     Element::new(Kind::Widget(Rc::new(arrangement)), children.into_iter().collect(), false)
 }
 
-/// Takes the room left over in a row or a column: `row![title, spacer(), button]` puts the button
-/// at the end.
+/// The room left over in a row or a column: `row![title, spacer(),
+/// button]` puts the button at the end.
 #[track_caller]
 pub fn spacer<C>() -> Element<C> {
     Element::new(Kind::Widget(Rc::new(SpacerKind)), Vec::new(), false)
@@ -239,7 +239,7 @@ macro_rules! row {
     ($($child:expr),* $(,)?) => { $crate::__layout!(Row; $($child),*) };
 }
 
-/// Puts its buttons in the row that ends a form, a page or a dialog's own content.
+/// The row of buttons that ends a form, a page or a dialog's own content.
 #[macro_export]
 macro_rules! button_row {
     ($($child:expr),* $(,)?) => { $crate::__layout!(ButtonRow; $($child),*) };

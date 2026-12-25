@@ -13,11 +13,6 @@ use app_watch::Opening;
 use dukovo_preview::window;
 
 fn main() -> ExitCode {
-    // `dukovo` asks so whether this is the window of its own release.
-    if std::env::args_os().nth(1).is_some_and(|word| word == "--version") {
-        println!("{} {}", env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
-    }
     let mut input = BufReader::new(io::stdin());
     let opening = match Opening::read(&mut input) {
         Ok(opening) => opening,

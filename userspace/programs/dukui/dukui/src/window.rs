@@ -282,7 +282,7 @@ impl<C: Component> Window<C> {
     ///
     /// # Panics
     ///
-    /// If `ratio` is not from 0.05 to 20, the shapes a window can keep.
+    /// If `ratio` is not from 0.05 to 20, the shapes windowd keeps.
     #[must_use]
     pub fn aspect_ratio(mut self, ratio: f64) -> Window<C> {
         assert!(

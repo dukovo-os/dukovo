@@ -62,7 +62,6 @@ pub(crate) fn asked(what: &Previewed, make: &(dyn Fn() -> App + Sync)) -> bool {
         file: what.file.into(),
         line: what.line,
         golden: what.golden,
-        page: what.page,
     };
     let done = if mode == LIST {
         listed.line().map(|line| println!("{line}"))

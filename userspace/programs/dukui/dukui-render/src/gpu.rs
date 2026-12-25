@@ -58,12 +58,12 @@ pub mod vk {
         Semaphore
     }
 
-    /// Holds the index of a queue family of a physical device.
+    /// The index of a queue family of a physical device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct QueueFamily(pub u32);
 
-    /// Holds a `VkFormat`, as the number Vulkan gives it.
+    /// A `VkFormat`, as the number Vulkan gives it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct Format(pub u32);
@@ -83,7 +83,7 @@ pub mod vk {
         pub const R16G16B16A16_SFLOAT: Format = Format(97);
     }
 
-    /// Holds a `VkImageLayout`, as the number Vulkan gives it.
+    /// A `VkImageLayout`, as the number Vulkan gives it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[repr(transparent)]
     pub struct ImageLayout(pub u32);
@@ -103,8 +103,8 @@ pub mod vk {
         pub const TRANSFER_DST_OPTIMAL: ImageLayout = ImageLayout(7);
     }
 
-    /// Holds the handles of the Vulkan device that an app's drawing with
-    /// the GPU and its compute tasks share.
+    /// What `gpu.vulkan()` gives: the device an app's GPU views and
+    /// compute tasks share.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Vulkan {
         /// The instance the device was made from.
@@ -119,8 +119,9 @@ pub mod vk {
         pub queue: Queue,
     }
 
-    /// Holds what an app draws one frame into: the image, and the
-    /// semaphores that order the work against the frame's commit.
+    /// What `frame.vulkan()` gives for one frame: the image to draw
+    /// into, and the semaphores that order the work against the
+    /// frame's commit.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct FrameImage<'a> {
         /// The image to draw into.

@@ -97,12 +97,11 @@ fn run(env: &Env, given: &Given) -> Result<()> {
     let name = &asked.words.name;
     let folder = env.here.join(name);
     refuse_taken(&env.here, name)?;
-    let in_repository = in_repository(&env.here);
-    asked.extras.check_github(in_repository == Some(true))?;
     let files = files(&asked)?;
     if asked.kind.has_program() {
         work::toolchain(env, &asked.words.sdk)?;
     }
+    let in_repository = in_repository(&env.here);
     create(&folder, &files)?;
     if in_repository == Some(false) {
         start_repository(env.say, &folder);
@@ -177,7 +176,7 @@ impl Drop for Beside {
 }
 
 /// `git` in `folder`, without what would point it elsewhere.
-pub(super) fn git(folder: &Path) -> Program {
+fn git(folder: &Path) -> Program {
     let mut git = Program::new("git");
     git.arg("-C").arg(folder).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
     git
@@ -256,6 +255,7 @@ fn ending(say: Say, asked: &Asked, files: &[(String, String)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::templates::SAMPLES;
     use super::*;
     use crate::cli;
     use crate::project::tests::{listing, scratch};
@@ -311,6 +311,31 @@ mod tests {
         assert!(!left.iter().any(|path| path.contains("partial")), "{left:?}");
     }
 
+    /// A developer's `cargo fmt` finds no settings of this tree's, and has
+    /// nothing to change, however long the project's name and ID are.
+    #[test]
+    fn a_new_project_is_as_cargo_fmt_writes_it() {
+        let here = scratch("formatted");
+        fs::write(here.join("rustfmt.toml"), "").unwrap();
+        let kinds = Kind::ALL.iter().filter(|kind| kind.has_program());
+        let mut lines: Vec<String> = kinds.map(|kind| format!("--kind {}", kind.name())).collect();
+        lines.extend(SAMPLES.iter().map(|sample| format!("--from {}", sample.name)));
+        let mut rustfmt = Program::new("rustfmt");
+        rustfmt.args(["--check", "--edition", "2024"]);
+        for (at, line) in lines.iter().enumerate() {
+            for (name, id) in [
+                ("a", "me.a"),
+                ("an-app-with-a-long-name", "org.example.publisher.with.a.long.name"),
+            ] {
+                let line = format!("new {name}{at} {line} --id {id}{at}");
+                rustfmt.arg(written(&here, &line).join("src/main.rs"));
+            }
+        }
+        let said = rustfmt.output().unwrap();
+        let _ = fs::remove_dir_all(&here);
+        assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stdout));
+    }
+
     #[test]
     fn the_sdk_is_the_chosen_one_unless_the_line_names_another() {
         assert_eq!(asked(&line("new notes"), "1.4").unwrap().words.sdk, "1.4");
@@ -334,21 +359,6 @@ mod tests {
             assert!(files.iter().any(|known| known == path), "{path} is missing: {files:?}");
         }
         assert!(toolchain.contains("channel = \"dukovo-1.4\""), "{toolchain}");
-    }
-
-    #[test]
-    fn the_workflow_is_for_an_app_at_the_top_of_its_repository() {
-        let here = scratch("github-below");
-        let env = crate::project::tests::env(&here);
-        let made = || run(&env, &line("new notes --kind files --github"));
-        assert!(git(&here).args(["init", "--quiet"]).status().unwrap().success());
-        let why = made().unwrap_err();
-        assert!(why.message.contains("at the top of its repository"), "{why}");
-        assert!(!here.join("notes").exists());
-        fs::remove_dir_all(here.join(".git")).unwrap();
-        made().unwrap();
-        assert!(here.join("notes/.github/workflows/dukovo.yml").is_file());
-        let _ = fs::remove_dir_all(&here);
     }
 
     #[test]

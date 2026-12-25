@@ -49,8 +49,6 @@ pub struct Previewed {
     pub line: u32,
     /// Its pictures are kept.
     pub golden: bool,
-    /// Its picture is on the page people get the app from.
-    pub page: bool,
     /// The looks they are kept in.
     pub variants: Variants,
 }
@@ -98,7 +96,7 @@ pub fn run_preview<P: Preview>(what: &Previewed, make: fn() -> P) {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __preview_test {
-    ($function:ident $name:literal $golden:literal $page:literal $variants:expr) => {
+    ($function:ident $name:literal $golden:literal $variants:expr) => {
         #[cfg(test)]
         #[doc(hidden)]
         mod $function {
@@ -116,7 +114,6 @@ macro_rules! __preview_test {
                     file: ::core::file!(),
                     line: ::core::line!(),
                     golden: $golden,
-                    page: $page,
                     variants: $variants,
                 };
                 $crate::testing::run_preview(&what, super::$function);

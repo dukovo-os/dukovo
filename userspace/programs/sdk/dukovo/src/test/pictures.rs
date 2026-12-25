@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 
 use crate::Env;
 use crate::cli::Given;
-use crate::report;
 use crate::say::{Tone, shown_path};
 use crate::work;
 
@@ -123,22 +122,6 @@ pub fn say(env: &Env, pictures: &Pictures) -> Result<()> {
         env.say.news(Tone::Notice, "pictures", &text, &[("differing", each)]);
     }
     Ok(())
-}
-
-/// How many pictures there are, and those that differ, for the report of a
-/// job.
-pub fn for_report(pictures: &Pictures) -> Result<(usize, Vec<report::Picture>)> {
-    let differing = differing(pictures)?;
-    let new = differing.iter().filter(|one| one.change == Change::New).count();
-    let count = new + pictures.count().context(|| "counting the golden pictures".to_string())?;
-    let differing = differing.into_iter().map(|one| report::Picture {
-        // One that does not read is not shown.
-        before: matches!(one.change, Change::Differs(_)).then_some(one.before),
-        name: one.name,
-        now: one.now,
-        differs: one.differs,
-    });
-    Ok((count, differing.collect()))
 }
 
 /// Forgets the pictures an earlier run left.

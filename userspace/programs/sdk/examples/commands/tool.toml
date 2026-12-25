@@ -1,5 +1,0 @@
-format = 1
-prefix = "tool"
-
-[commands.details]
-description = "Opens the window of details."

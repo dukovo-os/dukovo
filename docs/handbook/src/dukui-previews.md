@@ -17,7 +17,7 @@ $ dukovo preview
 ## Name the states worth seeing
 
 A preview is a function that gives the app, or one component, in a state you
-would otherwise click your way to. Here is one of a clock:
+would otherwise click your way to. The [clock](dukui-components.md) has one:
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/clock.rs:preview}}
@@ -48,7 +48,7 @@ in it.
 - **Long words** is a language made of your English one, with every word
   longer. What does not fit in it will not fit in German.
 - **Reader's view** lists what the screen reader says, in its order.
-- **Differences** shows each golden picture that differs:
+- **Differences** shows each golden picture that is no longer the same:
   before, now, and where. Take the new one or leave it.
 
 The app's [inspector](dukui-inspector.md) opens with Ctrl+Shift+I. Go back

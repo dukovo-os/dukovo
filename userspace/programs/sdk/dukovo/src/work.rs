@@ -212,14 +212,7 @@ pub fn ready(env: &Env) -> Result<Ready> {
     let bundle = Bundle::read(&folder)?;
     let Toolchain { kit, folder: made, name, me } = toolchain(env, &bundle.sdk)?;
     let package = package(&name, &folder)?;
-    let ready = Ready { bundle, kit, toolchain: made, me, package };
-    if env.confined.is_some() && !ready.cargo().keeps_the_lock() {
-        return Err(Error::new(
-            "a build would change the app's Cargo.lock, and a client changes nothing of the app",
-        )
-        .hint("Type `dukovo build` in the app's folder, which settles it."));
-    }
-    Ok(ready)
+    Ok(Ready { bundle, kit, toolchain: made, me, package })
 }
 
 /// The package in `folder` as Cargo has it.
@@ -301,7 +294,6 @@ mod tests {
             home: Home::in_folder(&all.0),
             here: here.split('/').fold(all.0.clone(), |path, part| path.join(part)),
             package: package.map(str::to_string),
-            confined: None,
         };
         let folder = app_folder(&env)?;
         Ok(folder.strip_prefix(&all.0).unwrap().to_string_lossy().replace('\\', "/"))

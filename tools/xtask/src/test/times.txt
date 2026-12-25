@@ -138,7 +138,7 @@ desktop-picture 300
 desktop-quick 300
 desktop-reader 69
 desktop-restart 55
-desktop-usb 300
+desktop-usb 330
 desktop-session 109
 desktop-start 300
 desktop-terminal 75

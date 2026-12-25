@@ -110,13 +110,6 @@ impl Say {
         Say { form, color: false, error_color: false, agreed: true }
     }
 
-    /// Says in lines with color, whatever the test's output is.
-    #[cfg(test)]
-    #[must_use]
-    pub fn colored() -> Say {
-        Say { color: true, ..Say::uncolored(Form::Lines) }
-    }
-
     /// Whether what would be asked is agreed to beforehand.
     #[must_use]
     pub fn is_agreed(self) -> bool {
@@ -138,12 +131,6 @@ impl Say {
     #[must_use]
     pub fn is_json(self) -> bool {
         self.form == Form::Json
-    }
-
-    /// Whether a tone is seen. Where none is, marks say what it would.
-    #[must_use]
-    pub fn has_color(self) -> bool {
-        self.color
     }
 
     /// `text` in `tone`, where there is color.
@@ -239,29 +226,6 @@ impl Say {
     ///
     /// If nobody is there to answer, and nothing was agreed beforehand.
     pub fn agree(self, question: &str) -> Result<bool, Error> {
-        self.yes_or_no(question, true)
-    }
-
-    /// Whether the person agrees to `question`, which takes a word: Return
-    /// alone does not, since what follows cannot be taken back.
-    ///
-    /// # Errors
-    ///
-    /// As for [`Self::agree`].
-    pub fn confirm(self, question: &str) -> Result<bool, Error> {
-        self.yes_or_no(question, false)
-    }
-
-    /// Whether the person agrees to `question`, which neither Return nor
-    /// `--yes` does, since it asks for what only a person can know. None
-    /// where nobody is there to answer.
-    #[must_use]
-    pub fn insist(self, question: &str) -> Option<bool> {
-        Say { agreed: false, ..self }.yes_or_no(question, false).ok()
-    }
-
-    /// The answer to `question`, which Return alone answers with `usual`.
-    fn yes_or_no(self, question: &str, usual: bool) -> Result<bool, Error> {
         if self.agreed {
             return Ok(true);
         }
@@ -272,15 +236,14 @@ impl Say {
         }
         let mut output = std::io::stdout().lock();
         loop {
-            let _ = write!(output, "{question} [{}] ", if usual { "Y/n" } else { "y/N" });
+            let _ = write!(output, "{question} [Y/n] ");
             let _ = output.flush();
             let mut line = String::new();
             let read = input.lock().read_line(&mut line);
             match (read, line.trim().to_lowercase().as_str()) {
                 // The terminal is gone.
                 (Ok(0) | Err(_), _) | (_, "n" | "no") => return Ok(false),
-                (_, "") => return Ok(usual),
-                (_, "y" | "yes") => return Ok(true),
+                (_, "" | "y" | "yes") => return Ok(true),
                 _ => {}
             }
         }
@@ -426,13 +389,6 @@ pub fn printable(text: &str, most: usize) -> String {
     text.chars().map(|letter| if letter.is_control() { ' ' } else { letter }).take(most).collect()
 }
 
-/// `line` as a terminal may show it, with its tabs: the control characters
-/// become spaces, as in [`printable`].
-#[must_use]
-pub fn printable_code(line: &str) -> String {
-    line.chars().map(|c| if c.is_control() && c != '\t' { ' ' } else { c }).collect()
-}
-
 /// `bytes` as a person reads a size, in the units disks and downloads are
 /// sold in: `999 B`, `52 kB`, `3.1 MB`, `450 MB`, `2.4 GB`.
 #[must_use]
@@ -502,7 +458,6 @@ mod tests {
     fn text_from_outside_holds_no_control_character_and_is_cut() {
         assert_eq!(printable("a\x1b[31mb\nc", 100), "a [31mb c");
         assert_eq!(printable("abcdef", 3), "abc");
-        assert_eq!(printable_code("\ta\x1b[31mb\r"), "\ta [31mb ");
     }
 
     #[test]

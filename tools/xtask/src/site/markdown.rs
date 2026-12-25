@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Markdown pages for the support center and the developer site: the
-//! handbook, the design notes, the decision records and the roadmap.
+//! Markdown pages for the support center: the handbook, the design notes,
+//! the decision records and the roadmap.
 
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
 
@@ -21,18 +21,9 @@ pub struct Rendered {
 
 /// Renders `text`, passing every link and image address through `link`.
 pub fn render(text: &str, link: &dyn Fn(&str) -> String) -> Rendered {
-    let (mut page, events) = read(text, link);
-    html::push_html(&mut page.body, events.into_iter());
-    page
-}
-
-/// A page without its HTML, and the events the HTML is made from, for a
-/// site that shows some of them in its own way.
-pub fn read<'a>(text: &'a str, link: &dyn Fn(&str) -> String) -> (Rendered, Vec<Event<'a>>) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_DEFINITION_LIST
         | Options::ENABLE_HEADING_ATTRIBUTES;
     let mut out = Rendered::default();
     let mut events: Vec<Event> = Vec::new();
@@ -104,7 +95,8 @@ pub fn read<'a>(text: &'a str, link: &dyn Fn(&str) -> String) -> (Rendered, Vec<
         }
         events.push(rewrite(event, link));
     }
-    (out, events)
+    html::push_html(&mut out.body, events.into_iter());
+    out
 }
 
 /// Passes link and image addresses through `link`.

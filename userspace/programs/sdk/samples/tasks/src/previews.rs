@@ -20,7 +20,10 @@ fn holding(titles: &[&str], filter: &'static str) -> App {
     let last = tasks.last().map_or(0, |task| task.number);
     app()
         .model(Tasks { tasks, last })
-        .window(move || TasksWindow { filter: filter.into(), ..TasksWindow::new() })
+        .window(move || TasksWindow {
+            filter: filter.into(),
+            ..TasksWindow::new()
+        })
 }
 
 const TITLES: [&str; 6] = [
@@ -37,7 +40,7 @@ fn no_tasks() -> App {
     holding(&[], "")
 }
 
-#[dukui::preview(page)]
+#[dukui::preview]
 fn some_tasks() -> App {
     holding(&TITLES, "")
 }

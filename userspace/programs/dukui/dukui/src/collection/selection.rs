@@ -17,8 +17,9 @@ use std::sync::Arc;
 
 use crate::Keys;
 
-/// Holds the keys a person selected in a list, in the list's order, and the anchor that Shift
-/// extends the selection from. `Selection::default()` is empty, as a new window's is.
+/// The keys a person selected in a list, in the list's order, and the
+/// anchor that Shift extends the selection from. `Selection::default()`
+/// is empty, as a new window's is.
 ///
 /// It clones in constant time, so a view gives it to a list with
 /// `.selection(&self.selection, ..)` at no cost however many rows are
@@ -35,8 +36,8 @@ pub struct Selection<K> {
     all: bool,
 }
 
-/// Carries a change to a [`Selection`] in a list's command, for `run` to apply. It holds what is
-/// selected after the change, and the anchor.
+/// A change to a [`Selection`] that a list sends its command, for `run`
+/// to apply: what is selected after it, and the anchor.
 #[derive(Clone, PartialEq)]
 pub struct SelectionChange<K> {
     keys: Keys<K>,

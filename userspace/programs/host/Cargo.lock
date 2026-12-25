@@ -1041,16 +1041,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
-name = "bundle-feed"
-version = "1.0.0-alpha.1"
-dependencies = [
- "dkv",
- "manifest",
- "serde_json",
- "tuf",
-]
-
-[[package]]
 name = "by_address"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1202,7 +1192,6 @@ dependencies = [
 name = "catalog-repo"
 version = "1.0.0-alpha.1"
 dependencies = [
- "bundle-feed",
  "dkv",
  "manifest",
  "serde_json",
@@ -2126,13 +2115,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dev-pages"
-version = "1.0.0-alpha.1"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2174,7 +2156,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2309,9 +2291,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "app-build",
  "app-watch",
- "bundle-feed",
  "crossterm",
- "dev-pages",
  "dkv",
  "dukui-host",
  "dukui-platform",
@@ -2322,10 +2302,8 @@ dependencies = [
  "gimli",
  "jiff",
  "manifest",
- "mcp",
  "object",
  "proc-macro2",
- "pulldown-cmark",
  "russh",
  "rustix 1.1.6",
  "ruzstd",
@@ -2339,7 +2317,6 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
- "trace-model",
  "tuf",
  "unic-langid",
  "zeroize",
@@ -2379,18 +2356,6 @@ dependencies = [
  "dukui-platform",
  "futures-core",
  "reading",
- "window-parts",
-]
-
-[[package]]
-name = "dukovo-trace"
-version = "1.0.0-alpha.1"
-dependencies = [
- "app-build",
- "dkv",
- "dukui",
- "trace-model",
- "window-parts",
 ]
 
 [[package]]
@@ -2462,13 +2427,6 @@ dependencies = [
  "sysapi",
  "wayland-client",
  "window-protocols",
-]
-
-[[package]]
-name = "dukui-examples"
-version = "1.0.0-alpha.1"
-dependencies = [
- "dukui",
 ]
 
 [[package]]
@@ -2565,6 +2523,7 @@ dependencies = [
 name = "dukui-speed"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "app-icon",
  "desktopd",
  "display",
  "dukui",
@@ -5715,7 +5674,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6391,17 +6350,6 @@ checksum = "4488a4a36b9a4ba6b9334a32a39971f77c1436ec82c38707bce707699cc3bbcb"
 dependencies = [
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "pulldown-cmark"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
-dependencies = [
- "bitflags 2.13.2",
- "memchr",
- "unicase",
 ]
 
 [[package]]
@@ -8654,7 +8602,6 @@ dependencies = [
  "authenticode",
  "base64 0.22.1",
  "boringtun",
- "bundle-feed",
  "bytes",
  "catalog-repo",
  "disk",
@@ -9104,23 +9051,6 @@ name = "tower-service"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
-
-[[package]]
-name = "trace-model"
-version = "1.0.0-alpha.1"
-dependencies = [
- "dkv",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "trace-told"
-version = "1.0.0-alpha.1"
-dependencies = [
- "dkv",
- "trace-model",
-]
 
 [[package]]
 name = "tracing"
@@ -9754,14 +9684,6 @@ dependencies = [
  "serde",
  "toml 0.9.12+spec-1.1.0",
  "unicode-script",
-]
-
-[[package]]
-name = "window-parts"
-version = "1.0.0-alpha.1"
-dependencies = [
- "app-watch",
- "dukui",
 ]
 
 [[package]]

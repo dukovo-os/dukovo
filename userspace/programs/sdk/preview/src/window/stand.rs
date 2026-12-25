@@ -206,7 +206,6 @@ impl Script {
                 file: file.into(),
                 line,
                 golden: true,
-                page: false,
             },
         });
         self.post.put(Event::Listed(number, Ok(found.collect())));

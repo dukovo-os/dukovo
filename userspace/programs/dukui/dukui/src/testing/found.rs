@@ -450,7 +450,7 @@ fn is_checked(node: &Node) -> bool {
     node.is(State::Checked) || node.is(State::Pressed)
 }
 
-/// Describes what moves an element, as [`Found::motion`] tells it.
+/// What moves an element, as [`Found::motion`] tells it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moving {
     /// Which of its properties moves.
@@ -461,8 +461,7 @@ pub struct Moving {
     pub target: f64,
 }
 
-/// Names a property of an element that `.animate(..)` and `.transition(..)`
-/// move.
+/// A property of an element that `.animate(..)` and `.transition(..)` move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MovingKind {
@@ -480,8 +479,7 @@ pub enum MovingKind {
     Rotation,
 }
 
-/// Holds an element a test found, to read and act on as the screen reader
-/// does.
+/// An element a test found, read and acted on as the screen reader does.
 /// Its own `find` and the rest search inside it.
 pub struct Found<'a> {
     app: &'a mut TestApp,

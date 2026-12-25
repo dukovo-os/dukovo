@@ -1,7 +1,0 @@
-format = 1
-prefix = "message"
-
-[commands.details]
-description = "Shows or hides who the message is from and to."
-args = [{ name = "value", type = "bool" }]
-value = "value"

@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 
 use dukui_platform::files::{content_type, names_content_type};
 
-/// Names what a file holds, by its content type. The shared kinds are
+/// What a file holds, by its content type. The shared kinds are
 /// constants, so every app means the same by them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileKind(&'static str);

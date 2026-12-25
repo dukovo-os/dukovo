@@ -43,8 +43,8 @@ impl Area {
     }
 }
 
-/// Names a side or a corner of a rectangle, or its middle: the point of the anchor a popup hangs
-/// from, or the way the popup lies from that point.
+/// A side or a corner of a rectangle, or its middle: the point of the
+/// anchor a popup hangs from, or the way the popup lies from that point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Edge {
     /// The middle: centered on the point, as a gravity.

@@ -78,8 +78,8 @@ pub struct Meter {
     made: MadeAt,
 }
 
-/// Shows how much of a range is taken up, such as a disk's use. A value outside the range is held
-/// inside it, and one that is not a number is the start.
+/// A value shown in `range`, a held bar with no direction: a value outside
+/// the range is held inside it, and one that is not a number is the start.
 ///
 /// # Panics
 ///

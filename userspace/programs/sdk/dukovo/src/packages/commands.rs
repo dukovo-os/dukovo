@@ -40,13 +40,8 @@ pub const SDK: Command = Command {
             "install",
             "[NUMBER]",
             "fetch one, or bring it up to date",
-            "Without a number, the newest of the releases you follow. The test machine comes\n\
-             with the first run that needs it.",
-            &[flag(
-                "machine",
-                None,
-                "fetch the test machine now, as for a computer without a network",
-            )],
+            "Without a number, the newest of the releases you follow.",
+            &[],
             install,
         ),
         word(
@@ -188,15 +183,10 @@ fn install(env: &Env, given: &Given) -> Result<()> {
         [] => None,
         _ => Some(number(given.only_operand("a number")?)?),
     };
-    install_on(env, &Outside::here(), named, given.has("machine"))
+    install_on(env, &Outside::here(), named)
 }
 
-pub(super) fn install_on(
-    env: &Env,
-    outside: &Outside,
-    named: Option<Number>,
-    with_machine: bool,
-) -> Result<()> {
+pub(super) fn install_on(env: &Env, outside: &Outside, named: Option<Number>) -> Result<()> {
     let choices = config::read(env)?;
     let read = index::open(env, outside)?;
     let follows = |number: &Number| choices.channel == Channel::Beta || number.beta.is_none();
@@ -208,10 +198,9 @@ pub(super) fn install_on(
             .rfind(follows)
             .ok_or_else(|| Error::new("the index offers no SDK"))?,
     };
+    // The test machine is fetched by the first run that needs it.
     let mut parts = vec![Part::Rust, Part::Dev];
-    if with_machine
-        || store::whole(&env.home.sdk(&sdk.to_string()).join(Part::Machine.name())).is_some()
-    {
+    if store::whole(&env.home.sdk(&sdk.to_string()).join(Part::Machine.name())).is_some() {
         parts.push(Part::Machine);
     }
     bring_with(env, outside, sdk, &parts, Fresh::Yes, Some(read))?;
@@ -403,7 +392,6 @@ pub(super) fn remove_all(env: &Env, outside: &Outside) -> Result<()> {
         env.home.sdks(),
         env.home.toolchains(),
         env.home.machines(),
-        data.join(super::windows::WINDOWS),
         data.join("downloads"),
         data.join("index"),
     ];

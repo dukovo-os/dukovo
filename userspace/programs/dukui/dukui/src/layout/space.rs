@@ -8,8 +8,8 @@ use dukui_tokens::Resolved;
 
 use crate::style::token_size;
 
-/// Names a size of the spacing grid by its use. Each is a `space.*` token, so a theme may set it
-/// apart from the others.
+/// A size of the spec's spacing grid, by its use. Each is a `space.*`
+/// token, so a theme may set it apart from the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Space {
     /// 3 px: between the pieces stacked inside a compound control.
@@ -46,8 +46,8 @@ impl Space {
     }
 }
 
-/// Holds a gap, a padding or a spacing: a [`Space`] token, or a number of logical pixels off the
-/// grid.
+/// A gap, a padding or a spacing: a [`Space`] token, or a number of logical
+/// pixels off the grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gap {
     /// A token of the grid.
@@ -78,7 +78,8 @@ impl From<f64> for Gap {
     }
 }
 
-/// Says where children sit across a stack, or an element in the room its parent gives it.
+/// Where children sit across a stack, or an element in the room its parent
+/// gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Align {
     /// At the start: the top, or the reading direction's start.
@@ -106,7 +107,7 @@ impl Align {
     }
 }
 
-/// Names a corner or an edge's middle, where `.overlay(..)` pins an element.
+/// A corner or an edge's middle, where `.overlay(..)` pins an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Anchor {
     /// The top corner at the start.

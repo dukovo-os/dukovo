@@ -432,9 +432,14 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
 
+    /// A new empty folder for a test. Each call has its own: the tests run at
+    /// the same time, and some of them call for one of the same `what`.
     pub(crate) fn scratch(what: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("system-release-{}-{what}", std::process::id()));
+            std::env::temp_dir().join(format!("system-release-{}-{what}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

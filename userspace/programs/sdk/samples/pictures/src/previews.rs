@@ -15,7 +15,13 @@ fn dawn(width: u16, height: u16) -> Image {
 }
 
 fn showing(name: &str, image: Image) -> Pictures {
-    Pictures { shown: Some(Shown { name: name.into(), image }), ..Pictures::new(None) }
+    Pictures {
+        shown: Some(Shown {
+            name: name.into(),
+            image,
+        }),
+        ..Pictures::new(None)
+    }
 }
 
 #[dukui::preview]
@@ -28,13 +34,19 @@ fn a_small_picture() -> Pictures {
     showing("dawn.png", dawn(320, 200))
 }
 
-#[dukui::preview(page)]
+#[dukui::preview]
 fn a_picture_larger_than_the_window() -> Pictures {
-    Pictures { zoom: ZOOMS.len() - 1, ..showing("dawn.png", dawn(1200, 800)) }
+    Pictures {
+        zoom: ZOOMS.len() - 1,
+        ..showing("dawn.png", dawn(1200, 800))
+    }
 }
 
 #[dukui::preview]
 fn a_file_that_is_too_large() -> Pictures {
     let error = Some(t!("pictures-too-large"));
-    Pictures { error, ..showing("dawn.png", dawn(320, 200)) }
+    Pictures {
+        error,
+        ..showing("dawn.png", dawn(320, 200))
+    }
 }

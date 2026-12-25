@@ -50,7 +50,9 @@ fn options(arguments: impl IntoIterator<Item = OsString>) -> Result<Options, Str
     let mut options = Options::default();
     let mut only_files = false;
     for argument in arguments {
-        let text = argument.to_str().filter(|text| !only_files && text.len() > 1);
+        let text = argument
+            .to_str()
+            .filter(|text| !only_files && text.len() > 1);
         match text {
             Some("--") => only_files = true,
             Some("-h" | "--help") => options.help = true,
@@ -106,9 +108,16 @@ fn line(options: &Options, counts: Counts, name: &OsStr) -> String {
         (options.words, counts.words),
         (options.chars, counts.chars),
     ];
-    let numbers: String =
-        wanted.iter().filter(|(on, _)| *on).map(|(_, count)| format!("{count:>8}")).collect();
-    if name.is_empty() { numbers } else { format!("{numbers}  {}", name.to_string_lossy()) }
+    let numbers: String = wanted
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, count)| format!("{count:>8}"))
+        .collect();
+    if name.is_empty() {
+        numbers
+    } else {
+        format!("{numbers}  {}", name.to_string_lossy())
+    }
 }
 
 /// Does what `arguments` ask, and gives whether every input was read.
@@ -180,7 +189,11 @@ mod tests {
             &mut errors,
         )
         .unwrap();
-        (status, String::from_utf8(output).unwrap(), String::from_utf8(errors).unwrap())
+        (
+            status,
+            String::from_utf8(output).unwrap(),
+            String::from_utf8(errors).unwrap(),
+        )
     }
 
     #[test]
@@ -202,7 +215,10 @@ mod tests {
         let (status, output, errors) = said(&["-l", name, "-", "gone"], "x\ny\n");
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(status, ExitCode::FAILURE);
-        assert_eq!(output, format!("       1  {name}\n       2  -\n       3  total\n"));
+        assert_eq!(
+            output,
+            format!("       1  {name}\n       2  -\n       3  total\n")
+        );
         assert!(errors.starts_with(&format!("{NAME}: gone: ")), "{errors}");
     }
 

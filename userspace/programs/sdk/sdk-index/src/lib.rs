@@ -6,8 +6,7 @@
 //!
 //! The index is a TUF repository, made and checked with the `tuf` crate.
 //! Each package of each SDK is one target, `1.1/rust.tar.zst`, and each
-//! build of a program to download is one, `dukovo/1.2.0/linux-x86_64`: of
-//! `dukovo` itself, and of those that draw its windows. What a
+//! build of `dukovo` to download is one, `dukovo/linux-x86_64`. What a
 //! target's `custom` fields say is an [`Entry`]. A field that an older
 //! `dukovo` does not know is ignored, and so is an entry of a kind it does
 //! not know.
@@ -20,7 +19,7 @@
 //! |---|---|
 //! | [`INDEX_TAG`]`/` | `N.root.json`, `N.targets.json`, `N.snapshot.json`, `timestamp.json` |
 //! | `1.1/` | The packages of SDK 1.1, `SHA256.rust.tar.zst` |
-//! | `dukovo-1.2.0/` | The programs of `dukovo` 1.2.0, `SHA256.dukovo-linux-x86_64` and others |
+//! | `dukovo-1.2.0/` | The programs of `dukovo` 1.2.0, `SHA256.dukovo-linux-x86_64` |
 //!
 //! [`make`] packs and signs, with the feature of that name.
 #![forbid(unsafe_code)]
@@ -114,11 +113,10 @@ impl FromStr for Number {
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Number { major, minor, beta } = self;
-        // Padded as text is, for a list of them.
-        match beta {
-            Some(beta) => f.pad(&format!("{major}.{minor}-beta.{beta}")),
-            None => f.pad(&format!("{major}.{minor}")),
+        write!(f, "{}.{}", self.major, self.minor)?;
+        match self.beta {
+            Some(beta) => write!(f, "-beta.{beta}"),
+            None => Ok(()),
         }
     }
 }
@@ -166,7 +164,7 @@ pub enum Channel {
 pub enum Entry {
     /// A package of an SDK.
     Package(Package),
-    /// A build of a program to download.
+    /// A build of `dukovo` to download.
     Program(Program),
 }
 
@@ -197,15 +195,9 @@ pub struct Rust {
     pub download: u64,
 }
 
-/// The program that all else comes through.
-pub const DUKOVO: &str = "dukovo";
-
-/// A build of a program to download.
+/// A build of `dukovo` to download.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Program {
-    /// Which one: [`DUKOVO`], or one that draws a window for the `dukovo` of
-    /// the same version, `dukovo-preview`.
-    pub name: String,
     /// Its version.
     pub version: String,
     /// The system it runs on, as [`system`] names one.
@@ -224,9 +216,7 @@ impl Entry {
     pub fn path(&self) -> String {
         match self {
             Entry::Package(package) => format!("{}/{}{ARCHIVE}", package.sdk, package.part),
-            Entry::Program(program) => {
-                format!("{}/{}/{}", program.name, program.version, program.system)
-            }
+            Entry::Program(program) => format!("dukovo/{}", program.system),
         }
     }
 
@@ -242,8 +232,8 @@ impl Entry {
             }
             Entry::Program(program) => {
                 let suffix = if program.system.starts_with("windows") { ".exe" } else { "" };
-                let release = format!("{DUKOVO}-{}", program.version);
-                (release, format!("{}-{}{suffix}", program.name, program.system))
+                let release = format!("dukovo-{}", program.version);
+                (release, format!("dukovo-{}{suffix}", program.system))
             }
         };
         let plain = |word: &str| {
@@ -306,7 +296,6 @@ mod tests {
         let numbers: Vec<Number> = ordered.iter().map(|text| number(text).unwrap()).collect();
         assert!(numbers.is_sorted());
         assert_eq!(numbers.iter().map(ToString::to_string).collect::<Vec<_>>(), ordered);
-        assert_eq!(format!("{:<4}|{:>11}|", numbers[0], numbers[1]), "1.0 | 1.2-beta.1|");
         for bad in ["", "1", "1.", "1.2.3", "01.2", "1.2-rc.1", "1.2/..", "../1.2", "-1.0", "beta"]
         {
             assert_eq!(number(bad), Err(BadNumber), "{bad}");
@@ -325,17 +314,13 @@ mod tests {
         });
         assert_eq!(package.path(), "1.1/rust.tar.zst");
         assert_eq!(package.file("ab"), Some(("1.1".into(), "ab.rust.tar.zst".into())));
-        let program = |name: &str, version: &str| {
-            let (name, version) = (name.into(), version.into());
-            Entry::Program(Program { name, version, system: "windows-x86_64".into() })
-        };
-        let window = program("dukovo-preview", "1.2.0");
-        assert_eq!(window.path(), "dukovo-preview/1.2.0/windows-x86_64");
+        let program =
+            Entry::Program(Program { version: "1.2.0".into(), system: "windows-x86_64".into() });
         assert_eq!(
-            window.file("cd"),
-            Some(("dukovo-1.2.0".into(), "cd.dukovo-preview-windows-x86_64.exe".into()))
+            program.file("cd"),
+            Some(("dukovo-1.2.0".into(), "cd.dukovo-windows-x86_64.exe".into()))
         );
-        let outside = program(DUKOVO, "1/..");
+        let outside = Entry::Program(Program { version: "1/..".into(), system: "linux".into() });
         assert_eq!(outside.file("cd"), None, "a word of the index leads nowhere else");
     }
 

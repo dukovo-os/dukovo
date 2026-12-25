@@ -1,6 +1,0 @@
-format = 1
-prefix = "page"
-
-[internal.write]
-args = [{ name = "value", type = "native" }]
-value = "value"

@@ -1,7 +1,0 @@
-format = 1
-prefix = "agenda"
-
-[commands.show]
-description = "Shows the tasks of a day."
-args = [{ name = "value", type = "date" }]
-value = "value"

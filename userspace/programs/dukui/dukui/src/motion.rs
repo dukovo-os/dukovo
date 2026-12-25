@@ -21,22 +21,23 @@ use dukui_render::motion as render;
 
 use crate::layout::Edge;
 
-/// Holds a spring as a value, for a canvas that animates its own drawing. It keeps its position and
-/// velocity, and `advance(target, since_last)` moves it by one frame's time (section 19.4).
+/// A spring as a value, for a canvas that animates its own drawing: it
+/// keeps its position and velocity, and `advance(target, since_last)`
+/// moves it by one frame's time (section 19.4).
 pub use dukui_render::motion::Springing as Spring;
 pub use dukui_render::motion::ease;
 
-/// Says how an element gets from what it showed to what its next view shows.
+/// How an element gets from what it showed to what its next view shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Motion {
     /// An instant change.
     None,
-    /// The short curve: 100 ms.
+    /// The spec's short curve: 100 ms.
     Short,
-    /// The medium curve: 160 ms, as menus open.
+    /// The spec's medium curve: 160 ms, as menus open.
     Medium,
-    /// The long curve: 240 ms, as windows open.
+    /// The spec's long curve: 240 ms, as windows open.
     Long,
     /// A spring, which has no fixed duration and keeps its velocity when
     /// its target moves.
@@ -51,7 +52,7 @@ const SPRING_RESPONSE: f64 = 0.4;
 /// The damping of a spring asked for with one that is not a number.
 const SPRING_DAMPING: f64 = 0.9;
 
-/// Holds the spring of a [`Motion::Spring`], which [`Motion::spring`] makes.
+/// The spring of a [`Motion::Spring`], made by [`Motion::spring`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringMotion(render::Spring);
 
@@ -82,7 +83,7 @@ impl Motion {
     }
 }
 
-/// Says how an element arrives when it first shows, and leaves when it goes.
+/// How an element arrives when it first shows, and leaves when it goes.
 ///
 /// `Fade` is an opacity from 0; `SlideFrom(edge)` an offset of the
 /// element's own width or height from that edge, `Start` and `End`

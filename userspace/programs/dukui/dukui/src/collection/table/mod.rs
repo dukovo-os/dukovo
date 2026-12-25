@@ -74,8 +74,8 @@ pub struct TableColumn<T: Component, I> {
     cell: CellFn<T, I>,
 }
 
-/// Makes a column titled `title` whose cell in each row `cell` describes: a method of the component
-/// whose view shows the table.
+/// A column titled `title` whose cell in each row `cell` describes: a
+/// method of the component whose view shows the table.
 pub fn table_column<T, I, E>(
     title: impl Into<Text>,
     cell: impl Fn(&T, &I) -> E + 'static,
@@ -159,8 +159,9 @@ pub struct Table<T: Component, I, K = I, S = ()> {
     rows_name: Option<&'static str>,
 }
 
-/// Shows the items `items` gives as a table, one row for each, laid out in `columns`. `items` is a
-/// method of the component whose view shows the table, as a list's is.
+/// A table of the items `items` gives, one row for each, laid out in
+/// `columns`; `items` is a method of the component whose view shows the
+/// table, as a list's is.
 #[track_caller]
 pub fn table<T, I, M>(items: M, columns: impl IntoIterator<Item = TableColumn<T, I>>) -> Table<T, I>
 where

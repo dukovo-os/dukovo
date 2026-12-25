@@ -1,7 +1,0 @@
-format = 1
-prefix = "lineup"
-owner = "model"
-
-[internal.add]
-args = [{ name = "value", type = "string" }]
-value = "value"

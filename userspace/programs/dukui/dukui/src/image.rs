@@ -27,7 +27,7 @@ pub(crate) mod pictures;
 pub(crate) use animation::{Animation, Play};
 pub(crate) use pictures::{DEFAULT_BUDGET, Failure, Lookup, Nearness, Pictures, Shown};
 
-/// Says where a picture comes from. Two sources are equal when they name the
+/// Where a picture comes from. Two sources are equal when they name the
 /// same picture: the same held pixels, or the same name.
 #[derive(Clone, Debug)]
 pub struct ImageSource(Source);
@@ -140,7 +140,7 @@ impl From<Image> for ImageSource {
     }
 }
 
-/// Shows a picture that only decorates, which the screen reader skips. A
+/// A picture that only decorates, which the screen reader skips. A
 /// picture that carries meaning is `image(source, description)`: there is
 /// no third way to make one.
 #[must_use]
@@ -163,7 +163,7 @@ impl Reason for ImageError {
     }
 }
 
-/// Says why a picture is not shown, which `.failed(..)` gets and
+/// Why a picture is not shown, which `.failed(..)` gets and
 /// [`retry_button`] loads again.
 #[derive(Clone, Debug)]
 pub struct ImageFailure {
@@ -203,7 +203,7 @@ impl Reason for ImageFailure {
     }
 }
 
-/// Shows a button that loads the picture of `failure` again, for the element
+/// A button that loads the picture of `failure` again, for the element
 /// `.failed(..)` gives; the reason is its tooltip.
 #[track_caller]
 pub fn retry_button<C>(failure: &ImageFailure) -> crate::Element<C> {

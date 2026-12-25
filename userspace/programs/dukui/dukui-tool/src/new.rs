@@ -39,8 +39,8 @@ const TREE_LOCK: &str = "userspace/programs/host/Cargo.lock";
 const GITIGNORE: &str = include_str!("../../../sdk/dukovo/templates/common/gitignore.in");
 const CARGO_TOML: &str = include_str!("../../../sdk/dukovo/templates/app/Cargo.toml.in");
 const BUNDLE_TOML: &str = include_str!("../template/bundle.toml.in");
-const MAIN_RS: &str = include_str!("../../../sdk/dukovo/templates/app/src/main.rs");
-const MAIN_FTL: &str = include_str!("../../../sdk/dukovo/templates/app/i18n/en-US/main.ftl");
+const MAIN_RS: &str = include_str!("../../../sdk/dukovo/templates/app/main.rs.in");
+const MAIN_FTL: &str = include_str!("../../../sdk/dukovo/templates/app/main.ftl.in");
 
 /// Why `dukui new` wrote nothing.
 #[derive(Debug, PartialEq, Eq)]
@@ -263,11 +263,8 @@ fn files(name: &str, source: &Source) -> Vec<(&'static str, String)> {
         (".gitignore", GITIGNORE.to_owned()),
         ("Cargo.toml", fill(CARGO_TOML)),
         ("bundle.toml", fill(BUNDLE_TOML)),
-        ("src/main.rs", MAIN_RS.replace("org.example.counter", &id)),
-        (
-            "i18n/en-US/main.ftl",
-            MAIN_FTL.replace("app-name = Counter", &format!("app-name = {}", title(name))),
-        ),
+        ("src/main.rs", fill(MAIN_RS)),
+        ("i18n/en-US/main.ftl", fill(MAIN_FTL)),
     ];
     if let Some(lock) = lock {
         files.push(("Cargo.lock", lock.clone()));
@@ -370,12 +367,8 @@ mod tests {
         let here = scratch("template");
         let folder = command(&here, "my-notes", "rust").unwrap();
         let read = |path: &str| std::fs::read_to_string(folder.join(path)).unwrap();
-        assert_eq!(
-            read("src/main.rs"),
-            MAIN_RS.replace("org.example.counter", "org.example.my-notes")
-        );
-        let words = MAIN_FTL.replace("app-name = Counter", "app-name = My Notes");
-        assert_eq!(read("i18n/en-US/main.ftl"), words);
+        assert_eq!(read("src/main.rs"), MAIN_RS.replace("{id}", "org.example.my-notes"));
+        assert_eq!(read("i18n/en-US/main.ftl"), MAIN_FTL.replace("{title}", "My Notes"));
         let bundle: toml::Table = read("bundle.toml").parse().unwrap();
         assert_eq!(bundle["id"].as_str(), Some("org.example.my-notes"));
         assert_eq!(bundle["name"].as_str(), Some("My Notes"));
@@ -396,17 +389,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&here);
     }
 
-    /// The template is DukUI's own counter test, so it builds and passes
-    /// wherever that test does: a derive rule the template breaks fails that
-    /// test, not a boot test of `dukui new`.
+    /// `code` without what a formatter decides: the template is written as
+    /// `cargo fmt` writes a developer's code, and this tree has a style of
+    /// its own.
+    fn unformatted(code: &str) -> String {
+        let code: String = code.split_whitespace().collect();
+        code.replace(",]", "]").replace(",)", ")").replace(",}", "}")
+    }
+
+    /// The template is DukUI's own counter test with the names left open,
+    /// so it builds and passes wherever that test does: a derive rule the
+    /// template breaks fails that test, not a boot test of `dukui new`.
     #[test]
     fn the_main_file_is_the_design_s_counter_that_dukui_s_tests_build() {
         let counter = include_str!("../../dukui/tests/counter.rs");
         let code = &counter[counter.find("use dukui::prelude::*;").unwrap()..];
-        assert_eq!(MAIN_RS, code);
+        assert_eq!(
+            unformatted(MAIN_RS),
+            unformatted(&code.replace("\"org.example.counter\"", "\"{id}\""))
+        );
         let messages = include_str!("../../dukui/i18n/en-US/counter.ftl");
         let messages = &messages[messages.find("app-name = ").unwrap()..];
-        assert_eq!(MAIN_FTL, messages);
+        assert_eq!(MAIN_FTL, messages.replace("app-name = Counter", "app-name = {title}"));
     }
 
     const PROGRAMS_TOML: &str = "[patch.crates-io]\n\

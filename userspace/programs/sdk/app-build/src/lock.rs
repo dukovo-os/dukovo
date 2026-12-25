@@ -28,17 +28,9 @@ pub struct Package {
 ///
 /// If the text is no lock, or names no package `root`.
 pub fn reached(lock: &str, root: &str) -> Result<BTreeSet<Package>, String> {
-    let table: toml::Table = lock.parse().map_err(|why| format!("it is no lock: {why}"))?;
-    let mut by_name: BTreeMap<&str, Vec<(Package, &[toml::Value])>> = BTreeMap::new();
-    for entry in table.get("package").and_then(toml::Value::as_array).into_iter().flatten() {
-        let text = |key: &str| entry.get(key).and_then(toml::Value::as_str);
-        let (Some(name), Some(version)) = (text("name"), text("version")) else {
-            return Err("it has a package without a name or a version".to_owned());
-        };
-        let from_registry = text("source").is_some_and(|source| source.starts_with("registry+"));
-        let needs = entry.get("dependencies").and_then(toml::Value::as_array);
-        let package = Package { name: name.to_owned(), version: version.to_owned(), from_registry };
-        by_name.entry(name).or_default().push((package, needs.map_or(&[], Vec::as_slice)));
+    let mut by_name: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for entry in entries(lock)? {
+        by_name.entry(entry.package.name.clone()).or_default().push(entry);
     }
     let mut pending: Vec<(&str, Option<&str>)> = vec![(root, None)];
     let mut found = BTreeSet::new();
@@ -46,7 +38,7 @@ pub fn reached(lock: &str, root: &str) -> Result<BTreeSet<Package>, String> {
         let Some(entries) = by_name.get(name) else {
             return Err(format!("it names no package `{name}`"));
         };
-        for (package, needs) in entries {
+        for Entry { package, needs } in entries {
             if version.is_some_and(|wanted| wanted != package.version)
                 || !found.insert(package.clone())
             {
@@ -54,13 +46,49 @@ pub fn reached(lock: &str, root: &str) -> Result<BTreeSet<Package>, String> {
             }
             // A dependency is its name, with the version where the name
             // alone is not enough, and then the source where both are not.
-            for need in needs.iter().filter_map(toml::Value::as_str) {
+            for need in needs {
                 let mut words = need.split(' ');
                 pending.push((words.next().unwrap_or_default(), words.next()));
             }
         }
     }
     Ok(found)
+}
+
+/// Every package `lock`, the text of a `Cargo.lock`, names.
+///
+/// # Errors
+///
+/// If the text is no lock.
+pub fn all(lock: &str) -> Result<BTreeSet<Package>, String> {
+    Ok(entries(lock)?.into_iter().map(|entry| entry.package).collect())
+}
+
+/// A package in a lock, and what it needs, as the lock writes it.
+struct Entry {
+    package: Package,
+    needs: Vec<String>,
+}
+
+fn entries(lock: &str) -> Result<Vec<Entry>, String> {
+    let table: toml::Table = lock.parse().map_err(|why| format!("it is no lock: {why}"))?;
+    let entries = table.get("package").and_then(toml::Value::as_array).into_iter().flatten();
+    entries
+        .map(|entry| {
+            let text = |key: &str| entry.get(key).and_then(toml::Value::as_str);
+            let (Some(name), Some(version)) = (text("name"), text("version")) else {
+                return Err("it has a package without a name or a version".to_owned());
+            };
+            let from_registry =
+                text("source").is_some_and(|source| source.starts_with("registry+"));
+            let needs = entry.get("dependencies").and_then(toml::Value::as_array);
+            let needs = needs.into_iter().flatten().filter_map(toml::Value::as_str);
+            Ok(Entry {
+                package: Package { name: name.into(), version: version.into(), from_registry },
+                needs: needs.map(str::to_owned).collect(),
+            })
+        })
+        .collect()
 }
 
 /// `lock`, the text of a `Cargo.lock`, without the packages `names` names.
@@ -139,6 +167,7 @@ dependencies = ["paint"]
             ]
         );
         assert_eq!(said("paint"), [owned("paint", "0.5.0", false)]);
+        assert_eq!(all(LOCK).unwrap().len(), 6);
     }
 
     #[test]
@@ -154,7 +183,7 @@ dependencies = ["paint"]
     #[test]
     fn a_root_the_lock_does_not_name_and_a_file_that_is_no_lock_are_refused() {
         assert!(reached(LOCK, "none").unwrap_err().contains("`none`"));
-        assert!(reached("[[package", "ui").is_err());
+        assert!(reached("[[package", "ui").is_err() && all("[[package").is_err());
         assert!(reached("[[package]]\nname = \"a\"\n", "a").is_err());
     }
 }

@@ -195,9 +195,6 @@ pub struct Entry {
     /// (its target's `custom.rebuild.reason`): one line, at most
     /// [`REASON_MAX`] bytes.
     pub rebuild_reason: Option<String>,
-    /// What is new in it, in its publisher's words (its target's
-    /// `custom.notes`): one line, at most [`NEWS_MAX`] characters.
-    pub news: Option<String>,
     /// The names of its commands (its target's `custom.commands`), sorted,
     /// each once.
     pub commands: Vec<String>,
@@ -252,9 +249,6 @@ pub struct Withdrawal {
 
 /// The most bytes of a withdrawal's reason that are kept.
 pub const REASON_MAX: usize = 200;
-/// The most characters kept of what is new in a version: with the rest of a
-/// row they fit in one line of bundled's answers.
-const NEWS_MAX: usize = 300;
 
 /// What is kept of a reason when a withdrawal gives none.
 const NO_REASON: &str = "no reason was given";
@@ -310,19 +304,6 @@ fn rebuild_reason(custom: &serde_json::Value) -> Option<String> {
     let why = custom.get("rebuild")?.get("reason")?.as_str()?;
     let usable = !why.is_empty() && why.len() <= REASON_MAX && !why.chars().any(char::is_control);
     usable.then(|| why.into())
-}
-
-/// The start of what a target's `custom.notes` says is new, in one line:
-/// the lines and paragraphs of its text one after the other. All of it is on
-/// the app's own page.
-fn news_of(custom: &serde_json::Value) -> Option<String> {
-    let notes = custom.get("notes")?.as_str()?;
-    let line = field(&notes.split_whitespace().collect::<Vec<_>>().join(" "));
-    let line = match line.char_indices().nth(NEWS_MAX) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None => line,
-    };
-    (!line.is_empty()).then_some(line)
 }
 
 /// The commands a target's `custom.commands` names: the names that fit,
@@ -401,7 +382,6 @@ impl Index {
                     owner: text("owner").as_deref() == Some("verified"),
                     withdrawn: custom.get("withdrawn").map(|w| Withdrawal::of(w, read)),
                     rebuild_reason: rebuild_reason(custom),
-                    news: news_of(custom),
                     commands: commands_of(custom),
                     id,
                 })
@@ -433,9 +413,6 @@ impl Index {
             }
             if let Some(why) = &e.rebuild_reason {
                 out += &format!("\trebuild\t{why}");
-            }
-            if let Some(news) = &e.news {
-                out += &format!("\tnews\t{news}");
             }
             out.push('\n');
         }
@@ -488,12 +465,6 @@ impl Index {
         let entries = lines
             .map(|line| match line.split('\t').collect::<Vec<_>>().as_slice() {
                 [sha256, length, id, version, path, name, rest @ ..] => {
-                    // What is new is last. No other field before a last one
-                    // reads `news`.
-                    let (rest, news) = match rest {
-                        [rest @ .., "news", news] => (rest, Some((*news).to_string())),
-                        rest => (rest, None),
-                    };
                     // An index written before owners were kept has six
                     // fields, and one written before withdrawals seven. The
                     // rebuild's two fields come last, after a withdrawal's
@@ -534,7 +505,6 @@ impl Index {
                         },
                         withdrawn,
                         rebuild_reason: rebuilt.map(String::from),
-                        news,
                         commands: Vec::new(),
                     })
                 }
@@ -1041,7 +1011,6 @@ mod tests {
             owner: false,
             withdrawn: None,
             rebuild_reason: None,
-            news: None,
             commands: Vec::new(),
         }
     }
@@ -1206,7 +1175,6 @@ mod tests {
         withdrawn.rebuild_reason = Some("Built with a newer compiler".into());
         withdrawn.withdrawn =
             Some(Withdrawal { kind: Kind::Broken, reason: "it crashes".into(), since: 5 });
-        withdrawn.news = Some("Reminders".into());
         let index = Index {
             read: 1,
             expires: 2,
@@ -1216,9 +1184,9 @@ mod tests {
         let text = index.text();
         let lines: Vec<_> = text.lines().collect();
         assert!(lines[1].ends_with("\t-\trebuild\tLinked with the C library fix"), "{text}");
-        assert!(lines[2].ends_with(
-            "\tbroken\t5\tit crashes\trebuild\tBuilt with a newer compiler\tnews\tReminders"
-        ));
+        assert!(
+            lines[2].ends_with("\tbroken\t5\tit crashes\trebuild\tBuilt with a newer compiler")
+        );
         assert!(!lines[3].contains("rebuild"), "{text}");
         assert_eq!(Index::read(&text).unwrap(), index);
     }
@@ -1258,24 +1226,6 @@ mod tests {
         assert_eq!(reason(&said("two\\nlines")), None);
         assert_eq!(reason(r#", "rebuild": {"reason": 7}"#), None);
         assert_eq!(reason(r#", "rebuild": {}"#), None);
-    }
-
-    #[test]
-    fn what_is_new_is_one_line_of_the_targets_notes() {
-        let news = |notes: &str| {
-            index_with(&format!(r#", "notes": {}"#, serde_json::json!(notes))).entries[0]
-                .news
-                .clone()
-        };
-        assert_eq!(
-            news("- *Reminders*.\n\n- Finds\tfaster.\n").as_deref(),
-            Some("- *Reminders*. - Finds faster.")
-        );
-        assert_eq!(news("a\u{1b}[2Jb").as_deref(), Some("a [2Jb"), "nothing that moves a cursor");
-        assert_eq!(news(" \n "), None);
-        assert_eq!(index_with(r#", "notes": 7"#).entries[0].news, None);
-        let long = news(&"é".repeat(NEWS_MAX + 1)).unwrap();
-        assert_eq!(long, format!("{}…", "é".repeat(NEWS_MAX)));
     }
 
     #[test]
@@ -1594,8 +1544,7 @@ mod tests {
     /// `dir/site`, with the rollouts of `plans` signed too when `rolled`;
     /// its address and the root it starts from.
     fn catalog_with(dir: &Path, plans: Option<&mut Plans>) -> (String, Vec<u8>) {
-        use bundle_feed::{tuf_key, tuf_signer};
-        use catalog_repo::keys::{KeyFile, Signers};
+        use catalog_repo::keys::{KeyFile, Signers, from_minisign, minisign_key};
         let secret = dkv::minisign::SecretKey::generate(&[11u8; 40]).unwrap();
         let repo = catalog_repo::Repo::new(&dir.join("repository"));
         let roles = catalog_repo::ROLES.iter().map(|r| (*r).to_string()).collect();
@@ -1603,11 +1552,11 @@ mod tests {
             name: "publisher".into(),
             roles,
             yubikey: None,
-            key: tuf_key(&secret.public()),
+            key: minisign_key(&secret.public()),
         };
         key.write(&repo.keys_dir()).unwrap();
         let mut signers = Signers::default();
-        signers.add(tuf_signer(&secret).unwrap());
+        signers.add(from_minisign(&secret).unwrap());
         repo.sign_root(&signers, 365).unwrap();
         let files = [bundle_file(dir, "1.0.0"), bundle_file(dir, "1.1.0")];
         let changes = repo.changes(&files, &[], &[], None).unwrap();
@@ -1696,10 +1645,10 @@ mod tests {
     /// Signs the wheels in `dir/wheels` into the catalog of [`catalog_with`],
     /// less those of `remove`, and publishes it again.
     fn sign_wheels(dir: &Path, remove: &[String]) {
-        use catalog_repo::keys::Signers;
+        use catalog_repo::keys::{Signers, from_minisign};
         let secret = dkv::minisign::SecretKey::generate(&[11u8; 40]).unwrap();
         let mut signers = Signers::default();
-        signers.add(bundle_feed::tuf_signer(&secret).unwrap());
+        signers.add(from_minisign(&secret).unwrap());
         let repo = catalog_repo::Repo::new(&dir.join("repository"));
         let wheels = dir.join("wheels");
         let python =

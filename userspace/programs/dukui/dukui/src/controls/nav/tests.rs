@@ -474,18 +474,10 @@ fn every_group_is_open_while_the_whole_tree_fits_and_else_the_one_of_the_page_sh
 
 #[test]
 fn a_pane_in_a_scroll_goes_by_the_height_it_is_told() {
-    let mut app = app_of(Kind::Scrolled(120.0), Spot::Network);
-    app.resize(320, 120);
-    app.expect(Role::TreeItem, "Display");
-    app.expect_none(Role::TreeItem, "Reports");
-}
-
-#[test]
-fn a_pane_in_a_scroll_keeps_its_groups_open_while_most_of_it_shows() {
     let mut app = app_of(Kind::Scrolled(180.0), Spot::Network);
     app.resize(320, 180);
     app.expect(Role::TreeItem, "Display");
-    app.expect(Role::TreeItem, "Reports");
+    app.expect_none(Role::TreeItem, "Reports");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-/// Says how a file spells its characters.
+/// How a file spells its characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Encoding {
@@ -25,7 +25,7 @@ pub enum Encoding {
     Legacy(LegacyEncoding),
 }
 
-/// Names a legacy encoding of the WHATWG Encoding Standard, such as
+/// A legacy encoding of the WHATWG Encoding Standard, such as
 /// `windows-1252` or `shift_jis`: one that spells some characters and not
 /// others. UTF-8 and UTF-16 are [`Encoding`]s of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,7 +65,7 @@ impl fmt::Display for LegacyEncoding {
     }
 }
 
-/// Says how a file ends its lines.
+/// How a file ends its lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LineEnding {

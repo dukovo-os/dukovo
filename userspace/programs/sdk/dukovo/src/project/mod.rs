@@ -31,7 +31,7 @@ use crate::cli::{Flag, Given, flag};
 /// The options that say the same to `new` and `init`.
 const KIND: Flag = flag("kind", Some("KIND"), "app, command, service or files");
 const EDITOR: Flag = flag("editor", Some("EDITOR"), "add the tasks of an editor: code or zed");
-const GITHUB: Flag = flag("github", None, "add the workflow that tests and publishes it on GitHub");
+const GITHUB: Flag = flag("github", None, "add the workflow that tests it on GitHub");
 const ID: Flag = flag("id", Some("ID"), "its ID, such as org.example.notes");
 const SDK: Flag = flag("sdk", Some("NUMBER"), "the SDK it is built with, such as 1.0");
 
@@ -162,18 +162,6 @@ impl Extras {
     pub fn given(given: &Given) -> Result<Extras> {
         let editor = given.value(EDITOR.name).map(Editor::named).transpose()?;
         Ok(Extras { editor, github: given.has(GITHUB.name) })
-    }
-
-    /// Refuses the workflow for a project that begins below the top of its
-    /// repository, as `is_below` says: GitHub reads those at the top alone.
-    fn check_github(self, is_below: bool) -> Result<()> {
-        if !(self.github && is_below) {
-            return Ok(());
-        }
-        Err(Error::new("--github is for an app that is at the top of its repository").hint(
-            "Leave it out. In a workflow of the repository, `folder:` names the app's folder:\n\
-             https://github.com/dukovo-os/setup-dukovo",
-        ))
     }
 
     /// The files for a project of `kind`, each with its path in it.
@@ -342,20 +330,6 @@ fn write_file(folder: &Path, relative: &str, text: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::Env;
-    use crate::home::Home;
-    use crate::say::{Form, Say};
-
-    /// What a command typed in `here` has around it, which asks nothing.
-    pub fn env(here: &Path) -> Env {
-        Env {
-            say: Say::new(Form::Quiet, true),
-            home: Home::in_folder(&here.join("home")),
-            here: here.to_path_buf(),
-            package: None,
-            confined: None,
-        }
-    }
 
     /// A new, empty folder for the test `name`.
     pub fn scratch(name: &str) -> PathBuf {

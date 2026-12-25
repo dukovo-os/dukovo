@@ -1,5 +1,0 @@
-format = 1
-prefix = "snap"
-
-[commands.import]
-description = "Imports photos."

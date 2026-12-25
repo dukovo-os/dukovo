@@ -50,7 +50,12 @@ A setting that the system's file lists as fixed is dimmed: "Set by this
 computer's administrator". A setting that does nothing with the others
 as they are is dimmed as well and says why. Under a list of the page's
 own, such as the places of the Super menu, the line about the
-administrator stands as under any other row.
+administrator stands as under any other row. The computer's own settings,
+such as the sleep time, the network time and the keyboard's layout, are
+asked for again every few seconds while their page shows.
+
+In a narrow window the list of pages opens from the button *Pages*, and the
+path at the head leaves its first parts out before the page's name.
 
 A screen edge, a color, a picture of the wallpaper or an icon is chosen
 from a row of them, which is one stop of *Tab*; the arrows choose within
@@ -246,12 +251,14 @@ with no row.
 	city, a country or its name, with or without accents.
 
 *accessibility*
-	The size of bars and words, contrast, transparency and motion, the
-	color filter, the magnifier, the screen reader, and sticky, slow and
-	mouse keys. The first four are those of *colors*; putting this page
-	back leaves them. Taking high contrast off gives back the theme that
-	it took the place of. The reader's voice and speed are the computer's:
-	saving them asks for an administrator's password.
+	The size of bars and words, contrast, transparency and motion,
+	the color filter, the magnifier, the screen reader, and sticky,
+	slow and mouse keys. The first four are those of *colors*;
+	putting this page back leaves them. Taking high contrast off
+	gives back the theme that it took the place of, also where quick
+	settings turned it on. Choosing a color filter turns the filters
+	on. The reader's voice and speed are the computer's: saving them
+	asks for an administrator's password.
 
 # FILES
 

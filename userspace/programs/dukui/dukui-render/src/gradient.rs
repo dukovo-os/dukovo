@@ -52,7 +52,7 @@ pub(crate) enum Kind {
     Radial { center: Point, radius: f64 },
 }
 
-/// Describes colors that change along a line or out from a point.
+/// Colors that change along a line or out from a point.
 ///
 /// ```
 /// use dukui_render::color::{Color, ColorSpace};

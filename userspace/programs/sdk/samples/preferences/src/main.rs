@@ -31,7 +31,10 @@ struct Water {
 
 impl Water {
     fn new() -> Water {
-        Water { prefs: Shared::of_app(), glasses: 0 }
+        Water {
+            prefs: Shared::of_app(),
+            glasses: 0,
+        }
     }
 }
 
@@ -43,7 +46,9 @@ impl Component for Water {
         let goal = u32::from(prefs.goal);
         col![
             text(t!("water-count", glasses = self.glasses, goal = goal)).heading(),
-            prefs.show_bar.then(|| progress(f64::from(self.glasses) / f64::from(goal))),
+            prefs
+                .show_bar
+                .then(|| progress(f64::from(self.glasses) / f64::from(goal))),
             (self.glasses >= goal).then(|| info_bar(InfoKind::Success, t!("water-reached"))),
             row![button(WaterCommand::Add), button(WaterCommand::StartAgain)],
         ]

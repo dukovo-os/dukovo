@@ -13,7 +13,7 @@ use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
 use super::lay::{self, Over};
-use super::{EDGE, over, points};
+use super::{EDGE, over, points, pressed_link};
 use crate::desk::{Desk, DeskCommand};
 use crate::look::{Ground, Stroke, ground, strokes};
 use crate::menus::{EditLine, MenuName};
@@ -147,7 +147,7 @@ impl Component for Edit {
         let lines = self.lines.iter().enumerate().map(|(at, line)| self.row(at, line));
         let lines = dukui::col(lines).spacing(0.0).padding(AROUND).width(Length::Fill);
         let foot = row![
-            button(EditCommand::PutBack).into_element(),
+            pressed_link(t!("put-back"), EditCommand::PutBack),
             spacer().width(Length::Fill),
             button(EditCommand::Done).primary().initial_focus(),
         ]
