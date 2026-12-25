@@ -23,6 +23,7 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use file_work::is_in;
 use finding::ask::{Answer, Ask, Done, Find, MOST, Row};
 use finding::client::{Answers, Asks, connect};
 use finding::text::PlainText;
@@ -94,6 +95,8 @@ struct Results<'a> {
     told: Progress,
     /// When the question is asked again, since something was done.
     again_at: Option<Instant>,
+    /// Whether folders were looked through for the last question.
+    walked: bool,
 }
 
 /// Lists what the window looks for until `errand` is over. `first` says
@@ -117,6 +120,7 @@ pub(super) fn run(
         progress: Progress::default(),
         told: Progress::default(),
         again_at: None,
+        walked: false,
     };
     loop {
         results.follow()?;
@@ -161,7 +165,7 @@ impl Results<'_> {
             self.search.clone_from(&self.wants.search);
             self.wants.again = false;
             self.progress = Progress::default();
-            return self.begin(AT_FIRST, false, Instant::now());
+            return self.begin(self.at_first(), false, Instant::now());
         }
         if self.wants.ended && self.open.is_some() {
             return self.end();
@@ -173,6 +177,17 @@ impl Results<'_> {
             return self.begin(MOST, true, Instant::now());
         }
         Ok(())
+    }
+
+    /// How many files are asked for at first. All, where folders are looked
+    /// through: that may take minutes, and is not to be done twice.
+    fn at_first(&self) -> u32 {
+        let home = &self.finder.home;
+        let looks = self.search.as_ref().is_some_and(|search| {
+            let folders = search.folders(home);
+            search.reads || search.hidden || folders.iter().any(|folder| !is_in(folder, home))
+        });
+        if looks || self.walked { MOST } else { AT_FIRST }
     }
 
     /// Asks for the first `most` files, `again` where the same was asked
@@ -351,7 +366,8 @@ impl Results<'_> {
         if !(again && self.progress.is_done) {
             self.progress.took = since.elapsed();
         }
-        let Done { found, walked, unread, half } = done;
+        let Done { found, walked, by_name, unread, half } = done;
+        self.walked = !walked.is_empty();
         // It counts files that went since, and none where it was stopped.
         let is_more = found > u64::from(MOST) && !is_stopped;
         let found = if is_more { found } else { self.rows.len() as u64 };
@@ -361,7 +377,7 @@ impl Results<'_> {
         let progress = std::mem::take(&mut self.progress);
         let looking = None;
         self.progress =
-            Progress { is_done: true, looking, found, walked, unread, half, ..progress };
+            Progress { is_done: true, looking, found, walked, by_name, unread, half, ..progress };
         self.tell_progress()?;
         self.errand.tell(Told::Phase(Phase::Ready))
     }

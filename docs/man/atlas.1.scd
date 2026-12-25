@@ -81,6 +81,19 @@ program copies; _Ctrl_ copies, _Shift_ moves, _Ctrl+Shift_ makes links, and with
 the other button a menu asks. Dropped on *terminal*(1), files are typed as their
 paths.
 
+# LOOKING AND FINDING
+
+_Space_ shows what is in a file, and what an archive holds, without opening it.
+The file is read by a process that has it alone and can reach nothing else
+(*file-worker*(8)).
+
+_Ctrl+F_ finds files by their names and by the words in them, with the words of
+*search*(1). *findd*(8) answers from its index, which stays on this computer; a
+folder that is not in it is looked through at the question, and Atlas says so.
+
+_Previous versions_ in the menu of a file or folder lists it as it is in the
+snapshots of *snap*(1), and puts one of them back.
+
 # CHOOSING FILES FOR AN APP
 
 An app that opens or saves a file shows a window of Atlas over its own. The app
@@ -98,6 +111,10 @@ ones used most:
 :  Back, forward, the folder above
 |  _Ctrl+L_
 :  Type where to go
+|  _Space_
+:  What is in the file
+|  _Ctrl+F_
+:  Find files
 |  _Ctrl+T_, _Ctrl+N_
 :  A new tab, a new window
 |  _Ctrl+X_, _Ctrl+C_, _Ctrl+V_
@@ -121,6 +138,7 @@ _~/.local/state/files/_
 
 # SEE ALSO
 
-*desktop*(1), *open*(1), *settings*(1), *files.json*(5), *docd*(8), *launchers*(5)
+*desktop*(1), *open*(1), *search*(1), *settings*(1), *snap*(1), *files.json*(5),
+*launchers*(5), *docd*(8), *findd*(8)
 
 The handbook's chapter "Your files" tells how to use it.

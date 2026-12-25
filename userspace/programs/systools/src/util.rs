@@ -281,6 +281,13 @@ pub fn is_terminal(fd: impl AsFd) -> bool {
     fd.as_fd().is_terminal()
 }
 
+/// `path` as a terminal may show it: a name can hold any character but a
+/// slash, also those that tell a terminal what to do.
+#[must_use]
+pub fn shown(path: &str) -> String {
+    path.replace(char::is_control, "?")
+}
+
 /// Where the devices are (ADR 0113): the terminals' names are beneath
 /// it, as `/devices/pts/0`.
 pub const DEVICES: &str = "/devices";

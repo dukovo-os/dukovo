@@ -12,6 +12,8 @@
 
 use std::ops::Range;
 
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use serde::{Deserialize, Serialize};
 
 use crate::letters::cut;
@@ -183,8 +185,9 @@ impl Wanted {
     }
 }
 
-/// `line` with one space where it has any, cut to what is shown around the
-/// first of `hits`, which are in their order.
+/// `line` with one space where it has any and without what cannot be seen,
+/// cut to what is shown around the first of `hits`, which are in their
+/// order.
 fn shown(line: &str, hits: &[Range<usize>]) -> Line {
     let first = hits.first().map_or(0, |hit| hit.start);
     let mut from = line.floor_char_boundary(first.saturating_sub(BEFORE));
@@ -216,6 +219,9 @@ fn shown(line: &str, hits: &[Range<usize>]) -> Line {
             let (_, end) = open.get_or_insert((shown.text.len(), hit.end));
             *end = (*end).max(hit.end);
         }
+        if is_unseen(letter) {
+            continue;
+        }
         if !letter.is_whitespace() && !letter.is_control() {
             shown.text.push(letter);
         } else if shown.text.len() > begin && !shown.text.ends_with(' ') {
@@ -227,6 +233,16 @@ fn shown(line: &str, hits: &[Range<usize>]) -> Line {
     }
     shown.text.truncate(shown.text.trim_end().len());
     shown
+}
+
+/// Whether `letter` shows nothing of itself, or turns the text around, so
+/// that a line could read other than it is. The joiners and the forms of
+/// emoji are how what is beside them is written.
+fn is_unseen(letter: char) -> bool {
+    !letter.is_ascii()
+        && !matches!(letter, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
+        && (CodePointMapData::<GeneralCategory>::new().get(letter) == GeneralCategory::Format
+            || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(letter))
 }
 
 impl Line {
@@ -319,6 +335,14 @@ mod tests {
         assert_eq!(marked(&line), "大[東京都]市");
         let line = wanted("\"due in\" -x").line("due due in, in due").unwrap();
         assert_eq!(marked(&line), "due [due in], in due");
+    }
+
+    #[test]
+    fn a_line_reads_as_it_is() {
+        let line = wanted("tax")
+            .line("no \u{202e}xat\u{202c} ta\u{ad}x\u{200b}, \u{2066}می\u{200c}خواهم")
+            .unwrap();
+        assert_eq!(marked(&line), "no xat [tax], می\u{200c}خواهم");
     }
 
     #[test]

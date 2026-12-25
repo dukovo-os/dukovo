@@ -7,7 +7,8 @@
 //! typed before one that only begins so, and names before what is inside.
 //! Among those that are alike in this, the files stand first that the
 //! person opened lately and often ([`Opened`]), then those that were
-//! changed last.
+//! changed last. Where only a size was asked for, from so much up, the
+//! largest file stands first whatever else is so.
 
 use std::cmp::Reverse;
 
@@ -207,6 +208,8 @@ pub fn is_in_name(name: &str, question: &Question) -> bool {
 /// Where a file stands among those that were found: the least comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {
+    /// Its size, the largest first, where it was asked for by that; else 0.
+    size: Reverse<u64>,
     /// Whether it is not in the very folder that is looked in, but below.
     below: bool,
     why: Why,
@@ -221,7 +224,15 @@ impl Rank {
     /// in, was found for this reason, was opened so and changed then.
     #[must_use]
     pub fn new(here: bool, why: Why, opened: u32, changed: i64) -> Rank {
-        Rank { below: !here, why, opened: Reverse(opened), changed: Reverse(changed) }
+        let (opened, changed) = (Reverse(opened), Reverse(changed));
+        Rank { size: Reverse(0), below: !here, why, opened, changed }
+    }
+
+    /// The rank of the same file in the answer to `question`, if it has
+    /// `size` bytes.
+    #[must_use]
+    pub fn for_size(self, question: &Question, size: u64) -> Rank {
+        if question.is_for_large() { Rank { size: Reverse(size), ..self } } else { self }
     }
 
     /// Why the file was found.

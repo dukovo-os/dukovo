@@ -94,3 +94,15 @@ fn files_stand_in_this_order() {
     ranks.sort();
     assert_eq!(ranks, expected);
 }
+
+#[test]
+fn the_largest_file_stands_first_where_only_a_size_is_asked_for() {
+    let old_and_large = |typed: &str| {
+        let question = Question::read(typed);
+        let small = Rank::new(true, Why::Begins, 100, 9).for_size(&question, 2_000);
+        let large = Rank::new(false, Why::Begins, 0, 1).for_size(&question, 3_000);
+        large < small
+    };
+    assert!(old_and_large("size:>1kb") && old_and_large("kind:video size:>1kb -draft"));
+    assert!(!old_and_large("tax size:>1kb") && !old_and_large("size:<1mb"));
+}

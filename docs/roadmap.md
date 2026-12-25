@@ -1180,7 +1180,7 @@ Dukovo supports the main open, royalty-free formats natively and system-wide. On
 | Audio | Ogg Vorbis, Opus, FLAC, Speex, WAV, AIFF, MP3 (its patents have expired) | lewton (MIT/Apache), libopus (BSD-3-Clause), claxon (Apache-2.0), ogg (BSD-3-Clause), libspeex (BSD-3-Clause), hound (Apache-2.0), minimp3 (CC0) |
 | Video | AV1, VP9, VP8, Theora | dav1d (BSD-2-Clause) and rav1e (BSD-2-Clause) for AV1, libvpx (BSD-3-Clause), libtheora (BSD-3-Clause) |
 | Containers | Ogg, WebM, Matroska (MKV), WAV | ogg (BSD-3-Clause); a Matroska and WebM demuxer, permissive only, chosen in Phase 26 |
-| Images | PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, BMP, ICO, QOI | image (MIT/Apache), jxl-oxide (MIT/Apache), resvg (Apache/MIT) |
+| Images | PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, BMP, ICO, QOI | image (MIT/Apache), jxl (BSD-3-Clause), resvg (Apache/MIT) |
 | Archives | ZIP (with ZIP64 and AES encryption), tar, gzip, bzip2, xz, lzma, zstd, lz4, lzip, brotli, 7z, cpio, CAB and ISO; RAR extraction only | libarchive (BSD-2-Clause) in the media service and the console tools, plus zip, tar, flate2, xz2/liblzma (public domain/BSD), zstd (BSD-3-Clause), lz4 (BSD-2-Clause), brotli (MIT), bzip2, sevenz-rust (Apache-2.0). RAR is read through libarchive's own open decoder; creating RAR files needs RARLAB's proprietary tool, so we do not. An Archive Manager app and Compress and Extract actions in the file manager arrive with Phase 24, built with the UI kit and AI-ready like every first-party app. |
 | Documents and fonts | Markdown, plain text, PDF viewing, OpenType, TrueType, WOFF2 | pulldown-cmark (MIT), PDFium (BSD-3-Clause) for viewing and krilla with pdf-writer (MIT/Apache) for creating PDFs (not MuPDF, which is AGPL), swash (MIT/Apache) |
 

@@ -943,6 +943,12 @@ machine asks for them.
 | Folders of cloud services in Atlas: they would be one more kind of folder of another computer | No phase holds them |
 | Tags and colors on files, and an icon of a folder's own; favorites do most of it | No phase holds them |
 | Comparing two files, and a shelf that collects files from several folders; tabs, two folders side by side and holding a drag over a tab do most of it | No phase holds them |
+| Archives that file-worker does not read: 7Z packed with deflate or Zstandard, RAR with a password, those in several volumes, `.Z`, lzip and lzop. The console tools read most of them | ADR 1229 |
+| A choice in Atlas for the old code page that the names in an archive are in, where the guess is wrong; file-worker(8) takes one already | ADR 1229 |
+| Previews of WOFF fonts and of the old kind of JPEG within a TIFF | ADR 1229 |
+| Turning a photo itself, for good and with no loss, from its menu in Atlas; a preview turns what is seen | Roadmap, phase 28a |
+| DukUI's `file_preview`, with which an app shows a file that it holds as the desktop would; the first app with a use for it brings it | Roadmap, phase 28a |
+| The index resting while a game has the whole screen, as it does on a low battery; it takes a tenth of one processor at the most | ADR 1230 |
 | Disk I/O rates for each disk: a domain's rates count across all disks together | ADR 0476 |
 | A disk I/O weight for the page cache's writeback: its requests are the kernel's, so no domain's weight decides their share of a disk, and no rate holds them | ADR 0476 |
 | A disk queue depth for weights that follows the disk: while domains have weights, every disk lets 8 requests go at once, which costs an NVMe disk's small random reads some speed | ADR 0476 |

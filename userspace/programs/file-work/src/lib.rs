@@ -26,6 +26,7 @@ pub mod names;
 pub mod places;
 pub mod plan;
 pub mod said;
+pub mod snapshots;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod trash;

@@ -151,6 +151,7 @@ impl Atlas {
             Does::Unlock => self.unlock(about, cx),
             Does::RenameDrive => self.rename_drive(about, cx),
             Does::WhatUsesSpace => self.what_uses_space(about, cx),
+            Does::LargestFiles => self.largest_files(cx),
 
             Does::EarlierVersions => self.earlier_versions(cx),
             Does::Properties => self.properties(about, cx),

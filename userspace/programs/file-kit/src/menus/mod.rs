@@ -348,6 +348,8 @@ does! {
     RenameDrive, "rename-drive", Some("edit-rename"), [];
     /// Opens the drive with its largest folders first.
     WhatUsesSpace, "what-uses-space", None, [];
+    /// Looks for the largest files in the folder and below.
+    LargestFiles, "largest-files", None, [];
 
     /// Shows what is known of it.
     Properties, "properties", Some("document-properties"), ["Alt+Enter"];
@@ -544,6 +546,7 @@ fn plain_words(does: &Does) -> Text {
         Does::Unlock => t!("file-kit-line-unlock"),
         Does::RenameDrive => t!("file-kit-line-rename-drive"),
         Does::WhatUsesSpace => t!("file-kit-line-what-uses-space"),
+        Does::LargestFiles => t!("file-kit-line-largest-files"),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),
         Does::EditMenu => t!("file-kit-line-edit-menu"),

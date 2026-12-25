@@ -239,7 +239,7 @@ impl Shelf {
         let here = sought.here.contains(&entry.folder);
         let opened = self.opened.get(&entry.id).map_or(0, |opened| opened.worth(sought.now));
         Ranked {
-            rank: Rank::new(here, why, opened, entry.changed),
+            rank: Rank::new(here, why, opened, entry.changed).for_size(sought.question, entry.size),
             number: number as u32,
             why,
             opened,

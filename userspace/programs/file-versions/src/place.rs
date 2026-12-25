@@ -11,16 +11,11 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
+use file_work::snapshots::{OF_DRIVE, SHOWN};
 use sysapi::mounts::{Mount, mounts};
 use sysapi::subvolume::{self, Subvolume, is_top};
 
 use crate::Settings;
-
-/// Where the snapshots of the computer's own disk are read.
-pub const SHOWN: &str = "/snapshots";
-
-/// The subvolume of snapshots at the top of each filesystem.
-pub const SNAPSHOTS: &str = "@snapshots";
 
 /// The ID of the top of a Btrfs filesystem.
 pub const TOP_ID: u64 = 5;
@@ -245,7 +240,7 @@ fn snapshots_of_disk(
         return Some(PathBuf::from(SHOWN));
     }
     let whole = of_disk().map(|mount| Path::new(&mount.path)).find(|at| is_whole(at))?;
-    Some(whole.join(SNAPSHOTS))
+    Some(whole.join(OF_DRIVE))
 }
 
 /// The snapshots in `folder`; none when there is no such folder yet.

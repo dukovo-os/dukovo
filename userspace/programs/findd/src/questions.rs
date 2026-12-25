@@ -46,6 +46,8 @@ struct Places {
     known: Vec<Id>,
     /// Those of them that were asked for themselves.
     here: Vec<Id>,
+    /// Those whose names alone it has, though more was asked for.
+    by_name: Vec<String>,
     /// The folders to look through, each with those in it that the index
     /// has.
     unknown: Vec<(String, Vec<String>)>,
@@ -133,8 +135,8 @@ impl Asker<'_> {
         if find.question.is_empty() {
             return Ok(Answer::Done(found.done));
         }
-        let places = self.places(&find.folders)?;
-        let everywhere = find.folders.is_empty();
+        let places = self.places(find)?;
+        let everywhere = find.folders.is_empty() && places.unknown.is_empty();
         let sought = Sought {
             question: &find.question,
             folders: if everywhere { None } else { Some(places.known.as_slice()) },
@@ -151,6 +153,7 @@ impl Asker<'_> {
                 through.extend(self.hidden_in(&sought)?.into_iter().map(|path| (path, Vec::new())));
             }
         }
+        found.done.by_name = places.by_name;
         found.done.walked = places.unknown.iter().map(|(folder, _)| folder.clone()).collect();
         through.extend(places.unknown);
         for (folder, without) in &through {
@@ -168,29 +171,49 @@ impl Asker<'_> {
         Ok(Answer::Done(found.done))
     }
 
-    /// Where the index has `folders`, and what of them it does not have.
-    fn places(&self, folders: &[String]) -> Result<Places> {
+    /// Where the index has the folders of `find`, and what of them it does
+    /// not have.
+    fn places(&self, find: &Find) -> Result<Places> {
         let mut places = Places::default();
-        for folder in folders {
-            if let Some(id) = self.in_index(folder)? {
+        let has_words = find.question.wanted().next().is_some();
+        let reads = has_words && find.inside == Inside::All;
+        let known = |folder: &str| -> Result<Option<Id>> {
+            if reads && self.is_by_name(folder) { Ok(None) } else { self.in_index(folder) }
+        };
+        let everywhere = find.folders.is_empty();
+        let folders = if everywhere { self.rules.tops() } else { find.folders.clone() };
+        for folder in &folders {
+            if let Some(id) = known(folder)? {
                 places.known.push(id);
-                places.here.push(id);
+                if !everywhere {
+                    places.here.push(id);
+                }
+                if has_words && find.inside == Inside::Index && self.is_by_name(folder) {
+                    places.by_name.push(folder.clone());
+                }
+                continue;
+            }
+            // One that was added to the index may be gone.
+            if everywhere && !Path::new(folder).is_dir() {
                 continue;
             }
             // A folder around the home is looked through, but not the home.
             let mut without = Vec::new();
             for top in self.rules.tops().into_iter().filter(|top| is_in(top, folder)) {
-                if let Some(id) = self.in_index(&top)? {
+                if let Some(id) = known(&top)? {
                     places.known.push(id);
                     without.push(top);
                 }
             }
             places.unknown.push((folder.clone(), without));
         }
-        if folders.is_empty() && self.index.is_none() {
-            places.unknown.push((self.rules.home.clone(), Vec::new()));
-        }
         Ok(places)
+    }
+
+    /// Whether the index has only the names of what is in `folder`, of all
+    /// that it has.
+    fn is_by_name(&self, folder: &str) -> bool {
+        !self.rules.inside || self.rules.enters(folder) == Enters::Names
     }
 
     /// The hidden folders in those that are looked in, which the index has
@@ -243,28 +266,37 @@ impl Asker<'_> {
         let most = find.most as usize;
         let wanted = Wanted::new(sought.question);
         let in_quotes = |word: &SoughtInside| word.exact && word.parts.len() > 1;
-        let looks_inside =
-            find.inside != Inside::No && !wanted.wanted.iter().all(|w| w.parts.is_empty());
+        let has_parts = |words: &[SoughtInside]| words.iter().any(|word| !word.parts.is_empty());
+        let mut looks_inside =
+            find.inside != Inside::No && (has_parts(&wanted.wanted) || has_parts(&wanted.unwanted));
+        // The names are found all the same if the words cannot be.
+        let learned = if looks_inside { index.known.learn(index.store, &wanted) } else { Ok(()) };
+        looks_inside &= learned.is_ok();
         let mut insides = Insides::default();
+        // The index knows only that a file has all words of a phrase.
+        let (phrases, words): (Vec<_>, Vec<_>) =
+            wanted.unwanted.iter().cloned().partition(in_quotes);
+        let mut may_have = Vec::new();
         if looks_inside {
-            index.known.learn(index.store, &wanted)?;
             insides.wanted = index.known.of(&wanted.wanted);
-            // The index knows only that a file has all words of these.
-            let words: Vec<_> = wanted.unwanted.iter().filter(|w| !in_quotes(w)).cloned().collect();
             insides.unwanted = index.known.of(&words);
+            may_have = index.known.of(&phrases).into_iter().cloned().collect();
         }
         let mut found = [Found::default(), Found::default()];
         // More than are asked for where some may prove to be none.
         let proves = looks_inside && wanted.wanted.iter().chain(&wanted.unwanted).any(in_quotes);
         let looked = if proves { most.max(PROVED_MOST) } else { most };
         (index.shelf)(&mut |shelf| found = shelf.find(sought, looked, &insides))?;
-        let [mut by_name, by_inside] = found;
-        by_name.first.truncate(most);
-        done.found += by_name.count;
+        let [by_name, by_inside] = found;
         let mut rows = Rows::new(index.store);
+        let Some(by_name) = self.without(&may_have, &wanted, by_name, most, &mut rows, say)? else {
+            return Ok(ControlFlow::Break(()));
+        };
+        done.found += by_name.count;
         if say_rows(rows.of(&by_name)?, say).is_break() {
             return Ok(ControlFlow::Break(()));
         }
+        learned?;
         if by_inside.count > 0 && !proves {
             done.found += by_inside.count;
             return Ok(say_rows(rows.of(&by_inside)?, say));
@@ -287,16 +319,54 @@ impl Asker<'_> {
         Ok(ControlFlow::Continue(()))
     }
 
+    /// The `most` first files of `found` by their names, but those that have
+    /// a phrase inside that must not be there. Only what has all words of
+    /// one, as the files of `may_have` do, is read for it, and not more than
+    /// [`PROVED_MOST`] are. None once nobody waits any more.
+    fn without(
+        &self,
+        may_have: &[Bits],
+        wanted: &Wanted,
+        found: Found,
+        most: usize,
+        rows: &mut Rows<'_>,
+        say: &mut Say<'_>,
+    ) -> Result<Option<Found>> {
+        let mut kept = Found { first: Vec::new(), count: found.count };
+        let mut read = 0;
+        for one in found.first {
+            if kept.first.len() == most {
+                break;
+            }
+            if read < PROVED_MOST && may_have.iter().any(|files| files.has(one.0)) {
+                read += 1;
+                // An empty answer tells whether anybody still waits.
+                if say(Answer::Found(Vec::new())).is_break() {
+                    return Ok(None);
+                }
+                let row = rows.of(&Found { first: vec![one], count: 1 })?;
+                let text = row.first().and_then(|row| self.text(row));
+                if text.is_some_and(|text| wanted.held(&text).is_none()) {
+                    kept.count -= 1;
+                    continue;
+                }
+            }
+            kept.first.push(one);
+        }
+        Ok(Some(kept))
+    }
+
     /// Whether the file of `row` has the words that its name lacks, read
     /// from the file itself.
     fn proves(&self, row: &Row, question: &Question, wanted: &Wanted) -> bool {
-        let name = row.path.rsplit('/').next().unwrap_or_default();
-        let Some(text) = ReadsInside::text(&mut ForWalk(self.reads), Path::new(&row.path), name)
-        else {
-            return false;
-        };
-        let missing = finding::order::missing_in(name, question);
+        let Some(text) = self.text(row) else { return false };
+        let missing = finding::order::missing_in(name_of(row), question);
         wanted.held(&text).is_some_and(|held| held & missing == missing)
+    }
+
+    /// The text inside the file of `row`.
+    fn text(&self, row: &Row) -> Option<String> {
+        ReadsInside::text(&mut ForWalk(self.reads), Path::new(&row.path), name_of(row))
     }
 
     /// The line of the file at `path` that has the `wanted` words.
@@ -306,6 +376,10 @@ impl Asker<'_> {
         let text = ReadsInside::text(&mut ForWalk(self.reads), path, name)?;
         wanted.line(&text)
     }
+}
+
+fn name_of(row: &Row) -> &str {
+    row.path.rsplit('/').next().unwrap_or_default()
 }
 
 /// Makes the rows of things that were found.

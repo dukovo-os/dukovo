@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use file_work::split;
 use finding::ask::{Answer, Ask, Find, Inside, Row as File};
 use finding::client::connect;
-use finding::order::Why;
+use finding::order::{Rank, Why};
 use finding::question::Question;
 use sysapi::poll::wait_readable;
 
@@ -21,15 +21,16 @@ use crate::list::looking::{self, Eye, Folders};
 use crate::names::Name;
 use crate::search::Finder;
 
-/// How long findd(8) has to answer. It knows the index by heart, so one that
-/// takes longer has something wrong with it.
+/// How long findd(8) has to answer. It knows the names by heart, and what
+/// takes longer than this comes after them.
 const PATIENCE: Duration = Duration::from_secs(3);
 
 impl Finder {
     /// The files of the index that `typed` finds, the best first and no more
     /// than `most`, each with what the disk says of it now. One that is gone
-    /// from the disk is left out. It waits for findd and the disk, and ends
-    /// with none as soon as `goes_on` is no longer so.
+    /// from the disk is left out. It waits for findd and the disk, but takes
+    /// what there is once that took long, and ends with none as soon as
+    /// `goes_on` is no longer so.
     ///
     /// # Errors
     ///
@@ -44,15 +45,17 @@ impl Finder {
         if question.is_empty() {
             return Ok(Vec::new());
         }
-        let find =
-            Find { question, folders: Vec::new(), inside: Inside::Index, hidden: false, most };
-        let mut files = self.ask(find, &goes_on)?;
-        files.sort_by_cached_key(|file| file.rank(&[]));
+        let (inside, asked) = (Inside::Index, question.clone());
+        let find = Find { question: asked, folders: Vec::new(), inside, hidden: false, most };
+        let ranked = |file: File| (file.rank(&question, &[]), file);
+        let mut files: Vec<_> = self.ask(find, &goes_on)?.into_iter().map(ranked).collect();
+        files.sort_by_key(|&(rank, _)| rank);
         let mut eye = Eye::new(Language::of_person());
         eye.look_around("/");
         let mut folders = Folders::default();
         let rows = files.iter().take_while(|_| goes_on());
-        Ok(rows.filter_map(|file| row(&mut eye, &mut folders, file)).map(Arc::new).collect())
+        let shown = |(rank, file): &(Rank, File)| row(&mut eye, &mut folders, file, *rank);
+        Ok(rows.filter_map(shown).map(Arc::new).collect())
     }
 
     /// What findd answers to `find`.
@@ -63,8 +66,9 @@ impl Finder {
         let mut files = Vec::new();
         while goes_on() {
             let left = until.saturating_duration_since(Instant::now());
-            if !answers.has_more() && !wait_readable(&answers, left)? {
-                return Err(io::ErrorKind::TimedOut.into());
+            if left.is_zero() || !answers.has_more() && !wait_readable(&answers, left)? {
+                let is_silent = files.is_empty();
+                return if is_silent { Err(io::ErrorKind::TimedOut.into()) } else { Ok(files) };
             }
             match answers.next().ok_or(io::ErrorKind::UnexpectedEof)??.answer {
                 Answer::Found(found) => files.extend(found),
@@ -77,13 +81,13 @@ impl Finder {
     }
 }
 
-/// The row of `file`, unless it is not there.
-fn row(eye: &mut Eye, folders: &mut Folders, file: &File) -> Option<Item> {
+/// The row of `file`, which stands at `rank`, unless it is not there.
+fn row(eye: &mut Eye, folders: &mut Folders, file: &File, rank: Rank) -> Option<Item> {
     let (folder, name) = split(&file.path)?;
     let at = folders.at(folder)?;
     let (what, mut facts) = eye.facts(at, name).ok()??;
     facts.access = Some(looking::access(at, name, what, &facts));
-    let found = Found { at: found_in(file), rank: file.rank(&[]), line: None };
+    let found = Found { at: found_in(file), rank, line: None };
     let item = eye.item(Name::from(file.path.as_str()), name.into(), what, false);
     Some(Item { hidden: false, found: Some(Arc::new(found)), ..item.with_facts(facts) })
 }
@@ -151,5 +155,16 @@ mod tests {
             vec![(60_000, Answer::Found(vec![row(&top, "a", Why::Same)]))]
         });
         assert_eq!(slow.first("tax", 5, || false).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn what_is_there_counts_when_the_rest_takes_too_long() {
+        let folder = Scratch::new();
+        folder.write("tax.txt", "1234");
+        let top = folder.path("").trim_end_matches('/').to_owned();
+        let half = finder(&folder, move |_| {
+            vec![(0, Answer::Found(vec![row(&top, "tax.txt", Why::Same)])), (60_000, done(1).1)]
+        });
+        assert_eq!(half.first("tax", 5, || true).unwrap().len(), 1);
     }
 }

@@ -52,6 +52,8 @@ struct Waiting {
     /// than was last told.
     status: Option<u32>,
     status_is_new: bool,
+    /// How many orders to look again are not carried out yet.
+    orders: usize,
     is_over: bool,
 }
 
@@ -174,7 +176,7 @@ pub fn thread(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()
 }
 
 /// Puts what the program asks on its desk, until it asks no more.
-fn hear(stream: UnixStream, desk: &Desk, tells: &Tells<Word>) -> io::Result<()> {
+fn hear(stream: UnixStream, desk: &Arc<Desk>, tells: &Tells<Word>) -> io::Result<()> {
     let mut stream = BufReader::new(stream);
     if lines::read(&mut stream)? != Some(Hello { version: VERSION }) {
         return Ok(());
@@ -190,8 +192,10 @@ fn hear(stream: UnixStream, desk: &Desk, tells: &Tells<Word>) -> io::Result<()> 
                 (waiting.status, waiting.status_is_new) = (Some(id), true);
             }),
             Ask::Again { folder } if folder.as_deref().is_none_or(is_plain) => {
-                tells.tell(Word::Again(folder));
-                desk.put(|waiting| waiting.say(id, Answer::Done(Done::default())));
+                desk.put(Waiting::order);
+                let its = desk.clone();
+                let done = Box::new(move |is_done| its.put(|waiting| waiting.did(id, is_done)));
+                tells.tell(Word::Again(folder, done));
             }
             Ask::Lines { .. } | Ask::Again { .. } => {
                 desk.put(|waiting| waiting.say(id, Answer::Refused));
@@ -206,6 +210,19 @@ impl Waiting {
     fn say(&mut self, id: u32, answer: Answer) {
         self.ready.push_back(Answered { id, answer });
         self.is_over |= self.ready.len() > AGAIN_MOST;
+    }
+
+    /// Notes one more order. One that gives them faster than they are carried
+    /// out is let go.
+    fn order(&mut self) {
+        self.orders += 1;
+        self.is_over |= self.orders > AGAIN_MOST;
+    }
+
+    /// Answers the order `id`, which was carried out or cannot be.
+    fn did(&mut self, id: u32, is_done: bool) {
+        self.orders -= 1;
+        self.say(id, if is_done { Answer::Done(Done::default()) } else { Answer::Refused });
     }
 }
 
@@ -276,11 +293,10 @@ impl Answers {
 
     /// Notes that reading the index failed.
     fn failed(&mut self, why: &crate::store::Error) {
-        self.reader = None;
-        if is_damage(why) {
-            self.tells.tell(Word::Damaged);
-        } else {
-            report(&format!("a question to the index: {why}"));
+        let read = self.reader.take().map(|(number, _)| number);
+        match read.or_else(|| self.shared.database()) {
+            Some(number) if is_damage(why) => self.tells.tell(Word::Damaged(number)),
+            _ => report(&format!("a question to the index: {why}")),
         }
     }
 

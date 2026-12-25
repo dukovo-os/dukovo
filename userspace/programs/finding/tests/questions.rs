@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The 80 questions of a person who looks for their files, and what stands
+//! The 85 questions of a person who looks for their files, and what stands
 //! first for each.
 
 mod home;
@@ -32,7 +32,9 @@ fn walked(home: &Home, asked: &Asked) -> Vec<String> {
         ControlFlow::Continue(())
     });
     rows.extend(near.unwrap());
-    rows.sort_by_cached_key(|row| (row.rank(std::slice::from_ref(&folder)), row.path.clone()));
+    rows.sort_by_cached_key(|row| {
+        (row.rank(&question, std::slice::from_ref(&folder)), row.path.clone())
+    });
     rows.iter().map(|row| home.name(&row.path)).collect()
 }
 
@@ -48,5 +50,5 @@ fn each_question_finds_its_files_in_their_order() {
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
-    assert_eq!(questions.len(), 80);
+    assert_eq!(questions.len(), 85);
 }

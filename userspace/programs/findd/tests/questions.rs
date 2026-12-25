@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The 80 questions of the crate `finding`, asked of the index: it finds
+//! The 85 questions of the crate `finding`, asked of the index: it finds
 //! what a walk finds, in the same order.
 
 #[path = "../../finding/tests/home/mod.rs"]
@@ -74,7 +74,7 @@ fn found(
     assert_eq!(done.found, rows.len() as u64, "{}", asked.typed);
     // Hidden folders are in no index.
     assert_eq!(done.walked.is_empty(), !asked.folder.starts_with('.'), "{}", asked.typed);
-    rows.sort_by_cached_key(|row| (row.rank(&folders), row.path.clone()));
+    rows.sort_by_cached_key(|row| (row.rank(&find.question, &find.folders), row.path.clone()));
     rows.iter().map(|row| home.name(&row.path)).collect()
 }
 

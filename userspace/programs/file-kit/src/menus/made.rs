@@ -567,6 +567,9 @@ impl Around<'_> {
             }
             Where::Folder(_) => parts.push(self.news()),
         }
+        if self.by_size {
+            parts.push(self.part(Does::LargestFiles));
+        }
         parts
     }
 

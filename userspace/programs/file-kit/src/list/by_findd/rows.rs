@@ -64,6 +64,8 @@ pub(super) struct Rows<'a> {
     /// The folders that are looked in, where it matters that something is
     /// in one of them itself.
     here: Vec<String>,
+    /// What was asked for last.
+    question: Question,
     seen: Arc<[Name]>,
     near: Vec<Name>,
     /// Whether the order needs the disk's answers for all rows; those that
@@ -94,6 +96,7 @@ impl<'a> Rows<'a> {
             rows: HashMap::new(),
             round: 0,
             here: Vec::new(),
+            question: Question::default(),
             seen: Arc::default(),
             near: Vec::new(),
             all: false,
@@ -167,7 +170,9 @@ impl<'a> Rows<'a> {
     pub(super) fn begin(&mut self, search: &Search, find: &Find, again: bool) {
         self.round += 1;
         self.eye.look_around("/");
-        let one_folder = search.within == Within::Folder;
+        self.question = find.question.clone();
+        // Large files stand by their size, wherever they are.
+        let one_folder = search.within == Within::Folder && !self.question.is_for_large();
         self.here = if one_folder { find.folders.clone() } else { Vec::new() };
         for row in self.rows.values_mut() {
             row.has_line &= again;
@@ -186,7 +191,7 @@ impl<'a> Rows<'a> {
             _ if file.is_here(&self.here) => FoundIn::Here,
             _ => FoundIn::Below,
         };
-        Found { at, rank: file.rank(&self.here), line: None }
+        Found { at, rank: file.rank(&self.question, &self.here), line: None }
     }
 
     /// Notes that `file` was found, and gives its name if the window is to

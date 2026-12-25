@@ -206,6 +206,57 @@ fn what_is_written_is_found_by_its_name_and_by_what_is_inside() {
 }
 
 #[test]
+fn a_folder_known_by_its_names_alone_is_told_of_and_read_where_that_is_asked_for() {
+    let mut trial = Trial::new("by-name");
+    trial.write("site/.git/HEAD", "");
+    trial.write("site/readme.txt", "april");
+    trial.write("site/src/main.rs", "april");
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps);
+    let (site, src) = (trial.home("site"), trial.home("site/src"));
+    let (rows, done) = client.find("april", vec![site.clone(), src.clone()], Inside::Index);
+    assert_eq!((rows.len(), done.by_name, done.walked), (1, vec![src.clone()], Vec::new()));
+    // Names are all that is asked for here.
+    for (typed, inside) in [("april", Inside::No), ("kind:text", Inside::Index)] {
+        assert_eq!(client.find(typed, vec![src.clone()], inside).1.by_name, [""; 0]);
+    }
+    let (rows, done) = client.find("april", vec![src.clone()], Inside::All);
+    assert_eq!((rows.len(), done.by_name, done.walked), (1, Vec::new(), vec![src]));
+
+    // With no words in the index at all, the same is so of the whole home.
+    trial.set(r#"{"format": 1, "search": {"inside": false}}"#);
+    client.wait_for(|status| status.does == Does::Keeps && status.read == 0);
+    let (rows, done) = client.find("april", Vec::new(), Inside::Index);
+    assert_eq!((rows.len(), done.by_name), (0, vec![trial.home("")]));
+    let (rows, done) = client.find("april", Vec::new(), Inside::All);
+    assert_eq!((rows.len(), done.walked), (2, vec![trial.home("")]));
+    assert_eq!(client.find("april", vec![site], Inside::All).0.len(), 2);
+}
+
+#[test]
+fn an_order_to_look_again_is_answered_once_it_is_carried_out() {
+    let mut trial = Trial::new("order");
+    trial.write("documents/tax.txt", "april");
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps);
+    let mut again = |folder: Option<&str>| {
+        let folder = folder.map(|folder| trial.home(folder));
+        let asked = client.asks.ask(Ask::Again { folder }).unwrap();
+        loop {
+            match client.answer() {
+                (id, Answer::Done(_)) if id == asked => return true,
+                (id, Answer::Refused) if id == asked => return false,
+                _ => {}
+            }
+        }
+    };
+    assert!(again(Some("documents")) && again(None));
+    assert!(!again(Some("no such")));
+}
+
+#[test]
 fn a_newer_question_ends_the_older() {
     let mut trial = Trial::new("newer");
     for at in 0..200 {
@@ -229,16 +280,16 @@ fn a_newer_question_ends_the_older() {
 fn lines_are_said_while_a_folder_is_looked_through() {
     let mut trial = Trial::new("lines");
     trial.write("notes.txt", "one\nthe tax papers\n");
-    // More than are said together, so there is a pause in which to say them.
-    for at in 0..2_100 {
+    // More than are said together, so there are pauses in which to say them.
+    for at in 0..6_100 {
         trial.write(&format!(".hidden/tax {at}.txt"), "");
     }
     trial.start();
     let mut client = trial.connect();
     let (question, paths) = (Question::read("tax"), vec![trial.home("notes.txt")]);
-    let lines = client.asks.ask(Ask::Lines { question, paths }).unwrap();
     let hidden = vec![trial.home(".hidden")];
     client.asks.ask(Ask::Find(find("tax", hidden, Inside::No))).unwrap();
+    let lines = client.asks.ask(Ask::Lines { question, paths }).unwrap();
     loop {
         match client.answer() {
             (id, Answer::Lines(said)) if id == lines => {

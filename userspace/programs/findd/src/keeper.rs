@@ -12,9 +12,9 @@
 //!    that was written to changes no folder's time.
 //! 4. What is inside files, the one changed last first.
 //!
-//! The last two take their time: after each folder and each file the thread
-//! rests nine times as long as that took. With nothing left to do it waits
-//! for the kernel, and wakes nobody.
+//! The last two take turns, and their time: after each folder and each file
+//! the thread rests nine times as long as that took. With nothing left to do
+//! it waits for the kernel, and wakes nobody.
 //!
 //! What was changed is written down together, every few seconds, and then
 //! told to those who ask ([`Shared::changed`]). When the database fails,
@@ -23,11 +23,13 @@
 //! away.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use finding::ask::{Does, Status, Waits};
+use finding::class::Class;
 use finding::text::{TEXT_MOST, open};
 use sysapi::poll::{PollFd, poll_until};
 use sysapi::process::{Policy, set_policy};
@@ -38,8 +40,8 @@ use crate::power::Power;
 use crate::report::report;
 use crate::rules::{Enters, Rules};
 use crate::shared::Shared;
-use crate::store::{Error, Id, Result, Store, Thing, is_damage, is_full, throw_away};
-use crate::take::Taking;
+use crate::store::{Error, Id, Result, Store, Thing, is_busy, is_damage, is_full, throw_away};
+use crate::take::{Change, Taking};
 use crate::watches::{Watches, Watching};
 
 /// How large the database is at the most, in bytes. After that no more
@@ -70,8 +72,12 @@ pub struct Times {
     /// How long after a question no file is read, so that all of the drive
     /// is there for the next one.
     pub after_question: Duration,
-    /// How often folders are looked at that are not watched.
+    /// How long after a look at the folders that are not watched the next
+    /// one begins.
     pub unwatched: Duration,
+    /// The least time from one look at all folders to the next, where changes
+    /// were not told since there were too many.
+    pub lost: Duration,
     /// How many times as long as it worked the thread rests.
     pub rests: u32,
     /// How long until the index is tried again after it failed, or a file
@@ -87,21 +93,24 @@ impl Default for Times {
             unchanged: Duration::from_secs(5),
             after_question: Duration::from_secs(1),
             unwatched: Duration::from_mins(15),
+            lost: Duration::from_mins(1),
             rests: 9,
             again: Duration::from_mins(5),
         }
     }
 }
 
+/// Whom to tell that something was done, or with no that it cannot be.
+pub type Done = Box<dyn FnOnce(bool) + Send>;
+
 /// What the keeper is told.
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Word {
     /// These are the rules now.
     Rules(Rules),
     /// To take this folder into the index again, or with none all.
-    Again(Option<String>),
-    /// Reading the index found it damaged.
-    Damaged,
+    Again(Option<String>, Done),
+    /// Reading the index found it damaged: the database of this number.
+    Damaged(u64),
     /// The service ends.
     End,
 }
@@ -117,6 +126,8 @@ pub struct Keeper {
     databases: u64,
     /// When one is opened again, after it failed.
     opens_at: Option<Instant>,
+    /// When one was found damaged last.
+    damaged_at: Option<Instant>,
 }
 
 /// When there is something to do next.
@@ -143,9 +154,18 @@ struct Index {
     folders: VecDeque<Look>,
     /// Those whose files are looked at one by one, in their time.
     slowly: VecDeque<Slowly>,
-    /// Whether all are, once those to look at now are done.
+    /// Whether all are, once those before them are done.
     then_all: bool,
-    /// The folders that there was no watch for, and when they are looked at.
+    /// Whether it is a file's turn to be read, and not a folder's.
+    reads_next: bool,
+    /// A file that could not be read now, and when it is tried again.
+    late: Option<(Id, Instant)>,
+    /// Whether changes were not told, and when all folders may be looked at
+    /// for that.
+    lost: bool,
+    looks_at: Instant,
+    /// The folders that there was no watch for, and when they are looked at
+    /// next. There is no time for that while they are.
     unwatched: BTreeSet<Id>,
     unwatched_at: Option<Instant>,
     /// Until when the thread rests from what is not urgent.
@@ -188,7 +208,16 @@ impl Keeper {
     /// Keeps the index of `shared`, and hears of what is `told`.
     #[must_use]
     pub fn new(shared: Arc<Shared>, told: Told<Word>, power: Power, times: Times) -> Keeper {
-        Keeper { shared, told, power, times, index: None, databases: 0, opens_at: None }
+        Keeper {
+            shared,
+            told,
+            power,
+            times,
+            index: None,
+            databases: 0,
+            opens_at: None,
+            damaged_at: None,
+        }
     }
 
     /// Keeps it until the service ends.
@@ -227,33 +256,40 @@ impl Keeper {
                 self.shared.set_rules(rules);
                 match index {
                     Some(index) if is_on => return index.follow(&self.shared.rules()),
-                    Some(_) => self.throw_away(),
-                    None => self.opens_at = None,
+                    // With no index wanted its file goes, open or not.
+                    _ => self.opens_at = None,
                 }
             }
-            (Word::Again(Some(folder)), Some(index)) => {
-                if let Some(folder) = index.store.at(&folder)? {
-                    index.begin()?;
-                    index.taking.empty(&index.store, folder.id)?;
-                    index.folders.push_front(Look::New(folder.id));
-                }
+            (Word::Again(Some(folder), done), Some(index)) => {
+                let is_taken = index.take_again(&self.shared.rules(), &folder);
+                done(matches!(is_taken, Ok(true)));
+                is_taken?;
             }
-            (Word::Again(None), Some(_)) => self.throw_away(),
-            (Word::Damaged, Some(_)) => self.is_damaged(),
-            (Word::Again(_) | Word::Damaged, None) | (Word::End, _) => {}
+            (Word::Again(Some(_), done), None) => done(false),
+            // Also while it is closed since it failed: what it knows is still
+            // on the drive.
+            (Word::Again(None, done), _) => done(self.throw_away()),
+            // Others may have found the same, and it is another one by now.
+            (Word::Damaged(number), Some(_)) if number == self.databases => self.is_damaged(),
+            (Word::Damaged(_) | Word::End, _) => {}
         }
         Ok(())
     }
 
     /// Does the next thing there is to do, and says when to do another.
     fn go_on(&mut self) -> Next {
-        if !self.shared.rules().on {
+        let is_on = self.shared.rules().on;
+        if !is_on {
             self.shared.set_status(&Status::default());
-            return Next::WhenTold;
         }
-        if self.index.is_none() {
+        if !is_on || self.index.is_none() {
             if let Some(at) = self.opens_at.filter(|at| *at > Instant::now()) {
                 return Next::At(at);
+            }
+            if !is_on {
+                // Also one that this findd did not open: the wish may be older.
+                let is_gone = self.throw_away();
+                return if is_gone { Next::WhenTold } else { Next::Now };
             }
             let opened = self.open();
             self.check(opened);
@@ -292,21 +328,33 @@ impl Keeper {
         Ok(())
     }
 
-    /// Takes the index away. A new one is made at once, if there is to be
-    /// one.
-    fn throw_away(&mut self) {
+    /// Takes the index away, and says whether it is gone. A new one is made at
+    /// once, if there is to be one.
+    fn throw_away(&mut self) -> bool {
         self.index = None;
         self.shared.set_database(0);
         self.opens_at = None;
-        if let Err(why) = throw_away(&self.shared.file) {
+        let gone = throw_away(&self.shared.file);
+        if let Err(why) = &gone {
             report(&format!("{}: {why}", self.shared.file.display()));
             self.opens_at = Some(Instant::now() + self.times.again);
         }
+        gone.is_ok()
     }
 
     fn is_damaged(&mut self) {
         report("the index is damaged and is built again");
-        self.throw_away();
+        if !self.throw_away() {
+            return;
+        }
+        // A drive that fails would have it built over and over.
+        let now = Instant::now();
+        if self.damaged_at.is_some_and(|at| now - at < self.times.again) {
+            self.opens_at = Some(now + self.times.again);
+            let does = Does::Waits(Waits::Drive);
+            self.shared.set_status(&Status { does, ..self.shared.status() });
+        }
+        self.damaged_at = Some(now);
         let noted = Store::open(&self.shared.file).and_then(|store| {
             let second = clock() / 1_000_000_000;
             store.map_or(Ok(()), |store| store.set_about(BROKEN, Some(second)))
@@ -362,6 +410,10 @@ impl Index {
             folders: VecDeque::new(),
             slowly: VecDeque::new(),
             then_all: false,
+            reads_next: false,
+            late: None,
+            lost: false,
+            looks_at: Instant::now(),
             unwatched: BTreeSet::new(),
             unwatched_at: None,
             rests_until: Instant::now(),
@@ -400,11 +452,33 @@ impl Index {
         Ok(())
     }
 
+    /// Has all in `folder` be taken anew. Returns whether it is a folder of
+    /// the index.
+    fn take_again(&mut self, rules: &Rules, folder: &str) -> Result<bool> {
+        if !rules.on || rules.enters(folder) == Enters::Not {
+            return Ok(false);
+        }
+        let folder = self.store.at(folder)?.filter(|folder| folder.seen.class == Class::Folder);
+        let Some(folder) = folder else { return Ok(false) };
+        self.begin()?;
+        self.taking.empty(&self.store, folder.id)?;
+        self.folders.push_front(Look::New(folder.id));
+        Ok(true)
+    }
+
     /// Does the next thing there is to do.
     fn go_on(&mut self, shared: &Shared, power: &mut Power, times: &Times) -> Result<Next> {
         let rules = shared.rules();
-        self.listen()?;
+        self.listen();
         let now = Instant::now();
+        if self.lost && self.folders.is_empty() && self.looks_at <= now {
+            // Any folder may have changed, and any file.
+            self.lost = false;
+            self.looks_at = now + times.lost;
+            let tops = self.store.folders_in(0)?;
+            self.folders.extend(tops.into_iter().map(Look::Known));
+            self.then_all = true;
+        }
         let heard_due =
             self.heard_at.map(|(first, last)| (first + times.quiet_most).min(last + times.quiet));
         if heard_due.is_some_and(|due| due <= now) {
@@ -422,7 +496,7 @@ impl Index {
         }
         if let Some(look) = self.folders.pop_front() {
             self.begin()?;
-            self.look(&rules, look, times)?;
+            self.look(&rules, look)?;
             if self.folders.is_empty() {
                 self.all_were_looked_at()?;
                 self.write_down(shared)?;
@@ -431,22 +505,11 @@ impl Index {
             }
             return Ok(Next::Now);
         }
-        if self.unwatched_at.is_some_and(|at| at <= now) {
-            self.unwatched_at = Some(now + times.unwatched);
-            // Not on a battery: there are thousands of them each time.
-            if power.waits(false).is_none() {
-                let unwatched = self.unwatched.iter();
-                self.slowly.extend(unwatched.map(|&folder| Slowly { folder, below: false }));
-            }
-        }
+        self.plan_slow_looks(power, times)?;
         let next = if self.rests_until > now {
             Next::At(self.rests_until)
-        } else if let Some(folder) = self.slowly.pop_front() {
-            self.look_slowly(&rules, folder)?;
-            self.rests_until = now + now.elapsed() * times.rests;
-            Next::At(self.rests_until)
         } else {
-            self.read(shared, &rules, power, times)?
+            self.take_a_turn(shared, &rules, power, times)?
         };
         // Written down before a long rest, and every few seconds.
         let is_short = matches!(next, Next::At(at) if at < now + TOGETHER);
@@ -457,7 +520,10 @@ impl Index {
             self.store.rest()?;
         }
         self.say(shared);
-        let wakes = [heard_due, self.unwatched_at].into_iter().flatten().min();
+        let looks_at = self.lost.then_some(self.looks_at);
+        // What could not be written down is tried again.
+        let writes_at = self.open_since.map(|_| now + TOGETHER);
+        let wakes = [heard_due, self.unwatched_at, looks_at, writes_at].into_iter().flatten().min();
         Ok(match (next, wakes) {
             (Next::At(at), Some(wakes)) => Next::At(at.min(wakes)),
             (Next::WithPower | Next::WhenTold, Some(wakes)) => Next::At(wakes),
@@ -466,14 +532,9 @@ impl Index {
     }
 
     /// Notes what the folders tell of.
-    fn listen(&mut self) -> Result<()> {
+    fn listen(&mut self) {
         let heard = self.watches.heard();
-        if heard.lost {
-            // Any folder may have changed, and any file.
-            let tops = self.store.folders_in(0)?;
-            self.folders.extend(tops.into_iter().map(Look::Known));
-            self.then_all = true;
-        }
+        self.lost |= heard.lost;
         if !heard.names.is_empty() {
             let now = Instant::now();
             self.heard_at = Some((self.heard_at.map_or(now, |(first, _)| first), now));
@@ -481,7 +542,58 @@ impl Index {
                 self.heard.entry(folder).or_default().extend(names);
             }
         }
+    }
+
+    /// Notes the folders whose files are to be looked at one by one, where it
+    /// is time for that. A look that is not over yet goes on first, however
+    /// often another is called for.
+    fn plan_slow_looks(&mut self, power: &mut Power, times: &Times) -> Result<()> {
+        let now = Instant::now();
+        if self.unwatched_at.take_if(|at| *at <= now).is_some() && power.waits(false).is_none() {
+            // Not on a battery: there are thousands of them each time.
+            for &folder in self.unwatched.iter().rev() {
+                self.slowly.push_front(Slowly { folder, below: false });
+            }
+        }
+        if !self.slowly.is_empty() {
+            return Ok(());
+        }
+        if self.unwatched_at.is_none() && !self.unwatched.is_empty() {
+            self.unwatched_at = Some(now + times.unwatched);
+        }
+        if std::mem::take(&mut self.then_all) {
+            let tops = self.store.folders_in(0)?.into_iter();
+            self.slowly = tops.map(|folder| Slowly { folder, below: true }).collect();
+        }
         Ok(())
+    }
+
+    /// Looks at the files of the next folder or reads the next file, each in
+    /// its turn, and says when to go on.
+    fn take_a_turn(
+        &mut self,
+        shared: &Shared,
+        rules: &Rules,
+        power: &mut Power,
+        times: &Times,
+    ) -> Result<Next> {
+        let mut next = None;
+        if self.reads_next || self.slowly.is_empty() {
+            self.reads_next = false;
+            next = self.read(shared, rules, power, times)?;
+            if next.is_none() {
+                return Ok(Next::At(self.rests_until));
+            }
+        }
+        if !self.slowly.is_empty() && power.waits(true).is_some() {
+            return Ok(Next::WithPower);
+        }
+        let Some(folder) = self.slowly.pop_front() else { return Ok(next.unwrap_or(Next::Now)) };
+        let now = Instant::now();
+        self.look_slowly(rules, folder)?;
+        self.reads_next = true;
+        self.rests_until = now + now.elapsed() * times.rests;
+        Ok(Next::At(self.rests_until))
     }
 
     /// Notes the folders that were found, to be looked at.
@@ -489,14 +601,14 @@ impl Index {
         self.folders.extend(self.taking.folders.drain(..).map(Look::New));
     }
 
-    fn look(&mut self, rules: &Rules, look: Look, times: &Times) -> Result<()> {
+    fn look(&mut self, rules: &Rules, look: Look) -> Result<()> {
         let (Look::New(id) | Look::Known(id)) = look;
         let Some(folder) = self.store.thing(id)? else { return Ok(()) };
         let Some(path) = self.store.path(&folder)? else { return Ok(()) };
         if rules.enters(&path) != Enters::Not {
             // Watched before it is looked at: what changes meanwhile is
             // told.
-            self.watch(id, &path, times);
+            self.watch(id, &path);
         }
         if let Look::Known(_) = look {
             let within = self.store.folders_in(id)?;
@@ -509,14 +621,13 @@ impl Index {
         Ok(())
     }
 
-    fn watch(&mut self, id: Id, path: &str, times: &Times) {
+    fn watch(&mut self, id: Id, path: &str) {
         match self.watches.add(id, Path::new(path)) {
             Watching::Yes => {
                 self.unwatched.remove(&id);
             }
             Watching::NoRoom => {
                 self.unwatched.insert(id);
-                self.unwatched_at.get_or_insert_with(|| Instant::now() + times.unwatched);
             }
             Watching::Not => {}
         }
@@ -529,16 +640,19 @@ impl Index {
             self.is_whole = true;
             self.store.set_about(WHOLE, Some(1))?;
         }
-        if std::mem::take(&mut self.then_all) {
-            let tops = self.store.folders_in(0)?.into_iter();
-            self.slowly = tops.map(|folder| Slowly { folder, below: true }).collect();
-        }
         Ok(())
     }
 
     /// Looks at each file in a folder.
     fn look_slowly(&mut self, rules: &Rules, Slowly { folder, below }: Slowly) -> Result<()> {
         self.begin()?;
+        if self.unwatched.contains(&folder)
+            && let Some(thing) = self.store.thing(folder)?
+            && let Some(path) = self.store.path(&thing)?
+        {
+            // There may be room by now, as when many folders are gone.
+            self.watch(folder, &path);
+        }
         if below {
             let within = self.store.folders_in(folder)?.into_iter();
             self.slowly.extend(within.map(|folder| Slowly { folder, below }));
@@ -551,47 +665,63 @@ impl Index {
         Ok(())
     }
 
-    /// Reads the next file that waits for it, and says when to go on.
+    /// Reads the next file that waits for it. If it reads none, it says when
+    /// to go on.
     fn read(
         &mut self,
         shared: &Shared,
         rules: &Rules,
         power: &mut Power,
         times: &Times,
-    ) -> Result<Next> {
+    ) -> Result<Option<Next>> {
         self.waits = None;
         if self.store.counts().waiting == 0 || !rules.inside {
-            return Ok(Next::WhenTold);
+            return Ok(Some(Next::WhenTold));
         }
         let now = Instant::now();
-        let reads_at = shared.asked().map(|asked| asked + times.after_question);
+        let after_question = shared.asked().map(|asked| asked + times.after_question);
+        let reads_at = after_question.max(self.late.map(|(_, at)| at));
         if let Some(reads_at) = reads_at.filter(|at| *at > now) {
-            return Ok(Next::At(reads_at));
+            return Ok(Some(Next::At(reads_at)));
         }
         self.waits = power.waits(rules.on_battery);
         if self.waits.is_some() {
-            return Ok(Next::WithPower);
+            return Ok(Some(Next::WithPower));
         }
         if self.store.used()? > LARGEST {
             self.waits = Some(Waits::Large);
-            return Ok(Next::WhenTold);
+            return Ok(Some(Next::WhenTold));
         }
         let quiet = i64::try_from(times.unchanged.as_nanos()).unwrap_or(i64::MAX);
         let Some(thing) = self.store.next_to_read(clock(), quiet)? else {
-            return Ok(Next::At(now + times.unchanged));
+            return Ok(Some(Next::At(now + times.unchanged)));
         };
         self.begin()?;
-        let is_read = self.read_one(shared, rules, &thing)?;
-        self.rests_until =
-            if is_read { now + now.elapsed() * times.rests } else { now + times.again };
-        Ok(Next::At(self.rests_until))
+        // One that is late twice may be so each time, and would keep all
+        // others waiting for ever.
+        let was_late = self.late.take().is_some_and(|(id, _)| id == thing.id);
+        if !self.read_one(shared, rules, &thing, was_late)? {
+            let again = now + times.again;
+            self.late = Some((thing.id, again));
+            return Ok(Some(Next::At(again)));
+        }
+        self.rests_until = now + now.elapsed() * times.rests;
+        Ok(None)
     }
 
-    /// Reads `thing`. Returns whether it, or any other, can be read now.
-    fn read_one(&mut self, shared: &Shared, rules: &Rules, thing: &Thing) -> Result<bool> {
+    /// Reads `thing`. Returns whether it, or any other, can be read now;
+    /// always, if this is the `last` time that it is tried.
+    fn read_one(
+        &mut self,
+        shared: &Shared,
+        rules: &Rules,
+        thing: &Thing,
+        last: bool,
+    ) -> Result<bool> {
         let path = self.store.path(thing)?.unwrap_or_default();
         let read = match open(Path::new(&path)) {
             Ok(file) => shared.reads.read(&file, &thing.name, TEXT_MOST),
+            Err(why) if is_passing(&why) => Read::Later,
             Err(_) => Read::Nothing,
         };
         // What changed while it was read is taken as it is now, and read
@@ -608,8 +738,8 @@ impl Index {
                 self.store.read(thing, Some(&words))?;
                 self.words += words.len();
             }
-            Read::Nothing => self.store.read(thing, None)?,
-            Read::Later => return Ok(false),
+            Read::Later if !last => return Ok(false),
+            Read::Nothing | Read::Later => self.store.read(thing, None)?,
         }
         Ok(true)
     }
@@ -628,8 +758,18 @@ impl Index {
             self.broken = None;
             self.store.set_about(BROKEN, None)?;
         }
-        self.store.commit()?;
+        if let Err(why) = self.store.commit() {
+            // Somebody reads for longer than this waits. All stays noted, and
+            // is written down with what comes next.
+            return if is_busy(&why) { Ok(()) } else { Err(why) };
+        }
         self.open_since = None;
+        for change in &self.taking.changes {
+            if let Change::Gone(id) = change {
+                self.watches.remove(*id);
+                self.unwatched.remove(id);
+            }
+        }
         let has_new_words = std::mem::take(&mut self.words) > 0;
         shared.changed(std::mem::take(&mut self.taking.changes), has_new_words);
         self.say(shared);
@@ -664,6 +804,12 @@ impl Index {
 /// looked at.
 fn is_as_it_was(folder: &Thing, path: &str) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|about| crate::take::changed(&about) == folder.listed)
+}
+
+/// Whether `error` says that the machine has too little of something now, and
+/// nothing of the file.
+fn is_passing(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM))
 }
 
 #[cfg(test)]

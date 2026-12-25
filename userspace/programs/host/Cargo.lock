@@ -2564,6 +2564,7 @@ name = "findd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "file-inside",
  "file-work",
  "finding",
  "libc",

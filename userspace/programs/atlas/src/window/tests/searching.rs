@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use file_kit::menus::Does;
 use file_kit::search::Finder;
 use file_kit::work::Docd;
 use file_work::ask::{Answer as Says, Ask as Asks, Trashed};
@@ -20,6 +21,7 @@ use finding::testing::{done, findd, row};
 use settings_file::files;
 
 use super::*;
+use crate::commands::AtlasCommand;
 
 /// What was asked, in its order.
 type Asked = Arc<Mutex<Vec<Find>>>;
@@ -83,6 +85,19 @@ fn look_for(app: &mut TestApp, typed: &str) {
     app.press("Ctrl+A");
     app.type_text(typed);
     until_there(app, "bank.txt");
+}
+
+#[test]
+fn the_largest_files_are_a_press_away_from_what_uses_the_space() {
+    let home = full_home();
+    let (mut app, asked) = finds(&home, "documents");
+    app.expect_none(Role::Button, "Largest files");
+    app.run(AtlasCommand::Key(Does::WhatUsesSpace));
+    let find = asked_after(&mut app, &asked, (Role::Button, "Largest files"));
+    assert_eq!(find.folders, [home.path("documents")]);
+    assert!(find.question.is_for_large(), "{:?}", find.question);
+    // All rows stand under one heading, by their size.
+    app.expect_none(Role::Label, "Below");
 }
 
 /// Presses the button `name` and gives what is asked then.
@@ -262,6 +277,14 @@ fn the_field_leaves_what_fits_of_the_trash() {
     app.settle();
     app.expect_none(Role::Row, "letter.txt");
     app.expect(Role::Row, "old taxes.pdf");
+    // All of the Trash is emptied, also what is not shown.
+    app.click(Role::Button, "Empty the Trash…");
+    app.settle();
+    app.find_containing(Role::Label, "3 items, ");
+    app.press("Escape");
+    app.settle();
+    app.press("Ctrl+F");
+    app.press("End");
     app.type_text("i");
     app.settle();
     app.expect(Role::Heading, "Nothing found");

@@ -58,13 +58,18 @@ fn seen(path: &str, name: &str, about: &Metadata) -> Seen {
         ino: about.ino(),
         size: if is_folder { 0 } else { about.len() },
         changed: changed(about),
+        touched: if is_folder { 0 } else { nanoseconds(about.ctime(), about.ctime_nsec()) },
     }
 }
 
 /// When a file was changed, in nanoseconds from 1970.
 #[must_use]
 pub fn changed(about: &Metadata) -> i64 {
-    about.mtime().saturating_mul(1_000_000_000).saturating_add(about.mtime_nsec())
+    nanoseconds(about.mtime(), about.mtime_nsec())
+}
+
+fn nanoseconds(seconds: i64, more: i64) -> i64 {
+    seconds.saturating_mul(1_000_000_000).saturating_add(more)
 }
 
 /// Something that is in a folder now.
@@ -238,7 +243,7 @@ impl Taking {
             (now.folder, now.name) = (id, there.name.clone());
             now.inside = match (can_be_read, now.inside) {
                 (false, _) => Inside::Nothing,
-                (true, Inside::Nothing) => Inside::Waits,
+                (true, Inside::Nothing | Inside::Unreadable) => Inside::Waits,
                 (true, inside) => inside,
             };
             now.seen = there.seen;
