@@ -164,6 +164,13 @@ impl Stage {
         self.app.settle();
     }
 
+    /// How often docd has said something of the small picture of a file.
+    fn pictured(&mut self) -> usize {
+        let is_word = |command: &&&str| **command == "desktop-files.pictured";
+        let chains = self.app.chains();
+        chains.iter().flat_map(|chain| &chain.commands).filter(is_word).count()
+    }
+
     /// Opens the Super menu with its key, for the test to go on with it.
     fn menu(&mut self) {
         self.key(ShellKeyKind::Menu, 0);

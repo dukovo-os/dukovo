@@ -32,7 +32,7 @@ use super::{
     points, portrait, takes, takes_files,
 };
 use crate::desk::{Desk, DeskCommand, Open, WorkCommand, from_seconds};
-use crate::desktop_files::DesktopFiles;
+use crate::desktop_files::{DesktopFiles, DesktopFilesCommand, Shower};
 use crate::files::found::FoundFiles;
 use crate::icons::Side;
 use crate::look::{Face, Ground, Plate, Stroke, Way, arrow, ground, plate, strokes, words};
@@ -736,7 +736,10 @@ impl SuperMenu {
     fn look_up(&self, large: Large, cx: &mut Cx<SuperMenu>) {
         let app = match large {
             Large::App(app) => app,
-            Large::File(item) => return self.count(&item, cx),
+            Large::File(item) => {
+                self.show_picture(&item, cx);
+                return self.count(&item, cx);
+            }
         };
         let desk = self.desk.get();
         if let View::Details(_) = self.menu.view()
@@ -804,6 +807,7 @@ impl SuperMenu {
     }
 
     fn close(&self, cx: &mut Cx<SuperMenu>) {
+        cx.send(&self.files, DesktopFilesCommand::Shows(Shower::SuperMenu, Vec::new()));
         cx.send(&self.desk, DeskCommand::Closed(self.number));
         cx.close_window();
     }

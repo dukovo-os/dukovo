@@ -43,12 +43,22 @@ struct Files {
 
 /// A desktop with `settings`, whose docd answers as `script` says.
 fn shown(settings: &str, script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static) -> Files {
+    let files = ["old.txt", "Notes.txt", "holiday.jpg"].map(|name| (name, name));
+    shown_with(settings, &files, script)
+}
+
+/// The same with these files, each a name and what is in it.
+fn shown_with(
+    settings: &str,
+    own: &[(&str, &str)],
+    script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
+) -> Files {
     let mut docd = None;
     let mut stage = Stage::made(settings, |home| {
         crate::first_time::shown(home).unwrap();
         fs::create_dir_all(home.join("desktop/Letters")).unwrap();
-        for name in ["old.txt", "Notes.txt", "holiday.jpg"] {
-            fs::write(home.join("desktop").join(name), name).unwrap();
+        for (name, text) in own {
+            fs::write(home.join("desktop").join(name), text).unwrap();
         }
         let sandisk = drives(&[("SANDISK", Kind::Usb)]);
         fs::write(home.join("drives.json"), sandisk).unwrap();
@@ -57,7 +67,7 @@ fn shown(settings: &str, script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'stati
     stage.app.settle();
     stage.app.window(DESKTOP);
     let mut files = Files { stage, docd: docd.unwrap() };
-    files.shows("Notes.txt");
+    files.shows(own[own.len() - 1].0);
     files
 }
 
@@ -138,6 +148,16 @@ fn the_desktop_with_files_is_as_drawn() {
         let variant = Variants::one(scheme, text_size, direction);
         files.stage.app.snapshot_in("desktop-files", variant);
     }
+}
+
+#[test]
+fn a_photo_on_the_desktop_is_its_own_icon() {
+    let photos = [("coast.jpg", "1200 800"), ("tower.jpg", "600 900"), ("broken.jpg", "none")];
+    let mut files = shown_with(FILES, &photos, does_it);
+    // The folder that is there is asked for too.
+    let all = photos.len() + 1;
+    files.until("no photo has a picture", |files| files.stage.pictured() == all);
+    files.stage.app.snapshot("desktop-photos");
 }
 
 #[test]

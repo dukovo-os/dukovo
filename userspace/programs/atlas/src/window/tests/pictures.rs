@@ -102,6 +102,17 @@ fn a_photo_has_its_picture_in_the_place_of_the_icon() {
 }
 
 #[test]
+fn a_folder_on_a_large_icon_shows_the_photos_in_it() {
+    let mut walks = Walks::new();
+    walks.home.write("walks/lake/lake.jpg", "1200 800");
+    walks.app.press("ctrl+2");
+    walks.app.settle();
+    walks.until("the folder shows none", |walks| walks.picture("lake") == Some((256, 128)));
+    assert_eq!(walks.picture("more"), None);
+    walks.app.find(Role::GridCell, "lake").snapshot("folder-with-photos");
+}
+
+#[test]
 fn content_says_what_a_file_says_of_itself() {
     let mut walks = Walks::new();
     let photo = vec![Fact::Size { width: 1200, height: 800 }, Fact::Camera("Pixel 9".into())];

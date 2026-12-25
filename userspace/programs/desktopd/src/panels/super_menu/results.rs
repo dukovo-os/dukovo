@@ -6,6 +6,8 @@
 //! a sum comes to. "App details" shows one app in the same way, with what
 //! is known of it.
 
+use file_kit::pictures;
+
 use super::*;
 use crate::look::{link, small_heading};
 use crate::pictures::Own;
@@ -350,7 +352,10 @@ impl SuperMenu {
 
     /// The file `item`, large, with what can be done with it.
     fn large_file(&self, item: &File) -> Element<SuperCommand> {
-        let icon = picture(self.file_icon(item), Side::Large.points());
+        let points = Side::Large.points();
+        let files = self.files.get();
+        let icon = picture(self.file_icon(item), points);
+        let icon = pictures::icon_of(item, icon, files.picture(&item.key), points);
         let facts = self
             .file_facts(item)
             .into_iter()

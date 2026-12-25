@@ -19,6 +19,7 @@ use file_kit::list::{Folder, Item};
 use file_kit::marks;
 use file_kit::names::Name;
 use file_kit::naming;
+use file_kit::pictures;
 use file_kit::places::{Place, computer, trash};
 use file_work::names::{Names, stem_and_ending};
 use settings_file::desktop::{At, ICON_NAME_MOST};
@@ -173,7 +174,9 @@ impl Desktop {
                 // As in Atlas: the mark that matters most at the start.
                 let mark = Length::Fixed((side / 3.0).clamp(9.0, 32.0));
                 let corners = [Anchor::BottomStart, Anchor::BottomEnd];
-                marks::of(item).zip(corners).fold(set(kinds::icon(item)), |picture, (its, at)| {
+                let own = files.picture(&item.path(&files.folder()));
+                let own = pictures::icon_of(item, set(kinds::icon(item)), own, side);
+                marks::of(item).zip(corners).fold(own, |picture, (its, at)| {
                     let its = icon::icon(its.icon(), its.words()).width(mark).height(mark);
                     picture.overlay(its, at)
                 })

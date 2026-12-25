@@ -15,11 +15,10 @@ mod sign;
 mod steps;
 mod stops;
 
-use dukui::image::Image;
+use dukui::FileRef;
 use dukui::layout::{Inset, Length, Point, Rect};
-use dukui::prelude::{Commands, Element, ImageSource, IntoElement, stack};
+use dukui::prelude::{Commands, Element, ImageSource, IntoElement};
 use dukui::style::{Color, Gradient};
-use dukui::{FileRef, Picture};
 
 pub use column::{Column, column};
 pub use ground::{Ground, ground};
@@ -57,19 +56,6 @@ fn down(rect: &Rect, top: Color, bottom: Color) -> Gradient {
 #[must_use]
 pub fn sized<V: Commands>(element: impl IntoElement<V>, points: f64) -> Element<V> {
     element.width(Length::Fixed(points)).height(Length::Fixed(points))
-}
-
-/// A small picture of what is in a file, as a print, no larger than it is.
-#[must_use]
-pub fn print<V: Commands>(picture: &Image) -> Picture<V> {
-    dukui::image::decorative(ImageSource::held(picture.clone())).framed()
-}
-
-/// The print of `picture` in the middle of the room of an icon of so many
-/// `points`.
-#[must_use]
-pub fn framed<V: Commands>(picture: &Image, points: f64) -> Element<V> {
-    sized(stack![print(picture).center()], points)
 }
 
 /// The icon of an app, `points` large: the picture in `icon`, or a plain

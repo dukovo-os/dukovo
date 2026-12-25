@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use file_inside::{Look, Pixels, Workers};
 use file_job::files::Files as _;
 use file_job::system::System;
 use file_work::inside::{Answer, Ask, Name, Nothing};
+use file_work::join;
 use file_work::lines::grouped;
 use file_work::said::Group;
 use settings_file::files::{Files, When};
@@ -31,12 +32,14 @@ use crate::desk::Conn;
 use crate::process::thread;
 use crate::report::report;
 
+mod fan;
 pub mod kept;
 mod smaller;
 mod source;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use fan::{PRINTS, fan, pictures_in};
 use kept::{Kept, Key, SIDES};
 use smaller::smaller;
 use source::{Ours, Place, Source, leads_away};
@@ -327,7 +330,10 @@ impl Shared {
         if when == When::Never {
             return Err(Nothing::NotHere);
         }
-        let source = Source::open(path, &self.ours)?;
+        let source = match Source::open(path, &self.ours) {
+            Err(Nothing::Unknown) => return self.folder(path, side),
+            source => source?,
+        };
         let is_shown = match source.place {
             Place::Ours => true,
             Place::Here => large || source.size <= LARGE,
@@ -352,6 +358,22 @@ impl Shared {
             report(&format!("a small picture is not kept: {why}"));
         }
         Ok(smaller(pixels, side))
+    }
+
+    /// What the folder at `path` shows of the pictures in it, in a strip
+    /// `side` wide. Only one on the drive that pictures are kept on shows
+    /// any: of another one they would be made anew each time.
+    fn folder(&self, path: &str, side: u32) -> Result<Pixels, Nothing> {
+        let real = System.real(path).map_err(|_| Nothing::Unread)?;
+        if !self.ours.has(&real) {
+            return Err(Nothing::NotHere);
+        }
+        let names = pictures_in(Path::new(&real)).map_err(|_| Nothing::Unknown)?;
+        let picture = |name: String| self.picture(&join(&real, &name), side, false).ok();
+        // One that is damaged makes way for the next, but not for ever.
+        let tried = names.into_iter().take(2 * PRINTS);
+        let prints: Vec<_> = tried.filter_map(picture).take(PRINTS).collect();
+        if prints.is_empty() { Err(Nothing::Unknown) } else { Ok(fan(&prints, side)) }
     }
 
     /// Has a worker make the picture of `source`, and remembers of which

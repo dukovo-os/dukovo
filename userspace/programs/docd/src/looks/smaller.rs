@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A picture made smaller.
+//! A picture made smaller, or larger where it has to fill a place.
 
 use file_inside::Pixels;
 use file_work::inside::Picture;
@@ -25,10 +25,19 @@ pub fn smaller(pixels: Pixels, side: u32) -> Pixels {
     }
     let to = |length: u32| {
         let exact = u64::from(length) * u64::from(side);
-        ((exact + u64::from(longest) / 2) / u64::from(longest)).max(1) as usize
+        ((exact + u64::from(longest) / 2) / u64::from(longest)).max(1) as u32
     };
-    let (from_width, from_height) = (*width as usize, *height as usize);
-    let (to_width, to_height) = (to(*width), to(*height));
+    let picture = Picture { width: to(*width), height: to(*height), frames: Vec::new() };
+    let of = |width: u32, height: u32| (width as usize, height as usize);
+    let made = resized(bytes, of(*width, *height), of(picture.width, picture.height));
+    Pixels { picture, bytes: made }
+}
+
+/// The pixels `bytes` of a picture that is `from` wide and high, for one that
+/// is `to`: each new pixel is the mean of those it covers.
+#[must_use]
+pub fn resized(bytes: &[u8], from: (usize, usize), to: (usize, usize)) -> Vec<u8> {
+    let ((from_width, from_height), (to_width, to_height)) = (from, to);
     let all = (from_width * from_height) as u64;
     let mut made = Vec::with_capacity(to_width * to_height * 4);
     let mut sums = vec![0u64; to_width * 4];
@@ -47,8 +56,7 @@ pub fn smaller(pixels: Pixels, side: u32) -> Pixels {
         // The shares of one pixel are all of the picture's together.
         made.extend(sums.iter().map(|sum| ((sum + all / 2) / all) as u8));
     }
-    let picture = Picture { width: to_width as u32, height: to_height as u32, frames: Vec::new() };
-    Pixels { picture, bytes: made }
+    made
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@
 //! the test plays, and those in "Recent".
 
 use std::fs::File;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -12,7 +14,7 @@ use file_work::apps::{self, Manage, Opens, Recent};
 use file_work::ask::{Answer, Ask};
 use file_work::plan::{Act, Moment};
 use file_work::testing::{PATIENCE, Played, done};
-use finding::ask::Answer as Found;
+use finding::ask::{Answer as Found, Ask as Seek};
 use finding::order::Why;
 use finding::testing::{findd, row};
 
@@ -49,20 +51,27 @@ fn made(home: &Path) {
     write("documents/house/property tax.pdf", "%PDF");
     write("documents/notes.txt", "Pay the tax.");
     write("documents/budget.ods", "tax");
+    write("documents/house/lake.jpg", "1200 800");
     // The folder was last changed as the file was put in there.
     touch("documents/Taxes 2026");
 }
 
-/// The menu, opened, over a findd that finds the files of [`made`] for
-/// whatever is typed.
+/// The menu, opened, over a findd that finds the photo of [`made`] for "lake"
+/// and its other files for whatever else is typed.
 fn opened(script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static) -> Menu {
     let mut docd = None;
     let mut stage = Stage::made(PINNED, |home| {
         made(home);
         docd = Some(Played::new(home, script));
         let top = home.to_str().unwrap().to_owned();
-        findd(home.join("findd"), move |_| {
+        findd(home.join("findd"), move |ask| {
             let row = |folder: &str, name: &str, why| row(&format!("{top}/{folder}"), name, why);
+            if let Seek::Find(find) = ask
+                && find.question.to_string() == "lake"
+            {
+                let lake = row("documents/house", "lake.jpg", Why::Begins);
+                return vec![(0, Found::Found(vec![lake])), finding::testing::done(1)];
+            }
             let rows = vec![
                 row("documents", "Taxes 2026", Why::Begins),
                 row("documents/house", "property tax.pdf", Why::Word),
@@ -122,6 +131,40 @@ fn files_are_among_what_is_found_with_the_first_of_them_large() {
     let mut menu = opened(does_it);
     menu.types("tax");
     menu.stage.app.snapshot("super-menu-files");
+}
+
+#[test]
+fn a_photo_that_is_found_shows_what_is_in_it() {
+    let mut menu = opened(does_it);
+    menu.types("lake");
+    let begun = Instant::now();
+    while menu.stage.pictured() == 0 {
+        assert!(begun.elapsed() < PATIENCE, "the photo has no picture");
+        thread::sleep(Duration::from_millis(10));
+        menu.stage.app.settle();
+    }
+    menu.stage.app.snapshot("super-menu-photo");
+}
+
+#[test]
+fn without_an_index_no_letter_has_the_home_looked_through() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut stage = Stage::made(PINNED, |home| {
+        made(home);
+        let own = home.join(settings_file::files::PERSONAL);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(own, r#"{"format": 1, "search": {"files": false}}"#).unwrap();
+        let asked = asked.clone();
+        findd(home.join("findd"), move |_| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            vec![finding::testing::done(0)]
+        });
+    });
+    stage.app.settle();
+    stage.menu();
+    stage.app.type_text("tax");
+    stage.app.settle();
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
 }
 
 #[test]

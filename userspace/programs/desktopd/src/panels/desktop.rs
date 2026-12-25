@@ -35,6 +35,7 @@ use dukui::{Attributes, Commands};
 use file_kit::list::{Folder, News};
 use file_kit::names::Name;
 use file_kit::paste::Came;
+use file_kit::pictures::Wanted;
 use file_kit::work::{Step, Working};
 use settings_file::desktop::Sort;
 
@@ -193,6 +194,8 @@ pub(super) struct Desktop {
     sort: Option<Sort>,
     /// The files whose facts were asked for: those that show.
     asked_for: Vec<Name>,
+    /// The files whose pictures it asked for.
+    pictured: Vec<Wanted>,
     /// The work on files that was asked for here.
     working: Working,
     landing: Option<Landing>,
@@ -217,6 +220,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         folder: None,
         sort: None,
         asked_for: Vec::new(),
+        pictured: Vec::new(),
         working: Working::default(),
         landing: None,
         made: None,

@@ -168,14 +168,20 @@ fn only_files_that_may_have_a_picture_are_asked_for() {
         let item = item(name, what).with_facts(facts(10, 5));
         Wanted::of(&item, &scratch.path(""), 48.0, with_facts)
     };
+    let small = |what| {
+        let item = item("walks", what).with_facts(facts(10, 5));
+        Wanted::of(&item, &scratch.path(""), 32.0, false)
+    };
     assert_eq!(wants("a.jpg", What::File, false).unwrap().side, 128);
     assert!(wants("letter.odt", What::File, false).is_some());
     assert!(wants("Noto.ttf", What::File, false).is_some());
     assert!(wants("notes.txt", What::File, false).is_none());
     assert!(wants("notes.txt", What::File, true).is_some());
     assert!(wants("a.zip", What::File, true).is_none());
-    assert!(wants("a.jpg", What::Folder, false).is_none());
     assert!(wants("a.jpg", What::Special, false).is_none());
+    // Of a folder, what is in it could not be told apart on a small icon.
+    assert!(wants("walks", What::Folder, false).is_some());
+    assert!(small(What::Folder).is_none());
     // Not before it is known when it was changed.
     assert_eq!(Wanted::of(&item("a.jpg", What::File), "/", 48.0, false), None);
 }

@@ -48,6 +48,13 @@ impl Ours {
         Ours { device, drive: drive.unwrap_or_default() }
     }
 
+    /// Whether the folder at `path`, a real path, is on it.
+    #[must_use]
+    pub fn has(&self, path: &str) -> bool {
+        let about = fs::metadata(path);
+        about.is_ok_and(|about| about.is_dir() && self.place(path, &about) == Place::Ours)
+    }
+
     /// The place of the file at `path`, which `about` is about.
     fn place(&self, path: &str, about: &Metadata) -> Place {
         let drive = System.drive(path);
