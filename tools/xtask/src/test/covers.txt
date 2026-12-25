@@ -90,6 +90,11 @@ atlas-settings userspace/programs/systools/src/authd/file_service.rs
 atlas-settings userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktopd/src/files/
 atlas-settings userspace/programs/desktopd/src/panels/super_menu/ userspace/launchers/
 atlas-settings userspace/programs/desktop-reader/ userspace/programs/reading/
+atlas-sharing userspace/programs/atlas/src/sharing/ userspace/programs/file-kit/
+atlas-sharing userspace/programs/file-job/src/engine/rights.rs userspace/programs/file-work/
+atlas-sharing userspace/programs/docd/ userspace/programs/acl/
+atlas-sharing userspace/programs/systools/src/authd/everyone.rs
+atlas-sharing userspace/programs/systools/src/share.rs userspace/programs/systools/src/share/
 atlas-find userspace/programs/findd/ userspace/programs/finding/ userspace/programs/docd/src/finder.rs
 atlas-find userspace/programs/systools/src/search.rs userspace/programs/settings-file/src/files.rs
 atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/

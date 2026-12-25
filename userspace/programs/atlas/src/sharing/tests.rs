@@ -4,8 +4,10 @@
 //! The sheet that shares a folder, with a docd and an elevate that are played.
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::{fs, iter};
 
+use acl::{Acl, Entry, NO_ID, Tag};
 use dukui::access::Role;
 use dukui::testing::TestApp;
 use file_kit::places::Where;
@@ -82,12 +84,14 @@ impl Stage {
         self.app.settle();
     }
 
-    /// The rights that docd is asked for: of the pictures and of the home.
+    /// The rights that docd is asked for: of the pictures and of the home,
+    /// where they change.
     fn asked(&self) -> [Rights; 2] {
         loop {
             if let Ask::Do(Work { act: Act::Share(each), items, .. }) = self.docd.asked() {
                 assert!(items.items.iter().all(|item| item.seen.is_some()));
-                return ["Pictures/At the lake", ""].map(|of| each[&self.home.path(of)].clone());
+                let of = |folder| each.get(&self.home.path(folder)).cloned().unwrap_or_default();
+                return ["Pictures/At the lake", ""].map(of);
             }
         }
     }
@@ -190,4 +194,48 @@ fn a_folder_that_is_shared_on_the_network_has_the_mark() {
     let share = format!("[[share]]\nname = \"lake\"\nfolder = \"{lake}\"\n");
     stage.home.write(".others/shares.toml", &share);
     wait_for(&mut stage.app, "the mark", mark);
+}
+
+/// Gives the folder at `path` the rights that a job would: Dana may do there
+/// what `perm` says.
+fn let_dana(path: &str, perm: u8) {
+    let mut list = Acl::from_mode(0o700);
+    list.set(Entry { tag: Tag::User, id: DANA, perm });
+    list.set(Entry { tag: Tag::Mask, id: NO_ID, perm: 7 });
+    acl::write_access(Path::new(path), &list, 0o700).unwrap();
+}
+
+/// The boot test atlas-sharing presses these keys, and sees what comes of
+/// it.
+#[test]
+fn keys_alone_share_a_folder_and_take_it_back() {
+    let mut stage = Stage::new(r#"echo "$*" > told"#);
+    let lake = stage.home.path("Pictures/At the lake");
+    stage.app.type_text("At the");
+    let shares = |stage: &mut Stage, keys: &[&str]| {
+        for key in ["Shift+F10", "s", "Enter"].iter().chain(keys) {
+            stage.app.press(key);
+            stage.app.settle();
+        }
+        stage.app.expect_none(Role::Dialog, SHEET);
+    };
+    let changed = |stage: &Stage| stage.asked().map(|rights| (rights.may, rights.out));
+    let dana = Whom::Person(DANA);
+
+    shares(&mut stage, &["Space", "Enter", "Tab", "Tab", "Tab", "Enter"]);
+    let let_in = [May::Read, May::Pass].map(|may| (vec![(dana, may)], vec![]));
+    assert_eq!(changed(&stage), let_in);
+    let_dana(&lake, 5);
+    let_dana(&stage.home.path(""), 1);
+
+    shares(&mut stage, &["Down", "Down", "Enter", "Tab", "Tab", "Tab", "Enter"]);
+    assert_eq!(changed(&stage), [(vec![(dana, May::Change)], vec![]), (vec![], vec![])]);
+    let_dana(&lake, 7);
+
+    shares(&mut stage, &["Down", "End", "Enter", "Tab", "Tab", "Enter"]);
+    assert_eq!(changed(&stage), [(vec![], vec![dana]), (vec![], vec![dana])]);
+    acl::write_access(Path::new(&lake), &Acl::from_mode(0o700), 0o700).unwrap();
+
+    shares(&mut stage, &["Tab", "Space", "Tab", "Enter"]);
+    assert_eq!(stage.told(), Some(format!("share set --read-only -- At the lake {lake}\n")));
 }
