@@ -811,9 +811,15 @@ impl Runtime {
         self.clipboard.expires_in(self.steady())
     }
 
-    /// How long from `now` until the person's local day ends, when a view
-    /// that reads `system::today()` is built again.
-    pub(crate) fn midnight_in(&self, now: DateTime) -> Duration {
+    /// How long until the person's local day ends, when a view that reads
+    /// `system::today()` is built again.
+    pub(crate) fn midnight_in(&mut self) -> Duration {
+        let now = (self.clock)();
+        self.midnight_after(now)
+    }
+
+    /// How long from `now` until the person's local day ends.
+    fn midnight_after(&self, now: DateTime) -> Duration {
         if self.is_still() {
             return Duration::from_hours(24);
         }
