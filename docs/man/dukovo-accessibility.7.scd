@@ -270,8 +270,9 @@ roles and states of version 2 follow below.
 	*error-message* and *flows-to*. At most 256 are kept of each.
 
 *live*
-	How the node is heard when it changes by itself: *polite*, after
-	what is being said, or *assertive*, at once.
+	How the node is heard when its name, value or states change while
+	the keyboard is elsewhere: *polite*, after what is being said, or
+	*assertive*, at once. What is there as the window opens is not said.
 
 *language*
 	The language of the node's text as a BCP 47 tag, where it is not the

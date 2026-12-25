@@ -771,6 +771,10 @@ where
 
     /// The indices of the items `selection` holds, in order.
     fn indices_of(&self, held: &Held<I, K, S>, selection: &Selection<K>) -> Vec<usize> {
+        if selection.keys().is_empty() {
+            // The places of a million items take longer than a frame.
+            return Vec::new();
+        }
         let positions = self.positions(held);
         let mut indices: Vec<usize> =
             selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();

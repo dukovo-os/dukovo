@@ -48,11 +48,6 @@ const RUN_CHARACTERS_MOST: usize = 255;
 /// The ID of the window's own node.
 pub(crate) const WINDOW: NodeId = NodeId(Numbers::WINDOW as u64);
 
-/// The ID of the node that says what the window tells the person, such as
-/// why a key's command cannot run: one of the window's own text runs'
-/// IDs, which it never has.
-const SAID: NodeId = NodeId((1 << 32) | Numbers::WINDOW as u64);
-
 /// The ID of the `index`th text run of the node numbered `owner`: above
 /// every widget's number, so no widget's node takes it.
 fn run_id(owner: u32, index: usize) -> NodeId {
@@ -83,17 +78,15 @@ pub(crate) struct Adapter {
     root: NodeId,
     /// The next update holds the whole tree.
     whole: bool,
-    /// What the window says, once it first said something: empty once
-    /// sent, so that the same words said again are a change, which the
-    /// reader speaks.
-    said: Option<(String, Politeness)>,
+    /// What the reader is to say with the next update, in order.
+    said: Vec<(String, Politeness)>,
 }
 
 impl Adapter {
     /// The adapter of a window whose reader was sent nothing yet.
     pub(crate) fn new() -> Adapter {
         Adapter {
-            said: None,
+            said: Vec::new(),
             sent: HashMap::new(),
             widgets: HashSet::new(),
             runs: HashMap::new(),
@@ -104,8 +97,15 @@ impl Adapter {
         }
     }
 
-    /// A reader begins to listen, or the widgets were numbered anew: the
-    /// next update holds the whole tree.
+    /// A reader begins to listen: the next update holds the whole tree,
+    /// and what was said while nobody listened is not said late.
+    pub(crate) fn listened_to(&mut self) {
+        self.said.clear();
+        self.restart();
+    }
+
+    /// The widgets were numbered anew: the next update holds the whole
+    /// tree.
     pub(crate) fn restart(&mut self) {
         self.sent.clear();
         self.whole = true;
@@ -126,16 +126,9 @@ impl Adapter {
         window.set_label(title);
         window.set_bounds(kit_rect(Rect::new(Point::new(0.0, 0.0), size)));
         window.set_children(nodes.iter().map(|node| NodeId(node.id.into())).collect::<Vec<_>>());
-        let mut said = None;
-        if let Some((words, politeness)) = &mut self.said {
-            window.push_child(SAID);
-            let mut node = accesskit::Node::new(Kit::Status);
-            node.set_live(match politeness {
-                Politeness::Polite => accesskit::Live::Polite,
-                Politeness::Assertive => accesskit::Live::Assertive,
-            });
-            node.set_label(std::mem::take(words));
-            said = Some((SAID, node));
+        let said = self.take_said();
+        for (id, _) in &said {
+            window.push_child(*id);
         }
         let mut built: Vec<_> = [(WINDOW, window)].into_iter().chain(said).collect();
         self.widgets.clear();
@@ -179,6 +172,7 @@ impl Adapter {
                 dialog_root()
             }
         };
+        let said = self.take_said();
         if let Some((_, kit)) = built.iter_mut().find(|(id, _)| *id == top) {
             if kit.label().is_none() {
                 match first_text(nodes) {
@@ -192,7 +186,11 @@ impl Adapter {
             for popup in popups {
                 kit.push_child(NodeId(popup.id.into()));
             }
+            for (id, _) in &said {
+                kit.push_child(*id);
+            }
         }
+        built.extend(said);
         self.finish(built, top, focus)
     }
 
@@ -226,7 +224,7 @@ impl Adapter {
             })
             .collect();
         let kept: HashSet<NodeId> =
-            self.widgets.iter().chain(self.runs.keys()).copied().chain([root, SAID]).collect();
+            self.widgets.iter().chain(self.runs.keys()).copied().chain([root]).collect();
         self.sent.retain(|id, _| kept.contains(id));
         if !whole && changed.is_empty() && focus == self.focus {
             return None;
@@ -249,7 +247,24 @@ impl Adapter {
     /// Has the reader say `words`, after what it is saying or over it, as
     /// `politeness` says.
     pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
-        self.said = Some((words, politeness));
+        self.said.push((words, politeness));
+    }
+
+    /// The nodes of what the reader is to say, which are in one update
+    /// alone: words are heard once. Their IDs are those of the text runs
+    /// that the root, a window's node or a dialog's, never has.
+    fn take_said(&mut self) -> Vec<(NodeId, accesskit::Node)> {
+        let said = std::mem::take(&mut self.said).into_iter().enumerate();
+        said.map(|(index, (words, politeness))| {
+            let mut node = accesskit::Node::new(Kit::Status);
+            node.set_live(match politeness {
+                Politeness::Polite => accesskit::Live::Polite,
+                Politeness::Assertive => accesskit::Live::Assertive,
+            });
+            node.set_label(words);
+            (run_id(Numbers::WINDOW, index), node)
+        })
+        .collect()
     }
 
     /// Makes AccessKit's nodes of `node`, its text's runs and the nodes

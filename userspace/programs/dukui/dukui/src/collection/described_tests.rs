@@ -168,15 +168,17 @@ fn a_jump_describes_what_is_in_view_and_then_a_part_with_each_frame() {
 }
 
 #[test]
-fn a_scroll_describes_what_it_brings_a_screen_ahead() {
+fn a_scroll_describes_a_part_a_screen_ahead_when_a_whole_one_is_due() {
     for shape in SHAPES {
         let mut app = Files::show(shape);
         scroll(&mut app, 50_000.0);
         let (_, step) = view_and_step(shape);
-        // Four rows of 40 pixels, or a column of 100.
-        let brings = if shape == Shape::Down { 20 } else { step / 5 * 4 };
-        let by = if shape == Shape::Down { 100.0 } else { 160.0 };
-        assert_eq!(scroll(&mut app, by), [brings], "{shape:?}");
+        // Half of a quarter of a screen.
+        let by = if shape == Shape::Down { 50.0 } else { 100.0 };
+        for _ in 0..4 {
+            assert!(scroll(&mut app, by).is_empty(), "{shape:?}: less than a part");
+            assert_eq!(scroll(&mut app, by), [step], "{shape:?}");
+        }
     }
 }
 
