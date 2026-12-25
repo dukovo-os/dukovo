@@ -601,6 +601,31 @@ impl Component for Form {
 }
 
 #[test]
+fn an_app_and_a_component_of_it_by_itself_play_each_others_recordings() {
+    let whole: fn() -> TestApp =
+        || TestApp::new(App::new("org.example.form").window(Form::default));
+    let alone: fn() -> TestApp = || TestApp::showing(Form::default());
+    for (records, plays) in [(whole, alone), (alone, whole)] {
+        let mut app = records();
+        app.click(Role::TextField, "Second");
+        app.type_text("lamp");
+        let recording = saved(&app.recording());
+        drop(app);
+        let mut app = plays();
+        let played = app.replay(&recording);
+        assert!(played.is_whole() && played.steps() > 0, "{played}");
+        assert_eq!(app.find(Role::TextField, "Second").value(), "lamp");
+    }
+}
+
+#[test]
+#[should_panic(expected = "another app: org.example.form, and this is org.example.ledger")]
+fn a_recording_of_another_app_is_not_played() {
+    let recording = TestApp::new(App::new("org.example.form").window(Form::default)).recording();
+    TestApp::new(ledger()).replay(&recording);
+}
+
+#[test]
 fn the_focus_the_caret_and_the_scrolls_are_where_they_were() {
     let form = || App::new("org.example.form").window(Form::default);
     let mut app = TestApp::new(form());

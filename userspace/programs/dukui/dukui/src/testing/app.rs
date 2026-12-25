@@ -50,8 +50,8 @@ use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
 use crate::launch::Request;
-use crate::recording::Played;
 use crate::recording::play::GoesOn;
+use crate::recording::{COMPONENT_ID, Played};
 use crate::render::Record;
 use crate::rng::Rng;
 use crate::style::Scheme;
@@ -69,9 +69,6 @@ use crate::{
 
 use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
-
-/// The ID of the app [`TestApp::showing`] makes around a component.
-const SHOWING_ID: &str = "org.dukovo.test";
 
 /// The size a test's window asks for, in points, until the test sets one.
 const DEFAULT_SIZE: (u32, u32) = (640, 480);
@@ -290,7 +287,7 @@ impl TestApp {
     /// The app of one window that shows `component`.
     pub(super) fn showing_as_app<C: Component>(component: C) -> App {
         let held = Cell::new(Some(component));
-        App::new(SHOWING_ID).window(move || {
+        App::new(COMPONENT_ID).window(move || {
             held.take().expect("an app made by `TestApp::showing` opens one window")
         })
     }
