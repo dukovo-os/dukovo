@@ -312,6 +312,7 @@ mod tests {
         let mut app = sheet(&scratch, &socket);
         app.click(Role::RadioButton, "Delete them too. This cannot be undone.");
         app.click(Role::Button, "Uninstall");
+        app.settle();
         app.expect(Role::Label, "Notes is still open. It is removed once you have closed it.");
         let asked = |app: &mut TestApp| {
             app.advance(LOOK_EVERY);
@@ -330,6 +331,7 @@ mod tests {
         let scratch = Scratch::new();
         let mut app = sheet(&scratch, Path::new("/nowhere/bundled"));
         app.click(Role::Button, "Uninstall");
+        app.settle();
         app.find_containing(Role::Label, "The app service did not answer");
         app.press("Escape");
         app.expect_none(Role::Heading, "Uninstall Notes?");

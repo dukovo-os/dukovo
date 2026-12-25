@@ -43,6 +43,7 @@ fn an_open_window_has_the_first_view_again_when_the_views_are_forgotten_elsewher
     app.press("ctrl+l");
     app.type_text(&home.path("documents/letters"));
     app.press("enter");
+    app.settle();
     app.expect(Role::Row, "anna.txt");
     app.press("ctrl+1");
     app.expect_none(Role::ColumnHeader, "Name");
