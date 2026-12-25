@@ -106,6 +106,22 @@ pub struct Applied {
     pub aspect: bool,
 }
 
+/// What a program is told of a title bar beside whose it is, in points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sizes {
+    height: u32,
+    /// What stays windowd's at the left and at the right.
+    left: u32,
+    right: u32,
+}
+
+impl Sizes {
+    fn of(theme: &Theme) -> Sizes {
+        let (left, right) = Layout::insets(theme);
+        Sizes { height: theme.bar as u32, left: left as u32, right: right as u32 }
+    }
+}
+
 /// Whose the title bar of one window is, and what its program says of
 /// it.
 #[derive(Debug)]
@@ -128,9 +144,9 @@ pub struct TitleBar {
     /// Whether the program was the last to change `above`, so that the
     /// choice goes with its object.
     above_by_program: bool,
-    /// Whether the object has been sent a `bar` event, and the tone it
-    /// was last sent.
-    heard: bool,
+    /// The sizes the object was sent with its last `bar` event, if it was
+    /// sent any, and the tone it was last sent.
+    sizes: Option<Sizes>,
     tone: Option<Tone>,
     /// The region the program last named, which is the window's from
     /// its next commit.
@@ -168,7 +184,7 @@ impl TitleBar {
             named_above: None,
             above: false,
             above_by_program: false,
-            heard: false,
+            sizes: None,
             tone: None,
             named: None,
             region: None,
@@ -254,11 +270,12 @@ impl TitleBar {
         Applied { above: above.is_some(), aspect }
     }
 
-    /// Whether the program is to hear that the bar is `bar`'s, in the
-    /// tone `tone`: it was last told otherwise, or its object has heard
-    /// nothing yet.
-    pub fn owes(&self, bar: Bar, tone: Tone) -> bool {
-        let unheard = !self.heard || (self.toned && self.tone != Some(tone));
+    /// Whether the program is to hear that the bar is `bar`'s, with the
+    /// sizes of `theme` and in the tone `tone`: it was last told
+    /// otherwise, or its object has heard nothing yet.
+    pub fn owes(&self, theme: &Theme, bar: Bar, tone: Tone) -> bool {
+        let unheard =
+            self.sizes != Some(Sizes::of(theme)) || (self.toned && self.tone != Some(tone));
         bar != self.told() || (self.object.is_some() && unheard)
     }
 
@@ -275,14 +292,9 @@ impl TitleBar {
             Bar::Full => Mode::Full,
             Bar::Shared => Mode::Shared,
         };
-        let (left, right) = Layout::insets(theme);
-        send(
-            display,
-            object,
-            bar::BAR,
-            &[mode as u32, theme.bar as u32, left as u32, right as u32],
-        );
-        self.heard = true;
+        let sizes = Sizes::of(theme);
+        send(display, object, bar::BAR, &[mode as u32, sizes.height, sizes.left, sizes.right]);
+        self.sizes = Some(sizes);
     }
 
     /// The program draws as it was told from its commit that answers
@@ -378,7 +390,7 @@ impl ObjectData<Shell> for Manager {
             bar.toned = version >= bar::TONE_SINCE;
             bar.hinted = version >= bar::HINTS_SINCE;
             bar.keeps_full = false;
-            bar.heard = false;
+            bar.sizes = None;
             bar.tone = None;
             bar.named = None;
         }
@@ -529,9 +541,10 @@ mod tests {
         let mut bar = bar();
         bar.sent(Bar::Shared, None);
         assert_eq!((bar.told(), bar.drawn().0), (Bar::Shared, Bar::Shared));
-        let tone = Tone::of(&Dress::default());
-        assert!(!bar.owes(Bar::Shared, tone));
-        assert!(bar.owes(Bar::Full, tone));
+        let dress = Dress::default();
+        let tone = Tone::of(&dress);
+        assert!(!bar.owes(&dress.theme, Bar::Shared, tone));
+        assert!(bar.owes(&dress.theme, Bar::Full, tone));
     }
 
     #[test]
