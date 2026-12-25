@@ -27,6 +27,7 @@ use dukui_platform::{
     WindowId, WindowOptions,
 };
 
+use super::clock::ClockHeard;
 use super::plan::Planner;
 use super::taskbar;
 use super::windows::{nanos, render_with};
@@ -107,6 +108,7 @@ impl<P: Platform> AppHost<P> {
         sources.extend(self.network.source());
         let waited = self.app.event_loop.wait_with(&mut self.app.platform, &mut sources);
         let heard_in = |mut part: std::slice::Iter<'_, Source<'_>>| part.any(Source::readable);
+        let clock = heard_in(sources[..clocks].iter());
         let charge = heard_in(sources[clocks..clocks_and_charge].iter());
         let network = heard_in(sources[clocks_and_charge..].iter());
         drop(sources);
@@ -117,7 +119,7 @@ impl<P: Platform> AppHost<P> {
         if network && self.network.changed() {
             self.network_is(self.network.network());
         }
-        let heard = self.clock.heard();
+        let heard = if clock { self.clock.heard() } else { ClockHeard::default() };
         if heard.set {
             self.app.runtime.clock_was_set();
         }

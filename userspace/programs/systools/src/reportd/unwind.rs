@@ -431,14 +431,15 @@ pub fn trace(record: &Record, files: &mut Files) -> Vec<Frame> {
 }
 
 /// The step the frame pointer chain gives: the caller's frame pointer
-/// at `fp`, the return address above it.
+/// at `fp`, the return address above it. A word at `fp` that is not among
+/// the stack's is no frame pointer, as code that keeps none has anything in
+/// the register: the caller is known all the same, and has none.
 pub fn by_frame_pointer(sp: u64, fp: u64, word: impl Fn(u64) -> Option<u64>) -> Option<Step> {
     if fp < sp {
         return None;
     }
-    let caller_fp = word(fp)?;
     let ra = word(fp.checked_add(8)?)?;
-    Some(Step { sp: fp + 16, fp: caller_fp, ra })
+    Some(Step { sp: fp.checked_add(16)?, fp: word(fp).unwrap_or(0), ra })
 }
 
 /// The file `address` is in, read, and the address in the file's own
@@ -583,6 +584,16 @@ mod tests {
         assert_eq!(addresses, [0x10_1000, 0x10_2000, 0x10_3000]);
         assert_eq!(frames[1].file.as_ref().map(|p| p.offset), Some(0x2000));
         assert_eq!(frames[1].line(), "0x102000 (/nowhere/program +0x2000)");
+    }
+
+    #[test]
+    fn a_caller_that_keeps_no_frame_pointer_is_found_by_the_frame_pointer_of_what_it_called() {
+        // What the caller had in the register is no word of the stack, so a
+        // record of a call that is traced leaves it out.
+        let word = |address| (address == 24).then_some(0x10_2000);
+        let step = by_frame_pointer(8, 16, word).unwrap();
+        assert_eq!((step.sp, step.fp, step.ra), (32, 0, 0x10_2000));
+        assert!(by_frame_pointer(8, 24, word).is_none());
     }
 
     #[test]

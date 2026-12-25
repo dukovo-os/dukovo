@@ -187,8 +187,11 @@ pub fn cache_folder() -> PathBuf {
 
 /// `folder`, made if it is not there.
 fn made(folder: PathBuf) -> PathBuf {
-    // What cannot be made fails where the app uses it, with the reason.
-    if let Err(error) = std::fs::create_dir_all(&folder) {
+    // It nearly always is, and an app may ask for it at every save. What
+    // cannot be made fails where the app uses it, with the reason.
+    if !folder.is_dir()
+        && let Err(error) = std::fs::create_dir_all(&folder)
+    {
         log::info(format_args!("{} could not be made: {error}", folder.display()));
     }
     folder

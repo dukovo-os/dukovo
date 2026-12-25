@@ -801,13 +801,13 @@ impl Runtime {
         self.clipboard.expires_in(now)
     }
 
-    /// How long until the person's local day ends, when a view that reads
-    /// `system::today()` is built again.
-    pub(crate) fn midnight_in(&mut self) -> Duration {
+    /// How long from `now` until the person's local day ends, when a view
+    /// that reads `system::today()` is built again.
+    pub(crate) fn midnight_in(&self, now: DateTime) -> Duration {
         if self.is_still() {
             return Duration::from_hours(24);
         }
-        time::settings::until_midnight((self.clock)())
+        time::settings::until_midnight(now)
     }
 
     /// Puts `data` on the clipboard for a text control's copy or cut,

@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dukui_platform::{
     CursorShape, Event, FrameTiming, Headless, Key, KeyEvent, Look, Modifiers, Named, Platform,
@@ -18,6 +18,7 @@ use dukui_platform::{
 use dukui_tokens::{Resolved, Token};
 
 use super::AppHost;
+use super::clock::{ClockHeard, ClockWatch};
 use crate::command::Route;
 use crate::element::{Act, Element};
 use crate::i18n::Catalog;
@@ -553,4 +554,19 @@ fn the_loop_does_not_sleep_while_a_turn_left_work_that_no_event_brings() {
     host.app.asks.push(super::windows::AppAsk::Quit);
     assert!(host.behind());
     assert_eq!(host.wake_in(), Duration::ZERO);
+}
+
+#[test]
+fn a_wait_that_the_time_zone_ends_leaves_nothing_of_it_for_the_next() {
+    let (mut host, _) = counter();
+    let folder = std::env::temp_dir().join(format!("dukui-wait-zone-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    host.clock = ClockWatch::new(&folder.join("localtime"));
+    std::fs::write(folder.join("localtime"), "").unwrap();
+    let long = Duration::from_secs(60);
+    let started = Instant::now();
+    host.wait(started + long).unwrap();
+    assert!(started.elapsed() < long);
+    assert_eq!(host.clock.heard(), ClockHeard::default());
+    std::fs::remove_dir_all(&folder).unwrap();
 }
