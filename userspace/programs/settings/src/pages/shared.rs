@@ -19,7 +19,7 @@
 mod password;
 mod shown;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -334,7 +334,7 @@ impl Shares {
             Step::Job(_) | Step::GoesOn | Step::Names { .. } | Step::Locked { .. } => return None,
             Step::Ended(end) if end.ended.left == 0 => return Some(end.act),
             Step::Ended(end) => {
-                let act = Act::Share(Default::default());
+                let act = Act::Share(BTreeMap::default());
                 let (count, first) = (end.ended.of, path.to_owned());
                 let doing = Doing { id: 0, act, count, first, from: None, to: None };
                 self.trouble = Some(words::ended(&doing, &end, &self.known_places()));

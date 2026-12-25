@@ -76,7 +76,8 @@ impl Desk {
             there.map(|news| DeskCommand::Phones(PhonesCommand::Heard(news)))
         });
         let due = self.phones.watch.due().map(|due| {
-            at(self.clock.time_of(due), |_| DeskCommand::Phones(PhonesCommand::Due)).in_background()
+            let due = self.clock.time_of(due, self.now);
+            at(due, |_| DeskCommand::Phones(PhonesCommand::Due)).in_background()
         });
         [there, due]
     }

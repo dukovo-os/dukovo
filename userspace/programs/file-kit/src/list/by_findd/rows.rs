@@ -336,7 +336,7 @@ impl<'a> Rows<'a> {
         if was_near {
             facts.access = Some(looking::access(at, short, what, &facts));
         }
-        if row.item.what == what && row.item.facts.as_ref() == Some(&facts) {
+        if row.item.what == what && row.item.facts.as_deref() == Some(&facts) {
             return None;
         }
         row.item = Arc::new(Item { what, ..Item::clone(&row.item) }.with_facts(facts));

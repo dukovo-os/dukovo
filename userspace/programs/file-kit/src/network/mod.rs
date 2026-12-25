@@ -114,7 +114,7 @@ impl Network {
         subscription::stream(("file-kit.computers", network.clone()), move || {
             let (socket, own) = (network.discovery.clone(), network.own.clone());
             Following::start("computers", move |bell, to| {
-                follow::computers(&socket, &own, bell, to)
+                follow::computers(&socket, &own, bell, to);
             })
         })
         .map(make)

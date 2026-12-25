@@ -7,7 +7,8 @@
 //! that they see it. windowd counts, not Settings, so a screen that went
 //! black comes back whether or not the program that changed it still
 //! shows. Ctrl+Alt+Shift+R puts the screens back as they were before the
-//! last change at any time, for a screen that shows nothing.
+//! last change at any time, for a screen that shows nothing, and with no
+//! change to undo has each screen that is there as it is built.
 //!
 //! Only a change of a watched file is tried: what the files hold at the
 //! start is what the person kept. The card ([`crate::cards`]) shows on
@@ -43,6 +44,10 @@ pub const TRIAL_NS: u64 = 15_000_000_000;
 
 const SECOND_NS: u64 = 1_000_000_000;
 
+/// How long a monitor may take to show a mode it is given: a further press
+/// of the keys that put the screens back means no more until then.
+const SHOWS_WITHIN_NS: u64 = 5 * SECOND_NS;
+
 /// The seconds left at which the reader says the card once more.
 const SAID_AGAIN: u64 = 5;
 
@@ -74,8 +79,13 @@ pub(super) struct Trial {
     /// The screens before the last change: before the first of its run
     /// while a trial runs.
     before: Option<Before>,
+    /// When the screens last went back without a press on the card.
+    went_back_ns: Option<u64>,
     /// What the person's file is to hold again, until it is taken.
     put_back: Option<OwnScreens>,
+    /// The name and the monitor of each screen that the person's file is to
+    /// set nothing of any more, until they are taken.
+    as_built: Option<Vec<(String, String)>>,
     /// What it was to hold again and does not, as it could not be written. A
     /// further change that goes back goes back to this, and not to the one
     /// before, which nobody kept.
@@ -265,15 +275,44 @@ where
         self.shell.changed.windows = true;
     }
 
-    /// Puts the screens back as they were before the last change, if there
-    /// is one to undo.
-    pub(super) fn put_screens_back(&mut self) {
+    /// Puts the screens back as they were before the last change. Returns
+    /// whether there was one to undo.
+    pub(super) fn put_screens_back(&mut self) -> bool {
         if let Some(running) = self.trial.running {
             self.end_trial(running);
         }
-        let Some(before) = self.trial.before.take() else { return };
+        let Some(before) = self.trial.before.take() else { return false };
         self.trial.put_back = Some(before.own);
         self.lay_back(before.set);
+        true
+    }
+
+    /// As [`put_screens_back`](Self::put_screens_back), at `now_ns`.
+    pub(super) fn put_screens_back_at(&mut self, now_ns: u64) -> bool {
+        let went = self.put_screens_back();
+        if went {
+            self.trial.went_back_ns = Some(now_ns);
+        }
+        went
+    }
+
+    /// Puts the screens back for the person who pressed the keys for it at
+    /// `now_ns`, who may see nothing on them: as they were before the last
+    /// change, or, with none to undo, as they are built. A monitor takes a
+    /// while to show that they went back, and one who presses again
+    /// meanwhile, or as the time of the trial ends, loses nothing by it.
+    pub(super) fn rescue_screens(&mut self, now_ns: u64) {
+        let went = self.trial.went_back_ns.map(|at| now_ns.saturating_sub(at));
+        if self.put_screens_back_at(now_ns) || went.is_some_and(|ago| ago < SHOWS_WITHIN_NS) {
+            return;
+        }
+        let screens: Vec<_> = self.screens.connected().collect();
+        let set = self.screens_set.without(&screens);
+        if set != self.screens_set {
+            let owned = |(name, monitor): (&str, &str)| (name.to_owned(), monitor.to_owned());
+            self.trial.as_built = Some(screens.into_iter().map(owned).collect());
+            self.lay_back(set);
+        }
     }
 
     /// Has the screens be as `set` was.
@@ -295,6 +334,12 @@ where
         self.trial.put_back.take()
     }
 
+    /// The name and the monitor of each screen that the person's file is to
+    /// set nothing of any more, once.
+    pub fn screens_as_built(&mut self) -> Option<Vec<(String, String)>> {
+        self.trial.as_built.take()
+    }
+
     /// Takes what became of the card `id`, if it is the trial's.
     pub(super) fn trial_told(&mut self, id: Id, told: Told) -> bool {
         let Some(running) = self.trial.running.filter(|running| running.card == id) else {
@@ -305,7 +350,9 @@ where
                 self.end_trial(running);
                 self.trial_settled();
             }
-            Told::Answered(_) => self.put_screens_back(),
+            Told::Answered(_) => {
+                self.put_screens_back();
+            }
             // The time of the trial is what undoes it.
             Told::Shown | Told::Unanswered | Told::Waited | Told::Away => {}
         }
@@ -317,7 +364,7 @@ where
     pub(super) fn count_trial(&mut self, now_ns: u64) -> bool {
         let Some(running) = self.trial.running else { return false };
         if now_ns >= running.until {
-            self.put_screens_back();
+            self.put_screens_back_at(now_ns);
             return true;
         }
         let says = (running.until - now_ns).div_ceil(SECOND_NS);

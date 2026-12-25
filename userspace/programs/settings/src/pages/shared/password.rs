@@ -142,7 +142,7 @@ pub(super) fn set(share: &Path, now: &Secret, new: &Secret) -> Result<Option<Tex
     let last = lines.pop();
     if is_set {
         // Before its last line, that it is set, comes a warning.
-        let warning = lines.pop().map(|line| Text::data(line));
+        let warning = lines.pop().map(Text::data);
         return Ok(warning.map(|warning| t!("shared-password-weak", warning = warning)));
     }
     let why = last.map(|line| line.strip_prefix("share: ").unwrap_or(line));

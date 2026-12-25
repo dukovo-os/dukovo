@@ -224,8 +224,12 @@ fn the_bundles_other_apps_are_named_and_all_are_unpinned_once_they_are_gone() {
     };
     let other = app("org.example.zee/main", "Zee");
     let pins = [APP, "terminal", "org.example.zed/draw", "org.example.zee/main"];
-    let settings =
-        serde_json::json!({"taskbar": {"pinned": pins}, "icons": {"items": [APP, "terminal"]}});
+    let session = serde_json::json!({"startup": [APP, "terminal"], "startup_off": [APP]});
+    let settings = serde_json::json!({
+        "taskbar": {"pinned": pins},
+        "icons": {"items": [APP, "terminal"]},
+        "session": session,
+    });
     let mut stage = Stage::with(&settings.to_string());
     let _asked = bundled(&stage, "ok removed\n");
     stage.apps(vec![app(APP, "Zed"), app("org.example.zed/draw", "Draw"), other.clone()]);
@@ -241,6 +245,8 @@ fn the_bundles_other_apps_are_named_and_all_are_unpinned_once_they_are_gone() {
     assert_eq!(stage.settings()["taskbar"]["pinned"], serde_json::json!(left));
     let icons = serde_json::json!([{"launcher": "terminal"}]);
     assert_eq!(stage.settings()["icons"]["items"], icons, "its icon goes as its pins do");
+    let session = serde_json::json!({"startup": ["terminal"], "startup_off": []});
+    assert_eq!(stage.settings()["session"], session, "and its place among the startup apps");
 }
 
 #[test]

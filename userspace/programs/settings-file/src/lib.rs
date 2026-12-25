@@ -21,6 +21,8 @@
 //!   holds, [`windows`] the keys of windowd.json for a program that shows
 //!   them, and [`region`] how a person writes the time and the date, by
 //!   their country until they choose.
+//! - [`before`] remembers the theme that high contrast replaces and the size
+//!   that "Larger text" off leaves, for whatever turns them back.
 //! - [`keys`] is the one reader of what a person set of the desktop's
 //!   keys, for the window server and for whatever shows a key.
 //! - [`screens`] is where windowd.json's `screens` and `layouts` put the
@@ -34,6 +36,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod before;
 pub mod desktop;
 mod edit;
 mod file;

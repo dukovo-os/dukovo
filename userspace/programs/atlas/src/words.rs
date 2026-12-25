@@ -120,7 +120,7 @@ pub fn came_from(origin: &Origin, since: DateTime, now: DateTime, common: &Commo
 fn size(item: &Item, common: &Common) -> Option<Text> {
     let bytes = item.size()?;
     let said = names::size(bytes, common.units());
-    let is_whole = item.inside.is_none_or(|inside| inside.whole);
+    let is_whole = item.inside.as_ref().is_none_or(|inside| inside.whole);
     Some(if is_whole { said } else { t!("atlas-size-so-far", size = said) })
 }
 

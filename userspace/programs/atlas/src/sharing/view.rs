@@ -31,10 +31,6 @@ const LABEL: f64 = 120.0;
 /// How wide the field for the name is, in points.
 const NAME: f64 = 220.0;
 
-fn label(said: &OnSharing) -> Text {
-    said.words().unwrap_or_else(crate::words::none)
-}
-
 /// One row of a frame.
 fn boxed(row: impl IntoElement<AtlasCommand>) -> Element<AtlasCommand> {
     Inset::of(8.0, 10.0).around(row)

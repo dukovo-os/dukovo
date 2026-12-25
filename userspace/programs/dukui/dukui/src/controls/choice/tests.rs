@@ -570,6 +570,20 @@ fn a_combo_box_reads_with_its_value_and_whether_its_list_shows() {
 }
 
 #[test]
+fn a_combo_box_shows_another_choice_that_it_did_not_make_itself() {
+    let from_the_start = {
+        let mut app = TestApp::showing(Form { zone: "Cairo".to_owned(), ..Form::new(Show::Zone) });
+        app.drawn_twice()
+    };
+    let mut app = showing(Show::Zone);
+    let before = app.drawn_twice();
+    app.run(Prefs::Zone("Cairo".to_owned()));
+    let after = app.drawn_twice();
+    assert!(after != before, "the box still shows the choice before");
+    assert!(after == from_the_start, "the box shows the choice as one that never had another");
+}
+
+#[test]
 fn the_list_shows_eight_choices_with_the_chosen_one_marked_and_lit() {
     let mut app = showing(Show::Zone);
     tab_to_control(&mut app);

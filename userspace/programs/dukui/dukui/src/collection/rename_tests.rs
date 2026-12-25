@@ -141,7 +141,8 @@ impl Component for Tasks {
         let tasks =
             list(Tasks::ids, |tasks: &Tasks, task: &u32| row![text(tasks.titles[task].clone())])
                 .selection(&self.selection, Task::Select)
-                .edit_row(Tasks::title_of, |task, title| Task::SetTitle { task, title });
+                .edit_row(Tasks::title_of, |task, title| Task::SetTitle { task, title })
+                .row_name(Tasks::title_of);
         let tasks = match &self.folded {
             Some(folded) => tasks
                 .sections(Tasks::sections, |_: &Tasks, at: &u8| text(format!("Aisle {at}")))
@@ -561,4 +562,31 @@ fn a_row_that_leaves_the_items_drops_its_draft() {
     app.click(Role::ListItem, "Eggs");
     app.press("F2");
     assert_eq!(app.find(Role::TextField, "Rename").value(), "Eggs");
+}
+
+#[test]
+fn the_row_whose_name_was_typed_is_renamed_however_far_it_is() {
+    // The search among so many goes on as F2 comes, which waits for it: the
+    // row comes into sight and has its field in one frame.
+    for count in [2_000, 200_000] {
+        let mut app = showing_many(count);
+        let name = format!("Item {}", count - 1_001);
+        app.type_text(&name);
+        app.press("F2");
+        assert_eq!(app.find(Role::TextField, "Rename").value(), name);
+        assert!(focus_on(&mut app, Role::TextField, "Rename"), "among {count}");
+    }
+}
+
+#[test]
+fn a_field_keeps_the_keyboard_as_the_rows_before_it_scroll_away() {
+    let mut app = showing_many(200);
+    app.click(Role::ListItem, "Item 6");
+    app.press("F2");
+    app.type_text("Leeks");
+    for step in [60.0, 60.0, 60.0, 2_000.0, -2_000.0, -100.0] {
+        app.scroll(Role::List, "Tasks", Vector::new(0.0, step));
+        assert_eq!(app.find(Role::TextField, "Rename").value(), "Leeks", "{step}");
+        assert!(focus_on(&mut app, Role::TextField, "Rename"), "{step}");
+    }
 }

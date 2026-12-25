@@ -390,3 +390,25 @@ fn the_wheel_scrolls_a_list_that_is_longer_than_the_screen() {
     stage.app.window(2);
     stage.app.expect_none(Role::ListItem, "Page 40, Web");
 }
+
+#[test]
+fn a_clock_that_is_set_back_holds_up_neither_the_previews_nor_the_super_button() {
+    let mut stage = desktop_with(three());
+    stage.app.click(Role::PopupButton, "Super menu");
+    stage.app.settle();
+    assert_eq!(stage.open(), 3, "the menu");
+    stage.key(ShellKeyKind::Menu, 0);
+    stage.app.settle();
+    assert_eq!(stage.open(), 2);
+    let back = "2020-01-01T00:00:00Z".parse().unwrap();
+    stage.app.set_now(back);
+    wait(&mut stage, 200);
+    stage.app.window(0);
+    stage.app.click(Role::PopupButton, "Super menu");
+    stage.app.settle();
+    assert_eq!(stage.open(), 3, "the menu opens again");
+    stage.key(ShellKeyKind::Menu, 0);
+    stage.app.settle();
+    stage.app.window(0);
+    rest_on(&mut stage, WEB);
+}

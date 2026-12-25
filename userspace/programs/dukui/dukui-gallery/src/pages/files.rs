@@ -83,7 +83,12 @@ pub enum FilesCommand {
     Choose(SelectionChange<u32>),
     /// Gives a file another name.
     #[command(internal)]
-    Rename(u32, String),
+    Rename {
+        /// The file's number.
+        file: u32,
+        /// Its new name.
+        name: String,
+    },
     /// Sorts the details.
     #[command(internal)]
     Sort(Sorts<Column>),
@@ -165,7 +170,10 @@ macro_rules! files {
             .selecting(Selecting::new().by_frame().check_boxes(true))
             .row_name(|files: &Files, n: &u32| files.name(*n))
             .row_state(|files: &Files, n: &u32| files.state(*n))
-            .edit_row(|files: &Files, n: &u32| files.name(*n), FilesCommand::Rename)
+            .edit_row(
+                |files: &Files, n: &u32| files.name(*n),
+                |file, name| FilesCommand::Rename { file, name },
+            )
             .on_zoom(FilesCommand::Zoom)
             .inset(Space::Related)
             .accessible_name(t!("files-files"))
@@ -336,8 +344,8 @@ impl Component for Files {
                 self.points = u16::try_from(points).unwrap_or(LARGEST);
             }
             FilesCommand::Choose(change) => self.chosen.apply(change),
-            FilesCommand::Rename(n, name) => {
-                self.names[n as usize] = name;
+            FilesCommand::Rename { file, name } => {
+                self.names[file as usize] = name;
                 self.put_in_order();
             }
             FilesCommand::Sort(sorts) => {

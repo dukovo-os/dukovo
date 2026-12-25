@@ -5,10 +5,9 @@
 //! column is where reading starts, so that the caller swaps the arrows to
 //! the sides in a language read from the right.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dukui::Text;
-use dukui::prelude::DateTime;
 use file_kit::menus::Does;
 
 use super::{Deed, Icon, Id, Surface};
@@ -67,7 +66,7 @@ pub enum Key {
 
 /// The letters typed a moment ago.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Typed(Option<(String, DateTime)>);
+pub struct Typed(Option<(String, Instant)>);
 
 /// The order of the grid: down the first column, then the next.
 fn order(icon: &Icon) -> (f64, f64) {
@@ -143,7 +142,7 @@ impl Surface {
         key: &Key,
         shift: bool,
         icons: &[Icon],
-        now: DateTime,
+        now: Instant,
         words: &dyn Fn(&Text) -> String,
     ) -> Option<Deed> {
         let focused = self.focus.as_ref();
@@ -224,10 +223,11 @@ impl Surface {
         &mut self,
         letters: &str,
         icons: &[Icon],
-        now: DateTime,
+        now: Instant,
         words: &dyn Fn(&Text) -> String,
     ) {
-        let before = self.typed.0.take().filter(|(_, then)| now.since(*then) <= WORD);
+        let before =
+            self.typed.0.take().filter(|(_, then)| now.saturating_duration_since(*then) <= WORD);
         let mut word = before.map_or_else(String::new, |(word, _)| word);
         let fresh = word.is_empty();
         word.extend(letters.chars().flat_map(char::to_lowercase));

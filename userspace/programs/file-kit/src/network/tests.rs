@@ -69,7 +69,7 @@ fn a_change_of_what_is_kept_leaves_the_others_as_they_stand() {
     assert_eq!((after[0].name.as_deref(), after[0].state), (Some("Films"), State::Unreachable));
     assert_eq!(after[1], passing);
     // One that is forgotten is gone, and one that is kept now is there once.
-    assert_eq!(*joined(&[], &known), [passing.clone()]);
+    assert_eq!(*joined(&[], &known), *std::slice::from_ref(&passing));
     let now = joined(&[Place { is_kept: true, ..passing.clone() }], &known);
     assert_eq!((now.len(), now[0].is_kept, now[0].state), (1, true, State::Connected));
 }

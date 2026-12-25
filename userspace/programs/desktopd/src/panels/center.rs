@@ -24,7 +24,7 @@ use super::{EDGE, over, points};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Stroke, Way, arrow, aside, ground, plate, strokes, words};
 use crate::notes::{Notes, NotesCommand};
-use crate::quick::{List, Quick, QuickCommand};
+use crate::quick::{List, Quick, QuickCommand, Switch as Turns, Tile};
 
 /// How wide it is.
 const WIDE: f64 = 344.0;
@@ -39,6 +39,9 @@ const ROOMY: f64 = 620.0;
 
 /// How far the month can be turned from today's, which is a hundred years.
 const MONTHS: i32 = 1200;
+
+/// How often the backlight is read while the center shows its slider.
+const LIT_AGAIN: Duration = Duration::from_millis(500);
 
 /// The center while it is open.
 struct Center {
@@ -67,7 +70,7 @@ pub(super) fn toggle<T: Component>(
 ) {
     let (open, closed) = {
         let notes = notes.get();
-        (notes.center(), notes.just_closed(cx.now()))
+        (notes.center(), notes.just_closed())
     };
     if let Some(window) = open {
         cx.send(notes, NotesCommand::CenterClosed(window));
@@ -176,9 +179,17 @@ impl Center {
         cx.send(&self.notes, NotesCommand::Want(ids));
     }
 
-    /// The first rows, each as the list's own.
+    /// The first rows, each as the list's own, under the word of the
+    /// reminders that passed.
     fn list(&self) -> Element<NoteCommand> {
-        if self.rows.is_empty() {
+        let passed = self.notes.get().passed();
+        let passed = (passed > 0).then(|| {
+            let words = text(t!("reminders-passed", count = passed)).caption();
+            ground(Ground::Card, col![words].padding(8.0).width(Length::Fill))
+                .width(Length::Fill)
+                .key("passed")
+        });
+        if self.rows.is_empty() && passed.is_none() {
             let none = text(t!("no-new")).caption();
             return col![none].padding(16.0).align(Align::Center).width(Length::Fill);
         }
@@ -186,13 +197,15 @@ impl Center {
             let (id, sender) = row.key();
             self.row(row).key(format!("{id} {sender}"))
         });
-        dukui::col(rows.collect::<Vec<_>>()).spacing(4.0).padding(4.0).width(Length::Fill)
+        let lines: Vec<_> = passed.into_iter().chain(rows).collect();
+        dukui::col(lines).spacing(4.0).padding(4.0).width(Length::Fill)
     }
 
     /// "Notifications", on the frame, and the way to be done with all.
     fn head(&self) -> Element<NoteCommand> {
         let title = TextStyle::body().size(14.0).weight(dukui::Weight::Semibold);
-        let clear = (!self.rows.is_empty()).then(|| {
+        let clears = !self.rows.is_empty() || self.notes.get().passed() > 0;
+        let clear = clears.then(|| {
             let small = words(t!("clear-all")).style(TextStyle::body().size(12.0));
             plate(Face::Place, t!("clear-all"), NoteCommand::ClearAll)
                 .holds([row![small].padding(4.0)])
@@ -299,6 +312,25 @@ impl Component for Center {
         }
     }
 
+    fn command_state(&self, command: &NoteCommand) -> CommandState {
+        let quick = self.quick.get();
+        let fixed = match command {
+            NoteCommand::Quick(QuickCommand::Flip(switch, _)) => quick.is_fixed(*switch),
+            NoteCommand::Quick(QuickCommand::On(Tile::Night, _)) => {
+                quick.is_fixed(Turns::NightLight)
+            }
+            NoteCommand::Quick(QuickCommand::On(Tile::Dark, _) | QuickCommand::Dark(_)) => {
+                quick.is_fixed(Turns::Contrast)
+            }
+            NoteCommand::Quick(QuickCommand::Warmth(_)) => quick.warmth_fixed(),
+            _ => false,
+        };
+        if fixed {
+            return CommandState::unavailable(t!("fixed")).managed();
+        }
+        CommandState::available()
+    }
+
     fn start(&self, cx: &mut Cx<Center>) {
         self.want(cx);
     }
@@ -308,6 +340,12 @@ impl Component for Center {
             changes(&self.notes, NoteCommand::Look),
             changes(&self.quick, NoteCommand::Look),
             every(Duration::from_secs(60), NoteCommand::Minute),
+            // The brightness keys change the backlight, which tells nobody.
+            self.quick
+                .get()
+                .brightness()
+                .is_some()
+                .then(|| { every(LIT_AGAIN, |_| NoteCommand::Quick(QuickCommand::Backlight)) }),
         ]
     }
 }

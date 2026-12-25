@@ -482,3 +482,42 @@ fn the_empty_part_of_all_apps_alone_offers_to_add_a_program() {
     });
     assert_eq!(asked, Some(("settings".to_owned(), Some("added-by-you/new".to_owned()))));
 }
+
+#[test]
+fn a_line_that_nothing_is_called_is_offered_to_the_run_box() {
+    let mut stage = opened();
+    stage.app.type_text("qqqq now");
+    stage.app.expect(Role::Label, "Nothing here is called that.");
+    stage.app.find_containing(Role::ListItem, "Run it as a command");
+    stage.app.expect(Role::Button, "Run in a terminal");
+    stage.app.snapshot("super-menu-nothing");
+    stage.app.press("Enter");
+    stage.app.settle();
+    stage.app.window(2);
+    let said = stage.app.find(Role::TextField, "Command").description();
+    assert_eq!(said, "There is no program called qqqq.");
+}
+
+#[test]
+fn the_power_menu_offers_to_update_only_while_a_system_update_waits() {
+    for (told, offered) in [
+        ("Dukovo 1.6.1\norg.example.app 2.0\n", true),
+        ("org.example.app 2.0\n", false),
+        ("Dukovo 1.6.1\ntonight 03:00\n", false),
+    ] {
+        let mut stage = Stage::made(PINNED, |home| {
+            crate::first_time::shown(home).unwrap();
+            std::fs::write(home.join("updates-told"), told).unwrap();
+        });
+        stage.menu();
+        stage.app.right_click(Role::PopupButton, "More ways to leave");
+        if offered {
+            stage.app.click(Role::MenuItem, "Update and restart");
+            stage.app.settle();
+            stage.app.window(2);
+            stage.app.find_containing(Role::Heading, "Update and restart this computer?");
+        } else {
+            stage.app.expect_none(Role::MenuItem, "Update and restart");
+        }
+    }
+}

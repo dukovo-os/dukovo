@@ -344,7 +344,7 @@ impl Connecting {
                 Step::Who { password, .. } | Step::Sealed { passphrase: password, .. },
             ) => *password = typed,
             (OnConnecting::Remember(kept), Step::Who { keep, .. } | Step::Sealed { keep, .. }) => {
-                *keep = kept
+                *keep = kept;
             }
             _ => {}
         }

@@ -32,7 +32,7 @@ use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_usb::plugged;
 use super::desktop_windows::{SCREEN, point};
-use super::session_prompts::{rest_of_line, terminal};
+use super::session_prompts::{next_terminal, rest_of_line};
 use super::session_sign_in::powers_off;
 
 /// The test.
@@ -98,7 +98,7 @@ fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 fn settings(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
-    terminal(vm, alice)?;
+    next_terminal(vm, alice)?;
     vm.type_text("session reader on\n")?;
     vm.expect_ahead("readerd: speaking with ")?;
 
@@ -173,7 +173,7 @@ fn empties_and_ejects(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let told = format!("notifications | grep -q '{STICK} can be pulled out'");
     on_the_disk(vm, "ejected", &told, "true")?;
     vm.monitor("device_del stick1")?;
-    plugged(vm, case, "again")?;
+    plugged(vm, case, "again", STICK)?;
     let there = format!("[ -d /volumes/{STICK} ]");
     on_the_disk(vm, "there", &there, &format!("find /volumes/{STICK} -name old.bin | wc -l"))?;
     match count(vm)? {

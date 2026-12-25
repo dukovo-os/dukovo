@@ -337,7 +337,8 @@ pub(crate) fn shareable(drive: &Drive) -> Result<(&str, Mount), Refused> {
 
 /// Does what `person`, whose session is in front, asks of `drive`, which is
 /// the one that authd found by its name and, for [`Ask::Everyone`], had an
-/// administrator allow it of. authd does [`Ask::Unlock`] itself. `called`
+/// administrator allow it of. authd does [`Ask::Unlock`] and [`Ask::Eject`]
+/// itself. `called`
 /// gives the name of the app that a process is of, if it is one's.
 pub(crate) fn act(
     ask: &Ask,
@@ -364,17 +365,21 @@ pub(crate) fn act(
                 Ok(if *everyone { Some(EVERYONE) } else { is_theirs.then_some(person) })
             })
         }
-        Ask::Eject { .. } => {
-            if !drive.can_be_ejected() {
-                return Err(Refused::NotAllowed);
-            }
-            is_there(drive)?;
-            eject::whole(&drive.device, called).map_err(|why| match why {
-                Unpulled::Busy(users) => Refused::InUse(users),
-                Unpulled::Other(why) => Refused::Failed(why),
-            })
-        }
-        Ask::Unlock { .. } => Err(Refused::NotAllowed),
+        Ask::Eject { .. } | Ask::Unlock { .. } => Err(Refused::NotAllowed),
+    }
+}
+
+/// Whether `drive`, which authd found by its name, is still there and one
+/// that is taken out.
+pub(crate) fn can_leave(drive: &Drive) -> Result<(), Refused> {
+    if drive.can_be_ejected() { is_there(drive) } else { Err(Refused::NotAllowed) }
+}
+
+/// Why it was not ejected.
+pub(crate) fn unpulled(why: Unpulled) -> Refused {
+    match why {
+        Unpulled::Busy { users, .. } => Refused::InUse(users),
+        Unpulled::Other(why) => Refused::Failed(why),
     }
 }
 
