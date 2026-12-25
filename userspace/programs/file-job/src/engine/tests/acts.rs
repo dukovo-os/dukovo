@@ -3,6 +3,7 @@
 
 //! Each act once, where nothing goes wrong.
 
+use acl::{Acl, Tag};
 use file_work::places::Keeper;
 use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
@@ -404,6 +405,34 @@ fn rights_change_inside_too_and_come_back() {
     assert_eq!(left, ["/users/dana/ours/far/link", "/volumes/STICK/x"]);
     let back = undo(&model, came.steps);
     assert_eq!((back.left, rights(&model)), (Vec::new(), before));
+}
+
+#[test]
+fn sharing_a_folder_opens_the_way_to_it_and_one_undo_closes_all() {
+    let lake = "/users/dana/ours";
+    let mut computer = computer(1);
+    deep(&mut computer, lake);
+    let model = Model::new(computer);
+    let modes = |model: &Model| {
+        let mode = |path| model.now().facts_of(path).unwrap().mode;
+        [HOME, lake].map(mode)
+    };
+    let before = modes(&model);
+    let to =
+        |may, inside| Rights { may: vec![(Whom::Person(1001), may)], inside, ..Rights::default() };
+    let each = [(HOME.into(), to(May::Pass, false)), (lake.into(), to(May::Read, true))];
+    let items = [Item::new(lake), Item::new(HOME)];
+    let came = run(&model, &plan(Act::Share(each.into())), &items, Choice::LeaveOut);
+    assert_eq!(came.left, []);
+    let entry = |path| {
+        let lists = model.now().lists_of(path).unwrap();
+        let list = Acl::from_value(&lists.access.unwrap()).unwrap();
+        list.get(Tag::User, 1001).map(|entry| entry.perm)
+    };
+    assert_eq!((entry(HOME), entry(lake)), (Some(1), Some(5)));
+    let back = undo(&model, came.steps);
+    assert_eq!((back.left, modes(&model)), (Vec::new(), before));
+    assert!(model.now().lists_of(HOME).unwrap().access.is_none());
 }
 
 /// Asks for more folders, and then for the end.

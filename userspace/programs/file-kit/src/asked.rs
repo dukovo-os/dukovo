@@ -20,7 +20,7 @@ const BEFORE: &str = "atlas://do/";
 const SEARCH: &str = "atlas://search?";
 
 /// The lines that Atlas does for others.
-const LINES: [Does; 20] = [
+const LINES: [Does; 21] = [
     Does::Open,
     Does::OpenWithOther,
     Does::Preview,
@@ -30,6 +30,7 @@ const LINES: [Does; 20] = [
     Does::LookInside,
     Does::ExtractTo,
     Does::Compress,
+    Does::Share,
     Does::EarlierVersions,
     Does::OpenItsFolder,
     Does::ShowTarget,

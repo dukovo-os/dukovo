@@ -21,7 +21,7 @@ use std::thread;
 use dukui::Commands;
 use dukui::subscription::{self, Subscription};
 use file_work::lines;
-use file_work::network::{Ask, Computer, KEPT, Place, Say, Why};
+use file_work::network::{Ask, Computer, KEPT, Kept, KeptList, Place, Say, Why};
 use file_work::served::Folder;
 use tokio::sync::oneshot;
 
@@ -71,6 +71,15 @@ impl Network {
     /// remote-files runs or not.
     #[must_use]
     pub fn kept<C: Commands>(&self, make: impl Fn(Arc<[Place]>) -> C + 'static) -> Subscription<C> {
+        self.list(move |list| make(list.places.iter().filter_map(Kept::place).collect()))
+    }
+
+    /// The same with all that is written down of each.
+    #[must_use]
+    pub fn list<C: Commands>(
+        &self,
+        make: impl Fn(Arc<KeptList>) -> C + 'static,
+    ) -> Subscription<C> {
         let kept = self.kept.clone();
         subscription::stream(("file-kit.kept-places", kept.clone()), move || {
             let kept = kept.clone();

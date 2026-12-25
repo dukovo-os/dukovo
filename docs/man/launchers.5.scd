@@ -69,7 +69,7 @@ file of the system's. No text may hold a control character.
 	Whether it runs in a terminal window; *false* when left out.
 
 *tasks* = [{ *id*, *name*, *arguments* }, ...]
-	Other ways to start it, at most 8: each with an *id* of its own in
+	Other ways to start it, at most 12: each with an *id* of its own in
 	the launcher, a *name* of at most 40 characters and the *arguments*
 	the program is started with, in place of the launcher's.
 
@@ -129,9 +129,10 @@ what reads the folder names it and says why. At most 64 files of at most
 The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_, the
 manual as _help_, and, unlisted, *nano*(1) as _nano_, which opens text, the
 system's log as _logs_, the network cards as _network_, the disks as _disks_
-and what waits to be updated as _updates_. _atlas_ has the tasks _window_, _home_, _computer_, _trash_,
-_work_, _empty-trash_, and _here_ and _by-size_, which open the folder they
-are started in, the second with the largest first. _help_ has the task
+and what waits to be updated as _updates_. _atlas_ has the tasks _window_,
+_home_, _computer_, _trash_, _work_ and _empty-trash_, and three about the
+folder they are started in: _here_ opens it, _by-size_ with the largest
+first, and _bring-in_ copies the photos from the phone it is on. _help_ has the task
 _desktop_, which opens *desktop*(1) for its keys, _terminal_ has _window_
 and _administrator_, and _updates_ has _restart_, _tonight_ and _apps_,
 which the buttons of the notification of *updated*(8) start as the

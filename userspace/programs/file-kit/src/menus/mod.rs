@@ -210,6 +210,12 @@ does! {
     ExtractTo, "extract-to", None, [];
     /// Packs what is chosen into an archive, after a window asked how.
     Compress, "compress", Some("package-x-generic"), [];
+    /// Shares the folder with people here or on the network.
+    Share, "share", Some("share"), [];
+    /// Shares it with people of this computer.
+    ShareWithPeople, "share-with-people", Some("system-users"), [];
+    /// Shares it with computers on the network.
+    ShareOnNetwork, "share-on-network", Some("network-workgroup"), [];
     /// Shows the file or the folder as it was before.
     EarlierVersions, "previous-versions", Some("clock"), [];
     /// Opens the folder in a new tab.
@@ -497,6 +503,9 @@ fn plain_words(does: &Does) -> Text {
         Does::ExtractHere => t!("file-kit-line-extract-here"),
         Does::ExtractTo => t!("file-kit-line-extract-to"),
         Does::Compress => t!("file-kit-line-compress"),
+        Does::Share => t!("file-kit-line-share-it"),
+        Does::ShareWithPeople => t!("file-kit-line-share-with-people"),
+        Does::ShareOnNetwork => t!("file-kit-line-share-on-network"),
         Does::EarlierVersions => t!("file-kit-line-earlier-versions"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),

@@ -51,7 +51,7 @@ fn atlas(home: &Scratch, at: &str) -> TestApp {
 }
 
 /// Atlas at `at`, for the person whom `common` is of.
-fn atlas_of(common: Common, at: Where) -> TestApp {
+pub(crate) fn atlas_of(common: Common, at: Where) -> TestApp {
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
         .model_with(|| Pictured::new(Shared::of_app()))
@@ -68,7 +68,11 @@ fn title(app: &mut TestApp) -> String {
 }
 
 /// Runs `app` until `is_there`, which takes its own time.
-fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp) -> bool) {
+pub(crate) fn wait_for(
+    app: &mut TestApp,
+    what: &str,
+    mut is_there: impl FnMut(&mut TestApp) -> bool,
+) {
     let begun = Instant::now();
     while !is_there(app) {
         assert!(begun.elapsed() < PATIENCE, "{what}");

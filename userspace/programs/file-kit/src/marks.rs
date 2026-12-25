@@ -31,7 +31,8 @@ pub enum Mark {
     Downloaded,
     /// The person may not change it: a lock.
     Locked,
-    /// Others whom its access list names may use it: people.
+    /// Others may use it, whom its access list names or who are at other
+    /// computers of the network: people.
     Shared,
 }
 
@@ -64,8 +65,9 @@ impl Mark {
 }
 
 /// The marks of a row, the one that matters most first. All but that of a
-/// link are there once the row was on the screen.
-pub fn of(item: &Item) -> impl Iterator<Item = Mark> + use<> {
+/// link are there once the row was on the screen. `is_served` says whether it
+/// is shared on the network, which nothing about the row itself says.
+pub fn of(item: &Item, is_served: bool) -> impl Iterator<Item = Mark> + use<> {
     let link = (item.what == What::Link).then_some(Mark::Link);
     let broken = (item.kind == Kind::BrokenLink).then_some(Mark::Broken);
     let others = item.access().map(|access| {
@@ -75,7 +77,7 @@ pub fn of(item: &Item) -> impl Iterator<Item = Mark> + use<> {
             access.downloaded.then_some(Mark::Downloaded),
             // What cannot be opened needs no lock beside it.
             (may.open && !may.change).then_some(Mark::Locked),
-            access.shared.then_some(Mark::Shared),
+            (access.shared || is_served).then_some(Mark::Shared),
         ]
     });
     link.into_iter().chain(broken).chain(others.into_iter().flatten().flatten()).take(MOST)
@@ -90,7 +92,7 @@ mod tests {
     fn marks(what: What, access: Option<Access>) -> Vec<Mark> {
         let mut facts = facts(0, 0);
         facts.access = access;
-        of(&item("a", what).with_facts(facts)).collect()
+        of(&item("a", what).with_facts(facts), false).collect()
     }
 
     #[test]
@@ -103,6 +105,10 @@ mod tests {
         assert_eq!(marks(What::File, Some(locked)), [Mark::Locked, Mark::Shared]);
         let own = Access { may: may(true, true), ..Access::default() };
         assert_eq!(marks(What::Folder, Some(own)), []);
+        let mut facts = facts(0, 0);
+        facts.access = Some(own);
+        let served = item("a", What::Folder).with_facts(facts);
+        assert_eq!(of(&served, true).collect::<Vec<_>>(), [Mark::Shared]);
         assert_eq!(marks(What::Folder, None), [], "it was not on the screen yet");
         assert_eq!(marks(What::Link, None), [Mark::Link]);
     }

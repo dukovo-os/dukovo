@@ -88,7 +88,12 @@ impl Scratch {
     /// the same folder.
     pub(crate) fn household(&self) -> household::Files {
         let at = |name: &str| self.folder.join(".others").join(name);
-        household::Files { passwd: at("passwd"), group: at("group"), shared: at("shared.json") }
+        household::Files {
+            passwd: at("passwd"),
+            group: at("group"),
+            shared: at("shared.json"),
+            served: at("shares.toml"),
+        }
     }
 }
 

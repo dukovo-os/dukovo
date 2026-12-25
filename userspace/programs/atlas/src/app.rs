@@ -6,9 +6,10 @@
 //!
 //! A folder on the command line opens there, and a file in its folder,
 //! chosen. What is no folder has a link, with a window of its own: Home, This
-//! computer, the Trash, the Trash with the question whether to empty it, and
-//! the work under way (`atlas://home`, `atlas://computer`, `atlas://trash`,
-//! `atlas://empty-trash`, `atlas://work`). With `atlas://by-size` the folders
+//! computer, the Trash, the Trash with the question whether to empty it, the
+//! work under way, and the sheet that connects to another computer
+//! (`atlas://home`, `atlas://computer`, `atlas://trash`,
+//! `atlas://empty-trash`, `atlas://work`, `atlas://connect`). With `atlas://by-size` the folders
 //! named beside it open with the largest first, and with `atlas://bring-in`
 //! the photos of the phones they are on are brought in.
 //!
@@ -170,6 +171,11 @@ impl Atlas {
         if name == "empty-trash" {
             let question = Some(Question::Empty { drive: None, there: None });
             return Some(Atlas { question, ..at(Where::Trash) });
+        }
+        if name == "connect" {
+            let mut atlas = at(Where::Network);
+            atlas.connect();
+            return Some(atlas);
         }
         let common = Shared::<Common>::of_app();
         let common = common.get();

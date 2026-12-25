@@ -51,6 +51,7 @@ use crate::asking::{self, Asked, Asking, At};
 use crate::network::Others;
 use crate::pane::Pane;
 use crate::plugged::{self, Plugged};
+use crate::sharing::Ways;
 
 /// What the windows share.
 pub struct Common {
@@ -78,6 +79,8 @@ pub struct Common {
     household: Arc<Household>,
     /// The name of this computer.
     computer: String,
+    /// What shares folders with other computers.
+    ways: Ways,
     jobs: Jobs,
     back: Back,
     templates: Vec<Template>,
@@ -220,6 +223,7 @@ impl Common {
             others: Others::new(Network::of(uid, places.home(), &computer)),
             household_files: household::Files::of(uid),
             household: Arc::default(),
+            ways: Ways::of(uid, &computer),
             computer,
             language: Language::of_person(),
             places,
@@ -264,6 +268,12 @@ impl Common {
     #[cfg(test)]
     pub(crate) fn with_household(self, files: household::Files) -> Common {
         Common { household_files: files, ..self }
+    }
+
+    /// The same with other ways to share folders.
+    #[cfg(test)]
+    pub(crate) fn with_ways(self, ways: Ways) -> Common {
+        Common { ways, ..self }
     }
 
     /// The same with a bundled that answers at `socket`.
@@ -390,6 +400,12 @@ impl Common {
     #[must_use]
     pub fn household(&self) -> &Household {
         &self.household
+    }
+
+    /// What shares folders with other computers.
+    #[must_use]
+    pub fn ways(&self) -> &Ways {
+        &self.ways
     }
 
     /// Whether the person may connect to other computers.

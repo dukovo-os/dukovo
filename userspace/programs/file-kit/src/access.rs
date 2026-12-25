@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Who may use what the window is about, as its rows say it: the owner, the
+//! Who may use files and folders, as a list of them says it: the owner, the
 //! people and groups of the access list, the file's own group and everyone
 //! else, each with what they may do, and the nine bits of the detailed
-//! rights. It only reads what [`facts`](super::facts) found on the disk; the
-//! changes it leads to are docd's.
+//! rights. It only reads the disk; the changes it leads to are docd's.
+
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use acl::{Acl, NO_ID, Tag};
-use file_work::plan::{May, Rights, Whom};
+use file_work::plan::{May, Moment, Rights, Seen, Whom};
 
 /// The permission bit that lets somebody read, and look into a folder.
 const READ: u8 = 4;
@@ -33,6 +36,21 @@ pub struct Owned {
 }
 
 impl Owned {
+    /// The rights of what is at `path`, of which `meta` was read, and not of
+    /// what a link there leads to.
+    #[must_use]
+    pub fn read(path: &Path, meta: &Metadata) -> Owned {
+        Owned {
+            uid: meta.uid(),
+            gid: meta.gid(),
+            mode: meta.mode() & 0o7777,
+            // A link has no list, and a drive that keeps none has its mode.
+            acl: acl::access_list(path, meta.mode(), true)
+                .unwrap_or_else(|_| Acl::from_mode(meta.mode())),
+            folder: meta.is_dir(),
+        }
+    }
+
     /// What the entry of `whom` gives them, after the mask: read 4, write 2,
     /// run 1. Somebody without an entry has what everyone else has.
     fn perm(&self, whom: Whom) -> u8 {
@@ -57,18 +75,45 @@ impl Owned {
     /// What the person with the number `uid`, who is in `groups`, may do.
     #[must_use]
     pub fn may(&self, uid: u32, groups: &[u32]) -> May {
+        self.level(self.perm_of(uid, groups))
+    }
+
+    /// Whether that person comes through the folder to what is in it.
+    #[must_use]
+    pub fn lets_through(&self, uid: u32, groups: &[u32]) -> bool {
+        self.perm_of(uid, groups) & RUN != 0
+    }
+
+    /// What `whom` may do by an entry of their own in the access list, if
+    /// there is one.
+    #[must_use]
+    pub fn named(&self, whom: Whom) -> Option<May> {
+        let (tag, id) = entry_of(whom)?;
+        self.acl.get(tag, id).map(|_| self.level(self.perm(whom)))
+    }
+
+    /// Has the access list no longer name `whom`, but for what that does to
+    /// others.
+    pub fn forget(&mut self, whom: Whom) {
+        if let Some((tag, id)) = entry_of(whom) {
+            self.acl.remove(tag, id);
+        }
+    }
+
+    /// The rights of that person: read 4, write 2, run 1.
+    fn perm_of(&self, uid: u32, groups: &[u32]) -> u8 {
         if uid == self.uid {
-            return self.level(self.perm(Whom::Owner));
+            return self.perm(Whom::Owner);
         }
         let named = |tag, id| self.acl.get(tag, id).is_some();
         if named(Tag::User, uid) {
-            return self.level(self.perm(Whom::Person(uid)));
+            return self.perm(Whom::Person(uid));
         }
         let own = groups.contains(&self.gid).then(|| self.perm(Whom::Group));
         let of_list = groups.iter().filter(|&&gid| named(Tag::Group, gid));
         let of_list = of_list.map(|&gid| self.perm(Whom::People(gid)));
         let by_groups = own.into_iter().chain(of_list).reduce(|all, one| all | one);
-        self.level(by_groups.unwrap_or_else(|| self.perm(Whom::Others)))
+        by_groups.unwrap_or_else(|| self.perm(Whom::Others))
     }
 
     /// What the permission bits `perm` let somebody do with it.
@@ -82,6 +127,30 @@ impl Owned {
         } else {
             May::Nothing
         }
+    }
+}
+
+/// What tells the file or folder that `meta` was read of from another one
+/// with its name, for docd.
+#[must_use]
+pub fn seen(meta: &Metadata) -> Seen {
+    let moment = |seconds, nanoseconds| Moment(seconds, u32::try_from(nanoseconds).unwrap_or(0));
+    Seen {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        folder: meta.is_dir(),
+        size: if meta.is_file() { meta.len() } else { 0 },
+        modified: moment(meta.mtime(), meta.mtime_nsec()),
+        changed: moment(meta.ctime(), meta.ctime_nsec()),
+    }
+}
+
+/// Where an access list has an entry of its own for `whom`, if it can.
+fn entry_of(whom: Whom) -> Option<(Tag, u32)> {
+    match whom {
+        Whom::Person(uid) => Some((Tag::User, uid)),
+        Whom::People(gid) => Some((Tag::Group, gid)),
+        Whom::Owner | Whom::Group | Whom::Others => None,
     }
 }
 
@@ -245,7 +314,11 @@ mod tests {
         for uid in [1001, 1002] {
             assert_eq!(file.may(uid, &[]), May::Nothing);
             assert_eq!(folder.may(uid, &[]), May::Pass);
+            assert!(folder.lets_through(uid, &[]));
         }
+        assert_eq!(folder.named(Whom::Person(1001)), Some(May::Pass));
+        assert_eq!(folder.named(Whom::Person(1002)), None);
+        assert!(!owned(0o640, &[]).lets_through(1002, &[1000]));
     }
 
     #[test]

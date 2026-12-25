@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Which folders of the person's name other people in their access lists,
-//! for those people to find ([`file_work::shared`]).
+//! Which folders of the person's name other people or their groups in their
+//! access lists, for those people to find ([`file_work::shared`]).
 //!
 //! authd(8) keeps the list and docd says what goes in it: after each job
 //! that gave rights, or moved or took away a folder that is in it, and once
@@ -14,9 +14,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
-use acl::Tag;
+use accounts::{Group, User};
+use acl::{Acl, Tag};
 use file_work::allow::Asked;
 use file_work::is_in;
+use file_work::places::EVERYONE;
 use file_work::plan::{Act, Step};
 use file_work::shared::{self, List, News, PEOPLE_MAX};
 
@@ -27,8 +29,9 @@ use crate::report::report;
 const READ: u8 = 4;
 /// Where the drives are that can be pulled out, each in a folder there.
 const DRIVES: &str = "/volumes";
-/// What is on other machines, and nobody here is named in.
-const ELSEWHERE: [&str; 2] = ["/network", "/phones"];
+/// What is on other machines, and nobody here is named in, and the folder
+/// For everyone, which everyone finds by itself.
+const ELSEWHERE: [&str; 3] = ["/network", "/phones", EVERYONE];
 
 /// What jobs did that can have changed which folders are shared.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -102,15 +105,58 @@ fn moved(path: &str, from: &str, to: &str) -> Option<String> {
 /// What a folder says of whom it is shared with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Look {
-    /// The numbers of the people its access list names, in order. Nobody, if
-    /// it is not there or not the person's own.
+    /// The numbers of the people that its access list names, by themselves or
+    /// by their group, in order. Nobody, if it is not there or not the
+    /// person's own.
     With(Vec<u32>),
     /// It cannot be asked now.
     Unknown,
 }
 
-/// Looks at the folder at `path`, for its owner `me`.
-fn look(path: &str, me: u32) -> Look {
+/// The accounts here, for who is in a group.
+#[derive(Debug, Default)]
+struct People {
+    users: Vec<User>,
+    groups: Vec<Group>,
+}
+
+impl People {
+    fn read() -> People {
+        let text = |path| fs::read_to_string(path).unwrap_or_default();
+        let (users, groups) = (text(accounts::PASSWD), text(accounts::GROUP));
+        People {
+            users: users.lines().filter_map(User::parse).collect(),
+            groups: groups.lines().filter_map(Group::parse).collect(),
+        }
+    }
+
+    /// Those that `list`, of a folder of `me`, lets look into it by an entry
+    /// for them or for a group they are in.
+    fn named_in(&self, list: &Acl, me: u32) -> Vec<u32> {
+        let mask = list.mask().unwrap_or(7);
+        let entry = |tag, id| list.get(tag, id).map(|entry| entry.perm & mask & READ != 0);
+        let by_group = |user: &User| {
+            let mut groups = self.groups.iter();
+            groups.any(|group| {
+                let is_in = group.gid == user.gid || accounts::is_member(user, group);
+                is_in && entry(Tag::Group, group.gid) == Some(true)
+            })
+        };
+        let people = self.users.iter().filter(|user| user.is_person() && user.uid != me);
+        // Their own entry counts, whatever their groups may do.
+        let named = people.filter(|&user| {
+            let own = entry(Tag::User, user.uid);
+            own.unwrap_or_else(|| by_group(user))
+        });
+        let mut named: Vec<u32> = named.map(|user| user.uid).collect();
+        named.sort_unstable();
+        named.truncate(PEOPLE_MAX);
+        named
+    }
+}
+
+/// Looks at the folder at `path`, for its owner `me`, who is one of `people`.
+fn look(path: &str, me: u32, people: &People) -> Look {
     let nobody = Look::With(Vec::new());
     if ELSEWHERE.iter().any(|elsewhere| is_in(path, elsewhere)) {
         return nobody;
@@ -126,10 +172,7 @@ fn look(path: &str, me: u32) -> Look {
     let Ok(list) = acl::access_list(Path::new(path), facts.mode(), true) else {
         return Look::Unknown;
     };
-    let mask = list.mask().unwrap_or(7);
-    let may_look = list.entries.iter().filter(|entry| entry.perm & mask & READ != 0);
-    let people = may_look.filter(|entry| entry.tag == Tag::User && entry.id != me);
-    Look::With(people.map(|entry| entry.id).take(PEOPLE_MAX).collect())
+    Look::With(people.named_in(&list, me))
 }
 
 /// Whether `path` is on a drive that is not plugged in now.
@@ -205,7 +248,8 @@ fn say_of(authd: &Authd, me: u32, touched: &Touched) -> io::Result<()> {
         Err(why) if why.kind() == io::ErrorKind::NotFound => List::default(),
         bytes => List::parse(&bytes?).map_err(io::Error::other)?,
     };
-    for news in news(&list, touched, |path| look(path, me)) {
+    let people = People::read();
+    for news in news(&list, touched, |path| look(path, me, &people)) {
         authd.connect()?.say(&Asked::Shared(news))?;
     }
     Ok(())
@@ -215,6 +259,7 @@ fn say_of(authd: &Authd, me: u32, touched: &Touched) -> io::Result<()> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use acl::{Entry, NO_ID};
     use file_work::plan::{Moment, Seen};
     use file_work::shared::{Mine, Theirs};
 
@@ -319,10 +364,36 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let path = folder.to_str().unwrap();
         let me = fs::metadata(&folder).unwrap().uid();
+        let look = |path: &str, me| look(path, me, &People::default());
         assert_eq!(look(path, me), Look::With(Vec::new()));
         assert_eq!(look(path, me + 1), Look::With(Vec::new()), "it is somebody else's");
         assert_eq!(look(&format!("{path}/gone"), me), Look::With(Vec::new()));
         assert_eq!(look("/volumes/NOT-THERE/lake", me), Look::Unknown);
         fs::remove_dir(&folder).unwrap();
+    }
+
+    #[test]
+    fn who_is_named_by_a_group_finds_it_too() {
+        let user = |name: &str, uid: u32| format!("{name}:x:{uid}:{uid}::/users/{name}:/s");
+        let users = [("smbd", 100), ("dana", 1000), ("erin", ERIN), ("finn", FINN), ("gus", 1003)];
+        let people = People {
+            users: users.iter().filter_map(|(name, uid)| User::parse(&user(name, *uid))).collect(),
+            groups: ["family:x:50:dana,erin,finn,smbd", "work:x:51:gus"]
+                .iter()
+                .filter_map(|line| Group::parse(line))
+                .collect(),
+        };
+        let mut list = Acl::from_mode(0o700);
+        let mut set = |tag, id, perm| list.set(Entry { tag, id, perm });
+        set(Tag::Mask, NO_ID, 7);
+        set(Tag::Group, 50, 5);
+        set(Tag::Group, 51, 1);
+        assert_eq!(people.named_in(&list, 1000), [ERIN, FINN], "gus only comes through");
+        let mut set = |tag, id, perm| list.set(Entry { tag, id, perm });
+        set(Tag::User, FINN, 0);
+        set(Tag::User, 1003, 7);
+        assert_eq!(people.named_in(&list, 1000), [ERIN, 1003], "finn is kept out by name");
+        list.set(Entry { tag: Tag::Mask, id: NO_ID, perm: 0 });
+        assert!(people.named_in(&list, 1000).is_empty());
     }
 }

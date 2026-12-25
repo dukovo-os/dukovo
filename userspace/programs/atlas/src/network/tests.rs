@@ -116,6 +116,7 @@ impl Stage {
             address: place.address.clone(),
             at: None,
             is_guest: false,
+            has_password: Some(true),
             name: place.name.clone(),
         });
         let list = KeptList { places: kept.collect() };
@@ -170,7 +171,7 @@ impl Stage {
 /// The place that `typed` leads to, kept, as it stands with `state`.
 pub(crate) fn place(typed: &str, state: State) -> Place {
     let Typed::Folder(address) = Typed::read(typed) else { panic!("{typed}") };
-    let kept = Kept { address, at: None, is_guest: false, name: None };
+    let kept = Kept { address, at: None, is_guest: false, has_password: Some(true), name: None };
     let is_there = state == State::Connected;
     Place {
         state,

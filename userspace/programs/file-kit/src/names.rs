@@ -266,15 +266,16 @@ pub fn next_day(now: DateTime) -> DateTime {
 
 /// A row as a screen reader says it: "budget.ods, Spreadsheet, 48 KB,
 /// changed yesterday, 9:14 PM", and what is special about it. Where it stands
-/// in the list and whether it is chosen, the list says.
+/// in the list and whether it is chosen, the list says. `is_served` says
+/// whether it is shared on the network.
 #[must_use]
-pub fn read_out(item: &Item, now: DateTime, units: Units) -> Text {
+pub fn read_out(item: &Item, is_served: bool, now: DateTime, units: Units) -> Text {
     let mut parts = vec![item.kind.words()];
     parts.extend(item.size().map(|bytes| size(bytes, units)));
     if let Some(facts) = &item.facts {
         parts.push(t!("file-kit-read-changed", when = when(instant(facts.modified), now)));
     }
-    parts.extend(crate::marks::of(item).map(crate::marks::Mark::words));
+    parts.extend(crate::marks::of(item, is_served).map(crate::marks::Mark::words));
     joined(Text::from(shown(&item.name).into_owned()), parts)
 }
 
@@ -385,7 +386,7 @@ mod tests {
         let may = May { open: true, change: false };
         facts.access = Some(Access { may, ..Access::default() });
         let row = item("budget.ods", What::File).with_facts(facts);
-        let words = said(&read_out(&row, at, Units::Thousand));
+        let words = said(&read_out(&row, false, at, Units::Thousand));
         assert!(words.starts_with("budget.ods, "), "{words}");
         assert!(words.contains(", 48 KB, changed Today, 12:00"), "{words}");
         assert!(words.ends_with("You may not change it"), "{words}");

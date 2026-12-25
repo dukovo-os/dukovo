@@ -173,7 +173,11 @@ impl Desktop {
                 // As in Atlas: the mark that matters most at the start.
                 let mark = Length::Fixed((side / 3.0).clamp(9.0, 32.0));
                 let corners = [Anchor::BottomStart, Anchor::BottomEnd];
-                marks::of(item).zip(corners).fold(set(kinds::icon(item)), |picture, (its, at)| {
+                let folder = self.folder.as_ref().and_then(Folder::path);
+                let served =
+                    folder.is_some_and(|folder| files.household().serves(|| item.path(folder)));
+                let marks = marks::of(item, served).zip(corners);
+                marks.fold(set(kinds::icon(item)), |picture, (its, at)| {
                     let its = icon::icon(its.icon(), its.words()).width(mark).height(mark);
                     picture.overlay(its, at)
                 })

@@ -189,7 +189,7 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
         Act::Rights(_) => format!("Change who may use {what}?"),
         Act::Look => format!("Look into {what} as administrator?"),
         // No thing has one of these: they are the plan's own, or refused.
-        Act::Empty | Act::Undo | Act::Pack(_) | Act::Unpack(_) => {
+        Act::Empty | Act::Undo | Act::Pack(_) | Act::Unpack(_) | Act::Share(_) => {
             format!("Undo what was done with {what}?")
         }
     }

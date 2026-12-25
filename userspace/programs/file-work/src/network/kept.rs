@@ -24,6 +24,11 @@ pub struct Kept {
     /// Whether it is signed in to as nobody in particular.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_guest: bool,
+    /// Whether its password is in the person's keyring, and does not have to
+    /// be typed at each sign-in. None for one that takes no password: it is
+    /// NFS's, is come to as a guest, or knows the person by an SSH key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_password: Option<bool>,
     /// The name the person gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

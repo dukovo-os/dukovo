@@ -87,7 +87,12 @@ impl Around<'_> {
 
     /// The row of pictures of a file's menu.
     fn row(&self) -> Vec<Line> {
-        [Does::Cut, Does::Copy, Does::Rename, Does::Trash].map(|does| self.line(does)).into()
+        let shares = matches!(self.chosen, [item] if item.is_folder());
+        let does = [Does::Cut, Does::Copy, Does::Rename]
+            .into_iter()
+            .chain(shares.then_some(Does::Share))
+            .chain([Does::Trash]);
+        does.map(|does| self.line(does)).collect()
     }
 
     /// The menu of the one file, folder, link, app or program chosen.
@@ -723,7 +728,7 @@ impl Around<'_> {
             id: "share",
             words: t!("file-kit-line-share"),
             icon: Some("share"),
-            parts: self.parts([Does::CopyPath]),
+            parts: self.parts([Does::ShareWithPeople, Does::ShareOnNetwork, Does::CopyPath]),
         }
     }
 

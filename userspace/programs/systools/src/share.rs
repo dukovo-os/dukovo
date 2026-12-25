@@ -26,6 +26,7 @@
 
 mod serving;
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -236,6 +237,9 @@ fn described(args: &mut Args, subcommand: &str) -> Result<Share, Fail> {
             other => return Err(args.unknown(&other)),
         }
     }
+    // One that was named can be a network that the computer is on.
+    let mut known = HashSet::new();
+    nfs.retain(|network: &String| known.insert(network.clone()));
     let [name, folder] = <[String; 2]>::try_from(operands).map_err(|_| {
         usage(format!(
             "share {subcommand} takes a name and a folder: share {subcommand} NAME FOLDER"

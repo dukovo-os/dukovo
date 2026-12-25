@@ -73,13 +73,11 @@ pub(super) fn line() -> Element<PropertiesCommand> {
 }
 
 /// `rows` in one frame, with a line between them.
-pub(super) fn framed(
-    rows: impl IntoIterator<Item = Element<PropertiesCommand>>,
-) -> Element<PropertiesCommand> {
+pub(crate) fn framed<C: Commands>(rows: impl IntoIterator<Item = Element<C>>) -> Element<C> {
     let mut all = Vec::new();
     for (at, row) in rows.into_iter().enumerate() {
         if at > 0 {
-            all.push(<Line as Widget<PropertiesCommand>>::element_with(0, []));
+            all.push(<Line as Widget<C>>::element_with(0, []).key(("line", at)));
         }
         all.push(row);
     }
@@ -87,8 +85,8 @@ pub(super) fn framed(
 }
 
 /// `list` in the same frame.
-pub(super) fn boxed(list: Element<PropertiesCommand>) -> Element<PropertiesCommand> {
-    <Frame as Widget<PropertiesCommand>>::element_with((), [list])
+pub(super) fn boxed<C: Commands>(list: Element<C>) -> Element<C> {
+    <Frame as Widget<C>>::element_with((), [list])
 }
 
 /// A thin line across its room, with so many points above it and under it.

@@ -47,7 +47,7 @@ pub struct Access {
     /// What the person may do with it.
     pub may: May,
     /// Whether an access list lets others at it whom its rights do not
-    /// name.
+    /// name. One who may only come through a folder is not one of them.
     pub shared: bool,
     /// Whether it came from elsewhere and is a program or a script, about
     /// which somebody is asked before it first runs (ADR 1228).

@@ -78,6 +78,9 @@ impl Atlas {
             Does::ExtractHere => self.unpack(&self.chosen_paths(), None, cx),
             Does::ExtractTo => Atlas::ask_where_to_unpack(self.chosen_paths(), cx),
             Does::Compress => self.compress(cx),
+            does @ (Does::Share | Does::ShareWithPeople | Does::ShareOnNetwork) => {
+                self.share(&does, cx);
+            }
             Does::Preview => self.preview(cx),
             Does::Wallpaper => self.set_wallpaper(cx),
             Does::LookInside => self.look_inside(cx),

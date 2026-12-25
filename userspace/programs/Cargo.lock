@@ -2451,6 +2451,7 @@ dependencies = [
  "icu_properties",
  "launchers",
  "libc",
+ "manifest",
  "serde",
  "serde_json",
  "settings-file",
@@ -6928,6 +6929,7 @@ name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "acl",
  "desktop-keys",
  "dukui",
  "file-kit",
@@ -6940,6 +6942,7 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "manifest",
  "notifications",
  "nukesh",
  "serde_json",

@@ -12,6 +12,7 @@ use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
 use file_work::phones::{self, Phone};
 use file_work::plan::{Act, Moment};
+use file_work::shared::Off;
 use finding::order::{Rank, Why};
 use settings_file::desktop::Hidden;
 use settings_file::files::Look;
@@ -177,8 +178,40 @@ fn a_file_and_a_folder_have_the_lines_that_make_sense_for_them() {
     assert!(has(&of_several, &Does::NewFolderWithThese));
     assert_eq!(said(&line(&of_file, &Does::Rename).words), "Rename");
     assert_eq!(said(&line(&of_several, &Does::Rename).words), "Rename 2 items…");
-    let row: Vec<_> = of_file.row.iter().map(|line| line.does.clone()).collect();
-    assert_eq!(row, [Does::Cut, Does::Copy, Does::Rename, Does::Trash]);
+    let row = |menu: &Menu| menu.row.iter().map(|line| line.does.clone()).collect::<Vec<_>>();
+    assert_eq!(row(&of_file), [Does::Cut, Does::Copy, Does::Rename, Does::Trash]);
+    assert_eq!(row(&of_folder), [Does::Cut, Does::Copy, Does::Rename, Does::Share, Does::Trash]);
+}
+
+#[test]
+fn a_folder_is_shared_unless_it_is_of_the_system_or_from_elsewhere() {
+    let refused =
+        |window: &Window, does: Does| window.around().line(does).refusal.map(|why| said(&why));
+    let shares = [Does::Share, Does::ShareWithPeople, Does::ShareOnNetwork];
+    for does in shares {
+        let shown = Window::in_folder("/users/dana/work", []);
+        assert_eq!(refused(&shown, does.clone()), None, "the folder that is shown");
+        let chosen = Window::in_folder("/users/dana", [folder("work")]);
+        assert_eq!(refused(&chosen, does.clone()), None);
+        let file = Window::in_folder("/users/dana", [file("a.txt")]);
+        assert_eq!(refused(&file, does.clone()).unwrap(), "Choose one folder to share");
+        let two = Window::in_folder("/users/dana", [folder("a"), folder("b")]);
+        assert!(refused(&two, does.clone()).is_some());
+        for elsewhere in ["/network/nas/media", "/phones/pixel", "/system/settings"] {
+            let shown = Window::in_folder(elsewhere, []);
+            assert!(refused(&shown, does.clone()).is_some(), "{elsewhere}");
+        }
+        assert!(refused(&Window::at(Where::Trash, [folder("a")]), does).is_some());
+    }
+    let off = [Off::Sharing];
+    let window = Window::in_folder("/users/dana", [folder("work")]);
+    let managed = Around { off: &off, ..window.around() };
+    assert!(managed.line(Does::ShareWithPeople).refusal.is_some());
+    assert_eq!(
+        managed.line(Does::ShareOnNetwork).refusal,
+        None,
+        "the network asks an administrator"
+    );
 }
 
 #[test]

@@ -59,6 +59,9 @@ file-kit-line-wallpaper = Set as wallpaper
 file-kit-line-extract-here = Extract here
 file-kit-line-extract-to = Extract to…
 file-kit-line-compress = Compress…
+file-kit-line-share-it = Share…
+file-kit-line-share-with-people = With people of this computer…
+file-kit-line-share-on-network = With computers on the network…
 file-kit-line-earlier-versions = Previous versions
 file-kit-line-open-its-folder = Open its folder
 file-kit-line-take-off-list = Take out of this list
@@ -203,6 +206,8 @@ file-kit-cannot-paste = Nothing was cut or copied
 file-kit-cannot-paste-link = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
 file-kit-cannot-with-several = Choose one file alone
+file-kit-cannot-share = Choose one folder to share
+file-kit-cannot-share-elsewhere = This is on another computer, or on a phone
 file-kit-cannot-in-several-folders = These are in several folders. Choose those of one
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
@@ -442,6 +447,7 @@ file-kit-doing-rights = { $count ->
     [1] Changing who may use { $name }
    *[other] Changing who may use { $count } items
 }
+file-kit-doing-share = Sharing { $name }
 file-kit-doing-pack = { $count ->
     [1] Compressing { $name } into { $to }
    *[other] Compressing { $count } items into { $to }
@@ -494,6 +500,7 @@ file-kit-act-rights = { $count ->
     [1] changing who may use { $name }
    *[other] changing who may use { $count } items
 }
+file-kit-act-share = sharing { $name }
 file-kit-act-pack = { $count ->
     [1] compressing { $name }
    *[other] compressing { $count } items
@@ -548,6 +555,7 @@ file-kit-done-rights = { $count ->
     [1] Who may use { $name } was changed
    *[other] Who may use { $count } items was changed
 }
+file-kit-done-share = Who { $name } is shared with was changed
 file-kit-done-pack = { $count ->
     [1] { $name } compressed into { $to }
    *[other] { $count } items compressed into { $to }

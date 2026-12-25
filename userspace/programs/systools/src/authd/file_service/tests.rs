@@ -471,6 +471,26 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
 }
 
 #[test]
+fn an_administrator_is_asked_about_one_change_of_a_share() {
+    let to =
+        |may, inside| Rights { may: vec![(Whom::Person(1001), may)], inside, ..Rights::default() };
+    let lake = format!("{HOME}/lake");
+    let each = [(HOME.into(), to(May::Pass, false)), (lake.clone(), to(May::Read, true))];
+    let share = |items: &[&str]| {
+        asked(Act::Share(each.clone().into()), items.iter().copied().map(Item::new).collect())
+    };
+    let (one, two) = (format!("{lake}/a"), format!("{lake}/far/b"));
+    let mut inside = share(&[&one, &two]);
+    assert_eq!(check::is_fit(&inside, &ana()), Ok(()));
+    // The prompt says what these get, as for any change of rights.
+    let things = check::fill(&System, &mut inside, &ana(), soon());
+    assert!(things.iter().all(|thing| *thing.act == Act::Rights(to(May::Read, true))));
+    for other in [share(&[&one, HOME]), share(&["/users/ben"])] {
+        assert!(matches!(check::is_fit(&other, &ana()), Err(Refused::Unclear(_))), "{other:?}");
+    }
+}
+
+#[test]
 fn nobody_gets_the_systems_places_or_an_apps_touched() {
     let kept = |asked: Asked| match check::is_fit(&asked, &ana()) {
         Err(Refused::Kept { path, keeper }) => (path, keeper),

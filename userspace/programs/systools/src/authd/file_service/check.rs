@@ -126,6 +126,17 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     }
     match &plan.act {
         Act::Rights(rights) => are_rights(rights)?,
+        // It is what somebody else owns in a shared folder that an
+        // administrator is asked about, and all of that gets the same.
+        Act::Share(_) => {
+            let rights = |item: &Item| plan.act.rights(&item.path);
+            let first = items.first().and_then(rights);
+            let first = first.ok_or_else(|| unclear("it shares a folder with nobody"))?;
+            if items.iter().any(|item| rights(item) != Some(first)) {
+                return Err(unclear("it gives each item other rights"));
+            }
+            are_rights(first)?;
+        }
         Act::Point(to) => leads(to)?,
         _ => {}
     }
@@ -167,6 +178,7 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
         Act::Trash
         | Act::Delete
         | Act::Rights(_)
+        | Act::Share(_)
         | Act::Point(_)
         | Act::Look
         | Act::Empty
@@ -309,7 +321,10 @@ pub(super) fn fill<F: Files>(
 ) -> Vec<Thing> {
     asked.plan.person = plan::Person { uid: person.uid, home: person.home.clone() };
     asked.plan.as_of = Some(as_of);
-    let act = Rc::new(asked.plan.act.clone());
+    let act = asked.plan.act.clone();
+    // The prompt says what of a share an administrator is asked about.
+    let first = asked.items.first().and_then(|item| act.rights(&item.path));
+    let act = Rc::new(first.map_or(act.clone(), |rights| Act::Rights(rights.clone())));
     let mut look = Look { files, person, from: None, into: None };
     let mut things = Vec::with_capacity(asked.items.len() + asked.steps.len());
     for item in &mut asked.items {

@@ -11,14 +11,13 @@
 //! `general`, `several`, `drive` and `rights` put the pages together, `front`
 //! the dialogs before them.
 
-mod access;
 mod checksum;
 mod drive;
 mod earlier;
-mod facts;
+pub(crate) mod facts;
 mod front;
 mod general;
-mod parts;
+pub(crate) mod parts;
 mod rights;
 mod several;
 mod work;
@@ -43,11 +42,11 @@ use crate::common::Common;
 use crate::look::Inset;
 use crate::paths;
 use crate::questions::Reply;
-use access::Bit;
 use earlier::Versions;
 use facts::Thing;
+use file_kit::access::Bit;
 use front::Front;
-use rights::{PropertiesLevel, PropertiesWhom};
+pub use rights::{PropertiesLevel, PropertiesWhom};
 
 /// What the window is about.
 #[derive(Clone, Debug, PartialEq)]

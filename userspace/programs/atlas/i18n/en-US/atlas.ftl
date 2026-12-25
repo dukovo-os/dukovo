@@ -1111,6 +1111,60 @@ atlas-connect-new = You have not met { $computer } before
 atlas-connect-compare = This is its { $kind } key. Compare it with the one shown on { $computer } itself.
 atlas-connect-same = It is the same, connect
 atlas-connect-not-same = Do not connect
+
+# The sheet that shares a folder.
+atlas-share-level = { "" }
+atlas-share-title = Share “{ $folder }”
+atlas-share-people = With people of this computer
+atlas-share-person = Can open it from Shared with me
+atlas-share-group = { $count ->
+    [1] 1 person
+   *[other] { $count } people
+}
+atlas-share-take-away = Take away
+atlas-share-add = Add a person or group…
+atlas-share-alone = Nobody else has an account on this computer
+atlas-share-managed = Whoever manages your account turned this off
+atlas-share-not-yours = This folder belongs to { $owner }. Only they can share it with people of this computer.
+atlas-share-closed = { $count ->
+    [1] It is in { $folders }, which is closed to some of them.
+   *[other] It is in { $folders }, which are closed to some of them.
+}
+atlas-share-through = Let them through, with no sight of what else is there
+atlas-share-shut = { $count ->
+    [1] It is in { $folders }, which is closed to some of them and is not yours to open.
+   *[other] It is in { $folders }, which are closed to some of them and are not yours to open.
+}
+atlas-share-network = With computers on this network
+atlas-share-on = On
+atlas-share-name = Its name there
+atlas-share-name-unfit = A name there has 1 to 80 characters, and none of \ / : * ? " < > | [ ] ; = + ,
+atlas-share-name-taken = Another folder has this name there
+atlas-share-who = Who
+atlas-share-accounts = People with an account here
+atlas-share-accounts-may = They sign in with their sharing password, and can do no more there than here.
+atlas-share-password = Set your sharing password…
+atlas-share-can = They can
+network-level-look = Look
+network-level-change = Change
+atlas-share-for = For
+atlas-share-for-none = It is for one of these at least
+atlas-share-smb = Windows and Mac
+atlas-share-nfs = Linux and Unix
+atlas-share-nfs-trusts = Linux and Unix computers say by themselves who is using them. Share like this only with computers that you trust.
+atlas-share-address = Others open it as
+atlas-share-copy-it = Copy { $address }
+atlas-share-copy = Copy
+atlas-share-firewall = The firewall opens for this, and for this network only.
+atlas-share-administrator = Sharing on the network asks for an administrator.
+atlas-share-asks = An administrator is asked now
+atlas-share-go = Share
+atlas-share-end = Stop sharing
+atlas-share-is-so = It is shared like this already
+atlas-share-with-nobody = Choose with whom to share it
+atlas-share-no-folder = This folder cannot be looked at
+atlas-share-done = { $folder } is shared on this network
+atlas-share-ended = { $folder } is no longer shared on this network
 atlas-network-address = Address
 atlas-closed-there = The other computer lets you see that this folder is there, and not what is in it.
 

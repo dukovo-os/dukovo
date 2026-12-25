@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use file_work::network::{Address, Ask, Connect, Place, Say, Secret, SignIn, State, Typed, Why};
+use file_work::network::{
+    Address, Ask, Connect, Kept, KeptList, Place, Say, Secret, SignIn, State, Typed, Why,
+};
 use folder_server::{Files, KEEPS, ROOT, Tree};
 use russh::keys::ssh_key::{HashAlg, PrivateKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Response, Session, VerifiedPublicKey};
@@ -108,6 +110,15 @@ impl Network {
         let all = self.places.all();
         assert_eq!(all.len(), 1, "{all:?}");
         all[0].clone()
+    }
+
+    /// Whether the password of the only place that is kept is written down as
+    /// kept with it.
+    fn has_password(&self) -> Option<bool> {
+        let text = fs::read(self.folder.0.join("state/places.json")).unwrap();
+        let list: KeptList = serde_json::from_slice(&text).unwrap();
+        let [Kept { has_password, .. }] = <[Kept; 1]>::try_from(list.places).unwrap();
+        has_password
     }
 
     /// The names in the place that `to` leads to, as a program that looks
@@ -220,6 +231,7 @@ fn a_kept_place_is_there_after_the_next_sign_in_until_it_is_forgotten() {
     assert_eq!(network.names(&share).unwrap(), ["a"]);
     let text = fs::read_to_string(network.folder.0.join("state/places.json")).unwrap();
     assert!(!text.contains(smbd::testing::PASSWORD));
+    assert_eq!(network.has_password(), Some(true));
 
     // A place that is left is there still, and connecting to it does not
     // change its name.
@@ -249,6 +261,11 @@ fn a_password_that_is_not_kept_is_known_until_the_person_signs_out() {
     assert!(matches!(network.connect(&share, None), Say::Connected(_)));
     let network = network.again();
     assert_eq!(network.connect(&share, None), asks_who("dana", false));
+
+    let right = password("alice", smbd::testing::PASSWORD, false);
+    let connect = Connect { sign_in: right, keep: true, ..to_address(&share) };
+    assert!(matches!(network.ask(&Ask::Connect(connect)), Say::Connected(_)));
+    assert_eq!(network.has_password(), Some(false));
 }
 
 #[test]

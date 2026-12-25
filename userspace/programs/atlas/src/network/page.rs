@@ -8,7 +8,7 @@
 //! it is reached, which has no slash.
 
 use dukui::prelude::*;
-use dukui::{GridColumns, Keys, Selecting, icon, status_page};
+use dukui::{GridColumns, Keys, Selecting, status_page};
 use file_kit::menus::{Does, Line};
 use file_kit::names::{self, Name};
 use file_kit::network::words::{self, stands};

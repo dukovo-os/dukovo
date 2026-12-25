@@ -1437,8 +1437,8 @@ fn a_launchers_counts_are_bounded() {
     assert!(error(&bundle(17)).contains("at most 16 launchers"));
     let task = |i: usize| format!("{{ \"id\": \"t{i}\", \"name\": \"T\" }}");
     let tasks = |n| format!("{MAIN}, \"tasks\": [{}]", many(n, &task));
-    assert!(from_json(&with_launcher(&tasks(8))).is_ok());
-    assert!(launcher_error(&tasks(9)).contains("at most 8 tasks"));
+    assert!(from_json(&with_launcher(&tasks(12))).is_ok());
+    assert!(launcher_error(&tasks(13)).contains("at most 12 tasks"));
     let word = |_: usize| "\"w\"".to_string();
     for (key, why) in [("keywords", "at most 16 keywords"), ("arguments", "at most 16 arguments")] {
         let fields = |n| format!("{MAIN}, \"{key}\": [{}]", many(n, &word));

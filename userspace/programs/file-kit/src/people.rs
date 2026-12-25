@@ -59,6 +59,12 @@ impl People {
         if full.is_empty() { user.name.clone() } else { full.to_owned() }
     }
 
+    /// The name that the person with the number `uid` signs in with.
+    #[must_use]
+    pub fn login(&self, uid: u32) -> String {
+        self.user(uid).map_or_else(|| uid.to_string(), |user| user.name.clone())
+    }
+
     /// The name of the group with the number `gid`.
     #[must_use]
     pub fn group_name(&self, gid: u32) -> String {
@@ -74,7 +80,8 @@ impl People {
 
     /// The numbers of the people in the group `gid`, whose own group it is
     /// or who are listed in it.
-    fn members(&self, gid: u32) -> Vec<u32> {
+    #[must_use]
+    pub fn members(&self, gid: u32) -> Vec<u32> {
         let group = self.group(gid);
         let in_it = |user: &&User| {
             user.gid == gid || group.is_some_and(|group| accounts::is_member(user, group))

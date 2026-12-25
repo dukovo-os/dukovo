@@ -171,10 +171,11 @@ pub fn in_the_way(act: &Act, item: &Item, home: &str) -> Option<Keeper> {
         | Act::Undo
         | Act::Look => None,
         Act::Rename => keeper(&item.path, home).filter(|&keeper| keeper != Keeper::HomeFolder),
-        Act::Rights(rights) if rights.inside => {
-            keeper_in(&item.path, home).or_else(|| closed(&item.path, home))
+        Act::Rights(_) | Act::Share(_) | Act::Point(_) => {
+            let is_whole = act.rights(&item.path).is_some_and(|rights| rights.inside);
+            let inside = is_whole.then(|| closed(&item.path, home)).flatten();
+            keeper_in(&item.path, home).or(inside)
         }
-        Act::Rights(_) | Act::Point(_) => keeper_in(&item.path, home),
         Act::Move | Act::Trash | Act::PutBack | Act::Delete => keeper(&item.path, home),
     };
     away.or_else(|| {
@@ -324,8 +325,11 @@ mod tests {
     #[test]
     fn rights_reach_into_no_such_place() {
         let refused = |path: &str, inside: bool| {
-            let act = Act::Rights(Rights { inside, ..Rights::default() });
-            in_the_way(&act, &Item::new(path), HOME)
+            let rights = Rights { inside, ..Rights::default() };
+            let share = Act::Share([(path.to_owned(), rights.clone())].into());
+            let keeper = in_the_way(&Act::Rights(rights), &Item::new(path), HOME);
+            assert_eq!(in_the_way(&share, &Item::new(path), HOME), keeper, "{path}");
+            keeper
         };
         for (path, whose) in [
             ("/users", Keeper::System),

@@ -11,7 +11,7 @@
 //! they see is put together by the files in `parts` and `views`.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use dukui::prelude::*;
 use dukui::subscription;
@@ -46,6 +46,7 @@ use crate::programs;
 use crate::questions::Question;
 use crate::recent_row::OnLately;
 use crate::rename_many::{OnNames, RenameMany};
+use crate::sharing::Sharing;
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
 use crate::uninstalling::Uninstalling;
@@ -73,6 +74,8 @@ pub enum Sheet {
     Install(Installing),
     /// How a folder of another computer is connected to.
     Connect(Connecting),
+    /// With whom a folder is shared.
+    Share(Sharing),
 }
 
 /// One window.
@@ -447,6 +450,7 @@ impl Atlas {
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
             AtlasCommand::Network(said) => self.on_network(said, cx),
             AtlasCommand::Connecting(said) => self.connecting(said, cx),
+            AtlasCommand::Sharing(said) => self.sharing(said, cx),
             AtlasCommand::Opening(said) => self.opened(said, cx),
             AtlasCommand::Previewed(said) => self.previewed(said, cx),
             AtlasCommand::Peek(said) => self.peek.hear(said),
@@ -458,7 +462,7 @@ impl Atlas {
                 let common = self.common.get();
                 self.trouble = done.err().map(|why| words::refused(&why, common.places()));
             }
-            AtlasCommand::OpenSettings(page) => self.trouble = programs::settings(page).err(),
+            AtlasCommand::OpenSettings(page) => self.open_settings_at(page),
             AtlasCommand::Choosing(said) => self.chooses(said, cx),
             AtlasCommand::Shared => self.follow(cx),
             AtlasCommand::Disconnected(phone, done) => self.disconnected(phone, done, cx),
@@ -516,6 +520,7 @@ impl Component for Atlas {
             (AtlasCommand::Connecting(said), Some(Sheet::Connect(sheet))) => {
                 return sheet.state(said);
             }
+            (AtlasCommand::Sharing(said), Some(Sheet::Share(sheet))) => return sheet.state(said),
             (AtlasCommand::Opening(OnOpening::With(said)), Some(Sheet::With(sheet))) => {
                 return sheet.state(said);
             }
@@ -577,6 +582,11 @@ impl Component for Atlas {
 }
 
 impl Atlas {
+    /// Opens the page `page` of the settings.
+    pub(crate) fn open_settings_at(&mut self, page: &str) {
+        self.trouble = programs::settings(page).err();
+    }
+
     /// What stands in front of the window: a question, or a sheet.
     pub(crate) fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         let common = self.common.get();
@@ -591,6 +601,7 @@ impl Atlas {
                 Sheet::With(sheet) => Some(sheet.dialog()),
                 Sheet::Install(sheet) => sheet.dialog(&common),
                 Sheet::Connect(sheet) => sheet.dialog(),
+                Sheet::Share(sheet) => Some(sheet.dialog()),
             })
         })
     }

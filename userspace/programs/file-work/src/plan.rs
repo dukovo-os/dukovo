@@ -9,9 +9,12 @@
 //! never through a link, so whoever writes a plan follows the links on the
 //! way to a folder first. The last part is the thing itself, a link too.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::archive::{Pack, Password, Unpack};
+use crate::is_in;
 use crate::said::Answer;
 
 /// The version of these words, in each plan. A job that reads another ends.
@@ -91,6 +94,10 @@ pub enum Act {
     MakeFile,
     /// Changes who may use it.
     Rights(Rights),
+    /// Shares a folder: it and those above it, which let its people through,
+    /// each get the rights that stand under their path here. What is in one
+    /// whose rights are for everything inside gets the same.
+    Share(BTreeMap<String, Rights>),
     /// Undoes the steps of another job.
     Undo,
     /// Says what is in the folder, and in those beneath it that
@@ -101,6 +108,22 @@ pub enum Act {
     Pack(Pack),
     /// Unpacks the item, an archive.
     Unpack(Unpack),
+}
+
+impl Act {
+    /// The rights that the item at `path` gets, if it is given some.
+    #[must_use]
+    pub fn rights(&self, path: &str) -> Option<&Rights> {
+        match self {
+            Act::Rights(rights) => Some(rights),
+            Act::Share(each) => each.get(path).or_else(|| {
+                let above = each.iter().filter(|(folder, _)| is_in(path, folder));
+                let above = above.filter(|(_, rights)| rights.inside);
+                above.max_by_key(|(folder, _)| folder.len()).map(|(_, rights)| rights)
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// How long a job goes on looking into folders.
@@ -505,6 +528,27 @@ mod tests {
             line(&Act::Rights(rights)),
             r#"{"rights":{"may":[["others","read"],[{"person":1001},"change"]],"inside":true}}"#
         );
+    }
+
+    #[test]
+    fn a_share_says_the_rights_of_each_and_of_what_is_in_the_folder() {
+        let may = |may, inside| Rights {
+            may: vec![(Whom::Person(1001), may)],
+            inside,
+            ..Rights::default()
+        };
+        let (shared, passed) = (may(May::Read, true), may(May::Pass, false));
+        let each = [("/home/lake", &shared), ("/home", &passed)];
+        let act = Act::Share(each.map(|(path, rights)| (path.into(), rights.clone())).into());
+        assert_eq!(
+            line(&act),
+            r#"{"share":{"/home":{"may":[[{"person":1001},"pass"]]},"/home/lake":{"may":[[{"person":1001},"read"]],"inside":true}}}"#
+        );
+        assert_eq!(act.rights("/home"), Some(&passed));
+        assert_eq!(act.rights("/home/lake"), Some(&shared));
+        assert_eq!(act.rights("/home/lake/a/b"), Some(&shared));
+        assert_eq!(act.rights("/home/lakes"), None);
+        assert_eq!(Act::Trash.rights("/home"), None);
     }
 
     #[test]

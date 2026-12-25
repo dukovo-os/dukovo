@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The people of this computer and the folders that they share with each
-//! other, followed for as long as a window shows them.
+//! other and on the network, followed for as long as a window shows them.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::sync::Arc;
 use dukui::Commands;
 use dukui::subscription::{self, Subscription};
 use file_work::shared::{self, List, Off};
+use manifest::shares;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bell::Bell;
@@ -26,6 +28,8 @@ pub struct Files {
     pub group: PathBuf,
     /// What authd(8) says to the person of the folders.
     pub shared: PathBuf,
+    /// The folders that are shared on the network: shares.toml(5).
+    pub served: PathBuf,
 }
 
 impl Files {
@@ -36,11 +40,12 @@ impl Files {
             passwd: accounts::PASSWD.into(),
             group: accounts::GROUP.into(),
             shared: shared::file(uid).into(),
+            served: shares::PATH.into(),
         }
     }
 
-    fn all(&self) -> [&Path; 3] {
-        [&self.passwd, &self.group, &self.shared]
+    fn all(&self) -> [&Path; 4] {
+        [&self.passwd, &self.group, &self.shared, &self.served]
     }
 }
 
@@ -51,6 +56,8 @@ pub struct Household {
     pub people: People,
     /// What the person shares, and what is shared with them.
     pub shares: List,
+    /// The paths of the folders that are shared on the network.
+    pub served: BTreeSet<String>,
 }
 
 impl Household {
@@ -58,9 +65,12 @@ impl Household {
     #[must_use]
     pub fn read(files: &Files) -> Household {
         let shares = fs::read(&files.shared).ok().and_then(|bytes| List::parse(&bytes).ok());
+        let served = fs::read_to_string(&files.served).ok();
+        let served = served.and_then(|text| shares::from_toml(&text).ok()).unwrap_or_default();
         Household {
             people: People::read(&files.passwd, &files.group),
             shares: shares.unwrap_or_default(),
+            served: served.shares.into_iter().map(|share| share.folder).collect(),
         }
     }
 
@@ -76,10 +86,11 @@ impl Household {
         self.shares.off.contains(&what)
     }
 
-    /// Whether the person shares the folder at `path` with somebody here.
-    #[must_use]
-    pub fn shares(&self, path: &str) -> bool {
-        self.shares.by_me.iter().any(|folder| folder.path == path)
+    /// Whether the folder at `path` is shared on the network. This is asked
+    /// for each row that is drawn and most computers share nothing, so the
+    /// path is only made if something is shared.
+    pub fn serves(&self, path: impl FnOnce() -> String) -> bool {
+        !self.served.is_empty() && self.served.contains(&path())
     }
 }
 
@@ -125,15 +136,24 @@ mod tests {
     fn who_is_here_and_what_they_share_is_read_and_may_be_missing() {
         let folder = Scratch::new();
         let at = |name: &str| PathBuf::from(folder.path(name));
-        let files = Files { passwd: at("passwd"), group: at("group"), shared: at("shared.json") };
+        let files = Files {
+            passwd: at("passwd"),
+            group: at("group"),
+            shared: at("shared.json"),
+            served: at("shares.toml"),
+        };
         assert_eq!(Household::read(&files), Household::default());
         folder.write("passwd", "alex:x:1000:1000::/users/alex:/s\ndana:x:1001:1001::/d:/s\n");
         folder.write("group", "alex:x:1000:\n");
         let shared = r#"{"by_me":[{"path":"/users/alex/Lake","with":[1001]}],"off":["sharing"]}"#;
         folder.write("shared.json", shared);
+        let served = "[[share]]\nname = \"lake\"\nfolder = \"/users/alex/Lake\"\n";
+        folder.write("shares.toml", served);
         let household = Household::read(&files);
-        assert!(household.is_shared() && household.shares("/users/alex/Lake"));
-        assert!(!household.shares("/users/alex"));
+        assert!(household.is_shared());
+        assert_eq!(household.shares.by_me[0].path, "/users/alex/Lake");
+        let serves = |path: &str| household.serves(|| path.into());
+        assert!(serves("/users/alex/Lake") && !serves("/users/alex"));
         assert!(household.is_off(Off::Sharing) && !household.is_off(Off::Connecting));
     }
 }

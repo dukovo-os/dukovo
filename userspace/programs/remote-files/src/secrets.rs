@@ -81,6 +81,14 @@ impl Secrets {
         typed.or_else(|| self.authd.secret(name))
     }
 
+    /// Whether the secret under `name` is in the keyring; none if none is
+    /// known by that name.
+    #[must_use]
+    pub fn is_kept(&self, name: &str) -> Option<bool> {
+        let is_kept = self.authd.secret(name).is_some();
+        (is_kept || self.typed().contains_key(name)).then_some(is_kept)
+    }
+
     /// Takes a secret that was typed and is right, and keeps it if `keep`.
     pub fn take(&self, name: &str, secret: &Secret, keep: bool) {
         self.typed().insert(name.to_owned(), secret.clone());

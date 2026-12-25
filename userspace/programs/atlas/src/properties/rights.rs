@@ -11,7 +11,6 @@ use dukui::prelude::*;
 use file_kit::list::What;
 use file_work::plan::{Act, May, Rights, Whom};
 
-use super::access::{self, Bit, Line, Owned};
 use super::facts::Thing;
 use super::front::Front;
 use super::parts::{framed, line, pressed};
@@ -19,6 +18,7 @@ use super::work::After;
 use super::{Properties, PropertiesCommand};
 use crate::look::Inset;
 use crate::look::{Sign, sign, sized};
+use file_kit::access::{self, Bit, Line, Owned};
 
 /// How large the icon of a line of the list is, in points.
 const WHO_ICON: f64 = 22.0;
@@ -81,7 +81,7 @@ pub enum PropertiesLevel {
 
 impl PropertiesLevel {
     /// The level that `may` is, or Mixed for several.
-    fn of(may: Option<May>) -> PropertiesLevel {
+    pub(crate) fn of(may: Option<May>) -> PropertiesLevel {
         match may {
             Some(May::Change) => PropertiesLevel::Change,
             Some(May::Read) => PropertiesLevel::Look,
@@ -92,7 +92,7 @@ impl PropertiesLevel {
     }
 
     /// What this level gives. Mixed gives nothing new.
-    fn may(self) -> Option<May> {
+    pub(crate) fn may(self) -> Option<May> {
         match self {
             PropertiesLevel::Change => Some(May::Change),
             PropertiesLevel::Look => Some(May::Read),
@@ -103,7 +103,7 @@ impl PropertiesLevel {
     }
 
     /// The level as the list says it.
-    fn words(self) -> Text {
+    pub(crate) fn words(self) -> Text {
         match self {
             PropertiesLevel::Change => t!("properties-level-change"),
             PropertiesLevel::Look => t!("properties-level-look"),

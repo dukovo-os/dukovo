@@ -313,7 +313,10 @@ impl Places {
         let there = held.iter_mut().find(|held| held.path == path).ok_or(Why::NoPlace)?;
         let name = name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
         let Way { address, at, is_guest } = there.way.clone();
-        let kept = Kept { address, at, is_guest, name };
+        let signs_in = !is_guest && address.user.is_some();
+        let has_password =
+            signs_in.then(|| self.connector.secrets.is_kept(&password_of(&address))).flatten();
+        let kept = Kept { address, at, is_guest, has_password, name };
         if there.kept.as_ref() == Some(&kept) {
             return Ok(());
         }

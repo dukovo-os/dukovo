@@ -12,11 +12,13 @@
 use std::cell::{Ref, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use dukui::prelude::*;
 use file_kit::Language;
 use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives, Source};
+use file_kit::household::{self, Household};
 use file_kit::list::{Item, Only, Setup};
 use file_kit::menus::{Goal, Template, own_templates};
 use file_kit::names::{self, Name, Units};
@@ -56,6 +58,7 @@ pub struct DesktopFiles {
     settings: Settings,
     drives: Drives,
     uid: u32,
+    household: Arc<Household>,
     trash_is_full: bool,
     back: Back,
     templates: Vec<Template>,
@@ -79,6 +82,9 @@ pub enum DesktopFilesCommand {
     /// The drives changed.
     #[command(internal)]
     Drives(drives::News),
+    /// Who is here, or what is shared, changed.
+    #[command(internal)]
+    Household(Arc<Household>),
     /// What Undo and Redo do changed.
     #[command(internal)]
     Back(Box<Back>),
@@ -149,6 +155,7 @@ impl DesktopFiles {
             settings: Settings::read(&places),
             drives: Drives::from_source(drives),
             uid,
+            household: Arc::default(),
             trash_is_full: false,
             back: Back::default(),
             templates: Template::of_the_system().into(),
@@ -198,6 +205,11 @@ impl DesktopFiles {
 
     fn files(&self) -> &Files {
         self.settings.get()
+    }
+
+    /// Who is here, and what is shared.
+    pub fn household(&self) -> &Household {
+        &self.household
     }
 
     /// The drives that a person plugs in, which are open.
@@ -378,6 +390,7 @@ impl Model for DesktopFiles {
             DesktopFilesCommand::Settings(news) => {
                 self.settings.hear(news);
             }
+            DesktopFilesCommand::Household(household) => self.household = household,
             DesktopFilesCommand::Drives(news) => {
                 self.drives.hear(news);
             }
@@ -450,6 +463,9 @@ impl Model for DesktopFiles {
         subscriptions![
             self.settings.news(DesktopFilesCommand::Settings),
             self.follows.then(|| self.drives.news(DesktopFilesCommand::Drives)),
+            self.follows.then(|| {
+                household::news(&household::Files::of(self.uid), DesktopFilesCommand::Household)
+            }),
             back,
             trash,
         ]

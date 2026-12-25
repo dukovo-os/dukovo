@@ -55,6 +55,7 @@ mod rename_many;
 #[cfg(test)]
 mod scratch;
 mod searching;
+mod sharing;
 mod sidebar;
 pub mod tabs;
 mod uninstalling;

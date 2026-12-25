@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_work::lines;
-use file_work::network::{Ask, Computer, Computers, KeptList, Place, Say, WATCH};
+use file_work::network::{Ask, Computer, Computers, Kept, KeptList, Place, Say, WATCH};
 use sysapi::poll::{PollFd, poll};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -28,24 +28,21 @@ const REST_MAX: Duration = Duration::from_secs(30);
 /// How long changes to the computers are gathered: they answer all at once.
 const GATHER: Duration = Duration::from_millis(150);
 
-type Places = UnboundedSender<Arc<[Place]>>;
-
-/// The places that the file `kept` has.
-fn written(kept: &Path) -> Arc<[Place]> {
+/// What the file `kept` has.
+fn written(kept: &Path) -> KeptList {
     let list = fs::read(kept).ok();
-    let list = list.and_then(|bytes| serde_json::from_slice::<KeptList>(&bytes).ok());
-    list.unwrap_or_default().places.iter().filter_map(|kept| kept.place()).collect()
+    list.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-/// Tells of the places in the file `kept`, until nobody listens.
-pub(super) fn kept(kept: &Path, bell: &Bell, to: &Places) {
+/// Tells what is in the file `kept`, until nobody listens.
+pub(super) fn kept(kept: &Path, bell: &Bell, to: &UnboundedSender<Arc<KeptList>>) {
     let mut watching = Watching::new([kept]);
-    while to.send(written(kept)).is_ok() && watching.wait(bell, to, None) != Woken::Alone {}
+    while to.send(written(kept).into()).is_ok() && watching.wait(bell, to, None) != Woken::Alone {}
 }
 
 /// Tells of the places as remote-files says they stand, until nobody
 /// listens. Those in the file are told of while it does not answer.
-pub(super) fn served(network: &Network, bell: &Bell, to: &Places) {
+pub(super) fn served(network: &Network, bell: &Bell, to: &UnboundedSender<Arc<[Place]>>) {
     let mut rest = Rest::new();
     loop {
         let said = connected(&network.socket, |stream| lines::write(stream, &Ask::Places));
@@ -61,7 +58,8 @@ pub(super) fn served(network: &Network, bell: &Bell, to: &Places) {
         });
         // Why it ended is in the log of remote-files and of authd.
         drop(ended);
-        if to.send(written(&network.kept)).is_err() || rest.is_alone(bell, to) {
+        let kept = written(&network.kept).places.iter().filter_map(Kept::place).collect();
+        if to.send(kept).is_err() || rest.is_alone(bell, to) {
             return;
         }
     }

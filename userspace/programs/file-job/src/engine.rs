@@ -411,7 +411,11 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::Delete | Act::Empty => self.delete_item(item),
             Act::MakeFolder => self.make_folder_item(item),
             Act::MakeFile => self.make_file_item(item),
-            Act::Rights(change) => self.rights_item(item, change),
+            act @ (Act::Rights(_) | Act::Share(_)) => match act.rights(&item.path) {
+                Some(change) => self.rights_item(item, change),
+                // docd takes no work that says no rights for an item.
+                None => Ok(()),
+            },
             Act::Unpack(how) => self.unpack_item(item, how),
             // They have no items, or do all of them as one.
             Act::Undo | Act::Look | Act::Pack(_) => Ok(()),

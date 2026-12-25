@@ -22,7 +22,7 @@ fn network(folder: &Scratch) -> Network {
 fn place(state: State) -> Place {
     let address = r#"{"kind":"nfs","host":"attic"}"#;
     let address: Address = serde_json::from_str(address).unwrap();
-    let kept = Kept { address, at: None, is_guest: false, name: None };
+    let kept = Kept { address, at: None, is_guest: false, has_password: None, name: None };
     Place { state, is_kept: false, ..kept.place().unwrap() }
 }
 
@@ -33,11 +33,11 @@ fn places_that_are_kept_are_told_of_without_a_server() {
     let network = network(&folder);
     let kept = network.kept.clone();
     let mut news = Following::start("places", move |bell, to| follow::kept(&kept, bell, to));
-    let places: Arc<[Place]> = next(&mut news);
+    let places: Vec<Place> = next(&mut news).places.iter().filter_map(Kept::place).collect();
     assert_eq!(places.len(), 1);
     assert_eq!((&*places[0].path, places[0].state), ("/network/nas/media", State::Waiting));
     folder.write("places.json", r#"{"places":[]}"#);
-    assert!(next(&mut news).is_empty());
+    assert_eq!(*next(&mut news), KeptList::default());
 }
 
 #[test]

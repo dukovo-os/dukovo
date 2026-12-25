@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use dukui::{Text, t};
 use file_work::ask::Doing;
+use file_work::is_in;
 use file_work::network::{Computer, Place, State};
 use file_work::phones::Phone;
 use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
-use file_work::plan::{Act, Item as Planned};
+use file_work::plan::{Act, Item as Planned, Rights};
 use file_work::shared::Off;
 use launchers::openers::Opener;
 use settings_file::files::Look;
@@ -22,7 +23,7 @@ use crate::drives::Drive;
 use crate::kinds;
 use crate::list::{Item, What};
 use crate::paste::Pasting;
-use crate::places::{Places, Where, has_trash};
+use crate::places::{NETWORK, PHONES, Places, Where, has_trash};
 use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
 use crate::work::words;
@@ -252,8 +253,31 @@ impl<'a> Around<'a> {
             }
             Does::Paste | Does::PasteLink | Does::NewFolder | Does::NewFrom(_) => self.shut_here(),
             Does::PasteInto => self.paths().next().and_then(|path| self.shut(&path)),
+            Does::Share | Does::ShareWithPeople | Does::ShareOnNetwork => {
+                self.refusal_to_share(does)
+            }
             _ => self.refusal_for_chosen(does),
         }
+    }
+
+    /// Why the folder that is chosen, or the one shown, cannot be shared.
+    fn refusal_to_share(&self, does: &Does) -> Option<Text> {
+        let path = match (self.at, self.chosen) {
+            (Where::Administrator(_), _) => return Some(t!("file-kit-cannot-looking")),
+            (Where::Earlier(_), _) => return Some(t!("file-kit-cannot-in-the-past")),
+            (Where::Trash, _) => return Some(t!("file-kit-cannot-here")),
+            (Where::Folder(path), []) => path.clone(),
+            (_, [item]) if item.is_folder() => self.paths().next()?,
+            _ => return Some(t!("file-kit-cannot-share")),
+        };
+        if [NETWORK, PHONES].iter().any(|elsewhere| is_in(&path, elsewhere)) {
+            return Some(t!("file-kit-cannot-share-elsewhere"));
+        }
+        if *does == Does::ShareWithPeople && self.off.contains(&Off::Sharing) {
+            return Some(t!("file-kit-cannot-managers"));
+        }
+        let all = Act::Rights(Rights { inside: true, ..Rights::default() });
+        in_the_way(&all, &Planned::new(path), self.places.home()).map(words::kept)
     }
 
     /// The part of [`Around::refusal`] for what is done with files.

@@ -52,6 +52,10 @@ These have a new window of their own each time:
 	The files used last.
 *atlas://search?*_WORDS_
 	A search for _WORDS_ in every place. A space in them is _%20_.
+*atlas://network*
+	The computers on the network and the places on them.
+*atlas://connect*
+	The same, with the window that connects to another one.
 *atlas://work*
 	The window with the work under way, which comes forward if it is
 	open.

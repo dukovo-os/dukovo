@@ -25,7 +25,7 @@ use crate::search::Search;
 /// Where drives are attached.
 pub(crate) const VOLUMES: &str = "/volumes";
 /// Where phones and cameras are.
-const PHONES: &str = "/phones";
+pub(crate) const PHONES: &str = "/phones";
 /// Where the homes are.
 const USERS: &str = "/users";
 

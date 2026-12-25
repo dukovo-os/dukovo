@@ -64,6 +64,30 @@ fn the_list_has_the_favorites_the_last_folders_that_are_there_and_the_tasks() {
 }
 
 #[test]
+fn the_launcher_of_atlas_has_all_that_it_is_opened_for() {
+    let folder = || PathBuf::from("/volumes/SANDISK");
+    let all = [
+        Opens::Folder(folder()),
+        Opens::BySize(folder()),
+        Opens::Computer,
+        Opens::Trash,
+        Opens::Recent,
+        Opens::BringIn(folder()),
+        Opens::Work,
+        Opens::Following,
+        Opens::Names(7, 3),
+        Opens::Password(7),
+        Opens::EmptyTrash,
+    ];
+    let launchers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let atlas = launchers::system_launcher(&launchers, ATLAS).unwrap();
+    for opens in all {
+        let (task, _) = opens.clone().start();
+        assert!(atlas.command(task.as_deref()).is_some(), "{opens:?}");
+    }
+}
+
+#[test]
 fn atlas_is_started_with_a_task_and_in_the_folder() {
     let here = Some("here".to_owned());
     let stick = PathBuf::from("/volumes/SANDISK");

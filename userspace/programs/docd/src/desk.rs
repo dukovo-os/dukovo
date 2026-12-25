@@ -124,6 +124,7 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     let is_act = match &work.act {
         Act::Undo | Act::Empty | Act::Look => false,
         Act::Point(to) => can_lead(to),
+        Act::Share(_) => items.iter().all(|item| work.act.rights(&item.path).is_some()),
         Act::Pack(pack) => {
             // All of them go into one archive, which takes nobody's name: a
             // job that goes on after a power cut knows by an item that is
@@ -229,6 +230,7 @@ mod tests {
             (Act::Trash, &path),
             (Act::Delete, &path),
             (Act::Rights(Rights::default()), &path),
+            (Act::Share([("/a/b".into(), Rights::default())].into()), &path),
             (Act::Point("../e".into()), &path),
             (Act::MakeFolder, &Item::going("", "/a/new")),
             (Act::MakeFile, &Item::going("", "/a/new")),
@@ -241,6 +243,7 @@ mod tests {
         }
         for (act, item) in [
             (Act::Point(String::new()), &path),
+            (Act::Share([("/a".into(), Rights::default())].into()), &path),
             (Act::Point("/e".into()), &to),
             (Act::Undo, &path),
             (Act::Empty, &path),

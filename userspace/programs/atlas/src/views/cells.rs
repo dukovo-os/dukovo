@@ -49,10 +49,22 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
             sized(icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon)), points)
         }
     };
-    marks::of(item).zip(corners).fold(picture, |picture, (mark, corner)| {
+    marks_of(atlas, &common, list, item).zip(corners).fold(picture, |picture, (mark, corner)| {
         // The reader hears the marks among the words of the row.
         picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)
     })
+}
+
+/// The marks of `item` in the list `list`.
+fn marks_of(
+    atlas: &Atlas,
+    common: &Common,
+    list: ListId,
+    item: &Item,
+) -> impl Iterator<Item = Mark> + use<> {
+    let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
+    let served = folder.is_some_and(|folder| common.household().serves(|| item.path(folder)));
+    marks::of(item, served)
 }
 
 /// The place that `item` in the list `list` is, if it is one: a folder that
@@ -125,7 +137,11 @@ pub fn tip(atlas: &Atlas, list: ListId, item: &Item) -> Text {
     let when = words::cell(item, Column::Changed, &common, atlas.now);
     let when = when.map(|when| t!("atlas-tip-changed", when = when));
     let gone = atlas.is_gone_since(list, item).then(|| t!("atlas-earlier-gone-since"));
-    let lines = [what].into_iter().chain(when).chain(gone).chain(marks::of(item).map(Mark::words));
+    let lines = [what]
+        .into_iter()
+        .chain(when)
+        .chain(gone)
+        .chain(marks_of(atlas, &common, list, item).map(Mark::words));
     lines.fold(whole_name(atlas, &common, list, item), |above, below| {
         t!("atlas-tip", above = above, below = below)
     })

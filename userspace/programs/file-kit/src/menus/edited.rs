@@ -75,6 +75,7 @@ pub static EDITED: [Edited; 6] = [
             One(Does::Cut),
             One(Does::Copy),
             One(Does::Rename),
+            One(Does::Share),
             One(Does::Trash),
             One(Does::Open),
             One(Does::OpenInTab),
