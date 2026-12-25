@@ -61,7 +61,9 @@ These have a new window of their own each time:
 	The window with the work under way, which comes forward if it is
 	open.
 
-With *atlas://by-size* beside them, folders open with the largest first.
+With *atlas://by-size* beside them, folders open with the largest first, and
+with *atlas://bring-in* beside the folder of a phone, _/phones/NAME_, the window
+that brings in its photos opens.
 *atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following* and
 *atlas://do/*... are for the desktop, which opens the chooser of files and what
 *docd*(8) has to ask the person by them.
@@ -91,6 +93,19 @@ paths.
 An app that opens or saves a file shows a window of Atlas over its own. The app
 hears only of what you choose there, and keeps it in its hands until you take it
 back in *settings*(1), on the page _Default apps_.
+
+# OTHER COMPUTERS AND PHONES
+
+The folders of other computers are in _/network_ (*remote-files*(8)), and the
+phones and cameras that are plugged in while you are at the screen in _/phones_
+(*phone-files*(8)): paths as any other, for every program of yours. Atlas has
+the windows for them: the one that connects, asks for a name and a password
+and shows the key of a computer that is new, and the one that brings in the
+photos that are not here yet.
+
+_Share_ in the menu of a folder opens the sheet that shares it, with people of
+this computer by its access list (*setfacl*(1)), and with other computers by
+*share*(1), for which an administrator is asked.
 
 # AI CLIENTS
 
@@ -149,7 +164,8 @@ _$XDG_RUNTIME_DIR/atlas/numbers_
 
 # SEE ALSO
 
-*actions*(1), *desktop*(1), *open*(1), *settings*(1), *files.json*(5),
-*actionsd*(8), *docd*(8), *launchers*(5)
+*actions*(1), *desktop*(1), *open*(1), *settings*(1), *share*(1),
+*files.json*(5), *launchers*(5), *actionsd*(8), *docd*(8), *phone-files*(8),
+*remote-files*(8)
 
 The handbook's chapter "Your files" tells how to use it.

@@ -283,8 +283,10 @@ alone.
 ## Sharing files with each other
 
 Each home is its owner's alone. To share a folder with someone, without
-an administrator making a group for the two of you, give them an entry
-in its access list with `setfacl`, as on Linux. Alice lets bob through
+an administrator making a group for the two of you, choose **Share** in
+its menu in Atlas and name them ([Your files](your-files.md)). In a
+terminal, give them an entry in its access list with `setfacl`, as on
+Linux. Alice lets bob through
 her home, but not list it, then lets him read `shared` and gives him a
 default entry there, which everything made in it later takes:
 
@@ -312,6 +314,14 @@ under it, in place of your umask. The lists are kept on the disk as
 Linux keeps them, so they go with a Btrfs or ext4 disk moved between the
 two; FAT, exFAT and NTFS keep none (an NTFS keeps a file's streams as
 its `user.` attributes instead). See setfacl(1) and getfacl(1).
+
+`/shared/everyone`, **For everyone** in Atlas, needs no sharing: all who
+have an account here may add to it, change what is there and delete it,
+whoever put it there. Its group is `everyone`, which every person's account
+is in from the start, and the guest is not. An administrator who wants no
+such folder closes it with `elevate chmod 700 /shared/everyone`, which
+stays so. A manager can keep a managed account from sharing folders and from
+connecting to other computers (see user(8)).
 
 ## Groups
 

@@ -886,6 +886,13 @@ still change an access list with *setfacl*(1).
 _shared.json_ also says in *off* what the person's managers keep them from,
 *connecting* and *sharing*, and is written again when their rules change.
 
+_/shared/everyone_ is the folder of everyone here (ADR 1234). authd makes it
+if it is not there, root's and of the group *everyone*, which it makes too: each
+session of a person is in it, whatever the group file says, and one of the
+guest is not. Whoever is in it may add to the folder, change what is there and
+delete it. authd leaves the rights of a folder that is there as they are, so an
+administrator closes it for good with *chmod*(1).
+
 When the last session of a person ends, authd tells their docd so. It has 10
 seconds to finish or take away the file that each of its jobs is at, and is
 killed then. An authd that was started again finds each docd that runs by the
@@ -2290,6 +2297,9 @@ _/system/state/authd/shared.json_
 
 _/system/state/authd/guest-number_
 	The user number the last guest session had (GUEST).
+
+_/shared/everyone_
+	The folder of everyone here, *For everyone* in Atlas (FILE SERVICES).
 
 _/users/.wiping_
 	The guest's last homes, and what the guest's apps kept, waiting for
