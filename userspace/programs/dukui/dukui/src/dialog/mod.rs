@@ -72,6 +72,7 @@ pub struct Dialog<C> {
     cancel_words: Option<Text>,
     cancel_by_default: bool,
     width: f64,
+    step: u64,
 }
 
 /// A dialog that holds any `content`, usually a part kept in an `Option`
@@ -105,6 +106,7 @@ impl<C> Dialog<C> {
             cancel_words: None,
             cancel_by_default: false,
             width: WIDTH,
+            step: 0,
         }
     }
 
@@ -222,6 +224,16 @@ impl<C> Dialog<C> {
         self
     }
 
+    /// What the dialog is at, for one that asks or says several things, one
+    /// after the other. With another step the focus goes where it goes in a
+    /// dialog that opens. Without one it goes to what took the place of what
+    /// had it, and Enter could press a button that the person never saw.
+    #[must_use]
+    pub fn step(mut self, step: u64) -> Dialog<C> {
+        self.step = step;
+        self
+    }
+
     /// Text behind a "Show details" line.
     #[must_use]
     pub fn details(mut self, words: impl Into<Text>) -> Dialog<C> {
@@ -294,7 +306,7 @@ impl<C> Dialog<C> {
         }
         let default = in_row.map(|at| vec![1, 0, at]);
         let kind = frame::FrameKind { name, task, enter, width: Some(self.width), default };
-        Open { content: over(kind, shown, foot).node, dismissal }
+        Open { content: over(kind, shown, foot).node, dismissal, step: self.step }
     }
 }
 
@@ -395,7 +407,8 @@ pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand) -> Open {
         width: Some(WIDTH),
         default: Some(vec![1, 0, 1]),
     };
-    Open { content: over(kind, shown, foot).node, dismissal: Some(Press::Confirm(false)) }
+    let dismissal = Some(Press::Confirm(false));
+    Open { content: over(kind, shown, foot).node, dismissal, step: 0 }
 }
 
 /// The element that shows `dialog` over `inner` while it is `Some`.

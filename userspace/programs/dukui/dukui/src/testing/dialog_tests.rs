@@ -325,6 +325,39 @@ fn the_dialog_is_attached_modal_and_takes_the_focus_on_its_first_field() {
     assert_eq!(focused(&mut app).as_deref(), Some("Name"));
 }
 
+/// A dialog that asks for a name, then twice whether to go on.
+struct Asks(u64);
+
+impl Component for Asks {
+    type Command = Doc;
+
+    fn view(&self) -> Element<Doc> {
+        let asked = match self.0 {
+            0 => dialog(text_field("", Doc::Name)).button(Doc::Save),
+            _ => task_dialog(Text::verbatim("Go on?")).button(Doc::Save).cancel_by_default(),
+        };
+        text(Text::verbatim("Editor")).dialog(Some(asked.on_cancel(Doc::KeepOpen).step(self.0)))
+    }
+
+    fn run(&mut self, command: Doc, _cx: &mut Cx<Asks>) {
+        if command == Doc::Save {
+            self.0 += 1;
+        }
+    }
+}
+
+#[test]
+fn a_dialog_at_another_step_takes_the_focus_as_one_that_opens() {
+    let mut app = TestApp::showing(Asks(0));
+    assert_eq!(focused(&mut app).as_deref(), Some("Name"));
+    app.press("enter");
+    app.expect(Role::Heading, "Go on?");
+    assert_eq!(focused(&mut app).as_deref(), Some("Cancel"), "the field gave way to the buttons");
+    // The button that was pressed is there again, and asks something else.
+    app.click(Role::Button, "Save");
+    assert_eq!(focused(&mut app).as_deref(), Some("Cancel"));
+}
+
 #[test]
 fn one_escape_closes_a_dialog_over_what_the_pointer_rests_on() {
     let mut app = editor(Shows::Nothing);

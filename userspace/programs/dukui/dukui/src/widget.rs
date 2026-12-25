@@ -172,6 +172,9 @@ pub(crate) enum SurfaceKind {
     Dialog {
         /// Whether the window takes no input while it is open.
         modal: bool,
+        /// What it is at. With another step it takes the focus as one that
+        /// opens does.
+        step: u64,
     },
 }
 

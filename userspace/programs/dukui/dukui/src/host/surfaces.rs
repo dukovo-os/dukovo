@@ -204,7 +204,7 @@ impl Layer {
     /// Whether it is a dialog that keeps the person from the window
     /// while it is open.
     fn modal(&self) -> bool {
-        matches!(self.kind, SurfaceKind::Dialog { modal: true })
+        matches!(self.kind, SurfaceKind::Dialog { modal: true, .. })
     }
 
     /// Whether it is a popover that leaves the keyboard where it is, whose
@@ -570,6 +570,8 @@ impl WindowHost {
         // A dialog's new content keeps the focus on the control it was on
         // when that control is still there, as a keyed row that moved is.
         let mut refocus = false;
+        // One that is at another step takes the focus as if it opened.
+        let mut stepped = None;
         let mut old = std::mem::take(&mut self.surfaces.layers);
         let mut kept: Vec<Option<Layer>> = old.iter().map(|_| None).collect();
         let was_open: Vec<bool> = old.iter().map(Option::is_some).collect();
@@ -630,7 +632,11 @@ impl WindowHost {
                 // Content laid out again for a new size is measured again
                 // before the surface opens or moves; the size it had
                 // holds for content that did not change it.
-                refocus |= matches!(shown.surface.kind, SurfaceKind::Dialog { .. });
+                let is_dialog = matches!(shown.surface.kind, SurfaceKind::Dialog { .. });
+                refocus |= is_dialog;
+                if is_dialog && shown_layer.kind != shown.surface.kind {
+                    stepped = Some(shown_layer.id);
+                }
                 // A dialog's new content is stacked with the view that
                 // describes it, before its widget is asked.
                 changed |= shown_layer.kind != shown.surface.kind
@@ -663,8 +669,16 @@ impl WindowHost {
         if changed {
             self.restack(app);
         }
-        if refocus {
-            self.tree.refocus();
+        let modal = self.surfaces.modal();
+        let id = modal.and_then(|index| self.surfaces.get(index)).map(|layer| layer.id);
+        match modal {
+            Some(index) if stepped.is_some() && stepped == id => {
+                self.tree.focus_dialog(&[FIRST + index]);
+            }
+            _ if refocus => {
+                self.tree.refocus();
+            }
+            _ => {}
         }
         changed
     }
@@ -741,7 +755,7 @@ impl WindowHost {
                     }
                     WindowOptions { size, role, ..WindowOptions::default() }
                 }
-                SurfaceKind::Dialog { modal } => {
+                SurfaceKind::Dialog { modal, .. } => {
                     if let Some(window) = layer.window {
                         // A dialog whose content grew or shrank, as a task
                         // dialog's details do, asks for the size it needs.
@@ -1563,7 +1577,8 @@ impl WindowHost {
     pub(super) fn describe_dialogs<P: Platform>(&mut self, app: &mut Common<P>) {
         for index in 0..self.surfaces.layers.len() {
             let Some(layer) = self.surfaces.get(index) else { continue };
-            let (Some(window), SurfaceKind::Dialog { modal }) = (layer.window, layer.kind) else {
+            let (Some(window), SurfaceKind::Dialog { modal, .. }) = (layer.window, layer.kind)
+            else {
                 continue;
             };
             if !layer.reader {
