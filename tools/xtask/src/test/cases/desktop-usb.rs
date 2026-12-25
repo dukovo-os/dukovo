@@ -12,6 +12,8 @@
 //! Pulled out in the middle of a copy, she is told that what was written may
 //! be lost.
 
+use std::process::Command;
+
 use super::super::*;
 use super::desktop_quick::{answers, power_off, refused_behind};
 use super::desktop_start::{alice_has_a_desktop, boot_untouched};
@@ -22,7 +24,10 @@ use super::session_prompts::terminal;
 /// Dukovo's root, as session-sign-in has it, and the stick.
 const USB_DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    fat_disk(32 * 1024, 16, "HOLIDAY", Table::None, Bus::Usb("2")),
+    Disk {
+        check: stick_checked,
+        ..fat_disk(32 * 1024, 16, "HOLIDAY", Table::None, Bus::Usb("2"))
+    },
 ];
 
 /// The test.
@@ -45,6 +50,24 @@ pub const CASE: Case = Case {
 
 /// The table of a stick with two volumes.
 const TWO: &str = r#"{"table": "gpt", "partitions": [{"type": "windows-data", "size": "8MiB"}, {"type": "windows-data", "size": "rest"}]}"#;
+
+/// What the kernel says of [`TWO`].
+const HAS_TWO: &str = "a GPT with 2 partitions";
+
+/// Checks the stick on the host after each boot: the FAT volume it comes
+/// with, or its table once it has two volumes. These are not looked at, as
+/// what the copy wrote until the stick was pulled out may be lost.
+fn stick_checked(disk: &DiskImage, log: &str) -> Result<(), String> {
+    if !log.contains(HAS_TWO) {
+        return fsck(disk, log);
+    }
+    let said = host_tool(Command::new(fat_tool("sgdisk")).arg("-v").arg(&disk.path))?;
+    let said = String::from_utf8_lossy(&said);
+    if !said.contains("No problems found") {
+        return Err(format!("sgdisk -v found problems in the stick's table:\n{said}"));
+    }
+    Ok(())
+}
 
 /// How long volumed may take to see that a stick is out.
 const SEEN: Duration = Duration::from_secs(3);

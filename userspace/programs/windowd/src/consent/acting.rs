@@ -147,6 +147,11 @@ impl Acting {
         })
     }
 
+    /// Whether a client acts in any window.
+    pub fn has_marks(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
     /// Whom a title bar over the windows of `surfaces` names, and how many
     /// more act in them: of those whose call goes on the one that acted
     /// last, and else the one that acted last of all.

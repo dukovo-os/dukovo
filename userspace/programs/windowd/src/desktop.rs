@@ -2338,7 +2338,7 @@ where
     fn settle_cards(&mut self) {
         self.settle_card_keys();
         let (locked, front) = (self.locked, self.screens.front());
-        let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
+        let (dress, pointer) = (self.shell.windows.dress().clone(), self.shell.pointer_at());
         let now_ns = monotonic_ns();
         let trial = self.trial_card();
         // The trial's card alone shows on every screen. The magnifier may
@@ -2347,7 +2347,9 @@ where
             self.set_every_screen();
         }
         let mut tried = None;
-        let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
+        let Shell { windows, cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
+        // Asked for a new card alone, as this runs at every turn.
+        let on = || windows.on_at(pointer);
         shortcuts.set_session(locked, front);
         cards.set_away(locked || !front || self.picturing.marks());
         let mut told = cards.take_told();
@@ -2394,7 +2396,11 @@ where
     fn settle_acting(&mut self) {
         let Shell { windows, consents, desktopd, changed, .. } = &mut self.shell;
         consents.acting.settle(monotonic_ns());
-        changed.windows |= windows.mark_acting(|surfaces| consents.acting.in_window(surfaces));
+        // Most of the time no client acts, and this runs at every turn.
+        if consents.acting.has_marks() || windows.has_acting_marks() {
+            let acting = |surfaces: &[WlSurface]| consents.acting.in_window(surfaces);
+            changed.windows |= windows.mark_acting(acting);
+        }
         desktopd.tell_acting(consents);
         self.settle_status();
     }
