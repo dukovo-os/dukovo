@@ -9,8 +9,9 @@
 //! power capability and pets it from its loop, so a Spark that stops
 //! responding, or a kernel that stops running it, restarts the machine.
 //! Before the machine is powered off or restarted, [`ending`] gives it its
-//! longest timeout, up to [`ENDING_SECONDS`], so that a long write-back is
-//! not cut short but a hung one still ends; before it is halted, it stops.
+//! longest timeout, up to [`ENDING_SECONDS`], and the `power` thread pets it
+//! whenever the end comes on (ADR 0947), so that a long write-back is not
+//! cut short but a hung one still ends; before it is halted, it stops.
 //! kdb pets it while it waits for a command ([`pet_from_kdb`]).
 //! `/kernel/class/watchdog/watchdog0` shows its state, as Linux's sysfs
 //! does.

@@ -1192,6 +1192,15 @@ pub trait Threads {
     /// The stack of `context`.
     fn stack(context: &Self::Context) -> Range<usize>;
 
+    /// Walks the stack of `context`, which another thread asks about, from
+    /// where it switched away, as [`Cpu::backtrace`] does the running
+    /// code's. Returns how many return addresses it stored in `out`, none
+    /// for a context on a CPU. Of one that a CPU takes up meanwhile some
+    /// may be wrong, but only its own stack is read.
+    fn context_backtrace(_context: &Self::Context, _out: &mut [usize]) -> usize {
+        0
+    }
+
     /// Registers the function called on the way out of an interrupt that
     /// came in from thread context with interrupts on and a preemption
     /// count of 0, with interrupts masked: the scheduler switches threads
@@ -1330,6 +1339,15 @@ pub trait Platform {
     /// when it returns false, the NMI is only traced. Once only; a
     /// platform without NMIs ignores it.
     fn set_nmi_handler(handler: fn() -> bool) {
+        let _ = handler;
+    }
+
+    /// Registers the function that hears of an NMI nothing expected, which
+    /// a server's NMI button and a hypervisor's `nmi` command send every
+    /// CPU. Each CPU it came to calls the function in an ordinary interrupt,
+    /// as soon as it takes interrupts again. Once only; a platform without
+    /// NMIs ignores it.
+    fn set_unexpected_nmi_handler(handler: fn()) {
         let _ = handler;
     }
 

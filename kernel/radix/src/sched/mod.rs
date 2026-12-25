@@ -2443,6 +2443,30 @@ pub fn cpu_times(cpu: usize) -> Option<CpuTimes> {
     })
 }
 
+/// Nanoseconds the online CPUs have not been idle, added up.
+pub fn busy_ns() -> u64 {
+    let busy = |cpu| {
+        let (now, idle_ns) = idle_time(CPUS.get(cpu));
+        now.saturating_sub(idle_ns)
+    };
+    online().iter().map(busy).sum()
+}
+
+/// A CPU that leaves a thread it was given alone, if there is one: asked to
+/// switch, and still not come to it 10 ms later, as a virtual CPU that its
+/// host does not run. Sleeps for those if any CPU is asked to switch now.
+pub fn deaf_cpu() -> Option<usize> {
+    const PROMPT_NS: u64 = 10_000_000;
+    let asked = |cpu: &usize| CPUS.get(*cpu).resched.pending();
+    let mut cpus = CpuSet::EMPTY;
+    online().iter().filter(asked).for_each(|cpu| cpus.insert(cpu));
+    if cpus.is_empty() {
+        return None;
+    }
+    sleep_ns(PROMPT_NS);
+    cpus.iter().find(asked)
+}
+
 /// The time now, and how long `slot`'s CPU has been idle by then: the
 /// period under way counts as it goes, so the busy time never falls.
 fn idle_time(slot: &CpuSched) -> (u64, u64) {
@@ -2983,6 +3007,40 @@ pub fn write_threads(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
     }
 }
 
+/// Writes where each thread waits but `except`: its state, and the
+/// functions down its stack unless it is on a CPU. For the report of a
+/// machine that hangs (`user::power`). The thread table is unlocked between
+/// threads, as a hundred stacks take a slow serial port seconds.
+pub fn write_waits(except: Option<&Thread>, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut last = 0;
+    while let Some(thread) = thread_after(last) {
+        last = thread.id();
+        if except.is_none_or(|except| except.id() != last) {
+            write_wait(&thread, line);
+        }
+    }
+}
+
+/// Writes where `thread` waits, as [`write_waits`] does.
+pub fn write_wait(thread: &Thread, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut state = radix_klog::TextBuf::<40>::new();
+    let _ = match thread.info() {
+        Some(info) => fmt::Write::write_fmt(&mut state, format_args!("{}", info.run)),
+        None => fmt::Write::write_str(&mut state, "its lock is held"),
+    };
+    let (id, name, cpu) = (thread.id(), thread.name(), thread.cpu());
+    line(format_args!("thread {id} `{name}`, cpu{cpu}, {state}"));
+    if let Some(trace) = crate::symbols::Backtrace::of_context(&thread.context) {
+        trace.write(line);
+    }
+}
+
+/// The thread with the lowest number above `id`.
+fn thread_after(id: u64) -> Option<ThreadRef> {
+    let registry = REGISTRY.lock_irq();
+    registry.as_ref()?.iter().filter(|thread| thread.id() > id).min_by_key(|t| t.id()).cloned()
+}
+
 /// Writes every CPU's run queue and the threads asleep on its timer, for
 /// `kdb` and the self-tests' reports.
 pub fn write_queues(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
@@ -3007,75 +3065,93 @@ pub fn write_queues(line: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if !slot.online.load(Ordering::Relaxed) {
             continue;
         }
-        let Some(guard) = slot.rq.try_lock_irq() else {
-            line(format_args!("  cpu{cpu}: another CPU holds its run queue"));
-            continue;
-        };
-        let Some(rq) = guard.as_ref() else { continue };
-        line(format_args!(
-            "  cpu{cpu}: {} queued, running `{}`; {} switches, {} preemptions, {} ms idle; pulled \
-             {}/{}/{}/{}/{} (core/cache/package/node/machine){}",
-            rq.len(),
-            rq.current.name(),
-            rq.switches,
-            slot.preemptions.load(Ordering::Relaxed),
-            slot.idle_ns.load(Ordering::Relaxed) / 1_000_000,
-            rq.pulled[0],
-            rq.pulled[1],
-            rq.pulled[2],
-            rq.pulled[3],
-            rq.pulled[4],
-            if slot.resched.pending() { "; switch pending" } else { "" }
-        ));
-        rq.for_each(|thread, running, weighing| {
-            let mut how = radix_klog::TextBuf::<24>::new();
-            let _ = match weighing {
-                Weighing::Weight(weight) => {
-                    fmt::Write::write_fmt(&mut how, format_args!("weight {weight}"))
-                }
-                Weighing::Prio(prio) => {
-                    fmt::Write::write_fmt(&mut how, format_args!("real-time {prio}"))
-                }
-            };
-            line(format_args!(
-                "    {} {:<16} {}",
-                if running { "*" } else { " " },
-                thread.name(),
-                how
-            ));
-        });
-        drop(guard);
-        // Copied out first: the CPU's timer interrupt takes the list, and
-        // writing a line can take a while.
-        let mut sleepers: [Option<(u64, ThreadRef)>; REPORTED_SLEEPERS] = Default::default();
-        let more = {
-            let Some(timers) = slot.timers.try_lock_irq() else {
-                line(format_args!("    (another CPU holds its timer list)"));
-                continue;
-            };
-            let list = timers.as_deref().unwrap_or(&[]);
-            for (copy, (at, thread)) in sleepers.iter_mut().zip(list) {
-                *copy = Some((*at, thread.clone()));
-            }
-            list.len().saturating_sub(REPORTED_SLEEPERS)
-        };
-        let now = Arch::now_ns();
-        for (at, thread) in sleepers.iter().flatten() {
-            line(format_args!(
-                "    sleeping: {} {:<16} {}",
-                thread.id(),
-                thread.name(),
-                At(*at, now)
-            ));
-        }
-        if more > 0 {
-            line(format_args!("    sleeping: {more} more"));
-        }
+        write_queue(cpu, slot, line);
+        write_sleepers(slot, line);
     }
 }
 
-/// Sleepers a report lists per CPU.
-const REPORTED_SLEEPERS: usize = 16;
+/// Writes CPU `cpu`'s run queue, copied out first: a line can take a slow
+/// serial console tens of milliseconds, and with the queue's lock held the
+/// CPU would take no interrupt meanwhile.
+#[inline(never)]
+fn write_queue(cpu: usize, slot: &CpuSched, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut queued: [Option<(ThreadRef, bool, Weighing)>; REPORTED] = Default::default();
+    let (count, current, switches, pulled) = {
+        let Some(guard) = slot.rq.try_lock_irq() else {
+            line(format_args!("  cpu{cpu}: another CPU holds its run queue"));
+            return;
+        };
+        let Some(rq) = guard.as_ref() else { return };
+        let mut copies = queued.iter_mut();
+        rq.for_each(|thread, running, weighing| {
+            if let Some(copy) = copies.next() {
+                *copy = Some((thread.clone(), running, weighing));
+            }
+        });
+        (rq.len(), rq.current.clone(), rq.switches, rq.pulled)
+    };
+    line(format_args!(
+        "  cpu{cpu}: {count} queued, running `{}`; {switches} switches, {} preemptions, {} ms \
+         idle; pulled {}/{}/{}/{}/{} (core/cache/package/node/machine){}",
+        current.name(),
+        slot.preemptions.load(Ordering::Relaxed),
+        slot.idle_ns.load(Ordering::Relaxed) / 1_000_000,
+        pulled[0],
+        pulled[1],
+        pulled[2],
+        pulled[3],
+        pulled[4],
+        if slot.resched.pending() { "; switch pending" } else { "" }
+    ));
+    for (thread, running, weighing) in queued.iter().flatten() {
+        let mut how = radix_klog::TextBuf::<24>::new();
+        let _ = match weighing {
+            Weighing::Weight(weight) => {
+                fmt::Write::write_fmt(&mut how, format_args!("weight {weight}"))
+            }
+            Weighing::Prio(prio) => {
+                fmt::Write::write_fmt(&mut how, format_args!("real-time {prio}"))
+            }
+        };
+        line(format_args!(
+            "    {} {:<16} {}",
+            if *running { "*" } else { " " },
+            thread.name(),
+            how
+        ));
+    }
+    if count > REPORTED {
+        line(format_args!("    {} more", count - REPORTED));
+    }
+}
+
+/// Writes the threads asleep on the timer of `slot`'s CPU, copied out first:
+/// the CPU's timer interrupt takes the list.
+#[inline(never)]
+fn write_sleepers(slot: &CpuSched, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut sleepers: [Option<(u64, ThreadRef)>; REPORTED] = Default::default();
+    let more = {
+        let Some(timers) = slot.timers.try_lock_irq() else {
+            line(format_args!("    (another CPU holds its timer list)"));
+            return;
+        };
+        let list = timers.as_deref().unwrap_or(&[]);
+        for (copy, (at, thread)) in sleepers.iter_mut().zip(list) {
+            *copy = Some((*at, thread.clone()));
+        }
+        list.len().saturating_sub(REPORTED)
+    };
+    let now = Arch::now_ns();
+    for (at, thread) in sleepers.iter().flatten() {
+        line(format_args!("    sleeping: {} {:<16} {}", thread.id(), thread.name(), At(*at, now)));
+    }
+    if more > 0 {
+        line(format_args!("    sleeping: {more} more"));
+    }
+}
+
+/// Threads a report lists per CPU, of those queued and of those asleep.
+const REPORTED: usize = 16;
 
 /// A timer's deadline, as the reports show it: how far ahead, or how late.
 struct At(u64, u64);
