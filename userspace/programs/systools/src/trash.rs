@@ -316,7 +316,7 @@ fn place(word: &str) -> String {
 /// is 0 when nothing was.
 fn works(service: &mut Service, act: Act, items: Vec<Item>) -> Result<i32, Fail> {
     let items = Items { items, more: false };
-    service.work(Ask::Do(Work { act, items, check: false })).map(|end| tells(&end))
+    service.work(Ask::Do(Work { act, items, check: false, ledger: None })).map(|end| tells(&end))
 }
 
 fn tells(end: &End) -> i32 {

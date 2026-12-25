@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
+use crate::ahead::Ahead;
 use crate::listing::Listings;
 use crate::{Errno, Files, is_lost};
 
@@ -22,6 +23,20 @@ use crate::{Errno, Files, is_lost};
 pub(crate) struct Worker {
     pub(crate) files: Box<dyn Files>,
     pub(crate) listings: Listings,
+    pub(crate) ahead: Ahead,
+}
+
+impl Worker {
+    /// Reads of an open file ([`Files::read`]), and ahead.
+    pub(crate) fn read(
+        &mut self,
+        node: u64,
+        handle: u64,
+        offset: u64,
+        size: u32,
+    ) -> Result<Vec<u8>, Errno> {
+        self.ahead.read(&mut *self.files, node, handle, offset, size)
+    }
 }
 
 /// A call: it answers the kernel, with the error it is given if it is not
@@ -53,7 +68,7 @@ impl Place {
     /// Starts the thread that calls `files`.
     pub(crate) fn start(files: Box<dyn Files>) -> Arc<Place> {
         let place = Arc::new(Place { queue: Mutex::default(), changed: Condvar::new() });
-        let worker = Worker { files, listings: Listings::default() };
+        let worker = Worker { files, listings: Listings::default(), ahead: Ahead::default() };
         let its = place.clone();
         thread::spawn(move || {
             // Its calls would wait for good without it, so all of the
@@ -69,8 +84,20 @@ impl Place {
     }
 
     fn run(&self, mut worker: Worker) {
-        while let Some(queued) = self.next() {
-            let done = (queued.call)(Ok(&mut worker));
+        loop {
+            let done = if let Some(queued) = self.next(false) {
+                (queued.call)(Ok(&mut worker))
+            } else {
+                // Nobody waits: time to read on.
+                match worker.ahead.go_on(&mut *worker.files) {
+                    Ok(true) => continue,
+                    Ok(false) => match self.next(true) {
+                        Some(queued) => (queued.call)(Ok(&mut worker)),
+                        None => break,
+                    },
+                    Err(error) => Err(error),
+                }
+            };
             if let Err(error) = done
                 && is_lost(error)
             {
@@ -84,14 +111,15 @@ impl Place {
         self.changed.notify_all();
     }
 
-    /// The next call, waited for. None once there will be none.
-    fn next(&self) -> Option<Queued> {
+    /// The next call, if there is one. With `waits` it is waited for, and
+    /// there is none only once there will be none.
+    fn next(&self, waits: bool) -> Option<Queued> {
         let mut queue = self.lock();
         loop {
             if let Some(queued) = queue.calls.pop_front() {
                 return Some(queued);
             }
-            if queue.ending {
+            if queue.ending || !waits {
                 return None;
             }
             queue = self.changed.wait(queue).unwrap_or_else(PoisonError::into_inner);

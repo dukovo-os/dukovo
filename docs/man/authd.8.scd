@@ -933,6 +933,52 @@ it the next time without a question. *keyring remove* takes it out again. One
 that does not open the drive stays, unless the person has the new one kept: the
 number can be copied to another drive.
 
+# FOLDERS OF OTHER COMPUTERS
+
+Each person has a folder _/network_ of their own, with the shared folders of
+other computers (ADR 1231). authd makes it when they sign in, as a filesystem
+that a program serves (FUSE) and that is mounted nowhere, and puts it in the
+view of every program that it starts for them, but for the workers of the
+servers that share this computer's own files. Nobody else has a way to it.
+
+*remote-files*(8) serves it. authd starts that as the person when something
+first looks into the folder, or connects to its socket, with the network and a
+view that holds nothing of theirs but _~/.local/state/remote-files_. It may end
+when nobody needs it, and the folder stays. One that fails takes the calls with
+it that it had not answered, and is started again at the next look; one that
+fails soon after its start rests first, a second and then longer, up to 30
+seconds. authd's log says when it starts and how it ended:
+
+```
+authd: started the server of /network for alice, process 812
+```
+
+It asks authd for the passwords of other computers, and may read, keep and
+remove those entries of the person's keyring (KEYRINGS) whose names begin with
+*network* or *ssh* and a space. It asks for signatures of the person's SSH keys
+too: authd starts *remote-files --keys* for each computer it signs in to, as
+the person, with _~/.ssh_ and without the network, at most 16 at once. Anything
+else that it says ends it.
+
+When the person signs out the server has 10 seconds to write out what it holds.
+An authd that is started again makes new folders for the programs that start
+from then on. Those that run keep theirs, with its server, without the keyring.
+
+# PHONES AND CAMERAS
+
+A phone or a camera that is plugged in is the device _/devices/image0_ or the
+next, root's alone (*radix-image*(4)). authd opens it for the person at the
+screen and hands it to that person's *phone-files*(8), which it starts as them,
+with that device and nothing else, and which shows its files in their _/phones_
+(ADR 1232). Nobody else has a way to it, an administrator included, and authd
+reads nothing that the phone says.
+
+When somebody else signs in at the screen, or takes their session there up
+again, authd asks for the phone back and gives it to them. It goes once nothing
+on it is in use, so a copy that is under way ends first. While the screens show
+the sign-in it stays whose it was, and one that is plugged in then waits for who
+signs in.
+
 # WRONG PASSWORDS
 
 A wrong password is answered only after a wait: 2 seconds for each of
@@ -2304,7 +2350,8 @@ _/system/live/authd/socket_
 _/system/live/authd/files/_*uid*
 	The folder of a person's file service (FILE SERVICES), root's: the
 	sockets *files* and *find*, theirs, mode 0600, and *docd*, the number
-	of its process.
+	of its process. The sockets *network* and *phones* are those of the
+	servers of _/network_ and _/phones_, theirs too.
 
 _/system/state/files/_*uid*
 	What the person's file services can make again, theirs, mode 0700.
@@ -2346,6 +2393,6 @@ exits with 1 if it cannot start.
 # SEE ALSO
 
 *login*(1), *sshd*(8), *help-session*(1), *dukovo-rescue*(8), *elevate*(8), *sudo*(8), *user*(8), *group*(8), *passwd*(1), *keyring*(1), *id*(1), *last*(1),
-*lastlog*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
+*lastlog*(8), *phone-files*(8), *remote-files*(8), *consoled*(8), *admind*(8), *admin.toml*(5), *dukovo-admin*(7), *service*(8),
 *timerd*(8), *crontab*(1), *service.toml*(5), *blocking.toml*(5), *firewall*(8), *spark*(8),
 *logd*(8), *radix-names*(2), *radix-firewall*(2), *radix-posix*(7), *systools*(1)

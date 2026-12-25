@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Phones and cameras on USB (Phase 26, ADR 1232).
+//!
+//! _/devices/image0_ and on (radix-files(7)) are the still-image
+//! interfaces of the phones and cameras that are plugged in: what cameras
+//! speak PTP on, and phones PTP or MTP. The kernel passes the device's
+//! packets on and knows nothing of what they hold; phone-files(8) speaks
+//! the protocols. A file is root's alone, mode 0600, and one program at a
+//! time has it open: another open fails with in_use (EBUSY).
+//!
+//! A `read` makes one transfer from the device and waits for it. It ends
+//! at a packet of the device's that is not full, or once the buffer is,
+//! and a transfer longer than the buffer goes on with the next read. Only
+//! whole packets are asked for, so a buffer shorter than one, whose size
+//! ABOUT tells, fails with invalid_argument, and no more than TRANSFER_MAX
+//! bytes come at once. A read of 0 bytes is an empty packet, not the file's
+//! end.
+//!
+//! A `write` makes one transfer to the device, of TRANSFER_MAX bytes at
+//! most. The device takes a packet that is not full as the end of what it
+//! is sent. So whoever sends a long message in pieces makes each piece but
+//! the last a multiple of the packet size that ABOUT tells, and sends
+//! END_TRANSFER after a message that is such a multiple as a whole.
+//!
+//! A `poll` finds the file readable while an event of the device waits
+//! (TAKE_EVENT), not for a `read`, whose bytes come only once it asks for
+//! them. Whether the description is non_blocking changes nothing.
+//!
+//! A transfer that fails brings nothing, whatever had moved: `read` and
+//! `write` fail with gone (EPIPE) if the device refused it (a stall),
+//! timed_out if the time that TIME_LIMIT sets passed, interrupted if a
+//! signal came, io (EIO) if the device did not answer properly, and
+//! no_device (ENXIO) once it is unplugged. The pipe itself works again at
+//! once. One transfer goes at a time: a second beside it fails with busy.
+
+module still_image;
+
+/// The largest packet that USB has.
+const PACKET_MAX: u32 = 1024;
+/// The most bytes that one `read` or `write` moves.
+const TRANSFER_MAX: u32 = 0x80000;
+/// The most bytes that a request of the class carries.
+const REQUEST_MAX: u32 = 256;
+
+/// radix-file(2)'s `control` request that writes the device's
+/// StillImageAbout to `buffer`.
+const ABOUT: u32 = 0x53490001;
+/// Takes the oldest packet of the device's interrupt pipe that waits,
+/// writes it to `buffer` and returns its length. An event longer than one
+/// packet is several, in order. A buffer smaller than the packet fails with
+/// message_too_long and leaves it; with none, would_block. A device whose
+/// events nobody takes is asked for no more of them until somebody does,
+/// so none is lost.
+const TAKE_EVENT: u32 = 0x53490002;
+/// Has each transfer from now on fail once it has taken `argument`
+/// milliseconds; 0, as at first, for no limit.
+const TIME_LIMIT: u32 = 0x53490003;
+/// Sends an empty packet, which ends a message of full packets.
+const END_TRANSFER: u32 = 0x53490004;
+/// Makes the interface's class request numbered `argument` (bRequest, 0 to
+/// 255), with the `size` bytes at `buffer`, at most REQUEST_MAX, or none.
+const SEND_REQUEST: u32 = 0x53490005;
+/// Makes the interface's class request numbered `argument`, which reads up
+/// to `size` bytes, at most REQUEST_MAX, into `buffer`; returns how many
+/// came.
+const RECEIVE_REQUEST: u32 = 0x53490006;
+/// Clears both pipes' halts and starts them over, on both sides, as a
+/// device asks for after it broke a message off.
+const CLEAR_PIPES: u32 = 0x53490007;
+
+/// What a phone or camera says of itself, and the sizes its packets have
+/// at the speed it talks at.
+struct StillImageAbout {
+    /// Its maker's USB number (idVendor).
+    vendor: u16;
+    /// Its own (idProduct).
+    product: u16;
+    /// The bytes of a full packet from it.
+    packet_in: u16;
+    /// The bytes of a full packet to it: what each piece of a message but
+    /// the last is a multiple of.
+    packet_out: u16;
+    /// The most bytes of a packet that TAKE_EVENT gives; 0 for a device
+    /// that tells of none.
+    packet_event: u16;
+    /// Zero.
+    reserved: u16;
+}

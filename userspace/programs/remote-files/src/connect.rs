@@ -1,0 +1,352 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Connecting to a place on another computer: finding the computer, signing
+//! in to it, and the files it then has.
+
+use std::ffi::OsStr;
+use std::io;
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use file_work::network::{Address, Kind, Secret, Share, Why};
+use file_work::served::Folder;
+use folder_server::{ANSWER_MAX, FileType, Files, KEEPS, ROOT};
+use sftp::SftpFs;
+use smb::{Account, Fault, Shown, SmbFs};
+
+use crate::keys::{Keys, host_name};
+use crate::secrets::{Secrets, passphrase_of, password_of};
+use crate::ssh::{self, SshStream};
+use crate::trouble::Trouble;
+
+/// How long one address of a computer is tried, and how many are.
+const TRY: Duration = Duration::from_secs(5);
+const ADDRESSES_MAX: usize = 4;
+
+/// The way to a place, for the first time and each time after it was lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// The place ([`Address::place`]), with the name to sign in with if one
+    /// is known.
+    pub address: Address,
+    /// Where the computer said it is.
+    pub at: Option<IpAddr>,
+    /// Whether to come as a guest.
+    pub is_guest: bool,
+}
+
+/// What the person said for this one time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Given<'a> {
+    /// The password, which is not known otherwise yet.
+    pub password: Option<&'a Secret>,
+    /// The passphrase of the SSH key in this file.
+    pub passphrase: Option<(&'a str, &'a Secret)>,
+    /// The fingerprint of the key that is the computer's.
+    pub host_key: Option<&'a str>,
+}
+
+/// A place that was connected to.
+pub struct Opened {
+    /// Its files.
+    pub files: Box<dyn Files>,
+    /// How it is reached: `SMB 3.1.1`.
+    pub protocol: String,
+    /// Whether what is sent is encrypted.
+    pub is_encrypted: bool,
+    /// The names of the folder there that is the person's home, where an
+    /// address without a folder leads.
+    pub home: Vec<String>,
+}
+
+/// What connecting takes: whom for, and what they know.
+#[derive(Clone)]
+pub struct Connector {
+    /// Whom the files are shown as belonging to.
+    pub owner: folder_server::Who,
+    /// Their passwords and keys.
+    pub secrets: Secrets,
+}
+
+/// The names of the computer `host` that are looked for, in order: a name
+/// without a domain may be one that only the computer itself answers to.
+fn names(host: &str) -> Vec<String> {
+    let mut names = vec![host.to_owned()];
+    if !host.contains(['.', ':']) {
+        names.push(format!("{host}.local"));
+    }
+    names
+}
+
+/// Finds the computer that `way` leads to and connects to it, by `until`.
+/// Gives the name or address by which it was found.
+fn reach(way: &Way, until: Instant) -> Result<(TcpStream, String), Why> {
+    let address = &way.address;
+    let port = address.port.unwrap_or(address.kind.port());
+    // The address it was once seen at goes last: it may be another's by now.
+    let last = way.at.map(|at| at.to_string());
+    let mut why = Why::NoComputer;
+    for name in names(&address.host).into_iter().chain(last) {
+        let Ok(found) = (name.as_str(), port).to_socket_addrs() else { continue };
+        for at in found.take(ADDRESSES_MAX) {
+            let left = until.saturating_duration_since(Instant::now()).min(TRY);
+            if left.is_zero() {
+                return Err(Why::NoAnswer);
+            }
+            match TcpStream::connect_timeout(&at, left) {
+                Ok(stream) => return Ok((stream, name)),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    why = Why::NotOffered;
+                }
+                Err(_) if why == Why::NoComputer => why = Why::NoAnswer,
+                Err(_) => {}
+            }
+        }
+    }
+    Err(why)
+}
+
+/// A name to sign in to Windows with, and the domain it is of, from
+/// `DOMAIN\name`. A name with an `@` has its domain in itself.
+fn split_domain(user: &str) -> (&str, &str) {
+    user.split_once('\\').map_or(("", user), |(domain, user)| (domain, user))
+}
+
+/// What the trouble with a server of SMB is.
+fn smb_trouble(fault: &Fault, is_guest: bool) -> Trouble {
+    use smb::ErrorKind;
+    // A guest that is not let in may be somebody.
+    if fault.is_refused() {
+        return Trouble::SignIn { is_wrong: !is_guest };
+    }
+    match (fault, fault.kind()) {
+        (Fault::SignIn { .. }, Some(ErrorKind::AccessDenied)) => {
+            Trouble::SignIn { is_wrong: !is_guest }
+        }
+        (_, Some(ErrorKind::AccessDenied)) if is_guest => Trouble::SignIn { is_wrong: false },
+        (_, Some(ErrorKind::AccessDenied)) => Trouble::Failed(Why::Refused),
+        (_, Some(ErrorKind::NotFound)) => Trouble::Failed(Why::NoFolder),
+        // It was just reached, and hung up at the first word: it is asked for
+        // version 2 or later.
+        (Fault::SignIn { .. }, Some(ErrorKind::ConnectionLost)) => Trouble::Failed(Why::TooOld),
+        _ if fault.is_lost() => Trouble::Failed(Why::NoAnswer),
+        _ => Trouble::other(fault),
+    }
+}
+
+/// Where the place of `address` is seen: `/network/nas/media`.
+#[must_use]
+pub fn path_of(address: &Address) -> Option<String> {
+    let names = address.names()?;
+    Some(names.iter().fold(Folder::Network.path(), |path, name| file_work::join(&path, name)))
+}
+
+impl Connector {
+    /// Connects to the place that `way` leads to.
+    ///
+    /// # Errors
+    ///
+    /// What the computer or the person has to say first, or why it fails.
+    pub fn open(&self, way: &Way, given: &Given<'_>) -> Result<Opened, Trouble> {
+        let until = Instant::now() + ANSWER_MAX;
+        let seen_at = path_of(&way.address).map(PathBuf::from);
+        match way.address.kind {
+            Kind::Smb => {
+                let account = self.account(way, given, until)?;
+                let share = way.address.folder.first().ok_or(Trouble::Failed(Why::NoFolder))?;
+                let share = smb::Share::connect(&account, share)
+                    .map_err(|fault| smb_trouble(&fault, way.is_guest))?;
+                let (protocol, is_encrypted) = (share.protocol(), share.is_encrypted());
+                let (uid, gid) = (self.owner.uid, self.owner.gid);
+                let shown = Shown { uid, gid, file_mode: 0o600, dir_mode: 0o700 };
+                let files = SmbFs::new(share, "", shown, false, KEEPS);
+                let files = files.seen_at(seen_at.unwrap_or_default());
+                Ok(Opened { files: Box::new(files), protocol, is_encrypted, home: Vec::new() })
+            }
+            Kind::Nfs => {
+                let (stream, _) = reach(way, until).map_err(Trouble::Failed)?;
+                let addr = stream.peer_addr().map(|at| at.ip()).ok();
+                drop(stream);
+                let host = way.address.host.clone();
+                let target = nfs::Target { host, port: way.address.port, names: Vec::new() };
+                let within = Some(ANSWER_MAX);
+                let options = nfs::Options { addr, within, hard: false, ..Default::default() };
+                let connected = nfs::connect(&target, &options, &nfs::caller());
+                let (client, root) = connected.map_err(|error| {
+                    Trouble::Failed(match error {
+                        nfs::ConnectError::Unreachable(_) => Why::NoAnswer,
+                        nfs::ConnectError::Refused(_) => Why::OnlyAdministrators,
+                        nfs::ConnectError::Failed(why) => Why::Other(why),
+                    })
+                })?;
+                let protocol = format!("NFS 4.{}", client.minor());
+                let files = nfs::NfsFs::new(client, &root, false, KEEPS);
+                let files = files.seen_at(seen_at.unwrap_or_default(), &target);
+                let files = Box::new(files);
+                Ok(Opened { files, protocol, is_encrypted: false, home: Vec::new() })
+            }
+            Kind::Sftp => {
+                let first = Some(self.ssh(way, given, until)?);
+                let way = Ssh { connector: self.clone(), way: way.clone(), first };
+                let files = SftpFs::new(way, "/".into(), self.owner, KEEPS);
+                let files = files.map_err(Trouble::of)?.seen_at(seen_at.unwrap_or_default());
+                let home = files.home().iter().filter(|name| *name != OsStr::new("/"));
+                let home = home.map(|name| name.to_str().map(str::to_owned));
+                // A home whose name is no text is reached from the top.
+                let home = home.collect::<Option<_>>().unwrap_or_default();
+                let protocol = "SFTP".into();
+                Ok(Opened { files: Box::new(files), protocol, is_encrypted: true, home })
+            }
+        }
+    }
+
+    /// Who signs in to a server of SMB, and where it is.
+    fn account(&self, way: &Way, given: &Given<'_>, until: Instant) -> Result<Account, Trouble> {
+        let (_, name) = reach(way, until).map_err(Trouble::Failed)?;
+        let host = if name.contains(':') { format!("[{name}]") } else { name };
+        let addr = format!("{host}:{}", way.address.port.unwrap_or(Kind::Smb.port()));
+        if way.is_guest {
+            let (user, password, domain) = Default::default();
+            return Ok(Account { addr, user, password, domain });
+        }
+        let user = way.address.user.as_deref().ok_or(Trouble::SignIn { is_wrong: false })?;
+        let password = self.password(way, given).ok_or(Trouble::SignIn { is_wrong: false })?;
+        let (domain, user) = split_domain(user);
+        Ok(Account { addr, user: user.into(), password: password.0, domain: domain.into() })
+    }
+
+    fn password(&self, way: &Way, given: &Given<'_>) -> Option<Secret> {
+        given.password.cloned().or_else(|| self.secrets.get(&password_of(&way.address)))
+    }
+
+    /// Connects to the computer's SFTP server.
+    fn ssh(&self, way: &Way, given: &Given<'_>, until: Instant) -> Result<SshStream, Trouble> {
+        let address = &way.address;
+        let user = address.user.as_deref().ok_or(Trouble::SignIn { is_wrong: false })?;
+        let (stream, _) = reach(way, until).map_err(Trouble::Failed)?;
+        let mut keys = self.secrets.authd().keys().map_err(Trouble::other)?;
+        let passphrase = |file: &str| match given.passphrase {
+            Some((given, passphrase)) if given == file => Some(passphrase.clone()),
+            _ => self.secrets.get(&passphrase_of(file)),
+        };
+        let password = self.password(way, given);
+        let who = ssh::Who {
+            user,
+            password: password.as_ref(),
+            has_typed: given.password.is_some(),
+            passphrase: &passphrase,
+            trusted: given.host_key,
+        };
+        let name = host_name(&address.host, address.port.unwrap_or(Kind::Sftp.port()));
+        ssh::connect(stream, &name, &who, &mut keys, until)
+    }
+
+    /// What the computer that `way` leads to shares. All that one of NFS or
+    /// SFTP has is one place.
+    ///
+    /// # Errors
+    ///
+    /// As [`Connector::open`]'s.
+    pub fn shares(&self, way: &Way, given: &Given<'_>) -> Result<Vec<Share>, Trouble> {
+        let until = Instant::now() + ANSWER_MAX;
+        if way.address.kind != Kind::Smb {
+            let (name, note) = (way.address.server(), String::new());
+            reach(way, until).map_err(Trouble::Failed)?;
+            return Ok(vec![Share { address: way.address.clone(), name, note }]);
+        }
+        let account = self.account(way, given, until)?;
+        let shares = smb::shares(&account).map_err(|fault| smb_trouble(&fault, way.is_guest))?;
+        let share = |share: smb::ShareInfo| {
+            let address = Address { folder: vec![share.name.clone()], ..way.address.clone() };
+            Share { address, name: share.name, note: share.comment }
+        };
+        Ok(shares.into_iter().map(share).collect())
+    }
+
+    /// Whether the computer lets guests in. Only SMB has them.
+    #[must_use]
+    pub fn takes_guests(&self, way: &Way) -> bool {
+        if way.address.kind != Kind::Smb {
+            return false;
+        }
+        let way = Way { is_guest: true, ..way.clone() };
+        let until = Instant::now() + ANSWER_MAX;
+        let Ok(account) = self.account(&way, &Given::default(), until) else { return false };
+        match way.address.folder.first() {
+            Some(share) => smb::Share::connect(&account, share).is_ok(),
+            None => smb::shares(&account).is_ok(),
+        }
+    }
+}
+
+/// The way to an SFTP server, whose first connection is made already.
+struct Ssh {
+    connector: Connector,
+    way: Way,
+    first: Option<SshStream>,
+}
+
+impl sftp::Server for Ssh {
+    type Stream = SshStream;
+
+    fn connect(&mut self, until: Instant) -> Result<SshStream, folder_server::Errno> {
+        if let Some(first) = self.first.take() {
+            return Ok(first);
+        }
+        let connected = self.connector.ssh(&self.way, &Given::default(), until);
+        connected.map_err(|trouble| trouble.errno())
+    }
+}
+
+impl Keys for Box<dyn Keys + Send> {
+    fn ask(&mut self, ask: crate::keys::Ask) -> Result<crate::keys::Say, String> {
+        (**self).ask(ask)
+    }
+}
+
+/// Looks whether the folder at `names` is there and lets the person in.
+///
+/// # Errors
+///
+/// Why it is not, or does not.
+pub fn look_for(
+    opened: &mut Opened,
+    who: folder_server::Who,
+    kind: Kind,
+    names: &[String],
+) -> Result<(), Trouble> {
+    let files = &mut *opened.files;
+    let mut held = Vec::new();
+    let mut looked = Ok(());
+    let mut at = ROOT;
+    for name in names {
+        match files.look_up(who, at, OsStr::new(name)) {
+            Ok(found) => {
+                held.push(found.ino);
+                at = found.ino;
+                // A link leads elsewhere, which opening it finds out.
+                if found.kind == FileType::Symlink {
+                    break;
+                }
+                if found.kind != FileType::Directory {
+                    looked = Err(libc::ENOTDIR);
+                }
+            }
+            Err(error) => looked = Err(error),
+        }
+        if looked.is_err() {
+            break;
+        }
+    }
+    if names.is_empty() || looked.is_ok() {
+        looked = files.attributes(who, at).map(drop);
+    }
+    held.into_iter().for_each(|node| files.forget(node, 1));
+    looked.map_err(|error| match error {
+        // An export that only ports below 1024 are let into.
+        libc::EPERM if kind == Kind::Nfs => Trouble::Failed(Why::OnlyAdministrators),
+        error => Trouble::of(error),
+    })
+}

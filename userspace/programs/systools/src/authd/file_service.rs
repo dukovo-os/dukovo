@@ -219,6 +219,12 @@ impl FileServices {
         sockets.collect()
     }
 
+    /// Whether the person `uid` has one: from their first session until it
+    /// ended after their last.
+    pub(super) fn has(&self, uid: u32) -> bool {
+        self.of.contains_key(&uid)
+    }
+
     /// Has sessiond, which connected again, told of all work once more.
     pub(super) fn tell_again(&mut self) {
         for service in self.of.values_mut() {

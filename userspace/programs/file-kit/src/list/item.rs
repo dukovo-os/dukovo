@@ -257,6 +257,7 @@ impl Item {
             free: false,
             seen: self.facts.as_ref().and_then(|facts| facts.seen),
             into: None,
+            entry: None,
         }
     }
 

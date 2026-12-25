@@ -131,6 +131,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Notes that what was at `from` is `name` in `into` now.
     fn moved(&mut self, from: String, seen: Seen, into: &At<F>, name: &str) {
         let to = into.path_of(name);
+        self.came(&from, seen.size, into);
         self.gone.insert(self.hash(&from));
         self.given.insert(self.hash(&to), self.hash(&from));
         self.touched.insert((seen.dev, seen.ino));
@@ -234,8 +235,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.carried.insert(self.hash(from), Carried { seen, name: name.into(), how });
     }
 
-    /// Finishes everything that waits: the batch, and then the old files of
-    /// what was moved to another drive, once that is written out.
+    /// Finishes everything that waits: the batch, what the ledger is to say
+    /// of it, and then the old files of what was moved to another drive, once
+    /// that is written out.
     pub(super) fn settle(&mut self) -> Done<()> {
         self.settle_copies()?;
         self.waiting_bytes = 0;
@@ -259,7 +261,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     fn take_old(&mut self, items: Vec<Away>) -> Done<()> {
-        match self.write_out_copies(&items) {
+        let written = self.write_out_copies(&items);
+        let entered = written.and_then(|done| if done { self.enter_due() } else { Ok(false) });
+        match entered {
             Ok(true) => {}
             Ok(false) => {
                 self.leave_these(&items);
@@ -300,6 +304,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             if out.is_none() {
                 return Ok(false);
             }
+            self.ledger.is_out(into.id.0);
         }
         Ok(true)
     }

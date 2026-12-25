@@ -7,9 +7,9 @@
 //! the call's header and whose service may sign or seal its arguments.
 
 use std::fmt;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kerberos::gss::Context;
 use nfsd::gss::{self, InitResult, RPCSEC_GSS, Service};
@@ -34,7 +34,7 @@ pub struct Cred {
     pub uid: u32,
     /// The group's.
     pub gid: u32,
-    /// The other groups', at most [`GROUPS_MAX`].
+    /// The other groups', at most 16.
     pub gids: Vec<u32>,
 }
 
@@ -89,21 +89,74 @@ pub fn context_lost(err: &io::Error) -> bool {
     err.get_ref().is_some_and(<dyn std::error::Error + Send + Sync>::is::<ContextLost>)
 }
 
+/// Why a call that got no answer in time failed.
+pub fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the server did not answer in time")
+}
+
+/// How long to wait for the next step: `timeout`, but never past `until`.
+fn wait(timeout: Duration, until: Option<Instant>) -> io::Result<Duration> {
+    let Some(until) = until else { return Ok(timeout) };
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() { Err(timed_out()) } else { Ok(left.min(timeout)) }
+}
+
+/// A socket whose reads and writes wait `timeout` each at most, and none
+/// past `until`: a socket's own timeout alone lets a server that sends a
+/// byte now and then hold a call for good.
+struct Timed {
+    stream: TcpStream,
+    timeout: Duration,
+    until: Option<Instant>,
+}
+
+/// A socket's timeout is `WouldBlock`, which says nothing to a person.
+fn said(err: io::Error) -> io::Error {
+    if err.kind() == io::ErrorKind::WouldBlock { timed_out() } else { err }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(wait(self.timeout, self.until)?))?;
+        self.stream.read(buf).map_err(said)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(wait(self.timeout, self.until)?))?;
+        self.stream.write(buf).map_err(said)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 /// A connection to a server's NFS.
 pub struct Conn {
-    input: BufReader<TcpStream>,
+    input: BufReader<Timed>,
     xid: u32,
 }
 
 impl Conn {
     /// Connects to `addr`, waiting at most `timeout` for it, and for each
-    /// reply after.
-    pub fn connect(addr: SocketAddr, timeout: Duration, xid: u32) -> io::Result<Conn> {
-        let stream = TcpStream::connect_timeout(&addr, timeout)?;
+    /// reply after, and never past `until`.
+    pub fn connect(
+        addr: SocketAddr,
+        timeout: Duration,
+        until: Option<Instant>,
+        xid: u32,
+    ) -> io::Result<Conn> {
+        let stream = TcpStream::connect_timeout(&addr, wait(timeout, until)?)?;
         let _ = stream.set_nodelay(true);
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
+        let stream = Timed { stream, timeout, until };
         Ok(Conn { input: BufReader::with_capacity(64 * 1024, stream), xid })
+    }
+
+    /// Has the calls from here on end by `until`.
+    pub fn end_by(&mut self, until: Option<Instant>) {
+        self.input.get_mut().until = until;
     }
 
     /// Calls NFS's `procedure` with `args`, as `auth` says: the results,
@@ -188,8 +241,7 @@ impl Conn {
         // The record mark, in the four bytes left for it: one fragment.
         let mark = 0x8000_0000 | (w.bytes.len() - 4) as u32;
         w.bytes[..4].copy_from_slice(&mark.to_be_bytes());
-        let mut stream: &TcpStream = self.input.get_ref();
-        stream.write_all(&w.bytes)?;
+        self.input.get_mut().write_all(&w.bytes)?;
         loop {
             let Some(record) = wire::read_record(&mut self.input)? else {
                 return Err(io::ErrorKind::UnexpectedEof.into());

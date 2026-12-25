@@ -81,6 +81,11 @@ atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/
 atlas-inside userspace/programs/file-versions/ userspace/programs/docd/src/looks.rs
 atlas-inside userspace/programs/docd/src/looks/ userspace/programs/sysapi/src/walls.rs
 atlas-inside userspace/programs/atlas/ userspace/programs/file-job/
+atlas-phone userspace/programs/phone-files/ userspace/programs/folder-server/
+atlas-phone userspace/programs/systools/src/authd/served.rs userspace/programs/systools/src/authd/served/
+atlas-phone userspace/programs/systools/src/signin/served.rs userspace/programs/systools/src/at_screen.rs
+atlas-phone kernel/drivers/usb/src/image.rs kernel/drivers/usb/src/image/ kernel/radix/src/usb/image.rs
+atlas-phone kernel/radix/src/fs/still_image.rs
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/

@@ -45,7 +45,9 @@ use startup_image::modules::{self, FileRef, Module, Modules};
 use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
-use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp, value};
+use update_fuzz::{
+    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+};
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
 /// test builds with.
@@ -654,6 +656,10 @@ fn main() {
 
     put("fatmap-locate", "volume", &fat_volume());
 
+    for (name, input) in phone::seeds() {
+        put("phone-device", name, &input);
+    }
+
     put("startup-image", "image", &startup_image());
     put("startup-image", "sbat", SBAT.as_bytes());
     let start = cmdline::slot_start(&SlotStart {
@@ -1016,6 +1022,29 @@ fn main() {
         ("list", b"\xff{\"ask\":\"list\"}\n{\"ask\":\"answers\"}\n"),
     ] {
         put("notification-lines", name, lines);
+    }
+
+    // ws-discovery: a ProbeMatches answering the target's probe, and a
+    // computer's description.
+    for (name, text) in [
+        (
+            "probe-matches",
+            "<s:Envelope><s:Header><a:RelatesTo>urn:uuid:11111111-2222-4333-8444-555555555555\
+             </a:RelatesTo></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch>\
+             <a:EndpointReference><a:Address>urn:uuid:1234</a:Address></a:EndpointReference>\
+             <d:Types>wsdp:Device pub:Computer</d:Types>\
+             <d:XAddrs>http://192.168.1.5:5357/1234</d:XAddrs></d:ProbeMatch>\
+             </d:ProbeMatches></s:Body></s:Envelope>",
+        ),
+        (
+            "description",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<s:Envelope><s:Body>\
+             <wsdp:Host><wsdp:Types>pub:Computer</wsdp:Types>\
+             <pub:Computer>DESKTOP-4F/Workgroup:WORKGROUP</pub:Computer></wsdp:Host>\
+             </s:Body></s:Envelope>",
+        ),
+    ] {
+        put("ws-discovery", name, text.as_bytes());
     }
 
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each

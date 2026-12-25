@@ -2705,6 +2705,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "fuser",
  "libc",
+ "sysapi",
 ]
 
 [[package]]
@@ -4628,7 +4629,7 @@ name = "nfs"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
- "fuser",
+ "folder-server",
  "kerberos",
  "libc",
  "nfsd",
@@ -5142,6 +5143,17 @@ checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
 dependencies = [
  "base64ct",
  "ctutils",
+]
+
+[[package]]
+name = "phone-files"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-work",
+ "folder-server",
+ "libc",
+ "radix-abi",
+ "sysapi",
 ]
 
 [[package]]
@@ -6056,6 +6068,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "remote-files"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-work",
+ "folder-server",
+ "libc",
+ "nfs",
+ "nfsd",
+ "ring",
+ "russh",
+ "serde",
+ "serde_json",
+ "sftp",
+ "smb",
+ "smbd",
+ "sysapi",
+ "tokio",
+]
+
+[[package]]
 name = "report-test"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -6946,6 +6978,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sftp"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "folder-server",
+ "libc",
+]
+
+[[package]]
 name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7151,10 +7191,11 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 name = "smb"
 version = "1.0.0-alpha.1"
 dependencies = [
- "fuser",
+ "folder-server",
  "libc",
  "radix-abi",
  "smb2",
+ "smbd",
  "sysapi",
  "tokio",
 ]

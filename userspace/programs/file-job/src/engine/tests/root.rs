@@ -223,7 +223,7 @@ fn another_folder_in_the_place_of_the_goal_gets_nothing() {
     let item = Item { into: Some(into), ..Item::going("/users/dana/a", "/users/dana/in/a") };
     let plan = as_root(&model, Act::Copy);
     let came = run(&model, &plan, std::slice::from_ref(&item), Choice::LeaveOut);
-    assert_eq!(came.left, [Left { path: item.path, to: item.to, why: Why::Changed }]);
+    assert_eq!(came.left, [Left { path: item.path, to: item.to, why: Why::Changed, entry: None }]);
     assert!(model.now().look("/users/dana/in/a").is_none());
 }
 
