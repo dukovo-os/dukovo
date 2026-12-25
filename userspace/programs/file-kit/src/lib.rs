@@ -25,7 +25,8 @@
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
 //! - [`archives`]: what can be unpacked, and what a new archive is called.
-//! - [`photos`]: what is new on a phone, and the work that brings it in.
+//! - [`phones`]: the phones and cameras that are plugged in; [`photos`]:
+//!   what is new on one, and the work that brings it in.
 //! - [`settings`]: files.json(5); [`views`]: how each folder is shown;
 //!   [`sidebar`]: which folders of the home the sidebar has; [`lately`]:
 //!   the folders that were opened last.
@@ -57,6 +58,7 @@ pub mod naming;
 pub mod opening;
 pub mod order;
 pub mod paste;
+pub mod phones;
 pub mod photos;
 pub mod pictures;
 pub mod places;

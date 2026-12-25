@@ -152,6 +152,7 @@ fn an_archive_that_would_write_outside_is_told_of_and_can_go() {
             path: format!("{made}/{name}"),
             to: None,
             why: Why::Archive(Trouble::Outside),
+            entry: None,
         };
         end.left = vec![outside("../../.profile"), outside("/etc/passwd")];
         (end.ended.done, end.ended.of, end.ended.left) = (38, 40, 2);

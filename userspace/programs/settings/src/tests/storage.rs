@@ -152,7 +152,7 @@ const STOP: Say = Say { job: 7, say: Saying::Stop };
 
 /// An emptying that ended and left `left` of 5.
 fn ended(left: u64) -> Answer {
-    let row = Left { path: "/x".into(), to: None, why: Why::Denied };
+    let row = Left { path: "/x".into(), to: None, why: Why::Denied, entry: None };
     Answer::Ended(Box::new(End {
         act: None,
         ended: Ended {

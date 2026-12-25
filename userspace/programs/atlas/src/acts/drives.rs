@@ -172,7 +172,7 @@ impl Atlas {
 
     /// Has each pane go to Computer that shows something in one of the
     /// folders `below`, so that nothing of Atlas is open there.
-    fn leave(&mut self, below: &[String], cx: &mut Cx<Atlas>) {
+    pub(super) fn leave(&mut self, below: &[String], cx: &mut Cx<Atlas>) {
         let is_there = |pane: &Pane| {
             pane.path().is_some_and(|path| below.iter().any(|drive| is_in(path, drive)))
         };

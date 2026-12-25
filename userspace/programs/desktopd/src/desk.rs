@@ -71,6 +71,7 @@ mod copies;
 mod desktop_icons;
 mod own;
 mod papers;
+mod phones;
 mod previews;
 mod slides;
 mod startup;
@@ -80,6 +81,8 @@ mod work;
 pub use copies::CopiesCommand;
 pub use desktop_icons::{DesktopCommand, DesktopItem};
 pub use own::{Gone, OwnCommand};
+use phones::AllPhones;
+pub use phones::PhonesCommand;
 pub use previews::PreviewCommand;
 pub use slides::SlidesCommand;
 pub use startup::StartupCommand;
@@ -186,6 +189,8 @@ pub enum DeskCommand {
     Folders(Folders),
     /// Something of the work on files, or of the room for it.
     Work(WorkCommand),
+    /// Something of the phones and cameras that are plugged in.
+    Phones(PhonesCommand),
     /// A test has the files looked at as when their change was quiet.
     #[cfg(test)]
     SettingsOnceQuiet,
@@ -332,6 +337,7 @@ impl Commands for DeskCommand {
             DeskCommand::Settings => "desk.settings",
             DeskCommand::Folders(_) => "desk.folders",
             DeskCommand::Work(_) => "desk.work",
+            DeskCommand::Phones(_) => "desk.phones",
             #[cfg(test)]
             DeskCommand::SettingsOnceQuiet => "desk.settings-once-quiet",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
@@ -423,6 +429,7 @@ pub struct Desk {
     /// Those of Atlas's list on the taskbar.
     lists: Lists,
     work: Work,
+    phones: AllPhones,
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
     bundles: Option<Vec<Launcher>>,
@@ -540,6 +547,7 @@ impl Desk {
             Some(socket) => Docd::new(socket),
             None => Docd::of(person.uid),
         });
+        let phones = AllPhones::new(person.uid);
         let own = places.home.join(windows::PERSONAL);
         let [favorites, recent] = files::kept_in(&places.home);
         let beside = [Path::new(AUDIO), &places.windows, &own, &favorites, &recent];
@@ -577,6 +585,7 @@ impl Desk {
             preferences,
             lists: Lists::default(),
             work,
+            phones,
             bundles: None,
             system,
             own: Vec::new(),
@@ -1690,6 +1699,7 @@ impl Model for Desk {
             }
             DeskCommand::Folders(folders) => self.lists.folders = folders,
             DeskCommand::Work(command) => self.work_command(command, cx),
+            DeskCommand::Phones(command) => self.phones_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
@@ -1810,11 +1820,14 @@ impl Model for Desk {
         let times = [self.previews.due(), self.strip.due()];
         let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
         let [work, starts, waits, room] = self.work_subscriptions();
+        let [phones, told] = self.phones_subscriptions();
         subscriptions![
             work,
             starts,
             waits,
             room,
+            phones,
+            told,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),

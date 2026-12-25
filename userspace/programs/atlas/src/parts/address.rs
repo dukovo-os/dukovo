@@ -91,6 +91,10 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             let name = common.places().words(&was.now());
             vec![Step { to: place.clone(), words: was.address(name, atlas.now) }]
         }
+        place @ Where::Photos(path) => {
+            let page = Step { to: place.clone(), words: places::photos() };
+            common.places().steps(path).into_iter().chain([page]).collect()
+        }
     };
     let (_, icon) = name_at(pane.place(), common.places(), atlas.now);
     let begin = choices(pane, first_places(atlas));
@@ -120,7 +124,11 @@ fn as_steps(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
                 Some(arrow(pane, at + 1, words, beneath, Some(to.clone())))
             }
             Where::Computer => Some(arrow(pane, at + 1, t!("atlas-drives"), drives(), None)),
-            Where::Administrator(_) | Where::Trash | Where::Recent | Where::Search(_) => None,
+            Where::Administrator(_)
+            | Where::Trash
+            | Where::Recent
+            | Where::Search(_)
+            | Where::Photos(_) => None,
         };
         row(row![self::step(atlas, pane, step), behind]).key(at)
     });
@@ -184,8 +192,8 @@ pub(super) fn choices(
     places.into_iter().map(line).collect()
 }
 
-/// Where one can begin: the home, the recent files, the drives and, but in a
-/// chooser, the Trash.
+/// Where one can begin: the home, the recent files, the drives, the phones
+/// and, but in a chooser, the Trash.
 pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
     let common = &*atlas.common.get();
     let home = Where::Folder(common.places().home().to_owned());
@@ -198,11 +206,16 @@ pub(super) fn first_places(atlas: &Atlas) -> Vec<(Text, &'static str, Where)> {
     first.into_iter().chain(drives(common)).chain(trash).collect()
 }
 
-/// The drives that can be looked into.
+/// The drives that can be looked into, and the phones.
 fn drives(common: &Common) -> impl Iterator<Item = (Text, &'static str, Where)> {
-    common.drives().all().iter().filter_map(|drive| {
+    let drives = common.drives().all().iter().filter_map(|drive| {
         Some((drive.words(), drive.icon(), Where::Folder(drive.path()?.to_owned())))
-    })
+    });
+    let phones = common.phones_there().unwrap_or_default().iter().map(|phone| {
+        let (places, path) = (common.places(), &phone.path);
+        (places.words(path), places.icon(path), Where::Folder(path.clone()))
+    });
+    drives.chain(phones)
 }
 
 /// The steps that the row has no room for, the nearest first.

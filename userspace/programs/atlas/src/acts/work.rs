@@ -74,6 +74,7 @@ impl Atlas {
         }
         let Some(asked) = self.working.ended(number) else { return };
         working::unmark(&asked, &mut self.tabs.shown_mut().holds);
+        self.photos_came(&asked.place, cx);
         match step {
             Step::Ended(end) => self.ended(asked, &end, cx),
             // Somebody who closed the prompt needs no word of it.
@@ -246,7 +247,8 @@ impl Atlas {
                 | Where::Administrator(_)
                 | Where::Recent
                 | Where::Search(_)
-                | Where::Earlier(_),
+                | Where::Earlier(_)
+                | Where::Photos(_),
                 _,
             ) => None,
             (Where::Trash, _) => Some(Where::Trash),
@@ -272,7 +274,8 @@ impl Atlas {
             | Where::Computer
             | Where::Recent
             | Where::Search(_)
-            | Where::Earlier(_) => {}
+            | Where::Earlier(_)
+            | Where::Photos(_) => {}
         }
     }
 

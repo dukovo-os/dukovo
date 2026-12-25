@@ -173,6 +173,7 @@ impl ListSource for Cells {
                     position: item + 1,
                     count: held.items.len,
                     selected,
+                    grounds: self.selecting().grounds(),
                     apart: look.as_ref().map_or(Apart::No, RowLook::apart),
                     name: None,
                     fills: self.shape.cells_fill(),

@@ -11,6 +11,8 @@ use dukui::{TextStyle, Weight};
 use file_kit::list::{Count, Item};
 use file_kit::names;
 use file_kit::order::Column;
+use file_kit::phones;
+use file_kit::places::Where;
 
 use super::name_of;
 use crate::commands::AtlasCommand;
@@ -139,9 +141,15 @@ fn of_folder(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let facts = Facts { first: places::facts(drive, &common), ..Facts::default() };
         return put(drive.icon(), drive.words(), below, facts);
     }
+    if let (Where::Computer, Some(phone)) = (pane.place(), common.phone_at(pane)) {
+        let icon = common.places().icon(&phone.path);
+        let free = common.room_on_phone(&phone.path).map(|room| places::free(room, &common));
+        let (name, kind) = (common.places().words(&phone.path), phones::words::kind(phone));
+        let facts = Facts { first: free.into_iter().collect(), ..Facts::default() };
+        return put(icon, name, kind, facts);
+    }
     let Some(rows) = pane.rows() else {
-        let count = common.drives().all().len();
-        return put(icon, name, t!("atlas-drives-line", count = count), Facts::default());
+        return put(icon, name, places::computer_line(&common), Facts::default());
     };
     if !rows.phase().has_rows() {
         return put(icon, name, words::none(), Facts::default());

@@ -134,7 +134,7 @@ impl ListWidget {
             return;
         }
         let at = self.read_from_start(pointer.position());
-        let joins = join_of(pointer.modifiers());
+        let joins = join_of(pointer.modifiers()).or(self.checks_alone().then_some(Join::Add));
         self.frame = Some(Frame {
             from: Point::new(at.x, at.y + self.offset),
             to: at,

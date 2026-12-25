@@ -84,6 +84,7 @@ impl Listed {
                 common.drives().ask_room();
                 None
             }
+            Where::Photos(_) => None,
         };
     }
 

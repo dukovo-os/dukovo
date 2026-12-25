@@ -153,6 +153,7 @@ impl Search {
                 Search { within, ..Search::from(path) }
             }
             Where::Earlier(was) => Search::from(was.path()),
+            Where::Photos(phone) => Search::from(phone),
             Where::Computer | Where::Trash | Where::Recent => {
                 Search { within: Within::Everywhere, ..Search::from(home) }
             }

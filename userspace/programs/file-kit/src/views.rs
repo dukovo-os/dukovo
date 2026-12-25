@@ -399,6 +399,7 @@ fn name_of(at: &Where) -> Cow<'_, str> {
     Cow::Borrowed(match at {
         Where::Folder(path) | Where::Administrator(path) => path,
         Where::Computer => "computer",
+        Where::Photos(_) => "photos",
         Where::Trash => "trash",
         Where::Recent => "recent",
         // Whatever is looked for, it is shown in one way.

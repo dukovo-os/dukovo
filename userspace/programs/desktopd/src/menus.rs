@@ -1064,6 +1064,7 @@ pub fn notification(
     let own = note.actions.iter().map(|action| {
         let icon = match action.does {
             Some(Does::OpenFolder(_) | Does::OpenBySize(_)) => Some("folder-open"),
+            Some(Does::BringInPhotos(_)) => Some("folder-pictures"),
             Some(Does::EmptyTrash) => Some(Opens::EmptyTrash.icon()),
             Some(Does::ShowWork) => Some(Opens::Work.icon()),
             Some(Does::Eject(_)) => Some("media-eject"),

@@ -6,6 +6,7 @@
 //! [`Around::line`]'s.
 
 use dukui::{Text, t};
+use file_work::phones::Kind;
 use settings_file::files::Look;
 
 use super::{Around, Does, Line, Menu, Part, Template, tidy};
@@ -71,6 +72,7 @@ impl Around<'_> {
             (Where::Trash, [_, ..]) => self.in_trash(),
             (Where::Earlier(_), [_, ..]) => self.in_the_past(),
             (Where::Computer, _) if self.drive.is_some() => self.drive(),
+            (Where::Computer, _) if self.phone.is_some() => self.phone(),
             (Where::Computer, _) => self.computer(),
             (_, []) => self.empty_part(),
             (_, [_]) => self.one(),
@@ -412,6 +414,28 @@ impl Around<'_> {
         self.drive.filter(|drive| drive.can_be_ejected()).map(|_| self.part(Does::Eject))
     }
 
+    /// The menu of the phone or the camera that is chosen, in Computer and
+    /// in the sidebar.
+    #[must_use]
+    pub fn phone(&self) -> Menu {
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.push(Part::Rule);
+        parts.extend(self.brings_in());
+        parts.push(self.part(Does::Disconnect));
+        Menu { name: "phone", row: Vec::new(), parts }
+    }
+
+    /// Whether there is a phone whose photos can be brought in. What plays
+    /// music has none.
+    #[must_use]
+    pub fn brings_photos(&self) -> bool {
+        self.phone.is_some_and(|phone| phone.kind != Kind::Player)
+    }
+
+    fn brings_in(&self) -> Option<Part> {
+        self.brings_photos().then(|| self.part(Does::BringIn))
+    }
+
     /// The menu of a tab.
     #[must_use]
     pub fn tab(&self) -> Menu {
@@ -536,7 +560,8 @@ impl Around<'_> {
         let mut parts = vec![self.organize()];
         let has_chosen = !self.chosen.is_empty();
         match self.at {
-            Where::Administrator(_) | Where::Earlier(_) => {}
+            // The page that brings in photos has buttons of its own.
+            Where::Administrator(_) | Where::Earlier(_) | Where::Photos(_) => {}
             Where::Trash => parts.extend(self.parts([
                 Does::PutBack,
                 Does::PutBackTo,
@@ -548,6 +573,11 @@ impl Around<'_> {
                 parts.extend(self.lets_drive_go());
                 if self.drive.is_some_and(|drive| drive.path().is_some()) {
                     parts.push(self.part(Does::WhatUsesSpace));
+                }
+                if self.phone.is_some() {
+                    parts.extend(self.of_pressed([Does::Open]));
+                    parts.extend(self.brings_in());
+                    parts.push(self.part(Does::Disconnect));
                 }
             }
             Where::Search(_) => parts.push(self.shows_in_its_folder()),
@@ -565,7 +595,10 @@ impl Around<'_> {
                     parts.push(self.news());
                 }
             }
-            Where::Folder(_) => parts.push(self.news()),
+            Where::Folder(_) => {
+                parts.push(self.news());
+                parts.extend(self.brings_in());
+            }
         }
         parts
     }

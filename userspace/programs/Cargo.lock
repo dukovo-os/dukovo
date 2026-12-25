@@ -413,6 +413,7 @@ dependencies = [
  "launchers",
  "libc",
  "manifest",
+ "serde",
  "serde_json",
  "settings-file",
  "sha2 0.10.9",

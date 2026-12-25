@@ -129,6 +129,8 @@ file-kit-line-eject = Eject
 file-kit-line-unlock = Unlock…
 file-kit-line-rename-drive = Rename the drive…
 file-kit-line-what-uses-space = See what uses space
+file-kit-line-bring-in = Bring in photos…
+file-kit-line-delete = Delete…
 file-kit-line-properties = Properties
 file-kit-line-folder-properties = Properties of this folder
 file-kit-line-edit-menu = Edit this menu…
@@ -201,6 +203,7 @@ file-kit-cannot-in-several-folders = These are in several folders. Choose those 
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
 file-kit-cannot-in-the-past = This is how it was. Nothing here can be changed
+file-kit-cannot-phone-works = Files are being copied from the phone or to it now
 
 ## What new files are called.
 file-kit-name-new-folder = New folder
@@ -261,9 +264,11 @@ file-kit-place-system = System
 file-kit-place-users = Users
 file-kit-place-snapshots = Snapshots
 file-kit-place-volumes = Drives
+file-kit-place-phones = Phones and cameras
 file-kit-place-processes = Processes
 file-kit-place-devices = Devices
 file-kit-place-computer = Computer
+file-kit-place-photos = Bring in photos
 file-kit-place-recent = Recent
 file-kit-place-trash = Trash
 file-kit-place-applications-line = Apps for everyone
@@ -272,6 +277,7 @@ file-kit-place-system-line = Dukovo itself
 file-kit-place-users-line = Each person's own files
 file-kit-place-snapshots-line = The disk as it was earlier
 file-kit-place-volumes-line = The drives that are plugged in
+file-kit-place-phones-line = The phones and cameras that are plugged in
 file-kit-place-processes-line = What is running, shown as files
 file-kit-place-devices-line = The parts of this computer, shown as files
 
@@ -711,6 +717,31 @@ file-kit-delete-question = { $count ->
     [1] Delete { $name } for good?
    *[other] Delete { $count } items for good?
 }
+
+## Phones and cameras
+
+file-kit-phone-kind = Phone
+file-kit-phone-kind-camera = Camera
+file-kit-phone-kind-player = Music player
+file-kit-phone-connected = { $name } is connected
+file-kit-phone-new = { $count ->
+    [1] 1 new photo.
+   *[other] { $count } new photos.
+}
+file-kit-phone-all-here = All photos of { $name } are here already
+file-kit-phone-all-here-camera = All photos of the { $name } are here already
+file-kit-phone-came-before = { $count } came in before.
+file-kit-phone-no-photos = No photos on this phone
+file-kit-phone-no-photos-camera = No photos on this camera
+file-kit-phone-no-photos-player = No photos on this player
+file-kit-phone-no-files = It shows no files. There may be no card in it.
+file-kit-phone-unlock = Unlock { $name }
+file-kit-phone-choose = Then choose File transfer on the phone.
+file-kit-phone-unlock-iphone = Unlock the iPhone and tap Allow or Trust
+file-kit-phone-allow-iphone = Its photos show up here after that.
+file-kit-phone-bring-in = Bring in photos
+file-kit-phone-open = Open
+file-kit-phone-disconnect = Disconnect
 
 ## What a drop does, beside the pointer
 

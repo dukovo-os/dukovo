@@ -108,8 +108,11 @@ impl ListWidget {
     /// header, which have layers or are drawn over the rows.
     fn paint_rows(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, layered: bool) {
         self.paint_rules(cx, painter);
+        let grounds = self.source.selecting().grounds();
         let selected = |child: usize| match (&self.snapshot, self.shown.get(child)) {
-            (Some(snapshot), Some(Entry::Item(index))) => self.source.selected(snapshot, *index),
+            (Some(snapshot), Some(Entry::Item(index))) => {
+                grounds && self.source.selected(snapshot, *index)
+            }
             _ => false,
         };
         for child in 0..self.shown.len().min(cx.len()) {

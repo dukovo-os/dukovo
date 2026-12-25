@@ -10,6 +10,7 @@ mod files;
 mod go;
 mod lists;
 mod open;
+mod photos;
 mod places;
 mod sidebar;
 mod tabs;
@@ -60,7 +61,7 @@ impl Atlas {
             Does::Go(path) => self.go_to(path, cx),
             Does::EditPath => self.edit_path(about, cx),
             Does::Search => cx.focus(SearchField),
-            Does::ReadAgain => self.read_again(),
+            Does::ReadAgain => self.read_again(cx),
 
             Does::Open => self.open(about, cx),
             Does::OpenInTab => self.open_in_tabs(about, cx),
@@ -151,6 +152,8 @@ impl Atlas {
             Does::Unlock => self.unlock(about, cx),
             Does::RenameDrive => self.rename_drive(about, cx),
             Does::WhatUsesSpace => self.what_uses_space(about, cx),
+            Does::BringIn => self.photos_of_phone(about, cx),
+            Does::Disconnect => self.disconnect(about, cx),
 
             Does::EarlierVersions => self.earlier_versions(cx),
             Does::Properties => self.properties(about, cx),

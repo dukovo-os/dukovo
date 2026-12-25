@@ -21,6 +21,7 @@ use self::recent::RecentFiles;
 use crate::menus::{Entry, Icon, Line, line};
 
 pub mod found;
+pub mod phones;
 pub mod recent;
 pub mod room;
 pub mod work;
@@ -36,6 +37,10 @@ const HERE: &str = "here";
 
 /// The task that shows what takes the most room in it.
 const BY_SIZE: &str = "by-size";
+
+/// The task that shows the photos on the phone whose folder it is started
+/// in.
+const BRING_IN: &str = "bring-in";
 
 /// How many favorites the list has, which are more than a person picks from
 /// at a glance.
@@ -57,6 +62,8 @@ pub enum Opens {
     Trash,
     /// The files that were used last.
     Recent,
+    /// The photos on the phone or camera that this folder is of.
+    BringIn(PathBuf),
     /// The window of the work that runs.
     Work,
     /// The same, which closes by itself once the work is done.
@@ -81,6 +88,7 @@ impl Opens {
             Opens::Computer => (Some(COMPUTER), None),
             Opens::Trash => (Some("trash"), None),
             Opens::Recent => (Some("recent"), None),
+            Opens::BringIn(folder) => (Some(BRING_IN), Some(folder)),
             Opens::Work => (Some("work"), None),
             Opens::Following => (Some("following"), None),
             Opens::Names(job, count) => return (Some(format!("names/{job}-{count}")), None),
@@ -98,6 +106,7 @@ impl Opens {
             Opens::Computer => "computer",
             Opens::Trash => "user-trash",
             Opens::Recent => "clock",
+            Opens::BringIn(_) => "folder-pictures",
             Opens::Work | Opens::Following | Opens::Names(..) => "folder-copy",
             Opens::Password(_) => "package-x-generic",
             Opens::EmptyTrash => "user-trash-full",
@@ -117,7 +126,7 @@ pub fn is_in_menus(task: &str) -> bool {
 /// started in. The search has none to give, so it leaves these out.
 #[must_use]
 pub fn is_about_a_folder(task: &str) -> bool {
-    matches!(task, HERE | BY_SIZE)
+    matches!(task, HERE | BY_SIZE | BRING_IN)
 }
 
 /// A folder as the list shows it.

@@ -86,7 +86,8 @@ impl Target<'_> {
             | Where::Computer
             | Where::Recent
             | Where::Search(_)
-            | Where::Earlier(_) => None,
+            | Where::Earlier(_)
+            | Where::Photos(_) => None,
         }
     }
 }

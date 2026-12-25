@@ -171,6 +171,8 @@ pub fn written(place: &Where, words: impl Fn(&Text) -> String) -> String {
         Where::Recent => words(&places::recent()),
         Where::Search(search) => search.folder.clone(),
         Where::Earlier(was) => was.now(),
+        // The phone's folder is the nearest that has a path.
+        Where::Photos(path) => path.clone(),
     }
 }
 
