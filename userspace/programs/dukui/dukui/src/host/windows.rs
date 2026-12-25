@@ -398,8 +398,7 @@ impl<P: Platform> AppHost<P> {
             return Duration::ZERO;
         }
         let now = (self.app.clock)();
-        let time = self.app.runtime.time();
-        let mut left = self.app.runtime.midnight_in(time);
+        let mut left = self.app.runtime.midnight_in();
         for window in &mut self.windows {
             window.enter();
             if let Some(sooner) = window.wake_in(&mut self.app, now) {
