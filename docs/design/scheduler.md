@@ -620,6 +620,19 @@ interrupts on (directly or through a chain), and sleeping where it is not
 allowed (a mutex or a switch with a spin lock held, interrupts off, or in
 an interrupt handler).
 
+Threads can also wait for each other with only one lock between them: one
+holds it and waits for work that another does, and that one takes the lock
+on the way. A `radix_sync::Duty` stands for such work, as Linux's
+`lock_map_acquire` does. The worker is on duty while others depend on it,
+whoever waits says so, and the checker sees both as the taking of a mutex
+that is not there. The disks have one (`SERVING`): a USB disk, a floppy
+drive and an optical drive each have a thread that carries out their
+requests, and it takes the lock of the list of disks. The power-off once
+flushed each disk with that list locked, and hung when the two met, which
+was seldom. With the duty the checker reports that order each time, met or
+not, and the `slow-end` boot test fails on it. A wait for any disk counts,
+whether a thread serves that one or not.
+
 Each CPU has a stack of held locks. Spin locks never outlive a thread's
 time on a CPU; mutexes do, so the scheduler moves them into the thread at
 `switch_out` and back at `switch_in`. Everything is in fixed tables (512
@@ -628,8 +641,8 @@ report, or running out of room, turns the checker off: after one report
 the graph may be inconsistent, and follow-on reports would hide the first.
 It is on by default in debug builds and off in release builds; the
 `lockdep` flag overrides either (ADR 0028). The boot tests run every
-Phase 4 case and `bios-usb` with it on, and fail on any report except in
-the `lockdep` case, which seeds them.
+Phase 4 case, `bios-usb` and `slow-end`, a normal boot to its end, with it
+on, and fail on any report except in the `lockdep` case, which seeds them.
 
 ## Resource domains
 

@@ -58,6 +58,7 @@ use radix_scsi::{Cdb, Sense};
 use radix_sync::{Mutex, SpinLock};
 
 use super::Name;
+use super::queue::SERVING;
 use crate::sched::{self, ThreadRef, wait};
 
 /// How long an eject may take before the one who asked gives up: the 30
@@ -523,6 +524,7 @@ impl Drive {
         limit_ns: u64,
         what: &'static str,
     ) -> Result<(), radix_block::Error> {
+        SERVING.awaited();
         state.store(ASKED, Ordering::Release);
         sched::wake(&self.thread);
         let deadline = sched::now_ns().saturating_add(limit_ns);
