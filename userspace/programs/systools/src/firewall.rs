@@ -78,7 +78,7 @@ pub const SETTINGS: &str = "/system/settings/firewall";
 
 /// The mode of the settings file when it is made: everyone may read the
 /// rules, as `firewall list` does.
-const MODE: u32 = 0o644;
+pub(crate) const MODE: u32 = 0o644;
 
 /// Spark's name for the trial of a change of the rules.
 pub const TRIAL: &str = "firewall";
@@ -892,7 +892,7 @@ fn read_settings() -> Result<(Vec<Line>, Vec<String>), Fail> {
 /// Spark's undo would put back the file as it was before both (NET-177).
 /// Spark that does not answer runs no trial: only a change that is tried
 /// needs it.
-fn not_tried(seconds: Option<u32>) -> Result<(), Fail> {
+pub(crate) fn not_tried(seconds: Option<u32>) -> Result<(), Fail> {
     match trial::running(TRIAL) {
         Ok(Some(_)) => Err(net_errors::firewall_is_tried()),
         Ok(None) => Ok(()),

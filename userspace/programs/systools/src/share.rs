@@ -10,6 +10,9 @@
 //! - `share add NAME FOLDER [--read-only] [--comment TEXT] [--nfs
 //!   NETWORK]... [--nfs-sec SEC[:SEC]...]` and `share remove NAME` change
 //!   shares.toml(5), as root.
+//! - `share set`, with the words of `share add`, shares a folder in place of
+//!   how it was shared before, and sees to the rest: it turns on what serves
+//!   it, for the networks the computer is on alone (`serving`).
 //! - `share on` and `share off`, as root, start smbd and have it start
 //!   at each boot, or stop it, which ends every share session.
 //! - `share nfs on` and `share nfs off` do the same for nfsd.
@@ -20,6 +23,8 @@
 //!
 //! Every person with a sharing password may sign in, and sees in each
 //! share what their own permissions let them, as at their own shell.
+
+mod serving;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -43,6 +48,7 @@ const NFS_SERVICE: &str = "nfsd";
 const HELP: &str = "Usage: share [list]
        share add [--read-only] [--comment TEXT] [--nfs NETWORK]...
                  [--nfs-sec SEC[:SEC]...] NAME FOLDER
+       share set [--no-smb] [the options of add] NAME FOLDER
        share remove NAME
        share on | off
        share nfs on | off
@@ -60,7 +66,12 @@ sharing password, and sees in each share what that person may see.
             caller prove it with a Kerberos ticket instead (sys, their
             word, is the default), krb5i signing and krb5p sealing each
             call too
-  remove    stops sharing NAME
+  set       shares FOLDER as NAME in place of how it was shared, turns
+            on what serves it, and has the firewall let in the networks
+            this computer is on and no others; `here` stands for these
+            as NETWORK; --no-smb leaves it to NFS alone
+  remove    stops sharing NAME, and turns off what set turned on once no
+            share needs it
   on, off   starts smbd, now and at each boot, or stops it and ends
             every session
   nfs       the same for nfsd(8), NFS 4.2's server, off at first
@@ -82,6 +93,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     match subcommand.to_str() {
         Some("list") => list(args),
         Some("add") => add(args),
+        Some("set") => set(args),
         Some("remove") => remove(args),
         Some("on") => turn(args, SERVICE, true),
         Some("off") => turn(args, SERVICE, false),
@@ -169,11 +181,16 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
     let folders = shares.shares.iter().map(|s| s.folder.chars().count()).max().unwrap_or(6).max(6);
     println!("{:width$}  {:folders$}  {:10}  COMMENT", "NAME", "FOLDER", "ACCESS");
     for share in &shares.shares {
-        let access = if share.read_only { "read-only" } else { "read-write" };
         println!(
-            "{:width$}  {:folders$}  {access:10}  {}",
-            share.name, share.folder, share.comment
+            "{:width$}  {:folders$}  {:10}  {}",
+            share.name,
+            share.folder,
+            access(share),
+            share.comment
         );
+        if !share.smb {
+            println!("{:width$}  Not over SMB", "");
+        }
         if !share.nfs.is_empty() {
             let sec = if share.nfs_sec.is_empty() { "sys".into() } else { share.nfs_sec.join(":") };
             println!("{:width$}  NFS: {} (sec={sec})", "", share.nfs.join(", "));
@@ -182,18 +199,25 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// `share add`.
-fn add(args: &mut Args) -> Result<i32, Fail> {
+/// The share that the words after `share SUBCOMMAND` describe.
+fn described(args: &mut Args, subcommand: &str) -> Result<Share, Fail> {
     let (mut read_only, mut comment, mut operands) = (false, String::new(), Vec::new());
-    let (mut nfs, mut nfs_sec) = (Vec::new(), Vec::new());
+    let (mut smb, mut nfs, mut nfs_sec) = (true, Vec::new(), Vec::new());
+    let is_set = subcommand == "set";
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(l) if l == "read-only" => read_only = true,
+            Arg::Long(l) if l == "no-smb" && is_set => smb = false,
             Arg::Long(l) if l == "comment" => {
                 comment = args.value()?.to_string_lossy().into_owned();
             }
             Arg::Long(l) if l == "nfs" => {
                 let network = args.value()?.to_string_lossy().into_owned();
+                if network == "here" && is_set {
+                    let here = serving::here()?.into_iter();
+                    nfs.extend(here.map(|(address, prefix)| format!("{address}/{prefix}")));
+                    continue;
+                }
                 shares::Network::parse(&network).map_err(usage)?;
                 nfs.push(network);
             }
@@ -212,20 +236,54 @@ fn add(args: &mut Args) -> Result<i32, Fail> {
             other => return Err(args.unknown(&other)),
         }
     }
-    let [name, folder] = <[String; 2]>::try_from(operands)
-        .map_err(|_| usage("share add takes a name and a folder: share add NAME FOLDER".into()))?;
+    let [name, folder] = <[String; 2]>::try_from(operands).map_err(|_| {
+        usage(format!(
+            "share {subcommand} takes a name and a folder: share {subcommand} NAME FOLDER"
+        ))
+    })?;
+    if !smb && nfs.is_empty() {
+        return Err(usage("--no-smb leaves nobody who could open it without --nfs".into()));
+    }
     root_only("shares folders")?;
     let folder = fs::canonicalize(&folder).map_err(|e| util::failed(&folder, e))?;
     if !folder.is_dir() {
         return Err(fail(format!("{} is not a folder", folder.display())));
     }
     let folder = folder.to_string_lossy().into_owned();
-    let share = Share { name, folder, comment, read_only, nfs, nfs_sec };
+    Ok(Share { name, folder, comment, read_only, smb, nfs, nfs_sec })
+}
+
+/// "read-only", or "read-write".
+fn access(share: &Share) -> &'static str {
+    if share.read_only { "read-only" } else { "read-write" }
+}
+
+/// `share set`.
+fn set(args: &mut Args) -> Result<i32, Fail> {
+    let share = described(args, "set")?;
+    let here = serving::here()?;
+    let mut all = read()?;
+    all.shares.retain(|other| other.folder != share.folder);
+    all.add(share.clone()).map_err(fail)?;
+    let change = serving::Change::to(&all, Some(&here))?;
+    // What a PC asks for is there before it can ask.
+    write(shares::PATH, &all.to_toml(), 0o644)?;
+    println!("Shared {} as {}, {}.", share.folder, share.name, access(&share));
+    for (port, networks) in change.make()? {
+        let networks: Vec<String> =
+            networks.iter().map(|(address, prefix)| format!("{address}/{prefix}")).collect();
+        println!("Port {port} is open to {}.", networks.join(", "));
+    }
+    Ok(0)
+}
+
+/// `share add`.
+fn add(args: &mut Args) -> Result<i32, Fail> {
+    let share = described(args, "add")?;
     let mut all = read()?;
     all.add(share.clone()).map_err(fail)?;
     write(shares::PATH, &all.to_toml(), 0o644)?;
-    let how = if share.read_only { "read-only" } else { "read-write" };
-    println!("Shared {} as {}, {how}.", share.folder, share.name);
+    println!("Shared {} as {}, {}.", share.folder, share.name, access(&share));
     if !is_on(SERVICE) {
         println!("Sharing is off; `share on` turns it on.");
     }
@@ -263,8 +321,10 @@ fn remove(args: &mut Args) -> Result<i32, Fail> {
         return Err(fail(format!("no share is called {name}")));
     };
     all.remove(&name);
+    let change = serving::Change::to(&all, None)?;
     write(shares::PATH, &all.to_toml(), 0o644)?;
     println!("Stopped sharing {shared}; PCs connected to it are told so.");
+    change.make()?;
     Ok(0)
 }
 
@@ -287,6 +347,9 @@ fn turn(args: &mut Args, service: &str, on: bool) -> Result<i32, Fail> {
     let what = if service == NFS_SERVICE { "NFS" } else { "sharing" };
     root_only(&format!("turns {what} {}", if on { "on" } else { "off" }))?;
     servicefiles::turn(service, on)?;
+    if !on {
+        serving::forget(service)?;
+    }
     if service == NFS_SERVICE {
         if !on {
             println!("NFS is off; its clients' mounts stop answering.");

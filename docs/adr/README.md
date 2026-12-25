@@ -234,3 +234,6 @@ their pull requests conflicted.
 | [1218](1218-a-program-shows-progress-a-count-and-attention-on-its-taskbar-button.md) | A program shows its progress, a count and that it wants attention on its taskbar button by `dukovo_taskbar_v1` | Accepted |
 | [1231](1231-each-person-has-their-own-network-with-no-administrator-and-no-sight-of-anothers.md) | Each person has their own `/network`, with no administrator and no sight of another's | Accepted |
 | [1232](1232-phones-and-cameras-are-reached-through-a-driver-that-only-passes-packets.md) | Phones and cameras are reached through a driver that only passes packets | Accepted |
+| [1234](1234-one-folder-of-each-computer-is-for-everyone-on-it.md) | One folder of each computer is for everyone on it | Accepted |
+| [1264](1264-what-is-put-into-a-shared-folder-is-for-its-people.md) | What is put into a shared folder is for its people | Accepted |
+| [1265](1265-share-set-serves-a-folder-to-the-networks-the-computer-is-on.md) | `share set` serves a folder to the networks the computer is on | Accepted |

@@ -13,6 +13,8 @@ share - share folders with Windows PCs and other computers
 
 *share add* [*--read-only*] [*--comment* _text_] [*--nfs* _network_]... [*--nfs-sec* _flavors_] _name_ _folder_
 
+*share set* [*--no-smb*] [the options of *add*] _name_ _folder_
+
 *share remove* _name_
 
 *share on*
@@ -61,13 +63,26 @@ the calls with *krb5i* and *krb5p* (*nfsd*(8)). *sys* unless given.
 Kerberos needs the machine's keytab, with the key of _nfs/name_; *add*
 says so when there is none.
 
+*set* shares _folder_ as _name_ in place of how it was shared before, and
+sees to the rest: it turns on what serves the share, *smbd*(8) or
+*nfsd*(8), if that is off, and has the firewall let in only the networks
+that the computer is on (ADR 1265). It takes the options of *add*, and
+_here_ as _network_ stands for the networks that the computer is on.
+*--no-smb* keeps the share from Windows PCs, for a folder that is shared
+over NFS alone. The file manager's Share sheet runs it. A service that
+was turned on with *share on* stays open to every network, as an
+administrator has left it. Set on a second network, a share is reached
+from both.
+
 *remove* stops sharing _name_. A PC connected to it is told the share is
-gone at its next request.
+gone at its next request. Once no share needs a service that *set* turned
+on, it is turned off again.
 
 *on* starts *smbd*(8) and has Spark start it at each boot: it listens on
 port 445 from then on. *off* stops it, which ends every share session,
 and has Spark leave it off; port 445 is then closed. Sharing is off
-until *share on*.
+until *share on* or *share set*. *share on* opens the port to every
+network.
 
 *nfs on* starts *nfsd*(8) and has Spark start it at each boot: it
 listens on port 2049 and serves the shares that name networks. *nfs
@@ -83,7 +98,7 @@ learned it would still not sign in to Dukovo. An empty one is refused.
 you until it is set again. Root sets and clears anyone's without
 theirs.
 
-*add*, *remove*, *on*, *off* and *nfs* change the system's settings,
+*add*, *set*, *remove*, *on*, *off* and *nfs* change the system's settings,
 and need the administrator: run them with *elevate*(8). Anyone lists
 the shares, and sets their own sharing password.
 
@@ -113,6 +128,14 @@ Your login password:
 New password:
 The same again:
 The sharing password of ann is set.
+```
+
+The same in one command, for the network that the computer is on alone:
+
+```
+$ elevate share set Public /users/ann/Public
+Shared /users/ann/Public as Public, read-write.
+Port 445 is open to 192.168.1.0/24, fe80::/10.
 ```
 
 On a Windows PC, open _\\\\dukovo\\Public_ in Explorer, or map it:

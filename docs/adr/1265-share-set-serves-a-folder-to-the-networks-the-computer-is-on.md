@@ -1,0 +1,63 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 1265. `share set` serves a folder to the networks the computer is on
+
+- Status: Accepted
+- Date: 2026-12-25
+
+## Context
+
+To share a folder on the network took three commands: `share add`, `share
+on` for smbd, and `share nfs on` for nfsd (ADR 0228, 0343). Each needs an
+administrator. The Share sheet of the file manager does all of it with one
+button, so it would ask for an administrator three times, and a folder could
+be left half shared between two of them.
+
+A service that Spark runs is reached on its ports by every network (ADR
+0334). That is right for a server whose administrator turned it on. Somebody
+who shares holiday pictures at home with a laptop would share them with the
+hotel's network a week later.
+
+## Decision
+
+- **`share set NAME FOLDER` does it all.** It takes the options of `share
+  add`, replaces what the folder was shared as before, turns on the services
+  that the share needs, and opens the firewall.
+- **The firewall lets in the networks that the computer is on, and no
+  others.** share(1) keeps a block of rules of its own in the firewall's file
+  (ADR 0570), an `allow` for each network and a `deny` for the rest. A
+  network is one of a card, a bond or a VLAN that is connected, or of a
+  bridge that leads to a router: containers and tunnels are none.
+  NFS is open to the networks that the shares name, which decide already.
+- **What `share set` turned on is turned off with the last share that needs
+  it**, and its rules go. The block says that share(1) turned it on.
+- **What an administrator turned on by hand stays as they left it**, as open
+  as `share on` makes it, also when no share is left. `share off` takes the
+  rules away with it.
+- **A share says whether SMB serves it**, by `smb = false` in shares.toml(5),
+  for a folder that is only for Linux and Unix machines.
+- **Nobody signs in as a guest.** Windows refuses servers that take guests, and
+  smbd knows none. Whoever opens a share has an account here and a sharing
+  password, and sees what their own rights let them.
+
+## Alternatives
+
+- **One command that runs the three.** The firewall would still be open to
+  every network, and there would be nothing that says who turned the service
+  on, so nothing could turn it off.
+- **Rules for each share.** The port is one for all of them, and smbd does not
+  know a share before somebody asks for it.
+- **Follow the computer from network to network.** A share would open itself
+  in every place where the computer is used. Someone sets it again there if
+  they want that.
+
+## Consequences
+
+- The Share sheet asks for an administrator once, and what it says of the
+  firewall is what happens.
+- An older Dukovo refuses a shares.toml that has `smb`, as it does every key
+  that it does not know.
+- A rule of the administrator's that comes before the block decides first.

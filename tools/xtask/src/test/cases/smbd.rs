@@ -18,7 +18,9 @@
 //! 445, which QEMU forwards from the host's port 445 where the test may
 //! listen there, as on CI. The guest finds what the host wrote, as
 //! alice's, and the sign-ins and the wrong password in last(1) and
-//! lastb(1); `share off` stops smbd and closes the port.
+//! lastb(1); `share off` stops smbd and closes the port. `share set` then
+//! shares a folder with the port open to QEMU's network alone, and `share
+//! remove` closes it again (ADR 1265).
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -34,7 +36,7 @@ const PASSWORD: &str = "through the looking-glass";
 
 pub const CASE: Case = Case {
     name: "smbd",
-    about: "smbd and share against the host's smbclient through a port QEMU forwards: alice's sharing password set, by root and by her; a folder shared to read and write and only to read; shares listed, files copied both ways and a folder made over encrypted SMB 3; a wrong password, a write to the read-only share and SMB 1 refused; smbcacls reading and adding to access lists by name, refused a denying entry and a new owner; the sign-ins in last and lastb; share off closing the port (ADRs 0228, 0229)",
+    about: "smbd and share against the host's smbclient through a port QEMU forwards: alice's sharing password set, by root and by her; a folder shared to read and write and only to read; shares listed, files copied both ways and a folder made over encrypted SMB 3; a wrong password, a write to the read-only share and SMB 1 refused; smbcacls reading and adding to access lists by name, refused a denying entry and a new owner; the sign-ins in last and lastb; share off closing the port; share set opening it to one network and share remove closing it (ADRs 0228, 0229, 1265)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Every service, as on a machine, netd setting the card up by DHCP.
@@ -52,7 +54,7 @@ pub const CASE: Case = Case {
 
 /// The parts smbdtest prints before the host's turn, and after it.
 const BEFORE: &[&str] = &["accounts", "sharing", "on", "host"];
-const AFTER: &[&str] = &["off"];
+const AFTER: &[&str] = &["off", "set"];
 
 /// What smbclient printed, and whether it succeeded.
 struct Ran {

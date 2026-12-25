@@ -82,6 +82,7 @@ pub(crate) fn connection(stream: &TcpStream, folder: &Path) -> io::Result<()> {
                         folder: folder.to_string_lossy().into_owned(),
                         comment: "documents".into(),
                         read_only: false,
+                        smb: true,
                         nfs: Vec::new(),
                         nfs_sec: Vec::new(),
                     }],
