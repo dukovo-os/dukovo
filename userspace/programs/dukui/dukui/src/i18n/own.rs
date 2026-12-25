@@ -34,10 +34,11 @@ impl Own {
 
     /// What was read, the message `id` with it if DukUI has one.
     pub(super) fn with(&self, id: &str) -> Ref<'_, Written> {
-        if id.starts_with(PREFIX) && !self.read.borrow().words.has_message(id) {
-            if let Some(message) = MESSAGES.get(id) {
-                add(&mut self.read.borrow_mut().words, message);
-            }
+        if id.starts_with(PREFIX)
+            && !self.read.borrow().words.has_message(id)
+            && let Some(message) = MESSAGES.get(id)
+        {
+            add(&mut self.read.borrow_mut().words, message);
         }
         self.read.borrow()
     }

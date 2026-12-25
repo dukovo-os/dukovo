@@ -270,12 +270,13 @@ pub(crate) fn readable(color: Color, ground: Color) -> Color {
     }
     LAST.with_borrow_mut(|last| {
         let known = last.iter().find(|(own, under, _)| (*own, *under) == (color, ground));
-        known.map(|(_, _, shifted)| *shifted).unwrap_or_else(|| {
-            let shifted = apart(color, ground, LEAST_CONTRAST);
-            last.truncate(KEPT - 1);
-            last.insert(0, (color, ground, shifted));
-            shifted
-        })
+        if let Some((_, _, shifted)) = known {
+            return *shifted;
+        }
+        let shifted = apart(color, ground, LEAST_CONTRAST);
+        last.truncate(KEPT - 1);
+        last.insert(0, (color, ground, shifted));
+        shifted
     })
 }
 
