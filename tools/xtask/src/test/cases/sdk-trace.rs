@@ -46,17 +46,19 @@ const SLOWLY: &str = r#"Increment => {
 
 /// The script the desktop runs. `retried` runs the driver until it finds
 /// what it looks for, a minute at the most. Only what each step ends with
-/// goes on.
+/// goes on. An administrator writes the file that the app reads, in its
+/// folder: no other program of alice's reaches an app's data (ADR 1099).
 const SCRIPT: &str = r#"D=/volumes/vdb
 L=/devices/kmsg
 O=$HOME/app.said
 F=$HOME/driver.said
+WRITES="cd /users/.app-data/1000/counter-dev && echo 'hello from a file' >words.txt && chmod 644 words.txt"
 fails() { echo "sdk-trace: $*" >$L; cat $F >$L; exit 1; }
 retried() { n=0; until $D/dukui-driver "$@" >$F 2>&1; do n=$((n + 1)); [ $n -gt 120 ] && fails "no $*"; sleep 0.5; done; cat $F >$L; }
 traced() {
   bundle develop $1 $HOME/slow >$O 2>$L & app=$!
   retried find heading Count: 0
-  echo 'hello from a file' >app-data/counter-dev/words.txt || fails 'the app has no folder'
+  echo 'queen of hearts' | elevate -S sh -c "$WRITES" >$F 2>&1 || fails 'the app has no folder'
   retried click button Increment
   retried find heading Count: 1
   $D/dukui-driver keys alt+f4 >$L 2>&1

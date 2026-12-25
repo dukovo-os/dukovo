@@ -8,12 +8,13 @@
 //! key move` made; and two test versions of 1.2.0.
 //!
 //! Alice installs 1.0.0 from an https address, which a server in her own
-//! session has. The same address without its authority trusted is refused,
-//! and so is one that is not https. bundle update --check then finds 1.1.0
-//! in the app's feed and says what is new in it, and bundle update takes
-//! it: the link in it leads from the old key to the new one, and the feed's
-//! root is signed by both. She installs a test version, gets the next one
-//! from the test versions' own feed, and goes back to 1.1.0 from its file.
+//! session has. The same address is refused before the machine trusts its
+//! authority, and so is one that is not https. bundle update --check then
+//! finds 1.1.0 in the app's feed and says what is new in it, and bundle
+//! update takes it: the link in it leads from the old key to the new one,
+//! and the feed's root is signed by both. She installs a test version, gets
+//! the next one from the test versions' own feed, and goes back to 1.1.0
+//! from its file.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,8 +47,7 @@ const NEWS: &str = "A dune at night.";
 const FILES: [&str; 3] = ["dunes.dkv", "test.dkv", "back.dkv"];
 
 /// Serves the disk's first file at https://127.0.0.1:8443/, with a
-/// certificate of an authority made here, which only a program that is told
-/// so trusts.
+/// certificate of an authority made here, which nobody trusts yet.
 const WEB: &str = r"set -eu
 mkdir -p /tmp/web
 cp /volumes/vdb/dunes.dkv /tmp/web/
@@ -71,6 +71,13 @@ until nc -z 127.0.0.1 8443 2>/dev/null; do
 done
 echo 'the page is served'
 ";
+
+/// What an administrator does to have the machine trust that authority: a
+/// file of its own takes the place of the link to the system's, as
+/// dukovo-certificates(7) says.
+const TRUSTED: &str = "cd /system/settings/ssl/certs && cat \
+    /system/resources/certificates/ca-certificates.crt /tmp/web/ca.pem >new.crt && \
+    chmod 644 new.crt && mv new.crt ca-certificates.crt";
 
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
@@ -249,7 +256,11 @@ fn sdk_publish(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     says(&install, &["certificate"])?;
     says(
-        &format!("SSL_CERT_FILE=/tmp/web/ca.pem {install}"),
+        &format!("echo 'queen of hearts' | elevate -S sh -c '{TRUSTED}'; echo \"trust $?\""),
+        &["trust 0"],
+    )?;
+    says(
+        &install,
         &[
             &format!("It updates from its own feed at {ADDRESS}"),
             &format!("installed {ID} 1.0.0, for you"),
