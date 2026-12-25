@@ -6,10 +6,7 @@
 //! ([`ground`]) and the icons of apps. Everything else is drawn by DukUI.
 
 mod column;
-mod framed;
 mod ground;
-mod inset;
-mod like;
 mod pairs;
 mod past;
 mod press;
@@ -17,18 +14,15 @@ mod room;
 mod sign;
 mod steps;
 mod stops;
-mod toned;
 
-use dukui::FileRef;
-use dukui::layout::{Length, Point, Rect};
-use dukui::prelude::{Commands, Element, ImageSource, IntoElement};
+use dukui::image::Image;
+use dukui::layout::{Inset, Length, Point, Rect};
+use dukui::prelude::{Commands, Element, ImageSource, IntoElement, stack};
 use dukui::style::{Color, Gradient};
+use dukui::{FileRef, Picture};
 
 pub use column::{Column, column};
-pub use framed::{framed, print};
 pub use ground::{Ground, ground};
-pub use inset::Inset;
-pub use like::high_as;
 pub use pairs::pairs;
 pub use past::tag;
 pub use press::{Face, Press, press};
@@ -36,12 +30,11 @@ pub use room::room;
 pub use sign::{Sign, sign};
 pub use steps::{Folded, steps};
 pub use stops::{Stop, Stops, stops};
-pub use toned::toned;
 
 /// The line at the foot of a window with what is said there and its buttons.
 #[must_use]
 pub fn foot<V: Commands>(content: impl IntoElement<V>) -> Element<V> {
-    ground(Ground::Area, Inset::of(9.0, 14.0).around(content)).width(Length::Fill)
+    ground(Ground::Area, content.padding(Inset::of(9.0, 14.0))).width(Length::Fill)
 }
 
 /// White that lets all but `share` of what is under it through.
@@ -64,6 +57,19 @@ fn down(rect: &Rect, top: Color, bottom: Color) -> Gradient {
 #[must_use]
 pub fn sized<V: Commands>(element: impl IntoElement<V>, points: f64) -> Element<V> {
     element.width(Length::Fixed(points)).height(Length::Fixed(points))
+}
+
+/// A small picture of what is in a file, as a print, no larger than it is.
+#[must_use]
+pub fn print<V: Commands>(picture: &Image) -> Picture<V> {
+    dukui::image::decorative(ImageSource::held(picture.clone())).framed()
+}
+
+/// The print of `picture` in the middle of the room of an icon of so many
+/// `points`.
+#[must_use]
+pub fn framed<V: Commands>(picture: &Image, points: f64) -> Element<V> {
+    sized(stack![print(picture).center()], points)
 }
 
 /// The icon of an app, `points` large: the picture in `icon`, or a plain

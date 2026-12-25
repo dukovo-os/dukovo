@@ -16,7 +16,7 @@ use settings_file::files::Look;
 
 use super::{address, drops, earlier, name_of, search, trouble};
 use crate::commands::{About, AtlasCommand, MenuOf};
-use crate::look::{Face, Ground, Inset, Sign, ground, press, sign, toned};
+use crate::look::{Face, Ground, Sign, ground, press, sign};
 use crate::menu::put;
 use crate::pane::Pane;
 use crate::places as special;
@@ -28,7 +28,7 @@ use crate::words;
 /// The folder of `pane`, which is one of `two`, or alone. Over the home
 /// folder are the `recent` files, where they have room.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<AtlasCommand> {
-    let address = two.then(|| Inset::of(4.0, 6.0).around(address::address(atlas, pane)));
+    let address = two.then(|| address::address(atlas, pane).padding(Inset::of(4.0, 6.0)));
     let trash = (*pane.place() == Where::Trash).then(|| special::trash_line(atlas, pane));
     let half = match pane.search() {
         Some(search) => col![address, found(atlas, pane, search).height(Length::Fill)],
@@ -88,13 +88,13 @@ fn waiting(pane: &Pane) -> Option<Element<AtlasCommand>> {
 fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let (name, _) = name_of(pane, common.places(), atlas.now);
-    let name = toned(name, TextStyle::category(), Token::Instruction);
+    let name = text(name).category().color(Token::Instruction);
     let line = text(line(atlas, pane)).caption().single_line().width(Length::Fill);
     let has_rows = pane.rows().is_some_and(|rows| rows.phase().has_rows());
     let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
-    let head = col![name.heading_level(1), below].spacing(Space::Tight);
-    ground(Ground::Head, Inset { top: 8.0, end: 14.0, bottom: 6.0, start: 14.0 }.around(head))
+    let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
+    ground(Ground::Head, head.padding(Inset::of(8.0, 14.0).bottom(6.0)))
 }
 
 /// "Sort: Name", which opens the orders.

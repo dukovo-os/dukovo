@@ -13,7 +13,6 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use dukui::Subscription;
 use dukui::prelude::*;
@@ -25,8 +24,8 @@ use uninstall::install::{self, May, Offer, Question, Trust};
 use super::OnOpening;
 use crate::commands::AtlasCommand;
 use crate::common::Common;
-use crate::look::{Ground, Inset, ground};
-use crate::window::{Atlas, Sheet};
+use crate::look::{Ground, ground};
+use crate::window::{Atlas, QUIET, Sheet};
 use crate::words::plain_day;
 
 /// How wide the sheet is, in points.
@@ -37,9 +36,6 @@ const ICON: f64 = 36.0;
 const SMALL: f64 = 18.0;
 /// The highest that the list of what it may do is, in points.
 const HIGHEST: f64 = 208.0;
-/// How long the file is looked at before the sheet says so: most are done
-/// sooner, and show at once what they are.
-const LOOK_AFTER: Duration = Duration::from_millis(400);
 
 /// The permissions with which an app sees files that nobody handed it,
 /// beside those of files.
@@ -73,7 +69,7 @@ pub struct Installing {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Stage {
-    /// bundled unpacks and checks it, for a while already or not.
+    /// bundled unpacks and checks it, which shows once it has taken `long`.
     Looks { long: bool },
     /// This can be installed.
     Offers(Box<Offer>),
@@ -88,8 +84,8 @@ enum Stage {
 /// What is said in the sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnInstall {
-    /// Looking at the file takes a while.
-    TakesLong,
+    /// The file is still looked at after a while.
+    Looks,
     /// What the file of the sheet with this number is, or why it is nothing
     /// to install.
     Offered(u64, Result<(Box<Offer>, Option<Question>), Text>),
@@ -146,8 +142,8 @@ impl Installing {
     /// What it waits for as long as the file is looked at.
     #[must_use]
     pub fn looks(&self) -> Option<Subscription<AtlasCommand>> {
-        let is_new = self.stage == Stage::Looks { long: false };
-        is_new.then(|| every(LOOK_AFTER, |_| says(OnInstall::TakesLong)))
+        let is_quiet = self.stage == Stage::Looks { long: false };
+        is_quiet.then(|| after(QUIET, |_| says(OnInstall::Looks)).key(self.number))
     }
 
     /// The sheet's window, once there is something to say.
@@ -217,7 +213,7 @@ impl Installing {
             update,
             col![
                 text(t!("atlas-install-may")).group_header(),
-                ground(Ground::Card { chosen: false }, Inset::of(1.0, 1.0).around(may)),
+                ground(Ground::Card { chosen: false }, may.padding(1.0)),
             ]
             .spacing(Space::Tight),
             whose,
@@ -301,7 +297,7 @@ impl Atlas {
     pub(super) fn installing(&mut self, said: OnInstall, cx: &mut Cx<Atlas>) {
         let Some(Sheet::Install(sheet)) = &mut self.sheet else { return };
         match said {
-            OnInstall::TakesLong => {
+            OnInstall::Looks => {
                 if let Stage::Looks { long } = &mut sheet.stage {
                     *long = true;
                 }

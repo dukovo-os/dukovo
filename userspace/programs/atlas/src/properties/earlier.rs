@@ -22,7 +22,7 @@ use file_work::{join, split};
 use super::parts::boxed;
 use super::work::After;
 use super::{Properties, PropertiesCommand, PropertiesPage};
-use crate::look::{Inset, sized, toned};
+use crate::look::sized;
 use crate::preview::Preview;
 use crate::programs;
 
@@ -112,7 +112,7 @@ impl Properties {
                 page.into_element()
             };
         }
-        let quiet = |words| toned(words, TextStyle::body(), Token::Muted);
+        let quiet = |words| text(words).color(Token::Muted);
         let rows = past.rows.len() + 1;
         let row = |window: &Properties, path: &String| window.version_line(path);
         let name = |window: &Properties, path: &String| {
@@ -169,10 +169,10 @@ impl Properties {
         let line = row![
             sized(icon::decorative(kind), ICON),
             text(when).single_line().width(Length::Fill),
-            toned(size, TextStyle::body(), Token::Muted),
+            text(size).color(Token::Muted),
         ];
         let line = line.spacing(SIDE).align(Align::Center).min_height(ROW);
-        Inset::of(0.0, SIDE).around(line)
+        line.padding(Inset::of(0.0, SIDE))
     }
 
     /// Why nothing can be put back: the file is so already.

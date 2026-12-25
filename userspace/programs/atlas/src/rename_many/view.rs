@@ -15,7 +15,7 @@ use file_kit::naming::{self, wrong};
 use super::rules::{self, Given, RenameWay, Wrong};
 use super::{Field, OnNames, RenameMany, SHOWN};
 use crate::commands::AtlasCommand;
-use crate::look::{Ground, Inset, Sign, ground, sign, sized, toned};
+use crate::look::{Ground, Sign, ground, sign, sized};
 use crate::window::{Atlas, Sheet};
 
 /// How wide the sheet is: two names stand beside each other in it.
@@ -30,7 +30,7 @@ const START: f64 = 90.0;
 
 /// `words` in the color of what is wrong.
 fn red(words: Text, style: TextStyle) -> Element<AtlasCommand> {
-    toned(words, style, Token::Bad)
+    text(words).style(style).color(Token::Bad).into_element()
 }
 
 fn said(said: OnNames) -> AtlasCommand {
@@ -80,7 +80,7 @@ impl RenameMany {
             text(t!("atlas-names-title", count = count)).heading(),
             way,
             self.fields(),
-            ground(Ground::Card { chosen: false }, Inset::of(1.0, 1.0).around(self.list())),
+            ground(Ground::Card { chosen: false }, self.list().padding(1.0)),
             below,
         ]
         .spacing(Space::Related);
@@ -183,10 +183,10 @@ impl Atlas {
         ]
         .spacing(Space::Related)
         .align(Align::Center);
-        let Some(why) = why else { return Inset::of(0.0, 8.0).around(names.min_height(ROW)) };
+        let Some(why) = why else { return names.min_height(ROW).padding(Inset::of(0.0, 8.0)) };
         // The reason has the width of the whole row, close under its names.
         let under = row![row![].width(Length::Fixed(ICON)), red(why, TextStyle::caption())]
             .spacing(Space::Related);
-        Inset::of(6.0, 8.0).around(col![names, under].spacing(Space::Tight))
+        col![names, under].spacing(Space::Tight).padding(Inset::of(6.0, 8.0))
     }
 }

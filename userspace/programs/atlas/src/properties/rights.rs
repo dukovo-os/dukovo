@@ -17,7 +17,6 @@ use super::front::Front;
 use super::parts::{framed, line, pressed};
 use super::work::After;
 use super::{Properties, PropertiesCommand};
-use crate::look::Inset;
 use crate::look::{Sign, sign, sized};
 
 /// How large the icon of a line of the list is, in points.
@@ -267,7 +266,7 @@ impl Properties {
         let who = col![text(name), text(below).caption()].spacing(0.0).width(Length::Fill);
         let icon = sized(icon::decorative(icon), WHO_ICON);
         let line = row![icon, who, value.min_width(CHOICE)].spacing(9.0).align(Align::Center);
-        Inset::of(6.0, 9.0).around(line)
+        line.padding(Inset::of(6.0, 9.0))
     }
 
     /// "May be run as a program" for files, "Use for everything inside" for
