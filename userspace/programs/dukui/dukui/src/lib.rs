@@ -124,6 +124,8 @@ pub mod render;
 mod restore;
 mod rng;
 mod runtime;
+#[cfg(feature = "testing")]
+mod sdk_files;
 mod secret;
 #[cfg(any(test, feature = "shell"))]
 pub mod shell;

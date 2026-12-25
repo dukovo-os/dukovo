@@ -33,7 +33,7 @@ const READ_MOST: u64 = 1 << 20;
 const CLOCK_TICK: Duration = Duration::from_secs(2);
 /// How far the clock of the other systems' files is behind at most: each
 /// counts at the beat of its timer, which is 15.6 ms on Windows.
-const FINE_TICK: Duration = Duration::from_millis(20);
+pub(crate) const FINE_TICK: Duration = Duration::from_millis(20);
 
 /// What a file holds, as far as telling it from what it held before goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -578,8 +578,11 @@ mod tests {
     fn a_file_may_have_the_last_time_there_is() {
         let folder = Scratch::new("files-time");
         folder.write("main.rs", "one");
-        let last = SystemTime::UNIX_EPOCH + Duration::from_secs(i64::MAX.unsigned_abs());
-        // Most file systems have a nearer one.
+        // Each system has its own, and most file systems a nearer one.
+        let last = (0..64).rev().fold(SystemTime::UNIX_EPOCH, |last, bit| {
+            last.checked_add(Duration::from_secs(1 << bit)).unwrap_or(last)
+        });
+        assert_eq!(last.checked_add(CLOCK_TICK), None);
         let _ = File::options().write(true).open(folder.at("main.rs")).unwrap().set_modified(last);
         let mut files = Files::new(followed(&folder)).unwrap();
         assert_eq!(files.look().unwrap(), []);

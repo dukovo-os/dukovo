@@ -110,7 +110,7 @@ impl Runtime {
     /// How a command came that the element at `path` of `view` sends: as
     /// the host said, or else by the control it is.
     pub(super) fn arrives_from(&self, view: &Node, path: &[usize]) -> Via {
-        let none_asks = self.recorder.is_none() && self.past.is_none();
+        let none_asks = self.recorder.is_none() && self.past.get().is_none();
         if none_asks || self.arriving != Via::App {
             return self.arriving;
         }
