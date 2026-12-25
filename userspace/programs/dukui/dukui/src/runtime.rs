@@ -177,6 +177,11 @@ pub(crate) struct Runtime {
     feedback: Vec<Feedback>,
     clock: Box<dyn FnMut() -> DateTime>,
     now: DateTime,
+    /// The monotonic clock, in nanoseconds, by which spans of time are
+    /// measured: the wall clock is set while the app runs.
+    steady: fn() -> u64,
+    /// That clock as the batch began.
+    began: Duration,
     /// The clock was set since the last batch.
     clock_set: bool,
     timers: timers::Timers,
@@ -482,7 +487,7 @@ const RUN_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 struct Run {
     to: Address,
     of: RunOf,
-    at: DateTime,
+    at: Duration,
 }
 
 /// What became of an edit that might merge into the last step.
@@ -689,6 +694,8 @@ impl Runtime {
             feedback: Vec::new(),
             clock,
             now,
+            steady: sysapi::time::monotonic_ns,
+            began: Duration::ZERO,
             clock_set: false,
             timers: timers::Timers::default(),
             flows: flows::Flows::default(),
@@ -732,7 +739,7 @@ impl Runtime {
     /// The person gave real input: a key or button pressed, or the screen
     /// reader's action. Work of the app's own may copy for a second after.
     pub(crate) fn person_input(&mut self) {
-        let at = (self.clock)();
+        let at = self.steady();
         self.clipboard.person_input(at);
     }
 
@@ -791,8 +798,7 @@ impl Runtime {
 
     /// How long until the app's copy expires, if one will.
     pub(crate) fn clipboard_expires_in(&mut self) -> Option<Duration> {
-        let now = (self.clock)();
-        self.clipboard.expires_in(now)
+        self.clipboard.expires_in(self.steady())
     }
 
     /// How long until the person's local day ends, when a view that reads
@@ -804,7 +810,7 @@ impl Runtime {
     /// Puts `data` on the clipboard for a text control's copy or cut,
     /// which the person's input a moment before must have asked for.
     pub(crate) fn copy_for_control(&mut self, data: clipboard::ClipboardData) {
-        let now = (self.clock)();
+        let now = self.steady();
         self.clipboard.copy_text(data, now);
     }
 
@@ -814,14 +820,18 @@ impl Runtime {
     pub(crate) fn paste_for_control(
         &mut self,
     ) -> Result<clipboard::Reading, clipboard::PasteError> {
-        let now = (self.clock)();
-        self.clipboard.ask_text(now)
+        self.clipboard.ask_text(self.steady())
     }
 
-    /// The app's clock, which the time a widget's event carries is read
-    /// from.
-    pub(crate) fn time(&mut self) -> DateTime {
-        (self.clock)()
+    /// The monotonic clock, from which the time a widget's event carries is
+    /// counted, and which a clock that is set does not move.
+    pub(crate) fn steady(&self) -> Duration {
+        Duration::from_nanos((self.steady)())
+    }
+
+    /// Has the app measure spans of time by `steady`, in nanoseconds.
+    pub(crate) fn measure_by(&mut self, steady: fn() -> u64) {
+        self.steady = steady;
     }
 
     /// Has what tasks and senders hand back wake the UI thread's loop
@@ -1756,10 +1766,11 @@ impl Runtime {
             record.batch_began();
         }
         self.now = (self.clock)();
+        self.began = self.steady();
         self.batch_age = age_now();
         let began = time::settings::begin_batch(self.now);
         self.take_time(began);
-        self.clipboard.expire(self.now);
+        self.clipboard.expire(self.began);
         self.show_due_notifications();
         self.recorded.clear();
         self.take_answers();
@@ -2072,7 +2083,7 @@ impl Runtime {
             Some(EditBy::Text { control, mark }) => (RunOf::Text(control), Some(mark.kind)),
             _ => (RunOf::Value(lead.1.clone_command()), None),
         };
-        let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.now });
+        let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.began });
         self.push_step(UndoStep {
             id: self.step,
             window,
@@ -2117,7 +2128,7 @@ impl Runtime {
         let goes_on = top.window == window
             && top.open == 0
             && run.to == to
-            && self.now.since(run.at) < RUN_PAUSE;
+            && self.began.saturating_sub(run.at) < RUN_PAUSE;
         goes_on.then_some(at)
     }
 
@@ -2130,7 +2141,7 @@ impl Runtime {
         window: Option<InstanceId>,
         lead: &(Address, Box<dyn AnyCommand>),
     ) -> Merged {
-        let now = self.now;
+        let began = self.began;
         let Some(at) = self.run_going_on(window, lead.0) else { return Merged::No };
         let top = &mut self.history[at];
         let Some(Run { of: RunOf::Value(last), at: last_at, .. }) = &mut top.run else {
@@ -2140,7 +2151,7 @@ impl Runtime {
             return Merged::No;
         }
         *last = lead.1.clone_command();
-        *last_at = now;
+        *last_at = began;
         top.ages.1 = age_now();
         self.redo.clear();
         self.merged_at(at, lead)
@@ -2176,7 +2187,7 @@ impl Runtime {
         (control, whole): (u64, bool),
         step: &mut Inverses,
     ) -> Merged {
-        let now = self.now;
+        let began = self.began;
         let Some(at) = self.run_going_on(window, lead.0) else { return Merged::No };
         let top = &mut self.history[at];
         let Some(run) = &mut top.run else { return Merged::No };
@@ -2185,7 +2196,7 @@ impl Runtime {
         {
             return Merged::No;
         }
-        run.at = now;
+        run.at = began;
         top.ages.1 = age_now();
         let id = top.id;
         if !whole {
@@ -2308,7 +2319,7 @@ impl Runtime {
             life: self.tasks.life(me),
         };
         let mut core = CxCore::new(me, chain, self.now, self.rng.clone(), seam);
-        core.clipboard.recent_input = self.clipboard.recent_input(self.now);
+        core.clipboard.recent_input = self.clipboard.recent_input(self.began);
         core
     }
 
@@ -2596,7 +2607,7 @@ impl Runtime {
         chain.note_command(id);
         self.rng = rng;
         self.feedback.extend(feedback);
-        self.clipboard.serve(calls, self.now);
+        self.clipboard.serve(calls, self.began);
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
@@ -3782,11 +3793,14 @@ impl Runtime {
 
 #[cfg(test)]
 impl Runtime {
-    /// A runtime whose clock stands at `now` and whose generator is seeded.
+    /// A runtime whose clocks stand, the wall clock at `now`, and whose
+    /// generator is seeded.
     pub(crate) fn for_test(now: &str) -> Runtime {
         let now: DateTime = now.parse().expect("a test's instant");
         // No test of the runtime alone reads or writes a file.
-        Runtime::new(Box::new(move || now), Rng::seeded(1), Folders::nowhere())
+        let mut runtime = Runtime::new(Box::new(move || now), Rng::seeded(1), Folders::nowhere());
+        runtime.measure_by(|| 0);
+        runtime
     }
 
     pub(crate) fn history_len(&self) -> usize {

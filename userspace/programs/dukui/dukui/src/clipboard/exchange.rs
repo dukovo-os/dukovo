@@ -21,9 +21,9 @@ use dukui_platform::Clipboard;
 use dukui_platform::clipboard::Lacking;
 
 use super::{ClipboardData, DataKind, PasteError, pick};
+use crate::Origin;
 use crate::chain::Chain;
 use crate::log;
-use crate::{DateTime, Origin};
 
 /// How soon after the person's input an app's own work may copy, which
 /// is how soon windowd takes a copy after the window's input.
@@ -163,11 +163,13 @@ pub(crate) fn read_from(reading: Reading) -> Result<ClipboardData, PasteError> {
 }
 
 /// The platform's clipboard, and what the runtime knows of when the person
-/// last gave input and when its own copy expires.
+/// last gave input and when its own copy expires, both on the monotonic
+/// clock: a wall clock that is set back would keep a secret on the clipboard
+/// for longer.
 pub(crate) struct Exchange {
     port: Arc<dyn Clipboard>,
-    last_input: Option<DateTime>,
-    expires_at: Option<DateTime>,
+    last_input: Option<Duration>,
+    expires_at: Option<Duration>,
 }
 
 impl Exchange {
@@ -188,19 +190,19 @@ impl Exchange {
 
     /// The person gave real input at `at`: a key, a button, the screen
     /// reader's action.
-    pub(crate) fn person_input(&mut self, at: DateTime) {
+    pub(crate) fn person_input(&mut self, at: Duration) {
         self.last_input = Some(at);
     }
 
     /// Whether the person's input came within [`RECENT`] before `now`.
-    pub(crate) fn recent_input(&self, now: DateTime) -> bool {
-        self.last_input.is_some_and(|at| now.since(at) <= RECENT)
+    pub(crate) fn recent_input(&self, now: Duration) -> bool {
+        self.last_input.is_some_and(|at| now.saturating_sub(at) <= RECENT)
     }
 
     /// Carries out what a `run` copied and asked, at `now`: the last copy
     /// is the one on the clipboard, and each paste asks for the kind of
     /// the clipboard that its list prefers.
-    pub(crate) fn serve(&mut self, calls: Calls, now: DateTime) {
+    pub(crate) fn serve(&mut self, calls: Calls, now: Duration) {
         let Calls { copies, asks, .. } = calls;
         if let Some(data) = copies.into_iter().next_back() {
             match self.port.set(data.offer()) {
@@ -217,7 +219,7 @@ impl Exchange {
     /// Asks the clipboard for its text, as a text control's paste does,
     /// when the person's real input came a moment before `now`, as
     /// windowd asks of every paste; the log says when it did not.
-    pub(crate) fn ask_text(&self, now: DateTime) -> Result<Reading, PasteError> {
+    pub(crate) fn ask_text(&self, now: Duration) -> Result<Reading, PasteError> {
         if !self.recent_input(now) {
             log::info(format_args!(
                 "a text control pasted without the person's input a moment before; it is not \
@@ -231,7 +233,7 @@ impl Exchange {
     /// Puts `data` on the clipboard, as a text control's copy or cut does,
     /// when the person's real input came a moment before `now`, as windowd
     /// asks of every copy; the log says when it did not.
-    pub(crate) fn copy_text(&mut self, data: ClipboardData, now: DateTime) {
+    pub(crate) fn copy_text(&mut self, data: ClipboardData, now: Duration) {
         if !self.recent_input(now) {
             log::info(format_args!(
                 "a text control copied without the person's input a moment before; nothing is \
@@ -244,7 +246,7 @@ impl Exchange {
     }
 
     /// Takes the app's copy off the clipboard if it expired by `now`.
-    pub(crate) fn expire(&mut self, now: DateTime) {
+    pub(crate) fn expire(&mut self, now: Duration) {
         if self.expires_at.is_some_and(|due| due <= now) {
             self.expires_at = None;
             self.port.clear();
@@ -252,7 +254,7 @@ impl Exchange {
     }
 
     /// How long from `now` until the app's copy expires, if one will.
-    pub(crate) fn expires_in(&self, now: DateTime) -> Option<Duration> {
-        self.expires_at.map(|due| due.since(now))
+    pub(crate) fn expires_in(&self, now: Duration) -> Option<Duration> {
+        self.expires_at.map(|due| due.saturating_sub(now))
     }
 }

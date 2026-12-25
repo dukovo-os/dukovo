@@ -117,7 +117,7 @@ impl WindowHost {
     /// The time the tips go by, in nanoseconds since the window opened: the
     /// app's clock, which a test moves on.
     pub(super) fn tip_now<P: Platform>(&mut self, app: &mut Common<P>) -> u64 {
-        nanos(app.runtime.time().since(self.started))
+        nanos(self.age(app))
     }
 
     /// The tip the element at `path` has: its hover card, or its tooltip,

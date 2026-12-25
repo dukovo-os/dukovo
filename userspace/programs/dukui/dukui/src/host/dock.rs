@@ -149,7 +149,7 @@ impl WindowHost {
 
     fn show_bar<P: Platform>(&mut self, app: &mut Common<P>, ask: BarAsk) {
         let BarAsk { text, undo, step, command, time } = ask;
-        let now = self.app_now(app);
+        let now = self.age(app);
         let words = self.tree.env().text(&text);
         self.tree.say(words, Politeness::Polite);
         let expires = now + crate::system::accessibility().timeout(time);
@@ -178,22 +178,17 @@ impl WindowHost {
             || self.tree.focus().is_some_and(|path| path.starts_with(&bar))
     }
 
-    /// The app's clock, from when the window opened.
-    fn app_now<P: Platform>(&mut self, app: &mut Common<P>) -> Duration {
-        app.runtime.time().since(self.started)
-    }
-
     /// How long until the bar goes, unless it is held.
     pub(super) fn bar_left<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Duration> {
         let expires = self.dock.bar.as_ref()?.expires;
-        Some(expires.saturating_sub(self.app_now(app)))
+        Some(expires.saturating_sub(self.age(app)))
     }
 
     /// Takes the bar down once its time is over; while the pointer or the
     /// focus is in it, its time starts again.
     pub(super) fn retire_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         let held = self.bar_held();
-        let now = self.app_now(app);
+        let now = self.age(app);
         let Some(shown) = &mut self.dock.bar else { return };
         if held {
             shown.expires = now + crate::system::accessibility().timeout(shown.time);

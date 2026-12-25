@@ -334,6 +334,16 @@ fn a_submenu_opens_under_a_pointer_that_stays_and_closes_when_it_stays_on_anothe
 }
 
 #[test]
+fn a_submenu_opens_under_a_resting_pointer_also_when_the_clock_was_set_back() {
+    let mut app = app();
+    app.click(Role::MenuItem, "Note");
+    app.set_now("1999-12-31T00:00:00Z".parse().expect("an instant"));
+    app.hover(Role::MenuItem, "Sort By");
+    app.advance(RESTS);
+    app.expect(Role::RadioMenuItem, "Title");
+}
+
+#[test]
 fn a_submenu_stays_while_the_pointer_crosses_another_item_on_its_way_into_it() {
     let mut app = app();
     app.click(Role::MenuItem, "Note");

@@ -136,6 +136,7 @@ impl<P: Platform> AppHost<P> {
         let event_loop = EventLoop::new()?;
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         runtime.wake_with(event_loop.waker());
+        runtime.measure_by(clock);
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         runtime.set_app_name(options.title.clone());

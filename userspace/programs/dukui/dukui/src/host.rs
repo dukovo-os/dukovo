@@ -135,7 +135,7 @@ use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
 use crate::window_tree::{NodeRef, WindowTree};
-use crate::{CommandState, DateTime, Text};
+use crate::{CommandState, Text};
 use plan::Planner;
 use sizes::Sizes;
 
@@ -412,9 +412,9 @@ pub(crate) struct WindowHost {
     person: Option<u64>,
     /// How far its frames are, for the answers to clients' calls.
     shown: service::Shown,
-    /// When the window opened, on the app's clock, from which the time a
-    /// widget's event carries is counted.
-    started: DateTime,
+    /// When the window opened, on the app's monotonic clock, from which the
+    /// time a widget's event carries is counted.
+    started: Duration,
     open: bool,
     /// The reading direction a test sets over the one the person's first
     /// language gives.
@@ -451,7 +451,7 @@ impl WindowHost {
         owner: Option<(PublicId, WindowId)>,
         (base, spec): (&WindowOptions, &WindowSpec),
     ) -> Result<WindowHost, PlatformError> {
-        let started = app.runtime.time();
+        let started = app.runtime.steady();
         let mut tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
         if spec.panel.is_some() {
             tree.clear_ground();
@@ -589,11 +589,16 @@ impl WindowHost {
             .min()
     }
 
+    /// The window's own clock: the time since it opened.
+    fn age<P: Platform>(&self, app: &Common<P>) -> Duration {
+        app.runtime.steady().saturating_sub(self.started)
+    }
+
     /// Starts the window's turn: a view this turn shows starts its changes
     /// from what shows now, not from the time of the last frame, which in
     /// an idle window may be long ago.
     pub(crate) fn begin_turn<P: Platform>(&mut self, app: &mut Common<P>, woke: u64) {
-        self.tree.set_time(app.runtime.time().since(self.started));
+        self.tree.set_time(self.age(app));
         self.tree.set_motion_time(self.motion_time(woke));
         let rate = system::power().frame_rate();
         if std::mem::replace(&mut self.rate, rate) != rate {

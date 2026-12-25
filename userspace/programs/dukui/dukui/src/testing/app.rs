@@ -121,6 +121,7 @@ thread_local! {
 /// started last on this thread, in nanoseconds. [`TestApp::set_now`] does not
 /// move it, and no clock of the system is part of it, so a model that counts
 /// spans on it is tested the same way at every run, also as the clock is set.
+/// The app's windows count theirs on it: how long a tooltip or a submenu waits.
 #[must_use]
 pub fn advanced() -> u64 {
     ADVANCED.with(Cell::get)
@@ -865,6 +866,8 @@ impl TestApp {
             frames_clock,
         )
         .unwrap_or_else(|error| panic!("the test's app could not start: {error}"));
+        // Only the test's own clock moves what a window measures.
+        host.runtime_mut().measure_by(advanced);
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
         host.platform_mut().push(Event::Look(self.look.clone()));
