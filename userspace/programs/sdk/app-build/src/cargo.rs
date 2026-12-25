@@ -118,7 +118,9 @@ impl Profile {
     /// The profile's settings, which stand before the project's own. The
     /// lines of the crates an app uses are left out: they are most of a
     /// program, which is linked, signed and sent at each change, and what is
-    /// told of a run is where in the app's own code it was.
+    /// told of a run is where in the app's own code it was. DukUI is a debug
+    /// build wherever the app is one: it says what the app does wrong and
+    /// keeps what enters it, which a release build never does.
     fn settings(self) -> &'static [&'static str] {
         match self {
             Profile::Run => &[
@@ -134,6 +136,7 @@ impl Profile {
                 "package.\"*\".opt-level=3",
                 "package.\"*\".debug=false",
                 "package.\"*\".debug-assertions=false",
+                "package.dukui.debug-assertions=true",
             ],
             // The app's own code is not made faster, which would take
             // longer than it saves: what draws is in the crates it uses.

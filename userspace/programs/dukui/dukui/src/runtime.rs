@@ -85,7 +85,7 @@ use crate::part::{OnCommand, PartNode, Reach};
 use crate::permission::{NoService, Permissions};
 use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
-use crate::recording::past::Past;
+use crate::recording::past::Holder;
 use crate::rng::Rng;
 use crate::stored::StoredFile;
 use crate::stored::encode::Tree;
@@ -239,7 +239,7 @@ pub(crate) struct Runtime {
     /// What the app does, while an inspector is open.
     recorder: Option<Box<Recorder>>,
     /// The app's past, while one is kept to be played again.
-    past: Option<Box<Past>>,
+    past: Holder,
     /// How the command the host is about to send came, until the batch
     /// that runs it.
     arriving: Via,
@@ -727,7 +727,7 @@ impl Runtime {
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
-            past: None,
+            past: Holder::default(),
             arriving: Via::App,
             called: called::Called::default(),
             #[cfg(feature = "testing")]
@@ -1825,7 +1825,7 @@ impl Runtime {
         }
         self.now = (self.clock)();
         self.began = self.steady();
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.past.get_mut() {
             past.batch_began(self.now, &self.rng);
         }
         self.begin_batch();
@@ -1853,7 +1853,7 @@ impl Runtime {
         }
         self.check_parts_shown_once();
         self.record_batch_ended();
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.past.get_mut() {
             past.batch_ended();
         }
         self.end_batch();
@@ -1871,7 +1871,7 @@ impl Runtime {
     fn build_views(&mut self) {
         self.views();
         self.reread_outdated();
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.past.get_mut() {
             past.views_built();
         }
     }

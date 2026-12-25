@@ -1856,7 +1856,7 @@ jobs:
           lock="$PWD/userspace/programs/host/Cargo.lock"
           if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
           cargo test --release --locked --manifest-path userspace/programs/Cargo.toml \
-            -p app-watch -p dukui-host --features dukui-host/window \
+            --no-fail-fast -p app-watch -p dukui-host --features dukui-host/window \
             --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
       - name: Remove the source tree

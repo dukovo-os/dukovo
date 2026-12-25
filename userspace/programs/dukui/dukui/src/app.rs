@@ -30,7 +30,7 @@ use crate::log;
 use crate::model::Model;
 use crate::notification::NotificationEvent;
 use crate::opened::Opened;
-use crate::recording::Recording;
+use crate::recording::{KEPT, Recording};
 use crate::restore::{Restore, Restorer};
 use crate::rng::Rng;
 use crate::runtime::Runtime;
@@ -542,9 +542,11 @@ impl App {
         log::name_app(&self.id);
         let mut runtime = Runtime::new(clock, rng, folders);
         match self.begin {
-            Begin::Plain => {}
-            Begin::Recorded => runtime.keep_past(&self.id),
-            Begin::Played(recording, until) => runtime.begin_play(recording.head(), until),
+            Begin::Recorded if KEPT => runtime.keep_past(&self.id),
+            Begin::Played(recording, until) if KEPT => {
+                runtime.begin_play(recording.head(), until);
+            }
+            Begin::Plain | Begin::Recorded | Begin::Played(..) => {}
         }
         for stored in self.stored {
             (stored.make)(&mut runtime);

@@ -13,7 +13,7 @@ use super::around::Around;
 use super::batch::{Batch, FORMAT, Head, Input};
 use super::names::Names;
 use super::play::Player;
-use super::{Left, Recording};
+use super::{KEPT, Left, Recording};
 use crate::inspector::record::Via;
 use crate::rng::Rng;
 use crate::{DateTime, Origin};
@@ -135,6 +135,33 @@ pub(crate) struct Past {
     /// While a recording is played: nothing is written down, for the
     /// recording has it.
     pub(crate) player: Option<Player>,
+}
+
+/// The past of an app, if one is kept: never in a build that keeps none
+/// ([`KEPT`]).
+#[derive(Default)]
+pub(crate) struct Holder(Option<Box<Past>>);
+
+impl Holder {
+    /// Keeps `past` from now on.
+    pub(crate) fn begin(&mut self, past: Past) {
+        if KEPT {
+            self.0 = Some(Box::new(past));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn get(&self) -> Option<&Past> {
+        if KEPT { self.0.as_deref() } else { None }
+    }
+
+    pub(crate) fn get_mut(&mut self) -> Option<&mut Past> {
+        if KEPT { self.0.as_deref_mut() } else { None }
+    }
 }
 
 impl Past {

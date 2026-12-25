@@ -14,7 +14,7 @@ use dukui_render::tiles::CallingThread;
 use dukui_text::{Fonts, Options, Shaper, TextAlign, TextStyle};
 use dukui_tokens::Resolved;
 
-use super::look::{apart, contrast, data_color};
+use super::look::{apart, contrast, data_color, readable};
 use super::{Mark, button, image, progress, swatch, text, toggle};
 use crate::access::{Action, Role, State};
 use crate::command::AnyCommand;
@@ -1031,6 +1031,22 @@ fn a_color_keeps_its_hue_and_gets_the_lightness_that_3_to_1_needs() {
     let sky = Color::hex("#9CC8F0");
     let ground = apart(sky, white, 4.5);
     assert!(contrast(ground, white) >= 4.5, "white words are read on {ground:?}");
+}
+
+#[test]
+fn the_color_of_words_on_a_ground_is_the_same_whatever_was_asked_for_before() {
+    let grounds = ["#0B62C4", "#FFFFFF", "#101A28"].map(Color::hex);
+    let words: Vec<Color> = (0..12).map(|step| Color::rgb8(20 * step, 90, 160)).collect();
+    // Twice through more than are kept, then each at once again.
+    for _ in 0..2 {
+        for (ground, words) in
+            grounds.iter().flat_map(|ground| words.iter().map(move |w| (ground, w)))
+        {
+            for _ in 0..2 {
+                assert_eq!(readable(*words, *ground), apart(*words, *ground, 4.5));
+            }
+        }
+    }
 }
 
 #[test]

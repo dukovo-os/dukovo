@@ -41,8 +41,8 @@ why = "The highest of its counts, which differ with when the minute's steps fall
 [rows.desktop_rest.counted]
 desktop = 6_353_421
 machine = 10_548_906
-private = 25_712
-private_used = 28_892
+private = 25_024
+private_used = 28_324
 program = 10_940
 program_used = 11_728
 window = 6_763_604
@@ -65,9 +65,9 @@ machine = 6_089_870
 window = 5_999_150
 
 [rows.desktop_window]
-why = "The taskbar stands on any edge, draws its words light or dark for what is behind them, and has menus that edit what they are of"
+why = "The taskbar stands on any edge, draws its words light or dark for what is behind them, has menus that edit what they are of, and marks an app under development"
 [rows.desktop_window.counted]
-desktop = 4_157_120
+desktop = 4_246_268
 
 [rows.full_screen]
 [rows.full_screen.counted]
@@ -98,14 +98,14 @@ machine = 37_576_599
 window = 37_525_680
 
 [rows.memory_counter]
-why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
+why = "The inspector shows what each step of an app changed, and what a person could not read or reach"
 [rows.memory_counter.counted]
-private = 7_196
-private_idle = 7_196
-private_menu = 7_284
-program = 6_520
-program_idle = 6_520
-program_menu = 7_156
+private = 6_256
+private_idle = 6_256
+private_menu = 6_356
+program = 6_636
+program_idle = 6_636
+program_menu = 7_340
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 4_008
@@ -128,11 +128,12 @@ machine = 77_163_407
 window = 76_355_914
 
 [rows.open_file]
+why = "The inspector shows what each step of an app changed, and what a person could not read or reach"
 [rows.open_file.counted]
-machine = 537_733_854
-program = 29_877_344
-read = 20_685_389
-window = 529_963_626
+machine = 529_623_878
+program = 31_242_872
+read = 20_685_738
+window = 522_036_601
 
 [rows.previews]
 why = "The highest of its counts, which differ by up to 4 percent with where a step falls in a refresh"
@@ -171,18 +172,20 @@ machine = 220_340_197
 window = 219_927_904
 
 [rows.start_counter]
+why = "The inspector shows what each step of an app changed, and what a person could not read or reach"
 [rows.start_counter.counted]
-machine = 83_259_946
-program = 29_769_424
-read = 685_330
-window = 75_982_456
+machine = 74_412_060
+program = 31_056_368
+read = 685_679
+window = 67_298_611
 
 [rows.start_editor]
+why = "The inspector shows what each step of an app changed, and what a person could not read or reach"
 [rows.start_editor.counted]
-machine = 176_751_249
-program = 29_877_344
-read = 1_685_389
-window = 168_946_561
+machine = 167_924_491
+program = 31_242_872
+read = 1_685_709
+window = 160_261_274
 
 [rows.super_menu]
 why = "The Super menu has Settings and the Run box among its places, which the person puts in order, and pages of Settings among its results"

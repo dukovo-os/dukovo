@@ -27,7 +27,7 @@ use dukui_tokens::Token;
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::{AnyCommand, Commands, Route, label_message};
-use crate::controls::look::{LEAST_CONTRAST, apart, text_options};
+use crate::controls::look::{readable, text_options};
 use crate::element::{Act, RunMark};
 use crate::key::ElementKey;
 use crate::keymap::{self, Keymap};
@@ -559,7 +559,7 @@ impl PaintCx<'_> {
         if self.high_contrast() {
             return self.color(Token::OnAccent);
         }
-        apart(self.color(token), self.color_named("selection"), LEAST_CONTRAST)
+        readable(self.color(token), self.color_named("selection"))
     }
 
     /// The color of the color token `name` in this region's scheme.

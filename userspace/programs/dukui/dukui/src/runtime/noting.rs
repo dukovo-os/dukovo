@@ -40,41 +40,41 @@ impl Runtime {
     /// an app that has no model and no window yet, for its past begins with
     /// it.
     pub(crate) fn keep_past(&mut self, app: &str) {
-        self.past = Some(Box::new(Past::new(app, self.now, &self.rng)));
+        self.past.begin(Past::new(app, self.now, &self.rng));
         self.tasks.count_spawned();
     }
 
     /// What was written down so far, if anything is, of windows that show
     /// what `left` has.
     pub(crate) fn recording(&self, left: Left) -> Option<Recording> {
-        self.past.as_ref().map(|past| past.recording(left))
+        self.past.get().map(|past| past.recording(left))
     }
 
     /// As [`Self::recording`], with the batch that a command may have broken
     /// the app in.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn recording_of_broken(&self) -> Option<Recording> {
-        self.past.as_ref().map(|past| past.recording_of_broken())
+        self.past.get().map(Past::recording_of_broken)
     }
 
     /// Whether what comes in is written down.
     pub(crate) fn is_noted(&self) -> bool {
-        self.past.as_ref().is_some_and(|past| past.is_written())
+        self.past.get().is_some_and(Past::is_written)
     }
 
     /// The app's past, while what comes in is written down.
     fn written(&mut self) -> Option<&mut Past> {
-        self.past.as_deref_mut().filter(|past| past.is_written())
+        self.past.get_mut().filter(|past| past.is_written())
     }
 
     /// Whether a recording is being played.
     pub(crate) fn plays(&self) -> bool {
-        self.past.as_ref().is_some_and(|past| past.player.is_some())
+        self.past.get().is_some_and(|past| past.player.is_some())
     }
 
     /// The app began with the stored file `name`.
     pub(super) fn note_stored(&mut self, name: &str) {
-        let Some(past) = self.past.as_deref_mut().filter(|past| past.is_written()) else { return };
+        let Some(past) = self.past.get_mut().filter(|past| past.is_written()) else { return };
         // One that is not text is damaged, and set aside as it is read.
         if let Some(text) = self.store.disk(name).text() {
             past.began_with(name, text);
@@ -83,7 +83,7 @@ impl Runtime {
 
     /// A window opened with the root `root`, of the type `C`.
     pub(super) fn note_window<C: Component>(&mut self, root: InstanceId) {
-        if let Some(past) = &mut self.past
+        if let Some(past) = self.past.get_mut()
             && !is_own_window(std::any::TypeId::of::<C>())
         {
             past.names.add_window(root);
@@ -93,7 +93,7 @@ impl Runtime {
     /// `instance` is about to start: it has a name if it is of a window of
     /// the app's own.
     pub(super) fn note_instance(&mut self, instance: InstanceId) {
-        let Some(past) = &mut self.past else { return };
+        let Some(past) = self.past.get_mut() else { return };
         let Some(found) = self.instances.get(&instance) else { return };
         let is_named = match found.parent {
             Some(holder) => past.names.has(Address::Instance(holder)),
@@ -105,13 +105,13 @@ impl Runtime {
     }
 
     pub(super) fn note_model(&mut self, model: crate::ids::ModelId, kind: &'static str) {
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.past.get_mut() {
             past.names.add(Address::Model(model), kind);
         }
     }
 
     pub(super) fn note_end(&mut self, gone: Address) {
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.past.get_mut() {
             past.names.remove(gone);
         }
     }
@@ -265,13 +265,13 @@ impl Runtime {
 
     /// Which window of the app's past, by which it was to open, has `root`.
     pub(crate) fn nth_window(&self, root: InstanceId) -> Option<usize> {
-        self.past.as_ref()?.names.window(root)
+        self.past.get()?.names.window(root)
     }
 
     /// `item`, a command that is not of DukUI's own windows, is about to
     /// run: what the check number tells of it.
     pub(super) fn step_begins(&self, item: &Queued) -> Option<Counted> {
-        self.past.as_deref().filter(|past| past.names.has(item.to))?;
+        self.past.get().filter(|past| past.names.has(item.to))?;
         let whose = Whose::of(item.via, item.chain.origin());
         let step = Step {
             id: item.command.id(),
@@ -295,7 +295,7 @@ impl Runtime {
         ran: &called::Ran<'_>,
         undone_by: &[Box<dyn AnyCommand>],
     ) -> Option<usize> {
-        let past = self.past.as_mut()?;
+        let past = self.past.get_mut()?;
         let Counted { step, with, began } = counted;
         let before = past.steps().len();
         past.step(Step { took: began.elapsed(), ..step }, |check| {
@@ -320,12 +320,12 @@ impl Runtime {
     /// Has none kept from now on.
     #[cfg(test)]
     pub(crate) fn lose_past(&mut self) {
-        self.past = None;
+        self.past.end();
     }
 
     /// The app's past, if one is kept.
     pub(crate) fn kept_past(&self) -> Option<&Past> {
-        self.past.as_deref()
+        self.past.get()
     }
 }
 

@@ -628,7 +628,8 @@ _.dev_ app has; a command that runs with your access has yours.
 
 Of your environment an app in a sandbox has what an installed one has, and
 five settings of a developer's, which no sandbox of an installed app is
-given. An app made with DukUI reads them:
+given. An app made with DukUI reads them, the first three only in a debug
+build, as *dukovo run* makes:
 
 *DUKUI_RECORD*=1
 	What enters the app is kept as a recording, which it leaves in its data

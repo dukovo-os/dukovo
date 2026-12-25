@@ -26,9 +26,8 @@
 //!
 //! What enters an app is written down where the inspector may be opened on
 //! it, so that its line of time is there when it opens, unless
-//! `DUKUI_RECORD=0` says otherwise. Only code built with debug assertions
-//! writes its commands down, so the recording of an app that people have
-//! holds none of them.
+//! `DUKUI_RECORD=0` says otherwise. A release build, which people have,
+//! writes nothing down and plays nothing ([`KEPT`]).
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -43,7 +42,7 @@ use crate::host::AppHost;
 use crate::inspector;
 use crate::launch::Request;
 use crate::recording::play::GoesOn;
-use crate::recording::{COMPONENT_ID, Played, Recording};
+use crate::recording::{COMPONENT_ID, KEPT, Played, Recording};
 use crate::stored::store::OWN;
 
 /// Where an app that ends for its next version leaves its recording, in
@@ -119,12 +118,13 @@ impl Asked {
         inspected: bool,
         given: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Asked> {
-        let for_next = Version::from(given(RECORD).as_deref());
-        let records = given(RECORD).map_or(inspected, |_| for_next.is_some());
+        let for_next = Version::from(given(RECORD).as_deref()).filter(|_| KEPT);
+        let records = KEPT && given(RECORD).map_or(inspected, |_| for_next.is_some());
         let plain = Asked { plays: None, records, leaves: None, stands: false };
         if let Some(file) = given("DUKUI_REPLAY") {
             let to = given("DUKUI_REPLAY_TO").map(|to| to.to_str().and_then(|to| to.parse().ok()));
             let recording = match to {
+                _ if !KEPT => Err("a release build plays none".to_owned()),
                 Some(None) => Err("DUKUI_REPLAY_TO is no number".to_owned()),
                 _ => Recording::of_app(id, Path::new(&file)),
             };
@@ -166,14 +166,19 @@ impl Asked {
     /// Whether this process is to show the app as it was, beside the app
     /// itself.
     pub(crate) fn is_past() -> bool {
-        std::env::var_os(PAST).is_some_and(|value| value == "1")
+        KEPT && std::env::var_os(PAST).is_some_and(|value| value == "1")
+    }
+
+    /// The recording it begins with, up to which command.
+    fn plays(&self) -> Option<&(Recording, Option<usize>)> {
+        self.plays.as_ref().filter(|_| KEPT)
     }
 
     /// Has `app` begin so.
     pub(crate) fn begins(&self, app: &mut App) {
-        app.begin = match &self.plays {
+        app.begin = match self.plays() {
             Some((recording, to)) => Begin::Played(recording.clone(), *to),
-            None if self.records => Begin::Recorded,
+            None if self.records() => Begin::Recorded,
             None => Begin::Plain,
         };
     }
@@ -190,7 +195,7 @@ impl Asked {
         windows: OwnWindows,
         request: Request,
     ) -> Result<(), PlatformError> {
-        let Some((recording, _)) = &self.plays else {
+        let Some((recording, _)) = self.plays() else {
             if request.quiet {
                 host.open_quietly(windows);
                 return Ok(());
@@ -210,18 +215,18 @@ impl Asked {
 
     /// Whether what enters the app is written down.
     pub(crate) fn records(&self) -> bool {
-        self.records
+        KEPT && self.records
     }
 
     /// Whether the app goes on by itself from a recording that anyone may
     /// have made.
     pub(crate) fn is_of_a_file(&self) -> bool {
-        self.plays.is_some() && !self.stands && !self.leaves()
+        self.plays().is_some() && !self.stands && !self.leaves()
     }
 
     /// Whether the app leaves its recording for its next version.
     pub(super) fn leaves(&self) -> bool {
-        self.leaves.is_some()
+        KEPT && self.leaves.is_some()
     }
 
     /// Removes what the last version left, once the app can leave its own.

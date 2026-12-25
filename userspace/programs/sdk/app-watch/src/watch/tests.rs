@@ -29,6 +29,7 @@ struct Project {
 
 impl Project {
     fn start(folder: Scratch, commands: impl Commands, polled: bool) -> Project {
+        files_age();
         let (sender, heard) = mpsc::channel();
         let news = move |news| drop(sender.send(news));
         let watch = Watch::with(Arc::new(commands), folder.path(), polled, news).unwrap();
@@ -62,6 +63,12 @@ impl Project {
     fn at(&self, files: &[&str]) -> Vec<PathBuf> {
         files.iter().map(|file| self.folder.at(file)).collect()
     }
+}
+
+/// Waits until the files written so far are older than what comes next, as
+/// those of a project are: one saved as a build begins may be built again.
+fn files_age() {
+    std::thread::sleep(2 * files::FINE_TICK);
 }
 
 #[test]
@@ -497,6 +504,7 @@ mod with_a_script {
             drop(sender.send(news));
         };
         let commands = Arc::new(Script(package_of(&folder)));
+        files_age();
         let watch = Watch::with(commands, folder.path(), false, news).unwrap();
         let project = Project { watch: Some(watch), heard, folder };
         project.begins(&[]);
