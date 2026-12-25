@@ -9,6 +9,11 @@
 //! for several times that long, and then writes again. Linux's `btrfs check`
 //! must find it sound, and `btrfs restore` the whole file, as the checksum
 //! kept beside it says. `stuck-end` tests an end with nothing at work.
+//!
+//! The lock checker is on. The machine starts from a USB stick, whose thread
+//! looks at its drive every 2 seconds, and so several times before the end
+//! that is held back: the checker has then seen each lock the thread takes,
+//! and reports an end that waits for a disk with one of them held.
 
 use std::time::Duration;
 
@@ -16,10 +21,10 @@ use super::super::*;
 
 pub const CASE: Case = Case {
     name: "slow-end",
-    about: "a power-off that waits for a disk is not cut short: the kernel says that it comes no further, goes on as the disk has requests, and the disk holds the whole file written last (ADR 0947)",
+    about: "a power-off that waits for a disk is not cut short: the kernel says that it comes no further, goes on as the disk has requests, and the disk holds the whole file written last (ADR 0947); with the lock checker on",
     firmware: Firmware::Uefi,
     media: Media::Usb,
-    cmdline: "selftest=slow-end init-after-selftest console-sign-in=off",
+    cmdline: "lockdep selftest=slow-end init-after-selftest console-sign-in=off",
     cpus: 2,
     memory: "1G",
     reboot: false,

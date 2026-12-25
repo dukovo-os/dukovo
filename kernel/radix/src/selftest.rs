@@ -66,6 +66,7 @@ use radix_hal::{Cpu, CpuLocal, FaultTest, PageTable, Platform, Smp, Timer};
 use radix_klog::crashlog::Ending;
 use radix_klog::{error, info, warn};
 use radix_mm::stress::{self, StressReport};
+use radix_mm::vrange::EXTENTS;
 use radix_mm::{FRAMES, Flags, HEAP, HeapStats, Owner};
 
 use crate::panic::SELFTEST_MARKER;
@@ -165,6 +166,10 @@ fn breakpoint() {
 const STRESS_OPERATIONS: u64 = 12_500_000;
 /// Areas each CPU maps and unmaps in `mm-stress`.
 const STRESS_AREAS: u64 = 200;
+/// Areas `mm-stress` maps in a row and gives back every other one first, so
+/// that the mapping window's free space is in more pieces than its table
+/// holds.
+const STRESS_SCATTERED: usize = 2 * (EXTENTS + 32);
 /// Rounds of large heap requests each CPU makes in `mm-stress` while
 /// memory is in pieces, three requests a round.
 const STRESS_PIECES: u64 = 40;
@@ -255,6 +260,29 @@ fn pieces_worker() {
     }
 }
 
+/// Gives back areas of the mapping window while its free space is in more
+/// pieces than its table holds, as the stacks of thousands of threads are
+/// that end in any order: the window may keep a place for good, but a panic
+/// would be the end of the machine. Returns how many areas failed to map.
+fn scattered_areas() -> usize {
+    let mut areas = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    if areas.try_reserve_exact(STRESS_SCATTERED).is_err() {
+        return STRESS_SCATTERED;
+    }
+    for _ in 0..STRESS_SCATTERED {
+        if let Some(area) = Arch::map_area(1) {
+            let _ = areas.push_within_capacity(area);
+        }
+    }
+    let failed = STRESS_SCATTERED - areas.len();
+    for first in [0, 1] {
+        for &area in areas.iter().skip(first).step_by(2) {
+            Arch::unmap_area(area, 1);
+        }
+    }
+    failed
+}
+
 #[inline(never)]
 fn mm_stress() {
     let me = Arch::current_cpu();
@@ -283,6 +311,7 @@ fn mm_stress() {
     let kept = pieces.kept();
     work::on_all(me, pieces_worker);
     pieces.join();
+    let scattered_failed = scattered_areas();
     let after = stress_counts(frames, Some(before));
     let [allocations, frees, failures, mismatches, area_errors] =
         STRESS.each_ref().map(|total| total.load(Ordering::Relaxed));
@@ -312,6 +341,9 @@ fn mm_stress() {
     }
     if area_errors > 0 {
         problem(format_args!("{area_errors} mapped areas failed or were not zeroed"));
+    }
+    if scattered_failed > 0 {
+        problem(format_args!("{scattered_failed} of {STRESS_SCATTERED} areas in a row failed"));
     }
     let [areas, blocks, area_failures, area_mismatches] =
         PIECES.each_ref().map(|total| total.load(Ordering::Relaxed));
