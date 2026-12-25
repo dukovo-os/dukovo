@@ -250,6 +250,12 @@ impl Layer {
         }
     }
 
+    /// Whether it draws nothing, as an element that fades with nothing in it.
+    /// The rows of a scroll layer may be on their way.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.spec.scrolling.is_none() && self.spec.scene.is_empty()
+    }
+
     /// Its property's value at the last frame.
     pub(crate) fn value(&self, property: Property) -> f64 {
         self.values[property as usize]
