@@ -120,8 +120,8 @@ fn packs(vm: &mut Vm) -> Result<(), String> {
     keys(vm, &["meta_l-1"])?;
     goes_to(vm, "/users/alice/w")?;
     vm.type_text("in.zip")?;
+    // The first line of its menu.
     keys(vm, &["shift-f10"])?;
-    vm.type_text("e")?;
     vm.press(&["ret"])?;
     on_the_disk(vm, "unpacked", "diff -r w/in 'w/in (2)'", "ls w")
 }
@@ -132,8 +132,9 @@ fn puts_back(vm: &mut Vm) -> Result<(), String> {
     vm.type_text(&format!("echo nothing lands >{TEXT}; logger changed $?\n"))?;
     vm.expect("alice: changed 0")?;
     asked_for(vm, "earlier-versions", TEXT)?;
-    // From the list with the last version chosen to its first button.
-    keys(vm, &["tab", "ret"])?;
+    // From the page's tab past the list, with the last version chosen, to
+    // its first button.
+    keys(vm, &["tab", "tab", "ret"])?;
     to_the_terminal(vm)?;
     vm.type_text(&format!("until cmp {TEXT} before; do sleep 1; done; logger as before\n"))?;
     vm.expect("alice: as before")

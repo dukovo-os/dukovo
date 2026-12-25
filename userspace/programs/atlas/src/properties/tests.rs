@@ -19,7 +19,7 @@ use file_work::plan::{Act, May, Rights, Whom};
 use file_work::said::{Checked, Ended, How, Left, Why};
 
 use super::rights::PropertiesLevel;
-use super::{Accounts, Of, Properties, PropertiesCommand};
+use super::{Accounts, Of, Properties, PropertiesCommand, PropertiesPage};
 use crate::common::Common;
 use crate::pictured::Pictured;
 use crate::scratch::Scratch;
@@ -55,6 +55,10 @@ fn accounts(scratch: &Scratch) -> Accounts {
 /// The window about `of` over the files of `scratch`, asking docd at
 /// `socket`.
 fn window(scratch: &Scratch, of: Of, socket: &str) -> TestApp {
+    window_at(PropertiesPage::General, scratch, of, socket)
+}
+
+fn window_at(page: PropertiesPage, scratch: &Scratch, of: Of, socket: &str) -> TestApp {
     let common = scratch.common();
     let (accounts, socket) = (accounts(scratch), socket.to_owned());
     let app = App::new("org.dukovo.atlas.test")
@@ -64,7 +68,9 @@ fn window(scratch: &Scratch, of: Of, socket: &str) -> TestApp {
             let common = Shared::<Common>::of_app();
             let now = Date::new(2026, 12, 23).unwrap().at(Time::new(21, 0));
             let docd = Docd::new(socket.clone());
-            Properties::new(common, of.clone(), now, docd, ME, accounts.clone()).into_window()
+            let accounts = accounts.clone();
+            let window = Properties::new(common, of.clone(), now, docd, ME, accounts);
+            Properties { page, ..window }.into_window()
         });
     let mut app = TestApp::new(app);
     app.resize(460, 800);
@@ -405,6 +411,29 @@ fn a_file_has_its_versions_and_the_latest_is_chosen() {
     app.settle();
     assert!(!app.find(Role::Button, "Put this one back").is_enabled());
     assert!(app.find(Role::Button, "Preview").is_enabled());
+}
+
+/// These are the keys that the boot test atlas-inside presses.
+#[test]
+fn keys_alone_put_the_latest_version_back() {
+    let scratch = letters();
+    let docd = Played::new(&scratch, |ask| match ask {
+        Ask::Do(_) => vec![ended(Vec::new())],
+        _ => Vec::new(),
+    });
+    let of = Of::Files(vec![scratch.path("now/letter.odt")]);
+    let mut app = window_at(PropertiesPage::Earlier, &scratch, of, &docd.socket);
+    for key in ["tab", "tab", "enter"] {
+        app.press(key);
+    }
+    app.settle();
+    let work = std::iter::from_fn(|| docd.asked_yet()).find_map(|ask| match ask {
+        Ask::Do(work) => Some(work),
+        _ => None,
+    });
+    let item = work.expect("docd was asked").items.items[0].clone();
+    assert_eq!(item.path, scratch.path("was-1798034400/letter.odt"));
+    assert_eq!(item.to, Some(scratch.path("now/letter.odt")));
 }
 
 #[test]
