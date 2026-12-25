@@ -20,7 +20,9 @@
 //! A look waits until the changes have been quiet for a moment, so that a
 //! burst of them is one and a file is not read while it is half written.
 //! [`Watched::due`] is when, for the program's poll: with nothing to look
-//! at it wakes nobody.
+//! at it wakes nobody. A kernel that has no watch left for the person is the
+//! exception: then the files are looked at every few seconds, until it has
+//! one again.
 
 use std::ffi::OsString;
 use std::fs;
@@ -40,6 +42,10 @@ use crate::{Change, read};
 /// notice it.
 const QUIET_NS: u64 = 50_000_000;
 const WAIT_MOST_NS: u64 = 500_000_000;
+
+/// How long after a look the next one comes while the kernel has no watch, in
+/// nanoseconds: what somebody changed elsewhere shows late and not never.
+const UNWATCHED_NS: u64 = 3_000_000_000;
 
 /// How many links from a file to the next are watched. A person who keeps
 /// their settings elsewhere has one or two; the file is read through
@@ -237,6 +243,10 @@ pub struct Watched {
     /// When the changes that wait for a look began, and when the last
     /// came, on the program's clock.
     since: Option<(u64, u64)>,
+    /// When the next look comes though nothing is heard, on the same clock,
+    /// while the kernel has no watch. The first call of [`Watched::changed`]
+    /// after a look sets it, since only that tells the time.
+    unheard: Option<u64>,
     trouble: Option<String>,
 }
 
@@ -253,7 +263,8 @@ impl Watched {
         };
         let files = files.into_iter().map(follow(What::File));
         let followed = files.chain(links.into_iter().map(follow(What::Link))).collect();
-        let mut watched = Watched { followed, heard: None, since: None, trouble: None };
+        let mut watched =
+            Watched { followed, heard: None, since: None, unheard: None, trouble: None };
         watched.look();
         watched
     }
@@ -273,11 +284,15 @@ impl Watched {
         self.heard.as_ref().map(|heard| heard.watch.as_fd())
     }
 
-    /// When the files are to be looked at, on the clock [`changed`] was
-    /// last given, if something changed.
+    /// When [`changed`] is to be asked, on the clock it was last given: once
+    /// a change has been quiet for a moment, and now and then while the files
+    /// are not watched.
     ///
     /// [`changed`]: Watched::changed
     pub fn due(&self) -> Option<u64> {
+        if self.heard.is_none() {
+            return Some(self.unheard.unwrap_or(0));
+        }
         self.since.map(|(first, last)| (last + QUIET_NS).min(first + WAIT_MOST_NS))
     }
 
@@ -299,19 +314,22 @@ impl Watched {
                 self.trouble = Some(error.to_string());
                 self.heard = None;
             }
-            Some(Ok(false)) | None => {}
+            Some(Ok(false)) => {}
+            None => {
+                self.unheard.get_or_insert(now_ns.saturating_add(UNWATCHED_NS));
+            }
         }
         if self.is_due(now_ns) { self.look() } else { Vec::new() }
     }
 
     /// Looks at the files at once, for a program that was asked to read
     /// them again, and gives what [`changed`] gives. Files that are not
-    /// watched, because the kernel refused, are watched again from here if
+    /// watched, because the kernel refused, are watched again from here on if
     /// it lets them be.
     ///
     /// [`changed`]: Watched::changed
     pub fn look(&mut self) -> Vec<PathBuf> {
-        self.since = None;
+        (self.since, self.unheard) = (None, None);
         // Watched before they are read, so that what changes in between is
         // told; and anew, as a file or a folder in the place of another is
         // not the one that was watched.
@@ -359,8 +377,8 @@ impl Watched {
     }
 
     /// Why some of the files are not watched, if the kernel refused since
-    /// this was last asked. The program goes on, and reads them when it is
-    /// told to.
+    /// this was last asked. The program goes on, and hears of their changes
+    /// later.
     pub fn trouble(&mut self) -> Option<String> {
         self.trouble.take()
     }
