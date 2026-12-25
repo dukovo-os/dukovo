@@ -20,7 +20,7 @@ use sysapi::dir::Dir;
 use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, NewRights};
 use crate::why::error;
 
 /// The largest file FAT holds: its sizes have 32 bits.
@@ -66,6 +66,11 @@ impl Files for System {
     fn real(&self, path: &str) -> io::Result<String> {
         let path = std::fs::canonicalize(path)?.into_os_string();
         path.into_string().map_err(|_| error(libc::EILSEQ))
+    }
+
+    fn umask(&self) -> u32 {
+        // Its type is not this one on every target.
+        sysapi::process::current_umask() as u32
     }
 
     fn drive(&self, path: &str) -> Drive {
@@ -201,7 +206,12 @@ impl Files for System {
             let notes = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(b"user.");
             let lists = |name: &std::ffi::OsStr| name == ACCESS || name == DEFAULT;
             kept(sysapi::fs::copy_xattrs(from, to, notes), NotKept::Notes, &mut not_kept)?;
-            if dress.lists {
+            if dress.lists == ListsFrom::SourceAlone {
+                for list in [ACCESS, DEFAULT] {
+                    kept(sysapi::fs::set_xattr_of(to, list, None), NotKept::Rights, &mut not_kept)?;
+                }
+            }
+            if dress.lists != ListsFrom::Folder {
                 kept(sysapi::fs::copy_xattrs(from, to, lists), NotKept::Rights, &mut not_kept)?;
             }
         }
@@ -221,12 +231,12 @@ impl Files for System {
         Ok(not_kept)
     }
 
+    fn inherited(&self, folder: &Dir) -> io::Result<Option<Vec<u8>>> {
+        if_any(sysapi::fs::xattr_of(folder, DEFAULT))
+    }
+
     fn lists(&self, folder: &Dir, name: &str) -> io::Result<Lists> {
-        let list = |attribute| match folder.xattr_at(name, attribute) {
-            Ok(value) => Ok(Some(value)),
-            Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
-            Err(e) => Err(e),
-        };
+        let list = |attribute| if_any(folder.xattr_at(name, attribute));
         Ok(Lists { access: list(ACCESS)?, inherited: list(DEFAULT)? })
     }
 
@@ -270,17 +280,25 @@ impl Files for System {
                 }
             }
         }
-        match &held {
-            Some(held) => sysapi::fs::set_mode(held, *mode)?,
-            None => folder.set_mode_at(name, *mode)?,
+        let set_mode = || match &held {
+            Some(held) => sysapi::fs::set_mode(held, *mode),
+            None => folder.set_mode_at(name, *mode),
+        };
+        let set_list = |attribute, list: &Option<Vec<u8>>| match &held {
+            Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref()),
+            None => folder.set_xattr_at(name, attribute, list.as_deref()),
+        };
+        // The middle bits of a mode are what everyone in a list can have at
+        // most, and without one what the group has: nobody is to have more
+        // than either says, however short.
+        if lists.access.is_some() {
+            set_list(ACCESS, &lists.access)?;
+            set_mode()?;
+        } else {
+            set_mode()?;
+            set_list(ACCESS, &None)?;
         }
-        for (attribute, list) in [(ACCESS, &lists.access), (DEFAULT, &lists.inherited)] {
-            match &held {
-                Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref())?,
-                None => folder.set_xattr_at(name, attribute, list.as_deref())?,
-            }
-        }
-        Ok(())
+        set_list(DEFAULT, &lists.inherited)
     }
 
     fn unpack(&self, file: &File, name: &str, how: Unpack) -> io::Result<Unpacking> {
@@ -312,6 +330,15 @@ fn fd(held: Held<'_, System>) -> BorrowedFd<'_> {
 
 fn errno(error: &io::Error) -> i32 {
     error.raw_os_error().unwrap_or(libc::EIO)
+}
+
+/// The value of an attribute, where the file has it and its drive keeps any.
+fn if_any(value: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Takes a `done` that the drive or the person's rights do not allow as

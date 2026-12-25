@@ -10,8 +10,9 @@
 //! into folders that are closed to the person, and docd(8) and every
 //! program that asks it would learn from a refusal what is in them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
+use std::iter::successors;
 use std::rc::Rc;
 
 use acl::{Acl, Tag};
@@ -274,7 +275,8 @@ fn rights_of(step: &Step) -> Rights {
     let given = |bits: u8| match bits {
         0 => May::Nothing,
         bits if bits & 0o2 != 0 => May::Change,
-        _ => May::Read,
+        bits if bits & 0o4 != 0 => May::Read,
+        _ => May::Pass,
     };
     let mut may: Vec<(Whom, May)> = Vec::new();
     for list in [access, inherited].into_iter().flatten().filter_map(|list| Acl::from_value(list)) {
@@ -287,8 +289,7 @@ fn rights_of(step: &Step) -> Rights {
                 Tag::UserObj | Tag::GroupObj | Tag::Mask => continue,
             };
             match may.iter_mut().find(|(of, _)| *of == whom) {
-                Some((_, had)) if *had == May::Change || given(bits) == May::Nothing => {}
-                Some((_, had)) => *had = given(bits),
+                Some((_, had)) => *had = (*had).max(given(bits)),
                 None => may.push((whom, given(bits))),
             }
         }
@@ -336,11 +337,20 @@ pub(super) fn fill<F: Files>(
             thing.taken &= !thing.to.as_ref().is_some_and(|to| old.contains(to));
         }
     }
-    for step in &mut asked.steps {
+    let moved = moved_after(&asked.steps);
+    for (step, moved) in asked.steps.iter_mut().zip(moved) {
         let (act, item) = undoing(step);
-        let there = look.item(&item.path);
-        if let Some(seen) = step.seen_mut()
-            && !there.as_ref().is_some_and(|(facts, _)| facts.seen.same_file(seen))
+        let mut there = look.item(&item.path);
+        let is_it = |(facts, _): &(Facts, bool), seen: &Seen| facts.seen.same_file(seen);
+        if there.is_none()
+            && let Some(moved) = moved
+        {
+            // It is back at its path by the time that its turn comes, and
+            // perhaps with another number. The job looks whether it is the
+            // one that it took back there itself.
+            there = look.item(&moved);
+        } else if let Some(seen) = step.seen_mut()
+            && !there.as_ref().is_some_and(|there| is_it(there, seen))
         {
             *seen = NEVER;
         }
@@ -352,6 +362,27 @@ pub(super) fn fill<F: Files>(
         things.push(thing(&Rc::new(act), &item, there, taken));
     }
     things
+}
+
+/// For each of the `steps` that says which rights a file had, the path that
+/// a later one took it to. A move to a shared folder has both.
+fn moved_after(steps: &[Step]) -> Vec<Option<String>> {
+    let mut later: HashMap<&str, &str> = HashMap::new();
+    let mut moved = vec![None; steps.len()];
+    for (step, moved) in steps.iter().zip(&mut moved).rev() {
+        match step {
+            Step::Moved { from, to, .. } | Step::Found { from, to, .. } => {
+                later.insert(from, to);
+            }
+            Step::Rights { path, .. } => {
+                let mut above = successors(Some(&**path), |path| split(path).map(|(at, _)| at));
+                *moved =
+                    above.find_map(|at| Some(format!("{}{}", later.get(at)?, &path[at.len()..])));
+            }
+            _ => {}
+        }
+    }
+    moved
 }
 
 fn thing(act: &Rc<Act>, item: &Item, there: Option<(Facts, bool)>, taken: bool) -> Thing {

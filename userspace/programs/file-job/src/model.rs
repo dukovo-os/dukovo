@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use acl::{Acl, Entry, NO_ID, Tag};
 use file_inside::unpack::{Failed, Out, Unpacking};
 use file_work::archive::Unpack;
 use file_work::lines;
@@ -20,7 +21,7 @@ use file_work::said::NotKept;
 
 pub use others::{ELSEWHERE, Others};
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, NewRights, reach};
 use crate::why::error;
 
 mod others;
@@ -411,7 +412,8 @@ impl Computer {
             self.put(above, What::Folder(BTreeMap::new()));
         }
         let above = self.look(above).expect("just made");
-        self.make(above, name, what, 0o644).expect("nothing is there");
+        let mode = if matches!(what, What::Folder(_)) { 0o755 } else { 0o644 };
+        self.make(above, name, what, mode).expect("nothing is there");
         self.save(above.dev).expect("the drive is there");
     }
 
@@ -436,7 +438,14 @@ impl Computer {
     /// Gives what is at `path` to another person and group, with `mode`.
     pub fn give(&mut self, path: &str, owner: (u32, u32), mode: u32) {
         let at = self.look(path).expect("it is there");
-        self.change(at, |node| (node.owner, node.mode) = (owner, mode)).expect("it is there");
+        if self.disk(at.dev).expect("the drive is there").kind.fat {
+            return;
+        }
+        let given = self.change(at, |node| {
+            (node.owner, node.mode) = (owner, mode);
+            node.lists.access = node.lists.access.take().map(|list| set_mode(&list, mode));
+        });
+        given.expect("it is there");
         self.save(at.dev).expect("the drive is there");
     }
 
@@ -483,8 +492,28 @@ impl Computer {
         if kind.fat && matches!(what, What::Link(_)) {
             return Err(error(libc::EOPNOTSUPP));
         }
-        let node = self.node(what);
-        let mode = if kind.fat { 0o755 } else { mode & !0o022 };
+        let mut node = self.node(what);
+        let above = self.get(at)?;
+        let inherited = above.lists.inherited.clone();
+        // A folder that has it passes its group on, and that it does so.
+        let passes_on = above.mode & 0o2000;
+        if passes_on != 0 {
+            node.owner.1 = above.owner.1;
+        }
+        let mode = match &inherited {
+            _ if kind.fat => 0o700,
+            Some(value) if !matches!(node.what, What::Link(_)) => {
+                // The list for new files stands in for the umask.
+                node.lists = with_mode(value, mode);
+                if matches!(node.what, What::Folder(_)) {
+                    node.lists.inherited.clone_from(&inherited);
+                }
+                mode_with(value, mode)
+            }
+            _ => mode & !0o022,
+        };
+        let is_folder = matches!(node.what, What::Folder(_));
+        let mode = if is_folder && !kind.fat { mode | passes_on } else { mode };
         let disk = &mut self.disks[disk];
         let ino = disk.next;
         disk.next += 1;
@@ -665,6 +694,10 @@ impl Files for Model {
         let computer = self.now();
         let here = |disk: &&Disk| disk.present && !disk.kind.remote;
         computer.disks.iter().filter(here).map(|disk| disk.path.clone()).collect()
+    }
+
+    fn umask(&self) -> u32 {
+        0o022
     }
 
     fn drive(&self, path: &str) -> Drive {
@@ -934,10 +967,16 @@ impl Files for Model {
     ) -> io::Result<Vec<NotKept>> {
         let to = of(to);
         self.changing(to.dev, |computer| {
-            let lists = match from {
-                Some(from) if dress.lists => computer.get(of(from))?.lists.clone(),
-                _ => computer.get(to)?.lists.clone(),
-            };
+            let mut lists = computer.get(to)?.lists.clone();
+            if dress.lists == ListsFrom::SourceAlone {
+                lists = Lists::default();
+            }
+            if let Some(from) = from.filter(|_| dress.lists != ListsFrom::Folder) {
+                // One that the old file does not have stays as it is.
+                let Lists { access, inherited } = computer.get(of(from))?.lists.clone();
+                lists.access = access.or(lists.access);
+                lists.inherited = inherited.or(lists.inherited);
+            }
             computer.wear(to, dress, lists)
         })
     }
@@ -947,6 +986,10 @@ impl Files for Model {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
             computer.wear(at, dress, Lists::default())
         })
+    }
+
+    fn inherited(&self, folder: &Handle) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.call()?.get(*folder)?.lists.inherited.clone())
     }
 
     fn lists(&self, folder: &Handle, name: &str) -> io::Result<Lists> {
@@ -1022,10 +1065,39 @@ impl Computer {
                 node.mode = dress.mode;
                 node.owner = dress.owner.unwrap_or(node.owner);
                 node.lists = lists;
+                node.lists.access =
+                    node.lists.access.take().map(|list| set_mode(&list, dress.mode));
             }
         })?;
         Ok(if fat { vec![NotKept::Rights] } else { Vec::new() })
     }
+}
+
+/// The access list `value` once a file that has it was given `mode`, as the
+/// kernel does it.
+pub fn set_mode(value: &[u8], mode: u32) -> Vec<u8> {
+    let mut list = Acl::from_value(value).expect("a list");
+    let limit = if list.mask().is_some() { Tag::Mask } else { Tag::GroupObj };
+    for (tag, shift) in [(Tag::UserObj, 6), (limit, 3), (Tag::Other, 0)] {
+        list.set(Entry { tag, id: NO_ID, perm: (mode >> shift & 7) as u8 });
+    }
+    list.to_value()
+}
+
+/// The permissions of what is made with `mode` in a folder that has the list
+/// `value` for it.
+fn mode_with(value: &[u8], mode: u32) -> u32 {
+    let list = Acl::from_value(value).expect("a list");
+    let perm = |tag| list.get(tag, NO_ID).map_or(0, |entry| u32::from(entry.perm));
+    let group = list.mask().map_or_else(|| perm(Tag::GroupObj), u32::from);
+    (perm(Tag::UserObj) << 6 | group << 3 | perm(Tag::Other)) & mode
+}
+
+/// The access list of the same, if that says more than its permissions.
+fn with_mode(value: &[u8], mode: u32) -> Lists {
+    let access = set_mode(value, mode_with(value, mode));
+    let is_base = Acl::from_value(&access).expect("a list").is_base();
+    Lists { access: (!is_base).then_some(access), inherited: None }
 }
 
 fn of(held: Held<'_, Model>) -> Handle {

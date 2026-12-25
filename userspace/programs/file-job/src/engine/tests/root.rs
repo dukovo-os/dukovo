@@ -13,7 +13,7 @@ use crate::files::{Files, Lists, reach};
 
 /// The plan with the yes given now, and the clock two seconds on: FAT keeps
 /// its times no finer.
-fn as_root(model: &Model, act: Act) -> Plan {
+pub(super) fn as_root(model: &Model, act: Act) -> Plan {
     let mut now = model.now();
     let yes = now.tick();
     now.tick();
@@ -55,7 +55,8 @@ fn what_is_made_belongs_to_whoever_has_the_folder() {
 #[test]
 fn nobody_else_writes_to_what_root_copied() {
     let mut computer = computer(1);
-    let lists = Lists { access: Some(b"access".to_vec()), inherited: Some(b"below".to_vec()) };
+    let list = Some(chance::shared_with(1001));
+    let lists = Lists { access: list.clone(), inherited: list };
     let text = file("anyone's to write");
     for (path, what) in [
         ("/users/dana/open.toml", text.clone()),

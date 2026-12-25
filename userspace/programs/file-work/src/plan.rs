@@ -169,12 +169,16 @@ pub enum Whom {
     People(u32),
 }
 
-/// What somebody may do with a file, in the words of its properties.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// What somebody may do with a file, in the words of its properties, the
+/// least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum May {
     /// Nothing at all.
     Nothing,
+    /// Go through a folder to what is in it that they may use, without
+    /// seeing what else is there. Nothing, for a file.
+    Pass,
     /// Read a file, or look into a folder.
     Read,
     /// Change it too.

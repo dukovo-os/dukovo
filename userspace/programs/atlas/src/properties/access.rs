@@ -28,6 +28,8 @@ pub struct Owned {
     pub mode: u32,
     /// Its access list, or the one its mode says.
     pub acl: Acl,
+    /// Whether it is a folder.
+    pub folder: bool,
 }
 
 impl Owned {
@@ -56,28 +58,30 @@ impl Owned {
     #[must_use]
     pub fn may(&self, uid: u32, groups: &[u32]) -> May {
         if uid == self.uid {
-            return level(self.perm(Whom::Owner));
+            return self.level(self.perm(Whom::Owner));
         }
         let named = |tag, id| self.acl.get(tag, id).is_some();
         if named(Tag::User, uid) {
-            return level(self.perm(Whom::Person(uid)));
+            return self.level(self.perm(Whom::Person(uid)));
         }
         let own = groups.contains(&self.gid).then(|| self.perm(Whom::Group));
         let of_list = groups.iter().filter(|&&gid| named(Tag::Group, gid));
         let of_list = of_list.map(|&gid| self.perm(Whom::People(gid)));
         let by_groups = own.into_iter().chain(of_list).reduce(|all, one| all | one);
-        level(by_groups.unwrap_or_else(|| self.perm(Whom::Others)))
+        self.level(by_groups.unwrap_or_else(|| self.perm(Whom::Others)))
     }
-}
 
-/// What the permission bits `perm` let somebody do.
-fn level(perm: u8) -> May {
-    if perm & WRITE != 0 {
-        May::Change
-    } else if perm & READ != 0 {
-        May::Read
-    } else {
-        May::Nothing
+    /// What the permission bits `perm` let somebody do with it.
+    fn level(&self, perm: u8) -> May {
+        if perm & WRITE != 0 {
+            May::Change
+        } else if perm & READ != 0 {
+            May::Read
+        } else if perm & RUN != 0 && self.folder {
+            May::Pass
+        } else {
+            May::Nothing
+        }
     }
 }
 
@@ -92,7 +96,7 @@ pub struct Line {
 
 /// What all of `items` say of `whom`, if they agree.
 fn shared_level(items: &[Owned], whom: Whom) -> Option<May> {
-    let mut levels = items.iter().map(|item| level(item.perm(whom)));
+    let mut levels = items.iter().map(|item| item.level(item.perm(whom)));
     let first = levels.next()?;
     levels.all(|other| other == first).then_some(first)
 }
@@ -104,8 +108,12 @@ fn shared_level(items: &[Owned], whom: Whom) -> Option<May> {
 pub fn lines(items: &[Owned], is_private: impl Fn(u32, u32) -> bool) -> Vec<Line> {
     let mut people = Vec::new();
     let mut groups = Vec::new();
-    for entry in items.iter().flat_map(|item| &item.acl.entries) {
+    let entries =
+        items.iter().flat_map(|item| item.acl.entries.iter().map(move |entry| (item, entry)));
+    for (item, entry) in entries {
         match entry.tag {
+            // What a list says of the owner themselves is never looked at.
+            Tag::User if entry.id == item.uid => {}
             Tag::User => people.push(entry.id),
             Tag::Group => groups.push(entry.id),
             _ => {}
@@ -223,11 +231,21 @@ mod tests {
         if acl.has_named() {
             acl.set(Entry { tag: Tag::Mask, id: NO_ID, perm: ((mode >> 3) & 7) as u8 });
         }
-        Owned { uid: 1000, gid: 1000, mode, acl }
+        Owned { uid: 1000, gid: 1000, mode, acl, folder: false }
     }
 
     fn line(whom: Whom, may: Option<May>) -> Line {
         Line { whom, level: may }
+    }
+
+    #[test]
+    fn a_folder_that_lets_somebody_through_shows_them_nothing() {
+        let file = owned(0o711, &[(Tag::User, 1001, 1)]);
+        let folder = Owned { folder: true, ..file.clone() };
+        for uid in [1001, 1002] {
+            assert_eq!(file.may(uid, &[]), May::Nothing);
+            assert_eq!(folder.may(uid, &[]), May::Pass);
+        }
     }
 
     #[test]

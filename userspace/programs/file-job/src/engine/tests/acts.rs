@@ -397,7 +397,7 @@ fn rights_change_inside_too_and_come_back() {
         ["/users/dana/ours", "/users/dana/ours/far/link", "/volumes/STICK/x"].map(Item::new);
     let came = run(&model, &plan(act), &items, Choice::LeaveOut);
     let now = rights(&model);
-    assert_eq!(now.each_ref().map(|(mode, _)| *mode), [0o670, 0o660, 0o670, 0o660]);
+    assert_eq!(now.each_ref().map(|(mode, _)| *mode), [0o770, 0o660, 0o770, 0o660]);
     assert!(now.iter().all(|(_, lists)| lists.access.is_some()));
     assert!(now[2].1.inherited.is_some() && now[3].1.inherited.is_none());
     let left: Vec<_> = came.left.iter().map(|left| left.path.as_str()).collect();

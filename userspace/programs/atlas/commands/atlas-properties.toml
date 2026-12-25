@@ -176,7 +176,7 @@ args = [{ name = "0", type = "string" }, { name = "1", type = "option", of = "st
 args = [{ name = "job", type = "u64" }, { name = "count", type = "u64" }, { name = "is-answered", type = "bool" }]
 
 [types.properties-level]
-variants = ["change", "look", "nothing", "mixed"]
+variants = ["change", "look", "pass", "nothing", "mixed"]
 
 [types.properties-page]
 variants = ["general", "rights", "earlier"]

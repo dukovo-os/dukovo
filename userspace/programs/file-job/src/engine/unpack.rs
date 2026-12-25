@@ -28,9 +28,10 @@ use file_work::plan::{Item, Moment, Step, Word};
 use file_work::said::{Limits, NotKept, Report, Why};
 
 use super::copy::{Taken, To};
+use super::handed::most;
 use super::make::nothing;
 use super::{At, DEPTH_MAX, Done, Halt, Job, Place};
-use crate::files::{Dress, Facts, Files, Held, Kind};
+use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom};
 use crate::talk::Talk;
 use crate::why::{because, is_unsupported};
 
@@ -64,6 +65,9 @@ struct Goal<F: Files> {
     top: At<F>,
     /// The path that the folder is to have.
     path: String,
+    /// Whether it goes to a shared folder, whose access list then says who
+    /// may use what comes out, and not the archive.
+    is_shared: bool,
     /// The folders from there to where the last thing went, each with its
     /// name in the archive.
     chain: Vec<(String, At<F>)>,
@@ -84,6 +88,13 @@ struct Goal<F: Files> {
     bytes: (u64, u64),
     /// The bytes that are not written out yet, on a drive that can go.
     unsaved: u64,
+}
+
+impl<F: Files> Goal<F> {
+    /// The permissions of what the archive gives `mode`.
+    fn mode(&self, mode: Option<u32>) -> Option<u32> {
+        if self.is_shared { mode.map(most) } else { mode }
+    }
 }
 
 /// A file that is being written.
@@ -186,6 +197,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.count();
             return Ok(());
         }
+        if self.tried(&item.path, item.to.as_deref(), |files| into.look(files))?.is_none() {
+            return Ok(());
+        }
         let before = (self.pace.done, self.pace.bytes, self.open.left.len());
         let mut how = how.clone();
         to.free = true;
@@ -249,6 +263,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let mut goal = Goal {
             top: Arc::new(top),
             path,
+            is_shared: into.handed().is_some(),
             chain: Vec::new(),
             made: HashSet::new(),
             renamed: HashMap::new(),
@@ -391,7 +406,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             What::File => {
                 // The person's umask holds for it. Bits that have it run as
                 // somebody else are never taken from an archive.
-                let mode = thing.mode.map_or(0o666, |mode| mode & 0o777 | 0o600);
+                let mode = goal.mode(thing.mode).map_or(0o666, |mode| mode & 0o777 | 0o600);
                 let made = self.tried(&shown, None, |files| {
                     make_new(files, &at.folder, &new, replaces, |name| {
                         files.create(&at.folder, name, mode)
@@ -585,7 +600,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let facts = files.facts_of(Held::File(&file))?;
             let time = Moment(changed, 0);
             let mode = facts.mode & 0o777;
-            let dress = Dress { mode, owner: None, lists: false, accessed: time, modified: time };
+            let lists = ListsFrom::Folder;
+            let dress = Dress { mode, owner: None, lists, accessed: time, modified: time };
             files.dress(None, Held::File(&file), &dress).map(|_| ())
         })?;
         if done.is_none() {
@@ -615,11 +631,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let facts = files.facts_of(Held::Folder(folder))?;
                 let time = changed.map(|changed| Moment(changed, 0));
                 // The umask holds, and nobody is locked out of their own.
-                let rights = facts.mode & 0o777 & mode.map_or(0o777, |mode| mode | 0o700);
+                let mode = goal.mode(*mode).map_or(0o777, |mode| mode | 0o700);
+                let rights = facts.mode & 0o777 & mode;
                 let mode = rights | facts.mode & 0o2000;
                 let (accessed, modified) =
                     time.map_or((facts.accessed, facts.seen.modified), |time| (time, time));
-                let dress = Dress { mode, owner: None, lists: false, accessed, modified };
+                let lists = ListsFrom::Folder;
+                let dress = Dress { mode, owner: None, lists, accessed, modified };
                 files.dress(None, Held::Folder(folder), &dress).map(|_| ())
             })?;
         }

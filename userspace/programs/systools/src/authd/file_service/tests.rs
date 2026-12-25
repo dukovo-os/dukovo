@@ -628,6 +628,19 @@ fn authd_says_itself_which_files_a_plan_means() {
     let said = words(&things, &plan.plan, &names());
     assert_eq!(said.heading, "Undo what was done with 2 items?");
     assert!(said.files.contains(&"missing, is made again, empty".to_owned()), "{said:?}");
+
+    // What a file that was moved on had before is known by its old path.
+    let had = |path: &str, seen: Seen| {
+        let (owner, group, mode, access, inherited) = (0, 0, 0o600, None, None);
+        Step::Rights { path: path.to_owned(), seen, owner, group, mode, access, inherited }
+    };
+    let (old, at) = (place.path("old"), place.path("real"));
+    let moved = Step::Moved { from: old.clone(), to: at, seen: SEEN };
+    let mut plan = undo(vec![had(&format!("{old}/x"), SEEN), moved, had(&missing, SEEN)]);
+    let things = check::fill(&System, &mut plan, &ana(), soon());
+    assert_eq!((things[0].kind, things[2].kind), (Some(Kind::File), None));
+    let seen: Vec<_> = plan.steps.iter_mut().map(|step| step.seen_mut().unwrap().ino).collect();
+    assert_eq!(seen, [SEEN.ino, 0, 0]);
 }
 
 #[test]

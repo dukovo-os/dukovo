@@ -17,7 +17,7 @@ use super::make::{give_file, give_folder};
 use super::moves::{How, Went};
 use super::{At, DEPTH_MAX, Done, Job, Next, Place};
 use crate::bins;
-use crate::files::{Dress, Facts, Files, Held, Kind};
+use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom};
 use crate::talk::Talk;
 use crate::why::{because, error, is_unsupported, why};
 
@@ -238,7 +238,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         let (first, left) = (self.steps.steps.len(), self.open.left.len());
         self.throwing = true;
-        let taken = self.take(from, name, &bin.files.path, true);
+        let taken = self.take(from, name, &bin.files.path, true, true);
         self.throwing = false;
         let mut steps = if self.again {
             self.steps.take_those_of(&path, &bin.files.path_of(&thrown))
@@ -348,7 +348,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     ) -> Done<Result<String, Why>> {
         loop {
             let copy = names::part(name, self.plan.mark, self.files.random());
-            let e = match self.clone_all((from, name, facts), &bin.files, &copy, 0) {
+            let cloned = match bin.files.look(self.files) {
+                Ok(()) => self.clone_all((from, name, facts), &bin.files, &copy, 0),
+                Err(e) => Ok(Err(e)),
+            };
+            let e = match cloned {
                 Ok(Ok(())) => return Ok(Ok(copy)),
                 Ok(Err(e)) if e.raw_os_error() == Some(libc::EEXIST) => continue,
                 Ok(Err(e)) => e,
@@ -389,7 +393,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         };
         if cloned.is_ok() {
-            self.note_carried(&from.path_of(name), facts.seen, new, How::Made);
+            self.note_carried(&from.path_of(name), facts.seen, new, How::Made, false);
         }
         Ok(cloned)
     }
@@ -417,7 +421,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let new_facts = files.facts_of(Held::Folder(&made))?;
             let source = Place::new(folder, from.path_of(name), &there);
             let made = Place::new(made, into.path_of(new), &new_facts);
-            let made = Place { owner: facts.owner, fresh: true, ..made };
+            let handed = into.handed.clone();
+            let made = Place { owner: facts.owner, fresh: true, handed, ..made };
             Ok((Arc::new(source), names, Arc::new(made)))
         })();
         let (source, names, made) = match opened {
@@ -436,7 +441,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         }
         let from = Some(Held::Folder(&source.folder));
-        let dressed = files.dress(from, Held::Folder(&made.folder), &self.as_it_was(facts));
+        let dressed = files.dress(from, Held::Folder(&made.folder), &self.as_it_was(facts, into));
         Ok(dressed.map(|_| ()))
     }
 
@@ -448,7 +453,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     ) -> io::Result<()> {
         let target = self.files.target(&from.folder, name)?;
         self.files.make_link(&into.folder, new, &target)?;
-        self.files.dress_link(&into.folder, new, &self.as_it_was(facts)).map(|_| ())
+        self.files.dress_link(&into.folder, new, &self.as_it_was(facts, into)).map(|_| ())
     }
 
     fn clone_file(
@@ -465,18 +470,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if self.files.facts_of(Held::File(&old))?.seen != facts.seen {
             return Err(because(Why::Changed));
         }
-        let dress = self.as_it_was(facts);
+        let dress = self.as_it_was(facts, into);
         self.files.dress(Some(Held::File(&old)), Held::File(&copy), &dress).map(|_| ())
     }
 
     /// How what `facts` are of is to be in the Trash. A job as root leaves
     /// it its owner: what only an administrator could throw away is not the
     /// person's to read for that.
-    fn as_it_was(&self, facts: &Facts) -> Dress {
+    fn as_it_was(&self, facts: &Facts, into: &Place<F>) -> Dress {
         Dress {
-            mode: facts.mode & 0o1777,
+            mode: facts.mode & if facts.kind == Kind::Folder { 0o3777 } else { 0o1777 },
             owner: self.as_root().then_some(facts.owner),
-            lists: true,
+            lists: if into.handed().is_some() { ListsFrom::SourceAlone } else { ListsFrom::Source },
             accessed: facts.accessed,
             modified: facts.seen.modified,
         }

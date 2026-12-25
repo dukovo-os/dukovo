@@ -22,7 +22,7 @@ use file_work::{join, split};
 
 use super::copy::{Taken, To};
 use super::{At, DEPTH_MAX, Done, Job, Next};
-use crate::files::{Dress, Facts, Files, Held, Kind};
+use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom};
 use crate::pack::{Archive, Entry, What, Write};
 use crate::talk::Talk;
 use crate::why::{because, why};
@@ -93,7 +93,7 @@ fn read_whole<F: Files>(
 /// How the archive is to be, with nothing but its mode changed.
 fn dress(mode: u32, now: &Facts) -> Dress {
     let (accessed, modified) = (now.accessed, now.seen.modified);
-    Dress { mode, owner: None, lists: false, accessed, modified }
+    Dress { mode, owner: None, lists: ListsFrom::Folder, accessed, modified }
 }
 
 fn entry(path: String, what: What, facts: &Facts) -> Entry {

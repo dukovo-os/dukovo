@@ -126,6 +126,7 @@ fn thing(path: &str, home: &str) -> Option<Thing> {
         // A link has no list, and a drive that keeps none has its mode.
         acl: acl::access_list(Path::new(path), meta.mode(), true)
             .unwrap_or_else(|_| Acl::from_mode(meta.mode())),
+        folder: what == What::Folder,
     };
     let seen = Seen {
         dev: meta.dev(),

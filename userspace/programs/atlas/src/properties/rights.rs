@@ -71,7 +71,9 @@ pub enum PropertiesLevel {
     Change,
     /// Only read.
     Look,
-    /// Neither.
+    /// Only go through a folder.
+    Pass,
+    /// None of these.
     Nothing,
     /// The files differ.
     Mixed,
@@ -83,6 +85,7 @@ impl PropertiesLevel {
         match may {
             Some(May::Change) => PropertiesLevel::Change,
             Some(May::Read) => PropertiesLevel::Look,
+            Some(May::Pass) => PropertiesLevel::Pass,
             Some(May::Nothing) => PropertiesLevel::Nothing,
             None => PropertiesLevel::Mixed,
         }
@@ -93,6 +96,7 @@ impl PropertiesLevel {
         match self {
             PropertiesLevel::Change => Some(May::Change),
             PropertiesLevel::Look => Some(May::Read),
+            PropertiesLevel::Pass => Some(May::Pass),
             PropertiesLevel::Nothing => Some(May::Nothing),
             PropertiesLevel::Mixed => None,
         }
@@ -103,6 +107,7 @@ impl PropertiesLevel {
         match self {
             PropertiesLevel::Change => t!("properties-level-change"),
             PropertiesLevel::Look => t!("properties-level-look"),
+            PropertiesLevel::Pass => t!("properties-level-pass"),
             PropertiesLevel::Nothing => t!("properties-level-nothing"),
             PropertiesLevel::Mixed => t!("properties-level-mixed"),
         }
@@ -175,6 +180,7 @@ impl Properties {
             let rest = match may {
                 Some(May::Change) => t!("atlas-properties-says", may = "change", what = what),
                 Some(May::Read) => t!("atlas-properties-says", may = "look", what = what),
+                Some(May::Pass) => t!("atlas-properties-says", may = "pass", what = what),
                 Some(May::Nothing) => t!("atlas-properties-says", may = "nothing", what = what),
                 None => t!("atlas-properties-says", may = "mixed", what = what),
             };
@@ -211,6 +217,7 @@ impl Properties {
         let rest = match others {
             Some(May::Change) => t!("atlas-properties-others-say", may = "change", what = what),
             Some(May::Read) => t!("atlas-properties-others-say", may = "look", what = what),
+            Some(May::Pass) => t!("atlas-properties-others-say", may = "pass", what = what),
             Some(May::Nothing) => {
                 t!("atlas-properties-others-say", may = "nothing", what = what)
             }
@@ -256,7 +263,8 @@ impl Properties {
             let whom = line.whom.into();
             let mut offered =
                 vec![PropertiesLevel::Change, PropertiesLevel::Look, PropertiesLevel::Nothing];
-            offered.extend((level == PropertiesLevel::Mixed).then_some(PropertiesLevel::Mixed));
+            // What nobody would look for is there where it is so.
+            offered.extend(Some(level).filter(|level| !offered.contains(level)));
             choice(level, move |value| PropertiesCommand::Level { whom, value })
                 .of(offered)
                 .label(|level| level.words())
@@ -470,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_level_is_what_it_gives() {
-        for may in [May::Change, May::Read, May::Nothing] {
+        for may in [May::Change, May::Read, May::Pass, May::Nothing] {
             assert_eq!(PropertiesLevel::of(Some(may)).may(), Some(may));
         }
         assert_eq!(PropertiesLevel::of(None).may(), None);

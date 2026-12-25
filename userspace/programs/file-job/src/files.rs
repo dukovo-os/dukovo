@@ -95,6 +95,13 @@ impl Drive {
         self.removable || self.remote
     }
 
+    /// Whether a file on it has rights of its own. FAT and its like show the
+    /// same ones for all, which say nothing of the file.
+    #[must_use]
+    pub fn keeps_rights(&self) -> bool {
+        self.names != Names::Windows
+    }
+
     /// Whether `now`, the drive of the same folder, is one that is there. A
     /// stick that was pulled out can stay attached for a moment, but its
     /// disk is no longer known.
@@ -119,12 +126,23 @@ pub struct Dress {
     pub mode: u32,
     /// Its owner and group, for a job that runs as root.
     pub owner: Option<(u32, u32)>,
-    /// Whether it gets the access lists of what it is a copy of.
-    pub lists: bool,
+    /// Where its access lists come from.
+    pub lists: ListsFrom,
     /// When it was read last.
     pub accessed: Moment,
     /// When it was changed last.
     pub modified: Moment,
+}
+
+/// Where a copy has its access lists from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListsFrom {
+    /// The folder it is in, which may have given it some as it was made.
+    Folder,
+    /// What it is a copy of.
+    Source,
+    /// What it is a copy of, and those that its folder gave it go.
+    SourceAlone,
 }
 
 /// The access lists of a file or folder, as its attributes hold them.
@@ -191,6 +209,8 @@ pub trait Files: Sync {
     fn facts_of(&self, held: Held<'_, Self>) -> io::Result<Facts>;
     /// The path of the folder at `path` with no link on the way.
     fn real(&self, path: &str) -> io::Result<String>;
+    /// The permissions that the person has new files never allow.
+    fn umask(&self) -> u32;
     /// The drive that the folder at `path` is on.
     fn drive(&self, path: &str) -> Drive;
     /// The disks that the `folders` are on, each by one name for all its
@@ -272,6 +292,8 @@ pub trait Files: Sync {
         name: &str,
         dress: &Dress,
     ) -> io::Result<Vec<NotKept>>;
+    /// The access list that `folder` has for what is made in it.
+    fn inherited(&self, folder: &Self::Folder) -> io::Result<Option<Vec<u8>>>;
     /// The access lists of `name`.
     fn lists(&self, folder: &Self::Folder, name: &str) -> io::Result<Lists>;
     /// Has the file or folder `name`, if it still is the one with the

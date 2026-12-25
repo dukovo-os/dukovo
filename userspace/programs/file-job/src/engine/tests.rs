@@ -18,8 +18,9 @@ use crate::talk::Talk;
 
 mod acts;
 mod chance;
-mod pack;
+mod handed;
 mod ledger;
+mod pack;
 mod root;
 mod unpack;
 
@@ -76,6 +77,8 @@ struct Starter<'a> {
     passwords: Vec<&'static str>,
     /// Where the job said that folders are copied to, before the power cut.
     named: Vec<(String, String)>,
+    /// The steps that it said before that.
+    noted: Vec<Step>,
 }
 
 impl<'a> Starter<'a> {
@@ -89,16 +92,19 @@ impl<'a> Starter<'a> {
             answer,
             passwords: Vec::new(),
             named: Vec::new(),
+            noted: Vec::new(),
         }
     }
 }
 
 impl Talk for Starter<'_> {
     fn say(&mut self, report: Report) {
-        if let Report::Named { path, to } = &report
-            && self.model.cut.lock().unwrap().is_none()
-        {
-            self.named.push((path.clone(), to.clone()));
+        if self.model.cut.lock().unwrap().is_none() {
+            match &report {
+                Report::Named { path, to } => self.named.push((path.clone(), to.clone())),
+                Report::Steps(steps) => self.noted.extend(steps.iter().cloned()),
+                _ => {}
+            }
         }
         self.said.push(report);
     }

@@ -78,6 +78,19 @@ used for the longest time go first. *pictures* of *files.json*(5) says which
 drives' files get them; *settings*(1) says how much room they take, on the page
 *Storage*, and clears them.
 
+# SHARED FOLDERS
+
+What is put into a folder that has a default access list, as one that is shared
+in Atlas has, gets the rights of that list, whether it is copied, moved or
+unpacked. What moves within such a folder keeps its own, and so does what moves
+out to a folder that has none (ADR 1264).
+
+After each job that gave rights, or moved or deleted folders, docd tells
+*authd*(8) which folders of the person's name other people in their access
+lists, and so it does at its start. Those people find them under *Shared with
+me* in Atlas. A folder in one that is shared with the same people is not listed
+beside it, and what is on a drive that is not plugged in stays listed.
+
 # UNDO
 
 docd keeps the last 100 acts while the person is signed in. An undo takes back

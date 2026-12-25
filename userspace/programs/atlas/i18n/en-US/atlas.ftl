@@ -628,6 +628,7 @@ atlas-properties-other-files = { $count ->
 atlas-properties-may-all = { $may ->
     [change] can change all of them
     [look] can look at all of them
+    [pass] can go through all of them, and not see what is there
    *[nothing] cannot open them
 }
 # Who may use it.
@@ -641,6 +642,10 @@ atlas-properties-says = { $may ->
     [look] can look at { $what ->
         [many] them.
        *[file] it.
+    }
+    [pass] can go through { $what ->
+        [many] them, and not see what is there.
+       *[file] it, and not see what is there.
     }
     [nothing] cannot open { $what ->
         [many] them.
@@ -656,6 +661,10 @@ atlas-properties-others-say = { $may ->
     [look] Others can look at { $what ->
         [many] them.
        *[file] it.
+    }
+    [pass] Others can go through { $what ->
+        [many] them, and not see what is there.
+       *[file] it, and not see what is there.
     }
     [nothing] Others cannot open { $what ->
         [many] them.
@@ -708,6 +717,7 @@ atlas-properties-no-versions = The earlier versions cannot be read
 atlas-properties-versions-undo = What is there now goes to the Trash, so this can be undone.
 properties-level-change = Can change
 properties-level-look = Can look
+properties-level-pass = Can go through
 properties-level-nothing = Nothing
 properties-level-mixed = Mixed
 properties-who-owner = The owner
