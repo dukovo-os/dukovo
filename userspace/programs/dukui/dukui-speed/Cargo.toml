@@ -11,12 +11,15 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# `speed-atlas` and `speed-docd`, which are built apart from the apps too:
+# Atlas is one of the desktop's programs and has those parts of DukUI.
+atlas = ["dep:accounts", "dep:atlas", "dep:docd", "dep:file-kit", "dep:file-work"]
 # `speed-desktop`, which is built apart from the apps: the system's desktop
 # has DukUI's parts for a desktop, which no app is to carry for it.
 desktop = ["dep:desktopd"]
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
-measure = ["desktop", "dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
+measure = ["atlas", "desktop", "dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:jiff", "dep:launchers", "dep:notifications", "dep:wire-times"]
 
 [[bin]]
 name = "dukui-speed"
@@ -24,20 +27,28 @@ path = "src/main.rs"
 required-features = ["measure"]
 
 [[bin]]
+name = "speed-atlas"
+required-features = ["atlas"]
+
+[[bin]]
 name = "speed-desktop"
 required-features = ["desktop"]
 
+[[bin]]
+name = "speed-docd"
+required-features = ["atlas"]
+
 [dependencies]
 # What docd asks of authd, whose part `speed-docd` plays.
-accounts = { path = "../../accounts" }
+accounts = { path = "../../accounts", optional = true }
 # The file manager, which `speed-atlas` opens over files of the rows' own.
-atlas = { path = "../../atlas" }
+atlas = { path = "../../atlas", optional = true }
 # The system's desktop, which `speed-desktop` runs with the rows' apps.
 desktopd = { path = "../../desktopd", optional = true }
 # Where the console lends its screen to a window server.
 display = { path = "../../display", optional = true }
 # The service that works on Atlas's files, which `speed-docd` runs.
-docd = { path = "../../docd" }
+docd = { path = "../../docd", optional = true }
 dukui = { path = "../dukui" }
 # What an app and the service that AI clients use it through tell each other.
 dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
@@ -46,9 +57,9 @@ dukui-driver = { path = "../dukui-driver", optional = true }
 # The Notes app, which `speed-notes` opens over a million notes.
 dukui-notes = { path = "../dukui-notes" }
 # Where Atlas's places and its connection to docd are made.
-file-kit = { path = "../../file-kit" }
+file-kit = { path = "../../file-kit", optional = true }
 # The words between docd and authd.
-file-work = { path = "../../file-work" }
+file-work = { path = "../../file-work", optional = true }
 # The times of the notifications kept.
 jiff = { version = "0.2.43", default-features = false, features = ["std"], optional = true }
 # The list of the apps as bundled(8) tells it to the desktop.

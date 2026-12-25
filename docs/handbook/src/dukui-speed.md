@@ -132,14 +132,16 @@ differ from machine to machine, and no timed row gates.
 ## Atlas's rows
 
 `start_atlas`, `window_atlas`, the three `folder_` rows, `sort_date`,
-`scroll_details`, `scroll_icons` and `rest_atlas` play Atlas, the file
-manager, over files that each row makes. Nobody is signed in on the
-machine that counts, so docd(8) has no authd(8) to start it: `speed-docd`
-is docd with the little played that it asks of authd, and `speed-atlas` is
-Atlas with that docd.
+`scroll_details`, `scroll_icons`, `rest_atlas` and `memory_atlas` play
+Atlas, the file manager, over files that each row makes. Nobody is signed
+in on the machine that counts, so docd(8) has no authd(8) to start it:
+`speed-docd` is docd with the little played that it asks of authd, and
+`speed-atlas` is Atlas with that docd.
 
 A folder of 100,000 files is timed and not counted, and `sort_date` counts
 10,000: without KVM the files take longer to make than the row to play.
+`memory_atlas` makes them once, and says what Atlas holds while that folder
+is open and after it was left.
 `first_screen` ends at the frame that laid out a full screen of files. One
 with the place alone lays out less than half as much, which is how the two
 are told apart (`SCREEN` in `dukui-speed/src/rows/atlas.rs`). A test there

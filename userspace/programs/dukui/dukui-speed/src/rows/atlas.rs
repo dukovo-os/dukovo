@@ -55,6 +55,11 @@ const READ: Duration = Duration::from_millis(4_003);
 const COUNTED: u32 = 5;
 const TIMED: u32 = 10;
 
+/// How long after its window opened Atlas has nothing left to do: once, after
+/// half a minute, it saves what is open for the next start, and the thread
+/// that wrote it ends 10 seconds later.
+const SAVED: Duration = Duration::from_secs(45);
+
 pub(super) const ROWS: &[Row] = &[
     Row {
         name: "start_atlas",
@@ -119,6 +124,11 @@ pub(super) const ROWS: &[Row] = &[
         name: "rest_atlas",
         about: "one window of Atlas and docd with nothing to do for a minute, and the memory both take",
         play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: at_rest },
+    },
+    Row {
+        name: "memory_atlas",
+        about: "Atlas's memory with the files of the home folder, with a folder of 100,000 files open, once that is in order by date, and after it was left",
+        play: Play::Own { ways: &[Way::Counted], measure: memory },
     },
 ];
 
@@ -355,7 +365,7 @@ fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
     let docd = serve(stage)?;
     let window = stage.open(PROGRAM, &[&docd.option()])?;
     stage.find(window, "row", &files::name(1))?;
-    std::thread::sleep(Duration::from_secs(10));
+    std::thread::sleep(SAVED);
     let wakes = || machine::status(docd.process).map(|status| status.sleeps);
     let before = wakes()?;
     let passed = rest(stage, Duration::from_mins(1))?;
@@ -368,6 +378,27 @@ fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Strin
         say_own_memory(docd.process, report, "_docd")?;
     }
     Ok(())
+}
+
+/// The apps of the measuring build are larger than a person's, so only the
+/// counted way has this.
+fn memory(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+    const COUNT: u32 = 100_000;
+    let window = beside(stage, COUNT)?;
+    std::thread::sleep(READ);
+    say_memory(stage, report, "")?;
+    open(stage)?;
+    stage.find(window, "row", &files::name(1))?;
+    say_memory(stage, report, "_folder")?;
+    let date = stage.find(window, "column-header", "Changed")?;
+    stage.click(Button::Left, date)?;
+    std::thread::sleep(READ);
+    stage.find(window, "row", &files::newest(COUNT))?;
+    say_memory(stage, report, "_dates")?;
+    stage.press("Alt+Up")?;
+    std::thread::sleep(READ);
+    stage.find(window, "row", FOLDER)?;
+    say_memory(stage, report, "_left")
 }
 
 #[cfg(test)]
