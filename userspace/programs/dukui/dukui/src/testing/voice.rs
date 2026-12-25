@@ -22,7 +22,7 @@ use crate::Origin;
 use crate::access::{Politeness, Role};
 use crate::element::{Act, Kind, Node};
 
-/// One thing the screen reader was given to say.
+/// Holds one thing the screen reader was given to say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
     /// The words, as a person reads them.
@@ -31,7 +31,7 @@ pub struct Announcement {
     pub politeness: Politeness,
 }
 
-/// One stop of a switch scan: a group the highlight passes over, or a
+/// Describes one stop of a switch scan: a group the highlight passes over, or a
 /// control it can choose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanStop {

@@ -64,7 +64,7 @@ pub struct Card<C> {
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
-/// `content` on a raised ground.
+/// Puts `content` on a raised ground.
 #[track_caller]
 pub fn card<C>(content: impl IntoElement<C>) -> Card<C> {
     Card {
@@ -108,8 +108,8 @@ pub struct StatusPage<C> {
     made: MadeAt,
 }
 
-/// A page's message: `icon` names an icon of the system's set, and `title`
-/// is the heading.
+/// Shows a message that fills a page, such as for an empty list. `icon` names an icon of the
+/// system's set, and `title` is the heading.
 ///
 /// # Panics
 ///

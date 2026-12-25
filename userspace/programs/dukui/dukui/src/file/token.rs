@@ -16,7 +16,7 @@ use super::job::on_pool;
 use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, uri, within};
 use crate::stored::disk::digest;
 
-/// What an app stores to open a file again later, as a list of recent
+/// Holds what an app stores to open a file again later, as a list of recent
 /// files does ([`FileRef::keep`]). It is opaque: it prints the file's name
 /// and no more. Two are equal when they keep the same place, so a file an
 /// editor saved anew is in the list once.

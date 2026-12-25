@@ -1,0 +1,15 @@
+format = 1
+prefix = "address"
+
+[commands.city]
+description = "Sets the city."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.postal-code]
+description = "Sets the postal code."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.find]
+description = "Looks the address up."

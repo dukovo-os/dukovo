@@ -30,6 +30,8 @@ pub enum State {
     Low,
     /// The key has no copy.
     NoCopy,
+    /// It is good for a few more days.
+    Ends,
     /// It is there and cannot be read.
     Broken,
     /// Nothing needs it.
@@ -47,6 +49,7 @@ impl State {
             State::Slow => "slow",
             State::Low => "low",
             State::NoCopy => "no copy",
+            State::Ends => "ends",
             State::Broken => "broken",
             State::NotUsed => "not used",
         }
@@ -590,6 +593,22 @@ pub fn key(key: Option<&DeveloperKey>) -> Row {
         ),
     }
 }
+
+/// An app published from here whose feed ends soon: on the day `ends`, or
+/// before now if `is_over`. Its project is in `folder`.
+#[must_use]
+pub fn feed(app: &str, ends: &str, is_over: bool, folder: &str) -> Row {
+    let text = if is_over {
+        format!("computers take no update of it since {ends}")
+    } else {
+        format!("computers take no update of it after {ends}")
+    };
+    let fix = Fix::by_hand(format!("cd {folder}\ndukovo publish --renew"));
+    row(State::Ends, &printable(app, NAME_MOST), text, Some(fix))
+}
+
+/// The longest name of an app that a row begins with.
+const NAME_MOST: usize = 17;
 
 /// The app's `bundle.toml`: what it asks for, or what is wrong with it.
 #[must_use]

@@ -9,7 +9,8 @@
 //! then runs by its ID, which ends in `.dev`, as `bundle run` runs any other.
 //! Without `--news` this program becomes that `bundle run`, so that the app
 //! has the terminal, its signals and its exit status. With `--news` it
-//! follows it ([`follow`]).
+//! follows it ([`follow`]), and with `--trace` it writes the app's trace
+//! between the news ([`super::tracing`]).
 //!
 //! An app that shows windows needs a desktop. Started on one, it shows there.
 //! Started over SSH, it shows on the screen its person is signed in at, which
@@ -34,6 +35,7 @@ use sysapi::signal::{self, Caught};
 use super::developed::{FROM_UNNAMED, check_from};
 use super::minisign::PublicKey;
 use super::protocol::{Answer, DevelopKey, Develops, Request};
+use super::tracing::Wanted;
 use super::{USAGE, answer, ask, key, simple, tell_bundled};
 use crate::args::{Arg, Args};
 use crate::bundled::develop::is_allowed;
@@ -71,6 +73,8 @@ enum Asked {
 struct Run {
     folder: PathBuf,
     news: bool,
+    /// What of its trace comes between the news.
+    trace: Option<Wanted>,
     fresh: bool,
     release_id: bool,
     command: Option<String>,
@@ -104,12 +108,17 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
     let wrong = || usage(USAGE.into());
     let mut run = Run::default();
     let (mut add, mut keys, mut remove, mut from) = (false, false, None, None);
-    let (mut json, mut allow) = (false, None);
+    let (mut json, mut allow, mut data) = (false, None, false);
     let mut operands = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(l) if l == "help" => return Ok(Asked::Help),
             Arg::Long(l) if l == "news" => run.news = true,
+            Arg::Long(l) if l == "trace" => {
+                run.news = true;
+                run.trace.get_or_insert_default();
+            }
+            Arg::Long(l) if l == "data" => data = true,
             Arg::Long(l) if l == "fresh" => run.fresh = true,
             Arg::Long(l) if l == "release-id" => run.release_id = true,
             Arg::Long(l) if l == "command" && run.command.is_none() => {
@@ -131,6 +140,11 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
             Arg::Operand(operand) => operands.push(operand),
             _ => return Err(wrong()),
         }
+    }
+    match &mut run.trace {
+        Some(trace) => trace.data = data,
+        None if data => return Err(wrong()),
+        None => {}
     }
     let runs = run != Run::default() || !operands.is_empty();
     if let Some(on) = allow {
@@ -174,7 +188,7 @@ fn develop(run: &Run) -> Result<i32, Fail> {
     let app = kept(&request, &sent, &shown)?;
     let start = |news: Option<RawFd>| {
         let mut command = Command::new(LAUNCHER);
-        command.args(run_words(&app.id, run.command.as_deref(), news));
+        command.args(run_words(&app.id, run.command.as_deref(), news, run.trace));
         command.args(&run.args).args(&opens);
         if let Some(desktop) = &desktop {
             command.env("WAYLAND_DISPLAY", desktop);
@@ -191,9 +205,15 @@ fn develop(run: &Run) -> Result<i32, Fail> {
 
 /// The words of the `bundle run` that runs `command` of the app `id`, before
 /// the app's own arguments.
-fn run_words(id: &str, command: Option<&str>, news: Option<RawFd>) -> Vec<String> {
+fn run_words(
+    id: &str,
+    command: Option<&str>,
+    news: Option<RawFd>,
+    trace: Option<Wanted>,
+) -> Vec<String> {
     let mut words = vec!["run".to_string()];
     words.extend(news.map(|number| format!("--{NEWS_TO}={number}")));
+    words.extend(trace.map(|wanted| if wanted.data { "--data" } else { "--trace" }.to_string()));
     words.extend(command.map(|name| format!("--command={name}")));
     words.push(id.into());
     words
@@ -407,6 +427,7 @@ mod tests {
             Ok(Asked::Run(Run {
                 folder: "notes".into(),
                 news: true,
+                trace: None,
                 fresh: true,
                 release_id: true,
                 command: Some("edit".into()),
@@ -416,6 +437,16 @@ mod tests {
         );
         let plain = Run { folder: ".".into(), ..Run::default() };
         assert_eq!(read(&["."]), Ok(Asked::Run(plain)));
+    }
+
+    #[test]
+    fn a_trace_comes_with_the_news_and_has_data_only_if_it_is_asked_for() {
+        let run = |trace| Run { folder: ".".into(), news: true, trace, ..Run::default() };
+        let wants = |data| Ok(Asked::Run(run(Some(Wanted { data }))));
+        assert_eq!(read(&["--trace", "."]), wants(false));
+        assert_eq!(read(&["--data", "--news", ".", "--trace"]), wants(true));
+        assert!(read(&["--data", "."]).is_err());
+        assert!(read(&["--trace"]).is_err());
     }
 
     #[test]
@@ -459,11 +490,15 @@ mod tests {
 
     #[test]
     fn the_run_has_the_apps_id_last() {
-        assert_eq!(run_words("a.b.dev", None, None), ["run", "a.b.dev"]);
+        assert_eq!(run_words("a.b.dev", None, None, None), ["run", "a.b.dev"]);
         assert_eq!(
-            run_words("a.b.dev", Some("edit"), Some(7)),
+            run_words("a.b.dev", Some("edit"), Some(7), None),
             ["run", "--news-to=7", "--command=edit", "a.b.dev"]
         );
+        for (data, word) in [(false, "--trace"), (true, "--data")] {
+            let words = run_words("a.b.dev", None, Some(7), Some(Wanted { data }));
+            assert_eq!(words, ["run", "--news-to=7", word, "a.b.dev"]);
+        }
     }
 
     #[test]

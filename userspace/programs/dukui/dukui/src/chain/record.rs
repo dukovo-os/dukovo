@@ -22,8 +22,8 @@ use crate::Origin;
 use crate::command::uses;
 use crate::{Attributes, Text};
 
-/// A dialog of the person's own, which opens in no chain that a client or a
-/// web page began (sections 9.6 and 20.6 of the design).
+/// Names a dialog of the person's own, which opens in no chain that a client
+/// or a web page began (sections 9.6 and 20.6 of the design).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DialogKind {

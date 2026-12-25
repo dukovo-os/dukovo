@@ -233,7 +233,9 @@ _target/userspace/_).
 	apps with where there is no source tree (*dukovo-sdk*(7)), in
 	_out/sdk/_<number>: _rust_ and _dev_, each with a _licenses_ folder
 	and each packed into a _.tar.zst_ file beside it. The same files pack
-	to the same bytes.
+	to the same bytes. _dev_ has the pages of *docs developer* for this
+	version alone, with pictures of one pixel for a point, and the command
+	fails when it is more than 60 MB packed.
 
 	*--machine* makes the third package, _machine_, alone: _disk.qcow2_,
 	the disk of the test machine that *dukovo machine* starts. It is an
@@ -246,8 +248,9 @@ _target/userspace/_).
 	(ADR 1243). It needs *qemu-img*. Whoever reaches such a system is in
 	it: never use it as a release.
 
-	*--index* signs the index of what is packed, and of the programs of
-	*dukovo* in _out/sdk/programs/_, into _out/sdk/repository/_, a folder
+	*--index* signs the index of what is packed, and of the builds of
+	*dukovo* and of its windows' programs in _out/sdk/programs/_, named as
+	_dukovo-preview-linux-x86_64_ is, into _out/sdk/repository/_, a folder
 	for each release of _dukovo-os/sdk_. The keys are in _folder_:
 	_root.json_, which a person signed, and _ROLE.key_ for each role whose
 	secret half is a file; *--serial* adds the release key of that YubiKey.
@@ -257,6 +260,12 @@ _target/userspace/_).
 	signed with keys made for it, for trying things, and prints the
 	variables that have *dukovo* take it. It makes the _rust_ and _dev_
 	packages first only when there are none.
+
+*sdk* *--action* _folder_
+	Lay the GitHub Action _dukovo-os/setup-dukovo_ out in _folder_, from
+	_userspace/programs/sdk/setup-dukovo_. A job that uses it runs the
+	builds of *dukovo* that are in _out/sdk/programs/_ now, and no other:
+	their SHA-256 are in its file _programs_.
 
 *app* _folder_ [*--no-open*] [*--released*]
 	Build the app in _folder_, one *dukui new* wrote (a Cargo package
@@ -3236,6 +3245,39 @@ _target/userspace/_).
 	*--version* _name_
 		The release the pages describe, which their header shows (the
 		default is this tree's version).
+
+*docs developer* [*--check*] [*--out* _folder_]
+	Build the site for people who write apps, developer.dukovo.org, into
+	_out/docs/developer/_, or into _folder_ (ADR 1254). Its pages are the
+	ones that _docs/developer/contents.toml_ lists, which are files of
+	_docs/developer/_ and chapters of the handbook; a reference made of
+	the doc comments of the SDK's public names, in the groups of
+	_docs/developer/reference.toml_; what an app can use of the system,
+	from _docs/developer/services.toml_ and the list of permissions; the
+	samples of _userspace/programs/sdk/samples/_; and the manual pages of
+	the SDK's commands. The code that a page shows is a part of a file
+	that is built: a sample, a state of the tutorial's app, or
+	_userspace/programs/sdk/examples/_. A picture is what a
+	*#[dukui::preview]* function of such a file draws.
+
+	The pages describe the SDK's version. _folder_ keeps a folder for each
+	version that was built into it, and the newest is also at its top.
+	Each page is there as Markdown too, at the same address with _.md_,
+	and _llms.txt_ lists them. The pages load nothing from elsewhere and
+	set no cookie, and all but the search and the choice of the theme work
+	without JavaScript.
+
+	*--check*
+		Also run the tests of the code that the pages show, and fail
+		when a link leads nowhere, when a public name has no group or
+		no example, when a page shows code that is not built or a
+		command that *dukovo* does not have, when a permission has no
+		row among what an app can use, when a search for a page's name
+		does not show the page, or when the front page or the search
+		index is larger than it may be.
+
+	*--out* _folder_
+		The folder to write the site into.
 
 *lint*
 	Check formatting with rustfmt; check that every crate outside the

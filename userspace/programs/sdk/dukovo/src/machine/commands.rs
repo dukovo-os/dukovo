@@ -471,6 +471,7 @@ mod tests {
             home: crate::home::Home::in_folder(folder.path()),
             here: folder.path().to_path_buf(),
             package: None,
+            confined: None,
         };
         let long = snapshot::folder_name("1.2-beta.1", Some(&"n".repeat(24)));
         std::fs::create_dir_all(env.home.machines().join(&long)).unwrap();

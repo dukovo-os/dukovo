@@ -22,9 +22,8 @@ on the computer they already use.
 - **`dukovo` is the SDK as one command** (dukovo(1)). It writes a
   project, builds it for Dukovo, runs it on a Dukovo (a test machine or a
   computer of the developer's), tests, checks and packs it. Publishing it
-  is a word of the same command, `dukovo publish`, which comes later in
-  Phase 24. `dukui`, the smaller command that works inside the source
-  tree, stays.
+  is a word of the same command, `dukovo publish` (ADR 1248). `dukui`,
+  the smaller command that works inside the source tree, stays.
 - **One program on four systems:** Linux, macOS, Windows and Dukovo. It
   has no dependencies of its own to install. It builds with the same code
   as `ob app` (the `app-build` crate), so an app is the same bundle

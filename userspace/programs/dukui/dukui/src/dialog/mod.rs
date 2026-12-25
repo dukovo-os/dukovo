@@ -70,16 +70,16 @@ pub struct Dialog<C> {
     cancel: Option<Act>,
 }
 
-/// A dialog that holds any `content`, usually a part kept in an `Option`
+/// Makes a dialog that holds any `content`, usually a part kept in an `Option`
 /// while the dialog is open. It takes the same `.button(..)`, `.primary()`
 /// and `.on_cancel(..)` as a task dialog, laid out by the same rule.
 pub fn dialog<C>(content: impl IntoElement<C>) -> Dialog<C> {
     Dialog { body: Some(content.into_element()), ..Dialog::empty() }
 }
 
-/// The spec's task dialog: `main_instruction`, then `.content(text)`,
-/// buttons or `.command_link(command)`s, an optional `.verification(..)`,
-/// `.details(text)` and `.footer(text)`.
+/// Makes a task dialog, which asks a question: `main_instruction`, then
+/// `.content(text)`, buttons or `.command_link(command)`s, an optional
+/// `.verification(..)`, `.details(text)` and `.footer(text)`.
 pub fn task_dialog<C>(main_instruction: impl Into<Text>) -> Dialog<C> {
     Dialog { main: Some(main_instruction.into()), task: true, ..Dialog::empty() }
 }

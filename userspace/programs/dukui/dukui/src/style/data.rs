@@ -14,8 +14,8 @@ use dukui_tokens::{NamedColor, Resolved, Token};
 
 use crate::window_tree::paint;
 
-/// A color from the person's data, as `swatch`, `.marker` and `.tint`
-/// take it: a [`NamedColor`] or any [`Color`].
+/// Holds a color from the person's data, as `swatch`, `.marker` and `.tint` take it: a
+/// [`NamedColor`] or any [`Color`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DataColor {
     /// One of the theme's twelve named colors, `Token::Label(named)`.

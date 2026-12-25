@@ -144,9 +144,9 @@ impl FromStr for Url {
 impl fmt::Display for UrlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.0 {
-            Problem::Malformed => "not a web address",
-            Problem::NoScheme => "a web address names its scheme, such as https://",
-            Problem::NoHost => "a web address names its host",
+            Problem::Malformed => "it is not a web address",
+            Problem::NoScheme => "it does not begin with https:// or another scheme",
+            Problem::NoHost => "it names no computer after its scheme",
         })
     }
 }
@@ -188,7 +188,7 @@ mod tests {
         }
         assert_eq!(
             Url::parse("/notes").unwrap_err().to_string(),
-            "a web address names its scheme, such as https://"
+            "it does not begin with https:// or another scheme"
         );
     }
 

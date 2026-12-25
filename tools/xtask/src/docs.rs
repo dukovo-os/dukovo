@@ -33,7 +33,7 @@ impl Page {
     }
 }
 
-fn pages(ctx: &Ctx) -> Result<Vec<Page>> {
+pub fn pages(ctx: &Ctx) -> Result<Vec<Page>> {
     let dir = ctx.root.join("docs/man");
     let mut pages = Vec::new();
     for entry in std::fs::read_dir(&dir).context(|| format!("reading {}", dir.display()))? {

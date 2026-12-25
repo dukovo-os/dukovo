@@ -12,11 +12,15 @@ publish.workspace = true
 
 [dependencies]
 app-build = { path = "../app-build" }
+# The update feed of a published app, read, signed and checked.
+bundle-feed = { path = "../../bundle-feed" }
 # The project, built as its files change (`run --watch`).
 app-watch = { path = "../app-watch" }
 # The terminal's raw mode and keys: a shell on a machine, and a password
 # typed without being shown.
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
+# The developer pages' index, and how it is searched.
+dev-pages = { path = "../dev-pages" }
 # The signing and packing of a .dkv file, and the developer key's form.
 dkv = { path = "../../dkv" }
 # Where the tests of an app leave what differs, and which test uses the app
@@ -38,8 +42,12 @@ jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-sy
 # The rules of an ID, and the permissions Dukovo has with the words people
 # read for each.
 manifest = { path = "../../manifest", features = ["bundle"] }
+# The protocol that AI clients speak (`dukovo mcp`).
+mcp = { path = "../../mcp" }
 # The parts of a program's file (Apache-2.0 OR MIT).
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
+# The words of an app's page, which are Markdown (MIT).
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # The attributes in the app's code, with their lines (MIT OR Apache-2.0).
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 # SSH to machines (Apache-2.0), with ring's cryptography, as sshd(8) has it.
@@ -62,6 +70,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "io-
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
 # Changes a developer's files with their comments and order kept.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
+# What a trace of an app says (`trace`).
+trace-model = { path = "../trace-model" }
 tuf = { path = "../../tuf" }
 # BCP 47 language tags, as DukUI names the folders of translations.
 unic-langid = "0.9"
@@ -83,6 +93,8 @@ socket2 = "0.6.5"
 futures-core = "0.3"
 # Repositories to fetch from, made and signed as `ob sdk` makes them.
 sdk-index = { path = "../sdk-index", features = ["make"] }
+# A trace to sum up.
+trace-model = { path = "../trace-model", features = ["sample"] }
 
 [lints]
 workspace = true

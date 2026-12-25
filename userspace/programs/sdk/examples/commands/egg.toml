@@ -1,0 +1,9 @@
+format = 1
+prefix = "egg"
+
+[commands.boil]
+description = "Starts the timer."
+
+[internal.notified]
+args = [{ name = "value", type = "native" }]
+value = "value"

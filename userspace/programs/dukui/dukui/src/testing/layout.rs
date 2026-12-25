@@ -20,7 +20,7 @@ use crate::reconcile::Retained;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env};
 
-/// The places `layout` chooses within `room` for children of `sizes`, in
+/// Gives the places `layout` chooses within `room` for children of `sizes`, in
 /// order, from the layout's start corner; `None` for a child it did not
 /// place. Each child takes the size nearest its own that meets the
 /// constraints it is measured under.

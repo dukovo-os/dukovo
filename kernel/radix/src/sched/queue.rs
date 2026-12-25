@@ -283,6 +283,13 @@ impl Rq {
         }
     }
 
+    /// Nanoseconds up to `now` that `thread` ran and is not charged for: 0
+    /// if it is not the running one.
+    pub(super) fn uncharged(&self, thread: &ThreadRef, now: u64) -> u64 {
+        let runs = ThreadRef::ptr_eq(&self.current, thread);
+        if runs { now.saturating_sub(self.clock_ns) } else { 0 }
+    }
+
     /// Charges the running thread for the time since the last charge.
     /// Returns whether it should give the CPU to another thread: its fair
     /// slice or round-robin quantum ran out and others are waiting.

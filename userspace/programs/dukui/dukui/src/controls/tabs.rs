@@ -67,8 +67,8 @@ pub struct Tab<'a, C> {
     page: Box<dyn FnOnce() -> Element<C> + 'a>,
 }
 
-/// A tab named `label` whose page is what `page` makes. A component passes
-/// its method as `|| self.general()`.
+/// Makes a tab named `label` whose page is what `page` makes. A component passes its method as `||
+/// self.general()`.
 pub fn tab<'a, C>(label: impl Into<Text>, page: impl FnOnce() -> Element<C> + 'a) -> Tab<'a, C> {
     Tab { label: label.into(), badge: None, page: Box::new(page) }
 }
@@ -83,9 +83,9 @@ impl<C> Tab<'_, C> {
     }
 }
 
-/// The tabs `tabs` takes: one for each variant of `V`, in the order the
-/// enum declares them. `value` is the shown one, and `make` gives the
-/// command that picks one.
+/// Shows a strip of tabs over the page of the picked one. It takes one tab for each variant of `V`,
+/// in the order the enum declares them. `value` is the shown one, and `make` gives the command that
+/// picks one.
 ///
 /// # Panics
 ///

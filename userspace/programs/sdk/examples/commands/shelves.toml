@@ -1,0 +1,6 @@
+format = 1
+prefix = "shelves"
+
+[internal.expand]
+args = [{ name = "value", type = "native" }]
+value = "value"

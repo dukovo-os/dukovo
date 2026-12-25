@@ -34,7 +34,7 @@ fn a_small_picture() -> Pictures {
     showing("dawn.png", dawn(320, 200))
 }
 
-#[dukui::preview]
+#[dukui::preview(page)]
 fn a_picture_larger_than_the_window() -> Pictures {
     Pictures {
         zoom: ZOOMS.len() - 1,

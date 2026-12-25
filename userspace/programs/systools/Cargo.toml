@@ -85,9 +85,9 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 # The web console changes a settings file with its comments and order
 # kept (ADR 0516): toml_edit, the toml crate's sibling.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
-# bundle feed signs a bundle's own update feed, a small TUF repository, as
-# the catalog's is signed (ADRs 0381 and 0390).
-catalog-repo = { path = "../catalog-repo" }
+# A bundle's own update feed, a small TUF repository: signed by `bundle feed`
+# and read by bundled (ADRs 0390 and 1248).
+bundle-feed = { path = "../bundle-feed" }
 # The lines `bundle run` and the window server say to each other when
 # a bundle's program is given `display` (ADR 0841).
 display = { path = "../display" }
@@ -241,6 +241,8 @@ fuzz = []
 workspace = true
 
 [dev-dependencies]
+# A catalog to read, signed as Dukovo's is.
+catalog-repo = { path = "../catalog-repo" }
 # A stub to make startup images of in tests.
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 # admind's tests ask over HTTP/2, as a browser does.

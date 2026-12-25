@@ -130,8 +130,8 @@ pub struct PopoverButton<C, G> {
     popover: Option<Popover>,
 }
 
-/// A toggle button whose popover shows while `open` is true: a press flips
-/// it, and the dismissal of the popover sends `make(false)`.
+/// Shows a toggle button with a popover that is up while `open` is true. A press flips it, and the
+/// dismissal of the popover sends `make(false)`.
 ///
 /// A component passes its method as `|| self.content()`.
 #[track_caller]

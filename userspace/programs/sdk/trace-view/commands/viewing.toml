@@ -1,0 +1,20 @@
+format = 1
+prefix = "viewing"
+owner = "model"
+
+[commands.view]
+description = "What is below the lanes."
+args = [{ name = "value", type = "view" }]
+value = "value"
+bind = { "Ctrl+1" = "flame", "Ctrl+2" = "table" }
+
+[internal.hidden]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[internal.order]
+args = [{ name = "value", type = "list", of = "string" }]
+value = "value"
+
+[types.view]
+variants = ["flame", "table", "details"]

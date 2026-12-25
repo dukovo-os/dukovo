@@ -14,9 +14,9 @@ use std::ops::Range;
 
 use crate::Keys;
 
-/// Rows moved, as `.reorder`'s command gets them: `keys` are the rows
-/// moved, in the list's order, and `to` is where they go. `K` is the
-/// items' key and `S` the sections', `()` for a list without sections.
+/// Says which rows moved and where, as `.reorder`'s command gets it. `keys` are the rows moved, in
+/// the list's order, and `to` is where they go. `K` is the items' key and `S` the sections', `()`
+/// for a list without sections.
 #[derive(Clone, PartialEq)]
 pub struct Move<K, S = ()> {
     /// The rows moved, in the list's order.
@@ -25,7 +25,7 @@ pub struct Move<K, S = ()> {
     pub to: Place<K, S>,
 }
 
-/// Where moved rows go.
+/// Says where moved rows go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place<K, S = ()> {
     /// Before the row of this key.

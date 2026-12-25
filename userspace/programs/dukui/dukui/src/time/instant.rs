@@ -15,7 +15,7 @@ use jiff::civil;
 use super::settings::time_settings;
 use super::{Date, Time, TimeZone, Weekday};
 
-/// An instant in UTC, to the nanosecond: what `cx.now()` gives, the same
+/// Holds an instant in UTC, to the nanosecond: what `cx.now()` gives, the same
 /// for every command of one batch, and fixed in a test by
 /// `testing::run_at`. It holds no time zone: `date()`, `time()` and
 /// `weekday()` show it in the person's, and `date_in` and `time_in` in
@@ -24,7 +24,7 @@ use super::{Date, Time, TimeZone, Weekday};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DateTime(Timestamp);
 
-/// Why a text is not a [`DateTime`].
+/// Says why a text is not a [`DateTime`].
 #[derive(Clone, Debug)]
 pub struct DateTimeError(jiff::Error);
 

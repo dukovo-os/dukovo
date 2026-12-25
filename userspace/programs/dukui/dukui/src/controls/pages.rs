@@ -94,8 +94,8 @@ const PADDING: f64 = 10.0;
 /// The chevron of a navigation button: how tall it is and how wide.
 const CHEVRON: (f64, f64) = (10.0, 6.0);
 
-/// A page of a stack: what a component's `page` method returns for one
-/// value of the path.
+/// Describes one page of a stack, which a component's `page` method returns for one value of the
+/// path.
 pub struct Page<C> {
     title: Text,
     body: Element<C>,
@@ -129,10 +129,9 @@ impl<C> Page<C> {
     }
 }
 
-/// A stack of pages over `path`, the first its root, which has no Back, and
-/// the last the one shown. `make` gives the command that sets the path, as
-/// a value control's does; `page` is a method of the component that holds
-/// the view, called with the page value.
+/// Shows the last page of `path` in a stack with a Back button. The first page is the root, which
+/// has no Back. `make` gives the command that sets the path, as a value control's does; `page` is a
+/// method of the component that holds the view, called with the page value.
 ///
 /// An empty path, as an app's may be before its data loads, shows
 /// nothing.

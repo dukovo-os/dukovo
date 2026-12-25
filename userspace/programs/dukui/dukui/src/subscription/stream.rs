@@ -25,7 +25,7 @@ use crate::key::ElementKey;
 use crate::recording::kept::Own;
 use crate::text::{Reason, Text};
 
-/// How the connection of a subscription's stream stands, which
+/// Says how the connection of a subscription's stream stands, which
 /// `.reconnect(..)` tells the app each time it changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Connection {

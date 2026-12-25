@@ -132,7 +132,7 @@ impl<C> IntoBarEntries<C> for Kept<C> {
     }
 }
 
-/// `.keep_visible()` on the entries a command bar takes.
+/// Adds `.keep_visible()` to the entries a command bar takes.
 pub trait KeepVisible<C> {
     /// Keeps the entry in the bar while any other entry can leave into
     /// More. Where those kept do not fit either, as with a very large text,

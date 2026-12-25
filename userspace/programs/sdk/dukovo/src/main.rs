@@ -23,11 +23,13 @@ mod check;
 mod cli;
 mod commands;
 mod completions;
+mod docs;
 mod doctor;
 mod hash;
 mod home;
 mod key;
 mod machine;
+mod mcp;
 mod outside;
 mod pack;
 mod packages;
@@ -36,11 +38,14 @@ mod played;
 mod preview;
 mod problems;
 mod project;
+mod publish;
 mod replay;
+mod report;
 mod run;
 mod say;
 mod test;
 mod times;
+mod trace;
 mod words;
 mod work;
 
@@ -49,6 +54,7 @@ use std::process::ExitCode;
 
 use app_build::toolchain::compiler_name;
 use app_build::{Context, Error, as_cargo, cargo};
+use app_watch::previews::Stop;
 use serde_json::json;
 
 use crate::cli::{VERSION, Wrong};
@@ -66,6 +72,11 @@ pub struct Env {
     pub here: PathBuf,
     /// The app `--package` names.
     pub package: Option<String>,
+    /// Set where a client of `dukovo mcp` asks, and nobody is there to say
+    /// yes: nothing is fetched, made or changed but in the project's folder
+    /// for builds, and what is missing is an error that says what to type.
+    /// What the client no longer waits for is stopped through it.
+    pub confined: Option<Stop>,
 }
 
 fn main() -> ExitCode {
@@ -151,8 +162,9 @@ fn typed(line: &[String]) -> Result<(), Failed> {
     };
     let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;
     let package = given.value("package").map(ToString::to_string);
-    let env = Env { say, home: Home::find()?, here, package };
-    run(&env, &given).map_err(|mut error| {
+    let env = Env { say, home: Home::find()?, here, package, confined: None };
+    let name = if let [command] = path.as_slice() { command.name } else { "" };
+    report::during(&env, name, || run(&env, &given)).map_err(|mut error| {
         if cli::takes_as_many(&path, &given) {
             return Failed::Work(error);
         }

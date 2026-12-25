@@ -20,7 +20,8 @@ pub const MONO_FAMILY: &str = "JetBrains Mono";
 /// glyph cache for more.
 const LARGEST_SIZE: f32 = 2048.0;
 
-/// The look of text: its family, size, line height, weight and digits.
+/// Sets the look of text: its family, size, line height, weight and
+/// digits.
 ///
 /// Sizes are in logical pixels, which the person's text size scales as it
 /// scales every size (section 11.1). Two styles are equal when every
@@ -34,7 +35,7 @@ pub struct TextStyle {
     numerals: Numerals,
 }
 
-/// How heavy text is drawn.
+/// Says how heavy text is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Weight {
     /// 300, the display role's.
@@ -48,7 +49,7 @@ pub enum Weight {
     Bold,
 }
 
-/// The digits text uses.
+/// Says which digits text uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Numerals {
     /// Each digit as wide as its shape, for numbers in running text.
@@ -59,7 +60,7 @@ pub enum Numerals {
     Tabular,
 }
 
-/// Where trimmed text loses its characters, for an ellipsis.
+/// Says where trimmed text loses its characters to an ellipsis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Truncate {
     /// The end: the last line shown ends with an ellipsis.
@@ -74,7 +75,8 @@ pub enum Truncate {
     Start,
 }
 
-/// Where lines sit within the text's width, following its direction.
+/// Says where lines sit within the width of the text, following its
+/// direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     /// At the start: the left of left-to-right text.
@@ -86,8 +88,8 @@ pub enum TextAlign {
     End,
 }
 
-/// The direction of a paragraph, which decides its lines' start and the
-/// order of runs in other directions.
+/// Says which way a paragraph reads, which decides where its lines start
+/// and the order of runs in other directions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Direction {
     /// As in English.
