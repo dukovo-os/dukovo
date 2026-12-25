@@ -209,12 +209,15 @@ fn a_drive_is_named_by_its_name_or_its_path() {
 
 #[test]
 fn the_list_shows_what_the_trash_knows() {
+    // The Trash and the table have times by the clocks here, in whatever zone
+    // the test runs, and the document has them in UTC.
+    let (went, goes) = (1_798_045_449, 1_800_637_449);
     let mut letters = thing(
         "/users/alice/.local/share/Trash/files/letters",
         Some("/users/alice/Documents/letters"),
-        "2026-12-23T17:04:09",
+        &util::local_time(went, "%Y-%m-%dT%H:%M:%S"),
     );
-    (letters.folder, letters.until) = (true, Some(1_800_637_449));
+    (letters.folder, letters.until) = (true, Some(goes));
     let mut sea = thing("/volumes/HOLIDAY/.Trash-1000/files/sea.jpg", None, "");
     (sea.when, sea.size, sea.drive) = (None, 2048, "/volumes/HOLIDAY".into());
     let there = [letters, sea];
@@ -225,7 +228,11 @@ fn the_list_shows_what_the_trash_knows() {
     assert_eq!(lines[0], "DELETED              GOES          SIZE  WAS");
     assert_eq!(
         lines[1],
-        "2026-12-23 17:04:09  2027-01-22       -  /users/alice/Documents/letters/"
+        format!(
+            "{}  {}       -  /users/alice/Documents/letters/",
+            util::local_time(went, "%Y-%m-%d %H:%M:%S"),
+            util::local_time(goes, "%Y-%m-%d")
+        )
     );
     assert_eq!(
         lines[2],

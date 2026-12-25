@@ -239,7 +239,7 @@ mod tests {
     }
 
     /// A bundled that says whether Notes runs as `runs` has it, and removes
-    /// it. It gives what it is asked.
+    /// it. It gives what it is asked, before it answers.
     fn bundled(scratch: &Scratch, runs: Arc<AtomicBool>) -> (PathBuf, Receiver<String>) {
         let socket = PathBuf::from(scratch.path("bundled"));
         let listener = UnixListener::bind(&socket).unwrap();
@@ -255,10 +255,10 @@ mod tests {
                     Some("info") => format!("document {}\n{facts}ok its facts\n", facts.len()),
                     _ => "ok removed\n".to_owned(),
                 };
-                (&stream).write_all(answer.as_bytes()).unwrap();
                 if sender.send(request).is_err() {
                     return;
                 }
+                (&stream).write_all(answer.as_bytes()).unwrap();
             }
         });
         (socket, asked)
