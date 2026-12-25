@@ -340,7 +340,7 @@ mod tests {
         assert!(!inputs.take_carried(&over, 1_001 + PASTE_WINDOW_NS), "it is spent");
         inputs.carried(&over, 5_000);
         assert!(!inputs.take_carried(&over, 5_001 + PASTE_WINDOW_NS), "it is late");
-        assert!(!inputs.pressed_lately(&over, 5_000) && !inputs.brought_lately(&over, 5_000));
+        assert!(!inputs.pressed_lately(&over, 5_000) && inputs.brought_at(&over, 5_000).is_none());
         assert_eq!(inputs.pressed_since(0), None);
     }
 
