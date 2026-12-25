@@ -11,17 +11,13 @@ use crate::{Text, text};
 /// `facts`, each a label and what it says, one under the other. The labels
 /// are captions in a column as wide as the widest of them, and the values
 /// have the rest of the width, in which text wraps; the label stands beside
-/// the first line then. A value is a `text(..)`,
-/// or an element where there is more to it, such as a button beside the
-/// words.
+/// the first line then. A value is a `text(..)`, or an element where there is
+/// more to it, such as a button beside the words.
 ///
 /// ```
 /// # use dukui::prelude::*;
-/// # fn view(size: Text, owner: Text) -> Element<()> {
-/// facts([
-///     (t!("size"), text(size)),
-///     (t!("owner"), text(owner).max_lines(2)),
-/// ])
+/// # fn view([size, owner]: [Text; 2], bytes: Text, name: Text) -> Element<()> {
+/// facts([(size, text(bytes)), (owner, text(name).max_lines(2))])
 /// # }
 /// ```
 #[track_caller]
