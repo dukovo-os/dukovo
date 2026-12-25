@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use dukui::{SelectionChange, Text, t};
+use dukui::{SelectionChange, Text, Visible, t};
 use file_kit::names::Name;
 use file_kit::phones::Look;
 use file_kit::photos::{self, Before, Folders};
@@ -22,6 +22,8 @@ pub enum PhotosCommand {
     Select(SelectionChange<Name>),
     /// The photos that came in before show too, or not.
     ShowAll(bool),
+    /// These photos are on the screen now.
+    Seen(Visible<Name>),
     /// The photos are to be this large.
     Sized(Size),
     /// The wheel was turned with Ctrl held, by so many steps.
@@ -56,7 +58,7 @@ impl PhotosCommand {
     /// Whether a person did it: the page is the one they use then.
     #[must_use]
     pub fn is_persons(&self) -> bool {
-        !matches!(self, Self::Ready(_) | Self::Before(_) | Self::Look(_))
+        !matches!(self, Self::Seen(_) | Self::Ready(_) | Self::Before(_) | Self::Look(_))
     }
 
     /// Its words, for what is pressed.

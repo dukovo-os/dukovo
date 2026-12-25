@@ -96,6 +96,7 @@ impl Computer {
                 }),
                 Kept::new(self.folder.join("kept")),
                 (self.folder.join("none"), self.folder.join("none")),
+                self.folder.join("none"),
             ),
             peer: |stream| Ok((7, net::peer_user(stream)?)),
             apps: Apps { keep: |_| Ok(()), name: Box::new(|_| Ok(Some(app()))) },

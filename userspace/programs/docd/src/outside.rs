@@ -31,6 +31,7 @@ use file_job::system::System;
 use file_work::allow::{self, Refused, Running, Socket, Told};
 use file_work::ask::{Answer, Answered, Ask, Asked, Hello, VERSION};
 use file_work::plan::{Moment, Person, Seen, Word};
+use file_work::served::Folder;
 use file_work::wire::Reader;
 use file_work::{join, split};
 use serde::Deserialize;
@@ -138,7 +139,8 @@ impl Given {
         };
         let desktop = (desktop::SYSTEM.into(), home.join(desktop::PERSONAL));
         let pictures = looks::kept::Kept::new(looks::kept::folder(person.uid));
-        let insides = Looks::new(Workers::new(), pictures, trash.settings.clone());
+        let phones = Folder::Phones.socket(person.uid).into();
+        let insides = Looks::new(Workers::new(), pictures, trash.settings.clone(), phones);
         let authd = Authd::at(authd);
         let bundled = Arc::new(Bundled::of(authd.clone()));
         let knows = bundled.clone();

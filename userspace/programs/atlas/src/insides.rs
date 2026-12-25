@@ -29,6 +29,9 @@ type Inside = (Preview, Vec<Name>);
 #[derive(Clone, Default)]
 pub(crate) struct Insides {
     insides: Arc<Mutex<HashMap<String, Inside>>>,
+    /// The sizes of the photos that are on a phone, as a file would hold
+    /// them.
+    away: Arc<Mutex<HashMap<String, String>>>,
     /// The files that were asked for, in turn.
     asked: Arc<Mutex<Vec<String>>>,
 }
@@ -55,6 +58,11 @@ impl Insides {
         self.insides.lock().unwrap().insert(path, (preview, names));
     }
 
+    /// Has the photo at `path`, which is on a phone, be of the size `size`.
+    pub(crate) fn put_away(&self, path: String, size: &str) {
+        self.away.lock().unwrap().insert(path, size.to_owned());
+    }
+
     /// The names of the files that were asked for since the last time.
     pub(crate) fn asked(&self) -> Vec<String> {
         let asked = std::mem::take(&mut *self.asked.lock().unwrap());
@@ -74,7 +82,9 @@ impl Insides {
                 inside::Ask::Kept { .. } => continue,
             };
             self.asked.lock().unwrap().push(file.clone());
-            let photo = photo(&file, side);
+            let away = self.away.lock().unwrap().get(&file).cloned();
+            let size = away.or_else(|| fs::read_to_string(&file).ok());
+            let photo = size.and_then(|size| photo(&file, &size, side));
             let set = self.insides.lock().unwrap().get(&file).cloned();
             let (answer, names) = match (is_preview, &photo, set) {
                 (false, Some((picture, _)), _) => {
@@ -113,11 +123,10 @@ fn say(
     wire::send(stream, &line, &beside)
 }
 
-/// The photo in the file at `path`, no larger than `side`: hills under the
-/// sun. None if it holds no size.
-fn photo(path: &str, side: u32) -> Option<(Picture, File)> {
-    let text = fs::read_to_string(path).ok()?;
-    let (width, height) = text.trim().split_once(' ')?;
+/// The photo of the size `size` at `path`, no larger than `side`: hills
+/// under the sun. None if that is no size.
+fn photo(path: &str, size: &str, side: u32) -> Option<(Picture, File)> {
+    let (width, height) = size.trim().split_once(' ')?;
     let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
     let share = (f64::from(side) / f64::from(width.max(height))).min(1.0);
     let of = |length: u32| ((f64::from(length) * share).round() as u32).max(1);

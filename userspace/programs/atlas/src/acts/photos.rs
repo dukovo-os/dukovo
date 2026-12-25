@@ -155,6 +155,7 @@ impl Atlas {
             PhotosCommand::ChooseAll(all) => page.photos_mut().choose_all(all),
             PhotosCommand::Select(change) => page.photos_mut().select(change),
             PhotosCommand::ShowAll(all) => page.photos_mut().show_all(all),
+            PhotosCommand::Seen(seen) => page.sees(seen),
             PhotosCommand::DeleteAfter(delete) => page.delete_after(delete),
             PhotosCommand::LookAgain => page.look_again(),
             PhotosCommand::Ready(Err(why)) => page.failed(&why),

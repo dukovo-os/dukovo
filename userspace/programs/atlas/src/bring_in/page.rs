@@ -17,7 +17,7 @@ use file_work::phones::Photo;
 use super::{BringIn, Looking, PhotosCommand, Size, goal};
 use crate::commands::{AtlasCommand, MenuOf};
 use crate::listed::ListId;
-use crate::look::{Face, Ground, Sign, foot, ground, press, sign, sized};
+use crate::look::{Face, Ground, Sign, foot, ground, press, print, sign, sized};
 use crate::pane::{Pane, PaneId};
 use crate::window::Atlas;
 use crate::words::none;
@@ -28,6 +28,8 @@ const GAP: f64 = 5.0;
 const AROUND: f64 = 11.0;
 /// How large the icon is that stands for a photo, beside its height.
 const ICON: f64 = 0.6;
+/// How large the icon is on the picture of a video, beside its height.
+const MARK: f64 = 0.3;
 /// How high the row is with the folder that they go to.
 const ROW: f64 = 24.0;
 /// How wide the list of folders is.
@@ -196,6 +198,7 @@ impl Page<'_> {
             .row_name(move |atlas: &Atlas, key: &Name| {
                 of(atlas, id).map_or_else(none, |page| page.spoken(key))
             })
+            .on_visible(move |seen| does(PhotosCommand::Seen(seen)))
             .on_zoom(move |steps| does(PhotosCommand::Zoomed(steps)))
             .inset(AROUND)
             .empty(self.nothing_new())
@@ -252,9 +255,25 @@ impl Page<'_> {
     fn cell(&self, key: &Name) -> Element<AtlasCommand> {
         let Some(shot) = self.of.photos.get(key) else { return Element::empty() };
         let (width, height) = self.size().points();
-        let icon = sized(icon::decorative(icon_of(&shot.photo)), (height * ICON).round());
-        let photo = in_the_middle(icon).width(Length::Fixed(width)).height(Length::Fixed(height));
-        ground(Ground::Field { past: false }, photo).tooltip(self.tip(shot))
+        let pictured = self.atlas.pictured.get();
+        let photo = match pictured.get(&shot.photo.path) {
+            Some(picture) => {
+                let picture = print(picture).fit(Fit::Cover).width(width).height(height);
+                if shot.photo.video {
+                    // Its picture alone looks like a photo's.
+                    let film = icon::decorative(icon_of(&shot.photo));
+                    picture.overlay(sized(film, (height * MARK).round()), Anchor::BottomEnd)
+                } else {
+                    picture
+                }
+            }
+            None => {
+                let icon = sized(icon::decorative(icon_of(&shot.photo)), (height * ICON).round());
+                let icon = in_the_middle(icon).width(width).height(height);
+                ground(Ground::Field { past: false }, icon)
+            }
+        };
+        photo.tooltip(self.tip(shot))
     }
 
     /// The name, the size and the time of a photo, and that it came in

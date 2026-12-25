@@ -21,10 +21,13 @@ mod tests;
 
 use std::sync::Arc;
 
+use dukui::Visible;
 use dukui::prelude::*;
 use dukui::subscription::{self, Subscription};
+use file_kit::names::Name;
 use file_kit::phones::{Look, Phones};
 use file_kit::photos::{self, Before, Goal, Photos};
+use file_kit::pictures::Wanted;
 use file_work::phones::Phone;
 use file_work::said::Why;
 
@@ -66,6 +69,8 @@ pub struct BringIn {
     /// The folder that some were brought into from here.
     went_to: Option<String>,
     trouble: Option<Text>,
+    /// The photos on the screen, and those that come next.
+    seen: Option<Visible<Name>>,
 }
 
 impl BringIn {
@@ -83,6 +88,7 @@ impl BringIn {
             brings: false,
             went_to: None,
             trouble: None,
+            seen: None,
         };
         page.follow(common);
         page
@@ -157,6 +163,19 @@ impl BringIn {
     /// The photos, of which others are to be chosen or to show.
     pub fn photos_mut(&mut self) -> &mut Photos {
         &mut self.photos
+    }
+
+    /// These photos are on the screen now.
+    pub fn sees(&mut self, seen: Visible<Name>) {
+        self.seen = Some(seen);
+    }
+
+    /// The pictures of the photos on the screen, each `width` points wide,
+    /// and then of those that come next as the person scrolls.
+    pub fn wanted(&self, width: f64) -> impl Iterator<Item = Wanted> {
+        let keys = self.seen.iter().flat_map(|seen| seen.keys().iter().chain(seen.ahead()));
+        let shots = keys.filter_map(|key| self.photos.get(key));
+        shots.map(move |shot| Wanted::of_photo(&shot.photo, width))
     }
 
     /// Whether each photo goes from the phone once it was read back here.

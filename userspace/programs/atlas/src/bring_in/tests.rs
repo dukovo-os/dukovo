@@ -4,6 +4,8 @@
 //! The page in a window of Atlas. The test says what the phone does and
 //! plays docd; the person's home is a folder of the test's own.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{fs, thread};
@@ -26,6 +28,7 @@ use file_work::testing::{PATIENCE, Played, done};
 
 use super::{Habits, PhotosCommand, Size};
 use crate::commands::{AtlasCommand, Said};
+use crate::insides::Insides;
 use crate::kept::Kept;
 use crate::pane::{Left, PaneId};
 use crate::pictured::Pictured;
@@ -77,12 +80,19 @@ struct Stage {
     pane: PaneId,
     docd: Played,
     home: Scratch,
+    pictured: Rc<RefCell<Option<Shared<Pictured>>>>,
 }
 
 impl Stage {
     /// The page before anything is known of the phone, on which some photos
     /// came in on a day before.
     fn new(before: &[(Photo, u8)]) -> Stage {
+        Stage::served(before, |docd, _| Docd::new(docd.socket.clone()))
+    }
+
+    /// The same with the docd that `serves` gives, of the one that is played
+    /// and the person's home.
+    fn served(before: &[(Photo, u8)], serves: impl FnOnce(&Played, &Scratch) -> Docd) -> Stage {
         let home = Scratch::new();
         home.folder("pictures");
         let ledger: Vec<_> = before.iter().map(|(photo, on)| came(photo, *on)).collect();
@@ -102,9 +112,11 @@ impl Stage {
             fs::write(&ledger, entries.join("\n")).unwrap();
             vec![done(Some(7), Vec::new())]
         });
-        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let common = home.common().served_by(serves(&docd, &home));
         let pane = Arc::new(OnceLock::new());
         let tell = Arc::clone(&pane);
+        let pictured = Rc::new(RefCell::new(None));
+        let kept = Rc::clone(&pictured);
         let app = App::new("org.dukovo.atlas.test")
             .model_with(move || common)
             .model_with(|| Pictured::new(Shared::of_app()))
@@ -112,6 +124,7 @@ impl Stage {
             .window(move || {
                 let atlas = Atlas::at(Where::Photos(PIXEL.into()), Left::default());
                 tell.set(atlas.used().id()).unwrap();
+                kept.replace(Some(Shared::of_app()));
                 atlas.window()
             });
         let mut app = TestApp::new(app);
@@ -129,7 +142,7 @@ impl Stage {
         for turn in 1..4_u32 {
             app.stream(("atlas.photos", pane, turn));
         }
-        Stage { app, pane, docd, home }
+        Stage { app, pane, docd, home, pictured }
     }
 
     /// The same with an open phone that has `photos`.
@@ -194,24 +207,56 @@ impl Stage {
         self.app.settle();
     }
 
+    /// Whether the photo at `path` shows a picture.
+    fn is_pictured(&self, path: &str) -> bool {
+        let pictured = self.pictured.borrow();
+        pictured.as_ref().unwrap().get().get(path).is_some()
+    }
+
     fn shows(&mut self, words: &str) {
         self.app.find_containing(Role::Label, words);
     }
 }
 
 /// What the drawing shows: 38 new photos on three days, and one that came
-/// in before.
-fn as_drawn() -> Stage {
+/// in before; and that one with its day.
+fn drawn() -> (Vec<Photo>, Vec<(Photo, u8)>) {
     let before = photos(1, 1);
     let new = [photos(21, 6), photos(20, 12), photos(14, 20)].concat();
     let before: Vec<_> = before.into_iter().map(|photo| (photo, 1)).collect();
     let all = new.into_iter().chain(before.iter().map(|(photo, _)| photo.clone())).collect();
+    (all, before)
+}
+
+fn as_drawn() -> Stage {
+    let (all, before) = drawn();
     Stage::with(all, &before)
+}
+
+/// The same with the pictures that the phone has of its photos. The fourth
+/// is a video, and of the fifth there is no picture.
+fn with_pictures() -> Stage {
+    let (mut all, before) = drawn();
+    all[3].video = true;
+    let photos = all.clone();
+    let mut stage = Stage::served(&before, move |_, home| {
+        let (insides, docd) = Insides::in_home(home);
+        for (at, photo) in photos.iter().enumerate().filter(|(at, _)| *at != 4) {
+            let size = if at % 3 == 1 { "120 160" } else { "160 120" };
+            insides.put_away(photo.path.clone(), size);
+        }
+        docd
+    });
+    stage.phone(phone(Kind::Phone, true));
+    let (first, last) = (all[0].path.clone(), all[17].path.clone());
+    stage.finds(1, all);
+    stage.until(|stage| stage.is_pictured(&first) && stage.is_pictured(&last));
+    stage
 }
 
 #[test]
 fn the_photos_of_a_phone_look_as_drawn() {
-    let mut stage = as_drawn();
+    let mut stage = with_pictures();
     stage.app.snapshot("photos");
     let contrast = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight);
     stage.app.snapshot_in("photos", contrast);

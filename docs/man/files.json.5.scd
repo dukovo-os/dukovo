@@ -122,7 +122,8 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	Whether a file shows a small picture of what is in it, as a photo
 	does, in place of its kind's icon: *"always"*, *"never"*, or *"here"*,
 	on the drives of this computer and on none that is reached over a
-	network. *"here"* as built.
+	network. With *"here"* a photo on a phone or a camera shows the small
+	picture that is there with it. *"here"* as built.
 
 *units*
 	How many bytes a kilobyte is where a size is shown: *1000*, as the

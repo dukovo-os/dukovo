@@ -76,7 +76,8 @@ The pictures of files on the drive that holds the system are kept in
 _/system/state/files/NUMBER/pictures_, at most 512 MB, and the ones that were not
 used for the longest time go first. *pictures* of *files.json*(5) says which
 drives' files get them; *settings*(1) says how much room they take, on the page
-*Storage*, and clears them.
+*Storage*, and clears them. A photo on a phone or a camera has a small picture
+there already: docd asks *phone-files*(8) for that and does not keep it.
 
 # SHARED FOLDERS
 
@@ -87,8 +88,8 @@ out to a folder that has none (ADR 1264).
 
 After each job that gave rights, or moved or deleted folders, docd tells
 *authd*(8) which folders of the person's name other people in their access
-lists, and so it does at its start. Those people find them under *Shared with
-me* in Atlas. A folder in one that is shared with the same people is not listed
+lists, or groups that those people are in, and so it does at its start. Those
+people find them under *Shared with me* in Atlas. A folder in one that is shared with the same people is not listed
 beside it, and what is on a drive that is not plugged in stays listed.
 
 # UNDO
