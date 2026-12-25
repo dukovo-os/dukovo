@@ -160,6 +160,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/docd", "docd"),
     ("system/commands/dukovo-install", "dukovo-install"),
     ("system/commands/file-job", "file-job"),
+    ("system/commands/file-worker", "file-worker"),
     ("system/commands/findd", "findd"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),

@@ -64,6 +64,20 @@ docd notes which files were opened or saved, by whichever program, at most
 stays on this computer. With *super_menu.show_recent* of *desktop.json*(5)
 *false* docd notes nothing and forgets what it noted.
 
+# SMALL PICTURES AND PREVIEWS
+
+docd hands out small pictures of files, and what a preview shows of one. It
+reads no file's inside itself: *file-worker*(8) does, a process for each file
+that can reach nothing else (ADR 1229). As many run at once as the machine has
+processors, but from two to eight, and at most half of them for files on another
+computer. A file nobody looks at any more is not read.
+
+The pictures of files on the drive that holds the system are kept in
+_/system/state/files/NUMBER/pictures_, at most 512 MB, and the ones that were not
+used for the longest time go first. *pictures* of *files.json*(5) says which
+drives' files get them; *settings*(1) says how much room they take, on the page
+*Storage*, and clears them.
+
 # UNDO
 
 docd keeps the last 100 acts while the person is signed in. An undo takes back
@@ -102,6 +116,9 @@ _~/.local/state/files/handed_
 _~/.local/state/files/recent.json_
 	The files used last.
 
+_/system/state/files/NUMBER/pictures/_
+	The small pictures of files.
+
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the
@@ -109,5 +126,5 @@ log, and 2 for a mistake in the command line.
 
 # SEE ALSO
 
-*atlas*(1), *open*(1), *file-job*(8), *findd*(8), *files.json*(5), *authd*(8),
-*bundled*(8), *timed*(8)
+*atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
+*files.json*(5), *authd*(8), *bundled*(8), *timed*(8)
