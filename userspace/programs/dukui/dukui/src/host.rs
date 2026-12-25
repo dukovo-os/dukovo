@@ -336,6 +336,10 @@ pub(crate) struct WindowHost {
     /// When the earliest configure that gave the window another size, and
     /// that no frame answers yet, came.
     resized_at: Option<u64>,
+    /// Until when the window, a panel that goes to another edge of its
+    /// screen, waits to hear how large it is there: its view for the new
+    /// edge is not drawn as large as it was at the old one.
+    turns_until: Option<u64>,
     /// The app's ID, which its dialogs' windows say too.
     app_id: String,
     /// The window's title, which its tree gives the screen reader too.
@@ -514,6 +518,7 @@ impl WindowHost {
             drawn: None,
             configure: None,
             resized_at: None,
+            turns_until: None,
             app_id: base.app_id.clone(),
             opened_title: title.clone(),
             title,
@@ -718,7 +723,8 @@ impl WindowHost {
             return;
         }
         self.planner.heard(&app.render.timeline(self.id));
-        let soonest = self.planner.start(now);
+        let turned = self.turns_until.filter(|until| *until > now).unwrap_or(0);
+        let soonest = self.planner.start(now).max(turned);
         self.due = Some(if eases {
             soonest.max(self.planner.animation(now, self.drawn_for, self.rate).0)
         } else {
@@ -852,6 +858,9 @@ impl WindowHost {
             self.size = size;
             self.resized = true;
             self.resized_at.get_or_insert((app.clock)());
+            if self.turns_until.take().is_some() {
+                self.due = None;
+            }
             self.sync_window_class(app);
         }
         if scale != self.scale {

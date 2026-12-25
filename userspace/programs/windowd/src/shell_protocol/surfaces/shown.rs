@@ -37,6 +37,7 @@ use window_protocols::shell::{Layer, surface};
 
 use super::super::send;
 use super::place::Edge;
+use super::place::Wanted;
 use super::{Panel, Surfaces};
 use crate::copies::Copies;
 use crate::scene::{Onto, Piece};
@@ -72,7 +73,14 @@ impl Panel {
     /// Where the corner of its surface is on the desktop, as desktopd
     /// last drew it.
     pub fn at(&self) -> Point<i32, Logical> {
-        self.now.corner(self.place, self.drawn_size().unwrap_or(self.place.size)) + self.slid()
+        let (lies, place) = self.drawn_for();
+        lies.corner(place, self.drawn_size().unwrap_or(place.size)) + self.slid()
+    }
+
+    /// How and where it lies as desktopd last drew it: where it was, while
+    /// desktopd has yet to draw it for the edge it goes to.
+    pub(super) fn drawn_for(&self) -> (&Wanted, Rectangle<i32, Logical>) {
+        self.turns.as_ref().map_or((&self.now, self.place), |turns| (&turns.was, turns.place))
     }
 
     /// The part of the desktop that it covers, as desktopd last drew it.

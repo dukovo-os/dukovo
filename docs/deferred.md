@@ -1038,6 +1038,7 @@ machine asks for them.
 | DMI: `modalias` and `/sys/firmware/dmi/entries` | ADR 0231 |
 | USB-C: swapping roles, alternate modes, UCSI over I2C | ADR 0248 |
 | ASIX adapters' interrupt endpoint | ADR 0362 |
+| A frame on a virtio graphics card that is said to be shown only once the host has copied it: the driver queues the copy and the layer says at the beat that it shows, so on a host that copies slower than the screen refreshes, as for a large screen of a busy machine, the program draws into a picture that is still being copied, and a part of the next frame shows. It needs the layer to leave the end of a frame to the card, and the card's thread to wait for the answer | ADR 0704 |
 | HD Audio: microphones, line in, HDMI and DisplayPort audio, more than two channels, S/PDIF, interrupts | ADR 0322 |
 | USB audio: microphones, implicit feedback, more than two channels, UAC3, vendor requests | ADR 0323 |
 | The virtio sound card telling its driver when its status changes, as a virtio input device does: the card's worker reads its status at each look, 50 a second while it plays and one a second otherwise, and each read is an exit to the host | ADR 0711 |

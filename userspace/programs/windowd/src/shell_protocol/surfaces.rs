@@ -97,8 +97,12 @@ pub struct Panel {
     /// a panel are counted from 1.
     told: Option<Size<i32, Logical>>,
     serial: u32,
-    /// Whether it acknowledged one: it may have a buffer from then.
-    acked: bool,
+    /// The serial of the last one that it acknowledged, or 0: it may have
+    /// a buffer from the first on.
+    acked: u32,
+    /// How it lay before it went to another edge, until it is drawn for
+    /// the new one.
+    turns: Option<Turns>,
     /// Whether desktopd ever asked when to draw it.
     animates: bool,
     /// Whether nobody can see it, and whether desktopd was told so.
@@ -118,6 +122,16 @@ pub struct Panel {
     pictures: pictures::Pictures,
     /// What desktopd says it holds.
     says: PanelSays,
+}
+
+/// How a panel lay that goes to another edge. As large as it was there it
+/// would lie across the screen at the new one, so it stays where it is.
+#[derive(Clone, Copy, Debug)]
+struct Turns {
+    was: Wanted,
+    place: Rectangle<i32, Logical>,
+    /// The serial of the size it was told for the new edge, once it was.
+    told: Option<u32>,
 }
 
 /// The panels.
@@ -212,7 +226,8 @@ pub fn get(
         place: Rectangle::default(),
         told: None,
         serial: 0,
-        acked: false,
+        acked: 0,
+        turns: None,
         animates: false,
         unseen: false,
         suspended: false,
@@ -243,6 +258,8 @@ impl Panel {
     fn lie(&mut self, display: &DisplayHandle, place: Rectangle<i32, Logical>) {
         self.place = place;
         if self.told == Some(place.size) {
+            // It is as large at another edge as it was.
+            self.turns = self.turns.filter(|turns| turns.told.is_some());
             return;
         }
         self.told = Some(place.size);
@@ -251,6 +268,9 @@ impl Panel {
         let (width, height) = (place.size.w.unsigned_abs(), place.size.h.unsigned_abs());
         let args = [self.serial, width, height].map(Argument::Uint);
         send(display, &self.object, surface::CONFIGURE, args);
+        if let Some(turns) = &mut self.turns {
+            turns.told = Some(self.serial);
+        }
     }
 
     /// Whether it keeps something of its screen: it reserves and shows.
@@ -365,7 +385,7 @@ impl Shell {
             return self.panel_fault(&root, fault);
         }
         let mapped = shows_buffer(&root);
-        if mapped && !panel.acked {
+        if mapped && panel.acked == 0 {
             let fault =
                 Fault(surface::UNCONFIGURED, c"a buffer came before a configure was acknowledged");
             return self.panel_fault(&root, fault);
@@ -375,6 +395,12 @@ impl Shell {
         panel.pictures.committed();
         if mapped && !before.1 {
             panel.dismissed = false;
+        }
+        let drawn = |turns: &Turns| turns.told.is_some_and(|told| told <= panel.acked);
+        panel.turns = panel.turns.filter(|turns| mapped && !drawn(turns));
+        if mapped && before.1 && before.0.edges != panel.now.edges {
+            let (was, place) = (before.0, panel.place);
+            panel.turns.get_or_insert(Turns { was, place, told: None });
         }
         self.desktopd.surfaces.changed |= before != (panel.now, panel.mapped, true);
         if mapped != before.1 {
@@ -537,7 +563,7 @@ impl Object {
                     let never = c"no configure event had the serial that is acknowledged";
                     return Err(Fault(surface::BAD_SERIAL, never));
                 }
-                panel.acked = true;
+                panel.acked = panel.acked.max(serial);
             }
             (surface::CLEAR_PICTURES | surface::ADD_PICTURE | surface::ADD_DESKTOP_PICTURE, _) => {
                 shell.set_pictures(&self.surface, opcode, args);

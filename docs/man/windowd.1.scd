@@ -1173,8 +1173,10 @@ windowd shows the windows in their own places at once when the session is
 locked or not in front, the screen goes, or desktopd ends or does not
 answer for a second. Fingers on a touchpad may have a view follow them
 (*TOUCHPADS*), and one that they take back is over. Where three frames in a
-row come late, windows move as plates for the next 10 minutes: rectangles in
-the color of their frames, with their titles. At rest they show whole.
+row come late, windows move as plates for the next 10 seconds: rectangles in
+the color of their frames, with their titles. Where frames come late again
+soon after that, it is for four times as long, up to 10 minutes. At rest
+windows show whole.
 
 desktopd may also have one window seen in its place, in front and minimized
 or not, or all windows of a screen seen through: the others show as
