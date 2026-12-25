@@ -12,7 +12,9 @@
 //! 0. It asks the reclaim thread to drop clean pages of the page cache,
 //!    which their disks hold (`fs::writeback`), and then, if a swap area
 //!    is on, the swap thread to swap programs' memory out (`swap`, ADR
-//!    0152), and has the allocation tried again if any went.
+//!    0152), and has the allocation tried again if any went. It does so
+//!    too if memory came free meanwhile in another way: no domain is
+//!    stopped while there is some.
 //! 1. It picks the domain to stop among those with threads of their own:
 //!    the lowest out-of-memory class first (apps, then services), and
 //!    within a class the one using the most memory, with the domains below
@@ -52,8 +54,10 @@ use radix_sync::{Mutex, SpinLock};
 use crate::domains::{self, DomainRef, OomClass};
 use crate::sched::{self, Options, Policy, wait};
 
-/// How long the policy waits for the page cache to give back pages.
-const RECLAIM_WAIT_NS: u64 = 200_000_000;
+/// How long the policy waits for the page cache, and then for the swap
+/// thread, to give back pages. A program that waits a second is better off
+/// than one that is stopped.
+const RECLAIM_WAIT_NS: u64 = 1_000_000_000;
 /// How long the policy waits for a stopped domain's threads to exit.
 const STOP_WAIT_NS: u64 = 1_000_000_000;
 /// Restarts that can wait for the supervisor thread.
@@ -136,6 +140,9 @@ fn on_out_of_memory(order: u32) -> bool {
     if wait_for_stopped(STOPPED_AT.load(Ordering::Relaxed).saturating_add(STOP_WAIT_NS)) {
         return true;
     }
+    if is_free_now(order) {
+        return true;
+    }
     let Some(victim) = choose() else {
         GAVE_UP.fetch_add(1, Ordering::Relaxed);
         error!(
@@ -146,6 +153,11 @@ fn on_out_of_memory(order: u32) -> bool {
         );
         return false;
     };
+    warn!(
+        "Out of memory: `{}` asks for {} pages in a row, and none are free",
+        me.name(),
+        1u64 << order
+    );
     stop(&victim);
     if me.domain().is_within(&victim) {
         return false;
@@ -158,6 +170,15 @@ fn on_out_of_memory(order: u32) -> bool {
             victim.threads()
         );
     }
+    true
+}
+
+/// Whether there is a block of 2^`order` pages by now: the reclaim thread
+/// may have come to an end after the wait for it, and programs give back
+/// memory all the time.
+fn is_free_now(order: u32) -> bool {
+    let Ok(block) = FRAMES.alloc_spare(order, Owner::Kernel) else { return false };
+    let _ = FRAMES.free(block, order, Owner::Kernel);
     true
 }
 
