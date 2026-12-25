@@ -48,12 +48,16 @@ fuzz_target!(|data: &[u8]| {
     }
 
     let value = Value::from("fit");
+    // A file with nothing in it is like none.
+    let is_blank = text.trim().is_empty();
+    let read =
+        if is_blank { Some(Value::Object(Map::new())) } else { serde_json::from_str(&text).ok() };
     for (within, key) in [
         (&[][..], "main_screen"),
         (&["wallpaper"][..], "fit"),
         (&["wallpaper", "screens", "DEL U2720Q"][..], "fit"),
     ] {
-        let mut held = serde_json::from_str::<Value>(&text).ok();
+        let mut held = read.clone();
         let object = held.as_mut().and_then(|root| object_in(root, within));
         let changed = with(Some(&text), within, key, &value);
         let Some(object) = object else {
