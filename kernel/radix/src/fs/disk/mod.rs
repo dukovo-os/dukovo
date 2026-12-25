@@ -1157,7 +1157,8 @@ fn for_each_in_turn(mut f: impl FnMut(&Name, &DeviceRef, bool)) {
     loop {
         let next = {
             let disks = DISKS.lock();
-            let left = disks.iter().flatten().filter(|e| e.name.as_str() > last.as_str());
+            let entries = disks.iter().flatten().map(|listed| &listed.entry);
+            let left = entries.filter(|e| e.name.as_str() > last.as_str());
             left.min_by(|a, b| a.name.as_str().cmp(b.name.as_str()))
                 .map(|e| (e.name.clone(), e.device.clone(), e.place.is_none()))
         };
