@@ -106,8 +106,9 @@ fn project(folder: &Path) -> Result<Project> {
 }
 
 /// Packs the app in `folder` as [`bundle`] does, built with what `dukovo run`
-/// builds with: the checks of a debug build in the app's own code, which has
-/// DukUI write down what enters it, and none in the crates it uses.
+/// builds with: the checks of a debug build in the app's own code and in
+/// DukUI, which then writes down what enters the app, and none in the other
+/// crates it uses.
 ///
 /// # Errors
 ///
@@ -118,10 +119,12 @@ pub(crate) fn bundle_as_run(ctx: &Ctx, folder: &Path) -> Result<PathBuf> {
     pack(ctx, &app, &program)
 }
 
-/// The settings of Cargo's that check the app's own code as it runs.
-const CHECKED: [&str; 2] = [
+/// The settings of Cargo's that check the app's own code, and DukUI, as the
+/// app runs.
+const CHECKED: [&str; 3] = [
     "profile.release.debug-assertions=true",
     "profile.release.package.\"*\".debug-assertions=false",
+    "profile.release.package.dukui.debug-assertions=true",
 ];
 
 /// The package of `app`, whose program is built.

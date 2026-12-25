@@ -36,7 +36,7 @@ impl Runtime {
         let mut past = Past::new(&head.app, self.now, &self.rng);
         past.has_head(Arc::clone(head));
         past.player = Some(Player { until, ..Player::default() });
-        self.past = Some(Box::new(past));
+        self.past.begin(past);
         self.play_around(&head.around);
         self.store.begin_with(head.stored.clone());
         self.tasks.count_spawned();
@@ -47,13 +47,13 @@ impl Runtime {
     /// The first check number the app did not come to, by the count of
     /// commands it stands after.
     pub(crate) fn play_differs(&self) -> Option<usize> {
-        self.past.as_ref()?.player.as_ref()?.differs
+        self.past.get()?.player.as_ref()?.differs
     }
 
     /// The app reads of the system what the recording says it was as the app
     /// began, whatever it was told of the machine since.
     pub(crate) fn hold_recorded(&self) {
-        if let Some(past) = &self.past {
+        if let Some(past) = self.past.get() {
             past.around().hold();
         }
     }
@@ -61,7 +61,7 @@ impl Runtime {
     /// Ends the playing, of the `whole` recording or a part: the app goes on
     /// from here as `goes_on` says, and what is still open starts.
     pub(crate) fn end_play(&mut self, goes_on: GoesOn, whole: bool) {
-        if self.past.as_mut().and_then(|past| past.player.take()).is_none() {
+        if self.past.get_mut().and_then(|past| past.player.take()).is_none() {
             return;
         }
         self.input.clear();
@@ -83,7 +83,7 @@ impl Runtime {
     /// or a model of the app's reaches it any more. DukUI's own windows, as
     /// the inspector is one, go on.
     pub(crate) fn stand_still(&mut self) {
-        let Some(player) = self.past.as_mut().and_then(|past| past.player.as_mut()) else {
+        let Some(player) = self.past.get_mut().and_then(|past| past.player.as_mut()) else {
             return;
         };
         player.stands = true;
@@ -94,13 +94,13 @@ impl Runtime {
 
     /// Whether the app stands still ([`Runtime::stand_still`]).
     pub(crate) fn is_still(&self) -> bool {
-        let player = self.past.as_ref().and_then(|past| past.player.as_ref());
+        let player = self.past.get().and_then(|past| past.player.as_ref());
         player.is_some_and(|player| player.stands)
     }
 
     /// Lets go of what came for the app itself.
     pub(super) fn let_app_be(&mut self) {
-        let Some(past) = &self.past else { return };
+        let Some(past) = self.past.get() else { return };
         let is_apps = |item: &Queued| past.names.has(item.to);
         self.input.retain(|group| !group.iter().any(is_apps));
         self.later.retain(|item| !is_apps(item));
@@ -109,12 +109,12 @@ impl Runtime {
     /// Whether `whose` is a part of the app, and that stands still.
     pub(super) fn is_still_app_s(&self, whose: Address) -> bool {
         let named = |past: &Past| past.names.has(whose);
-        self.is_still() && self.past.as_deref().is_some_and(named)
+        self.is_still() && self.past.get().is_some_and(named)
     }
 
     /// Whether the playing has come to the command it was to go up to.
     pub(crate) fn play_is_over(&self) -> bool {
-        let Some(past) = &self.past else { return false };
+        let Some(past) = self.past.get() else { return false };
         let player = past.player.as_ref().filter(|player| !player.stands);
         let until = player.and_then(|player| player.until);
         until.is_some_and(|until| past.steps().len() >= until)
@@ -122,7 +122,7 @@ impl Runtime {
 
     /// How many commands ran.
     pub(crate) fn steps_run(&self) -> usize {
-        self.past.as_ref().map_or(0, |past| past.steps().len())
+        self.past.get().map_or(0, |past| past.steps().len())
     }
 
     /// Plays `batch`, whose [`Batch::before`] the host has played already
@@ -136,7 +136,7 @@ impl Runtime {
         if let Some(random) = batch.random.as_deref().and_then(Rng::at) {
             self.rng = random;
         }
-        if let Some(past) = &mut self.past {
+        if let Some(past) = self.past.get_mut() {
             past.batch_began(self.now, &self.rng);
         }
         self.begin_batch();
@@ -175,7 +175,7 @@ impl Runtime {
     /// Writes `batch`, which was played, `line` of the recording, down for
     /// the app's own: up to where it was `cut`, if it was.
     fn write_played(&mut self, batch: &Batch, line: &Arc<str>, cut: Option<(usize, usize)>) {
-        let Some(past) = &mut self.past else { return };
+        let Some(past) = self.past.get_mut() else { return };
         let (check, ran) = (past.checks(), past.steps().len());
         let steps = u32::try_from(past.steps_of_batch()).unwrap_or(u32::MAX);
         if let (Some(ours), Some(theirs)) = (check, batch.check)
@@ -200,7 +200,7 @@ impl Runtime {
 
     /// The values of the system's are as `changes` say from here on.
     fn play_around(&mut self, changes: &Changes) {
-        let Some(past) = &mut self.past else { return };
+        let Some(past) = self.past.get_mut() else { return };
         let around = past.around().clone().after(changes);
         around.hold();
         past.takes(around, self.rng.clone());
@@ -248,7 +248,7 @@ impl Runtime {
                     self.queue_opened(to, command, by);
                     return Ok(());
                 }
-                let window = window.and_then(|nth| self.past.as_ref()?.names.root(nth));
+                let window = window.and_then(|nth| self.past.get()?.names.root(nth));
                 let edit_by = edit.as_ref().and_then(EditBy::back);
                 let chain = Arc::new(Chain::begun(by, &*command));
                 let via = Via::from(*how);
@@ -345,12 +345,12 @@ impl Runtime {
 
     /// The root of the `nth` window of the app's.
     pub(crate) fn root_of(&self, nth: usize) -> Result<crate::ids::InstanceId, Misfit> {
-        self.past.as_ref().and_then(|past| past.names.root(nth)).ok_or(Misfit::NoWindow)
+        self.past.get().and_then(|past| past.names.root(nth)).ok_or(Misfit::NoWindow)
     }
 
     /// Who is called `name`, for `told`.
     fn found(&self, name: &Name, told: Option<&Told>) -> Result<Address, Misfit> {
-        let found = self.past.as_ref().and_then(|past| past.names.find(name));
+        let found = self.past.get().and_then(|past| past.names.find(name));
         found.ok_or_else(|| Misfit::no_one(&name.kind, told))
     }
 

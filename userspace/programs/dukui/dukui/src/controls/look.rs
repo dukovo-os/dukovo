@@ -5,6 +5,7 @@
 //! corner and line sizes of the scheme, a data color brought to 3:1 with
 //! its ground, and where a part sits in a right-to-left region.
 
+use std::cell::RefCell;
 use std::ops::Range;
 
 use dukui_platform::{Key, Named};
@@ -258,15 +259,35 @@ pub(crate) fn data_color(color: Color, ground: Color) -> Color {
     apart(color, ground, 3.0)
 }
 
+/// `color` as words on `ground` need it, which is [`apart`] by
+/// [`LEAST_CONTRAST`]. A frame asks for the same few colors again and again,
+/// so the last ones are kept.
+pub(crate) fn readable(color: Color, ground: Color) -> Color {
+    const KEPT: usize = 8;
+    thread_local! {
+        /// A color, its ground and what they came to, the newest first.
+        static LAST: RefCell<Vec<(Color, Color, Color)>> = const { RefCell::new(Vec::new()) };
+    }
+    LAST.with_borrow_mut(|last| {
+        let known = last.iter().find(|(own, under, _)| (*own, *under) == (color, ground));
+        known.map(|(_, _, shifted)| *shifted).unwrap_or_else(|| {
+            let shifted = apart(color, ground, LEAST_CONTRAST);
+            last.truncate(KEPT - 1);
+            last.insert(0, (color, ground, shifted));
+            shifted
+        })
+    })
+}
+
 /// `color` with its lightness changed as far as `least` contrast with
 /// `ground` needs and its hue kept: lighter on a dark ground, darker on a
 /// light one.
 pub(crate) fn apart(color: Color, ground: Color, least: f64) -> Color {
-    let darker_ground = luminance(ground) < 0.18;
-    let towards = if darker_ground { Color::rgb8(255, 255, 255) } else { Color::rgb8(0, 0, 0) };
+    let under = luminance(ground);
+    let towards = if under < 0.18 { Color::rgb8(255, 255, 255) } else { Color::rgb8(0, 0, 0) };
     let mut share = 0.0_f32;
     let mut shifted = color;
-    while contrast(shifted, ground) < least && share < 1.0 {
+    while ratio(luminance(shifted), under) < least && share < 1.0 {
         share += 0.04;
         shifted = Color::mix(color, towards, share);
     }
@@ -283,7 +304,11 @@ fn luminance(color: Color) -> f64 {
 
 /// WCAG 2.2's contrast ratio of two colors.
 pub(crate) fn contrast(one: Color, other: Color) -> f64 {
-    let (one, other) = (luminance(one), luminance(other));
+    ratio(luminance(one), luminance(other))
+}
+
+/// The contrast of two luminances.
+fn ratio(one: f64, other: f64) -> f64 {
     let (lighter, darker) = if one > other { (one, other) } else { (other, one) };
     (lighter + 0.05) / (darker + 0.05)
 }
