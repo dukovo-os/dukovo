@@ -2315,6 +2315,7 @@ dependencies = [
  "dukui-render",
  "dukui-text",
  "fatmap",
+ "file-work",
  "font-index",
  "gif",
  "launchers",
