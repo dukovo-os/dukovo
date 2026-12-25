@@ -960,13 +960,13 @@ impl Shell {
         // minimized, leaves the keyboard where it is, and so does one
         // that is kept above while the person works in another. One that no
         // input of theirs asked for shows behind theirs, and so does the
-        // first of an app that is not to come up, unless the person asked
+        // first of a program that is not to come up, unless the person asked
         // for it since.
         let asked = self.first_shows(&window);
         let behind = match (self.waits_there(&window), asked) {
             (Some(waits), _) => waits,
             (None, Some(asked)) => asked == Forward::Behind,
-            (None, None) => self.windows.opens_behind(&window),
+            (None, None) => self.is_of_quiet(&window) && !self.windows.is_of_used(&window),
         };
         if behind {
             self.keep_in_front();

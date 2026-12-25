@@ -564,13 +564,15 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator* _name_ [_task_ [_folder_]]
+*screen-program* _N_ *person*|*administrator*|*client* _name_ [_task_ [_folder_]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
 	asker names a launcher and never a command. One that runs in a
 	terminal is started in one. As *administrator* the command runs through
-	*elevate*(8), which has the secure screen ask for a password. It
+	*elevate*(8), which has the secure screen ask for a password. For an
+	AI client's call, *client*, it is told *DUKUI_STARTED_FOR=client* and
+	opens no window until it is asked for one. It
 	starts in _folder_, an absolute path of at most 1024 bytes, which is
 	entered with the person's own rights, and in their home folder without
 	one or where they may not enter it. The answer is *ok* and the process

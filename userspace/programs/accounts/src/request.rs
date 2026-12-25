@@ -254,6 +254,33 @@ impl Opens {
     }
 }
 
+/// Whom a program of the system's is started for on a desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartedFor {
+    /// The person, whose program it is.
+    Person,
+    /// The person as the administrator, through elevate(8).
+    Administrator,
+    /// An AI client whose call needs it: it opens no window until a call
+    /// needs one (ADR 1266).
+    Client,
+}
+
+impl StartedFor {
+    fn word(self) -> &'static [u8] {
+        match self {
+            StartedFor::Person => b"person",
+            StartedFor::Administrator => b"administrator",
+            StartedFor::Client => b"client",
+        }
+    }
+
+    fn of(word: &[u8]) -> Option<StartedFor> {
+        let all = [StartedFor::Person, StartedFor::Administrator, StartedFor::Client];
+        all.into_iter().find(|whom| whom.word() == word)
+    }
+}
+
 /// A launcher of an app's, which says what of the app starts (ADR 1203).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launched {
@@ -1043,8 +1070,8 @@ pub enum Request {
         /// The folder it starts in, if one was chosen: an absolute path. It
         /// starts in the person's home folder where they may not enter it.
         folder: Option<String>,
-        /// Whether it runs as the administrator, through elevate(8).
-        administrator: bool,
+        /// Whom it is started for.
+        whom: StartedFor,
     },
     /// The person in screen session `number` chose a command of their own on
     /// the desktop (launchers(5)): authd starts it as them, in no shell.
@@ -2538,10 +2565,10 @@ impl Request {
                 }
                 fields
             }
-            Request::ScreenProgram { number: session, name, task, folder, administrator } => {
+            Request::ScreenProgram { number: session, name, task, folder, whom } => {
                 number = session.to_string();
-                let whose: &[u8] = if *administrator { b"administrator" } else { b"person" };
-                let mut fields = vec![b"screen-program", number.as_bytes(), whose, name.as_bytes()];
+                let mut fields =
+                    vec![b"screen-program", number.as_bytes(), whom.word(), name.as_bytes()];
                 // An empty task before a folder is none: no ID is empty.
                 let task = task.as_deref().or(folder.as_ref().map(|_| ""));
                 fields.extend(task.map(str::as_bytes));
@@ -3143,13 +3170,7 @@ impl Request {
                     _ => return Err(malformed()),
                 },
             }),
-            [
-                b"screen-program",
-                number,
-                whose @ (b"person" | b"administrator"),
-                name,
-                ref more @ ..,
-            ] => {
+            [b"screen-program", number, whom, name, ref more @ ..] => {
                 let (task, folder) = match more {
                     [] => (None, None),
                     [task] => (Some(text(task)?), None),
@@ -3162,7 +3183,7 @@ impl Request {
                     name: text(name)?,
                     task,
                     folder,
-                    administrator: whose == b"administrator",
+                    whom: StartedFor::of(whom).ok_or_else(malformed)?,
                 })
             }
             [
@@ -3604,10 +3625,10 @@ impl std::fmt::Debug for Request {
                 "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?}, launched: \
                  {launched:?} }}"
             ),
-            Request::ScreenProgram { number, name, task, folder, administrator } => write!(
+            Request::ScreenProgram { number, name, task, folder, whom } => write!(
                 f,
                 "ScreenProgram {{ number: {number}, name: {name:?}, task: {task:?}, \
-                 folder: {folder:?}, administrator: {administrator} }}"
+                 folder: {folder:?}, whom: {whom:?} }}"
             ),
             // The arguments may hold a secret, so only their number shows.
             Request::ScreenRun { number, shown, terminal, administrator, folder, words } => write!(

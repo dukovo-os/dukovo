@@ -7,10 +7,9 @@
 //! What a person chose is kept in [`FOLDER`], root's, and what an
 //! administrator chose for everyone in [`EVERYONES`]. **No program chooses
 //! for a person.** bundled takes a choice from Atlas and from Settings,
-//! where the person made it, and only from one that authd(8) started: who
-//! starts a program may have it do anything, so an Atlas that a script
-//! starts says no more than the script. For anyone else it asks the person
-//! at the trusted prompt or the secure screen.
+//! where the person made it, and only from one that they started
+//! themselves ([`programs::is_the_persons`]). For anyone else it asks the
+//! person at the trusted prompt or the secure screen.
 //!
 //! An app can ask to open its kinds by itself ([`wish`]), once: whatever the
 //! person says, it is not asked again.
@@ -30,11 +29,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use accounts::request::{CANCELLED, Choice, Question};
 use launchers::openers::{At, write};
-use sysapi::lineage::{self, FileId, Lineage};
 
 use super::{
     NAME_SHOWN, Shared, account, ask_person, asked_at, asked_of_process, installed_manifest, now,
-    write_whole,
+    programs, write_whole,
 };
 use crate::bundles::openers::{App, Apps, Choices, Declared, ToOpen};
 use crate::bundles::protocol::RunOf;
@@ -47,13 +45,6 @@ pub(super) const FOLDER: &str = "/system/state/defaults";
 
 /// The choices of an administrator for everyone.
 const EVERYONES: &str = "/system/settings/defaults";
-
-/// The programs in which a person chooses, whose word is theirs when
-/// [`STARTER`] started them.
-const PERSONS: [&str; 2] = ["/system/commands/atlas", "/system/commands/settings"];
-
-/// authd(8), which starts what a person starts on their desktop.
-const STARTER: &str = "/system/commands/authd";
 
 /// The most kinds, and the most apps, that a question names. It says how
 /// many others there are.
@@ -356,35 +347,6 @@ pub(super) fn list(
     })
 }
 
-/// Which program the numbers of a mount and a file on it are of.
-fn file(path: &str) -> Option<FileId> {
-    fs::metadata(path).ok().map(|metadata| FileId::of(&metadata))
-}
-
-/// Whether the process whose `lineage` this is speaks for the person `uid`
-/// themselves: it is one of `persons`, as `starter` started it.
-fn is_the_persons(
-    lineage: &Lineage,
-    uid: u32,
-    persons: &[Option<FileId>],
-    starter: Option<FileId>,
-) -> bool {
-    let [program, parent, ..] = lineage.processes.as_slice() else { return false };
-    program.user == uid
-        && program.programs == 1
-        && program.file.is_some()
-        && persons.contains(&program.file)
-        && parent.user == 0
-        && parent.file.is_some()
-        && parent.file == starter
-}
-
-/// Whether the program at the other end of `stream` needs no question to
-/// choose for `uid`.
-fn is_trusted(stream: &UnixStream, uid: u32) -> bool {
-    lineage::of(stream).is_ok_and(|of| is_the_persons(&of, uid, &PERSONS.map(file), file(STARTER)))
-}
-
 /// `choose` and `unchoose`: has the app `launcher` open `kinds` by itself, or
 /// with none takes back what was chosen, for `asker` or for `everyone`. All
 /// of them are kept, or none.
@@ -432,7 +394,7 @@ pub(super) fn choose(
     let to_open = kinds.iter().map(|kind| apps.choice((kind, launcher), &mine, &everyones));
     let to_open: Vec<ToOpen<'_>> = to_open.collect::<Result<_, _>>()?;
     let app = to_open.first().ok_or("there is no kind to choose it for")?.app;
-    if !everyone && asker != 0 && !is_trusted(stream, asker) {
+    if !everyone && asker != 0 && !programs::is_the_persons(stream, asker) {
         let at = asked_at(stream, asker);
         let text = question(app, &to_open);
         yes(at.as_ref(), asker, &text)?;
@@ -601,67 +563,10 @@ impl Wish {
 
 #[cfg(test)]
 mod tests {
-    use sysapi::lineage::Process;
-
     use super::*;
     use crate::bundles::catalogs::Kind;
     use crate::bundles::minisign::SecretKey;
     use crate::bundles::registry::{Source, Withdrawn};
-
-    fn id(file: u64) -> Option<FileId> {
-        Some(FileId { mount: 2, file })
-    }
-
-    /// A process of `user` that runs `file`, the `programs`th since it was
-    /// made.
-    fn process(user: u32, file: Option<FileId>, programs: u32) -> Process {
-        Process {
-            number: 71,
-            user,
-            login: 640,
-            login_kind: None,
-            terminal: None,
-            foreground: false,
-            file,
-            programs,
-            path: "/system/commands/atlas".into(),
-            path_cut: false,
-        }
-    }
-
-    #[test]
-    fn a_choice_is_the_persons_own_only_from_a_program_that_authd_started() {
-        const ATLAS: u64 = 10;
-        const AUTHD: u64 = 11;
-        const SHELL: u64 = 12;
-        let trusts = |processes: &[Process]| {
-            let lineage = Lineage { processes: processes.to_vec(), cut: false };
-            is_the_persons(&lineage, 1000, &[id(ATLAS), None], id(AUTHD))
-        };
-        let atlas = process(1000, id(ATLAS), 1);
-        let authd = process(0, id(AUTHD), 1);
-        assert!(trusts(&[atlas.clone(), authd.clone(), process(0, id(1), 1)]));
-        for wrong in [
-            vec![],
-            vec![atlas.clone()],
-            // A script that starts Atlas, and one that becomes it.
-            vec![atlas.clone(), process(1000, id(SHELL), 1), authd.clone()],
-            vec![process(1000, id(ATLAS), 2), authd.clone()],
-            // Another program, one that no file is known of, another person.
-            vec![process(1000, id(SHELL), 1), authd.clone()],
-            vec![process(1000, None, 1), authd.clone()],
-            vec![process(1001, id(ATLAS), 1), authd.clone()],
-            // What is not authd, or a person's authd.
-            vec![atlas.clone(), process(0, id(SHELL), 1)],
-            vec![atlas.clone(), process(0, None, 1)],
-            vec![atlas.clone(), process(1000, id(AUTHD), 1)],
-        ] {
-            assert!(!trusts(&wrong), "{wrong:?}");
-        }
-        // Without its files there is nobody to trust.
-        let lineage = Lineage { processes: vec![atlas, process(0, None, 1)], cut: false };
-        assert!(!is_the_persons(&lineage, 1000, &[id(ATLAS)], None));
-    }
 
     /// What is kept in a folder of its own, which goes with this.
     struct Scratch(std::path::PathBuf);

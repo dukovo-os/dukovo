@@ -20,6 +20,7 @@ use window_protocols::consent::{How, TEXT_MOST};
 use super::acting::Doing;
 use super::note::Untold;
 use super::{About, Behind, Calls, Due, Kind, Nature, Number, REACHED_WITHIN, Stage};
+use crate::links::bundled::Unreached;
 use crate::now::Now;
 use crate::places::ID_MOST;
 use crate::state::{ClientNumber, Does, Happened, Link, State};
@@ -264,7 +265,7 @@ impl Calls {
         &mut self,
         state: &mut State,
         app: &AppKey,
-        link: Result<Link, String>,
+        link: Result<Link, Unreached>,
         now: Now,
     ) {
         let peer = self.apps.get_mut(app).filter(|peer| peer.way == Way::Asked);
@@ -276,11 +277,12 @@ impl Calls {
             }
             // Nobody waits for it any more.
             (None, Ok(link)) => state.does.push(Does::Leave { link }),
-            (Some(peer), Err(_)) if peer.started => {
+            (Some(_), Err(Unreached::Refused(why))) => self.refuse_app(state, app, &why, now),
+            (Some(peer), Err(Unreached::Gone(_))) if peer.started => {
                 peer.way = Way::Again;
                 self.app_due(app, Some(now.tick + TRIES_AGAIN));
             }
-            (Some(_), Err(_)) => self.start_app(state, app, now),
+            (Some(_), Err(Unreached::Gone(_))) => self.start_app(state, app, now),
             (None, Err(_)) => {}
         }
     }
@@ -349,6 +351,18 @@ impl Calls {
             self.tell(state, number, Told::NotNow, now);
         }
         self.leave_app(state, app, now);
+    }
+
+    /// `app` runs, and no client may use it as it was opened, as `why` tells
+    /// the person. Nothing waits for it any more. The next call looks again:
+    /// the person may have done what it says.
+    fn refuse_app(&mut self, state: &mut State, app: &AppKey, why: &str, now: Now) {
+        state.does.push(Does::Report { why: why.escape_debug().to_string() });
+        for number in self.waiting_for(app) {
+            self.tell(state, number, Told::NotSoOpened(why.to_owned()), now);
+        }
+        self.app_due(app, None);
+        self.apps.remove(app);
     }
 
     fn leave_app(&mut self, state: &mut State, app: &AppKey, now: Now) {

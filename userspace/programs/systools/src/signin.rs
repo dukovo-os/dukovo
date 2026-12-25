@@ -41,9 +41,10 @@ use radix_abi::process::LoginKind;
 use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
-use accounts::request::{Launched, Opens};
+use accounts::request::{Launched, Opens, StartedFor};
 use launchers::run::Command;
 
+use crate::bundles::run::STARTED_FOR_CLIENT;
 use crate::proc;
 use crate::sys::{self, SYS};
 
@@ -1196,6 +1197,8 @@ pub struct InScreen<'a> {
     pub domain: Option<u32>,
     /// Its path and its arguments.
     pub command: &'a [&'a str],
+    /// Whom it is started for: it is told of a client, and of nobody else.
+    pub whom: StartedFor,
     /// The folder it starts in, an absolute path: the person's home folder
     /// where they may not enter it.
     pub folder: &'a str,
@@ -1214,13 +1217,16 @@ pub fn start_in_screen(
     groups: &[u32],
     runs: &InScreen<'_>,
 ) -> Result<u64, String> {
-    let InScreen { number, null, domain, command, folder } = *runs;
+    let InScreen { number, null, domain, command, whom, folder } = *runs;
     let (path, arguments) = command.split_first().ok_or("there is no command to start")?;
     // It is run by its file name, as a shell runs a command.
     let name = path.rsplit('/').next().unwrap_or(path);
     let args = [&[name], arguments].concat();
     let args: Vec<&[u8]> = args.iter().map(|argument| argument.as_bytes()).collect();
-    in_screen(names, user, groups, number, domain, (path, &args, Some(folder)), &standard(null))
+    let mut env = screen_environment(user, number);
+    env.extend((whom == StartedFor::Client).then(|| STARTED_FOR_CLIENT.to_owned()));
+    let command = (*path, &*args, Some(folder));
+    in_screen(names, user, groups, (number, env), domain, command, &standard(null))
 }
 
 /// `null` as a program's 0, 1 and 2.
@@ -1264,17 +1270,19 @@ pub fn run_in_screen(
     let [input, output, error] = standard(null);
     let descriptors = [input, output, error, (says, RUN_SAYS)];
     // `login --run` enters the command's folder itself.
-    in_screen(names, user, groups, number, domain, (FIRST_PROGRAM, &args, None), &descriptors)
+    let place = (number, screen_environment(user, number));
+    in_screen(names, user, groups, place, domain, (FIRST_PROGRAM, &args, None), &descriptors)
 }
 
 /// Starts `command`, a path of the system's, the program's arguments, its
 /// name first, and the folder that it enters as the person if one is named,
-/// with `descriptors`, in `user`'s screen session `number`.
+/// with `descriptors` and the environment `env`, in `user`'s screen session
+/// `number`.
 fn in_screen(
     names: u32,
     user: &User,
     groups: &[u32],
-    number: u64,
+    (number, env): (u64, Vec<String>),
     domain: Option<u32>,
     (path, args, folder): (&str, &[&[u8]], Option<&str>),
     descriptors: &[(BorrowedFd<'_>, u32)],
@@ -1284,7 +1292,7 @@ fn in_screen(
         path,
         args,
         folder: b"/",
-        env: screen_environment(user, number),
+        env,
         descriptors,
         network: true,
         jit: true,

@@ -402,6 +402,7 @@ mod tests {
             task_arguments: BTreeMap::new(),
             pages: Vec::new(),
             links: None,
+            app: None,
         };
         let apps = Apps::join(&[launcher("a.b/main")], &[system], &[], &Language::new("en"));
         // Neither file is there, so what could not be drawn is what was tried.

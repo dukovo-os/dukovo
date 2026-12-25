@@ -8,8 +8,8 @@ use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, DriveLock, FILE_WORK_FILES, FILE_WORK_MAX, FileWork,
     HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck,
     JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode, Opens, PROMPT_SHOWN_MAX, Prompt, Prompted,
-    Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, ended, ended_status,
-    signal, stopped, stopped_signal,
+    Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, StartedFor, ended,
+    ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -1942,7 +1942,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 name: "terminal".into(),
                 task: None,
                 folder: None,
-                administrator: true,
+                whom: StartedFor::Administrator,
             },
             b"screen-program\x00412\0administrator\0terminal\0".to_vec(),
         ),
@@ -1952,7 +1952,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 name: "terminal".into(),
                 task: None,
                 folder: Some("/volumes/My stick".into()),
-                administrator: false,
+                whom: StartedFor::Person,
             },
             b"screen-program\x00412\0person\0terminal\0\0/volumes/My stick\0".to_vec(),
         ),
@@ -1962,7 +1962,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 name: "logs".into(),
                 task: Some("boot".into()),
                 folder: Some("/home/ana".into()),
-                administrator: false,
+                whom: StartedFor::Person,
             },
             b"screen-program\x00412\0person\0logs\0boot\0/home/ana\0".to_vec(),
         ),
@@ -1972,9 +1972,19 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 name: "logs".into(),
                 task: Some("boot".into()),
                 folder: None,
-                administrator: false,
+                whom: StartedFor::Person,
             },
             b"screen-program\x00412\0person\0logs\0boot\0".to_vec(),
+        ),
+        (
+            Request::ScreenProgram {
+                number: 412,
+                name: "atlas".into(),
+                task: None,
+                folder: None,
+                whom: StartedFor::Client,
+            },
+            b"screen-program\x00412\0client\0atlas\0".to_vec(),
         ),
         (
             Request::ScreenRun {

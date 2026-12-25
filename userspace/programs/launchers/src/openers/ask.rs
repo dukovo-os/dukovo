@@ -41,11 +41,7 @@ pub fn all(socket: &Path) -> io::Result<Vec<Openers>> {
 /// # Errors
 ///
 /// As [`all`], and why bundled does not keep it.
-pub fn choose(
-    socket: &Path,
-    kinds: &[impl AsRef<str>],
-    launcher: Option<&str>,
-) -> io::Result<()> {
+pub fn choose(socket: &Path, kinds: &[impl AsRef<str>], launcher: Option<&str>) -> io::Result<()> {
     for kinds in kinds.chunks(CHOSEN_MAX) {
         let stream = UnixStream::connect(socket)?;
         let answer = asked(&stream, &choose_request(kinds, launcher, false))?;

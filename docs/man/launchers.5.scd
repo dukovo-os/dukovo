@@ -84,6 +84,11 @@ file of the system's. No text may hold a control character.
 	argument in place of two: with *"atlas"*, the page _choose_ with the
 	word _7_ is _atlas://choose/7_.
 
+*app* = _"id"_
+	Only in a system file: the ID its program gives itself as an app,
+	such as _org.dukovo.atlas_, for one that AI clients may use. What it
+	offers them is in the image (*actionsd*(8)).
+
 *listed* = _true_ | _false_
 	Only in a system file: *false* for one the menus do not list, which
 	only what names it starts.

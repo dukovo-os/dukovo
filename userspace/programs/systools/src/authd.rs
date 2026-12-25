@@ -1119,9 +1119,9 @@ impl Authd {
                 Request::ScreenApp { number, id, opens, launched } => {
                     (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)
                 }
-                Request::ScreenProgram { number, name, task, folder, administrator } => {
+                Request::ScreenProgram { number, name, task, folder, whom } => {
                     let launcher = (&**name, task.as_deref(), folder.as_deref());
-                    (self.screen_program(&files, *number, launcher, *administrator, peer), now)
+                    (self.screen_program(&files, *number, launcher, *whom, peer), now)
                 }
                 Request::ScreenRun { number, terminal, administrator, folder, words, .. } => {
                     let command = Command { folder: folder.clone(), words: words.clone() };

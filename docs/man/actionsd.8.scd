@@ -121,6 +121,13 @@ it or such an action is called, which opens its first window behind too. An
 app that was started for clients and has no window ends a minute after the
 last there was to do in it.
 
+A program of the system that AI clients use, such as Atlas, is an app to
+them too (ADR 1266). actionsd does not connect to one: *bundled*(8) finds out
+that the program that answers is the system's own, and that the person
+started it on their desktop or the session did for a call. One that something
+else started, such as a command in a terminal, takes no calls, and the client
+is told that the person has to close it.
+
 An app that holds work which came from a client, and has no connection, asks
 *windowd*(1) for the service. actionsd asks *bundled*(8) which app the
 process is, connects to it if it offers actions, and shows the cards its

@@ -179,8 +179,15 @@ pub enum Request {
     /// app's first, of a run of the account's.
     RunOf { process: u64 },
     /// A connection to the socket on which app `id` of the account's, which
-    /// runs, takes what other programs hand it ([`app_socket`]).
+    /// runs, takes what other programs hand it ([`app_socket`]), or to the
+    /// program of the system of that ID, which makes it itself
+    /// ([`Request::TakesCalls`]).
     Reach { id: String },
+    /// The process that asks is the program `id` of the system, was reached
+    /// for, and has this connection be the one that AI clients call it on
+    /// (ADR 1266). bundled looks at who it is, and answers `ok` before it
+    /// hands the connection on.
+    TakesCalls { id: String },
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
@@ -557,6 +564,7 @@ impl Request {
             Request::Account { uid } => format!("account\t{uid}\n"),
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
+            Request::TakesCalls { id } => format!("takes-calls\t{id}\n"),
             Request::Apps => "apps\n".into(),
             Request::Openers { of: Some((kind, name)), at } => {
                 openers::request(kind, name.as_deref(), *at)
@@ -729,6 +737,7 @@ impl Request {
             ["account", uid] => Ok(Request::Account { uid: checked_uid(uid)? }),
             ["run-of", process] => Ok(Request::RunOf { process: checked_number(process)? }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
+            ["takes-calls", id] => Ok(Request::TakesCalls { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
             ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
             ["openers", at, kind, name] => {
@@ -888,13 +897,41 @@ pub struct RunOf {
 pub struct Offering {
     pub id: String,
     pub version: String,
-    /// The key that signed the version installed.
-    pub key: PublicKey,
-    /// Whether it is bound to Dukovo's own catalog, which its manifest
-    /// cannot say of itself.
-    pub dukovo: bool,
-    /// The folder of the version installed.
+    pub from: AppFrom,
+    /// The folder of the version installed, or of what the image says of a
+    /// program of the system.
     pub folder: String,
+}
+
+/// Where an app that the account can run is from, which its manifest cannot
+/// say of itself, and the key that signed the version installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppFrom {
+    /// It is a program of the system: the image's own seal is its proof.
+    Sealed,
+    /// It is bound to Dukovo's own catalog.
+    Dukovo(PublicKey),
+    Other(PublicKey),
+}
+
+impl AppFrom {
+    /// The key as a line has it, empty for none, and the word after it.
+    fn words(self) -> (String, &'static str) {
+        match self {
+            AppFrom::Sealed => (String::new(), "sealed"),
+            AppFrom::Dukovo(key) => (key.encoded(), "dukovo"),
+            AppFrom::Other(key) => (key.encoded(), "other"),
+        }
+    }
+
+    fn from_words(key: &str, word: &str) -> Result<AppFrom, String> {
+        match word {
+            "sealed" if key.is_empty() => Ok(AppFrom::Sealed),
+            "dukovo" => PublicKey::decode(key).map(AppFrom::Dukovo),
+            "other" => PublicKey::decode(key).map(AppFrom::Other),
+            _ => Err(format!("{word:?} is neither sealed, dukovo nor other")),
+        }
+    }
 }
 
 /// A command of a line's add-ons, as `run` finds it (ADR 0388): the
@@ -1073,6 +1110,10 @@ pub enum Answer {
     /// What became of one of several things asked, such as one bundle of
     /// an update.
     Note(String),
+    /// The program of the system that was asked for runs, and AI clients
+    /// may not use it, for this reason: to start it again changes nothing
+    /// (ADR 1266).
+    Refused(String),
     /// Done, and what was done.
     Ok(String),
     /// Not done, and why.
@@ -1093,15 +1134,11 @@ impl Answer {
                 format!("sheet {}\n{text}", text.len()).into_bytes()
             }
             Answer::Question => b"question\n".to_vec(),
-            Answer::App(app) => format!(
-                "app\t{}\t{}\t{}\t{}\t{}\n",
-                app.id,
-                app.version,
-                app.key.encoded(),
-                if app.dukovo { "dukovo" } else { "other" },
-                app.folder
-            )
-            .into_bytes(),
+            Answer::App(app) => {
+                let (key, from) = app.from.words();
+                let Offering { id, version, folder, .. } = app;
+                format!("app\t{id}\t{version}\t{key}\t{from}\t{folder}\n").into_bytes()
+            }
             Answer::End => b"end\n".to_vec(),
             Answer::Changed => b"changed\n".to_vec(),
             Answer::Document(text) => format!("document {}\n{text}", text.len()).into_bytes(),
@@ -1185,6 +1222,7 @@ impl Answer {
             .into_bytes(),
             Answer::Revoked(permission) => format!("revoked\t{permission}\n").into_bytes(),
             Answer::Withdrawn(why) => format!("withdrawn\t{}\n", one_line(why)).into_bytes(),
+            Answer::Refused(why) => format!("refused\t{}\n", one_line(why)).into_bytes(),
             Answer::Hit(h) => format!(
                 "hit\t{}\t{}\t{}\t{}\t{}\n",
                 h.catalog,
@@ -1346,12 +1384,7 @@ impl Answer {
             return Ok(Some(Answer::App(Offering {
                 id: checked_id(id).map_err(|why| bad(&why))?,
                 version: one_line(version),
-                key: PublicKey::decode(key).map_err(|why| bad(&why))?,
-                dukovo: match *from {
-                    "dukovo" => true,
-                    "other" => false,
-                    _ => return Err(bad("neither dukovo nor other")),
-                },
+                from: AppFrom::from_words(key, from).map_err(|why| bad(&why))?,
                 folder: one_line(folder),
             })));
         }
@@ -1445,6 +1478,9 @@ impl Answer {
                 held_reason: (!reason.is_empty()).then(|| one_line(reason)),
                 rebuild_reason: (!rebuilt.is_empty()).then(|| one_line(rebuilt)),
             })));
+        }
+        if let ["refused", why] = words.as_slice() {
+            return Ok(Some(Answer::Refused(one_line(why))));
         }
         if let ["withdrawn", why] = words.as_slice() {
             return Ok(Some(Answer::Withdrawn(one_line(why))));
@@ -1742,6 +1778,7 @@ mod tests {
             Request::Account { uid: 1000 },
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
+            Request::TakesCalls { id: "org.example.a".into() },
             Request::Apps,
             Request::Openers { of: None, at: At::Desktop },
             Request::Openers {
@@ -2053,10 +2090,22 @@ mod tests {
             Answer::App(Offering {
                 id: "org.example.notes@2".into(),
                 version: "2.0.0".into(),
-                key: key(),
-                dukovo: true,
+                from: AppFrom::Dukovo(key()),
                 folder: "/users/alice/applications/notes@2".into(),
             }),
+            Answer::App(Offering {
+                id: "org.example.draw".into(),
+                version: "1.0.0".into(),
+                from: AppFrom::Other(key()),
+                folder: "/system/applications/draw".into(),
+            }),
+            Answer::App(Offering {
+                id: "org.dukovo.atlas".into(),
+                version: "1.0.0".into(),
+                from: AppFrom::Sealed,
+                folder: "/system/resources/actions/apps/org.dukovo.atlas".into(),
+            }),
+            Answer::Refused("Atlas was started from a terminal.".into()),
             Answer::End,
             Answer::Changed,
             Answer::Granted(Grant {

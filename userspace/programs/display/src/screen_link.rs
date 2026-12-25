@@ -824,11 +824,19 @@ pub enum Launches {
     /// A program of the system's runs as the administrator, once the
     /// secure screen has a password.
     Administrator,
+    /// It runs for an AI client's call, and opens no window until a call
+    /// needs one (ADR 1266).
+    Windowless,
 }
 
 impl Launches {
-    const ALL: [Launches; 4] =
-        [Launches::InFront, Launches::Behind, Launches::InTerminal, Launches::Administrator];
+    const ALL: [Launches; 5] = [
+        Launches::InFront,
+        Launches::Behind,
+        Launches::InTerminal,
+        Launches::Administrator,
+        Launches::Windowless,
+    ];
 
     fn word(self) -> &'static str {
         match self {
@@ -836,6 +844,7 @@ impl Launches {
             Launches::Behind => "quiet",
             Launches::InTerminal => "terminal",
             Launches::Administrator => "administrator",
+            Launches::Windowless => "windowless",
         }
     }
 
@@ -1562,6 +1571,13 @@ mod tests {
                 task: Some("added-by-you/backup-photos".into()),
                 folder: None,
                 how: Launches::InFront,
+            },
+            Says::Launch {
+                serial: 9,
+                launcher: "atlas".into(),
+                task: None,
+                folder: None,
+                how: Launches::Windowless,
             },
             Says::Run { serial: 9, terminal: false, administrator: false, launcher: None },
             Says::Run {

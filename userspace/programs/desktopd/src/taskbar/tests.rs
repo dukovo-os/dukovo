@@ -26,6 +26,7 @@ fn apps() -> Apps {
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
         links: None,
+        app: None,
     };
     Apps::join(
         &[launcher("a/x", "Alpha"), launcher("b/x", "Beta"), launcher("c/x", "Gamma")],
