@@ -78,11 +78,13 @@ fn the_menu_and_the_properties_are_of_the_chosen_file_after_a_click_on_a_column_
     app.click(Role::Row, "anna.txt");
     app.click(Role::ColumnHeader, "Name");
     app.press("shift+f10 r enter");
+    app.settle();
     assert_eq!(app.focused().expect("the name has the keyboard").value(), "anna.txt");
     app.press("escape");
     app.click(Role::ColumnHeader, "Name");
     app.press("alt+enter");
     assert!(app.window(1).title().contains("anna.txt"));
+    app.settle();
     app.press("tab");
     assert_eq!(app.focused().expect("the name has the keyboard").value(), "anna.txt");
     app.press("shift+tab escape");
