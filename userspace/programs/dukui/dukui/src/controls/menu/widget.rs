@@ -43,6 +43,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
+use crate::i18n::pieces::starts_with;
 use crate::keymap::{self, Shortcut};
 use crate::render::Painter;
 use crate::widget::{
@@ -493,9 +494,9 @@ impl ItemKind {
         let prefix: String = if repeated { first.to_string() } else { wanted.to_string() };
         let count = slots.len();
         let from = if repeated { self.index + 1 } else { self.index };
-        (0..count).map(|by| (from + by) % count).find(|at| {
-            slots[*at].selectable && slots[*at].label.to_lowercase().starts_with(&prefix)
-        })
+        (0..count)
+            .map(|by| (from + by) % count)
+            .find(|at| slots[*at].selectable && starts_with(&slots[*at].label, &prefix))
     }
 }
 
