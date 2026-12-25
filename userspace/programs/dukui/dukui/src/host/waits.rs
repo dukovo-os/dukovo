@@ -93,7 +93,7 @@ impl WindowHost {
     /// Tells the widgets whose time came that it did, on the window's
     /// clock. Returns whether any changed what it shows.
     pub(super) fn tick_widgets<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
-        let now = app.runtime.time().since(self.started);
+        let now = self.age(app);
         let changed = self.tree.tick_widgets(now);
         if changed {
             self.lay_out(app);
@@ -103,7 +103,7 @@ impl WindowHost {
 
     /// How long until the next widget is due, on the window's clock.
     pub(super) fn widgets_due_in<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Duration> {
-        let now = app.runtime.time().since(self.started);
+        let now = self.age(app);
         self.tree.widgets_due().map(|due| due.saturating_sub(now))
     }
 }

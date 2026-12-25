@@ -22,6 +22,13 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The documents that Atlas's New begins from: a header would be in each one
+# a person makes.
+[[annotations]]
+path = "userspace/templates/*"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The commands folders that `#[derive(Commands)]` writes and compares byte
 # for byte (dukui-commands(5)), so that a header would read as a difference.
 [[annotations]]
@@ -590,6 +597,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/dukui/dukui-gallery/src/tests.rs).
 [[annotations]]
 path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# Atlas's window as it is expected to look, drawn by its own tests
+# (userspace/programs/atlas/src/work_window/tests/pictures.rs).
+[[annotations]]
+path = "userspace/programs/atlas/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

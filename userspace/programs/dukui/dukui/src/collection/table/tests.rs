@@ -6,16 +6,20 @@
 //! header's edge, the app's own column layout, and what the screen reader
 //! hears of it.
 
+mod keyboard;
+mod moving;
+
 use std::cell::RefCell;
 
 use super::{ColumnLayout, Sorts, table, table_column};
 use crate::access::{Action, Role};
+use crate::controls::button;
 use crate::layout::{Align, Vector};
 use crate::testing::{Direction, Modifiers, TestApp};
 use crate::widget::Length;
 use crate::{
     Attributes, Commands, Component, Cx, Element, IntoElement, MarkKind, ScrollMark, Selection,
-    SelectionChange, Text, text,
+    SelectionChange, Text, col, text,
 };
 use reading::tree::Role as Reader;
 
@@ -47,6 +51,7 @@ enum Files {
     Sort(Sorts<Order>),
     Layout(ColumnLayout),
     Reveal(u32),
+    Focus,
 }
 
 impl Commands for Files {
@@ -56,6 +61,7 @@ impl Commands for Files {
             Files::Sort(_) => "files.sort",
             Files::Layout(_) => "files.layout",
             Files::Reveal(_) => "files.reveal",
+            Files::Focus => "files.focus",
         }
     }
 
@@ -73,11 +79,19 @@ impl Commands for Files {
 struct Options {
     app_layout: bool,
     single_sort: bool,
+    quiet_header: bool,
     sections: bool,
     /// Three hundred files, named `f001` and on, instead of three.
     many: bool,
     /// Whether the sections take the section index, the zoom and a mark.
     aids: bool,
+    /// Whether the columns are so many pixels wide, all but the first, and
+    /// leave when the table is narrow: the owner first, then the size.
+    leaves: bool,
+    /// Whether the table has the focus when the window opens.
+    starts: bool,
+    /// Whether a button stands above the table.
+    beside: bool,
 }
 
 struct Folder {
@@ -164,27 +178,35 @@ impl Component for Folder {
     type Command = Files;
 
     fn view(&self) -> Element<Files> {
-        let columns = [
-            table_column(Text::verbatim("Name"), Folder::name)
-                .width(Length::Share(3))
-                .id("name")
-                .required()
-                .sort_key(Order::Name),
-            table_column(Text::verbatim("Size"), Folder::size)
-                .cell_align(Align::End)
-                .id("size")
-                .sort_key(Order::Size),
-            table_column(Text::verbatim("Owner"), Folder::owner).id("owner").hidden(true),
-        ];
+        let mut size = table_column(Text::verbatim("Size"), Folder::size)
+            .cell_align(Align::End)
+            .id("size")
+            .sort_key(Order::Size);
+        let mut owner = table_column(Text::verbatim("Owner"), Folder::owner).id("owner");
+        if self.options.leaves {
+            size = size.width(Length::Fixed(80.0)).leaves(2);
+            owner = owner.width(Length::Fixed(100.0)).leaves(1);
+        } else {
+            owner = owner.hidden(true);
+        }
+        let name = table_column(Text::verbatim("Name"), Folder::name)
+            .width(Length::Share(3))
+            .id("name")
+            .required()
+            .sort_key(Order::Name);
+        let columns = [name, size, owner];
         let mut files = table(Folder::ids, columns)
             .row_name(|folder: &Folder, id: &u32| folder.file(*id).name.clone())
             .sort(self.sorts, Files::Sort)
             .selection(&self.selection, Files::Select);
         if self.options.app_layout {
-            files = files.columns(&self.layout, Files::Layout);
+            files = files.columns(&self.layout, Files::Layout).column_menu();
         }
         if self.options.single_sort {
             files = files.single_sort();
+        }
+        if self.options.quiet_header {
+            files = files.quiet_header();
         }
         if self.options.sections {
             let mut grouped = files.sections(Folder::sections, |_: &Folder, section: &u8| {
@@ -195,7 +217,12 @@ impl Component for Folder {
             }
             return grouped.accessible_name(Text::verbatim("Files")).id("files");
         }
-        files.accessible_name(Text::verbatim("Files")).id("files")
+        let files = files.accessible_name(Text::verbatim("Files")).id("files");
+        if self.options.beside {
+            let button = button(Files::Focus).accessible_name(Text::verbatim("Go to the files"));
+            return col([button, files]).into_element();
+        }
+        if self.options.starts { files.initial_focus() } else { files }
     }
 
     fn run(&mut self, command: Files, cx: &mut Cx<Folder>) {
@@ -208,6 +235,7 @@ impl Component for Folder {
             }
             Files::Layout(layout) => self.layout = layout,
             Files::Reveal(id) => cx.reveal("files", id),
+            Files::Focus => cx.focus("files"),
         }
     }
 }
@@ -345,6 +373,16 @@ fn shift_click_adds_a_column_as_the_next_key_and_flips_one_that_is_a_key() {
 fn a_table_of_one_sort_key_ignores_shift() {
     let mut app = showing(Options { single_sort: true, ..Options::default() });
     app.click_with(Role::ColumnHeader, "Size", Modifiers::SHIFT);
+    assert_eq!(sent(), [Files::Sort(Sorts::by(Order::Size))]);
+}
+
+#[test]
+fn a_quiet_header_has_room_around_its_small_title_and_sorts_as_any_does() {
+    let mut app = showing(Options { quiet_header: true, ..Options::default() });
+    let title = app.find(Role::ColumnHeader, "Size").place().expect("it shows")[3];
+    let row = app.find(Role::Row, "a.txt").place().expect("it shows")[3];
+    assert!(title > row, "{title} over rows of {row}");
+    app.click(Role::ColumnHeader, "Size");
     assert_eq!(sent(), [Files::Sort(Sorts::by(Order::Size))]);
 }
 
@@ -584,4 +622,16 @@ fn a_table_zooms_out_to_its_sections() {
     app.press("Ctrl+-");
     app.expect_none(Role::RowHeader, "a.txt");
     app.expect(Role::Heading, "Group 1");
+}
+
+#[test]
+fn a_table_that_is_given_the_focus_has_it_in_its_rows_and_not_on_a_header() {
+    for starts in [true, false] {
+        let mut app = showing(Options { starts, ..Options::default() });
+        if !starts {
+            app.run(Files::Focus);
+        }
+        app.press("End");
+        assert!(app.find(Role::Row, "c.txt").is_selected(), "starts: {starts}");
+    }
 }

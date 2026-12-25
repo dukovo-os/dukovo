@@ -27,15 +27,16 @@ use notifications::{
     Action, Change, Client, Does, Group, Heard, KEPT, Notification, Request, Settings, Show,
     Switch, Told, Urgency,
 };
+use uninstall::bundle_of;
 
 use crate::apps::Apps;
+use crate::files::{room, work};
 use crate::log;
 use crate::menus::Icon;
 use crate::pictures::Portrait;
 use crate::preferences::banner_seconds;
 use crate::steady::Steady;
 use crate::text::english;
-use crate::uninstall::bundle_of;
 
 /// How many banners show at once, as the design has it.
 pub const BANNERS_MOST: usize = 3;
@@ -332,6 +333,8 @@ impl Notes {
             "Updates" | "updated" => "system-software-update",
             "Family" => "system-users",
             "Battery" => "battery",
+            work::APP => "folder-copy",
+            room::APP => "drive-harddisk-solidstate",
             _ if note.urgency == Urgency::Critical => "dialog-warning",
             _ => "dialog-information",
         }))
@@ -408,6 +411,12 @@ impl Notes {
         let action = action.or(note.open.as_deref());
         let mut plan = Plan { request: None, does: None, start: None, raise: None };
         let Some(action) = action else {
+            // One of work that was cut off, which has two answers.
+            let is_work = note.key.as_ref().is_some_and(|key| key.starts_with(work::KEY));
+            if note.group() == Group::System && is_work {
+                plan.does = Some(Does::ShowWork);
+                return Some(plan);
+            }
             plan.raise = Notes::window(note, windows);
             if plan.raise.is_none() {
                 plan.start = Notes::launcher(note, apps).map(str::to_owned);

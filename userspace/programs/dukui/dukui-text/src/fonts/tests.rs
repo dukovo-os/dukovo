@@ -176,9 +176,10 @@ fn an_apps_font_is_never_a_fallback() {
     let fonts = Fonts::from_index(&Index::default(), Path::new("/nowhere"));
     assert_eq!(fonts.add(Arc::from(NOTO_SANS)), ["Noto Sans"]);
     assert_eq!(fonts.add(Arc::from(NOTO_SANS_ARABIC)), ["Noto Sans Arabic"]);
-    let stack = fonts.prepare("Hello مرحبا", &TextStyle::body(), None);
+    let stack = fonts.prepare("Hello مرحبا", &TextStyle::body(), &Options::default());
     assert_eq!(stack.families, [Arc::from("Noto Sans")]);
-    let stack = fonts.prepare("مرحبا", &TextStyle::body().font("Noto Sans Arabic"), None);
+    let stack =
+        fonts.prepare("مرحبا", &TextStyle::body().font("Noto Sans Arabic"), &Options::default());
     assert_eq!(stack.families, [Arc::from("Noto Sans Arabic")]);
 }
 
@@ -193,11 +194,12 @@ fn bytes_that_hold_no_font_add_nothing() {
 #[test]
 fn a_missing_family_gives_way_to_the_ui_family() {
     let fonts = Fonts::for_tests();
-    let stack = fonts.prepare("Hello", &TextStyle::body().font("No Such Family"), None);
+    let stack =
+        fonts.prepare("Hello", &TextStyle::body().font("No Such Family"), &Options::default());
     assert_eq!(stack.families, [Arc::from("Noto Sans")]);
-    let stack = fonts.prepare("Hello", &TextStyle::mono(), None);
+    let stack = fonts.prepare("Hello", &TextStyle::mono(), &Options::default());
     assert_eq!(stack.families, [Arc::from("JetBrains Mono")]);
-    let stack = fonts.prepare("Hello مرحبا", &TextStyle::mono(), None);
+    let stack = fonts.prepare("Hello مرحبا", &TextStyle::mono(), &Options::default());
     assert_eq!(stack.families, [Arc::from("JetBrains Mono"), Arc::from("Noto Sans Arabic")]);
 }
 
@@ -210,7 +212,7 @@ fn a_face_whose_file_does_not_read_gives_way_to_the_next_best() {
     let mut bold = face("Noto Sans", Style::Normal, 700, 5, &[b"Latn"]);
     bold.file = PathBuf::from("NotoSans.ttf");
     let fonts = Fonts::from_index(&Index::new(vec![regular, bold]), &folder.0);
-    let stack = fonts.prepare("Hello", &TextStyle::body(), None);
+    let stack = fonts.prepare("Hello", &TextStyle::body(), &Options::default());
     assert_eq!(stack.families, [Arc::from("Noto Sans")]);
     let laid = Shaper::new(fonts.clone()).layout(
         "Hello",
@@ -236,7 +238,7 @@ fn fonts_folder(name: &str, index: Option<&[u8]>) -> Folder {
 }
 
 fn families(fonts: &Fonts) -> Vec<Arc<str>> {
-    fonts.prepare("Hello", &TextStyle::body(), None).families
+    fonts.prepare("Hello", &TextStyle::body(), &Options::default()).families
 }
 
 #[test]

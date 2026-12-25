@@ -231,6 +231,12 @@ pub(crate) enum Opened {
         #[serde(default, skip_serializing_if = "By::is_person")]
         by: By,
     },
+    /// This link, which this one sent.
+    Link {
+        link: Url,
+        #[serde(default, skip_serializing_if = "By::is_person")]
+        by: By,
+    },
     /// What the app's last run left of a window, as the file of its windows
     /// has it, with the window it belongs to.
     Again {

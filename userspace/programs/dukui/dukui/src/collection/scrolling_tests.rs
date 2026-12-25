@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use dukui_platform::{PointerKind, ScrollPhase};
+use dukui_platform::PointerKind;
 
 use super::list;
 use crate::access::Role;
@@ -138,13 +138,7 @@ fn a_flick_to_the_top_over_rows_shorter_than_they_were_taken_for_rests_at_the_fi
     app.resize(400, 300);
     let at = app.middle_of(Role::List, "Messages");
     app.pointer(PointerKind::Move, at, Modifiers::NONE);
-    // Fast enough to reach the first also where a busy machine draws the
-    // events out, as the time it takes counts.
-    let phases = [ScrollPhase::Begin, ScrollPhase::Update, ScrollPhase::Update, ScrollPhase::End];
-    for (phase, y) in phases.into_iter().zip([-180.0, -180.0, -180.0, 0.0]) {
-        app.pointer(PointerKind::Scroll { x: 0.0, y, precise: true, phase }, at, Modifiers::NONE);
-        app.advance(Duration::from_millis(10));
-    }
+    app.flick(at, &[-90.0, -90.0, -90.0]);
     let mut first = None;
     for frame in 0..300 {
         app.advance(Duration::from_millis(16));
@@ -180,4 +174,28 @@ fn a_new_message_shows_at_the_end_while_the_list_is_there() {
     assert_eq!(top(&mut app, 1_201), last);
     app.run(Chat::NewForOld);
     assert_eq!(top(&mut app, 1_202), last + 20 - 60);
+}
+
+#[test]
+fn rows_measured_at_two_widths_are_laid_out_for_the_places_that_sums_give_them() {
+    // The rows are taller than they were taken for, so a scroll bar comes
+    // and they are measured again beside it. A row's place is a sum of
+    // heights, so it is not to the last bit as tall as the row was measured:
+    // to measure it a third time for that is a bug, which panics here.
+    let height = |number| 50.0 + f64::from(number % 7) / 7.0;
+    let messages = Messages { first: 1_000, end: 1_009, anchor: Edge::Top, height };
+    let mut app = TestApp::showing(messages);
+    app.resize(400, 300);
+    app.expect(Role::ListItem, &name(1_005));
+}
+
+#[test]
+fn a_list_anchored_at_its_first_row_shows_what_comes_before_it_while_it_is_there() {
+    let mut app = showing(Edge::Top);
+    app.run(Chat::Older(500));
+    assert_eq!(top(&mut app, 500), 0);
+    app.scroll(Role::List, "Messages", Vector::new(0.0, 15.0));
+    let before = top(&mut app, 502);
+    app.run(Chat::Older(1));
+    assert_eq!(top(&mut app, 502), before, "the person is no longer at the first row");
 }

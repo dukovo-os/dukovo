@@ -60,6 +60,7 @@ use dukui_platform::{
 };
 
 use super::palette::layer;
+use super::title_bar::TITLE;
 use super::windows::nanos;
 use super::{Common, Drawn, WindowHost};
 use crate::access;
@@ -81,8 +82,9 @@ use crate::widget::{
 use crate::window_tree::{Damaged, Declared, NodeRef, WindowTree, popover_surface};
 
 /// The index of the first surface layer among the root stack's children:
-/// after the app's view and the dock's slot (`layer::framed`).
-pub(super) const FIRST: usize = 3;
+/// after the app's view, the dock, the notice and the title bar's content
+/// (`layer::framed`).
+pub(super) const FIRST: usize = super::title_bar::TITLE + 1;
 
 /// How long after its first frame a window that comes up in front has been
 /// given the keyboard.
@@ -205,6 +207,12 @@ impl Layer {
         matches!(self.kind, SurfaceKind::Dialog { modal: true })
     }
 
+    /// Whether it is a popover that leaves the keyboard where it is, whose
+    /// controls Tab reaches as part of what it is about.
+    fn is_beside(&self) -> bool {
+        !self.takes_input() && self.takes_pointer() && is_panel(&self.content)
+    }
+
     /// Whether it is a menu.
     fn is_menu(&self) -> bool {
         self.content.kind.name() == menu::MENU
@@ -238,6 +246,7 @@ impl Layer {
     /// for it, as it closes a layer whose widget has gone.
     fn follow(&mut self, root: InstanceId, tree: &WindowTree, view: &Node) {
         let Some(owner) = tree.path_in(view, &self.owner) else { return };
+        let direction = tree.direction_at(&self.owner);
         self.owner = owner;
         let (holders, Some(widget)) = Holders::along(root, view, &self.owner) else { return };
         self.holders = holders;
@@ -248,7 +257,7 @@ impl Layer {
         } else if is_panel(&self.content)
             && let Some(popover) = &widget.modifiers.popover
         {
-            let Surface { content, version, kind } = popover_surface(popover);
+            let Surface { content, version, kind } = popover_surface(popover, direction);
             if version != self.version {
                 (self.content, self.version, self.kind) = (content, version, kind);
             }
@@ -256,19 +265,22 @@ impl Layer {
     }
 
     /// Its layer's element, at the window's `text_size` points to a
-    /// logical pixel, laid out in a room no larger than `screen`.
-    fn node(&self, text_size: f64, screen: Option<Points>) -> Rc<Node> {
+    /// logical pixel, laid out in a room no larger than `screen`, and a
+    /// dialog in one no larger than `beside`, the room its window has beside
+    /// the taskbar, if it is known.
+    fn node(&self, text_size: f64, screen: Option<Points>, beside: Option<Points>) -> Rc<Node> {
         let place = match self.kind {
             SurfaceKind::Popup { .. } => self.place,
             SurfaceKind::Dialog { .. } => Some(Point::default()),
         };
         let logical = |points: u32| f64::from(points) / text_size;
+        let dialog = matches!(self.kind, SurfaceKind::Dialog { .. });
         let kind = LayerKind {
             place,
             size: self.size.map(|size| Size::new(logical(size.width), logical(size.height))),
             measured: Rc::clone(&self.measured),
-            dialog: matches!(self.kind, SurfaceKind::Dialog { .. }),
-            screen,
+            dialog,
+            screen: beside.filter(|_| dialog).or(screen),
             holders: self.holders.clone(),
         };
         let children = vec![Element::<()>::from_rc(Rc::clone(&self.content))];
@@ -305,6 +317,9 @@ pub(super) struct Surfaces {
     /// A modal dialog opened, which what was under way behind it is still
     /// to be ended for (`behind_dialog`).
     modal_opened: bool,
+    /// The room the window had beside the taskbar as the stack last showed,
+    /// which its dialogs were laid out in.
+    beside: Option<Points>,
     /// The window's frame timing, which its popups are drawn by.
     timing: Option<FrameTiming>,
     /// The standard command a menu item chose, which runs once the menus
@@ -517,25 +532,31 @@ impl WindowHost {
         fresh: bool,
     ) -> Rc<Node> {
         let text_size = self.tree.env().text_size;
-        let screen = app.platform.screen();
+        let (screen, beside) = (app.platform.screen(), self.sizes.room);
+        self.surfaces.beside = beside;
         let count = self.surfaces.layers.len();
         // A window of the app's past has no other notice, for nothing goes on
         // in it.
         let past = app.past_in(self.root).map(|past| past.bar());
         let on_top = past.is_some();
         let notice = past.or_else(|| self.notice_node());
-        let framed = layer::framed(shown, self.dock_node(), notice, on_top, count > 0);
+        let bar = self.shared_bar();
+        let framed = layer::framed(shown, self.dock_node(), notice, bar, on_top);
         let mut view = self.fill_all(app, &framed, &mut Vec::new(), fresh);
+        if let Some(title) = self.title_node(&view) {
+            let title = self.fill_all(app, &title, &mut vec![TITLE], fresh);
+            layer::put(&mut view, TITLE, title);
+        }
         for index in 0..count {
             let node = match self.surfaces.get_mut(index) {
                 Some(layer) => {
                     layer.follow(self.root, &self.tree, &view);
-                    layer.node(text_size, screen)
+                    layer.node(text_size, screen, beside)
                 }
                 None => Element::<()>::empty().node,
             };
             let filled = self.fill_all(app, &node, &mut vec![FIRST + index], fresh);
-            Rc::make_mut(&mut view).children.push(filled);
+            layer::put(&mut view, FIRST + index, filled);
         }
         view
     }
@@ -813,7 +834,7 @@ impl WindowHost {
                 self.surfaces.modal_opened |= layer.modal();
                 self.tree.focus_dialog(&[FIRST + index]);
             } else {
-                self.tree.focus_within(&[FIRST + index]);
+                self.tree.focus_popup(&[FIRST + index]);
                 // A menu that a key opened shows where the next key goes on
                 // from.
                 if self.keys.used {
@@ -839,11 +860,13 @@ impl WindowHost {
         }
     }
 
-    /// Gives the focus to the widget at `path`; one behind a modal dialog
-    /// has it once the dialog, or what else took the focus from there,
-    /// closes.
+    /// Gives the focus to the widget at `path`, and not back to where a
+    /// surface that just closed took it from: a menu whose command asked
+    /// for this. One behind a modal dialog has it once the dialog, or what
+    /// else took the focus from there, closes.
     pub(super) fn ask_focus(&mut self, path: Vec<usize>) {
         if !self.surfaces.blocked(&path) {
+            self.focus_back = None;
             self.tree.set_focus(Some(path));
             return;
         }
@@ -907,6 +930,9 @@ impl WindowHost {
     fn restack<P: Platform>(&mut self, app: &mut Common<P>) {
         let first = (!self.surfaces.layers.is_empty()).then_some(FIRST);
         self.tree.set_surfaces_from(first, self.surfaces.modal().map(|modal| FIRST + modal));
+        let beside = self.surfaces.open().filter(|(_, layer)| layer.is_beside());
+        self.tree
+            .set_beside(beside.map(|(index, layer)| (FIRST + index, layer.owner_serial)).collect());
         self.show_stack(app);
     }
 
@@ -1095,6 +1121,15 @@ impl WindowHost {
         }
     }
 
+    /// Lays the window's open dialogs out again if it has another room
+    /// beside the taskbar than they were laid out in. The window server says
+    /// the room before each size.
+    pub(super) fn keep_dialogs_within_room<P: Platform>(&mut self, app: &mut Common<P>) {
+        if self.surfaces.asks() && self.surfaces.beside != self.sizes.room {
+            self.show_stack(app);
+        }
+    }
+
     /// The window server has the surface `window` be `size`, or leaves its
     /// size to the app.
     fn surface_configured<P: Platform>(
@@ -1229,12 +1264,26 @@ impl WindowHost {
     /// Whether a surface that takes input is open, which an Escape no
     /// widget takes closes.
     pub(super) fn escape_closes_surface(&self) -> bool {
-        self.surfaces.takes_input()
+        self.surfaces.takes_input() || self.focused_beside().is_some()
+    }
+
+    /// The place of the popover that leaves the keyboard alone and that Tab
+    /// took the focus into, which an Escape no widget takes closes.
+    fn focused_beside(&self) -> Option<usize> {
+        let layer = self.tree.focus()?.first()?.checked_sub(FIRST)?;
+        self.surfaces.get(layer).is_some_and(Layer::is_beside).then_some(layer)
     }
 
     /// The place of the last opened surface that takes input.
     fn last_taking_input(&self) -> Option<usize> {
         self.surfaces.open().rev().find(|(_, layer)| layer.takes_input()).map(|(index, _)| index)
+    }
+
+    /// Whether the last opened surface that takes input is a menu.
+    pub(super) fn a_menu_takes_input(&self) -> bool {
+        self.last_taking_input()
+            .and_then(|index| self.surfaces.get(index))
+            .is_some_and(Layer::is_menu)
     }
 
     /// Whether the focused widget is sent Escape before the last opened
@@ -1249,11 +1298,13 @@ impl WindowHost {
         in_layer || self.surfaces.get(index).is_some_and(Layer::keeps_focus)
     }
 
-    /// Escape over a surface that takes input dismisses the last opened.
-    /// Returns whether one was open: a dialog with no `on_cancel` takes
-    /// the Escape and stays.
+    /// Escape in a popover that leaves the keyboard alone dismisses it, and
+    /// over a surface that takes input the last opened. Returns whether one
+    /// was open: a dialog with no `on_cancel` takes the Escape and stays.
     pub(super) fn escape_surface<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
-        let Some(index) = self.last_taking_input() else { return false };
+        let Some(index) = self.focused_beside().or_else(|| self.last_taking_input()) else {
+            return false;
+        };
         self.dismiss(app, index);
         true
     }
@@ -1756,7 +1807,7 @@ fn points_of(size: Size, text_size: f64) -> Points {
 }
 
 /// `rect` in logical pixels as an area of points at `text_size`.
-fn area_of(rect: Rect, text_size: f64) -> Area {
+pub(super) fn area_of(rect: Rect, text_size: f64) -> Area {
     Area {
         x: rounded(rect.origin.x * text_size),
         y: rounded(rect.origin.y * text_size),
@@ -1828,7 +1879,8 @@ struct LayerKind {
     measured: Rc<Cell<Option<Size>>>,
     /// Whether it is a dialog's, which is measured within its window.
     dialog: bool,
-    /// The screen's size in points, which no surface is larger than,
+    /// The screen's size in points, or what a dialog has of it beside the
+    /// taskbar, which no surface is larger than,
     /// where the platform knows it.
     screen: Option<Points>,
     /// Whose view the widget that shows the surface is in.
@@ -1895,7 +1947,8 @@ impl AnyWidget for LayerWidget {
             // window's content keeps from its sides: text in it wraps
             // there, and a dialog's own width shrinks to fit. It is as
             // tall as its content asks, which windowd keeps on the
-            // screen; squeezed to the window, its parts would overlap.
+            // screen, and scrolls what is above its buttons only where the
+            // screen is lower.
             let margins = 2.0 * cx.space(Space::Margin);
             Size::new((window.width - margins).max(0.0), screen.height)
         } else {

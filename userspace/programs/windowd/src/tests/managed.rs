@@ -422,6 +422,7 @@ fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
     let went = reds(&mut world);
     assert!(went.len() > 3 && went.is_sorted_by(|one, other| one >= other), "{went:?}");
     world.shows_frame(&layout, (left, top), &plain);
+    world.pongs(&program);
     is_at_rest(&mut world);
 
     // With motion reduced, the next frame shows it whole.

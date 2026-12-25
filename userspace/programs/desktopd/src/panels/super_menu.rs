@@ -18,6 +18,7 @@ use dukui::shell::{Panel, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, icon};
 use notifications::{Change, Request, Switch};
+use uninstall::Facts;
 
 use super::lay::Over;
 use super::{
@@ -33,10 +34,9 @@ use crate::preferences::Pins;
 use crate::search::Results;
 use crate::search::Target;
 use crate::super_menu::{
-    Area, Group, Item, Key, MARGIN, Menu, Outcome, PLACES, Size as Sizes, Tile, View, size,
+    Area, Group, Item, Key, MARGIN, Menu, Outcome, PLACES, Place, Size as Sizes, Tile, View, size,
 };
 use crate::taskbar::put;
-use crate::uninstall::{self, Facts};
 
 /// How high the search field's strip is, and the one under the panel.
 const HEAD: f64 = 41.0;
@@ -47,6 +47,9 @@ const FOOT: f64 = 29.0;
 const NAME: f64 = 42.0;
 const LEAVE: f64 = 25.0;
 const BETWEEN: f64 = 6.0;
+
+/// What parts two kinds of places in the column.
+const GAP: f64 = 6.0;
 
 /// What the menu opens at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +219,36 @@ fn place(desk: &Desk, screen: ScreenId, size: Sizes) -> PanelPlace {
     lay::place(desk, screen, Over::Orb, size, MARGIN)
 }
 
+/// The icon of `place` in a narrow menu.
+fn place_icon(desk: &Desk, place: &Place) -> Element<SuperCommand> {
+    let named = match place {
+        Place::Folder { path, .. } => desk.home_folders().icon(path),
+        Place::Computer => "computer",
+        Place::Run => "utilities-terminal",
+        Place::Settings | Place::Help => {
+            return super::app_icon(desk, place.launcher(), Side::Bar, 22.0);
+        }
+    };
+    icon::decorative(named).width(Length::Fixed(22.0)).height(Length::Fixed(22.0))
+}
+
+/// The menu of `entries`, made when it opens: every row has one, and most are
+/// never opened. Its lines come back as [`SuperCommand::Act`].
+fn menu_of(
+    entries: impl Fn(&Desk) -> Vec<Entry> + 'static,
+) -> impl Fn(&SuperMenu) -> dukui::menu::Menu<SuperCommand> + 'static {
+    move |menu| {
+        let desk = menu.desk.get();
+        lines::menu(&desk, entries(&desk), SuperCommand::Act)
+    }
+}
+
+/// The menu of the app `app`.
+fn app_menu(app: &str) -> impl Fn(&SuperMenu) -> dukui::menu::Menu<SuperCommand> + 'static + use<> {
+    let app = app.to_owned();
+    menu_of(move |desk| menus::app(&app, desk.apps(), desk.settings(), desk.rules()))
+}
+
 /// The lines of `entries` one after the other, without those in submenus.
 fn flat(entries: Vec<Entry>) -> Vec<Line> {
     let lines = entries.into_iter().filter_map(|entry| match entry {
@@ -327,7 +360,7 @@ impl SuperMenu {
                 let name = model.person.as_ref().map_or("", |person| &person.name);
                 t!("account", name = Text::data(name))
             }
-            Item::Place(place) => place.name(),
+            Item::Place(place) => place.name(&self.desk.get().home_folders()),
             Item::Lock => t!("lock"),
             Item::Power => model.power.map_or(Text::data(""), crate::session::Ask::name),
             Item::PowerMenu => t!("power-menu"),
@@ -363,11 +396,6 @@ impl SuperMenu {
             .item(chosen, place)
     }
 
-    /// The menu of `entries`, whose lines come back as [`SuperCommand::Act`].
-    fn menu_of(&self, entries: Vec<Entry>) -> dukui::menu::Menu<SuperCommand> {
-        lines::menu(&self.desk.get(), entries, SuperCommand::Act)
-    }
-
     /// The person's picture and name, which open the account's menu, unless
     /// they are hidden.
     fn name(&self) -> Option<Element<SuperCommand>> {
@@ -392,49 +420,62 @@ impl SuperMenu {
             .opens(false)
             .holds([inside.spacing(0.0).align(Align::Center)])
             .height(Length::Fixed(NAME))
-            .context_menu(self.menu_of(menus::account()))
+            .context_menu(menu_of(|_| menus::account()))
             .id(Item::Name);
         Some(if narrow { plate } else { plate.width(Length::Fill) })
     }
 
-    /// The places: words under the name, or in a narrow menu icons beside
-    /// it.
-    fn places(&self) -> Vec<Element<SuperCommand>> {
-        let desk = self.desk.get();
+    /// The places: words under the name, with a gap between two kinds, or
+    /// in a narrow menu icons beside it. They scroll when they do not fit.
+    fn places(&self) -> Element<SuperCommand> {
+        let narrow = self.menu.size().narrow;
         let places = &self.menu.model().places;
-        let shown = places.iter().enumerate().map(|(at, &place)| {
-            let item = Item::Place(place);
-            let name = place.name();
-            let plate = self.opener(Face::Place, &item, name.clone(), (at + 1, places.len()));
-            let menu =
-                self.menu_of(menus::place(place, desk.apps(), desk.settings(), desk.rules()));
-            let element = if self.menu.size().narrow {
-                let icon = match place.launcher() {
-                    Some(app) => super::app_icon(&desk, Some(app), Side::Bar, 22.0),
-                    None => icon::decorative("utilities-terminal")
-                        .width(Length::Fixed(22.0))
-                        .height(Length::Fixed(22.0)),
-                };
-                plate.holds([icon]).width(Length::Fixed(34.0)).tooltip(name)
-            } else {
-                let line = words(name).halo().into_element().width(Length::Fill);
-                let inside = row![beside(10.0), line, beside(6.0)].spacing(0.0);
-                plate.holds([inside.align(Align::Center)]).width(Length::Fill)
-            };
-            // The order of a fixed list is not the person's to change.
-            let element = if desk.settings().is_fixed("super_menu.places") {
-                element
-            } else {
-                let dragged = DraggedPlace { place: place.word().to_owned() };
-                let element = element.drag(move |_: &SuperMenu| DragData::own(dragged.clone()));
-                element.drop(&[DataKind::own::<DraggedPlace>()], move |data: DropData| {
-                    let moved = data.own::<DraggedPlace>().map(|moved| moved.place);
-                    SuperCommand::Place(moved, place.word().to_owned())
-                })
-            };
-            element.height(Length::Fixed(29.0)).context_menu(menu).id(item)
-        });
-        shown.collect()
+        let folders = self.desk.get().home_folders();
+        let mut shown = Vec::new();
+        for (at, place) in places.iter().enumerate() {
+            let before = at.checked_sub(1).map(|before| &places[before]);
+            if !narrow && before.is_some_and(|before| !before.is_akin(place)) {
+                shown.push(spacer().height(Length::Fixed(GAP)));
+            }
+            shown.push(self.place(place, place.name(&folders), (at + 1, places.len())));
+        }
+        if narrow {
+            let row = dukui::row(shown).spacing(4.0).align(Align::Center);
+            return scroll(row).horizontal().into_element();
+        }
+        let column = dukui::col(shown).spacing(0.0).width(Length::Fill);
+        scroll(column).into_element().width(Length::Fill).height(Length::Fill)
+    }
+
+    /// The place `place`, called `name`, the so many of so many that `at`
+    /// says.
+    fn place(&self, place: &Place, name: Text, at: (usize, usize)) -> Element<SuperCommand> {
+        let desk = self.desk.get();
+        let item = Item::Place(place.clone());
+        let plate = self.opener(Face::Place, &item, name.clone(), at);
+        let element = if self.menu.size().narrow {
+            plate.holds([place_icon(&desk, place)]).width(Length::Fixed(34.0)).tooltip(name)
+        } else {
+            let line = words(name).halo().into_element().width(Length::Fill);
+            let inside = row![beside(10.0), line, beside(6.0)].spacing(0.0);
+            plate.holds([inside.align(Align::Center)]).width(Length::Fill)
+        };
+        // The order of a fixed list is not the person's to change.
+        let element = if desk.settings().is_fixed("super_menu.places") {
+            element
+        } else {
+            let dragged = DraggedPlace { place: place.word().to_owned() };
+            let onto = dragged.place.clone();
+            let element = element.drag(move |_: &SuperMenu| DragData::own(dragged.clone()));
+            element.drop(&[DataKind::own::<DraggedPlace>()], move |data: DropData| {
+                let moved = data.own::<DraggedPlace>().map(|moved| moved.place);
+                SuperCommand::Place(moved, onto.clone())
+            })
+        };
+        let place = place.clone();
+        let menu =
+            menu_of(move |desk| menus::place(&place, desk.apps(), desk.settings(), desk.rules()));
+        element.height(Length::Fixed(29.0)).context_menu(menu).id(item)
     }
 
     /// Lock and the power button with its arrow.
@@ -457,7 +498,7 @@ impl SuperMenu {
             let inside = row![beside(10.0), words(ask.name()), beside(10.0)];
             let power = button(Item::Power, inside.spacing(0.0).align(Align::Center), None);
             let more = button(Item::PowerMenu, arrow(Way::On, Token::Text), Some(24.0))
-                .context_menu(self.menu_of(menus::power(self.desk.get().update_waits())));
+                .context_menu(menu_of(|desk| menus::power(desk.update_waits())));
             row![power, more].spacing(0.0)
         });
         row![button(Item::Lock, lock, Some(28.0)), power].spacing(8.0).align(Align::Center)
@@ -492,13 +533,12 @@ impl SuperMenu {
         .align(Align::Center)
         .width(Length::Fill)
         .height(Length::Fill);
-        let desk = self.desk.get();
         let all_apps = match self.menu.view() {
             View::Home => self.menu.model().list_only,
             View::All => true,
             View::Search | View::Details(_) => false,
         };
-        let empty = self.menu_of(menus::empty_part(desk.settings(), desk.rules(), all_apps));
+        let empty = menu_of(move |desk| menus::empty_part(desk.settings(), desk.rules(), all_apps));
         let panel =
             panel.width(Length::Fill).height(Length::Fill).context_menu(empty).id(Part::Empty);
         let sheet = col![
@@ -528,6 +568,7 @@ impl SuperMenu {
                 let typed = self.menu.query().to_owned();
                 cx.send(&desk, DeskCommand::Open { app, task, folder: None, how, typed });
             }
+            Outcome::Files(opens) => acts::act(opens.into(), self.screen, &desk, cx),
             Outcome::Show(window) => {
                 cx.send(&desk, DeskCommand::Show(window));
             }
@@ -729,12 +770,10 @@ impl Component for SuperMenu {
         let frame = self.desk.get().on_frame();
         let size = self.menu.size();
         let inside = if size.narrow {
-            let top = row![self.name(), spacer().width(Length::Fill)]
-                .spacing(0.0)
-                .height(Length::Fixed(NAME));
-            let top = dukui::row([top.width(Length::Fill)].into_iter().chain(self.places()))
-                .spacing(4.0)
-                .align(Align::Center);
+            // The places stand at the end, in what the name leaves.
+            let places = col![self.places().height(Length::Fixed(NAME))];
+            let places = places.align(Align::End).width(Length::Fill);
+            let top = row![self.name(), places].spacing(0.0).align(Align::Center);
             col![top.scheme(frame), self.sheet(), self.leave().scheme(frame)].spacing(BETWEEN)
         } else {
             let name = self.name();
@@ -747,8 +786,8 @@ impl Component for SuperMenu {
                 gap,
                 name,
                 rule,
-                dukui::col(self.places()).spacing(0.0).width(Length::Fill),
-                spacer().height(Length::Fill),
+                self.places(),
+                spacer().height(Length::Fixed(GAP)),
                 row![spacer().width(Length::Fill), self.leave()].width(Length::Fill),
             ];
             let left = left.spacing(0.0).width(Length::Fixed(f64::from(PLACES) - EDGE));

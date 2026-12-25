@@ -44,13 +44,17 @@ const GAP: f64 = 1.0;
 const MARK: f64 = 20.0;
 const ACROSS: f64 = 6.0;
 
-/// The side of a row's icon and where it starts, within the room before
-/// the words.
+/// The side of a row's icon and where it starts, and the room before the
+/// words of every row in a list that has icons.
 const ICON: f64 = 16.0;
-const ICON_AT: f64 = 2.0;
+const ICON_AT: f64 = 8.0;
+const ICON_ROOM: f64 = 30.0;
 
 /// Room above and below a row's words.
 const DOWN: f64 = 3.0;
+
+/// The least room between a row's words and the key at its end.
+const KEY_GAP: f64 = 16.0;
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,13 +70,17 @@ pub(crate) struct Row {
     /// are, of which only `ROWS` show; none for a row that stands for no
     /// choice.
     pub(crate) place: Option<(usize, usize)>,
+    /// The name of the key that takes it, at its end.
+    pub(crate) key: Option<&'static str>,
 }
 
 /// The list: its name and what it says of how many it holds, for the
 /// screen reader, and the rows that show.
 pub(crate) fn list(name: Text, how_many: Text, rows: Vec<Row>, least: f64) -> Rc<Node> {
+    let before = if rows.iter().any(|row| row.icon.is_some()) { ICON_ROOM } else { MARK };
     let children = rows
         .into_iter()
+        .map(|row| RowKind { row, before })
         .map(|row| Element::<()>::new(Kind::Widget(Rc::new(row)), Vec::new(), false))
         .collect();
     Element::<()>::new(Kind::Widget(Rc::new(ListKind { name, how_many, least })), children, false)
@@ -151,26 +159,37 @@ impl AnyWidget for ListWidget {
     }
 }
 
-impl ElementKind for Row {
+/// What a row is in the list.
+#[derive(Clone, PartialEq)]
+pub(crate) struct RowKind {
+    pub(crate) row: Row,
+    /// The room before its words, the same in the whole list.
+    before: f64,
+}
+
+impl ElementKind for RowKind {
     fn name(&self) -> &'static str {
         "choice row"
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RowWidget { row: self.clone(), text: None })
+        let RowKind { row, before } = self.clone();
+        Box::new(RowWidget { row, before, text: None, key: None })
     }
 }
 
 struct RowWidget {
     row: Row,
+    before: f64,
     text: Option<Arc<Laid>>,
+    key: Option<Arc<Laid>>,
 }
 
 impl AnyWidget for RowWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
-        let Some(row) = element.downcast_ref::<Row>() else { return };
-        if row.words != self.row.words {
+        let Some(RowKind { row, before }) = element.downcast_ref::<RowKind>() else { return };
+        if row.words != self.row.words || row.key != self.row.key || *before != self.before {
             cx.relayout();
         } else if row.lit != self.row.lit
             || row.held != self.row.held
@@ -181,13 +200,23 @@ impl AnyWidget for RowWidget {
             cx.accessibility_changed();
         }
         self.row = row.clone();
+        self.before = *before;
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let available =
-            room.max.width.is_finite().then(|| (room.max.width - MARK - ACROSS).max(0.0));
-        let laid = cx.line(&self.row.words, &TextStyle::body(), available);
-        let size = Size::new(MARK + laid.size().width + ACROSS, laid.size().height + 2.0 * DOWN);
+        self.key = self.row.key.map(|key| cx.line(key, &TextStyle::caption(), None));
+        let key = self.key.as_ref().map_or(0.0, |key| KEY_GAP + key.size().width);
+        let available = room
+            .max
+            .width
+            .is_finite()
+            .then(|| (room.max.width - self.before - key - ACROSS).max(0.0));
+        // Isolated, so that a path keeps its slashes where they are in a
+        // region that reads the other way.
+        let words = format!("\u{2068}{}\u{2069}", self.row.words);
+        let laid = cx.line(&words, &TextStyle::body(), available);
+        let across = self.before + laid.size().width + key + ACROSS;
+        let size = Size::new(across, laid.size().height + 2.0 * DOWN);
         self.text = Some(laid);
         room.fit(size)
     }
@@ -220,9 +249,15 @@ impl AnyWidget for RowWidget {
             paint_icon(cx, painter, icon, at_start(bounds, cx.direction(), ICON_AT, ICON));
         }
         let Some(laid) = &self.text else { return };
-        let x = from_start(bounds, cx.direction(), MARK, laid.size().width);
+        let x = from_start(bounds, cx.direction(), self.before, laid.size().width);
         let top = bounds.top() + DOWN;
         laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        let Some(key) = &self.key else { return };
+        let ink = if ink == Token::Text { Token::Muted } else { ink };
+        let across = bounds.width() - ACROSS - key.size().width;
+        let x = from_start(bounds, cx.direction(), across, key.size().width);
+        let top = bounds.top() + ((bounds.height() - key.size().height) / 2.0).round();
+        key.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
     }
 
     fn focus(&self) -> Focus {

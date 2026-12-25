@@ -6,11 +6,13 @@
 //! nothing offers none, and its Undo never undoes another step.
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use crate::access::Role;
+use crate::layout::Length;
 use crate::test_gate::Gate;
 use crate::testing::TestApp;
-use crate::{Attributes, Commands, Component, Cx, Element, Text, button, col};
+use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text};
 
 thread_local! {
     /// The commands that ran, in order.
@@ -34,6 +36,8 @@ enum Step {
     /// Offers the Undo of what its task's result, `Shredded`, records.
     Shred,
     Shredded,
+    /// Tells of the move, for eight seconds, with a button of its own.
+    Tell,
     Back,
 }
 
@@ -45,6 +49,7 @@ impl Commands for Step {
             Step::Again => "step.again",
             Step::Shred => "step.shred",
             Step::Shredded => "step.shredded",
+            Step::Tell => "step.tell",
             Step::Back => "step.back",
         }
     }
@@ -60,18 +65,26 @@ impl Commands for Step {
             Step::Again => "Again",
             Step::Shred => "Shred",
             Step::Shredded => "Shredded",
+            Step::Tell => "Tell",
             Step::Back => "Back",
         }))
     }
 }
 
-struct Steps;
+/// A window whose notes are at its foot, or over the foot of its buttons,
+/// clear of the line under them.
+struct Steps {
+    held: bool,
+}
 
 impl Component for Steps {
     type Command = Step;
 
     fn view(&self) -> Element<Step> {
-        col![button(Step::Trash), button(Step::Move), button(Step::Again), button(Step::Shred),]
+        let steps = [Step::Trash, Step::Move, Step::Again, Step::Shred, Step::Tell].map(button);
+        let steps = col(steps).width(Length::Fill).height(Length::Fill);
+        let steps = if self.held { steps.holds_notes() } else { steps };
+        col![steps, text(Text::verbatim("Four notes"))].spacing(0.0).into_element()
     }
 
     fn run(&mut self, command: Step, cx: &mut Cx<Steps>) {
@@ -92,15 +105,50 @@ impl Component for Steps {
                 cx.offer_undo(Text::verbatim("Shredded"));
             }
             Step::Shredded => cx.undo(Step::Back),
+            Step::Tell => {
+                let note = cx.show_note(Text::verbatim("Moved"));
+                note.stays(Duration::from_secs(8)).command(Step::Back);
+            }
             Step::Back => {}
         }
     }
 }
 
-fn app() -> TestApp {
+fn showing(held: bool) -> TestApp {
     RAN.with_borrow_mut(Vec::clear);
     GATE.take();
-    TestApp::showing(Steps)
+    TestApp::showing(Steps { held })
+}
+
+fn app() -> TestApp {
+    showing(false)
+}
+
+#[test]
+fn the_bar_is_over_the_foot_of_the_element_that_holds_the_notes() {
+    let mut app = showing(true);
+    app.resize(440, 260);
+    app.click(Role::Button, "Trash");
+    let place = |app: &mut TestApp, role, name: &str| app.find(role, name).place().unwrap();
+    let [left, top, width, height] = place(&mut app, Role::Status, "Moved to the trash");
+    let under = place(&mut app, Role::Label, "Four notes");
+    assert!((2 * left + width - 440).abs() <= 2, "{left} and {width} are in the middle");
+    assert!((under[1] - 8 - top - height).abs() <= 1, "{top} and {height} are clear of {under:?}");
+}
+
+#[test]
+fn a_note_stays_as_long_as_it_says_and_goes_when_it_is_closed() {
+    let mut app = showing(true);
+    app.click(Role::Button, "Move");
+    app.click(Role::Button, "Tell");
+    app.advance(Duration::from_secs(7));
+    assert!(app.note().is_some());
+    app.advance(Duration::from_secs(2));
+    assert_eq!(app.note(), None);
+    app.click(Role::Button, "Tell");
+    app.click(Role::Button, "Dismiss");
+    assert_eq!(app.note(), None);
+    assert_eq!(ran(), ["step.move", "step.tell", "step.tell"], "nothing is undone");
 }
 
 #[test]

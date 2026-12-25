@@ -268,6 +268,48 @@ fn enter_in_the_shortcuts_window_runs_nothing() {
     assert!(ran().is_empty());
 }
 
+/// A window whose one button opens the palette.
+struct Asks;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Find;
+
+impl Commands for Find {
+    fn id(&self) -> &'static str {
+        "asks.find"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Find a command"))
+    }
+}
+
+impl Component for Asks {
+    type Command = Find;
+
+    fn view(&self) -> Element<Find> {
+        button(Find).into_element()
+    }
+
+    fn run(&mut self, Find: Find, cx: &mut Cx<Asks>) {
+        cx.show_palette();
+    }
+}
+
+#[test]
+fn an_app_opens_the_palette_for_a_line_of_a_menu() {
+    let mut app = TestApp::showing(Asks);
+    app.click(Role::Button, "Find a command");
+    app.expect(Role::Dialog, "Command Palette");
+    assert_eq!(focused(&mut app).as_deref(), Some("Search commands"));
+    app.press("Escape");
+    assert_eq!(focused(&mut app).as_deref(), Some("Find a command"));
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Shelf {
     Drop,

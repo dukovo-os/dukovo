@@ -4,11 +4,12 @@
 //! Shadows and blur (section 35.5 of the DukUI design).
 //!
 //! A Gaussian is drawn as three box blurs of the sizes W3C Filter Effects
-//! gives, along rows and then along columns. Every pass is integer
-//! arithmetic over running sums, so the bytes are the same on every
-//! processor and for every tile cut (ADR 1029). Each pass rounds to 8 bits
-//! with an ordered dither keyed to the pixel's place in its layer, so a
-//! region cut at another place gets the same dither (section 36.3).
+//! gives, along rows and then along columns. Every pass takes the means of
+//! whole sums, several pixels at a time, and rounds them as whole numbers
+//! would be, so the bytes are the same on every processor and for every tile
+//! cut (ADR 1029). Each pass rounds to 8 bits with an ordered dither keyed
+//! to the pixel's place in its layer, so a region cut at another place gets
+//! the same dither (section 36.3).
 
 use std::vec;
 use std::vec::Vec;
@@ -37,8 +38,8 @@ const LEAST_SIGMA: f64 = 0.5;
 
 /// The widest box. A box wider than twice the largest layer sees only
 /// transparent pixels beyond the layer, so a wider one changes nothing but
-/// the size of its sums, which stay inside `u32` at this width.
-const WIDEST_BOX: u32 = 1 << 17;
+/// the size of its sums, which stay inside `i32` at this width.
+const WIDEST_BOX: f64 = 131_072.0;
 
 /// Blurs the alpha mask `coverage` (`width` bytes a row, `height` rows) in
 /// place by a Gaussian of deviation `sigma`. Pixels beyond the mask are
@@ -118,6 +119,15 @@ pub(crate) fn blur_pixels(
     sigma: f64,
     origin: (i32, i32),
 ) {
+    // The colors of black are zero and stay it, so only its opacity is
+    // blurred: a quarter of the work for the halo behind words.
+    let (black, _) = pixels.as_chunks_mut::<4>();
+    if black.iter().all(|[red, green, blue, _]| red | green | blue == 0) {
+        let mut opacity: Vec<u8> = black.iter().map(|pixel| pixel[3]).collect();
+        blur::<1>(&mut opacity, width, height, sigma, origin);
+        black.iter_mut().zip(opacity).for_each(|(pixel, opacity)| pixel[3] = opacity);
+        return;
+    }
     blur::<4>(pixels, width, height, sigma, origin);
 }
 
@@ -140,32 +150,83 @@ impl Grid {
 }
 
 /// One box blur: the window of `size` pixels from `left` before a pixel on.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Window {
-    size: u32,
+    size: usize,
     left: usize,
-    /// `2^64 / (128 * size)`, rounded up, so a division by `128 * size` is
-    /// a multiplication that gives the exact quotient for every `u32`.
-    reciprocal: u64,
 }
 
 impl Window {
-    fn new(size: u32, left: u32) -> Self {
-        Self { size, left: left as usize, reciprocal: u64::MAX / (128 * u64::from(size)) + 1 }
-    }
-
     /// The index of the window's last pixel, counted from the pixel itself.
     fn reach_right(&self) -> usize {
-        (self.size as usize) - 1 - self.left
+        self.size - 1 - self.left
+    }
+}
+
+/// The period of the dither along a row and along a column.
+const PERIOD: usize = 8;
+
+/// How many means are taken at once: a period of the dither in each of four
+/// channels, or four in one.
+const AT_ONCE: usize = 4 * PERIOD;
+
+/// So large that an `f32` near it holds whole numbers alone: what is added to
+/// it is rounded to the nearest, which its lowest bits then hold.
+const WHOLE: f32 = 12_582_912.0;
+
+/// What turns the sums of a window's pixels into means, each rounded to a
+/// whole number by the ordered dither: the floor of `sum / size
+/// + (2 * threshold + 1) / 128`.
+///
+/// It is taken as the whole number nearest to the same less a half, which a
+/// processor finds for several sums at once. The two are one as long as the
+/// quotient is farther from a whole number than its rounding errors reach.
+/// It is a multiple of `1 / (128 * size)`, so that half of that is added to
+/// keep it from every whole number, which is enough up to the largest
+/// deviation that is drawn.
+struct Means {
+    inverse: f32,
+    /// What is added at each row of the dither's period and each channel of
+    /// as many pixels as fill a row of it, from the first pixel on.
+    offsets: [[f32; AT_ONCE]; PERIOD],
+}
+
+impl Means {
+    /// The means of `window` over the pixels of `grid`, of `N` channels.
+    fn new<const N: usize>(window: &Window, grid: &Grid) -> Means {
+        #[expect(clippy::cast_precision_loss, reason = "a window's size is a small whole number")]
+        let size = window.size as f32;
+        let never_whole = 1.0 / (256.0 * size);
+        let offsets = std::array::from_fn(|y| {
+            let thresholds = grid.thresholds(y);
+            std::array::from_fn(|at| {
+                let threshold = f32::from(thresholds[(grid.column + at / N) % PERIOD]);
+                (2.0 * threshold + 1.0) / 128.0 - 0.5 + never_whole
+            })
+        });
+        Means { inverse: 1.0 / size, offsets }
     }
 
-    /// `sum / size` rounded to a whole number by the ordered dither `threshold`:
-    /// the floor of `sum / size + (2 * threshold + 1) / 128`.
-    fn mean(&self, sum: u32, threshold: u8) -> u8 {
-        let numerator = sum * 128 + (2 * u32::from(threshold) + 1) * self.size;
-        #[expect(clippy::cast_possible_truncation, reason = "the mean of bytes is a byte")]
-        let mean = ((u128::from(numerator) * u128::from(self.reciprocal)) >> 64) as u8;
-        mean
+    /// Writes the mean of each of `sums`, those of row `y`, into `out`.
+    fn write(&self, y: usize, sums: &[i32], out: &mut [u8]) {
+        let offsets = &self.offsets[y % PERIOD];
+        let mean = |sum: i32, offset: f32| {
+            #[expect(clippy::cast_precision_loss, reason = "a sum of bytes is a small number")]
+            let quotient = sum as f32 * self.inverse + offset;
+            #[expect(clippy::cast_possible_truncation, reason = "the mean of bytes is a byte")]
+            let mean = (quotient + WHOLE).to_bits() as u8;
+            mean
+        };
+        let (many, rest) = out.as_chunks_mut::<AT_ONCE>();
+        let (sums, rest_of_sums) = sums.as_chunks::<AT_ONCE>();
+        for (out, sums) in many.iter_mut().zip(sums) {
+            for ((out, &sum), &offset) in out.iter_mut().zip(sums).zip(offsets) {
+                *out = mean(sum, offset);
+            }
+        }
+        for ((out, &sum), &offset) in rest.iter_mut().zip(rest_of_sums).zip(offsets) {
+            *out = mean(sum, offset);
+        }
     }
 }
 
@@ -176,20 +237,19 @@ fn windows(sigma: f64) -> Vec<Window> {
     let scale = 3.0 * (2.0 * core::f64::consts::PI).sqrt() / 4.0;
     #[expect(clippy::cast_possible_truncation, reason = "clamped to WIDEST_BOX first")]
     #[expect(clippy::cast_sign_loss, reason = "sigma is at least LEAST_SIGMA")]
-    let size = (sigma * scale + 0.5).floor().min(f64::from(WIDEST_BOX)) as u32;
+    let size = (sigma * scale + 0.5).floor().min(WIDEST_BOX) as usize;
     if size <= 1 {
         return Vec::new();
     }
     if size % 2 == 1 {
-        let window = Window::new(size, (size - 1) / 2);
-        return vec![window; 3];
+        return vec![Window { size, left: (size - 1) / 2 }; 3];
     }
     // An even box has no center pixel: two of them lean left and right of
     // the pixel, and a box one wider than them is centered on it.
     vec![
-        Window::new(size, size / 2),
-        Window::new(size, size / 2 - 1),
-        Window::new(size + 1, size / 2),
+        Window { size, left: size / 2 },
+        Window { size, left: size / 2 - 1 },
+        Window { size: size + 1, left: size / 2 },
     ]
 }
 
@@ -203,6 +263,7 @@ fn blur<const N: usize>(data: &mut [u8], width: u16, height: u16, sigma: f64, or
     if windows.is_empty() {
         return;
     }
+    const { assert!(AT_ONCE.is_multiple_of(N * PERIOD), "the dither goes on from chunk to chunk") };
     let grid = Grid {
         width,
         height,
@@ -210,43 +271,59 @@ fn blur<const N: usize>(data: &mut [u8], width: u16, height: u16, sigma: f64, or
         row: origin.1.rem_euclid(8).unsigned_abs() as usize,
     };
     let mut scratch = vec![0u8; data.len()];
-    let mut sums = vec![0u32; width * N];
+    let mut sums = vec![0i32; width * N];
+    let mut running = Vec::new();
     // Each pass reads one buffer and writes the other. Six passes leave the
     // result in `data`, where it began.
     let (mut from, mut to) = (&mut *data, scratch.as_mut_slice());
-    for (along_columns, window) in
-        windows.iter().map(|w| (false, w)).chain(windows.iter().map(|w| (true, w)))
-    {
-        if along_columns {
-            blur_columns::<N>(from, to, &grid, window, &mut sums);
-        } else {
-            blur_rows::<N>(from, to, &grid, window);
-        }
+    let boxes: Vec<(Window, Means)> =
+        windows.into_iter().map(|window| (window, Means::new::<N>(&window, &grid))).collect();
+    for boxed in &boxes {
+        blur_rows::<N>(from, to, &grid, boxed, (&mut sums, &mut running));
+        core::mem::swap(&mut from, &mut to);
+    }
+    for boxed in &boxes {
+        blur_columns::<N>(from, to, &grid, boxed, &mut sums);
         core::mem::swap(&mut from, &mut to);
     }
 }
 
-/// Blurs each row of `source` into `out` by one box.
-fn blur_rows<const N: usize>(source: &[u8], out: &mut [u8], grid: &Grid, window: &Window) {
+/// Blurs each row of `source` into `out` by one box. A sum is what the pixels
+/// up to the window's end come to, less what those before it do.
+fn blur_rows<const N: usize>(
+    source: &[u8],
+    out: &mut [u8],
+    grid: &Grid,
+    (window, means): &(Window, Means),
+    (sums, running): (&mut [i32], &mut Vec<i32>),
+) {
     let row_len = grid.width * N;
+    running.resize(row_len + window.size * N, 0);
     let rows = source.chunks_exact(row_len).zip(out.chunks_exact_mut(row_len));
     for (y, (from, to)) in rows.enumerate() {
-        let thresholds = grid.thresholds(y);
-        let (from, to) = (from.as_chunks::<N>().0, to.as_chunks_mut::<N>().0);
-        let mut sum = [0u32; N];
-        for pixel in from.iter().take(window.reach_right() + 1) {
-            add(&mut sum, pixel);
+        // Most rows around words are empty, and stay it.
+        if from.iter().fold(0, |any, byte| any | byte) == 0 {
+            to.fill(0);
+            continue;
         }
-        for (x, out_pixel) in to.iter_mut().enumerate() {
-            let threshold = thresholds[(grid.column + x) % 8];
-            *out_pixel = sum.map(|total| window.mean(total, threshold));
-            if let Some(entering) = from.get(x + 1 + window.reach_right()) {
-                add(&mut sum, entering);
+        // The sums of the row's pixels up to each, with none before the row
+        // and all of them after it as far as the window reaches out of it.
+        let mut sum = [0i32; N];
+        let (before, up_to) = running.as_chunks_mut::<N>().0.split_at_mut(window.left + 1);
+        before.fill(sum);
+        let (up_to, after) = up_to.split_at_mut(grid.width);
+        for (up_to, pixel) in up_to.iter_mut().zip(from.as_chunks::<N>().0) {
+            for (total, &value) in sum.iter_mut().zip(pixel) {
+                *total += i32::from(value);
             }
-            if let Some(leaving) = x.checked_sub(window.left) {
-                remove(&mut sum, &from[leaving]);
-            }
+            *up_to = sum;
         }
+        after.fill(sum);
+        let ends = &running[window.size * N..];
+        for ((sum, end), before) in sums.iter_mut().zip(ends).zip(&*running) {
+            *sum = end - before;
+        }
+        means.write(y, sums, to);
     }
 }
 
@@ -256,8 +333,8 @@ fn blur_columns<const N: usize>(
     source: &[u8],
     out: &mut [u8],
     grid: &Grid,
-    window: &Window,
-    sums: &mut [u32],
+    (window, means): &(Window, Means),
+    sums: &mut [i32],
 ) {
     let row_len = grid.width * N;
     let row_of = |y: usize| &source[y * row_len..(y + 1) * row_len];
@@ -266,12 +343,7 @@ fn blur_columns<const N: usize>(
         add(sums, row_of(y));
     }
     for (y, to) in out.chunks_exact_mut(row_len).enumerate() {
-        let thresholds = grid.thresholds(y);
-        let columns = to.as_chunks_mut::<N>().0.iter_mut().zip(sums.as_chunks::<N>().0);
-        for (x, (out_pixel, sum)) in columns.enumerate() {
-            let threshold = thresholds[(grid.column + x) % 8];
-            *out_pixel = sum.map(|total| window.mean(total, threshold));
-        }
+        means.write(y, sums, to);
         let entering = y + 1 + window.reach_right();
         if entering < grid.height {
             add(sums, row_of(entering));
@@ -282,15 +354,15 @@ fn blur_columns<const N: usize>(
     }
 }
 
-fn add(sums: &mut [u32], bytes: &[u8]) {
+fn add(sums: &mut [i32], bytes: &[u8]) {
     for (total, &value) in sums.iter_mut().zip(bytes) {
-        *total += u32::from(value);
+        *total += i32::from(value);
     }
 }
 
-fn remove(sums: &mut [u32], bytes: &[u8]) {
+fn remove(sums: &mut [i32], bytes: &[u8]) {
     for (total, &value) in sums.iter_mut().zip(bytes) {
-        *total -= u32::from(value);
+        *total -= i32::from(value);
     }
 }
 
@@ -318,6 +390,59 @@ mod tests {
             }
         }
         mask
+    }
+
+    #[test]
+    fn a_mean_is_the_floor_that_whole_numbers_give() {
+        // The least windows, and the widest that a deviation gives which is
+        // drawn, whose quotients are the nearest to whole numbers.
+        let widest = windows(crate::scene::LARGEST_SIGMA)[2].size;
+        for size in [2, 3, 6, 7, 33, widest - 1, widest] {
+            let sums: Vec<i32> = (0..=i32::try_from(255 * size).unwrap()).collect();
+            let mut means = vec![0; sums.len()];
+            let grid = Grid { width: sums.len(), height: 8, column: 3, row: 0 };
+            let of_window = Means::new::<1>(&Window { size, left: 0 }, &grid);
+            for y in 0..8 {
+                of_window.write(y, &sums, &mut means);
+                for (x, (&sum, &mean)) in sums.iter().zip(&means).enumerate() {
+                    let threshold = usize::from(threshold(x + 3, y));
+                    let parts = usize::try_from(sum).unwrap() * 128 + (2 * threshold + 1) * size;
+                    assert_eq!(usize::from(mean), parts / (128 * size), "{sum} of {size}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_blur_is_three_boxes_along_rows_and_then_along_columns() {
+        let (width, height) = (45_usize, 23_usize);
+        let mut mask: Vec<u8> = (0..width * height).map(|at| (at * 73 % 256) as u8).collect();
+        mask[4 * width..9 * width].fill(0);
+        let mut wanted = mask.clone();
+        for along_columns in [false, true] {
+            for window in windows(3.0) {
+                let from = wanted.clone();
+                for (at, out) in wanted.iter_mut().enumerate() {
+                    let (x, y) = (at % width, at / width);
+                    let (place, length) = if along_columns { (y, height) } else { (x, width) };
+                    let covered = (place + window.size).saturating_sub(window.left);
+                    let sum: usize = (0..length)
+                        .filter(|&other| other + window.left >= place && other < covered)
+                        .map(
+                            |other| {
+                                if along_columns { other * width + x } else { y * width + other }
+                            },
+                        )
+                        .map(|other| usize::from(from[other]))
+                        .sum();
+                    let threshold = usize::from(threshold(x + 5, y + 6));
+                    let parts = sum * 128 + (2 * threshold + 1) * window.size;
+                    *out = (parts / (128 * window.size)) as u8;
+                }
+            }
+        }
+        blur_coverage(&mut mask, 45, 23, 3.0, (-3, 14));
+        assert!(mask == wanted);
     }
 
     #[test]
@@ -385,6 +510,20 @@ mod tests {
             }
             assert!(farthest <= reach, "sigma {sigma}: reached {farthest} of {reach}");
             assert!(farthest * 2 >= reach - 1, "sigma {sigma}: spread only {farthest}");
+        }
+    }
+
+    #[test]
+    fn black_is_blurred_by_its_opacity_as_every_color_is_by_its_channels() {
+        for sigma in [0.4, 1.5, 3.0, 4.2] {
+            let mut pixels = vec![0_u8; 48 * 40 * 4];
+            for (at, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                pixel[3] = if at % 7 < 3 && at / 48 % 9 < 5 { (at * 31 % 256) as u8 } else { 0 };
+            }
+            let mut by_channels = pixels.clone();
+            blur::<4>(&mut by_channels, 48, 40, sigma, (3, -5));
+            blur_pixels(&mut pixels, 48, 40, sigma, (3, -5));
+            assert!(pixels == by_channels, "sigma {sigma}");
         }
     }
 

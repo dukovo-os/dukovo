@@ -328,6 +328,9 @@ struct Told {
     /// The global a terminal says where Enter went through, if the
     /// window server offers it to the program.
     typed: Option<client::Global>,
+    /// The global that finds the window of a process, which the window
+    /// server offers to the person's own programs.
+    finds: Option<client::Global>,
     /// The global actionsd asks the person through, which the window
     /// server offers to none but the one it started.
     consent: Option<client::Global>,
@@ -1422,6 +1425,33 @@ impl Client {
         self.sent()
     }
 
+    /// Draws no part of the bar, or asks for one again (`share`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::region`].
+    pub fn share(&mut self, share: bool) -> Outcome {
+        let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
+        if share {
+            bar.share()?;
+        } else {
+            bar.keep_full()?;
+        }
+        self.sent()
+    }
+
+    /// Has the frame go on under the first `rows` rows below the bar,
+    /// from the window's next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::region`].
+    pub fn glass(&mut self, rows: u32) -> Outcome {
+        let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
+        bar.glass(rows)?;
+        self.sent()
+    }
+
     /// Gives the title bar back to the window server, which then asks
     /// for the window to be drawn under its full bar.
     ///
@@ -1825,6 +1855,41 @@ impl Client {
         self.sent()
     }
 
+    /// What finds the window of a process, bound anew.
+    fn finder(&self) -> Outcome<client::FindWindow> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.finds) else {
+            return Err("the window server offers no dukovo_find_window_v1".to_owned());
+        };
+        Ok(client::FindWindow::bind(&self.connection.backend(), &registry.id(), global)?)
+    }
+
+    /// Whether each of `processes` has a window to show, as the window
+    /// server answers in turn.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer the program
+    /// `dukovo_find_window_v1`, or the connection is gone.
+    pub fn have_windows(&mut self, processes: &[u64]) -> Outcome<Vec<client::Found>> {
+        let finder = self.finder()?;
+        for &process in processes {
+            finder.find(process)?;
+        }
+        self.sent()?;
+        Ok(finder.found())
+    }
+
+    /// Has the window server show the window of `process`, by the input
+    /// event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::have_windows`].
+    pub fn show_window_of(&mut self, process: u64, serial: u32) -> Outcome {
+        self.finder()?.show(process, serial)?;
+        self.sent()
+    }
+
     /// Everything the window server has told the program and no test
     /// has asked about, in the order it came, without waiting for more.
     pub fn take_heard(&mut self) -> Vec<Heard> {
@@ -1937,6 +2002,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
         match event {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "dukovo_typed_v1" => told.typed = Some((name, version)),
+                "dukovo_find_window_v1" => told.finds = Some((name, version)),
                 "dukovo_consent_v1" => told.consent = Some((name, version)),
                 "dukovo_shell_manager_v1" => told.desk = Some((name, version)),
                 "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),

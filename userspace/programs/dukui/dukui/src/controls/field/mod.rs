@@ -9,6 +9,7 @@
 //! translation of the window's events into intents. `frame` draws the
 //! sunken box and the notes under it.
 
+mod draft;
 mod editor;
 pub(crate) mod frame;
 mod input;
@@ -17,8 +18,8 @@ mod number;
 mod suggestions;
 mod token_field;
 
+pub(crate) use draft::{Draft, draft_field};
 pub use editor::{Editor, text_editor};
-pub(crate) use line::draft_field;
 pub use line::{Field, combo_field, password_field, search_field, text_area, text_field};
 pub use number::{NumberField, number_field, stepper};
 pub use suggestions::Suggestion;

@@ -24,9 +24,13 @@ use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
 use dukui_render::image::{Alpha, Image, ImageKind as PictureKind, Profile};
+use file_work::ask::{Answered, Asked};
+use file_work::lines;
+use file_work::plan::Plan;
 use font_index::{Face, Index, Style};
 use moxcms::ColorProfile;
 use radix_bpf::seccomp::AUDIT_ARCH_X86_64;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use slots::state::{Slot, State};
 use slots::trial::Trial;
@@ -269,6 +273,72 @@ fn put(target: &str, name: &str, bytes: &[u8]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus").join(target);
     std::fs::create_dir_all(&dir).expect("the corpus folder is made");
     std::fs::write(dir.join(name), bytes).expect("the seed is written");
+}
+
+/// Writes `text` for `file-work`, a line that says a `T`.
+fn line<T: DeserializeOwned>(name: &str, text: &str) {
+    let line = format!("{text}\n");
+    lines::read::<T>(&mut line.as_bytes()).expect("a line that is understood");
+    put("file-work", name, line.as_bytes());
+}
+
+/// The seeds of the file manager's targets.
+fn file_manager() {
+    line::<Asked>(
+        "copy",
+        r#"{"id": 1, "ask": {"do": {"do": "copy", "check": true, "items": [
+            {"path": "/home/dana/a.txt", "to": "/volumes/STICK/a.txt", "free": true}]}}}"#
+            .replace('\n', " ")
+            .as_str(),
+    );
+    line::<Asked>("undo", r#"{"id": 2, "ask": {"undo": {"act": 7}}}"#);
+    line::<Asked>("empty", r#"{"id": 3, "ask": {"empty": {"drive": "/volumes/STICK"}}}"#);
+    line::<Answered>("job", r#"{"id": 1, "answer": {"job": 12}}"#);
+    line::<Answered>("nothing-back", r#"{"id": 2, "answer": {"back": {}}}"#);
+    line::<Plan>(
+        "plan",
+        r#"{"version": 1, "do": {"point": "../b"}, "person": {"uid": 1000, "home": "/home/dana"}, "mark": 9}"#,
+    );
+    for (name, text) in [
+        (
+            "note",
+            "[Trash Info]\nPath=/home/dana/R%C3%A9sum%C3%A9%202.txt\nDeletionDate=2026-12-23T17:04:09\n",
+        ),
+        ("note-of-a-drive", "[Trash Info]\nPath=photos/a.jpg\nDeletionDate=yesterday\nKey=1\n"),
+        ("note-that-leads-out", "[Trash Info]\nPath=../../system/settings\n[Other]\nPath=b\n"),
+        ("name", "report (2).tar.gz"),
+        ("name-with-the-last-number", "report (4294967295).txt"),
+        ("name-of-a-device", "con.txt"),
+        ("name-windows-refuses", "a:b?. "),
+    ] {
+        put("file-work", name, text.as_bytes());
+    }
+
+    for (name, text) in [
+        (
+            "every-key",
+            r#"{"open_at": "/home/dana/work", "new_in": "window", "tab_row": true,
+                "view": {"default": "tiles", "same": true}, "folders_first": false, "hidden": true,
+                "endings": false, "check_boxes": "always", "folder_sizes": "never",
+                "pictures": "always", "units": 1024, "ask_trash": true,
+                "sidebar": {"join": false, "order": ["/home/dana/music"],
+                    "favorites": ["/volumes/a", {"path": "/shared/b", "name": "Ours"}],
+                    "hidden": ["/home/dana/videos"]},
+                "trash": {"days": 7}, "drives": {"everyone": ["1A2B-3C4D"]},
+                "search": {"files": false, "add": ["/shared/b"], "skip": ["/home/dana/old"],
+                    "kept": [{"name": "Bills", "looks_for": "bill", "in": "/home/dana",
+                        "names_alone": true}]},
+                "fixed": ["hidden", "trash.days", "search.files"]}"#,
+        ),
+        (
+            "mistakes",
+            r#"{"open_at": "work", "view": {"default": 1}, "units": 10, "trash": {"days": 0},
+                "sidebar": {"favorites": ["a", {"path": "/b", "name": "\u001b"}], "order": 1},
+                "search": {"kept": [{"name": ""}]}, "fixed": ["later"], "later": null}"#,
+        ),
+    ] {
+        put("files-json", name, text.as_bytes());
+    }
 }
 
 fn entry(path: &str, kind: Kind, mode: &str) -> Entry {
@@ -783,6 +853,8 @@ fn main() {
     ] {
         put("desktop-json", name, text.as_bytes());
     }
+
+    file_manager();
 
     for (name, text) in [
         (

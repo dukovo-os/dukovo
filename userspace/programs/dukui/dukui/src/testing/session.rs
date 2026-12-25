@@ -81,6 +81,18 @@ impl TestApp {
         self.tell(Event::Updated { version: version.to_owned() });
     }
 
+    /// Has the person go to another program, and come back to the window
+    /// that is in front, as [`SystemEvent::Returned`] tells the app.
+    ///
+    /// [`SystemEvent::Returned`]: crate::system::SystemEvent::Returned
+    pub fn go_and_come_back(&mut self) {
+        self.start();
+        let window = self.engine().window();
+        self.tell(Event::Focus { window, focused: true });
+        self.tell(Event::Focus { window, focused: false });
+        self.tell(Event::Focus { window, focused: true });
+    }
+
     /// Whether the app ended to start again, as it does for an update once
     /// every window closed. A test app is not started again:
     /// [`TestApp::restarted`] does that.

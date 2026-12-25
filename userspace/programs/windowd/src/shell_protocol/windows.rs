@@ -27,6 +27,7 @@
 //! person's input ([`Shell::person_asked`]). The rest is what the window's
 //! own menu does, by the same calls.
 
+mod icons;
 mod layouts;
 mod switched;
 
@@ -497,6 +498,7 @@ pub fn get(shell: &mut Shell, object: ObjectId) -> Result<Arc<dyn ObjectData<She
         return Err(Fault(manager::ALREADY, c"the desktop is told of the windows already"));
     }
     desktopd.windows = Told { object: Some(object), stale: true, ..Told::default() };
+    shell.windows.ask_icons_anew();
     Ok(Arc::new(OfAll))
 }
 
@@ -599,6 +601,12 @@ impl ObjectData<Shell> for OfAll {
         // The object of a desktopd that another took the place of asks for
         // nothing any more.
         if shell.desktopd.windows.object.as_ref() != Some(&sender) {
+            return None;
+        }
+        if let windows::SET_ICON | windows::NO_ICON = opcode {
+            if let Err(fault) = shell.take_icon(opcode, args) {
+                fault.post(handle, sender);
+            }
             return None;
         }
         match (opcode, &args[..]) {

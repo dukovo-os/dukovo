@@ -23,6 +23,7 @@ use crate::rows::Row;
 
 pub(crate) mod accessibility;
 mod added;
+mod atlas;
 mod clipboard;
 mod colors;
 mod date_time;
@@ -36,6 +37,7 @@ mod notifications;
 mod power;
 mod shortcuts;
 mod startup;
+mod storage;
 mod super_menu;
 mod taskbar;
 mod wallpaper;
@@ -46,6 +48,7 @@ pub const PAGES: &[Page] = &[
     notifications::PAGE,
     clipboard::PAGE,
     power::PAGE,
+    storage::PAGE,
     developers::PAGE,
     wallpaper::PAGE,
     colors::PAGE,
@@ -56,6 +59,7 @@ pub const PAGES: &[Page] = &[
     mouse::PAGE,
     keyboard::PAGE,
     shortcuts::PAGE,
+    atlas::PAGE,
     startup::PAGE,
     added::PAGE,
     date_time::PAGE,

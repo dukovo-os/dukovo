@@ -12,28 +12,30 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-use crate::element::{Element, IntoElement, Kind, MadeAt};
+use crate::element::{Element, IntoElement, MadeAt};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
-use crate::style::Outline;
 use crate::{Commands, Component, Keys, Text, Uses};
 
+use super::super::arranging::Look;
 use super::super::drag::Dragger;
-use super::super::list::ListKind;
+use super::super::list::Parts;
 use super::super::marks::{AidsSource, ScrollMark};
 use super::super::moves::Move;
+use super::super::selecting::Selecting;
 use super::super::selection::{Selection, SelectionChange};
 use super::super::source::{Activate, IntoItems, Items, ItemsMethod, Source};
 use super::super::visible::Visible;
 use super::children::{ChildrenMethod, IntoTreeChildren, TreeAnswer};
 use super::flatten::{Node, Shape};
 use super::row::tree_row;
-use super::source::{ChildrenFn, Describing, Handoff, Kept, TreeSource, asked_branch};
+use super::source::{ChildrenFn, Describing, EmptyWords, Handoff, Kept, TreeSource, asked_branch};
 
 /// A tree being described: `T` is the component whose methods it calls and
 /// `K` its items' keys.
 pub struct Tree<T: Component, K> {
-    source: TreeSource<T, T::Command, K>,
+    pub(super) source: TreeSource<T, T::Command, K>,
     scrolling: ScrollOptions,
+    pub(super) look: Look,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -70,12 +72,15 @@ where
         rooted(move |_: &T| Items::Shared(handoff.take().unwrap_or_default()))
     };
     let describing: Describing<K> = Rc::default();
+    let empty_words: EmptyWords<T, K> = Rc::default();
     let row = {
         let (describing, children) = (Rc::clone(&describing), Rc::clone(&children));
+        let empty_words = Rc::clone(&empty_words);
         move |component: &T, node: &Node<K>| {
             let ask = || Shape::of(&children(component, &node.key));
             let branch = asked_branch(node, &describing, ask);
-            tree_row(node, branch, row(component, &node.key).into_element())
+            let empty = || empty_words.borrow().as_ref()?(component, &node.key);
+            tree_row(node, branch, row(component, &node.key).into_element(), empty)
         }
     };
     let inner = Source {
@@ -85,16 +90,23 @@ where
         version: None,
         row_name: None,
         selection: None,
+        selecting: Selecting::new(),
         single: false,
         letters_act: false,
         on_activate: None,
+        on_middle: None,
         sections: None,
         reorder: None,
         on_visible: None,
         on_near_end: None,
         empty: None,
+        empty_menu: None,
         aids: AidsSource::default(),
         edit_row: None,
+        row_state: None,
+        springs: None,
+        spring_back: None,
+        on_zoom: None,
         drag: Dragger::default(),
     };
     let source = TreeSource {
@@ -103,12 +115,18 @@ where
         children,
         handoff,
         describing,
+        empty_words,
         expansion: Kept::Widget,
         on_expand: None,
         reorder: None,
         version: None,
     };
-    Tree { source, scrolling: ScrollOptions::default(), made: MadeAt::here() }
+    Tree {
+        source,
+        scrolling: ScrollOptions::default(),
+        look: Look::default(),
+        made: MadeAt::here(),
+    }
 }
 
 /// `items`, as a function of every lifetime of the component's borrow.
@@ -186,6 +204,14 @@ where
         self
     }
 
+    /// What an expanded item without children says under it, in place of
+    /// "Empty": what the person can put there, say. `None` says "Empty".
+    #[must_use]
+    pub fn empty_item(self, words: impl Fn(&T, &K) -> Option<Text> + 'static) -> Self {
+        *self.source.empty_words.borrow_mut() = Some(Box::new(words));
+        self
+    }
+
     /// While `loading`, shows `rows` rows of placeholder as the content of
     /// an empty collection, each a row's height and never more than fill
     /// the view (section 12). It comes after `.empty(..)`, which it
@@ -228,14 +254,17 @@ where
         self
     }
 
-    /// Lets the person move rows with Alt+Up and Alt+Down; `make` gets
-    /// each [`Move`]. Rows move past the row above or below as the tree
+    /// Lets the person move rows with Alt+Up and Alt+Down, and by dragging
+    /// them between the others, as a list's `.reorder`; `make` gets each
+    /// [`Move`]. By key, rows move past the row above or below as the tree
     /// shows it: `Place::Before` names the row they go in front of, and
     /// `Place::On` an expanded item they move into, as its first
-    /// children.
+    /// children. Dragged past the last row of a folder they go to its end,
+    /// which is `Place::On` it too, and never under themselves.
     #[must_use]
     pub fn reorder(mut self, make: impl Fn(Move<K>) -> T::Command + 'static) -> Self {
         self.source.reorder = Some(Rc::new(make));
+        self.source.inner.drag.reorder::<T, K>();
         self
     }
 
@@ -263,7 +292,7 @@ where
     /// Asks which operation a drop at a place performs, as a list's
     /// `.accepts`; a refused drop onto a row is asked again between rows.
     /// A drag that rests on a collapsed branch for the system's spring
-    /// time (700 ms, longer where the person's accessibility settings
+    /// time (600 ms, longer where the person's accessibility settings
     /// lengthen timeouts) expands it.
     #[must_use]
     pub fn accepts(
@@ -315,8 +344,8 @@ where
         self
     }
 
-    /// Keeps the tree at its end as items come in, as long as the person
-    /// is there.
+    /// Keeps the tree at its end, or its start, as items come in, as long
+    /// as the person is there.
     #[must_use]
     pub fn anchor(mut self, edge: Edge) -> Self {
         self.scrolling.anchor = Some(edge);
@@ -338,13 +367,8 @@ where
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
-        let made = self.made;
-        let drag = self.source.inner.drag.clone();
-        let kind =
-            ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
-        let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-            .made(made)
-            .modified(|m| m.clip = Some(Outline::Rect));
-        drag.apply(element)
+        let Tree { source, scrolling, look, made } = self;
+        let drag = source.inner.drag.clone();
+        Parts { source: Rc::new(source), scrolling, look, drag, made }.element()
     }
 }

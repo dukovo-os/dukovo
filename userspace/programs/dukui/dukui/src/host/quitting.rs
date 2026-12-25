@@ -106,12 +106,20 @@ impl<P: Platform> AppHost<P> {
         (leaving.window.is_none() && self.away.is_none()).then_some(leaving.opens)
     }
 
+    /// Whether the app goes on with no window open: it runs for clients
+    /// alone, or has something of its own to see through
+    /// (`App::stays_while`), which a sign-out does not wait for.
+    pub(super) fn goes_on_unseen(&self) -> bool {
+        let stays = self.own.as_ref().and_then(|own| own.stays.as_ref());
+        self.is_quiet_start() || (!self.is_closing() && stays.is_some_and(|stays| stays()))
+    }
+
     /// Begins to leave once the last window has closed, and goes on with
     /// it at `now`. The desktop has no panel while there is no screen, and
     /// leaves only as its window server ends.
     pub(super) fn turn_leaving(&mut self, now: u64) {
         if self.leaving.is_none() {
-            let stays = self.is_desktop() || self.is_quiet_start() || self.behind();
+            let stays = self.is_desktop() || self.goes_on_unseen() || self.behind();
             if stays || self.open_count() > 0 {
                 return;
             }

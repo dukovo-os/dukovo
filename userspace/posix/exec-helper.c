@@ -27,6 +27,12 @@ int main(int argc, char **argv) {
 		CHECK(argc == 5 && !strcmp(argv[2], "one") && !strcmp(argv[3], "two words")
 				&& !strcmp(argv[4], ""));
 		CHECK(argv[argc] == NULL);
+	} else if(!strcmp(mode, "many")) {
+		// exec-helper many x x x...
+		int others = 0;
+		for(int i = 2; i < argc; i++)
+			others += !strcmp(argv[i], "x");
+		CHECK(argc > 100000 && others == argc - 2);
 	} else if(!strcmp(mode, "env")) {
 		CHECK(getenv("DUKOVO_TEST") && !strcmp(getenv("DUKOVO_TEST"), "yes"));
 		int count = 0;

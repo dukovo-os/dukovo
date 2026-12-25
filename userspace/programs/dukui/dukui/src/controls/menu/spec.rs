@@ -38,6 +38,9 @@ pub(crate) enum Check {
     Mark(bool),
     /// A dot when it is the choice made.
     Radio(bool),
+    /// Its command's icon alone, in a row with those beside it that are so
+    /// too. The label is its tooltip.
+    Tile,
 }
 
 /// What a submenu shows before its label.
@@ -100,7 +103,7 @@ pub(crate) enum Spec {
     /// A submenu built with its menu.
     Submenu { label: Text, mark: Option<Mark>, items: Rc<Vec<Spec>> },
     /// A submenu built when it opens.
-    Lazy { label: Text, source: Rc<dyn MenuSource> },
+    Lazy { label: Text, mark: Option<Mark>, source: Rc<dyn MenuSource> },
     /// Show Details, which a context menu holds for an element with a
     /// hover card (section 20.2): the window answers with the path of the
     /// element, or drops the item when it has no card.
@@ -119,6 +122,11 @@ impl Spec {
             Spec::Submenu { items, .. } => items.iter().any(Spec::unresolved),
             Spec::Separator | Spec::Heading(_) | Spec::Lazy { .. } => false,
         }
+    }
+
+    /// Whether it shows its icon alone, in a row with those beside it.
+    pub(crate) fn is_tile(&self) -> bool {
+        matches!(self, Spec::Command { check: Check::Tile, .. })
     }
 
     /// The commands the entry and what it holds send, for the element that

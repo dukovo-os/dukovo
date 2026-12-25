@@ -582,6 +582,29 @@ impl TestApp {
         }
     }
 
+    /// Moves two fingers on a touchpad with the pointer at `(x, y)`, up or
+    /// down by each of `moves` ten milliseconds apart, and lifts them, all
+    /// before the app draws again: how fast they were does not hang on how
+    /// fast the machine is.
+    #[cfg(test)]
+    pub(crate) fn flick(&mut self, (x, y): (f64, f64), moves: &[f64]) {
+        const APART: Duration = Duration::from_millis(10);
+        let lifted = self.input_time();
+        let window = self.engine().window();
+        let steps =
+            moves.iter().map(|by| (*by, ScrollPhase::Update)).chain([(0.0, ScrollPhase::End)]);
+        let last = moves.len();
+        for (at, (by, phase)) in steps.enumerate() {
+            let phase = if at == 0 { ScrollPhase::Begin } else { phase };
+            let kind = PointerKind::Scroll { x: 0.0, y: by, precise: true, phase };
+            let time = lifted - APART * u32::try_from(last - at).expect("a few moves");
+            let event =
+                PointerEvent { window, kind, x, y, modifiers: Modifiers::NONE.platform(), time };
+            self.engine_mut().host.platform_mut().push(Event::Pointer(event));
+        }
+        self.settle();
+    }
+
     /// When input comes, on the frames' clock, as the platform stamps it.
     pub(super) fn input_time(&mut self) -> Duration {
         Duration::from_nanos(self.engine_mut().now())

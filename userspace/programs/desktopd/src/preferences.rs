@@ -809,12 +809,12 @@ mod tests {
         write(&mut set);
         set.pin(Pins::Taskbar, "a/x").unwrap();
         assert!(set.next_write().is_none(), "it is pinned");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings", "a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["atlas", "terminal", "settings", "a/x"]);
         let text = fs::read_to_string(set.file()).unwrap();
         assert!(text.contains("\"fit\": \"tile\"") && text.contains("\"later\": 1"), "{text}");
         set.unpin(Pins::Taskbar, &["terminal".into()]).unwrap();
         write(&mut set);
-        assert_eq!(set.desktop().taskbar.pinned, ["settings", "a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["atlas", "settings", "a/x"]);
         set.set_pins(Pins::SuperMenu, vec!["b/x".into()]).unwrap();
         write(&mut set);
         set.show(Part::Recent, false).unwrap();
@@ -847,7 +847,7 @@ mod tests {
         let (mut set, _) = files("fixed", r#"{"fixed": ["taskbar.pinned"]}"#, "");
         let why = english(&set.pin(Pins::Taskbar, "a/x").unwrap_err());
         assert!(why.starts_with("taskbar.pinned is set for everyone in /"), "{why}");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["atlas", "terminal", "settings"]);
         assert!(!set.file().exists());
         set.pin(Pins::SuperMenu, "a/x").unwrap();
         write(&mut set);
@@ -902,7 +902,7 @@ mod tests {
         set.pin(Pins::Taskbar, "a/x").unwrap();
         set.pin(Pins::Taskbar, "b/x").unwrap();
         fs::create_dir_all(set.file()).unwrap();
-        let built = vec!["terminal", "settings"];
+        let built = vec!["atlas", "terminal", "settings"];
         for pinned in [[&built[..], &["a/x", "b/x"]].concat(), built] {
             assert!(set.next_write().unwrap().write().is_err());
             set.wrote(None);

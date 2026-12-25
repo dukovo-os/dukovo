@@ -674,7 +674,6 @@ impl Chooser {
             .on_activate(Cmd::Activate)
             .sort(self.sorts, Cmd::Sort)
             .empty(text(message(self.no_rows())));
-        let files = files.rows_id("rows");
         let files = if self.setup.mode == (Mode::Open { many: true }) {
             files.multiple()
         } else {
@@ -815,6 +814,7 @@ impl Component for Chooser {
             name: Some(self.title()),
             task: false,
             enter: Some(Press::Act(own(enter))),
+            width: None,
             default: Some(vec![0, row, 0]),
         };
         framed(kind, content)
@@ -838,7 +838,7 @@ impl Component for Chooser {
                     self.wanted = None;
                 }
                 if !self.shown.is_empty() && std::mem::take(&mut self.focus_rows) {
-                    cx.focus("rows");
+                    cx.focus("files");
                 }
             }
             Cmd::Ended(listing, cut, failed) if listing == self.listing => {
@@ -977,7 +977,7 @@ impl Component for Chooser {
                         self.asking = Asking::Nothing;
                         self.refused = None;
                         cx.cancel("look");
-                        cx.focus("rows");
+                        cx.focus("files");
                     }
                 }
             }

@@ -34,8 +34,9 @@ mounts that match, as a list.
 
 *-o*, *--output* _column_,...
 	Show these columns, or, after a *+*, these as well: *TARGET*,
-	*SOURCE*, *FSTYPE*, *OPTIONS* (*rw* or *ro*), *LABEL*, *UUID*,
-	*SIZE*, *USED*, *AVAIL* and *USE%*.
+	*SOURCE*, *FSTYPE*, *OPTIONS* (*rw* or *ro*, and *owner=* with the
+	number of the account the filesystem was mounted for, *mount*(8)),
+	*LABEL*, *UUID*, *SIZE*, *USED*, *AVAIL* and *USE%*.
 
 *-D*, *--df*
 	Show the space of each, as *df*(1) does: *SOURCE*, *FSTYPE*, *SIZE*,

@@ -216,7 +216,7 @@ impl TestApp {
     fn drawings(&mut self) -> Vec<Drawing> {
         // A list's rows are in the picture, where the render thread would
         // composite them from layers of their own.
-        self.engine_mut().host.draw_flat(true);
+        self.engine_mut().host.draw_told();
         let (scene, size) = self.scene();
         let own = Rect::new(Point::default(), Size::new(size.0, size.1));
         let surfaces = self.engine().host.shown().surface_scenes().into_iter();

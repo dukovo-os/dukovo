@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The file manager (launchers(5), atlas(1)). Atlas started with nothing to
+# open shows a new window.
+id = "atlas"
+name = "Atlas"
+summary = "Your files and folders"
+program = "/system/commands/atlas"
+icon = "icons/atlas.svg"
+keywords = ["files", "folders", "trash", "drives"]
+tasks = [
+  { id = "window", name = "New window" },
+  { id = "home", name = "Home folder", arguments = ["atlas://home"] },
+  { id = "computer", name = "This computer", arguments = ["atlas://computer"] },
+  { id = "trash", name = "Trash", arguments = ["atlas://trash"] },
+  { id = "work", name = "Running work", arguments = ["atlas://work"] },
+  { id = "empty-trash", name = "Empty the Trash", arguments = ["atlas://empty-trash"] },
+  { id = "here", name = "Files of this folder", arguments = ["."] },
+  { id = "by-size", name = "See what uses space", arguments = ["atlas://by-size", "."] },
+]

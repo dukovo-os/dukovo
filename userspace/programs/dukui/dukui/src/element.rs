@@ -756,8 +756,8 @@ pub trait IntoElement<C>: Sized {
 
     /// Shows a small panel anchored to the element while `open` is true,
     /// built by `content` only then, and sends `make(false)` when the
-    /// person dismisses it with Escape or a press outside. `.placement`
-    /// and `.arrow` come after it.
+    /// person dismisses it with Escape or a press outside. `.placement`,
+    /// `.arrow` and `.leaves_keyboard` come after it.
     ///
     /// A component passes its method as `|| self.content()`: an element's
     /// modifier holds no `&Self`.
@@ -796,6 +796,35 @@ pub trait IntoElement<C>: Sized {
         })
     }
 
+    /// Has the popover before it leave the keyboard where it is, for what a
+    /// person reads while they go on typing, such as why a field's text
+    /// will not do. Keys and presses go where they would without it, so
+    /// Escape does not close it either: it shows until `open` is false.
+    ///
+    /// It has no arrow, and one below its element begins where that does,
+    /// as a field's suggestions do. Tab goes from the element into it and
+    /// on to what is next in the window, and Escape in it dismisses it.
+    #[track_caller]
+    fn leaves_keyboard(self) -> Element<C> {
+        self.into_element().modified(|m| {
+            if let Some(popover) = &mut m.popover {
+                popover.grab = false;
+                popover.arrow = false;
+            }
+        })
+    }
+
+    /// Draws the edge of the popover before it in `color`, as
+    /// `Token::Warn` for one that says what is wrong.
+    #[track_caller]
+    fn popover_edge(self, color: crate::style::Token) -> Element<C> {
+        self.into_element().modified(|m| {
+            if let Some(popover) = &mut m.popover {
+                popover.edge = color;
+            }
+        })
+    }
+
     /// Shows a card the person can move into when the pointer rests on the
     /// element for the hover card's delay, and from Show Details in the
     /// element's context menu. It is never the only way to what it holds.
@@ -808,7 +837,11 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Has the element's ground go on from the window's frame over it: in
-    /// the window color, and plain when the person reduces transparency.
+    /// the window color, and plain when the person reduces transparency. One
+    /// that begins at the window's top and is as wide as the window, as a
+    /// header under the title bar, lies on the frame itself where the window
+    /// server draws it: the bar, the header and the window's sides are one
+    /// piece (section 7.2).
     #[track_caller]
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)
@@ -848,8 +881,11 @@ pub trait IntoElement<C>: Sized {
 
     /// Draws `content` in the window's own region of the title bar, such as
     /// tabs or a search box, or in a strip under the title bar when the
-    /// person has turned shared title bars off. A window modifier, as
-    /// `.window_title` is (section 7.3).
+    /// person has turned shared title bars off or the content is higher than
+    /// the bar, as at a large text size. The room no control of it takes
+    /// is the title bar still: a drag there moves the window, a double click
+    /// maximizes it and the secondary button opens the window's menu. A window
+    /// modifier, as `.window_title` is (section 7.3).
     #[track_caller]
     fn title_bar(self, content: impl IntoElement<C>) -> Element<C> {
         let title_bar = TitleBar(content.into_element().node);
@@ -887,11 +923,20 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.panel_manner = Some(manner))
     }
 
+    /// Has the window's notes, which `cx.offer_undo` and `cx.show_note`
+    /// show, stand over the middle of this element's foot in place of the
+    /// window's, where they would cover what an app always shows there.
+    #[track_caller]
+    fn holds_notes(self) -> Element<C> {
+        self.into_element().modified(|m| m.holds_notes = true)
+    }
+
     /// Draws no focus ring around the element, which shows by itself that
     /// it has the keyboard: one at the edge of the screen, where the ring
-    /// would be cut off, or a search field whose keys choose among what it
-    /// found.
-    #[cfg(any(test, feature = "shell"))]
+    /// would be cut off, a search field whose keys choose among what it
+    /// found, or a field in a bar no higher than itself, whose own border
+    /// says it.
+    #[track_caller]
     fn own_focus_ring(self) -> Element<C> {
         self.into_element().modified(|m| m.own_ring = true)
     }
@@ -918,8 +963,8 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.read_as_one = true)
     }
 
-    /// Gives the element the keyboard's focus when its window opens, in
-    /// place of the first control (section 16.1).
+    /// Gives the element the keyboard's focus when its window, dialog or
+    /// popover opens, in place of the first control (section 16.1).
     #[track_caller]
     fn initial_focus(self) -> Element<C> {
         self.into_element().modified(|m| m.initial_focus = true)
@@ -1055,8 +1100,21 @@ pub trait IntoElement<C>: Sized {
         crate::drag::preview(self.into_element(), method)
     }
 
+    /// Says `method`'s words under what is dragged while a drop on the
+    /// element would land, as "Move to Receipts": a method of the
+    /// component, given the offer with the operation the drop would
+    /// perform.
+    #[track_caller]
+    fn drop_words<T, F>(self, method: F) -> Element<C>
+    where
+        T: crate::Component<Command = C>,
+        F: Fn(&T, &crate::drag::DropOffer) -> crate::Text + 'static,
+    {
+        crate::drag::drop_words(self.into_element(), method)
+    }
+
     /// Sends `make`'s command when a drag rests over the element for the
-    /// system's spring time (700 ms, longer where the person's
+    /// system's spring time (600 ms, longer where the person's
     /// accessibility settings lengthen timeouts), as a folder row or a tab
     /// opens under a drag: a rest that ends sends nothing, and the command
     /// is sent once for a rest.

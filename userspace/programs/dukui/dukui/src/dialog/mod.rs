@@ -38,10 +38,10 @@ pub(crate) use frame::{FrameKind, default_of, framed};
 pub(crate) use host::{Open, hosting, open_of, showing, shows_dialog};
 pub(crate) use parts::{Press, own_button};
 
-/// How wide a dialog's content is, in logical pixels, where its window
-/// has room: a measure its text reads well at. In a narrower window it is
-/// as wide as the window lets the dialog be (`host::surfaces`), as a fixed
-/// length never passes its room.
+/// How wide a dialog's content is until `.width` says another, in logical
+/// pixels, where its window has room: a measure its text reads well at. In
+/// a narrower window it is as wide as the window lets the dialog be
+/// (`host::surfaces`).
 const WIDTH: f64 = 380.0;
 
 /// A button of a dialog, as the app listed it.
@@ -58,6 +58,7 @@ struct Choice<C> {
 /// A dialog or a task dialog, as `dialog(element)` and `task_dialog(text)`
 /// make it. `C` is the commands of the component whose view holds it.
 pub struct Dialog<C> {
+    icon: Option<&'static str>,
     main: Option<Text>,
     task: bool,
     content: Option<Text>,
@@ -68,6 +69,8 @@ pub struct Dialog<C> {
     details: Option<Text>,
     footer: Option<Text>,
     cancel: Option<Act>,
+    cancel_words: Option<Text>,
+    width: f64,
 }
 
 /// A dialog that holds any `content`, usually a part kept in an `Option`
@@ -87,6 +90,7 @@ pub fn task_dialog<C>(main_instruction: impl Into<Text>) -> Dialog<C> {
 impl<C> Dialog<C> {
     fn empty() -> Dialog<C> {
         Dialog {
+            icon: None,
             main: None,
             task: false,
             content: None,
@@ -97,6 +101,8 @@ impl<C> Dialog<C> {
             details: None,
             footer: None,
             cancel: None,
+            cancel_words: None,
+            width: WIDTH,
         }
     }
 
@@ -142,6 +148,33 @@ impl<C> Dialog<C> {
         C: Uses<G>,
     {
         self.cancel = Some(Act::new(Rc::new(command), C::route()));
+        self
+    }
+
+    /// What the button says that DukUI adds for [`Dialog::on_cancel`], in
+    /// place of Cancel: Close, where there is nothing to call off, or what
+    /// stays as it is, such as "Keep it".
+    #[must_use]
+    pub fn cancel_words(mut self, words: impl Into<Text>) -> Dialog<C> {
+        self.cancel_words = Some(words.into());
+        self
+    }
+
+    /// How wide the content is, in logical pixels, where the window has room:
+    /// for a dialog with a list or a table in it, whose rows need more than
+    /// text does.
+    #[must_use]
+    pub fn width(mut self, width: f64) -> Dialog<C> {
+        self.width = width;
+        self
+    }
+
+    /// The picture at the start of the dialog that shows what it is about,
+    /// by its name in the system's set of icons. The words say it too, so a
+    /// screen reader passes over it.
+    #[must_use]
+    pub fn icon(mut self, name: &'static str) -> Dialog<C> {
+        self.icon = Some(name);
         self
     }
 
@@ -211,7 +244,7 @@ impl<C> Dialog<C> {
         }
         if let Some(cancel) = &own_cancel {
             buttons.push(parts::own_button(
-                Text::message("dukui-dialog-cancel"),
+                self.cancel_words.unwrap_or_else(|| Text::message("dukui-dialog-cancel")),
                 Press::Act(cancel.clone()),
                 order.default == Default::Cancel,
             ));
@@ -243,16 +276,16 @@ impl<C> Dialog<C> {
                 false,
             ));
         }
-        let row_at = shown.len();
-        shown.push(arrange(Arrangement::ButtonRow, buttons).width(Length::Fill));
-        if let Some(footer) = self.footer {
-            shown.push(text(footer).caption().into_element());
+        if let Some(icon) = self.icon {
+            shown = vec![parts::beside_icon(icon, shown)];
         }
-        let content =
-            arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fixed(WIDTH));
-        let default = in_row.map(|at| vec![0, row_at, at]);
-        let kind = frame::FrameKind { name, task, enter, default };
-        Open { content: frame::framed(kind, content).node, dismissal }
+        let mut foot = vec![arrange(Arrangement::ButtonRow, buttons).width(Length::Fill)];
+        if let Some(footer) = self.footer {
+            foot.push(text(footer).caption().into_element());
+        }
+        let default = in_row.map(|at| vec![1, 0, at]);
+        let kind = frame::FrameKind { name, task, enter, width: Some(self.width), default };
+        Open { content: over(kind, shown, foot).node, dismissal }
     }
 }
 
@@ -265,6 +298,13 @@ pub(crate) enum Default {
     Cancel,
     /// There is none.
     None,
+}
+
+/// The dialog `kind` that shows `shown` over `foot`, each part under the one
+/// before it.
+fn over<C>(kind: frame::FrameKind, shown: Vec<Element<C>>, foot: Vec<Element<C>>) -> Element<C> {
+    let stacked = |parts| arrange(Arrangement::Col, parts).spacing(Space::Unrelated);
+    frame::framed_over(kind, stacked(shown).width(Length::Fill), stacked(foot).width(Length::Fill))
 }
 
 /// How a dialog's buttons are listed and which is the default: the
@@ -320,19 +360,16 @@ pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand) -> Open {
     let no =
         parts::own_button::<()>(Text::message("dukui-dialog-cancel"), Press::Confirm(false), true);
     let name = Some(question.clone());
-    let shown: Vec<Element<()>> = vec![
-        text(question).heading().into_element(),
-        arrange(Arrangement::ButtonRow, vec![yes, no]).width(Length::Fill),
-    ];
-    let content =
-        arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fixed(WIDTH));
+    let shown: Vec<Element<()>> = vec![text(question).heading().into_element()];
+    let foot = vec![arrange(Arrangement::ButtonRow, vec![yes, no]).width(Length::Fill)];
     let kind = frame::FrameKind {
         name,
         task: true,
         enter: Some(Press::Confirm(false)),
-        default: Some(vec![0, 1, 1]),
+        width: Some(WIDTH),
+        default: Some(vec![1, 0, 1]),
     };
-    Open { content: frame::framed(kind, content).node, dismissal: Some(Press::Confirm(false)) }
+    Open { content: over(kind, shown, foot).node, dismissal: Some(Press::Confirm(false)) }
 }
 
 /// The element that shows `dialog` over `inner` while it is `Some`.

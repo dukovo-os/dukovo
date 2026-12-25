@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a window shows, from the tabs in its title bar down to the details
+//! at its bottom, each part in a file of its own.
+
+mod address;
+mod bar;
+mod drops;
+mod foot;
+mod half;
+mod header;
+mod notices;
+mod sidebar;
+mod trouble;
+
+use dukui::prelude::*;
+use file_kit::menus::Does;
+use file_kit::places::{self, Places, Where};
+
+use crate::commands::AtlasCommand;
+use crate::pane::Pane;
+use crate::window::Atlas;
+
+pub(crate) use drops::{carried, drag_preview};
+pub(crate) use trouble::{instead, nothing_here};
+
+/// The least the folders are high over the details, in points.
+const FOLDERS: f64 = 120.0;
+
+/// How narrow a window is, in points, whose sidebar is a menu in the command bar.
+const NARROW: f64 = 720.0;
+/// How low one is that has all its room for the files, and none for the
+/// details.
+const LOW: f64 = 480.0;
+
+/// The window `atlas`.
+pub fn window(atlas: &Atlas) -> Element<AtlasCommand> {
+    let window = responsive(within)
+        .title_bar(header::tabs(atlas))
+        .window_title(title(atlas))
+        .full_screen(atlas.full_screen, |_| AtlasCommand::Key(Does::FullScreen))
+        .dialog(atlas.dialog());
+    AtlasCommand::keyed().fold(window, |window, command| window.offer(command))
+}
+
+/// Everything under the tabs.
+fn within(atlas: &Atlas, room: dukui::Room) -> Element<AtlasCommand> {
+    let kept = atlas.kept.get();
+    let (is_wide, is_high) = (room.width() >= NARROW, room.height() >= LOW);
+    col![
+        header::header(atlas),
+        bar::bar(atlas, kept.sidebar && !is_wide, is_high),
+        notices::notices(atlas),
+        below(atlas, kept.sidebar && is_wide, kept.details && is_high).height(Length::Fill),
+    ]
+    .spacing(0.0)
+}
+
+/// The sidebar and the folders, with the details under them.
+fn below(atlas: &Atlas, sidebar: bool, details: bool) -> Element<AtlasCommand> {
+    let folders = pane(folders(atlas, details)).min_width(260.0);
+    // The two have keys, so that a sidebar that comes back is one.
+    let panes = sidebar.then(|| sidebar::sidebar(atlas).key("sidebar"));
+    split(panes.into_iter().chain([folders.key("folders")])).id("atlas.sides").into_element()
+}
+
+fn folders(atlas: &Atlas, details: bool) -> Element<AtlasCommand> {
+    let halves = atlas.halves();
+    let two = halves.are_two();
+    let shown = halves.iter().map(|pane| half::half(atlas, pane, two).key(pane.id()));
+    let folders = if two {
+        split(shown).id("atlas.halves").into_element()
+    } else {
+        col(shown).into_element()
+    };
+    // What was done, with its Undo, is said over their foot, clear of the
+    // details.
+    let folders = pane(folders.height(Length::Fill).holds_notes()).min_height(FOLDERS);
+    let details = details.then(|| pane(foot::foot(atlas)).fits().key("details"));
+    // The two have keys, so that details that come back leave the folders be.
+    split([folders.key("folders")].into_iter().chain(details))
+        .down()
+        .id("atlas.foot")
+        .into_element()
+}
+
+/// The name of what `pane` shows, and its icon.
+pub(crate) fn name_of(pane: &Pane, names: &Places) -> (Text, &'static str) {
+    name_at(pane.place(), names)
+}
+
+/// The name of the place `at`, and its icon.
+pub(crate) fn name_at(at: &Where, names: &Places) -> (Text, &'static str) {
+    match at {
+        Where::Folder(path) | Where::Administrator(path) => (names.words(path), names.icon(path)),
+        Where::Computer => (places::computer(), "computer"),
+        Where::Trash => (places::trash(), "user-trash"),
+    }
+}
+
+/// The window's title: the name of its folder, or of both.
+fn title(atlas: &Atlas) -> Text {
+    let common = atlas.common.get();
+    let names = atlas.halves().iter().map(|pane| {
+        let (name, _) = name_of(pane, common.places());
+        match pane.place() {
+            Where::Administrator(_) => t!("atlas-title-administrator", name = name),
+            _ => name,
+        }
+    });
+    let mut names = names.collect::<Vec<_>>().into_iter();
+    match (names.next(), names.next()) {
+        (Some(left), Some(right)) => t!("atlas-title-two", left = left, right = right),
+        (one, _) => one.unwrap_or_else(crate::words::none),
+    }
+}

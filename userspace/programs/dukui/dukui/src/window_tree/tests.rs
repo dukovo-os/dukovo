@@ -643,6 +643,14 @@ fn spent_numbers_number_the_widgets_anew_and_the_reader_gets_the_whole_tree() {
 }
 
 #[test]
+fn a_layer_that_stays_is_where_its_area_is() {
+    let area = Rect::new(Point::new(30.0, 20.0), Size::new(50.0, 10.0));
+    let layer = super::paint::still_layer(2.0, 7, 0, area, |_| {});
+    assert_eq!((layer.lifts[0].rest, layer.lifts[1].rest), (60.0, 40.0));
+    assert_eq!(layer.size, (100, 20));
+}
+
+#[test]
 fn a_new_title_of_the_window_and_the_same_menus_draw_nothing_again() {
     let view = |title: &'static str, menu_title: &'static str| -> E {
         let menu = |title| menu![Text::verbatim(title), None::<Entry<()>>];

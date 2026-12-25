@@ -16,7 +16,7 @@ impl TestApp {
     /// `App::on_open`. An app the test has not started starts with them.
     pub fn open_files<'a>(&mut self, files: impl IntoIterator<Item = &'a TestFile>) {
         let files = files.into_iter().map(|file| FileRef::chosen(file.path().to_owned())).collect();
-        self.open(Opened { files, links: Vec::new() }, Origin::Person);
+        self.open(Opened { files, ..Opened::default() }, Origin::Person);
     }
 
     /// Opens the link `address` with the app, as one that was followed in
@@ -29,7 +29,7 @@ impl TestApp {
     /// When `address` is no address.
     pub fn open_link(&mut self, address: &str, by: Origin) {
         let link: Url = address.parse().unwrap_or_else(|why| panic!("{address:?} is {why}"));
-        self.open(Opened { files: Vec::new(), links: vec![link] }, by);
+        self.open(Opened { links: vec![link], ..Opened::default() }, by);
     }
 
     /// Starts the app once more with nothing to open, as the person does

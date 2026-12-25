@@ -138,6 +138,10 @@ windowd offers these Wayland globals:
 :  A terminal's word that an Enter the person pressed went to one of
    its tabs, offered to the session's terminals alone (*THE PERSON'S
    TYPING*).
+|  *dukovo_find_window_v1*
+:  The window that the process of another program shows itself in,
+   offered to the person's own programs, and neither to an app in its
+   sandbox nor to root's (*THE WINDOW OF A PROCESS*).
 |  *dukovo_consent_v1*
 :  The cards that ask the person for an AI client, and the marks that
    show where one acts, offered to the *actionsd* windowd started and
@@ -483,6 +487,15 @@ From version 3 a program also says what windowd is to keep of its
 window (*KEPT ABOVE, SHAPE AND HINTS*). One that draws no part of the
 bar says so (_keep_full_) and keeps the full title bar.
 
+From version 4 (ADR 1238) a program that said so can ask for the bar
+again (_share_), as when it has something to put there. And it can have
+the window's frame go on below the bar (_set_glass_): under as many of its
+window's first rows as it names, windowd draws the frame as it draws the
+bar, from one side of the window to the other, and the line around the
+content begins below them. A header drawn see-through there is one piece with
+the bar and the sides, whether the bar is shared or not. A window that fills
+its screen has no frame, and nothing lies under it.
+
 # LOOKS
 
 What windowd draws itself, the frames, the menus and lists, the
@@ -725,7 +738,8 @@ its close button until the pointer is on it; that it is private, so
 neither it nor a dialog of it is told to a test driver (*TEST INPUT*),
 nor is its field's text, and what is selected in it is not the primary
 selection; its kind; and whether its glass goes on behind the command
-bar. windowd keeps the kind and the glass and draws nothing for them yet.
+bar. windowd keeps the kind and the glass and draws nothing for them yet:
+the rows its frame goes on under are named by _set_glass_ (*TITLE BARS*).
 
 # KEYBOARD AND POINTER
 
@@ -1072,6 +1086,16 @@ the file, and leaves it to desktopd to say what is wrong in it. Where
 the person gave the switch other keys, their Ctrl, Alt or Super holds it as
 Alt does here.
 
+*The apps' icons.* windowd reads no picture files. When an app's first
+window is about to show, it asks desktopd for the app's icon, drawn for the
+scale of the window's screen, and again for each other scale a window of the
+app comes to (ADR 1260). The title bar and the tile after a snap show it.
+No window waits for it: a plain window's icon shows until it is there, and
+stays where the app has none and on a desktop without desktopd. The icons
+are kept until the app's last window closes, also when desktopd ends; the
+next one is asked for them all. An elevated program's window has the shield
+(*LOOKS*), and a program that no launcher started a plain window's icon.
+
 *The panels.* The taskbar, the Super menu and the desktop's other panels
 are surfaces of desktopd's (ADR 1202). From the front, a screen shows windowd's own cards,
 prompts and notifications; the panels of the layer *top*; a window that
@@ -1181,6 +1205,19 @@ terminal then says which terminal of its own the press went to
 (*dukovo_typed_v1*), within 2 seconds. A word so completed counts once,
 for 2 seconds, and shows that the person pressed Enter in that
 terminal.
+
+# THE WINDOW OF A PROCESS
+
+A program of the person's own may ask whether a process has a window, and
+have it shown (*dukovo_find_window_v1*): the window of files does, to show
+what holds a drive that cannot be taken out. The window is one of the
+process, or of the nearest process above it that has one, at most 63 up,
+as a command in a shell has the terminal's; of several it is the one used
+last, and none is the asking program's own. It is shown with the keyboard,
+on its own desktop, for a key or button event that the program was sent, or
+an act of the screen reader's in it, within the last second, which shows
+one window. A request without one is passed over and logged, once a minute at
+the most.
 
 # TOUCHPADS
 

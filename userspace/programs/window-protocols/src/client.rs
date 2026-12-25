@@ -11,10 +11,11 @@
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
 //! proposing shortcuts that work from anywhere
 //! (`dukovo_global_shortcuts_v1`, ADR 1087), a terminal's word of the
-//! shell each Enter went to (`dukovo_typed_v1`), and hearing of the
-//! machine's power (`dukovo_power_v1`, ADR 1183), and saying what a
-//! program's taskbar button shows (`dukovo_taskbar_v1`), and having the
-//! screens show their numbers (`dukovo_screens_v1`).
+//! shell each Enter went to (`dukovo_typed_v1`), hearing of the
+//! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
+//! program's taskbar button shows (`dukovo_taskbar_v1`), having the
+//! screens show their numbers (`dukovo_screens_v1`), and showing the
+//! window of another process (`dukovo_find_window_v1`, ADR 1239).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, with an app's of `dukovo_app_actions_v1`,
 //! desktopd's side of `dukovo_shell_v1` (ADR 1202) in `client/shell.rs`,
@@ -46,6 +47,7 @@ use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
 
 mod consent;
+mod find_window;
 mod global_shortcuts;
 mod power;
 mod screens;
@@ -56,16 +58,18 @@ mod test_input;
 mod typed;
 
 pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
+pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
 pub use power::{Power, Told as PowerTold};
 pub use screens::ScreenNumbers;
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
     Area as ShellArea, AreaTold as ShellAreaTold, Caret as ShellCaret, Copy as ShellCopy,
-    Desktops as ShellDesktops, Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper,
-    PictureOf, Pictured, Pressed as ShellPressed, Run as ShellRun, Scene as ShellScene, SceneTold,
-    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
-    Target as SceneTarget, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+    Desktops as ShellDesktops, IconWanted, Keys as ShellKeys, Lies, List as ShellList,
+    Picture as Wallpaper, PictureOf, Pictured, Pressed as ShellPressed, Run as ShellRun,
+    Scene as ShellScene, SceneTold, Session as ShellSession, Shell, Surface as ShellSurface,
+    SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
+    Windows as ShellWindows,
 };
 pub use taskbar::Taskbar;
 pub use test_input::{FramesSaid, TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
@@ -235,6 +239,17 @@ fn bind(
     bind_with(backend, registry, global, manager, Arc::new(Quiet))
 }
 
+/// The number whose halves are `high` and `low`.
+fn long(high: u32, low: u32) -> u64 {
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// The two arguments of a number of 64 bits, its high half first.
+fn halves<Id, Fd>(number: u64) -> [Argument<Id, Fd>; 2] {
+    // Each cast takes the 32 bits it is meant to.
+    [Argument::Uint((number >> 32) as u32), Argument::Uint(number as u32)]
+}
+
 /// Binds an object of `interface` from the global `global` of
 /// `registry`, in the lower of the versions both sides have, whose
 /// events `hears` hears.
@@ -362,6 +377,28 @@ impl TitleBar {
     /// When the object is gone.
     pub fn keep_full(&self) -> Result<(), NotSent> {
         request(&self.backend, &self.object, bar::KEEP_FULL, [], None, None).map(|_| ())
+    }
+
+    /// Asks for a part of the bar again after [`TitleBar::keep_full`].
+    /// Only a window server of the version [`bar::GLASS_SINCE`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn share(&self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, bar::SHARE, [], None, None).map(|_| ())
+    }
+
+    /// Has the frame go on under the first `rows` rows of the window
+    /// below the title bar, from the window's next commit. Only a window
+    /// server of the version [`bar::GLASS_SINCE`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn glass(&self, rows: u32) -> Result<(), NotSent> {
+        let args = [Argument::Uint(rows)];
+        request(&self.backend, &self.object, bar::SET_GLASS, args, None, None).map(|_| ())
     }
 
     /// Whether the window server last said the window is kept above:

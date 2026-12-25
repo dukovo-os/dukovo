@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The names of the settings: which of the two files a key is in, and the
-//! settings that both files give together.
+//! The names of the settings: which of the three files a key is in, and the
+//! settings that the files give together.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
 use settings_file::desktop::{self, Desktop, Whose};
+use settings_file::files;
 use settings_file::windows::{self, Windows};
 
 use crate::computer::Computer;
@@ -19,11 +20,13 @@ pub enum File {
     Desktop,
     /// windowd.json(5), the window server's.
     Windows,
+    /// files.json(5), Atlas's and the Trash's.
+    Files,
 }
 
 impl File {
-    /// Both.
-    pub const ALL: [File; 2] = [File::Desktop, File::Windows];
+    /// Every one.
+    pub const ALL: [File; 3] = [File::Desktop, File::Windows, File::Files];
 }
 
 /// The name of a setting, as `GROUP.KEY`, or a word for a group that is
@@ -34,6 +37,8 @@ pub enum Key {
     Desktop(&'static str),
     /// A key of windowd.json(5), such as `pointer.speed`.
     Windows(&'static str),
+    /// A key of files.json(5), such as `trash.days`.
+    Files(&'static str),
 }
 
 impl Key {
@@ -43,6 +48,7 @@ impl Key {
         match self {
             Key::Desktop(_) => File::Desktop,
             Key::Windows(_) => File::Windows,
+            Key::Files(_) => File::Files,
         }
     }
 
@@ -50,7 +56,7 @@ impl Key {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Key::Desktop(name) | Key::Windows(name) => name,
+            Key::Desktop(name) | Key::Windows(name) | Key::Files(name) => name,
         }
     }
 
@@ -67,7 +73,30 @@ impl Key {
         match self {
             Key::Desktop(name) => Desktop::keys().any(|key| key == name),
             Key::Windows(name) => windows::takes(name).is_some(),
+            Key::Files(name) => files::Files::keys().any(|key| key == name),
         }
+    }
+
+    /// The value that `word`, one of a choice, stands for. In files.json(5)
+    /// some choices are between numbers or flags, as `1000` and `1024`; in
+    /// the other files each is a word.
+    #[must_use]
+    pub fn value_of(self, word: &str) -> Value {
+        match (self, serde_json::from_str(word)) {
+            (Key::Files(_), Ok(value @ (Value::Number(_) | Value::Bool(_)))) => value,
+            _ => word.into(),
+        }
+    }
+}
+
+/// The word that stands for `value` in a choice, as [`Key::value_of`] takes
+/// it: none for a key without a value.
+#[must_use]
+pub fn word_of(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(word) => word.clone(),
+        value => value.to_string(),
     }
 }
 
@@ -77,13 +106,15 @@ const TIMES: &str = ".local/state/desktopd/startup.json";
 /// Where bundled(8) answers.
 const BUNDLED: &str = "/system/live/bundled/socket";
 
-/// Where the two files are, the system's of each and the person's.
+/// Where the files are, the system's of each and the person's.
 #[derive(Clone, Debug)]
 pub struct Files {
     /// The system's desktop.json and the person's.
     pub desktop: (PathBuf, PathBuf),
     /// The system's windowd.json and the person's.
     pub windows: (PathBuf, PathBuf),
+    /// The system's files.json and the person's.
+    pub files: (PathBuf, PathBuf),
     /// The folder of the person's own launchers, and of the system's.
     pub launchers: (PathBuf, PathBuf),
     /// How long each startup app took, which the desktop keeps.
@@ -104,6 +135,7 @@ impl Files {
         Files {
             desktop: (desktop::SYSTEM.into(), home.join(desktop::PERSONAL)),
             windows: (windows::SYSTEM.into(), home.join(windows::PERSONAL)),
+            files: (files::SYSTEM.into(), home.join(files::PERSONAL)),
             launchers: (home.join(launchers::own::PERSONAL), launchers::DIR.into()),
             times: home.join(TIMES),
             bundled: BUNDLED.into(),
@@ -118,6 +150,7 @@ impl Files {
         Files {
             desktop: (folder.join("system/desktop.json"), folder.join(desktop::PERSONAL)),
             windows: (folder.join("system/windowd.json"), folder.join(windows::PERSONAL)),
+            files: (folder.join("system/files.json"), folder.join(files::PERSONAL)),
             launchers: (folder.join(launchers::own::PERSONAL), folder.join("system/launchers")),
             times: folder.join(TIMES),
             bundled: folder.join("bundled"),
@@ -132,6 +165,7 @@ impl Files {
         match file {
             File::Desktop => &self.desktop.1,
             File::Windows => &self.windows.1,
+            File::Files => &self.files.1,
         }
     }
 
@@ -141,17 +175,20 @@ impl Files {
         match file {
             File::Desktop => &self.desktop.0,
             File::Windows => &self.windows.0,
+            File::Files => &self.files.0,
         }
     }
 }
 
-/// What both files set.
+/// What the files set.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
     /// What desktop.json does.
     pub desktop: Desktop,
     /// What windowd.json does.
     pub windows: Windows,
+    /// What files.json does.
+    pub files: files::Files,
 }
 
 impl Held {
@@ -162,6 +199,7 @@ impl Held {
         match file {
             File::Desktop => drop(self.desktop.lay("desktop.json", text, whose)),
             File::Windows => self.windows.lay(text, whose),
+            File::Files => drop(self.files.lay("files.json", text, whose)),
         }
     }
 
@@ -172,6 +210,7 @@ impl Held {
         match key {
             Key::Desktop(name) => self.desktop.value(name).unwrap_or(Value::Null),
             Key::Windows(name) => self.windows.value(name),
+            Key::Files(name) => self.files.value(name).unwrap_or(Value::Null),
         }
     }
 
@@ -181,6 +220,7 @@ impl Held {
         match key {
             Key::Desktop(name) => self.desktop.is_fixed(name),
             Key::Windows(name) => self.windows.is_fixed(name),
+            Key::Files(name) => self.files.is_fixed(name),
         }
     }
 }

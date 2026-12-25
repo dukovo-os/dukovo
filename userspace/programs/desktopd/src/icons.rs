@@ -5,7 +5,9 @@
 //!
 //! An icon comes from the system's folder or from bundled, and is drawn
 //! away from the panels' thread. Until it is there, and where there is
-//! none or it cannot be drawn, the plain program's shows.
+//! none or it cannot be drawn, the plain program's shows. The icons in the
+//! title bars of the windows, which the window server draws, are drawn with
+//! them ([`crate::title_icons`]).
 
 use std::collections::HashMap;
 use std::io;
@@ -13,10 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dukui::image::Image;
+use dukui::shell::Picture;
 use dukui::style::Color;
 use dukui_render::icon::SYSTEM_ICONS;
 
 use crate::apps::{App, Apps};
+use crate::title_icons::{self, Titles};
 
 /// The color a button glows in whose icon has none of its own.
 const PLAIN_GLOW: Color = Color::rgb8(120, 200, 255);
@@ -94,7 +98,21 @@ impl File {
 pub struct Work {
     bundled: PathBuf,
     scale: f64,
-    wanted: Vec<(String, File, Vec<Side>)>,
+    wanted: Vec<Wanted>,
+    /// Which list of the apps it is from, from 1.
+    list: u64,
+}
+
+/// What is to be drawn of an app's icon.
+#[derive(Debug)]
+struct Wanted {
+    id: String,
+    /// Its file, unless the app has none, which only the window server is
+    /// told.
+    file: Option<File>,
+    sides: Vec<Side>,
+    /// How many pixels wide and high for the title bars.
+    titles: Vec<u16>,
 }
 
 /// The icons that a piece of work drew.
@@ -102,6 +120,9 @@ pub struct Work {
 pub struct Made {
     scale: f64,
     icons: Arc<[(String, Side, Icon)]>,
+    list: u64,
+    /// The icons for title bars, or none for an app that has none.
+    titles: Vec<(String, Option<Picture>)>,
     /// Why one could not be drawn, in words for the system log.
     pub failed: Vec<String>,
 }
@@ -116,21 +137,41 @@ impl Work {
     /// Draws them.
     #[must_use]
     pub fn draw(self) -> Made {
-        let mut icons = Vec::new();
-        let mut failed = Vec::new();
-        for (id, file, sides) in self.wanted {
-            let drawn = file.read(&self.bundled).and_then(|bytes| {
-                let draw = |side| draw(&bytes, side, self.scale).map(|icon| (side, icon));
-                sides.into_iter().map(draw).collect::<io::Result<Vec<_>>>()
-            });
-            match drawn {
-                Ok(drawn) => {
+        let (mut icons, mut titles, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for wanted in self.wanted {
+            let id = &wanted.id;
+            match wanted.draw(&self.bundled, self.scale) {
+                Ok((drawn, bars)) => {
                     icons.extend(drawn.into_iter().map(|(side, icon)| (id.clone(), side, icon)));
+                    titles.extend(bars.into_iter().map(|bar| (id.clone(), Some(bar))));
                 }
-                Err(why) => failed.push(format!("the icon of {id} is not shown: {why}")),
+                Err(why) => {
+                    // What only a title bar was to show was said to have
+                    // failed with the app's other icons.
+                    if let Some(why) = why.filter(|_| !wanted.sides.is_empty()) {
+                        failed.push(format!("the icon of {id} is not shown: {why}"));
+                    }
+                    if !wanted.titles.is_empty() {
+                        titles.push((id.clone(), None));
+                    }
+                }
             }
         }
-        Made { scale: self.scale, icons: icons.into(), failed }
+        Made { scale: self.scale, icons: icons.into(), list: self.list, titles, failed }
+    }
+}
+
+/// An app's icon, drawn for the desktop itself and for title bars.
+type Drawn = (Vec<(Side, Icon)>, Vec<Picture>);
+
+impl Wanted {
+    /// Draws it. The error is none where there is no file.
+    fn draw(&self, bundled: &Path, scale: f64) -> Result<Drawn, Option<io::Error>> {
+        let bytes = self.file.as_ref().ok_or(None)?.read(bundled)?;
+        let icon = |side: &Side| draw(&bytes, *side, scale).map(|icon| (*side, icon));
+        let icons = self.sides.iter().map(icon).collect::<io::Result<_>>()?;
+        let title = |side: &u16| title_icons::draw(&bytes, *side);
+        Ok((icons, self.titles.iter().map(title).collect::<io::Result<_>>()?))
     }
 }
 
@@ -174,12 +215,25 @@ pub struct Icons {
     scale: f64,
     /// Each app's file, and what was drawn from it.
     held: HashMap<String, Held>,
+    /// How many lists of the apps there were.
+    lists: u64,
+    /// What the window server asked for.
+    titles: Titles,
 }
 
 #[derive(Debug)]
 struct Held {
     file: File,
     drawn: HashMap<Side, Icon>,
+}
+
+impl Held {
+    /// What is to be drawn for the app `id`, whose icon it is, to show at
+    /// `side`.
+    fn wanted(&self, id: &str, side: Side) -> Wanted {
+        let file = Some(self.file.clone());
+        Wanted { id: id.to_owned(), file, sides: vec![side], titles: Vec::new() }
+    }
 }
 
 impl Icons {
@@ -191,7 +245,8 @@ impl Icons {
 
     /// Takes in the list `apps`, of which those named in `updated` have a
     /// new version, for screens with `scale` pixels to a point, and says
-    /// what is to be drawn now, reading from bundled at `bundled`.
+    /// what is to be drawn now, reading from bundled at `bundled`. An app
+    /// with another icon than before has it drawn for its title bars too.
     pub fn list(
         &mut self,
         apps: &Apps,
@@ -201,6 +256,7 @@ impl Icons {
     ) -> Option<Work> {
         let other = self.scale != scale;
         self.scale = scale;
+        self.lists += 1;
         let before = std::mem::take(&mut self.held);
         let mut before: HashMap<String, Held> =
             before.into_iter().filter(|(id, _)| !updated.contains(id)).collect();
@@ -208,17 +264,24 @@ impl Icons {
         for app in apps.all() {
             let id = &app.launcher.id;
             let left_out = |file: &File| self.plain && matches!(file, File::Bundle { .. });
-            let Some(file) = File::of(app).filter(|file| !left_out(file)) else { continue };
-            let held = before.remove(id).filter(|held| held.file == file);
-            if held.is_none() || other {
+            let file = File::of(app).filter(|file| !left_out(file));
+            let held = before.remove(id).filter(|held| Some(&held.file) == file.as_ref());
+            let titles =
+                if held.is_none() { self.titles.changed(id, self.lists) } else { Vec::new() };
+            let mut sides = Vec::new();
+            if file.is_some() && (held.is_none() || other) {
                 // What was drawn at another scale shows until it is anew.
-                let mut sides = vec![Side::Bar, Side::Tile];
+                sides.extend([Side::Bar, Side::Tile]);
                 let others = held.iter().flat_map(|held| held.drawn.keys().copied());
                 sides.extend(others.filter(|side| !matches!(side, Side::Bar | Side::Tile)));
-                wanted.push((id.clone(), file.clone(), sides));
             }
-            let held = held.unwrap_or_else(|| Held { file, drawn: HashMap::new() });
-            self.held.insert(id.clone(), held);
+            if !sides.is_empty() || !titles.is_empty() {
+                wanted.push(Wanted { id: id.clone(), file: file.clone(), sides, titles });
+            }
+            if let Some(file) = file {
+                let held = held.unwrap_or_else(|| Held { file, drawn: HashMap::new() });
+                self.held.insert(id.clone(), held);
+            }
         }
         self.work(wanted, bundled)
     }
@@ -227,12 +290,24 @@ impl Icons {
     #[must_use]
     pub fn enlarge(&self, id: &str, bundled: &Path) -> Option<Work> {
         let held = self.held.get(id).filter(|held| !held.drawn.contains_key(&Side::Large))?;
-        self.work(vec![(id.to_owned(), held.file.clone(), vec![Side::Large])], bundled)
+        self.work(vec![held.wanted(id, Side::Large)], bundled)
     }
 
-    fn work(&self, wanted: Vec<(String, File, Vec<Side>)>, bundled: &Path) -> Option<Work> {
-        let work = Work { bundled: bundled.to_owned(), scale: self.scale, wanted };
-        (!work.wanted.is_empty()).then_some(work)
+    /// What is to be drawn for the title bars of the windows of `id`, whose
+    /// icon the window server asked for at `side` pixels. It is told nothing
+    /// yet of an app that is not among `apps`, which has its icon drawn when
+    /// a list has it.
+    pub fn title(&mut self, apps: &Apps, id: &str, side: u16, bundled: &Path) -> Option<Work> {
+        self.titles.ask(id, side);
+        apps.get(id)?;
+        let file = self.held.get(id).map(|held| held.file.clone());
+        let (id, titles) = (id.to_owned(), vec![side]);
+        self.work(vec![Wanted { id, file, sides: Vec::new(), titles }], bundled)
+    }
+
+    fn work(&self, wanted: Vec<Wanted>, bundled: &Path) -> Option<Work> {
+        let (bundled, scale, list) = (bundled.to_owned(), self.scale, self.lists);
+        (!wanted.is_empty()).then_some(Work { bundled, scale, wanted, list })
     }
 
     /// What is to be drawn for the apps `ids` to stand on the desktop at
@@ -241,9 +316,18 @@ impl Icons {
     pub fn stand(&self, ids: &[String], side: Side, bundled: &Path) -> Option<Work> {
         let wanted = ids.iter().filter_map(|id| {
             let held = self.held.get(id).filter(|held| !held.drawn.contains_key(&side))?;
-            Some((id.clone(), held.file.clone(), vec![side]))
+            Some(held.wanted(id, side))
         });
         self.work(wanted.collect(), bundled)
+    }
+
+    /// The icons for title bars that `made` has, for the window server: each
+    /// with its app's launcher, or none for an app that has none. One of an
+    /// app that has another icon by now is left out: that is being drawn.
+    #[must_use]
+    pub fn titles(&self, made: &Made) -> Vec<(String, Option<Picture>)> {
+        let its = made.titles.iter().filter(|(id, _)| self.titles.is_its(id, made.list));
+        its.cloned().collect()
     }
 
     /// Takes in what was drawn. What was drawn for a scale that is no more

@@ -59,6 +59,8 @@ pub enum Page {
     /// person is at the screen, on the secure screen (sections 4.8 and
     /// 4.9 of the design).
     Prompt(Prompt),
+    /// Work on files is running while the person leaves.
+    Unfinished(Unfinished),
 }
 
 /// The tiles of the people.
@@ -307,6 +309,8 @@ pub struct Prompt {
     pub heading: String,
     /// The command line the program runs, in monospace, if it says one.
     pub command: Option<Command>,
+    /// The files that an administrator's job is about, if it is one.
+    pub files: Option<Files>,
     /// Who asked, in plain words: `Asked by elevate, started in
     /// Terminal by ana`.
     pub asked_by: Option<String>,
@@ -319,6 +323,9 @@ pub struct Prompt {
     /// The password field, with the arrow button beside it, when a
     /// password is asked for.
     pub password: Option<FieldView>,
+    /// For a locked drive, what else there is to say about its key; the
+    /// drive's picture then stands in place of the shield.
+    pub key: Option<DriveKey>,
     /// What went wrong, and Caps Lock.
     pub lines: Vec<Line>,
     /// The answers, in order, each a button.
@@ -326,6 +333,55 @@ pub struct Prompt {
     /// Whether the password is being checked: the field and the answers
     /// wait.
     pub checking: bool,
+}
+
+/// What a prompt for the key of a locked drive has under its field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriveKey {
+    /// Whether the key is to be kept in the person's keyring; none where it
+    /// cannot be.
+    pub keep: Option<bool>,
+    /// What asks for the drive's other key in place of this one, if it has
+    /// two: [`Button::UseRecoveryKey`] or [`Button::UsePassword`].
+    pub instead: Option<Button>,
+}
+
+/// The files shown in a prompt, and what is done with them besides what its
+/// heading says. The system wrote all of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Files {
+    /// Each file, or the first ones and how many more there are.
+    pub names: Vec<String>,
+    /// Where they are, where they go, and what they get.
+    pub places: Vec<String>,
+    /// What to think of before the yes.
+    pub warnings: Vec<String>,
+}
+
+/// The question to one who leaves a session while work on files is running
+/// in it, over the session's dimmed picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    /// What runs: `Copying 214 files is not finished`.
+    pub heading: String,
+    /// How long it still takes, and what can be done.
+    pub words: String,
+    /// How much of it is done, in hundredths, where that is known: a bar
+    /// shows it.
+    pub percent: Option<u8>,
+    /// How the session is left.
+    pub leaving: Leaving,
+}
+
+/// How a person leaves their session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaving {
+    /// They sign out.
+    SignOut,
+    /// The machine shuts down.
+    ShutDown,
+    /// It restarts.
+    Restart,
 }
 
 /// A command line shown in a prompt.
@@ -386,6 +442,8 @@ pub enum Control {
     Field(Field),
     /// The arrow button beside a panel's last field.
     Go,
+    /// Whether a drive's key is kept in the keyring, a tick box.
+    Keep,
     /// A button.
     Button(Button),
     /// The accessibility button, bottom left.
@@ -422,6 +480,10 @@ pub enum Field {
     AdministratorName,
     /// An administrator's password.
     AdministratorPassword,
+    /// The password of a locked drive.
+    DrivePassword,
+    /// The recovery key of a locked drive: its digits, shown in groups.
+    RecoveryKey,
 }
 
 impl Field {
@@ -435,7 +497,8 @@ impl Field {
             Field::New => "New password",
             Field::Again => "Type it again",
             Field::AdministratorName => "Administrator",
-            Field::AdministratorPassword => "Password",
+            Field::AdministratorPassword | Field::DrivePassword => "Password",
+            Field::RecoveryKey => "The 48 digits of the recovery key",
         }
     }
 }
@@ -483,6 +546,16 @@ pub enum Button {
     ShowAll,
     /// Ask for more time, on the time-up lock screen.
     AskForTime,
+    /// Stop the work that is running, and leave.
+    StopAnd(Leaving),
+    /// Stay, and leave the work running.
+    Stay,
+    /// Leave when the work is done.
+    WhenDone(Leaving),
+    /// Type a locked drive's recovery key and not its password.
+    UseRecoveryKey,
+    /// Type a locked drive's password and not its recovery key.
+    UsePassword,
 }
 
 impl Button {
@@ -509,6 +582,15 @@ impl Button {
             Button::Confirm => "Confirm",
             Button::ShowAll => "Show all",
             Button::AskForTime => "Ask for more time",
+            Button::StopAnd(Leaving::SignOut) => "Stop it and sign out",
+            Button::StopAnd(Leaving::ShutDown) => "Stop it and shut down",
+            Button::StopAnd(Leaving::Restart) => "Stop it and restart",
+            Button::Stay => "Stay",
+            Button::WhenDone(Leaving::SignOut) => "Sign out when done",
+            Button::WhenDone(Leaving::ShutDown) => "Shut down when done",
+            Button::WhenDone(Leaving::Restart) => "Restart when done",
+            Button::UseRecoveryKey => "Use the recovery key instead",
+            Button::UsePassword => "Use the password instead",
         }
     }
 }
@@ -623,7 +705,7 @@ impl View {
     /// left out. A prompt has no corners: it asks one thing.
     pub fn controls(&self) -> Vec<Control> {
         let mut controls = self.page.controls();
-        if matches!(self.page, Page::Prompt(_)) {
+        if self.page.is_over_a_session() {
             return controls;
         }
         controls.push(Control::Aids);
@@ -659,6 +741,12 @@ impl View {
 }
 
 impl Page {
+    /// Whether the page is a question over a session, which shows nothing
+    /// but that: no clock, no name of the system and no corners.
+    pub fn is_over_a_session(&self) -> bool {
+        matches!(self, Page::Prompt(_) | Page::Unfinished(_))
+    }
+
     /// The page's own controls, in Tab's order.
     fn controls(&self) -> Vec<Control> {
         match self {
@@ -705,6 +793,7 @@ impl Page {
                 controls
             }
             Page::Note(note) => note.button.map(Control::Button).into_iter().collect(),
+            Page::Unfinished(page) => page.choices().map(Control::Button).to_vec(),
             Page::Prompt(prompt) => {
                 let mut controls = Vec::new();
                 if prompt.command.as_ref().is_some_and(|command| command.cut) {
@@ -714,11 +803,22 @@ impl Page {
                     if let Some(field) = &prompt.password {
                         controls.extend([Control::Field(field.field), Control::Go]);
                     }
+                    if let Some(key) = &prompt.key {
+                        controls.extend(key.keep.map(|_| Control::Keep));
+                        controls.extend(key.instead.map(Control::Button));
+                    }
                     controls.extend(prompt.choices.iter().copied().map(Control::Button));
                 }
                 controls
             }
         }
+    }
+}
+
+impl Unfinished {
+    /// The answers, in order.
+    pub fn choices(&self) -> [Button; 3] {
+        [Button::StopAnd(self.leaving), Button::Stay, Button::WhenDone(self.leaving)]
     }
 }
 

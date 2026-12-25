@@ -15,6 +15,12 @@ opens the app, or behind the one in front when a client calls a command or
 a query of the window's component. So set up in a model, not in a window,
 what a model's commands need.
 
+An app ends when its last window closes, after its last writes. One that
+has to see something through that the person asked for, such as a
+transfer, stays with `.stays_while(|transfers: &Transfers| transfers.run())`
+until its model says it need not, and tells how it ended with a
+notification.
+
 ## Windows
 
 `App::window` names the kind of window the app opens, `.preferences` the
@@ -67,9 +73,15 @@ Help menus ready made:
 {{#include ../../../userspace/programs/dukui/dukui-notes/src/window.rs:menus}}
 ```
 
-`command_bar![..]` is a row of commands and of `submenu(..)`s, with those of
-`.end(..)` at its other end, and those that do not fit go in a More menu. The command palette and the shortcuts window list an app's
-commands with no work of the app's; see dukui(7).
+`command_bar![..]` is a row of commands and of `submenu(..)`s, with those
+of `.end(..)` at its other end. Those that do not fit go in a More menu,
+the ones at the end first, unless they are `.keep_visible()`. A press in it
+leaves the keyboard where the person works, so that the next arrow key goes
+on in the list the command changed. A context menu may begin with a row of
+icons for the commands used most; opened by key, it is on its first line
+with words, and the arrow up leads to the icons. The command palette and
+the shortcuts window list an app's commands with no work of the app's; see
+dukui(7).
 
 ## What is stored and comes back
 

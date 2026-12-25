@@ -386,36 +386,40 @@ impl BlockCache {
         self.state.lock().dirty > 0
     }
 
-    /// Writes every dirty sector to the device, then flushes it. Runs of
-    /// dirty sectors that follow one another, across pages, go in one
+    /// Writes every dirty sector to the device, then flushes it.
+    pub fn sync(&self) -> Result<(), Error> {
+        self.write_back()?;
+        self.device.flush()
+    }
+
+    /// Writes every dirty sector to the device, which has them for good
+    /// after its next flush: the pages are clean, and can be dropped. Runs
+    /// of dirty sectors that follow one another, across pages, go in one
     /// request, of up to the device's [`MAX_RUNS`] segments, and every
     /// request is in flight at once ([`BlockDevice::write_all`]): a
     /// filesystem's commit writes its blocks of several pages, mostly side
     /// by side, and the device is waited for once.
-    pub fn sync(&self) -> Result<(), Error> {
-        {
-            let mut state = self.state.lock();
-            let mut pages = core::mem::replace(&mut state.dirty_pages, crate::mem::vec());
-            pages.sort_unstable();
-            pages.dedup();
-            let written = self.write_runs(&state, &pages);
-            if written.is_ok() {
-                let State { blocks, dirty, .. } = &mut *state;
-                for &index in &pages {
-                    if let Some(block) = blocks.get_mut(index)
-                        && block.dirty != 0
-                    {
-                        block.dirty = 0;
-                        *dirty -= 1;
-                    }
+    pub fn write_back(&self) -> Result<(), Error> {
+        let mut state = self.state.lock();
+        let mut pages = core::mem::replace(&mut state.dirty_pages, crate::mem::vec());
+        pages.sort_unstable();
+        pages.dedup();
+        let written = self.write_runs(&state, &pages);
+        if written.is_ok() {
+            let State { blocks, dirty, .. } = &mut *state;
+            for &index in &pages {
+                if let Some(block) = blocks.get_mut(index)
+                    && block.dirty != 0
+                {
+                    block.dirty = 0;
+                    *dirty -= 1;
                 }
-                pages.clear();
             }
-            // What failed stays dirty, to be tried again.
-            state.dirty_pages = pages;
-            written?;
+            pages.clear();
         }
-        self.device.flush()
+        // What failed stays dirty, to be tried again.
+        state.dirty_pages = pages;
+        written
     }
 
     /// Writes the dirty sectors of `pages`, in order, as requests of runs

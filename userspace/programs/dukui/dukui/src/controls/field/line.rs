@@ -16,10 +16,10 @@
 //! The control shows the value it is given: a value the view gives that
 //! it did not make (an undo's, a client's) replaces its text and keeps
 //! each cursor on its line and column. The field that renames a list's
-//! row in place (`.edit_row`) edits a draft instead, which sends nothing
-//! until the person ends it and the list sends the rename. When a field misbehaves, start at
-//! `LineWidget::event` for what a key does, `Input` for what the text does
-//! with it, and the tests of this module for what each control promises.
+//! row in place (`.edit_row`) edits a draft instead (`draft.rs`). When a
+//! field misbehaves, start at `LineWidget::event` for what a key does,
+//! `Input` for what the text does with it, and the tests of this module for
+//! what each control promises.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -35,9 +35,11 @@ use dukui_text::edit::{Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{Shown, control_height, from_start, same_act};
+use super::super::look::{Shown, control_height, from_start, paint_cross, same_act};
+use super::draft::DraftSteps;
 use super::frame::{
-    AREA_LINES, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink, paint_box, text_box,
+    AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
+    paint_box, text_box,
 };
 use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
 use super::number::Numbers;
@@ -46,17 +48,17 @@ use super::suggestions::{
 };
 use crate::Text;
 use crate::access::{self, Action, Role, State};
-use crate::command::{Commands, Route, SetsValue, Uses, label_message};
+use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::component::Component;
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node, RunMark};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, RunMark};
 use crate::i18n::Translations;
 use crate::keep::Kept;
 use crate::secret::Secret;
 use crate::standard::Standard;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Capitalize, Constraints, Content, Event, EventCx, Focus, Handled,
-    KeyPhase, LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, SubmitLabel, Surface,
-    TextInputState, UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Capitalize, Constraints, Content, DraftEnd, Event, EventCx,
+    Focus, Handled, KeyPhase, LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent,
+    SubmitLabel, Surface, TextInputState, UpdateCx,
 };
 use crate::window_tree::env::{Direction, Env};
 use crate::{CommandState, render::Painter};
@@ -279,6 +281,8 @@ pub struct Field<C, G, V> {
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
+    /// Whether Tab writes a suggestion into the field.
+    tab_completes: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -401,6 +405,7 @@ where
         focus: None,
         error: None,
         suggestions: None,
+        tab_completes: false,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -493,9 +498,9 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
 
 impl<C, G: Commands> Field<C, G, String> {
     /// Lists the suggestions `method` makes for the text as the person
-    /// types it in a search field, under the field. Down and Up move
-    /// through them and Enter picks; Escape closes the list, and pressed
-    /// again clears the field.
+    /// types it in a search field or a plain one, under the field. Down and
+    /// Up move through them and Enter picks; Escape closes the list, and
+    /// pressed again clears a search field.
     ///
     /// `method` is a method of the component whose view holds the field,
     /// as `submenu(label, Self::items)` takes one. It is called with the
@@ -506,7 +511,7 @@ impl<C, G: Commands> Field<C, G, String> {
     ///
     /// # Panics
     ///
-    /// In a debug build, when the field is not a search field.
+    /// In a debug build, when the field is of another kind.
     #[must_use]
     pub fn suggestions<T, M>(mut self, method: M) -> Field<C, G, String>
     where
@@ -515,12 +520,21 @@ impl<C, G: Commands> Field<C, G, String> {
         C: 'static,
     {
         debug_assert!(
-            self.look == Look::Search,
-            "the field for {:?} is no search field, which `.suggestions(..)` is for: a combo \
-             field takes its method as an argument",
+            matches!(self.look, Look::Search | Look::Line),
+            "the field for {:?} is neither a search field nor a plain one, which \
+             `.suggestions(..)` is for: a combo field takes its method as an argument",
             self.command
         );
         self.suggestions = Some(source(method));
+        self
+    }
+
+    /// Has Tab write the suggestion that is lit, or the first one, into the
+    /// field and stay there, as a shell completes a path. With no list open
+    /// Tab goes on to the next control.
+    #[must_use]
+    pub fn tab_completes(mut self) -> Field<C, G, String> {
+        self.tab_completes = true;
         self
     }
 }
@@ -601,6 +615,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             align: TextAlign::Start,
             unit: None,
             suggestions: self.suggestions,
+            tab_completes: self.tab_completes,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -611,10 +626,11 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
 pub(super) enum Edits<V> {
     /// Sends each, as the command made with the value it leaves.
     Sent(Rc<dyn Fn(V) -> Act>),
-    /// Keeps them in a draft of a list row's name, which goes to the list
-    /// whole when the person ends it (`.edit_row`): Enter or the focus
-    /// leaving gives the text, and Escape drops it.
-    Drafted,
+    /// Keeps them in a draft of the name of a list's item (`draft.rs`),
+    /// which opens with `selected` bytes of it selected. Enter, the focus
+    /// leaving and, where it `tab_goes_on`, Tab give the list the text, and
+    /// Escape drops it.
+    Drafted { selected: usize, tab_goes_on: bool },
 }
 
 #[derive(Clone)]
@@ -647,6 +663,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) unit: Option<Text>,
     /// The method that makes the suggestions the field lists.
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
+    /// Whether Tab writes a suggestion into the field.
+    pub(super) tab_completes: bool,
 }
 
 impl<V: Value> LineKind<V> {
@@ -679,7 +697,7 @@ impl<V: Value> ElementKind for LineKind<V> {
     fn command(&self) -> Option<&Act> {
         match self.edits {
             Edits::Sent(_) => Some(&self.shown),
-            Edits::Drafted => None,
+            Edits::Drafted { .. } => None,
         }
     }
 
@@ -688,51 +706,13 @@ impl<V: Value> ElementKind for LineKind<V> {
     }
 }
 
-impl LineKind<String> {
-    /// The field of a list row being renamed, holding a draft of `name`:
-    /// named Rename, and showing `refusal`, the app's reason for refusing
-    /// the last text given, under it.
-    fn draft(name: String, refusal: Option<Text>) -> LineKind<String> {
-        LineKind {
-            value: name,
-            shown: Act::new(Rc::new(Standard::Rename), Route::Own),
-            edits: Edits::Drafted,
-            look: Look::Line,
-            mono: false,
-            placeholder: None,
-            content: Content::Text,
-            capitalize: None,
-            autocorrect: None,
-            submit_label: SubmitLabel::Done,
-            max_length: None,
-            submit: None,
-            cancel: None,
-            selected: false,
-            focus: None,
-            error: refusal,
-            numbers: None,
-            align: TextAlign::Start,
-            unit: None,
-            suggestions: None,
-        }
-    }
-}
-
-/// The node of the field that renames a list's row in place, holding a
-/// draft of `name` with all of it selected, and showing `refusal` under
-/// it (`.edit_row`).
-pub(crate) fn draft_field(name: String, refusal: Option<Text>) -> Rc<Node> {
-    let kind = LineKind::draft(name, refusal);
-    Element::<()>::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).node
-}
-
-struct LineWidget<V: Value> {
-    kind: LineKind<V>,
+pub(super) struct LineWidget<V: Value> {
+    pub(super) kind: LineKind<V>,
     /// The value as the field last made it or was given it.
-    value: V,
+    pub(super) value: V,
     /// The text the input edits: the value's mirror.
-    text: String,
-    input: Input,
+    pub(super) text: String,
+    pub(super) input: Input,
     label: String,
     shortcut: Option<String>,
     shown: Shown,
@@ -752,29 +732,11 @@ struct LineWidget<V: Value> {
     /// Why the text is no value of a number field, while it is none.
     refusal: Option<Text>,
     /// A rename draft's own undo and redo.
-    draft: DraftSteps,
+    pub(super) draft: DraftSteps,
     /// The suggestions the field lists, when it has a method for them.
     suggesting: Option<Suggesting>,
     /// Whether the field reads right to left, which its list opens from.
     rtl: bool,
-}
-
-/// A text and its selections, as a draft held them.
-type DraftState = (String, Vec<Selection>);
-
-/// A rename draft's own steps, which Undo and Redo walk while it is open:
-/// the draft sends the app nothing, so the window's steps are none of its
-/// own, and an undo there would take back what the person did before the
-/// rename.
-#[derive(Default)]
-struct DraftSteps {
-    /// The draft before each step, the last step's last.
-    undone: Vec<DraftState>,
-    /// The draft after each step undone, the last undone last.
-    redone: Vec<DraftState>,
-    /// Where typing left the selections, while the last step was typing:
-    /// more typing there joins that step, as a run of typing is one step.
-    typing_at: Option<Vec<Selection>>,
 }
 
 /// A button inside a field.
@@ -822,11 +784,11 @@ impl<V: Value> LineWidget<V> {
         };
         widget.suggesting = widget.kind.suggestions.clone().map(Suggesting::new);
         widget.read(env);
-        if widget.kind.selected || matches!(widget.kind.edits, Edits::Drafted) {
-            // A name opens selected, so typing replaces it.
+        if widget.kind.selected {
             let all = vec![Selection::new(0, widget.text.len())];
             widget.input.editing.select(all, &widget.text);
         }
+        widget.select_draft();
         widget
     }
 
@@ -872,7 +834,7 @@ impl<V: Value> LineWidget<V> {
             Edits::Sent(send) => Rc::clone(send),
             // A draft keeps its value, the name it opened with, so a view
             // given again with that name leaves the draft as it is.
-            Edits::Drafted => {
+            Edits::Drafted { .. } => {
                 self.input.made(&self.text, changes);
                 return;
             }
@@ -985,7 +947,8 @@ impl<V: Value> LineWidget<V> {
     /// the field.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes = Vec::new();
-        if let Some(error) = self.kind.error.as_ref().or(self.refusal.as_ref()) {
+        let error = self.kind.error.as_ref().filter(|_| !self.drafts());
+        if let Some(error) = error.or(self.refusal.as_ref()) {
             notes.push((env.text(error), NoteKind::Error));
         }
         if self.input.cut {
@@ -1183,6 +1146,13 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let direction = cx.inherited.direction;
         let area = self.kind.look == Look::Area;
         let mut size = Size::new(width, control_height(cx.inherited.tokens, cx.control_size()));
+        if self.drafts() {
+            // It stands in for a text of the row: it takes the room there
+            // is, and leaves the row its height.
+            let across = if room.max.width.is_finite() { room.max.width } else { width };
+            size = Size::new(across, line + 2.0 * DRAFT_PAD);
+        }
+        let width = size.width;
         self.unit = self.kind.unit.as_ref().map(|unit| {
             let unit = cx.env().text(unit);
             cx.line(&unit, &TextStyle::body(), None)
@@ -1276,6 +1246,9 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         if let Some(handled) = self.suggestion_event(cx, event) {
             return handled;
         }
+        if let Some(handled) = self.draft_event(cx, event) {
+            return handled;
+        }
         match event {
             Event::Focus(gained) => {
                 self.focus_changed(cx, *gained);
@@ -1299,12 +1272,6 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                 self.set_number(cx, *value);
                 return Handled::Yes;
             }
-            Event::Standard(standard @ (Standard::Undo | Standard::Redo))
-                if matches!(self.kind.edits, Edits::Drafted) =>
-            {
-                self.walk_draft(cx, *standard == Standard::Redo);
-                return Handled::Yes;
-            }
             Event::Key(key) => self.watch_caps_lock(cx, key),
             Event::Pointer(pointer) if self.presses_button(cx, pointer) => return Handled::Yes,
             _ => {}
@@ -1315,8 +1282,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let event = &*taken.event;
         let typed = given(event);
         let editable = V::editable(event);
-        let before = matches!(self.kind.edits, Edits::Drafted)
-            .then(|| (self.text.clone(), self.input.editing.selections().to_vec()));
+        let before =
+            self.drafts().then(|| (self.text.clone(), self.input.editing.selections().to_vec()));
         match self.input.event(cx, &editable, &self.text, rules) {
             Outcome::Ignored => Handled::No,
             Outcome::Handled => Handled::Yes,
@@ -1324,16 +1291,16 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                 self.commit(cx, &changes, typed);
                 if let Some(before) = before {
                     let typing = matches!(event, Event::Text(_) | Event::Commit(_));
-                    self.draft_step(before, typing);
+                    self.draft_step(cx, before, typing);
                 }
                 Handled::Yes
             }
-            Outcome::Submit if matches!(self.kind.edits, Edits::Drafted) => {
-                self.end_draft(cx, true);
+            Outcome::Submit if self.drafts() => {
+                cx.end_draft(DraftEnd::Enter(self.new_name()));
                 Handled::Yes
             }
-            Outcome::Cancel if matches!(self.kind.edits, Edits::Drafted) => {
-                self.end_draft(cx, false);
+            Outcome::Cancel if self.drafts() => {
+                cx.end_draft(DraftEnd::Escape);
                 Handled::Yes
             }
             Outcome::Submit => Self::send_key_command(cx, self.kind.submit.clone()),
@@ -1393,7 +1360,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
-        self.suggesting.as_ref()?.surface(name, self.size.width, self.rtl)
+        let tab = self.kind.tab_completes;
+        self.suggesting.as_ref()?.surface(name, self.size.width, tab, self.rtl)
     }
 
     fn suggestions_ask(&self) -> Option<SuggestionsAsk> {
@@ -1427,16 +1395,8 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 
     fn standards(&self) -> Vec<(Standard, CommandState)> {
         let mut offered = self.input.standards(&self.text, self.rules());
-        if matches!(self.kind.edits, Edits::Drafted) {
-            let state = |steps: &[DraftState], none: &'static str| {
-                if steps.is_empty() {
-                    CommandState::unavailable(Text::message(none))
-                } else {
-                    CommandState::available()
-                }
-            };
-            offered.push((Standard::Undo, state(&self.draft.undone, "dukui-undo-nothing-to-undo")));
-            offered.push((Standard::Redo, state(&self.draft.redone, "dukui-undo-nothing-to-redo")));
+        if self.drafts() {
+            offered.extend(self.draft.standards());
         }
         offered
     }
@@ -1510,6 +1470,11 @@ impl<V: Value> LineWidget<V> {
                     self.clear_text(cx);
                     Handled::Yes
                 })
+            }
+            Key::Named(Named::Tab) if plain && self.kind.tab_completes && suggesting.showing() => {
+                let text = suggesting.lit().or(suggesting.get(0)).map(|one| one.text.clone())?;
+                self.replace_text(cx, &text);
+                Some(Handled::Yes)
             }
             Key::Named(Named::Tab) => {
                 suggesting.close();
@@ -1608,46 +1573,9 @@ impl<V: Value> LineWidget<V> {
         if let Some((entered, left)) = &self.kind.focus {
             cx.send(if gained { entered.clone() } else { left.clone() });
         }
-        if !gained && matches!(self.kind.edits, Edits::Drafted) {
-            self.end_draft(cx, true);
+        if !gained && self.drafts() {
+            cx.end_draft(DraftEnd::Leaving(self.new_name()));
         }
-    }
-
-    /// Notes a step of a draft, which was `before` it: typing where the
-    /// last typing left off joins that step.
-    fn draft_step(&mut self, before: DraftState, typing: bool) {
-        let steps = &mut self.draft;
-        steps.redone.clear();
-        if !(typing && steps.typing_at.as_deref() == Some(before.1.as_slice())) {
-            steps.undone.push(before);
-        }
-        steps.typing_at = typing.then(|| self.input.editing.selections().to_vec());
-    }
-
-    /// Takes the draft back a step, or forward one when `redo`.
-    fn walk_draft(&mut self, cx: &mut EventCx<'_>, redo: bool) {
-        let steps = &mut self.draft;
-        let (from, to) = if redo {
-            (&mut steps.redone, &mut steps.undone)
-        } else {
-            (&mut steps.undone, &mut steps.redone)
-        };
-        let Some((text, selections)) = from.pop() else { return };
-        to.push((self.text.clone(), self.input.editing.selections().to_vec()));
-        steps.typing_at = None;
-        let old = std::mem::replace(&mut self.text, text);
-        self.input.editing.reset(&old, &self.text);
-        self.input.editing.select(selections, &self.text);
-        self.input.replaced(&self.text);
-        cx.relayout();
-    }
-
-    /// Ends a draft: its list renames the row to the text when `keep` and
-    /// the text is not the name the draft opened with, and keeps the name
-    /// otherwise.
-    fn end_draft(&self, cx: &mut EventCx<'_>, keep: bool) {
-        let changed = keep && self.text != self.value.mirror();
-        cx.renamed(changed.then(|| self.text.clone()));
     }
 
     /// Which way `key` steps a number field: `Some(true)` for Up and
@@ -1743,12 +1671,7 @@ impl<V: Value> LineWidget<V> {
         if let Some(button) = self.button(Part::Clear, direction) {
             let at = Point::new(outer.left() + button.left() + button.width() / 2.0, middle);
             let held = if self.held == Some(Part::Clear) { cx.color(Token::Text) } else { ink };
-            let mut cross = Path::new();
-            cross.move_to(Point::new(at.x - 3.0, at.y - 3.0));
-            cross.line_to(Point::new(at.x + 3.0, at.y + 3.0));
-            cross.move_to(Point::new(at.x - 3.0, at.y + 3.0));
-            cross.line_to(Point::new(at.x + 3.0, at.y - 3.0));
-            painter.stroke(&cross, held, &style);
+            paint_cross(painter, at, (3.0, 1.5), held);
         }
     }
 

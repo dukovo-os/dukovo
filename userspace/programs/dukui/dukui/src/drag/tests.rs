@@ -10,6 +10,7 @@ use crate::layout::Point;
 
 fn landed() -> Landed {
     Landed {
+        asks: false,
         place: PlaceAny::default(),
         operation: DropOperation::Copy,
         point: Point::new(1.0, 2.0),
@@ -46,6 +47,14 @@ fn later_data_is_needed_only_for_a_kind_held_nowhere_else() {
     assert!(data.needs_later(&[DataKind::Text, DataKind::own::<u64>()]));
     let served = data.serve(&[DataKind::Text], Some(ClipboardData::text("made")), landed());
     assert_eq!(served.text(), Some("made"));
+}
+
+#[test]
+fn a_place_in_a_list_without_sections_reads_as_one_of_a_list_with_them() {
+    let read = |place: Place<u32>| PlaceAny::of(place).get::<u32, &str>();
+    assert_eq!(read(Place::Before(3)), Place::Before(3));
+    assert_eq!(read(Place::On(3)), Place::On(3));
+    assert_eq!(read(Place::End), Place::End);
 }
 
 #[test]

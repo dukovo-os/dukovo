@@ -17,8 +17,10 @@
 
 use radix_abi::process::{EXEC_MAX, EXEC_VERSION, ExecHeader};
 
-/// The most strings a block may hold in all.
-pub const STRINGS_MAX: u32 = 32768;
+/// The most strings a block may hold in all: as many as EXEC_MAX has room
+/// for if none is empty, so that a caller who counts only the bytes, as
+/// `xargs` does, is never refused.
+pub const STRINGS_MAX: u32 = (EXEC_MAX / 2) as u32;
 
 /// The longest `#!` line read, as Linux reads it.
 pub const SHEBANG_MAX: usize = 256;

@@ -42,8 +42,8 @@ pub(crate) use layers::{Layers, OverlayKind};
 #[cfg(feature = "preview")]
 pub(crate) use scroll::PageTurn;
 pub(crate) use scroll::{
-    Bar, Coasting, ScrollOptions, ScrollWidget, TRACK, Told, next_page, paint_bar, pixels, record,
-    rows, thumb_layer,
+    Bar, Coasting, Follow, ScrollOptions, ScrollWidget, TRACK, Told, edge_speed, next_page,
+    paint_bar, pixels, record, rows, thumb_layer,
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
 pub use space::{Align, Anchor, Gap, Space};
@@ -261,7 +261,8 @@ macro_rules! stack {
 
 /// Puts its children side by side as panes with handles between them. A
 /// child is any element, or a `pane(..)` with its own minimum width and
-/// `.collapsible()`; the result takes `.id(..)` and `.compact_pane(..)`.
+/// `.collapsible()`; the result takes `.id(..)`, `.compact_pane(..)` and
+/// `.down()`, which puts them one under the other.
 #[macro_export]
 macro_rules! split {
     ($($child:expr),* $(,)?) => {

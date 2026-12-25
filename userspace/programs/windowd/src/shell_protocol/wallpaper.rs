@@ -21,10 +21,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
-use std::fs::File;
 use std::hash::Hasher;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::FileExt;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 
 use smithay::backend::allocator::Fourcc;
@@ -34,10 +32,10 @@ use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions}
 use smithay::backend::renderer::{Frame, ImportMem};
 use smithay::output::Output;
 use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transform};
-use sysapi::memory::is_sealed;
-use window_protocols::shell::{EVERY_DESKTOP, FADE_MOST_MS, manager};
+use window_protocols::shell::{EVERY_DESKTOP, FADE_MOST_MS};
 
 use super::Fault;
+use super::pixels::InFile;
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
 use crate::windows::desks::{self, Moved};
@@ -46,9 +44,6 @@ use crate::windows::desks::{self, Moved};
 /// back, in nanoseconds: a minute, in which a monitor that is turned off
 /// and on, or a cable that is moved, is back.
 const KEPT_NS: u64 = 60_000_000_000;
-
-/// How many bytes a pixel has.
-const PIXEL: usize = 4;
 
 /// A picture as desktopd gives it.
 #[derive(Debug)]
@@ -159,50 +154,6 @@ fn pixels_of(screen: &Output) -> Option<Size<i32, Physical>> {
     Some(screen.current_transform().transform_size(mode.size))
 }
 
-/// Why the pixels of a file are not taken.
-const BAD: Fault =
-    Fault(manager::BAD_PICTURE, c"the picture is not in a sealed file that is long enough for it");
-
-/// The rows of the picture in `file` with nothing between them, if the
-/// file is sealed and has them all, or `None` if the picture is not as
-/// large as `screen`: it is `width` wide and `height` high, with `stride`
-/// bytes from a row to the next.
-fn read(
-    file: OwnedFd,
-    (width, height): (u32, u32),
-    stride: u32,
-    screen: Option<Size<i32, Physical>>,
-) -> Result<Option<Vec<u8>>, Fault> {
-    let [width, height, stride] = [width, height, stride].map(|length| length as usize);
-    let row = width.checked_mul(PIXEL).filter(|row| *row <= stride).ok_or(BAD)?;
-    let all = stride.checked_mul(height).ok_or(BAD)?;
-    if !is_sealed(file.as_fd()) {
-        return Err(BAD);
-    }
-    let file = File::from(file);
-    let long = file.metadata().map_err(|_| BAD)?.len();
-    if u64::try_from(all).map_or(true, |all| long < all) {
-        return Err(BAD);
-    }
-    // Before any pixel is read: the screen's size bounds what is held.
-    let fits = |size: Size<i32, Physical>| {
-        (i32::try_from(width), i32::try_from(height)) == (Ok(size.w), Ok(size.h))
-    };
-    if !screen.is_some_and(fits) {
-        return Ok(None);
-    }
-    // No more than `all`, which did not overflow.
-    let mut pixels = vec![0; row * height];
-    if row == stride {
-        file.read_exact_at(&mut pixels, 0).map_err(|_| BAD)?;
-        return Ok(Some(pixels));
-    }
-    for (at, into) in pixels.chunks_exact_mut(row).enumerate() {
-        file.read_exact_at(into, (at * stride) as u64).map_err(|_| BAD)?;
-    }
-    Ok(Some(pixels))
-}
-
 /// Takes `given` as the picture of `desktop` of `screen`.
 ///
 /// # Errors
@@ -214,8 +165,13 @@ pub fn set(shell: &mut Shell, screen: &Output, desktop: u32, given: Given) -> Re
     if desktop != EVERY_DESKTOP && desktop as usize >= desks::MOST {
         return Ok(());
     }
-    let Some(pixels) = read(file, size, stride, pixels_of(screen))? else { return Ok(()) };
+    let file = InFile::new(file, size, stride)?;
     let size = Size::from((size.0 as i32, size.1 as i32));
+    // Before any pixel is read: the screen's size bounds what is held.
+    if pixels_of(screen).is_none_or(|own| (own.w, own.h) != (size.w, size.h)) {
+        return Ok(());
+    }
+    let pixels = file.read()?;
     let name = screen.name();
     let desk = shell.windows.shown_desk(&name);
     let wallpapers = &mut shell.desktopd.wallpapers;

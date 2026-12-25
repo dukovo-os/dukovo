@@ -279,12 +279,13 @@ fn progress_in_its_variants() {
         wide(progress(0.0)),
         wide(progress(0.4)),
         wide(progress(1.0)),
+        wide(progress(0.4).paused(true)),
         wide(progress::busy()),
         row![progress::ring(), text(Text::verbatim("Checking")).caption()].spacing(7.0),
     ]
     .padding(8.0)
     .spacing(9.0);
-    sheets("progress", Size::new(190.0, 110.0), &view);
+    sheets("progress", Size::new(190.0, 130.0), &view);
 }
 
 #[test]

@@ -325,7 +325,7 @@ fn read(bytes: &[u8], descriptors: Vec<OwnedFd>) -> Option<Request> {
     }
     let mut descriptors = descriptors.into_iter();
     let mut request = Request { by: Origin::Person, ..Request::default() };
-    let Opened { files, links } = &mut request.opened;
+    let Opened { files, links, .. } = &mut request.opened;
     for field in fields {
         let (kind, value) = field.split_first()?;
         let path = || PathBuf::from(OsString::from_vec(value.to_vec()));

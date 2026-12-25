@@ -12,7 +12,9 @@
 //! 0. It asks the reclaim thread to drop clean pages of the page cache,
 //!    which their disks hold (`fs::writeback`), and then, if a swap area
 //!    is on, the swap thread to swap programs' memory out (`swap`, ADR
-//!    0152), and has the allocation tried again if any went.
+//!    0152), and has the allocation tried again if any went. It does so
+//!    too if memory came free meanwhile in another way: no domain is
+//!    stopped while there is some.
 //! 1. It picks the domain to stop among those with threads of their own:
 //!    the lowest out-of-memory class first (apps, then services), and
 //!    within a class the one using the most memory, with the domains below
@@ -24,8 +26,8 @@
 //!    never panics only because memory ran out.
 //! 2. It asks every thread of that domain and the domains below it to stop
 //!    (`Thread::request_stop`), wakes them or interrupts the CPUs they run
-//!    on so they notice (`sched::interrupt`), and logs a warning naming
-//!    the domain, its class and its usage.
+//!    on so they notice (`sched::interrupt`), and logs who holds the
+//!    memory, and the domain with its class and its usage.
 //! 3. If the thread that asked for memory is one of them, its allocation
 //!    fails at once, so it can unwind. Otherwise the policy waits up to a
 //!    second for the domain's threads to exit, then the allocator tries
@@ -39,19 +41,23 @@
 //!
 //! One thread runs the policy at a time. A thread that comes in while
 //! another stop is under way, or whose own domain is being stopped, does
-//! not stop a second domain for the same shortage.
+//! not stop a second domain for the same shortage: it waits for the threads
+//! of the one that was stopped, whose memory comes back as they exit.
 
+use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use radix_klog::{error, info, warn};
-use radix_mm::{FRAMES, OOM_MAX_ORDER};
+use radix_mm::{FRAMES, OOM_MAX_ORDER, Owner};
 use radix_sync::{Mutex, SpinLock};
 
 use crate::domains::{self, DomainRef, OomClass};
 use crate::sched::{self, Options, Policy, wait};
 
-/// How long the policy waits for the page cache to give back pages.
-const RECLAIM_WAIT_NS: u64 = 200_000_000;
+/// How long the policy waits for the page cache, and then for the swap
+/// thread, to give back pages. A program that waits a second is better off
+/// than one that is stopped.
+const RECLAIM_WAIT_NS: u64 = 1_000_000_000;
 /// How long the policy waits for a stopped domain's threads to exit.
 const STOP_WAIT_NS: u64 = 1_000_000_000;
 /// Restarts that can wait for the supervisor thread.
@@ -61,6 +67,8 @@ const PENDING: usize = 8;
 static POLICY: Mutex<()> = Mutex::new(());
 /// Domains stopped so far; a waiter that sees it change retries first.
 static STOPS: AtomicU64 = AtomicU64::new(0);
+/// When the last of them was stopped.
+static STOPPED_AT: AtomicU64 = AtomicU64::new(0);
 /// Times the policy found nothing it may stop.
 static GAVE_UP: AtomicU64 = AtomicU64::new(0);
 static RESTARTS: AtomicU64 = AtomicU64::new(0);
@@ -127,6 +135,14 @@ fn on_out_of_memory(order: u32) -> bool {
         // Another thread stopped a domain while this one waited: try again.
         return true;
     }
+    // One stopped for a thread of its own, which did not wait, may still be
+    // on its way out.
+    if wait_for_stopped(STOPPED_AT.load(Ordering::Relaxed).saturating_add(STOP_WAIT_NS)) {
+        return true;
+    }
+    if is_free_now(order) {
+        return true;
+    }
     let Some(victim) = choose() else {
         GAVE_UP.fetch_add(1, Ordering::Relaxed);
         error!(
@@ -137,14 +153,17 @@ fn on_out_of_memory(order: u32) -> bool {
         );
         return false;
     };
+    warn!(
+        "Out of memory: `{}` asks for {} pages in a row, and none are free",
+        me.name(),
+        1u64 << order
+    );
     stop(&victim);
     if me.domain().is_within(&victim) {
         return false;
     }
-    let deadline = sched::now_ns().saturating_add(STOP_WAIT_NS);
-    let emptied =
-        wait::wait_until_or_timeout(victim.key(), "oom", deadline, || victim.threads() == 0);
-    if !emptied {
+    wait_for_stopped(sched::now_ns().saturating_add(STOP_WAIT_NS));
+    if victim.threads() != 0 {
         warn!(
             "Out of memory: domain `{}` still has {} threads a second after it was stopped",
             victim.name(),
@@ -152,6 +171,52 @@ fn on_out_of_memory(order: u32) -> bool {
         );
     }
     true
+}
+
+/// Whether there is a block of 2^`order` pages by now: the reclaim thread
+/// may have come to an end after the wait for it, and programs give back
+/// memory all the time.
+fn is_free_now(order: u32) -> bool {
+    let Ok(block) = FRAMES.alloc_spare(order, Owner::Kernel) else { return false };
+    let _ = FRAMES.free(block, order, Owner::Kernel);
+    true
+}
+
+/// Waits until `deadline` for the threads of the domains being stopped to
+/// exit; returns whether there were any.
+fn wait_for_stopped(deadline: u64) -> bool {
+    let mut waited = false;
+    while sched::now_ns() < deadline {
+        let mut leaving: Option<DomainRef> = None;
+        domains::for_each(|domain| {
+            if leaving.is_none() && domain.is_stopping() && domain.threads() != 0 {
+                leaving = Some(domain.clone());
+            }
+        });
+        let Some(domain) = leaving else { break };
+        waited = true;
+        wait::wait_until_or_timeout(domain.key(), "oom", deadline, || domain.threads() == 0);
+    }
+    waited
+}
+
+/// Who holds the machine's memory, for the log: each that holds a thousandth
+/// of it, so that all fit in one record.
+struct Holders;
+
+impl fmt::Display for Holders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let least = FRAMES.managed_pages() / 1000;
+        let mut between = "";
+        for owner in Owner::ALL {
+            let pages = FRAMES.owner_pages(owner);
+            if pages > least {
+                write!(f, "{between}{} {pages}", owner.name())?;
+                between = ", ";
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The domain to stop: the lowest class below `system`, then the most
@@ -207,7 +272,18 @@ pub fn stop_threads(victim: &DomainRef, oom: bool) -> u32 {
 /// Stops `victim` and the domains below it, and queues a restart if it has
 /// a supervisor in the kernel.
 fn stop(victim: &DomainRef) {
+    // Said first: what the threads hold goes back as they exit.
+    warn!(
+        "Out of memory: {} of {} pages are free; {} of files and {} of the filesystems' own wait \
+         to be written",
+        FRAMES.free_pages(),
+        FRAMES.managed_pages(),
+        radix_vfs::cache::dirty_pages(),
+        radix_vfs::unwritten::held_pages()
+    );
+    warn!("Out of memory: pages held: {Holders}");
     STOPS.fetch_add(1, Ordering::AcqRel);
+    STOPPED_AT.store(sched::now_ns(), Ordering::Relaxed);
     let stopped = stop_threads(victim, true);
     warn!(
         "Out of memory: stopped domain `{}` ({} class, {} pages in use, {} thread{}){}",

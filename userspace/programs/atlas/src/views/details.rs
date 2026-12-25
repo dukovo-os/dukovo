@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Details: a row for each file, with columns that can be sorted by, moved,
+//! made wider and taken away.
+
+use dukui::prelude::*;
+use file_kit::names::Name;
+use file_kit::order::{Column, Group};
+
+use super::{cells, columns, files, grouped, says};
+use crate::commands::{AtlasCommand, OnList};
+use crate::listed::ListId;
+use crate::pane::Pane;
+use crate::parts;
+use crate::window::Atlas;
+use crate::words;
+
+/// How large the icon of a row is, in points.
+const ICON: f64 = 18.0;
+/// The least height of a row.
+const ROW: f64 = 24.0;
+/// The least a name has before the other columns leave.
+const NAME: f64 = 250.0;
+/// The same with two folders side by side, each half as wide.
+const BESIDE: f64 = 170.0;
+/// The bar that shows a row's part of the whole.
+const BAR: (f64, f64) = (56.0, 6.0);
+
+/// The rows of `pane` as a table.
+pub fn details(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
+    let id = pane.list();
+    let layout = columns::layout(pane.view(), pane.place(), &atlas.kept.get());
+    let columns = columns::offered(pane.place()).iter().enumerate();
+    let least = if atlas.halves().are_two() { BESIDE } else { NAME };
+    let columns = columns.map(|(at, &column)| {
+        described(id, column, at, least).width(columns::width(column, pane.place()))
+    });
+    let table = table(move |atlas: &Atlas| atlas.keys(id), columns)
+        .sort(pane.view().order.sorts(), move |sorts| says(id, OnList::Sorted(sorts)))
+        .single_sort()
+        .columns(&layout, move |layout| says(id, OnList::Columns(layout)))
+        .column_menu()
+        .quiet_header();
+    let table = files!(table, atlas, pane).inset(Gap::from(4.0));
+    grouped!(table, pane.own())
+}
+
+/// The column `column`, which leaves the table when the name would have
+/// less than `least` beside it: the kind first, as the icon says it too,
+/// then the others, the later one stands among all, `at`, the earlier.
+fn described(id: ListId, column: Column, at: usize, least: f64) -> dukui::TableColumn<Atlas, Name> {
+    let described = table_column(words::label(column), move |atlas: &Atlas, key: &Name| {
+        cell(atlas, id, key, column).unwrap_or_else(Element::empty)
+    });
+    let described = described.id(column).sort_key(column);
+    let turn = if column == Column::Kind { 1 } else { 20 - at as u32 };
+    match column {
+        Column::Name => described.required().least_width(least),
+        Column::Size => described.cell_align(Align::End).leaves(turn),
+        _ => described.leaves(turn),
+    }
+}
+
+fn cell(atlas: &Atlas, id: ListId, key: &Name, column: Column) -> Option<Element<AtlasCommand>> {
+    let item = atlas.row(id, key)?;
+    if column == Column::Name {
+        let name = text(cells::name_of(atlas, id, item)).single_line();
+        return Some(
+            row![cells::icon_of(atlas, id, item, ICON), name]
+                .spacing(7.0)
+                .align(Align::Center)
+                .min_height(ROW)
+                .tooltip(cells::tip(atlas, id, item)),
+        );
+    }
+    let common = atlas.common.get();
+    let said = match column {
+        Column::Kind => Some(cells::kind_of(atlas, id, item)),
+        _ => words::cell(item, column, &common, atlas.now),
+    };
+    // A folder whose files are still counted has a dash.
+    let said =
+        said.or_else(|| (column == Column::Size && item.is_folder()).then(|| t!("atlas-dash")));
+    let words = text(said?).caption().single_line();
+    match atlas.part_of_whole(id, item).filter(|_| column == Column::Size) {
+        Some(part) => Some(with_bar(words, part)),
+        None => Some(words.into_element()),
+    }
+}
+
+/// The size of a row with a bar for its part of all of them.
+fn with_bar(words: impl IntoElement<AtlasCommand>, part: f64) -> Element<AtlasCommand> {
+    let bar = meter(part, 0.0..=1.0).width(Length::Fixed(BAR.0)).height(Length::Fixed(BAR.1));
+    row![bar, words.into_element()].spacing(Space::Related).align(Align::Center)
+}

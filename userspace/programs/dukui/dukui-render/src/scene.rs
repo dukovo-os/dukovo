@@ -245,6 +245,9 @@ pub(crate) enum GroupKind {
     /// Drawn apart, blurred with a Gaussian of this standard deviation in
     /// device pixels, then composited source over.
     Blur { sigma: f64 },
+    /// Moved by whole device pixels, right and down: what was recorded
+    /// before, drawn again elsewhere ([`Scene::again`]).
+    Moved { by: (i32, i32) },
 }
 
 /// The start of a group; its contents follow it, up to its `End`.
@@ -434,18 +437,21 @@ impl Scene {
         }
     }
 
-    /// Records a glyph run. LCD text is drawn only where it can be right
-    /// (section 36.2): at a scale under 1.5, and outside any layer or blur,
-    /// which may fade it or show it over what is not opaque; elsewhere the
-    /// run is gray.
+    /// Whether glyphs recorded now are gray whatever smoothing they ask
+    /// for. LCD text is drawn only where it can be right (section 36.2): at
+    /// a scale under 1.5, and outside any layer or blur, which may fade it
+    /// or show it over what is not opaque.
+    pub(crate) fn grays_glyphs(&self) -> bool {
+        self.scale >= 1.5
+            || self.open.iter().any(|&begin| {
+                let Item::Begin(group) = &self.items[begin] else { return false };
+                matches!(group.kind, GroupKind::Layer { .. } | GroupKind::Blur { .. })
+            })
+    }
+
+    /// Records a glyph run, gray where [`Scene::grays_glyphs`] says.
     pub(crate) fn glyphs(&mut self, mut run: Run) {
-        let in_layer = self.open.iter().any(|&begin| {
-            matches!(
-                &self.items[begin],
-                Item::Begin(Group { kind: GroupKind::Layer { .. } | GroupKind::Blur { .. }, .. })
-            )
-        });
-        if self.scale >= 1.5 || in_layer {
+        if self.grays_glyphs() {
             run.antialias = Antialias::Gray;
         }
         let bounds = run.bounds();
@@ -495,6 +501,7 @@ impl Scene {
                 contents.intersect(Bounds::around(mask.geometry.bounding_box()))
             }
             GroupKind::Blur { sigma } => contents.grown(reach(*sigma)),
+            GroupKind::Moved { by: (x, y) } => contents.shifted(*x, *y),
         };
         if bounds.is_empty() {
             self.items.truncate(begin);
@@ -505,6 +512,34 @@ impl Scene {
         group.bounds = bounds;
         group.end = end;
         self.items.push(Item::End);
+    }
+
+    /// How many items it has, a place for [`Scene::since`].
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// What was recorded since it had `start` items, for [`Scene::again`]:
+    /// every group begun since then has ended.
+    pub(crate) fn since(&self, start: usize) -> Box<[Item]> {
+        debug_assert!(self.open.last().is_none_or(|begin| *begin < start), "a group is open");
+        let ends_from = |item: &Item| match item {
+            Item::Begin(group) => Item::Begin(Group { end: group.end - start, ..group.clone() }),
+            item => item.clone(),
+        };
+        self.items[start..].iter().map(ends_from).collect()
+    }
+
+    /// Records `items`, from [`Scene::since`], again, moved right and down
+    /// `by` whole pixels.
+    pub(crate) fn again(&mut self, items: &[Item], by: (i32, i32)) {
+        self.begin(GroupKind::Moved { by });
+        let start = self.items.len();
+        self.items.extend(items.iter().map(|item| match item {
+            Item::Begin(group) => Item::Begin(Group { end: group.end + start, ..group.clone() }),
+            item => item.clone(),
+        }));
+        self.end();
     }
 }
 

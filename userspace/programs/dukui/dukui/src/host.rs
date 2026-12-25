@@ -54,6 +54,8 @@ mod guard_list_tests;
 mod guard_popup_tests;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod hold_tests;
 mod input;
 mod inspecting;
 pub(crate) mod keys;
@@ -97,6 +99,7 @@ mod taskbar;
 mod tests;
 mod text_input;
 mod tips;
+mod title_bar;
 mod waits;
 mod windows;
 
@@ -141,7 +144,7 @@ use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
 use crate::window_tree::{NodeRef, WindowTree};
-use crate::{CommandState, DateTime, Text};
+use crate::{CommandState, Text};
 use plan::Planner;
 use sizes::Sizes;
 
@@ -149,7 +152,6 @@ pub(crate) use beside::{Beside, News};
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 pub(crate) use desktop::MakePanel;
-#[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
 #[cfg(feature = "testing")]
 pub(crate) use input::LONG_PRESS;
@@ -159,6 +161,8 @@ pub(crate) use opening::MadeWindow;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
 #[cfg(test)]
 pub(crate) use pointed::Pointed;
+use title_bar::FrameTold;
+pub(crate) use title_bar::TitleAct;
 
 /// The components of the windows that are DukUI's own and not the app's.
 pub(crate) const OWN_WINDOWS: [fn() -> std::any::TypeId; 2] = [
@@ -301,6 +305,8 @@ pub(crate) struct WindowHost {
     /// What windowd was last told to show of the window beside its
     /// content.
     hints: Hints,
+    /// What windowd was last told the window draws over its frame.
+    told_frame: FrameTold,
     /// The sizes its options ask for.
     sizes: Sizes,
     /// What it is on its screen, for a panel of the desktop's.
@@ -337,6 +343,8 @@ pub(crate) struct WindowHost {
     /// Whether the window's lists draw into layers of their own, which the
     /// render thread composes.
     layered: bool,
+    /// Whether a list describes more rows beside its view in the next frame.
+    lists_go_on: bool,
     /// The selections typing to find made in the window's lists, each with
     /// its list's path, which the next layout sends.
     found: Vec<(Vec<usize>, Act)>,
@@ -432,9 +440,9 @@ pub(crate) struct WindowHost {
     person: Option<u64>,
     /// How far its frames are, for the answers to clients' calls.
     shown: service::Shown,
-    /// When the window opened, on the app's clock, from which the time a
-    /// widget's event carries is counted.
-    started: DateTime,
+    /// When the window opened, on the app's monotonic clock, from which the
+    /// time a widget's event carries is counted.
+    started: Duration,
     open: bool,
     /// The reading direction a test sets over the one the person's first
     /// language gives.
@@ -471,7 +479,7 @@ impl WindowHost {
         owner: Option<(PublicId, WindowId)>,
         (base, spec): (&WindowOptions, &WindowSpec),
     ) -> Result<WindowHost, PlatformError> {
-        let started = app.runtime.time();
+        let started = app.runtime.steady();
         let mut tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
         if spec.panel.is_some() {
             tree.clear_ground();
@@ -508,6 +516,7 @@ impl WindowHost {
             named: base.name.clone(),
             mods: WindowMods::default(),
             hints,
+            told_frame: FrameTold::default(),
             sizes,
             panel,
             full_screen,
@@ -523,6 +532,7 @@ impl WindowHost {
             layering: Layering::default(),
             base: None,
             layered: true,
+            lists_go_on: false,
             found: Vec::new(),
             size,
             scale: 1.0,
@@ -607,11 +617,16 @@ impl WindowHost {
             .min()
     }
 
+    /// The window's own clock: the time since it opened.
+    fn age<P: Platform>(&self, app: &Common<P>) -> Duration {
+        app.runtime.steady().saturating_sub(self.started)
+    }
+
     /// Starts the window's turn: a view this turn shows starts its changes
     /// from what shows now, not from the time of the last frame, which in
     /// an idle window may be long ago.
     pub(crate) fn begin_turn<P: Platform>(&mut self, app: &mut Common<P>, woke: u64) {
-        self.tree.set_time(app.runtime.time().since(self.started));
+        self.tree.set_time(self.age(app));
         self.tree.set_motion_time(self.motion_time(woke));
         let rate = system::power().frame_rate();
         if std::mem::replace(&mut self.rate, rate) != rate {
@@ -766,8 +781,9 @@ impl WindowHost {
                 self.configured(app, size, state, scale, serial);
             }
             Event::Room { size, .. } => {
-                self.sizes.room = Some(size);
-                self.take_first_size(app);
+                if self.sizes.room.replace(size) != Some(size) {
+                    self.size_again(app);
+                }
             }
             // A panel's screen is gone, whatever its Close command does.
             Event::Close(_) if self.panel.is_some() => self.close(app),
@@ -809,6 +825,7 @@ impl WindowHost {
             Event::Act { request, .. } => {
                 app.runtime.person_input();
                 self.guard.arrives(Some(By::Reader));
+                self.find_before_press(app, None);
                 self.lay_out(app);
                 app.runtime.arrives_by(Via::Reader);
                 if !self.list_act(app, &request) {
@@ -858,6 +875,7 @@ impl WindowHost {
         serial: Option<u32>,
     ) {
         self.configured = true;
+        let (frame, rows) = (self.frame(), self.bar_rows());
         if let Some(size) = size
             && size != self.size
         {
@@ -880,6 +898,18 @@ impl WindowHost {
         }
         self.full_screen_changed(app, state.fullscreen);
         self.state = state;
+        if self.frame() != frame {
+            if size.is_none() {
+                // The size is the app's own, of which a shared title bar's
+                // rows are none.
+                self.size.height = (self.size.height + self.bar_rows()).saturating_sub(rows);
+            }
+            // Laying out says whether the content fits, which nothing else
+            // of the window may ask for.
+            self.resized = true;
+            self.frame_changed(app);
+        }
+        self.keep_dialogs_within_room(app);
         app.render.note(Note::State(self.id, state, serial));
         // A hidden window's configure is answered by the render thread at
         // once, since no frame is drawn for it.
@@ -957,10 +987,11 @@ impl WindowHost {
     fn end<P: Platform>(&mut self, app: &mut Common<P>) {
         self.close_surfaces(app);
         // A drag windowd has over the window goes on without it.
+        let given = self.give_drag(app);
         if let Some(drag) = &mut app.drag
-            && let Some(given) = self.give_drag()
+            && given.is_some()
         {
-            drag.session = Some(given);
+            drag.session = given;
         }
         app.runtime.close_root(self.root);
         app.platform.close(self.id);
@@ -1085,6 +1116,7 @@ impl WindowHost {
         let logical = |points: u32| f64::from(points) / text_size;
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
         self.find_in_lists(app);
+        self.tree.step_lists();
         let mut relaid = self.tree.layout(size);
         // Deferred views whose room changed their class are built again
         // before their lists are filled; only a layout that ran gives one
@@ -1096,12 +1128,14 @@ impl WindowHost {
         self.scroll_named(app);
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.
+        let mut refilled = false;
         for _ in 0..lists::REFILLS {
             if self.tree.lists_ask()
                 && let Some(view) = self.view.clone()
             {
                 let filled = self.fill_rows(app, &view, false);
                 self.show_whole(app, filled);
+                refilled = true;
             }
             self.send_list_commands(app);
             if !self.tree.needs_layout() {
@@ -1109,8 +1143,13 @@ impl WindowHost {
             }
             relaid |= self.tree.layout(size);
         }
-        // A row whose renaming began has its field once it is filled.
-        self.focus_fields();
+        // Among other rows, what has the keyboard in one of them has another
+        // place, and whatever stands at its old one is not what the person
+        // types into.
+        if refilled {
+            self.tree.refocus();
+        }
+        self.lists_go_on = self.tree.lists_go_on();
         if self.show_named_menus(app) {
             relaid |= self.tree.layout(size);
         }
@@ -1129,6 +1168,9 @@ impl WindowHost {
             self.tell_focus_within(app);
             relaid |= self.tree.layout(size);
         }
+        // A row whose renaming began has its field once it is filled, and the
+        // menu it was chosen in is closed by now.
+        self.focus_fields();
         self.open_surfaces(app);
         self.give_focus_back();
         self.return_lent_keyboard(app);
@@ -1151,6 +1193,7 @@ impl WindowHost {
         if let Some(view) = &self.view {
             self.guard.laid_out(&self.tree, view);
         }
+        self.tell_frame(app);
     }
 
     /// The window's size in device pixels, if a frame of it can be drawn:
@@ -1173,6 +1216,7 @@ impl WindowHost {
                 || self.tree.needs_layout()
                 || self.tree.needs_paint()
                 || self.surfaces_due()
+                || self.lists_go_on
                 || self.motion_runs())
     }
 
@@ -1376,10 +1420,11 @@ impl<P: Platform> AppHost<P> {
         self.windows.iter().filter(|window| window.open).filter_map(|window| window.due).min()
     }
 
-    /// Whether the app goes on: a window of it is open, or it is the
-    /// desktop.
+    /// Whether the app goes on: a window of it is open, it stays without
+    /// one, or it is the desktop.
     pub(crate) fn is_running(&self) -> bool {
-        self.is_desktop() || self.windows.iter().any(|window| window.open)
+        let is_seen = self.windows.iter().any(|window| window.open);
+        is_seen || self.is_desktop() || self.goes_on_unseen()
     }
 
     /// The open windows, in the order they opened.
@@ -1534,6 +1579,14 @@ impl<P: Platform> AppHost<P> {
         window.tree.repaint_window();
         let now = (app.clock)();
         window.draw(app, now);
+    }
+
+    /// Draws the driven window's next frame as [`AppHost::draw_flat`] does,
+    /// and has it and those after it tell all their words.
+    #[cfg(feature = "preview")]
+    pub(crate) fn draw_told(&mut self) {
+        self.split().0.tree.tell_words();
+        self.draw_flat(true);
     }
 }
 

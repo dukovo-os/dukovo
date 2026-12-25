@@ -7,6 +7,7 @@
 //! language).
 
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// The family of every role but the monospaced one (section 14.7).
@@ -115,6 +116,9 @@ pub struct Options {
     /// is not the app's: shaping, line breaks and the fallback font for
     /// Chinese characters follow it.
     pub language: Option<String>,
+    /// The ranges of the text, in bytes, that have a weight other than its
+    /// style's. One that does not begin and end on a character is ignored.
+    pub weights: Vec<(Range<usize>, Weight)>,
 }
 
 impl Weight {

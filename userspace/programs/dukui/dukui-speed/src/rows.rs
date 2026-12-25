@@ -9,6 +9,7 @@
 //! `cost.rs`) or timed (the times of its frames, `frames.rs`), by the same
 //! steps. The others measure themselves.
 
+mod atlas;
 mod counter;
 mod desktop;
 mod editor;
@@ -125,7 +126,7 @@ pub struct Row {
 pub fn all() -> impl Iterator<Item = &'static Row> {
     let first = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS, pictures::ROWS];
     let more = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
-    first.into_iter().chain(more).chain([desktop::ROWS]).flatten()
+    first.into_iter().chain(more).chain([desktop::ROWS, atlas::ROWS]).flatten()
 }
 
 impl Row {

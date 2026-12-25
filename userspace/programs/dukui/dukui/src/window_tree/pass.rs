@@ -38,8 +38,8 @@ use crate::modifiers::Modifiers;
 use crate::reconcile::Retained;
 use crate::widget::{Constraints, LayoutCx, Length};
 
-/// How far a size may pass its place before it counts as an overflow: the
-/// rounding of sums of lengths.
+/// How far a size may be from its place and still fit it, and pass it
+/// before that counts as an overflow: the rounding of sums of lengths.
 const SLACK: f64 = 1e-6;
 
 /// One pass over a window's tree.
@@ -168,9 +168,13 @@ pub(crate) fn place(
     if node.laid.pass != pass.number {
         measure(pass, node, Constraints::tight(size), around);
     }
-    if node.laid.arranged.map(|(_, measure)| measure.size) != Some(size) {
+    let is_as_measured = |measure: &Measure| {
+        (measure.size.width - size.width).abs() < SLACK
+            && (measure.size.height - size.height).abs() < SLACK
+    };
+    if !node.laid.arranged.is_some_and(|(_, measure)| is_as_measured(&measure)) {
         let measured = &node.laid.measured;
-        let asked = measured.iter().find(|(_, measure)| measure.size == size).or_else(|| {
+        let asked = measured.iter().find(|(_, measure)| is_as_measured(measure)).or_else(|| {
             measured.iter().rev().find(|(_, measure)| {
                 measure.size.width >= size.width && measure.size.height >= size.height
             })
@@ -257,6 +261,7 @@ fn lay_out_once(
     let measure = Measure { size: outer.fit(wanted), wanted };
     node.laid.arranged = Some((room, measure));
     node.dirty.layout = false;
+    node.drawing.forget();
     measure
 }
 
@@ -351,31 +356,8 @@ pub(crate) fn settle(
     note_overflow(node);
     let modifiers = Rc::clone(&node.modifiers);
     node.place = outer.snapped(scale);
-    let padding = node.laid.padding;
-    let padded = Rect::new(
-        outer.origin + Vector::new(padding, padding),
-        Size::new(
-            (outer.width() - 2.0 * padding).max(0.0),
-            (outer.height() - 2.0 * padding).max(0.0),
-        ),
-    );
+    node.content = content_place(node, outer, around);
     let turns = modifiers.turns();
-    let area = if turns % 2 == 1 {
-        let size = Size::new(padded.height(), padded.width());
-        let center = padded.center();
-        Rect::new(center - Vector::new(size.width / 2.0, size.height / 2.0), size)
-    } else {
-        padded
-    };
-    let content = node.laid.content;
-    let align = modifiers.align_self.unwrap_or(Align::Start);
-    let along = align.offset(area.width(), content.width);
-    let x = match around {
-        Direction::LeftToRight => area.left() + along,
-        Direction::RightToLeft => area.right() - along - content.width,
-    };
-    let y = area.top() + align.offset(area.height(), content.height);
-    node.content = Rect::new(Point::new(x, y), content);
     node.turn = (turns != 0).then(|| about(outer.center(), f64::from(turns) * FRAC_PI_2));
     node.transform = modifiers.moves().then(|| {
         let anchor = modifiers
@@ -388,18 +370,75 @@ pub(crate) fn settle(
     book.settled(node, relative, scale, first);
     let mirrors = node.laid.mirrors;
     let direction = node.laid.direction;
-    let origin = node.content.origin;
+    let content = node.content;
+    let origin = content.origin;
     for child in node.children.iter_mut().filter(|child| child.laid.placed) {
-        let mut relative = child.laid.relative;
-        if mirrors {
-            relative.origin.x = content.width - relative.origin.x - relative.width();
-        }
-        let window =
-            Rect::new(origin + Vector::new(relative.origin.x, relative.origin.y), relative.size);
+        let window = child_place(child, content, mirrors);
         let scrolled = child.laid.scrolled;
         let unscrolled = Vector::new(if mirrors { -scrolled.x } else { scrolled.x }, scrolled.y);
         settle(book, child, (window, origin - unscrolled), scale, direction);
     }
+}
+
+/// Where the widget of `node`, which is at `outer`, lays out and draws:
+/// inside its padding, before its quarter turns, along `around`.
+fn content_place(node: &Retained, outer: Rect, around: Direction) -> Rect {
+    let padding = node.laid.padding;
+    let padded = Rect::new(
+        outer.origin + Vector::new(padding, padding),
+        Size::new(
+            (outer.width() - 2.0 * padding).max(0.0),
+            (outer.height() - 2.0 * padding).max(0.0),
+        ),
+    );
+    let area = if node.modifiers.turns() % 2 == 1 {
+        let size = Size::new(padded.height(), padded.width());
+        let center = padded.center();
+        Rect::new(center - Vector::new(size.width / 2.0, size.height / 2.0), size)
+    } else {
+        padded
+    };
+    let content = node.laid.content;
+    let align = node.modifiers.align_self.unwrap_or(Align::Start);
+    let along = align.offset(area.width(), content.width);
+    let x = match around {
+        Direction::LeftToRight => area.left() + along,
+        Direction::RightToLeft => area.right() - along - content.width,
+    };
+    let y = area.top() + align.offset(area.height(), content.height);
+    Rect::new(Point::new(x, y), content)
+}
+
+/// Where `child` is, in a parent whose widget draws in `content` and has
+/// its children mirrored if `mirrors`.
+fn child_place(child: &Retained, content: Rect, mirrors: bool) -> Rect {
+    let relative = child.laid.relative;
+    let x = if mirrors {
+        content.width() - relative.origin.x - relative.width()
+    } else {
+        relative.origin.x
+    };
+    Rect::new(content.origin + Vector::new(x, relative.origin.y), relative.size)
+}
+
+/// Where the first element within `node` that `wanted` names will be, with
+/// `node` at `outer`, once [`settle`] places it: for a parent that lays one
+/// child out by what is inside another it has placed.
+pub(crate) fn place_within(
+    node: &Retained,
+    outer: Rect,
+    around: Direction,
+    wanted: &impl Fn(&Modifiers) -> bool,
+) -> Option<Rect> {
+    if wanted(&node.modifiers) {
+        return Some(outer);
+    }
+    let content = content_place(node, outer, around);
+    let mut children = node.children.iter().filter(|child| child.laid.placed);
+    children.find_map(|child| {
+        let place = child_place(child, content, node.laid.mirrors);
+        place_within(child, place, node.laid.direction, wanted)
+    })
 }
 
 /// A turn by `angle` radians about `center`.
@@ -432,8 +471,9 @@ fn note_overflow(node: &mut Retained) {
     }
     node.laid.overflow_logged = true;
     let has = node.laid.relative.size;
+    let made = node.made.place().map_or_default(|made| format!(", made at {made},"));
     log::debug(format_args!(
-        "{} needs {:.1} by {:.1} px and has {:.1} by {:.1}; it is clipped",
+        "{}{made} needs {:.1} by {:.1} px and has {:.1} by {:.1}; it is clipped",
         node.name, wanted.width, wanted.height, has.width, has.height
     ));
 }

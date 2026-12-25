@@ -5,12 +5,10 @@
 //! shows only the headers, as a grid, and picking one zooms back in at
 //! its section.
 //!
-//! Zoom Out is Ctrl+Minus. A pinch waits for Phase 26's gestures, which
-//! will call [`ListWidget::zoom_out`] and [`ListWidget::zoom_in`] as the
-//! key does. While the list is zoomed out its children are the headers of
-//! every section, each in a grid cell, and the rows are not placed, so
-//! the reader reads the headings alone, and the rows' scroll layer is
-//! gone from the render thread until the list zooms in.
+//! Zoom Out is Ctrl+Minus. While the list is zoomed out its children are
+//! the headers of every section, each in a grid cell, and the rows are not
+//! placed, so the reader reads the headings alone, and the rows' scroll
+//! layer is gone from the render thread until the list zooms in.
 
 use dukui_platform::{Key, Named};
 

@@ -4,7 +4,9 @@
 //! `cx.reveal` of a row (section 13.1): the list scrolls to the row at its
 //! next layout, and unfolds the row's section first when it is folded. A
 //! row not described yet is placed by the estimate, so the list scrolls to
-//! it once more at the layout that measures it and the rows around it.
+//! it once more at the layout that measures it and the rows around it. The
+//! row the keyboard goes to is brought into sight in the same way, and
+//! `cx.scroll_to_row` has the row at the top of the list.
 //!
 //! A list that keeps its own folds unfolds at once. One whose folds the app
 //! keeps (`.collapsed`) asks the app by the command its fold sends, and
@@ -18,20 +20,38 @@ use super::entries::Entry;
 use super::source::Folds;
 use super::widget::{EntryKey, ListWidget};
 
-/// A row `cx.reveal` named, whether its section was asked to unfold, and
+/// A row that `cx.reveal`, `cx.scroll_to_row` or the keyboard named, whether
+/// it is to be at the top, whether its section was asked to unfold, and
 /// whether the list scrolled to it before it was measured.
 pub(super) struct Revealing {
     key: EntryKey,
+    to_top: bool,
     asked_to_unfold: bool,
     estimated: bool,
 }
 
+impl Revealing {
+    fn of(key: EntryKey, to_top: bool) -> Revealing {
+        Revealing { key, to_top, asked_to_unfold: false, estimated: false }
+    }
+}
+
 impl ListWidget {
     /// Has the next layout scroll the row of `key` into sight, as
-    /// `cx.reveal` asks.
-    pub(crate) fn reveal_key(&mut self, key: ElementKey) {
-        self.revealing =
-            Some(Revealing { key: EntryKey::Item(key), asked_to_unfold: false, estimated: false });
+    /// `cx.reveal` asks, or `to_top` as `cx.scroll_to_row` does.
+    pub(crate) fn reveal_key(&mut self, key: ElementKey, to_top: bool) {
+        self.revealing = Some(Revealing::of(EntryKey::Item(key), to_top));
+    }
+
+    /// Scrolls so that `entry`, which the keyboard goes to, shows, and once
+    /// more when it is measured, if it was not yet.
+    pub(super) fn bring_into_sight(&mut self, entry: Entry) {
+        self.reveal(entry);
+        if self.child_of(entry).is_none()
+            && let Some(key) = self.entry_key(entry)
+        {
+            self.revealing = Some(Revealing::of(key, false));
+        }
     }
 
     /// Scrolls to the row `cx.reveal` named, if one did, once its section
@@ -40,7 +60,7 @@ impl ListWidget {
     pub(super) fn reveal_asked(&mut self) {
         let Some(mut asked) = self.revealing.take() else { return };
         let Some(entry) = self.find_key(&asked.key) else {
-            log::debug(format_args!("cx.reveal names {:?}, which the list lacks", asked.key));
+            log::debug(format_args!("{:?} is to show, which the list lacks", asked.key));
             return;
         };
         if let Some(section) = self.folded_section_of(entry) {
@@ -57,7 +77,11 @@ impl ListWidget {
                 return;
             }
         }
-        self.reveal(entry);
+        if asked.to_top {
+            self.put_at_top(entry);
+        } else {
+            self.reveal(entry);
+        }
         if !asked.estimated && self.child_of(entry).is_none() {
             asked.estimated = true;
             self.revealing = Some(asked);

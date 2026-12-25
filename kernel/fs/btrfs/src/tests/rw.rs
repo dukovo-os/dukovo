@@ -15,11 +15,12 @@ use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
+use radix_block::cache::SOFT_LIMIT;
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, DeviceRef};
 use radix_vfs::mem::{self, KArc};
 use radix_vfs::mount::{OpenFlags, Vfs};
-use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, SliceMut, Who};
+use radix_vfs::{Access, Error, FileSystem, Kind, NodeRef, Slice, SliceMut, Who, unwritten};
 
 use super::files::{contents, mount, noise};
 use super::write::{
@@ -297,6 +298,14 @@ fn removing_and_renaming_keep_directories_whole() {
     assert_eq!(c.rename("three", &*root, "d"), Err(Error::IsDirectory));
     assert_eq!(root.rename("d", &*c, "three"), Err(Error::NotDirectory));
     assert_eq!(root.rename("c", &*root, "a"), Err(Error::NotEmpty));
+    // Told to replace nothing, none of these replaces what is there, and
+    // the disk is as the model has it below.
+    assert_eq!(a.move_entry("b", &*root, "d", false), Err(Error::Exists));
+    assert_eq!(c.move_entry("three", &*root, "d", false), Err(Error::Exists));
+    assert_eq!(c.move_entry("three", &*c, "three", false), Err(Error::Exists));
+    assert_eq!(root.move_entry("missing", &*root, "d", false), Err(Error::NotFound));
+    c.move_entry("three", &*root, "elsewhere", false).unwrap();
+    root.move_entry("elsewhere", &*c, "three", false).unwrap();
     a.rename("b", &*root, "d").unwrap();
     let moved: Vec<(String, Thing)> = model
         .range("/a/b".to_string()..)
@@ -513,6 +522,47 @@ fn the_writeback_thread_commits_early_once_more_pages_wait_than_the_limit() {
     fs.sync().unwrap();
     assert!(!fs.is_dirty(), "written");
     assert_checks(&image_of(&disk, 256 << 20));
+}
+
+#[test]
+fn what_new_files_hold_beside_their_pages_is_counted_until_the_sync_that_writes_it() {
+    const FILES: usize = 30_000;
+    let disk = writable(&mkfs_sized(512 << 20, &["-m", "dup"]));
+    let fs = mount_rw(&disk);
+    let root = fs.root();
+    assert_eq!(fs.held(), 0);
+    // Each is made as `touch` makes it: an open that cuts it too, which has
+    // its inode wait for the sync.
+    let make = |name: &str| {
+        let file = root.create(name, Kind::File, FILE).unwrap();
+        file.set_size(0).unwrap();
+        file
+    };
+    let first = make("first");
+    let with_first = fs.held();
+    drop(first);
+    root.remove("first").unwrap();
+    assert!(fs.held() < with_first, "a removed file's node waits for nothing");
+    for n in 0..FILES {
+        make(&format!("file-{n:06}"));
+    }
+    let held = fs.held();
+    // An inode's items and its names take 300 bytes and more in the trees,
+    // and its node as many.
+    assert!(held > FILES * 600, "{held}");
+    // Other tests' filesystems count too, but never less than this one's.
+    assert!(unwritten::held_pages() >= held / radix_block::PAGE_SIZE);
+
+    fs.sync().unwrap();
+    assert_eq!(fs.held(), 0, "written");
+    // Two copies of every block were written, and the disk's cache never
+    // held more of them than it keeps clean and the piece in hand.
+    let kept = fs.volume().disks()[0].cache().unwrap().pages();
+    assert!(kept < held / radix_block::PAGE_SIZE, "{kept}");
+    assert!(kept <= SOFT_LIMIT + crate::commit::PIECE / radix_block::PAGE_SIZE + 8, "{kept}");
+    drop(root);
+    drop(fs);
+    assert_checks(&image_of(&disk, 512 << 20));
 }
 
 #[test]
@@ -848,6 +898,69 @@ fn a_full_filesystem_fails_the_write_not_the_sync_and_empties() {
 #[test]
 fn a_full_mixed_filesystem_keeps_room_for_its_metadata() {
     full(&["--mixed"]);
+}
+
+#[test]
+fn what_a_write_took_is_written_back_though_small_files_filled_the_metadata() {
+    let disk = writable(&mkfs_empty(&[]));
+    let fs = mount_rw(&disk);
+    let root = fs.root();
+    let mut model = Model::new();
+    let mut logs = Vec::new();
+    for n in 0..400 {
+        let name = format!("log-{n}");
+        logs.push((root.create(&name, Kind::File, FILE).unwrap(), format!("/{name}"), Vec::new()));
+    }
+    // Every other page: each is an extent of its own.
+    let mut log_more = |model: &mut Model, first: u64| {
+        let mut taken = 0;
+        for (n, (log, path, data)) in logs.iter_mut().enumerate() {
+            for page in (first..first + 32).step_by(2) {
+                let written = noise(n as u64 * 1000 + page, 4096);
+                match log.write(page * 4096, &Slice(&written)) {
+                    Ok(len) => {
+                        assert_eq!(len, 4096);
+                        data.resize(page as usize * 4096, 0);
+                        data.extend(written);
+                        taken += 1;
+                    }
+                    Err(Error::NoSpace) => break,
+                    Err(e) => panic!("write {path}: {e:?}"),
+                }
+            }
+            model.insert(path.clone(), Thing::File(data.clone()));
+        }
+        taken
+    };
+    let make = |model: &mut Model, first: usize| {
+        for n in first.. {
+            let name = format!("small-{n:06}-{}", "x".repeat(200));
+            match root.create(&name, Kind::File, FILE) {
+                Ok(_) => model.insert(format!("/{name}"), Thing::File(Vec::new())),
+                Err(Error::NoSpace) => return n - first,
+                Err(e) => panic!("create {name}: {e:?}"),
+            };
+        }
+        unreachable!()
+    };
+    assert_eq!(log_more(&mut model, 0), 6400);
+    let made = make(&mut model, 0);
+    assert!(made > 10_000, "{made} files");
+    synced(&fs, &disk, &model, "metadata full");
+    // Whatever the logs still take is written back too.
+    log_more(&mut model, 40);
+    synced(&fs, &disk, &model, "metadata full, and more in the logs");
+    let small = |path: &String| path.contains("small");
+    let half: Vec<String> =
+        model.keys().filter(|path| small(path)).take(made / 2).cloned().collect();
+    for path in half {
+        root.remove(&path[1..]).unwrap();
+        model.remove(&path);
+    }
+    synced(&fs, &disk, &model, "half of the files removed");
+    let again = make(&mut model, 100_000);
+    assert!(again > made / 3, "{again} files after {made}");
+    synced(&fs, &disk, &model, "metadata full again");
 }
 
 /// `len` bytes of text, the `n`th: words a xorshift generator picks, which

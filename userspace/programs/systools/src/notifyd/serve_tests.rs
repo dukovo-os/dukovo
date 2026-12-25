@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use notifications::{Notification, Urgency};
+use notifications::{Group, Notification, Urgency};
 
 use super::super::senders::tests::{app, program};
 use super::super::testing::{Scratch, after, clock, png};
@@ -261,17 +261,27 @@ fn only_root_s_programs_speak_for_a_desktop() {
 }
 
 #[test]
-fn a_desktop_s_connection_speaks_for_its_person_and_not_for_the_system() {
+fn a_desktop_tells_its_own_person_alone_of_the_system_s_work() {
     let mut bench = Bench::new("desktop-rights");
     let bobs = bench.connect(program(7, "x", BOB));
     bench.say(&bobs, HELLO);
     let system = bench.connect(program(1, "authd", ROOT));
     bench.say(&system, b"{\"ask\":\"send\",\"title\":\"Update\",\"key\":\"k\"}\n");
     let desktop = bench.desktop(ANN, 3);
+    let other = bench.desktop(BOB, 4);
+    let ask = r#"{"ask":"send","title":"Copied","to":[1001],"urgency":"critical","key":"k","actions":[{"id":"open","label":"Open","does":{"open-folder":"/a"}}]}"#;
+    let told = bench.say(&desktop, format!("{ask}\n").as_bytes());
+    let told: Vec<Told> = told.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let [Told::Id(id), Told::Notification(note)] = &told[..] else { panic!("{told:?}") };
+    assert_eq!((note.id, note.group(), note.urgency), (*id, Group::System, Urgency::Normal));
+    assert_eq!(bench.hear(&other), "");
+    // The same key is another one's of the system's, and of the other desktop.
+    for (desktop, gone) in [(&other, false), (&desktop, true)] {
+        let told = bench.say(desktop, b"{\"ask\":\"withdraw\",\"key\":\"k\"}\n");
+        assert_eq!(told.contains("gone"), gone, "{told}");
+    }
     for ask in [
-        r#"{"ask":"send","title":"Your password has expired","urgency":"critical"}"#,
-        r#"{"ask":"send","title":"x","to":[1001]}"#,
-        r#"{"ask":"withdraw","key":"k"}"#,
+        r#"{"ask":"send","title":"x","picture":{"kind":"png","bytes":9}}"#,
         r#"{"ask":"forget","account":1001}"#,
         r#"{"ask":"desktop","account":1001,"session":4}"#,
         r#"{"ask":"list"}"#,

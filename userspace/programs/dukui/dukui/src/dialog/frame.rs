@@ -13,7 +13,9 @@
 //! draws below it, has no room (docs/deferred.md).
 //!
 //! The frame also presses the default button when Enter reaches it from a
-//! field or from anything else that does not take Enter itself.
+//! field or from anything else that does not take Enter itself, and it lays
+//! a dialog out: what is above the buttons scrolls where the screen is too
+//! low for all of it, and the buttons stay in sight.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -28,7 +30,8 @@ use super::parts::Press;
 use crate::Text;
 use crate::access::{self, Role};
 use crate::controls::look::two_stops;
-use crate::element::{Element, ElementKind, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::layout::{Space, scroll};
 use crate::render::Painter;
 use crate::style::Scheme;
 use crate::widget::{
@@ -43,6 +46,9 @@ const TOP: f64 = 15.0;
 const SIDE: f64 = 14.0;
 /// Room under the content.
 const BOTTOM: f64 = 12.0;
+/// How far the ring of a focused control reaches past it, which what
+/// scrolls shows too.
+const RING: f64 = 4.0;
 /// The grip's width, height and margin from the top.
 const GRIP: (f64, f64, f64) = (34.0, 4.0, 5.0);
 /// How far the shade under the title bar reaches.
@@ -57,14 +63,25 @@ pub(crate) struct FrameKind {
     pub(crate) task: bool,
     /// What Enter does where nothing else takes it.
     pub(crate) enter: Option<Press>,
+    /// How wide what stands over the buttons is where the window has room
+    /// for it, or none for a content that lays itself out.
+    pub(crate) width: Option<f64>,
     /// The path of the default button from the frame's own children, where
     /// the focus lands when the dialog has no text field.
     pub(crate) default: Option<Vec<usize>>,
 }
 
-/// The frame around `content`.
+/// The frame around `content`, which lays itself out.
 pub(crate) fn framed<C>(kind: FrameKind, content: Element<C>) -> Element<C> {
     Element::new(Kind::Widget(Rc::new(kind)), vec![content], false)
+}
+
+/// The frame around `body`, which scrolls where it has to, over `foot`, the
+/// buttons and what is under them.
+pub(crate) fn framed_over<C>(kind: FrameKind, body: Element<C>, foot: Element<C>) -> Element<C> {
+    let body = Element::new(Kind::Widget(Rc::new(InsetKind)), vec![body], false);
+    let body = scroll(body).into_element();
+    Element::new(Kind::Widget(Rc::new(kind)), vec![body, foot], false)
 }
 
 impl ElementKind for FrameKind {
@@ -95,6 +112,23 @@ pub(crate) fn default_of(widget: &dyn AnyWidget) -> Option<Vec<usize>> {
     widget.downcast_ref::<Frame>()?.default_path().map(<[usize]>::to_vec)
 }
 
+/// Lays the buttons out, and what is above them in the room they leave.
+fn lay_out_over(cx: &mut LayoutCx<'_>, room: Constraints, width: f64) -> Size {
+    let width = (width + 2.0 * SIDE).min(room.max.width);
+    let inner = (width - 2.0 * SIDE).max(0.0);
+    let wide = |width: f64, height: f64| Constraints {
+        min: Size::new(width, 0.0),
+        max: Size::new(width, height.max(0.0)),
+    };
+    let foot = cx.measure(1, wide(inner, room.max.height - TOP - BOTTOM));
+    let under = cx.space(Space::Unrelated) + foot.height + BOTTOM;
+    let body = cx.measure(0, wide(width, room.max.height - TOP - under + 2.0 * RING));
+    cx.place(0, Point::new(0.0, TOP - RING), body);
+    let height = TOP + body.height - 2.0 * RING + under;
+    cx.place(1, Point::new(SIDE, height - BOTTOM - foot.height), foot);
+    room.fit(Size::new(width, height))
+}
+
 impl AnyWidget for Frame {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
@@ -106,6 +140,9 @@ impl AnyWidget for Frame {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        if let Some(width) = self.kind.width {
+            return lay_out_over(cx, room, width);
+        }
         let inner = Constraints::loose(Size::new(
             (room.max.width - 2.0 * SIDE).max(0.0),
             (room.max.height - TOP - BOTTOM).max(0.0),
@@ -176,4 +213,44 @@ impl AnyWidget for Frame {
             node.set_name(name.clone());
         }
     }
+}
+
+/// The room around what scrolls in a dialog: that beside it, and enough
+/// above and under it for the ring of a focused control.
+#[derive(Clone, Copy, PartialEq)]
+struct InsetKind;
+
+impl ElementKind for InsetKind {
+    fn name(&self) -> &'static str {
+        "dialog_inset"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(Inset)
+    }
+}
+
+struct Inset;
+
+impl AnyWidget for Inset {
+    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let less = |size: Size| {
+            Size::new((size.width - 2.0 * SIDE).max(0.0), (size.height - 2.0 * RING).max(0.0))
+        };
+        let content = cx.measure(0, Constraints { min: less(room.min), max: less(room.max) });
+        cx.place(0, Point::new(SIDE, RING), content);
+        room.fit(Size::new(content.width + 2.0 * SIDE, content.height + 2.0 * RING))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        cx.paint_children(painter);
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }

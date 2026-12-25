@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_find_window_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the window a process shows itself in">
+    A program that tells the person that another one is in the way, as one
+    that holds a file open on a drive they want to take out, knows it by
+    the number of its process. This protocol says whether the person can
+    be shown it, and shows it when they ask.
+
+    The window of a process is that of the process itself, or else of the
+    nearest of the processes above it that has one: a command that runs in
+    a shell shows itself in the terminal the shell runs in. The window
+    server goes up no more than 64 processes. Of several windows it is the
+    one the person used last. A window of the program that asks is never
+    the answer, as the person is there already.
+
+    This protocol's global shows only to the person's own programs: never
+    to an app in its sandbox, nor to a program of the system
+    administrator's.
+
+    A process has a number of 64 bits, sent as two halves, the high one
+    first.
+  </description>
+
+  <interface name="dukovo_find_window_v1" version="1">
+    <description summary="finds the window of a process"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="the program is done"/>
+    </request>
+
+    <request name="find">
+      <description summary="asks whether a process has a window">
+        Answered by one found event, in the order of the requests. A
+        process that is gone has none.
+      </description>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+    </request>
+
+    <request name="show">
+      <description summary="shows the person the window of a process">
+        Brings the window of the process forward, from wherever it is, and
+        gives it the keyboard, as a choice from the list of windows does.
+        It does nothing if the process has none by now.
+
+        The serial is that of the key or button event of the last second by
+        which the person asked for it, or any other if they did something
+        in this program in the last second that reached it as no such
+        event, as through their screen reader. What they did shows one
+        window. A request without it is passed over.
+      </description>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="found">
+      <description summary="whether the process has a window">
+        Answers a find request for this process: has is 1 if there is a
+        window to show, else 0.
+      </description>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="has" type="uint"/>
+    </event>
+  </interface>
+</protocol>

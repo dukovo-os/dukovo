@@ -20,12 +20,13 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use dukui_platform::shell::ShellRequest;
 use futures_core::Stream;
 use serde::Serialize;
 
-use crate::bar::BarAsk;
+use crate::bar::{BASE, BarAsk};
 use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
@@ -33,7 +34,9 @@ use crate::context;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
+use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Proposal;
+use crate::i18n::pieces;
 use crate::ids::Address;
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::Edge;
@@ -90,6 +93,8 @@ pub(crate) struct CxCore {
     pub(crate) links: Vec<Url>,
     /// What the desktop asks of the window server.
     pub(crate) shell_asks: Vec<ShellRequest>,
+    /// What was asked about the windows of other programs.
+    pub(crate) window_asks: Vec<WindowAsk>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
     /// The kinds of permission asked for, those answered at once included,
@@ -149,6 +154,7 @@ impl CxCore {
             shortcuts: Vec::new(),
             links: Vec::new(),
             shell_asks: Vec::new(),
+            window_asks: Vec::new(),
             permission_calls: Vec::new(),
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
@@ -241,9 +247,11 @@ pub(crate) type MakeAnswer = Box<dyn FnOnce(Result<Box<dyn Any>, Text>) -> Box<d
 #[derive(Debug)]
 pub(crate) enum UiCall {
     Focus(ElementKey),
+    /// As near as it takes, or to the top of the list.
     Reveal {
         list: ElementKey,
         key: ElementKey,
+        to_top: bool,
     },
     /// To the edge of the scroll itself, or with none so far that the
     /// element shows in what scrolls around it.
@@ -448,6 +456,15 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn today(&self) -> Date {
                 self.core.now.date_in(time_settings().zone())
+            }
+
+            /// What `text` says in the person's language, for a name the app
+            /// writes down, such as that of a new folder. What a person
+            /// reads in a window stays a [`Text`], which follows the
+            /// language.
+            #[must_use]
+            pub fn words(&self, text: &Text) -> String {
+                pieces::without_isolates(&pieces::current().0.format(text))
             }
 
             /// A new random ID, from DukUI's generator.
@@ -707,6 +724,36 @@ macro_rules! shared_calls {
                 self.core.links.push(url.clone());
             }
 
+            /// Asks whether the process of the number `process`, as one
+            /// that holds a file open, shows itself in a window, and sends
+            /// the answer back as the command `make` builds from it. The
+            /// window may be its own or that of the nearest process above
+            /// it that has one: a command in a shell has its terminal's.
+            /// It is no for a window of this app's, which the person is at
+            /// already, for a process that is gone, and always in a
+            /// bundle's app, which may not ask.
+            pub fn find_window_of(
+                &mut self,
+                process: u64,
+                make: impl FnOnce(bool) -> T::Command + 'static,
+            ) {
+                let (ask, answer) = WindowAsk::find(process);
+                self.core.window_asks.push(ask);
+                self.core.spawn::<T::Command>(TaskRecord::future(move |_| answer, make, false));
+            }
+
+            /// Shows the person the window
+            /// [`find_window_of`](Self::find_window_of) told of, with the
+            /// keyboard: on another desktop or minimized too. It does
+            /// nothing if there is none by now.
+            ///
+            /// Only in a chain the person began, and within a second of
+            /// what they pressed, which shows one window; else nothing
+            /// happens but a line in the app's log or the window server's.
+            pub fn show_window_of(&mut self, process: u64) {
+                self.core.window_asks.push(WindowAsk::Show(process));
+            }
+
             /// Asks the window server for `request`, which it takes from
             /// desktopd(8) alone, once the batch is done.
             ///
@@ -787,6 +834,17 @@ pub struct Noting<'a, C> {
 }
 
 impl<C: Commands> Noting<'_, C> {
+    /// Has the note stay for `time`, before the person's accessibility
+    /// setting lengthens it, in place of the five seconds that a glance
+    /// takes: for a note whose button is all that takes back what was done.
+    #[must_use]
+    pub fn stays(self, time: Duration) -> Self {
+        if let Some(UiCall::Bar(ask)) = self.core.ui.get_mut(self.index) {
+            ask.time = time;
+        }
+        self
+    }
+
     /// Gives the note one button that sends `command`, named by its
     /// label, such as Show in Files.
     pub fn command(self, command: C) {
@@ -855,6 +913,13 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
     }
 
+    /// Opens the command palette over the window this component is in, as
+    /// Ctrl+Shift+P does, for a line of a menu that says so to people who do
+    /// not know the key.
+    pub fn show_palette(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Palette));
+    }
+
     /// Closes the window this component is in, once the batch is done and
     /// with nothing asked: the window's Close command, which may ask about
     /// changes not saved, calls it when the window may go.
@@ -901,6 +966,7 @@ impl<T: Component> Cx<T> {
             undo: true,
             step: None,
             command: None,
+            time: BASE,
         }));
     }
 
@@ -918,6 +984,7 @@ impl<T: Component> Cx<T> {
             undo: false,
             step: None,
             command: None,
+            time: BASE,
         }));
         Noting { core: &mut self.core, index, me, _commands: PhantomData }
     }
@@ -958,9 +1025,23 @@ impl<T: Component> Cx<T> {
         N: Hash + Eq + fmt::Debug + 'static,
         K: Hash + Eq + fmt::Debug + 'static,
     {
-        self.core
-            .ui
-            .push(UiCall::Reveal { list: ElementKey::new(list), key: ElementKey::new(key) });
+        self.reveal_row(ElementKey::new(list), ElementKey::new(key), false);
+    }
+
+    /// Scrolls the list named `list` as [`Cx::reveal`] does, but so that the
+    /// row of `key` is the first in view, or as near to that as the end of
+    /// the list allows: for a list that is to look as the person left it, or
+    /// that takes the place of another list of the same items.
+    pub fn scroll_to_row<N, K>(&mut self, list: N, key: K)
+    where
+        N: Hash + Eq + fmt::Debug + 'static,
+        K: Hash + Eq + fmt::Debug + 'static,
+    {
+        self.reveal_row(ElementKey::new(list), ElementKey::new(key), true);
+    }
+
+    fn reveal_row(&mut self, list: ElementKey, key: ElementKey, to_top: bool) {
+        self.core.ui.push(UiCall::Reveal { list, key, to_top });
     }
 
     /// Scrolls the scroll or the list named `name` to `edge`, in the
