@@ -175,8 +175,10 @@ goes back is what was before the first. A change of a *scale*, of
 *layouts* or of the main screen is not tried, nor is what the files hold
 when the desktop starts. *Ctrl+Alt+Shift+R* puts the screens back as they
 were before the last change of *screens* or *layouts* at any time in the
-session; one that was undone by hand while its card showed leaves nothing
-to put back.
+session. With nothing to put back, as at a start with a screen that the
+files leave dark, or after one that was undone by hand while its card
+showed, it has each screen that is plugged in as with nothing set of it,
+and takes what the person's file sets of those screens out of the file.
 
 A desktop that ends while the card shows, as when the computer loses its
 power, starts with the screens put back: until the card is answered, what
@@ -690,7 +692,8 @@ pointer too, for a person who sees them better so (*desktop*(1),
 	Whether the chosen filter is on: *true* or *false*. *true* as
 	built. *Super+Ctrl+C* turns the filter on and off, and the desktop
 	writes this key into the person's own file when it does, leaving
-	every other as it was.
+	every other as it was. Choosing a filter in *settings*(1) sets it to
+	*true*.
 
 # TINT
 
@@ -1047,11 +1050,11 @@ A mode its screen does not have and a layout that cannot be used are
 said when the screens are laid out, and the screen shows in the mode
 its monitor prefers, or the screens side by side.
 
-A file that is not JSON is said so and is as if it were not there. The
-desktop does not write a choice from a window's menu, or what a key of
-its own turned on or off, into such a file: it says that the choice is
-not kept, and the choice holds until the desktop ends or reads its
-settings again.
+An empty or all blank file is as one that is not there. A file that is
+not JSON is said so and is as if it were not there. The desktop does not
+write a choice from a window's menu, or what a key of its own turned on
+or off, into such a file: it says that the choice is not kept, and the
+choice holds until the desktop ends or reads its settings again.
 
 # FILES
 

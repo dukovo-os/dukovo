@@ -20,7 +20,7 @@ use super::atlas_files::{
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_usb::{plugged, pulled};
 use super::desktop_windows::CARD_AND_TABLET;
-use super::session_prompts::terminal;
+use super::session_prompts::next_terminal;
 use super::session_sign_in::powers_off;
 
 /// The test.
@@ -53,7 +53,7 @@ fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 fn troubles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
-    terminal(vm, alice)?;
+    next_terminal(vm, alice)?;
     opens_atlas(vm, alice)?;
     without_its_stick(vm, case)?;
     without_its_service(vm)?;
@@ -67,7 +67,7 @@ fn without_its_stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     pulled(vm, "stick1")?;
     let told = format!("notifications | grep -q '{STICK} was pulled out too soon'");
     on_the_disk_beside_work(vm, "told", &told, "true")?;
-    plugged(vm, case, "again")?;
+    plugged(vm, case, "again", STICK)?;
     let halves = format!("ls -A /volumes/{STICK} | grep -c part");
     on_the_disk_beside_work(vm, "whole, and halves", &is_whole("one"), &halves)?;
     vm.expect("0")?;

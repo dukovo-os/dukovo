@@ -165,7 +165,7 @@ fn pictures_that_nobody_wants_go_when_they_are_too_many() {
 fn only_files_that_may_have_a_picture_are_asked_for() {
     let scratch = Scratch::new();
     let wants = |name: &str, what, with_facts| {
-        let item = Item { facts: Some(facts(10, 5)), ..item(name, what) };
+        let item = item(name, what).with_facts(facts(10, 5));
         Wanted::of(&item, &scratch.path(""), 48.0, with_facts)
     };
     assert_eq!(wants("a.jpg", What::File, false).unwrap().side, 128);

@@ -258,7 +258,8 @@ impl Component for List {
 
     fn command_state(&self, command: &ListCommand) -> CommandState {
         let store = self.store.get();
-        if store.is_fixed(STARTUP) {
+        let switches = matches!(command, ListCommand::Starts(..));
+        if store.is_fixed(STARTUP) || switches && store.is_fixed(OFF) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
         match command {

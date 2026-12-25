@@ -166,6 +166,9 @@ pub struct Page {
     pub elsewhere: Option<Elsewhere>,
 }
 
+/// What undoes what another program put back, and why it did not do all.
+pub type PutBack = (Option<Undoes>, Option<Text>);
+
 /// What of a page another program keeps.
 #[derive(Clone, Copy)]
 pub struct Elsewhere {
@@ -174,7 +177,7 @@ pub struct Elsewhere {
     pub asks: bool,
     /// Puts it back at the programs of `Files`, with what the person made if
     /// the box is ticked, and gives what undoes it.
-    pub put_back: fn(&Files, bool) -> Result<Undoes, Text>,
+    pub put_back: fn(&Files, bool) -> PutBack,
 }
 
 /// What undoes a change that was made at another program.

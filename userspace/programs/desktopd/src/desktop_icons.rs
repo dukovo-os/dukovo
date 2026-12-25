@@ -264,6 +264,13 @@ impl Surface {
         Some(Change::PutBack(items, others))
     }
 
+    /// Offers the undo for its whole time again, counted from `now`.
+    pub fn restart_undo(&mut self, now: DateTime) {
+        if let Some(removed) = &mut self.removed {
+            removed.until = now.plus(UNDO_FOR);
+        }
+    }
+
     /// Offers no undo any more once its time is over at `now`.
     pub fn expire(&mut self, now: DateTime) {
         self.removed = self.removed.take().filter(|removed| now < removed.until);

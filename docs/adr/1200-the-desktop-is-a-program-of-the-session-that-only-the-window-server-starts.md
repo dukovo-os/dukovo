@@ -41,7 +41,9 @@ any program can set to anything.
   of the input event that led to it. windowd takes a serial from the program
   it was sent to, within a second, and once: one input event of the person's
   does one thing. What closed a window may close more, and does nothing
-  else, so that all of an app's windows close at one press. A press and its
+  else, so that all of an app's windows close at one press; and what started
+  an app may start more, so that every chosen icon of the desktop opens. As
+  the administrator it starts one. A press and its
   release are two, as some buttons act on the one and some on the other. An
   act that the person's screen reader does for them counts as one, with the
   serial 0, and is good once as well.

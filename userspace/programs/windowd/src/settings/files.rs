@@ -26,14 +26,14 @@ use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use settings_file::desktop::{Desktop, Switcher, Whose};
 use settings_file::hours::WallClock;
 use settings_file::region::{self, Formats};
 use settings_file::windows::fixes;
 use settings_file::{Watched, object_of, read};
 
-use super::screens::ScreensSet;
+use super::screens::{ScreensSet, names};
 use super::writer::{Edit, Made, Writer};
 use super::{Choice, SYSTEM, Settings, SignIn};
 
@@ -72,6 +72,27 @@ impl OwnScreens {
         let has = self.keys().into_iter().filter_map(|(name, value)| Some((name, value.clone()?)));
         let root: Map<String, Value> = has.map(|(name, value)| (name.to_owned(), value)).collect();
         Value::from(root).to_string()
+    }
+
+    /// These with nothing said of `screens`, as [`ScreensSet::without`] has
+    /// it. What is no entry or no layout stays, for the person to put right.
+    #[must_use]
+    pub fn without(mut self, screens: &[(&str, &str)]) -> OwnScreens {
+        if let Some(Value::Object(entries)) = &mut self.screens {
+            entries.retain(|key, _| !names(screens, key));
+        }
+        if let Some(Value::Array(layouts)) = &mut self.layouts {
+            layouts.retain(|layout| {
+                let places = layout.get("screens").and_then(Value::as_object);
+                places.is_none_or(|places| {
+                    places.is_empty() || !places.keys().all(|key| names(screens, key))
+                })
+            });
+        }
+        let empty = |value: &Value| *value == json!({}) || *value == json!([]);
+        self.screens = self.screens.filter(|value| !empty(value));
+        self.layouts = self.layouts.filter(|value| !empty(value));
+        self
     }
 
     /// Each key of the file that is of the screens, with what it holds.

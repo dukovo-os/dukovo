@@ -45,8 +45,12 @@ and they have to be asked in a way that does not need the screen they have lost.
   The keyboard stays with the window it was in until the person sends it to the
   card, where it begins on *Put them back*, so that nothing typed by chance keeps
   a change. Ctrl+Alt+Shift+R puts the screens back as they were before the last
-  change of the session, tried or not, and is one of the four rows that cannot be
-  given other keys (ADR 1213).
+  change of the session, tried or not. With none to undo, as at a start with a
+  screen that the files leave dark, it has every screen that is there as it is
+  built, and takes what the person's file sets of them out of it. A monitor
+  takes a few seconds to show that it went back, so the keys pressed again
+  until then do nothing more: what the person kept is not lost to a second
+  press. It is one of the four rows that cannot be given other keys (ADR 1213).
 - **What goes back is `screens` and `layouts`,** on the screens and in the
   person's file, and no other key of it.
 - **A layout goes with the size of its screens.** It has a corner for each screen

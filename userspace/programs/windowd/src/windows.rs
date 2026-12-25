@@ -2098,6 +2098,11 @@ impl Windows {
         }
     }
 
+    /// Whether any window has the mark of a client that acts in it.
+    pub fn has_acting_marks(&self) -> bool {
+        self.framed.iter().any(|framed| framed.acting.is_some())
+    }
+
     /// The title bar of each window names the AI client that acts in it,
     /// and how many more do, which `acting` says of the surfaces the bar is
     /// over: the window's own, and those of the dialogs fastened to it,

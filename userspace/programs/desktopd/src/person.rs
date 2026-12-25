@@ -89,6 +89,8 @@ pub struct Places {
     pub findd: Option<PathBuf>,
     /// volumed's list of the drives.
     pub drives: PathBuf,
+    /// What updated(8) told of last: the updates that wait.
+    pub updates: PathBuf,
     /// The folders of the programs that a name alone starts, in the order
     /// they are looked in.
     pub programs: Vec<PathBuf>,
@@ -117,6 +119,7 @@ impl Places {
             docd: None,
             findd: None,
             drives: file_work::drives::PATH.into(),
+            updates: "/system/state/sysupdate/updates-told".into(),
             // The session's own, as the programs that it starts have it.
             programs: std::env::var_os("PATH")
                 .map_or_else(Vec::new, |path| std::env::split_paths(&path).collect()),

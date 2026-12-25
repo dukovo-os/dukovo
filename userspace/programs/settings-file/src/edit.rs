@@ -189,7 +189,7 @@ pub fn with(
     key: &str,
     value: &Value,
 ) -> Result<String, String> {
-    let Some(text) = text else {
+    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
         return Ok(format!("{:#}\n", nested(within, &nested(&[key], value))));
     };
     let mut open = begins(text)?;
@@ -231,6 +231,9 @@ pub fn with(
 /// That the text is not what a settings file is.
 pub fn without(text: &str, within: &[&str], key: &str) -> Result<String, String> {
     let mut text = text.to_owned();
+    if text.trim().is_empty() {
+        return Ok(text);
+    }
     let mut root = begins(&text)?;
     for name in within {
         let (members, _) = members(&text, root);
@@ -276,6 +279,16 @@ mod tests {
     "pointer": {}
 }
 "#;
+
+    #[test]
+    fn an_empty_or_blank_file_is_as_one_that_is_not_there() {
+        for blank in ["", " \n\t"] {
+            let none = with(None, &["look"], "size", &json!("larger")).unwrap();
+            assert_eq!(with(Some(blank), &["look"], "size", &json!("larger")).unwrap(), none);
+            assert_eq!(without(blank, &["look"], "size").unwrap(), blank);
+            assert_eq!(crate::object_of("f", blank).unwrap(), Map::new());
+        }
+    }
 
     #[test]
     fn a_change_of_one_key_leaves_every_other_byte() {
@@ -364,7 +377,7 @@ mod tests {
     #[test]
     fn what_is_no_settings_file_is_refused() {
         assert_eq!(with(Some("[]"), &["a"], "b", &json!(1)).unwrap_err(), "not a JSON object");
-        assert!(with(Some(""), &[], "b", &json!(1)).unwrap_err().starts_with("not JSON: "));
+        assert!(with(Some("{"), &[], "b", &json!(1)).unwrap_err().starts_with("not JSON: "));
         assert!(without("{ // a remark\n}", &[], "b").unwrap_err().starts_with("not JSON: "));
         let wrong = with(Some(r#"{"a": {"b": []}}"#), &["a", "b"], "c", &json!(1));
         assert_eq!(wrong.unwrap_err(), "`a.b` is not an object");

@@ -598,13 +598,13 @@ impl Desk {
 
 /// The mounts at `/volumes/<one name>`.
 pub fn volume_mounts() -> io::Result<Vec<Mount>> {
-    Ok(proc::mounts()?
-        .into_iter()
-        .filter(|m| {
-            let path = df::mount_path(m);
-            path.parent() == Some(Path::new("/volumes"))
-        })
-        .collect())
+    Ok(volumes_of(&proc::mounts()?))
+}
+
+/// Those of `mounts` at `/volumes/<one name>`.
+pub fn volumes_of(mounts: &[Mount]) -> Vec<Mount> {
+    let is_volume = |mount: &&Mount| df::mount_path(mount).parent() == Some(Path::new("/volumes"));
+    mounts.iter().filter(is_volume).cloned().collect()
 }
 
 /// [`take_away`], with why it could not be done in words.

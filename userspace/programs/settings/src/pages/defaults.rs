@@ -29,7 +29,7 @@ use file_work::apps::Held;
 use launchers::openers::ask;
 
 use self::table::{Table, Task, chosen};
-use super::{Elsewhere, Group, Page, Undoes};
+use super::{Elsewhere, Group, Page, PutBack, Undoes};
 use crate::key::Files;
 use crate::rows::{Row, own};
 use crate::store::Store;
@@ -70,7 +70,14 @@ fn silent(why: &io::Error) -> Text {
 }
 
 /// Takes back all that the person chose, and gives what chooses it again.
-fn put_back(files: &Files, _too: bool) -> Result<Undoes, Text> {
+fn put_back(files: &Files, _too: bool) -> PutBack {
+    match take_back(files) {
+        Ok(undoes) => (Some(undoes), None),
+        Err(why) => (None, Some(why)),
+    }
+}
+
+fn take_back(files: &Files) -> Result<Undoes, Text> {
     let socket = files.bundled.clone();
     let chosen = chosen(ask::all(&socket).map_err(|why| silent(&why))?);
     let kinds: Vec<&String> = chosen.values().flatten().collect();

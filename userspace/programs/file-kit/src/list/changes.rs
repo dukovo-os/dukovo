@@ -170,7 +170,7 @@ impl Folder {
         let mut moved = Vec::new();
         for (key, inside) in inside {
             let Some(item) = self.rows.get(key) else { continue };
-            let new = Arc::new(Item { inside: Some(*inside), ..Item::clone(item) });
+            let new = Arc::new(Item { inside: Some(Box::new(*inside)), ..Item::clone(item) });
             let moves = self.ranked(item) != self.ranked(&new);
             self.put(&new);
             if moves {
@@ -186,7 +186,7 @@ impl Folder {
         let item = match &old {
             // What a folder holds is counted by another hand.
             Some(old) if item.inside.is_none() && old.inside.is_some() => {
-                Arc::new(Item { inside: old.inside, ..Item::clone(item) })
+                Arc::new(Item { inside: old.inside.clone(), ..Item::clone(item) })
             }
             _ => Arc::clone(item),
         };

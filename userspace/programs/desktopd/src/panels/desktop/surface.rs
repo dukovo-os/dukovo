@@ -25,6 +25,7 @@ use file_kit::menus::Does;
 use super::DesktopCommand;
 use crate::desktop_icons::pointer::Held;
 use crate::desktop_icons::{Arrow, Id, Key};
+use crate::look::letter;
 
 /// What the desktop's ground knows.
 #[derive(Clone, Debug)]
@@ -76,16 +77,16 @@ pub(super) fn key_of(key: &KeyEvent, right_to_left: bool) -> Option<(Key, bool)>
     }
     let found = match key.code() {
         KeyCode::Enter | KeyCode::NumpadEnter if held.alt && !held.control => Key::Details,
-        code if held.control && !held.alt => match (code, held.shift) {
-            (KeyCode::KeyA, _) => Key::All,
-            (KeyCode::KeyZ, false) => Key::Undo,
-            (KeyCode::KeyZ, true) | (KeyCode::KeyY, false) => Key::Files(Does::Redo),
-            (KeyCode::KeyX, false) => Key::Files(Does::Cut),
-            (KeyCode::KeyC, false) => Key::Files(Does::Copy),
-            (KeyCode::KeyC, true) => Key::Files(Does::CopyPath),
-            (KeyCode::KeyV, false) => Key::Files(Does::Paste),
-            (KeyCode::KeyN, true) => Key::Files(Does::NewFolder),
-            (KeyCode::Space, _) => Key::Choose,
+        code if held.control && !held.alt => match (letter(key), held.shift) {
+            (Some('a'), _) => Key::All,
+            (Some('z'), false) => Key::Undo,
+            (Some('z'), true) | (Some('y'), false) => Key::Files(Does::Redo),
+            (Some('x'), false) => Key::Files(Does::Cut),
+            (Some('c'), false) => Key::Files(Does::Copy),
+            (Some('c'), true) => Key::Files(Does::CopyPath),
+            (Some('v'), false) => Key::Files(Does::Paste),
+            (Some('n'), true) => Key::Files(Does::NewFolder),
+            _ if code == KeyCode::Space => Key::Choose,
             _ => return None,
         },
         KeyCode::Space if !held.alt => Key::Choose,

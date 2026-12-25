@@ -11,7 +11,7 @@ use std::time::Instant;
 use dukui::shell::Handed;
 use notifications::{
     Action, Change, Does, Group, Heard, Kind, Notification, Picture, Progress, ROOT, Request, Show,
-    Told, Urgency,
+    Switch, Told, Urgency,
 };
 use sysapi::deadline::Deadline;
 
@@ -804,4 +804,44 @@ fn a_reply_that_is_begun_is_not_folded_away() {
     (2..=5).for_each(|id| came(&mut stage, note(id, "mail", "Ben Ode", "Hello.")));
     stage.app.settle();
     stage.app.expect(Role::TextField, "Reply");
+}
+
+#[test]
+fn the_center_says_how_many_reminders_passed_until_it_was_closed() {
+    let mut stage = Stage::new(&[]);
+    tell(&mut stage, Told::Missed(2));
+    center(&mut stage);
+    let said = "2 reminders passed while you were away";
+    stage.app.expect(Role::Label, said);
+    stage.app.settle();
+    stage.app.snapshot("center-reminders-passed");
+    stage.app.press("Escape");
+    stage.app.settle();
+    // Longer than one press of the bell takes.
+    stage.app.advance(Duration::from_secs(1));
+    center(&mut stage);
+    stage.app.expect_none(Role::Label, said);
+}
+
+#[test]
+fn what_an_open_center_shows_as_the_list_comes_again_is_seen() {
+    let mut stage = Stage::new(&[]);
+    let notifyd = linked(&mut stage);
+    center(&mut stage);
+    stage.app.settle();
+    tell_on(&mut stage, 1, Told::Ready);
+    stage.app.settle();
+    assert!(asked(&mut stage, &notifyd).contains(&Request::Seen));
+}
+
+#[test]
+fn do_not_disturb_from_the_search_is_asked_of_notifyd() {
+    let mut stage = Stage::new(&[]);
+    let notifyd = linked(&mut stage);
+    stage.menu();
+    stage.app.type_text("do not disturb");
+    stage.app.press("Enter");
+    stage.app.settle();
+    let change = Change::DoNotDisturb(Switch::On);
+    assert!(asked(&mut stage, &notifyd).contains(&Request::Set { change }));
 }

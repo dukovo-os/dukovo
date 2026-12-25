@@ -22,7 +22,7 @@ args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.rename]
-args = [{ name = "0", type = "u32" }, { name = "1", type = "string" }]
+args = [{ name = "file", type = "u32" }, { name = "name", type = "string" }]
 
 [internal.sort]
 args = [{ name = "value", type = "native" }]

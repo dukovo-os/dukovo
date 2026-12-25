@@ -5,9 +5,14 @@
 //! held key repeats with a field to try it in, and the keys worth knowing
 //! as the desktop has them now.
 
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use dukui::subscription::every;
 
 use super::shortcuts::cap::{Shows, cap};
 use super::{Group, Page};
@@ -97,6 +102,8 @@ enum LayoutCommand {
     Choose(String),
     /// It is set, or why it is not.
     Chosen(String, Outcome),
+    /// The time to read what is set, which others change too.
+    Look,
 }
 
 impl Commands for LayoutCommand {
@@ -104,12 +111,13 @@ impl Commands for LayoutCommand {
         match self {
             LayoutCommand::Choose(_) => "layout.choose",
             LayoutCommand::Chosen(..) => "layout.chosen",
+            LayoutCommand::Look => "layout.look",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            LayoutCommand::Chosen(..) => Attributes::new().internal(),
+            LayoutCommand::Chosen(..) | LayoutCommand::Look => Attributes::new().internal(),
             LayoutCommand::Choose(_) => Attributes::new(),
         }
     }
@@ -128,6 +136,16 @@ impl SetsValue<String> for LayoutCommand {
     }
 }
 
+/// The layout that the setting at `file` names, or the one as built.
+fn set_in(file: &Path) -> String {
+    let text = fs::read_to_string(file).ok();
+    text.and_then(|text| keymap::layout_setting(&text).ok())
+        .unwrap_or_else(|| keymap::DEFAULT.to_owned())
+}
+
+/// How often the page reads what is set while it shows.
+const LOOKS: Duration = Duration::from_secs(3);
+
 /// The computer's layout.
 struct Layout {
     of: Vec<(String, String)>,
@@ -140,13 +158,17 @@ struct Layout {
 
 impl Layout {
     fn new(store: Shared<Store>) -> Layout {
-        let chosen = keymap::chosen().unwrap_or_else(|_| keymap::DEFAULT.to_owned());
+        let chosen = set_in(&store.get().computer().keyboard);
         Layout { of: layouts(), chosen, store, asking: false, refused: None }
     }
 }
 
 impl Component for Layout {
     type Command = LayoutCommand;
+
+    fn subscriptions(&self) -> Subscriptions<LayoutCommand> {
+        subscriptions![Some(every(LOOKS, |_| LayoutCommand::Look))]
+    }
 
     fn view(&self) -> Element<LayoutCommand> {
         let of = self.of.clone();
@@ -178,7 +200,10 @@ impl Component for Layout {
 
     fn run(&mut self, command: LayoutCommand, cx: &mut Cx<Layout>) {
         match command {
-            LayoutCommand::Choose(name) if name != self.chosen && !self.asking => {
+            // Against what is set by now, which may not be what shows.
+            LayoutCommand::Choose(name)
+                if !self.asking && name != set_in(&self.store.get().computer().keyboard) =>
+            {
                 (self.asking, self.refused) = (true, None);
                 let elevate = self.store.get().computer().elevate.clone();
                 let words = ["keymap".to_owned(), name.clone()];
@@ -187,7 +212,11 @@ impl Component for Layout {
                     move |done| LayoutCommand::Chosen(name, done),
                 );
             }
-            LayoutCommand::Choose(_) => {}
+            LayoutCommand::Choose(_) | LayoutCommand::Look => {
+                if !self.asking {
+                    self.chosen = set_in(&self.store.get().computer().keyboard);
+                }
+            }
             LayoutCommand::Chosen(name, done) => {
                 self.asking = false;
                 match done {

@@ -118,6 +118,13 @@ fn prompts(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// terminal's process.
 pub(super) fn terminal(vm: &mut Vm, alice: u64) -> Result<u64, String> {
     vm.press(&["ctrl-alt-t"])?;
+    next_terminal(vm, alice)
+}
+
+/// The next terminal of alice's session, as [`terminal`] has it. The session
+/// of a person who never chose anything begins with one, and a test that
+/// goes back to its terminal by the taskbar must have no second.
+pub(super) fn next_terminal(vm: &mut Vm, alice: u64) -> Result<u64, String> {
     vm.expect(&format!("sessiond: session {alice} has a new terminal: process "))?;
     let process = rest_of_line(vm)?;
     let process = process.parse().map_err(|_| format!("the terminal is process `{process}`"))?;

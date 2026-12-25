@@ -17,7 +17,7 @@ use std::net::Shutdown;
 use std::path::Path;
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use accounts::request::Answer;
@@ -27,11 +27,15 @@ use supplies::mode::Mode;
 
 use super::{Authd, Files, Peer, run_notes, screens};
 use crate::eject::{self, Unpulled};
-use crate::{bundled, proc, tune};
+use crate::{bundled, notifyd, proc, tune};
 
 /// How long one has before authd answers in its place; sessiond waits
 /// longer.
 const WITHIN: Duration = Duration::from_secs(25);
+
+/// How long a disk may write before the person is told to leave it plugged
+/// in: a stick with little to write is done sooner.
+const WRITES_LONG: Duration = Duration::from_secs(3);
 
 /// How many run at a time. The person in front can ask again and again,
 /// and the thread of a disk that does not answer stays after authd has
@@ -154,40 +158,128 @@ fn launcher_of(launchers: &[System], program: &str) -> Option<String> {
     starting.next().is_none().then(|| one.launcher.name.clone())
 }
 
-/// What the account `uid` alone is told of the eject of `name`, which a
-/// person asked for: nothing where it failed for another reason than that
-/// the volume is in use.
-fn notice(name: &str, pulled: &Result<(), Unpulled>, uid: u32) -> Option<Notice> {
-    let (title, body, actions) = match pulled {
-        Ok(()) => (format!("{name} can be pulled out"), "Everything is written.", Vec::new()),
-        Err(Unpulled::Busy(programs)) => {
+/// The key of the notice of the eject of the volume `name`.
+fn key(name: &str) -> String {
+    format!("eject/{name}")
+}
+
+/// What the account `uid` alone is told, `title` and `body`, of the eject of
+/// the volume `name`.
+fn told(name: &str, title: String, body: String, uid: u32) -> Notice {
+    Notice {
+        title,
+        body,
+        app: Some("USB".to_string()),
+        key: Some(key(name)),
+        to: vec![uid],
+        ..Notice::default()
+    }
+}
+
+/// That the volume `name` is still written to.
+fn writes(name: &str, uid: u32) -> Notice {
+    let body = "Leave it plugged in until this says that it can be pulled out.";
+    told(name, format!("{name} is still being written"), body.to_string(), uid)
+}
+
+/// What came of the eject of `name`, which a person asked for: nothing where
+/// it failed for another reason than that a volume is in use, which the
+/// desktop shows itself, unless it `took_long`.
+fn notice(
+    name: &str,
+    pulled: &Result<Vec<String>, Unpulled>,
+    took_long: bool,
+    uid: u32,
+) -> Option<Notice> {
+    match pulled {
+        Ok(along) => {
+            let written = "Everything is written.";
+            let body = match along.as_slice() {
+                [] => written.to_string(),
+                [one] => format!("{written} {one} on the same disk was ejected too."),
+                [most @ .., last] => {
+                    let most = most.join(", ");
+                    format!("{written} {most} and {last} on the same disk were ejected too.")
+                }
+            };
+            Some(told(name, format!("{name} can be pulled out"), body, uid))
+        }
+        Err(Unpulled::Busy { volume, users }) => {
+            let title = eject::still_use(users, volume);
+            let mut body = "Close it there, then eject it again.".to_string();
+            if volume != name {
+                body = format!("It is on the same disk as {name}. {body}");
+            }
             let again = Action {
                 id: "eject".to_string(),
                 label: "Eject again".to_string(),
-                does: Some(Does::Eject(name.to_string())),
+                does: Some(Does::Eject(volume.clone())),
             };
-            let title = eject::still_use(programs, name);
             let title = title.trim_end_matches('.').to_string();
-            (title, "Close it there, then eject it again.", vec![again])
+            Some(Notice { actions: vec![again], ..told(volume, title, body, uid) })
         }
-        Err(Unpulled::Other(_)) => return None,
-    };
-    Some(Notice {
-        title,
-        body: body.to_string(),
-        app: Some("USB".to_string()),
-        key: Some(format!("eject/{name}")),
-        to: vec![uid],
-        actions,
-        ..Notice::default()
+        Err(Unpulled::Other(why)) => {
+            took_long.then(|| told(name, format!("{name} is not ejected"), why.clone(), uid))
+        }
+    }
+}
+
+/// Has `eject` take out the volume `name` for the account `uid`, whom notices
+/// tell of a disk that writes long and of what came of it: what `eject`
+/// returned. A program that asked and shows by itself why it was not done
+/// `says_why`, so a notice does only where that took long.
+pub(super) fn ejected(
+    name: &str,
+    uid: u32,
+    says_why: bool,
+    eject: impl FnOnce() -> Result<Vec<String>, Unpulled>,
+) -> Result<Vec<String>, Unpulled> {
+    let (pulled, took_long) = said_if_long(WRITES_LONG, || tell(writes(name, uid)), eject);
+    // What was said before and is not so any more: that a volume that went
+    // along is in use, from an eject before, and that this one is written to,
+    // where what came of it is said of another.
+    let mut settled = pulled.as_ref().map_or_default(Clone::clone);
+    let is_told = pulled.is_ok() || took_long || !says_why;
+    if let Some(notice) = notice(name, &pulled, took_long, uid).filter(|_| is_told) {
+        if took_long && notice.key != Some(key(name)) {
+            settled.push(name.to_string());
+        }
+        tell(notice);
+    }
+    for name in settled {
+        if let Err(fail) = notifyd::withdraw(&key(&name)) {
+            eprintln!("authd: cannot take back a notice of an eject: {}", fail.message);
+        }
+    }
+    pulled
+}
+
+/// Does `work`, and `says` so where it takes longer than `most`: what came of
+/// it, and whether it was said.
+fn said_if_long<T>(
+    most: Duration,
+    says: impl FnOnce() + Send,
+    work: impl FnOnce() -> T,
+) -> (T, bool) {
+    let (done, waits) = mpsc::channel::<()>();
+    std::thread::scope(|threads| {
+        let watch = move || {
+            let long = waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout);
+            if long {
+                says();
+            }
+            long
+        };
+        // Where no thread can be made, it is done without a word.
+        let watches = std::thread::Builder::new().spawn_scoped(threads, watch);
+        let made = work();
+        drop(done);
+        (made, watches.is_ok_and(|watches| watches.join().unwrap_or(false)))
     })
 }
 
-/// Tells the account `uid` what came of the eject of `name`.
-pub(super) fn tell_of_eject(name: &str, pulled: &Result<(), Unpulled>, uid: u32) {
-    if let Some(notice) = notice(name, pulled, uid)
-        && let Err(err) = notifications::send(notice, &[])
-    {
+fn tell(notice: Notice) {
+    if let Err(err) = notifications::send(notice, &[]) {
         eprintln!("authd: cannot tell of the eject of a volume: {err}");
     }
 }
@@ -217,7 +309,8 @@ impl Authd {
         };
         let (tell, ended) = mpsc::channel();
         self.desktop.tunes.insert(process, tell);
-        self.later(i, now, turn, move || tuned(said, &ended))
+        let late = Answer::Refused("it takes too long".into());
+        self.later(i, now, turn, late, move || tuned(said, &ended))
     }
 
     /// Takes in the end of `process`, which ended `ended`: a tune that
@@ -250,22 +343,25 @@ impl Authd {
             return (Answer::Refused(TOO_MUCH.into()), now);
         };
         let name = name.to_string();
-        self.later(i, now, turn, move || {
-            let pulled = eject::for_desktop(&name, |process| app_of(process, uid));
-            tell_of_eject(&name, &pulled, uid);
-            pulled.map(|()| format!("{name} can be pulled out.")).map_err(|why| why.words(&name))
+        // The person has a notice that says so by then.
+        let late = Answer::Done(format!("{name} is still being written."));
+        self.later(i, now, turn, late, move || {
+            let eject = || eject::for_desktop(&name, |process| app_of(process, uid));
+            let pulled = ejected(&name, uid, false, eject);
+            pulled.map(|_| format!("{name} can be pulled out.")).map_err(Unpulled::words)
         })
     }
 
     /// Does `work`, whose place among the others `turn` is, on a thread of
     /// its own, which answers client `i` and ends the connection. The
-    /// answer returned here is authd's own, for work that does not end in
-    /// time.
+    /// answer returned here, `late`, is authd's own, for work that does not
+    /// end in time.
     fn later(
         &mut self,
         i: usize,
         now: Instant,
         turn: Turn,
+        late: Answer,
         work: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) -> (Answer, Instant) {
         let started = self.clients[i].stream.try_clone().and_then(|stream| {
@@ -281,7 +377,7 @@ impl Authd {
             })
         });
         match started {
-            Ok(_) => (Answer::Refused("it takes too long".into()), now + WITHIN),
+            Ok(_) => (late, now + WITHIN),
             Err(err) => (Answer::Refused(format!("cannot start it: {err}")), now),
         }
     }
@@ -320,8 +416,17 @@ mod tests {
     }
 
     #[test]
+    fn only_work_that_takes_long_is_said_to() {
+        let (says, said) = mpsc::channel();
+        let long =
+            said_if_long(Duration::ZERO, move || says.send(()).unwrap(), || said.recv().is_ok());
+        assert_eq!(long, (true, true));
+        assert_eq!(said_if_long(Duration::MAX, || panic!("it was said"), || 7), (7, false));
+    }
+
+    #[test]
     fn the_person_alone_is_told_what_came_of_an_eject_they_asked_for() {
-        let done = notice("HOLIDAY", &Ok(()), 1000).unwrap();
+        let done = notice("HOLIDAY", &Ok(vec![]), false, 1000).unwrap();
         assert_eq!(done.title, "HOLIDAY can be pulled out");
         assert_eq!(done.body, "Everything is written.");
         assert_eq!(
@@ -329,13 +434,42 @@ mod tests {
             (Some("USB"), Some("eject/HOLIDAY"))
         );
         assert_eq!((done.to, done.actions), (vec![1000], vec![]));
-        let busy = Err(Unpulled::Busy(vec![User { name: "terminal".into(), process: 1 }]));
-        let still = notice("HOLIDAY", &busy, 1000).unwrap();
+        let terminal = || vec![User { name: "terminal".into(), process: 1 }];
+        let busy =
+            |volume: &str| Err(Unpulled::Busy { volume: volume.to_string(), users: terminal() });
+        let still = notice("HOLIDAY", &busy("HOLIDAY"), false, 1000).unwrap();
         assert_eq!(still.title, "Terminal still uses HOLIDAY");
         assert_eq!(still.body, "Close it there, then eject it again.");
         assert_eq!(still.actions[0].label, "Eject again");
         assert_eq!(still.actions[0].does, Some(Does::Eject("HOLIDAY".to_string())));
-        assert!(notice("HOLIDAY", &Err(Unpulled::Other("gone".into())), 1000).is_none());
+        // The desktop itself says why it was not, while it still waits.
+        let other = Err(Unpulled::Other("It is gone.".into()));
+        assert!(notice("HOLIDAY", &other, false, 1000).is_none());
+        let late = notice("HOLIDAY", &other, true, 1000).unwrap();
+        let long = writes("HOLIDAY", 1000);
+        assert_eq!((late.key, late.to), (long.key, long.to), "it takes the first's place");
+        assert_eq!((&*late.title, &*late.body), ("HOLIDAY is not ejected", "It is gone."));
+    }
+
+    #[test]
+    fn the_person_hears_of_the_other_volumes_of_the_disk() {
+        let body = |along: &[&str]| {
+            let along = Ok(along.iter().map(ToString::to_string).collect());
+            notice("BACKUP", &along, false, 1000).unwrap().body
+        };
+        let written = "Everything is written.";
+        assert_eq!(body(&["MEDIA"]), format!("{written} MEDIA on the same disk was ejected too."));
+        let more = format!("{written} A, B and C on the same disk were ejected too.");
+        assert_eq!(body(&["A", "B", "C"]), more);
+        let users = vec![User { name: "terminal".into(), process: 1 }];
+        let busy = Err(Unpulled::Busy { volume: "MEDIA".to_string(), users });
+        let still = notice("BACKUP", &busy, false, 1000).unwrap();
+        assert_eq!(still.title, "Terminal still uses MEDIA");
+        let same = "It is on the same disk as BACKUP. Close it there, then eject it again.";
+        assert_eq!(still.body, same);
+        // BACKUP is ejected by then, so MEDIA is what is left to eject.
+        assert_eq!(still.key.as_deref(), Some("eject/MEDIA"));
+        assert_eq!(still.actions[0].does, Some(Does::Eject("MEDIA".to_string())));
     }
 
     #[test]

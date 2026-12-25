@@ -931,6 +931,25 @@ impl Manager {
         }
     }
 
+    /// The buttons are let go of though none of them was seen to go up, as
+    /// when the desktop goes to the back or locks: a hold with one that is not
+    /// `down` still ends, and leaves its window where it is.
+    pub fn buttons_let_go(&mut self, shell: &mut Shell, down: impl Fn(u16) -> bool) {
+        let code = match self.hold {
+            Hold::Button { .. } => BTN_LEFT,
+            Hold::Move { code, .. } | Hold::Resize { code, .. } | Hold::Split { code, .. } => code,
+            _ => return,
+        };
+        if !down(code) {
+            self.let_go(shell);
+        }
+    }
+
+    /// Whether a button that is held down moves a window or an edge of one.
+    pub fn drags(&self) -> bool {
+        matches!(self.hold, Hold::Move { .. } | Hold::Resize { .. } | Hold::Split { .. })
+    }
+
     /// The window that the pointer moves is let go of at `at`: over a zone of
     /// the snap bar it snaps there, at an edge as that says, and elsewhere it
     /// stays where it is.

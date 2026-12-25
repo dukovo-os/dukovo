@@ -35,7 +35,13 @@ impl Desk {
     /// apps that come back by themselves, or the question would name them for
     /// a moment.
     pub(super) fn sign_in(&mut self) {
-        if !(self.apps_listed && self.own_listed && self.shows()) || self.startup.returns() {
+        if !(self.own_listed && self.shows()) || self.startup.returns() {
+            return;
+        }
+        if !self.apps_listed {
+            if self.list_late {
+                self.start_known();
+            }
             return;
         }
         let Some(found) = self.startup.found() else { return };
@@ -55,6 +61,18 @@ impl Desk {
         } else {
             self.startup.line_up(&open, &apps);
         }
+    }
+
+    /// Lines up the startup apps that are known while bundled has not listed
+    /// its own, which are lined up with the rest once it has.
+    fn start_known(&mut self) {
+        if !self.startup.waits_with().is_some_and(|found| found.signed_in) {
+            return;
+        }
+        let session = &self.preferences.desktop().session;
+        let known: Vec<&str> =
+            session.starts().take(APPS_MOST).filter(|id| self.apps.get(id).is_some()).collect();
+        self.startup.line_up(&[], &known);
     }
 
     /// Starts `id` behind the windows. One that is gone or may not be

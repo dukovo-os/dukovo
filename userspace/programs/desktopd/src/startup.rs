@@ -31,6 +31,7 @@
 //! window server said of it.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::iter;
 use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,9 +73,10 @@ const TIMED_FOR: Duration = Duration::from_secs(60);
 /// fit in.
 const NOTE_MOST: u64 = 16 * 1024;
 
-/// The most bytes of the mark: two numbers of 32 bits with a space between
-/// them, and room to see that a file has more.
-const MARK_MOST: u64 = 32;
+/// The most bytes of the mark: the start it is of, and while a sign-in is on
+/// its way the [`APPS_MOST`] apps that were open and the twice as many that it
+/// may have started, each a launcher ID of at most two file names.
+const MARK_MOST: u64 = 60 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -184,6 +186,12 @@ pub struct Startup {
     returns: bool,
     queue: VecDeque<String>,
     started: HashSet<String>,
+    /// The mark's file, and its first lines: the start, and what kind of
+    /// sign-in it found.
+    mark: Option<(PathBuf, String)>,
+    /// Those that the sign-in found open, which the mark holds until it is
+    /// through: the note is of what is open now.
+    pending: Vec<String>,
     /// The startup apps among them, whose time is measured.
     timed: HashSet<String>,
     waits: BTreeMap<String, Instant>,
@@ -223,25 +231,81 @@ impl Startup {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let open = bounded(note.open);
+        let mut open = bounded(note.open);
         let mark = runtime.join(MARK);
         let kept = store::read(&mark, MARK_MOST).ok();
         let kept = kept.as_deref().and_then(|kept| std::str::from_utf8(kept).ok());
+        let mut lines = kept.unwrap_or_default().lines();
+        let (of, kind) = (lines.next(), lines.next());
         let mut startup = Startup { home: Some(home.to_owned()), ..Startup::default() };
-        if kept == Some(&started.mark()) {
-            startup.open = open;
-            return (startup, None);
-        }
-        let session = kept.and_then(|kept| kept.split_once(' ')).map(|(session, _)| session);
-        let signed_in = session != Some(&started.session.to_string());
-        // Within a session nothing ends with a sign-out.
-        let crashed = !(signed_in && note.signed_out);
+        let (signed_in, crashed) = if of == Some(&started.mark()) {
+            // Without a second line the sign-in is through.
+            let Some(kind) = kind else {
+                startup.open = open;
+                return (startup, None);
+            };
+            // One that ended on its way: what is left of it goes on.
+            let mut left = Vec::new();
+            for line in lines.take(3 * APPS_MOST) {
+                match line.split_once(' ') {
+                    Some(("open", id)) => left.push(id.to_owned()),
+                    Some(("started", id)) => {
+                        startup.started.insert(id.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            open = bounded(left);
+            (kind.starts_with("in"), kind.ends_with("crashed"))
+        } else {
+            let session = of.and_then(|of| of.split_once(' ')).map(|(session, _)| session);
+            let signed_in = session != Some(&started.session.to_string());
+            // Within a session nothing ends with a sign-out.
+            (signed_in, !(signed_in && note.signed_out))
+        };
+        open.retain(|id| !startup.started.contains(id));
+        startup.pending.clone_from(&open);
         startup.found = Some(Found { open, crashed, signed_in });
         startup.returns = !signed_in;
-        // What was found is opened once.
         startup.note_due = true;
-        let wrong = store::replace(&mark, started.mark().as_bytes()).err();
-        (startup, wrong.map(|why| format!("{}: {why}", mark.display())))
+        let kind = [["again", "again crashed"], ["in", "in crashed"]];
+        let kind = kind[usize::from(signed_in)][usize::from(crashed)];
+        startup.mark = Some((mark, format!("{}\n{kind}", started.mark())));
+        let wrong = startup.keep_mark().err();
+        (startup, wrong)
+    }
+
+    /// Writes how far the sign-in is: the apps it has started while it is on
+    /// its way, so that none starts twice, and the start alone once it is
+    /// through.
+    fn keep_mark(&mut self) -> Result<(), String> {
+        let Some((path, head)) = &self.mark else { return Ok(()) };
+        let through = self.found.is_none() && self.queue.is_empty();
+        let text = if through {
+            self.pending.clear();
+            head.lines().next().unwrap_or_default().to_owned()
+        } else {
+            let open = self.pending.iter().filter(|id| !self.started.contains(*id));
+            let mut started: Vec<&String> = self.started.iter().collect();
+            started.sort_unstable();
+            let open = open.map(|id| format!("open {id}"));
+            let started = started.into_iter().map(|id| format!("started {id}"));
+            iter::once(head.clone()).chain(open).chain(started).collect::<Vec<_>>().join("\n")
+        };
+        store::replace(path, text.as_bytes()).map_err(|why| format!("{}: {why}", path.display()))
+    }
+
+    /// As [`Startup::keep_mark`], saying what is wrong.
+    fn mark_progress(&mut self) {
+        if let Err(why) = self.keep_mark() {
+            crate::log::say(&why);
+        }
+    }
+
+    /// What the sign-in found, while it still waits for the apps.
+    #[must_use]
+    pub fn waits_with(&self) -> Option<&Found> {
+        self.found.as_ref()
     }
 
     /// What the sign-in found, once: the caller asks for it when it knows
@@ -277,6 +341,7 @@ impl Startup {
                 self.queue.push_back(id.to_owned());
             }
         }
+        self.mark_progress();
     }
 
     /// Whether an app waits to be started.
@@ -289,6 +354,8 @@ impl Startup {
     pub fn next(&mut self, now: Instant) -> Option<String> {
         let id = self.queue.pop_front()?;
         self.started.insert(id.clone());
+        // Before it starts, so that it is not started again.
+        self.mark_progress();
         if self.timed.contains(&id) {
             self.waits.insert(id.clone(), now);
         }
@@ -475,12 +542,37 @@ mod tests {
     #[test]
     fn a_desktopd_started_again_within_a_session_finds_nothing() {
         let (home, _) = folders("startup-again");
-        has(&mut starts(&home, 7, 70), &["a"]);
+        let mut first = starts(&home, 7, 70);
+        // It was through with what it found.
+        first.found();
+        first.line_up(&[], &[]);
+        has(&mut first, &["a"]);
         let mut again = starts(&home, 7, 70);
         assert!(!again.finds());
         // What is open stays noted.
         again.leave();
         assert_eq!(starts(&home, 8, 80).found().unwrap().open, ids(&["a"]));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_desktopd_that_ends_amid_a_sign_in_goes_on_with_what_is_left() {
+        let (home, _) = folders("startup-amid");
+        let mut before = starts(&home, 1, 1);
+        has(&mut before, &["a", "b"]);
+        before.leave();
+        let mut first = starts(&home, 2, 2);
+        writes(&mut first);
+        let found = first.found().unwrap();
+        first.line_up(&found.open, &["c"]);
+        assert_eq!(first.next(Instant::now()).as_deref(), Some("a"));
+        writes(&mut first);
+        let mut second = starts(&home, 2, 2);
+        let found = Found { open: ids(&["b"]), crashed: false, signed_in: true };
+        assert_eq!(second.found(), Some(found.clone()));
+        second.line_up(&found.open, &["a", "c"]);
+        assert_eq!(drain(&mut second), ["b", "c"]);
+        assert!(!starts(&home, 2, 2).finds(), "it is through");
         fs::remove_dir_all(home).unwrap();
     }
 
