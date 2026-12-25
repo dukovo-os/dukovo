@@ -4376,8 +4376,9 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     }
 
     step("Running unit tests for the programs on Rust's standard library on the host");
-    let mut cmd = userspace::host_cargo(ctx, "test")?;
-    process::run(ctx, &mut cmd)?;
+    for mut cmd in userspace::host_cargo(ctx, "test")? {
+        process::run(ctx, &mut cmd)?;
+    }
     for (package, feature) in userspace::TEST_FEATURES {
         step(&format!("Running {package}'s unit tests with the features {feature}"));
         let mut cmd = userspace::host_cargo_of(ctx, "test", &[package])?;
