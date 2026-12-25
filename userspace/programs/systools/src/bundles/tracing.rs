@@ -46,7 +46,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, SystemTime};
 
 use dkv::trace::{About, Began, Call, Doing, Ended, Frame, Lost, Part, Span};
-use radix_abi::trace::{TRACE_BUFFER, TraceEvent, TraceFlags, TraceRecordFlags};
+use radix_abi::trace::{TraceEvent, TraceFlags, TraceRecordFlags};
 use radix_abi::{Status, process};
 use sysapi::marks::{self, Mark};
 use sysapi::poll::{PollFd, poll};
@@ -62,6 +62,11 @@ use crate::util;
 /// The descriptor on which an app finds the pipe for its marks: the first
 /// behind the standard ones.
 pub(crate) const MARKS: u32 = 3;
+
+/// How many bytes of records the kernel holds for the reader: the most that
+/// a pipe does. The app waits when that is full, and a call's record can be
+/// five kilobytes.
+const KERNELS: usize = 1 << 20;
 
 /// How many bytes of records and marks wait to be told before more are
 /// dropped: what a busy app makes in several seconds.
@@ -193,6 +198,8 @@ impl Tracing {
         // The app has its own: once it closes that, there are no more.
         drop(theirs);
         let (over, is_over) = sysapi::fd::pipe()?;
+        // One that stays as it was is read too, and the app waits more often.
+        let _ = sysapi::fd::set_pipe_size(&trace, KERNELS);
         let (ending, ends) = mpsc::channel();
         let (saying, said) = mpsc::channel();
         let went = Arc::new(AtomicU64::new(0));
@@ -316,7 +323,7 @@ impl Queue {
 /// Reads the kernel's `trace` and the app's `marks` until both end, or until
 /// `over` is closed and neither has more: what the app started may run on.
 fn read(trace: OwnedFd, marks: OwnedFd, over: OwnedFd, mut queue: Queue) {
-    let mut buffer = vec![0u8; TRACE_BUFFER as usize];
+    let mut buffer = vec![0u8; KERNELS];
     let (mut trace, mut marks, mut over) = (Some(trace), Some(marks), Some(over));
     let (mut calls, mut said) = (Vec::new(), Vec::new());
     // How much was read once the app had ended.

@@ -78,9 +78,15 @@ const _: () = assert!(
 // bytes, which the room of one without it is.
 const _: () = assert!(TRACE_RECORD_MAX.is_multiple_of(8));
 
+/// How much of a stack is read at a time for the words of it in a record.
+const STACK_PART: usize = 2048;
+
 /// The bytes that say where a call was made in a trace of all calls,
-/// without mappings.
-const WORDS_ROOM: usize = TraceCaller::SIZE + TRACE_WORDS_MAX as usize * size_of::<u64>();
+/// without mappings, and the part of the stack that is looked at behind the
+/// words kept so far. A whole record with it is no more than a slab of the
+/// heap's gives.
+const WORDS_ROOM: usize =
+    TraceCaller::SIZE + TRACE_WORDS_MAX as usize * size_of::<u64>() + STACK_PART;
 
 /// A trace.
 pub struct Trace {
@@ -161,7 +167,7 @@ impl Trace {
     /// the process it was made with, while it acts for its maker's user.
     fn callers_of(&self, process: &ProcessObject) -> Option<&CallersOf> {
         let callers = self.callers.as_ref()?;
-        let shown = process.number() == callers.process && process.identity().user == callers.user;
+        let shown = process.number() == callers.process && process.user() == callers.user;
         shown.then_some(&callers.of)
     }
 
@@ -254,7 +260,7 @@ fn begin_trace(
             let (start, end) = (AtomicU64::new(0), AtomicU64::new(0));
             CallersOf::Calls(Code { start, end, moved: AtomicBool::new(true) })
         };
-        Some(Callers { process: target.number(), user: user.process.identity().user, of })
+        Some(Callers { process: target.number(), user: user.process.user(), of })
     } else {
         None
     };
@@ -406,10 +412,7 @@ fn copy_in(bytes: &mut alloc::vec::Vec<u8, Kmalloc>, address: u64, len: usize) -
     if at + len > bytes.capacity() || !radix_ipc::range::user_bytes(address, len as u64) {
         return false;
     }
-    while bytes.len() < at + len {
-        // Room was checked above.
-        let _ = bytes.push_within_capacity(0);
-    }
+    zeros(bytes, at + len);
     if !Arch::copy_from_user(&mut bytes[at..], address) {
         bytes.truncate(at);
         return false;
@@ -433,9 +436,7 @@ fn new_record(trace: &Trace) -> Option<alloc::vec::Vec<u8, Kmalloc>> {
 
 /// Adds zeros to `bytes` until it is `len` long. There is room for them.
 fn zeros(bytes: &mut alloc::vec::Vec<u8, Kmalloc>, len: usize) {
-    while bytes.len() < len {
-        let _ = bytes.push_within_capacity(0);
-    }
+    let _ = radix_mm::bytes::lengthen(bytes, len, 0);
 }
 
 /// A traced process's thread begins system call `number` with `args`:
@@ -628,9 +629,7 @@ fn put_words(
     code: &Code,
     spent_ns: u64,
 ) -> usize {
-    // A page of the stack is read in this many parts, which fit on the
-    // kernel's own.
-    const PART: usize = 512;
+    const MOST: usize = TRACE_WORDS_MAX as usize;
     let Some(registers) = Arch::user_registers() else { return 0 };
     let registers = Arch::frame_registers(&registers);
     let [_, sp, _] = registers;
@@ -667,25 +666,24 @@ fn put_words(
         code: (code.start.load(Ordering::Relaxed), code.end.load(Ordering::Relaxed)),
         stack: (sp, end),
     };
+    // The words are looked at where they stay, behind those kept before
+    // them, for which room was made above.
+    zeros(bytes, words_at + (MOST * size_of::<u64>()).min((end - sp) as usize) + STACK_PART);
+    let (place, _) = bytes[words_at..].as_chunks_mut::<{ size_of::<u64>() }>();
     let mut count = 0;
-    let mut part = [0u8; PART];
     let mut from = sp;
     // A stack pointer that is none leads nowhere.
-    while sp.is_multiple_of(8) && from < end && count < TRACE_WORDS_MAX as usize {
-        let part = &mut part[..PART.min((end - from) as usize)];
+    while sp.is_multiple_of(8) && from < end && count < MOST {
+        let part = STACK_PART.min((end - from) as usize);
+        let part = &mut place[count..][..part / size_of::<u64>()];
         // The next page may not be there, and then nothing above is needed.
-        if !Arch::copy_from_user(part, from) {
+        if !Arch::copy_from_user(part.as_flattened_mut(), from) {
             break;
         }
-        words.kept(from - sp, part, |word| {
-            // Room for TRACE_WORDS_MAX was reserved above.
-            let _ = radix_mm::bytes::extend(bytes, &word.to_le_bytes());
-            count += 1;
-            count < TRACE_WORDS_MAX as usize
-        });
-        from += part.len() as u64;
+        count = MOST.min(count + words.keep(from - sp, part));
+        from += STACK_PART as u64;
     }
-    debug_assert_eq!(bytes.len(), words_at + count * size_of::<u64>());
+    bytes.truncate(words_at + count * size_of::<u64>());
     put_caller(&mut bytes[at..], registers, spent_ns, [mappings, 0, count]);
     bytes.len() - at
 }
@@ -811,10 +809,8 @@ fn event(
 ) {
     let Some(mut bytes) = new_record(trace) else { return };
     let data = &data[..data.len().min(TRACE_DATA_MAX as usize)];
-    for &byte in data {
-        // TRACE_RECORD_MAX bytes were reserved.
-        let _ = bytes.push_within_capacity(byte);
-    }
+    // TRACE_RECORD_MAX bytes were reserved.
+    let _ = radix_mm::bytes::extend(&mut bytes, data);
     let header = Header {
         event,
         flags: TraceRecordFlags::NONE,

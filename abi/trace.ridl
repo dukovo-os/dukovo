@@ -15,11 +15,12 @@
 //! every process the trace follows has ended or left it, and their
 //! records have been read, a read returns 0: the end of the file. Records
 //! come one after another, each a TraceRecord and the data after it,
-//! whole in the pipe: a read with room for TRACE_BUFFER bytes takes whole
-//! records only, and a smaller one may end inside a record, which the
-//! next read goes on with.
+//! whole in the pipe: a read with room for all that the pipe holds takes
+//! whole records only, and a smaller one may end inside a record, which
+//! the next read goes on with.
 //!
-//! The pipe holds TRACE_BUFFER bytes. A traced thread that would add a
+//! The pipe holds TRACE_BUFFER bytes, until its tracer makes it larger
+//! (radix-file(2)'s `pipe_size`). A traced thread that would add a
 //! record to a full pipe waits for the tracer to read, leaving room for
 //! one record more, so that a process's end is not lost to a busy
 //! tracer; a signal for the thread cuts the wait short, and the record is
@@ -105,7 +106,8 @@ const TRACE_RECORD_DATA_MAX: u64 = 1024;
 /// The size of the largest record, with its data and without the part the
 /// `caller` flag adds.
 const TRACE_RECORD_MAX: u64 = 1264;
-/// The most bytes of records that wait for the tracer to read them.
+/// The most bytes of records that wait for the tracer to read them, unless it
+/// makes the pipe larger.
 const TRACE_BUFFER: u64 = 65536;
 /// The most bytes of a program's stack a record's `caller` part carries:
 /// enough for the frames between a system call and the program's own code,

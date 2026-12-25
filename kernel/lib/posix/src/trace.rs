@@ -94,25 +94,29 @@ pub struct Words {
 }
 
 impl Words {
-    /// How far up a word's place is in what [`Words::kept`] gives.
+    /// How far up a word's place is in what [`Words::keep`] leaves.
     const PLACE_SHIFT: u32 = 48;
 
-    /// Calls `keep` with those words of `bytes`, the stack from its byte
-    /// `at` on, that point into the code or into the stack: return
-    /// addresses, and the frame pointers functions saved, among whatever
-    /// else looks like them. Each has its place on the stack in its high 16
-    /// bits. Stops when `keep` says so.
-    pub fn kept(&self, at: u64, bytes: &[u8], mut keep: impl FnMut(u64) -> bool) {
-        let within = |word: u64, (start, end): (u64, u64)| word >= start && word < end;
-        let (words, _) = bytes.as_chunks::<8>();
-        for (place, word) in (at / 8..).zip(words) {
-            let word = u64::from_le_bytes(*word);
-            if (within(word, self.code) || within(word, self.stack))
-                && !keep(place << Self::PLACE_SHIFT | word)
-            {
-                return;
-            }
+    /// Keeps those of `words`, the stack from its byte `at` on, that point
+    /// into the code or into the stack: return addresses, and the frame
+    /// pointers functions saved, among whatever else looks like them. They
+    /// come to the front in their order, each with its place on the stack in
+    /// its high 16 bits. Returns how many they are; what is behind them
+    /// means nothing.
+    pub fn keep(&self, at: u64, words: &mut [[u8; 8]]) -> usize {
+        let within = |word: u64, (start, end): (u64, u64)| {
+            word.wrapping_sub(start) < end.saturating_sub(start)
+        };
+        let mut kept = 0;
+        for (from, place) in (0..words.len()).zip(at / 8..) {
+            let word = u64::from_le_bytes(words[from]);
+            // Every word is written, and the next one goes over it if it is
+            // not kept: a processor cannot guess which are, and this is done
+            // for each call of a traced program.
+            words[kept] = (place << Self::PLACE_SHIFT | word).to_le_bytes();
+            kept += usize::from(within(word, self.code) | within(word, self.stack));
         }
+        kept
     }
 }
 
@@ -238,20 +242,23 @@ mod tests {
         let words = Words { code: (0x40_0000, 0x50_0000), stack: (0x7f00_0000, 0x7f00_1000) };
         let stack: [u64; 7] =
             [7, 0x40_0000, 0x50_0000, 0x7f00_0010, 0x7f00_1000, u64::MAX, 0x4f_ffff];
-        let bytes: std::vec::Vec<u8> = stack.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let mut kept = std::vec::Vec::new();
-        // The part starts 16 bytes up the stack, and ends in half a word.
-        words.kept(16, &bytes[..55], |word| {
-            kept.push((word >> 48, word & 0xffff_ffff_ffff));
-            true
-        });
-        assert_eq!(kept, [(3, 0x40_0000), (5, 0x7f00_0010)]);
-        let mut first = 0;
-        words.kept(0, &bytes, |word| {
-            first = word;
-            false
-        });
-        assert_eq!(first, 1 << 48 | 0x40_0000);
+        let kept = |words: &Words, at: u64, stack: &[u64]| {
+            let mut stack: std::vec::Vec<_> = stack.iter().map(|word| word.to_le_bytes()).collect();
+            let count = words.keep(at, &mut stack);
+            let parts = |word: &[u8; 8]| {
+                let word = u64::from_le_bytes(*word);
+                (word >> 48, word & 0xffff_ffff_ffff)
+            };
+            stack[..count].iter().map(parts).collect::<std::vec::Vec<_>>()
+        };
+        // The part starts 16 bytes up the stack.
+        let found = [(3, 0x40_0000), (5, 0x7f00_0010), (8, 0x4f_ffff)];
+        assert_eq!(kept(&words, 16, &stack), found);
+        assert_eq!(kept(&words, 16, &stack[..4]), found[..2]);
+        // All, and none: nothing is known of the code yet.
+        assert_eq!(kept(&words, 0, &[0x40_0000; 3]), [0, 1, 2].map(|at| (at, 0x40_0000)));
+        let unknown = Words { code: (0, 0), stack: (0x7f00_1000, 0x7f00_0000) };
+        assert_eq!(kept(&unknown, 0, &stack), []);
     }
 
     #[test]
