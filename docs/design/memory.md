@@ -452,7 +452,8 @@ CPUs on 2 NUMA nodes allocate and free about 24 million heap objects of
 random sizes and contexts, and map and unmap 800 areas with shootdowns,
 then breaks memory into single frames and has every CPU make 120 large
 heap requests at once, which areas must serve, freeing one in three with
-interrupts disabled; it then checks that every frame is back and nothing
+interrupts disabled, and gives areas back while the mapping window is in
+more than 256 pieces; it then checks that every frame is back and nothing
 was damaged; `tlb` checks
 shootdowns and address-space switches across CPUs; `stack-overflow`, `smep`
 and `smap` check that the protections fault and are reported correctly;

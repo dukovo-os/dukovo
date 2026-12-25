@@ -96,7 +96,7 @@ use radix_hal::{Cpu, CpuLocal, Devices, MAX_CPUS, PciAddress, Timer};
 use radix_klog::{Limit, TextBuf, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sched::HaltPoll;
-use radix_sync::SpinLock;
+use radix_sync::{Duty, SpinLock};
 
 use super::{Name, READ_SECTORS, READS, WRITES, WRITTEN_SECTORS, account};
 use crate::percpu::{PerCpu, Slot};
@@ -104,18 +104,37 @@ use crate::sched::{self, ThreadRef, wait};
 use crate::user::posix::priority;
 use crate::{Arch, domains};
 
+/// What a disk's own thread does for those who wait for it: it carries out
+/// the requests of a USB disk, a floppy disk or an optical disc, and what is
+/// asked of such a drive. So it must not take a lock that one of them holds,
+/// or only as [`Mutex::try_lock`](radix_sync::Mutex::try_lock) does. For the
+/// lock checker, which takes the wait for any disk for a wait for this.
+pub(super) static SERVING: Duty = Duty::new();
+
 /// What each CPU has given the disks to do and taken back from them, on a
 /// cache line of its own. A thread moved to another CPU as it counts adds to
 /// the first one's, which the atomic add keeps right.
 struct Traffic {
+    /// Requests.
     given: AtomicU64,
     handed_back: AtomicU64,
+    /// Work on the controllers themselves ([`InHand`]).
+    begun: AtomicU64,
+    ended: AtomicU64,
 }
 
-static TRAFFIC: PerCpu<Traffic> = PerCpu::new(
-    [const { Slot::new(Traffic { given: AtomicU64::new(0), handed_back: AtomicU64::new(0) }) };
-        MAX_CPUS],
-);
+impl Traffic {
+    const fn new() -> Traffic {
+        Traffic {
+            given: AtomicU64::new(0),
+            handed_back: AtomicU64::new(0),
+            begun: AtomicU64::new(0),
+            ended: AtomicU64::new(0),
+        }
+    }
+}
+
+static TRAFFIC: PerCpu<Traffic> = PerCpu::new([const { Slot::new(Traffic::new()) }; MAX_CPUS]);
 
 /// How many requests the disks have handed back since the boot, whatever
 /// they did and however they ended.
@@ -126,29 +145,35 @@ pub fn handed_back() -> u64 {
 }
 
 /// How many requests the disks have in hand now: given to a device or its
-/// driver's thread, and not handed back. One that starts or ends meanwhile
-/// may count, but none that a disk has is left out.
+/// driver's thread, and not handed back, or work on a controller itself
+/// ([`InHand`]). One that starts or ends meanwhile may count, but none that
+/// a disk has is left out.
 pub fn in_hand() -> u64 {
-    let back = handed_back();
-    let given: u64 = TRAFFIC.iter().map(|cpu| cpu.given.load(Ordering::Relaxed)).sum();
-    given.wrapping_sub(back)
+    let ended: u64 = TRAFFIC.iter().map(|cpu| cpu.ended.load(Ordering::Acquire)).sum();
+    let back = handed_back().wrapping_add(ended);
+    let given = |cpu: &Traffic| {
+        cpu.given.load(Ordering::Relaxed).wrapping_add(cpu.begun.load(Ordering::Relaxed))
+    };
+    TRAFFIC.iter().map(given).sum::<u64>().wrapping_sub(back)
 }
 
 /// What a disk's controller has in hand that goes past the queue, as a
 /// command that writes out a RAID controller's cache, or its own reset:
-/// counted as a request is, until this is dropped.
+/// in hand as a request is, until this is dropped. That it ended is not
+/// counted as a request handed back: a controller that is reset every 30
+/// seconds for a request it never answers comes no further.
 pub(super) struct InHand;
 
 impl InHand {
     pub(super) fn new() -> InHand {
-        TRAFFIC.get(Arch::current_cpu()).given.fetch_add(1, Ordering::Relaxed);
+        TRAFFIC.get(Arch::current_cpu()).begun.fetch_add(1, Ordering::Relaxed);
         InHand
     }
 }
 
 impl Drop for InHand {
     fn drop(&mut self) {
-        TRAFFIC.get(Arch::current_cpu()).handed_back.fetch_add(1, Ordering::Release);
+        TRAFFIC.get(Arch::current_cpu()).ended.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1144,6 +1169,7 @@ impl<C: Controller> Disk<C> {
     /// recovers the controller if an error stops it meanwhile, and resets
     /// it if the request goes unanswered too long.
     fn finish(&self, lane: usize, slot: usize) {
+        SERVING.awaited();
         let mut deadline = sched::now_ns().saturating_add(TIMEOUT_NS);
         loop {
             if self.wait_for(lane, slot, deadline) {
