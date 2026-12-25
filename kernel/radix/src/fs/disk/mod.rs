@@ -1077,8 +1077,8 @@ fn in_use_now(name: &str) -> Option<bool> {
 
 /// Empties the write cache of the disk `name`, which is let go of next.
 fn flush(name: &str) {
-    if let Some(Err(err)) = parts_of(name).first().map(|(_, device)| device.flush()) {
-        warn!("Disk: {name}: its write cache could not be emptied: {err}");
+    if let Some((name, device)) = parts_of(name).first() {
+        empty_cache(name, device);
     }
 }
 
@@ -1109,11 +1109,7 @@ pub fn wait_for_discs() {
 /// before the machine is powered off, restarted or halted; requests after
 /// it may fail.
 pub fn shutdown() {
-    for_each(|entry| {
-        if let Err(err) = entry.device.flush() {
-            warn!("Disk: {}: its write cache could not be emptied: {err}", entry.name);
-        }
-    });
+    for_each_in_turn(|name, device, _| empty_cache(name, device));
     nvme::shutdown();
     megaraid::shutdown();
 }
@@ -1123,18 +1119,24 @@ pub fn shutdown() {
 /// filesystems have written back what they hold. The next request wakes a
 /// disk, which takes one with platters a few seconds.
 pub fn rest() {
-    for_each(|entry| {
-        if entry.place.is_some() {
+    for_each_in_turn(|name, device, whole| {
+        if !whole {
             return;
         }
-        if let Err(err) = entry.device.flush() {
-            warn!("Disk: {}: its write cache could not be emptied: {err}", entry.name);
-        }
-        match entry.device.stand_by() {
+        empty_cache(name, device);
+        match device.stand_by() {
             Ok(()) | Err(radix_block::Error::Unsupported) => {}
-            Err(err) => warn!("Disk: {} could not be stopped: {err}", entry.name),
+            Err(err) => warn!("Disk: {name} could not be stopped: {err}"),
         }
     });
+}
+
+/// Empties the write cache of the disk or partition `name`, and says so in
+/// the log if it cannot.
+fn empty_cache(name: &Name, device: &DeviceRef) {
+    if let Err(err) = device.flush() {
+        warn!("Disk: {name}: its write cache could not be emptied: {err}");
+    }
 }
 
 /// The name a disk or partition was registered under.
@@ -1144,7 +1146,30 @@ pub fn name_of(device: &DeviceRef) -> Option<Name> {
     entries.find(|entry| Arc::ptr_eq(&entry.device, device)).map(|entry| entry.name.clone())
 }
 
-/// Calls `f` with each disk and partition, in the order they were found.
+/// Calls `f` with the name and device of each disk and partition, and
+/// whether it is a whole disk, in the order of their names, with the list
+/// unlocked: for an `f` that waits for the disk. A USB disk's requests are
+/// carried out by a thread that also takes the list's lock ([`parts_of`]),
+/// so a request made with the list locked could wait for good. Needs no
+/// memory, which a machine about to end may lack.
+fn for_each_in_turn(mut f: impl FnMut(&Name, &DeviceRef, bool)) {
+    let mut last = Name::new();
+    loop {
+        let next = {
+            let disks = DISKS.lock();
+            let left = disks.iter().flatten().filter(|e| e.name.as_str() > last.as_str());
+            left.min_by(|a, b| a.name.as_str().cmp(b.name.as_str()))
+                .map(|e| (e.name.clone(), e.device.clone(), e.place.is_none()))
+        };
+        let Some((name, device, whole)) = next else { return };
+        f(&name, &device, whole);
+        last = name;
+    }
+}
+
+/// Calls `f` with each disk and partition, in the order they were found,
+/// with the list locked: `f` must not wait for a disk
+/// ([`for_each_in_turn`]).
 pub fn for_each(mut f: impl FnMut(&Entry)) {
     let disks = DISKS.lock();
     for listed in disks.iter().flatten() {

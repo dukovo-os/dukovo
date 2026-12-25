@@ -887,7 +887,10 @@ reset, with no lane's lock held (a reset has every lane's part out of
 its lock); the disk's count of logged failures is taken alone. A
 raw transfer lends a program's pages under its address space's regions
 lock, with nothing else held, and lets go of the lock before the disk
-works; a fork holds it while it waits for such transfers to end.
+works; a fork holds it while it waits for such transfers to end. Nobody
+waits for a disk with the list of disks locked: the thread that does the
+work of a USB disk, a floppy drive or an optical drive takes that lock
+too.
 
 The mount table's lock is taken alone, around lookups and changes to the
 table, never while a filesystem works. The lock checker checks this

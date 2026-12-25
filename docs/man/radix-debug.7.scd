@@ -572,17 +572,23 @@ reports, as soon as the code runs:
   allowed: with a spin lock held, with interrupts off or in an interrupt
   handler (*sleeping where it is not allowed*).
 
-With it on, the scheduler also warns, once, when a thread sleeps with
-less than 4 KiB of its kernel stack left: "Threads: `php` slept with
+The work that a disk's own thread does for others counts as a mutex, which
+the thread holds as it works and which whoever waits for a disk takes: so a
+thread that waits for a disk while it holds a lock the disk's thread takes
+is reported too. A report names it by the line that makes it, in
+_fs/disk/queue.rs_.
+
+With the checker on, the scheduler also warns, once, when a thread sleeps
+with less than 4 KiB of its kernel stack left: "Threads: `php` slept with
 _N_ bytes of its 32 KiB kernel stack left, at:" and a backtrace of the
 sleeping call. The next sleep with room prints it, by any thread, since
 printing takes more stack than such a thread has left (ADR 0523).
 
 It is on by default in debug builds and off in release builds; the
 *lockdep* kernel flag (*dukovo-boot*(7)) overrides either. *ob test*
-boots *bios-usb* and every self-test since Phase 4 with it on. A report is
-logged at the error level, each line starting *Lock checker:*, with the
-places where the locks were created and taken:
+boots *bios-usb*, *slow-end* and every self-test since Phase 4 with it
+on. A report is logged at the error level, each line starting
+*Lock checker:*, with the places where the locks were created and taken:
 
 ```
 cpu1: Lock checker: possible deadlock: two locks are taken in both orders (CPU 1)
@@ -626,9 +632,11 @@ boots.
 	pattern and checking it before the free, then maps 200 areas in the
 	mapping window, checks they read as zero, and unmaps them, which
 	shoots each down on every CPU. With 4 CPUs that is over 20 million
-	objects allocated and freed. It then checks that every frame is back
-	in the frame allocator, that the free lists are consistent and that
-	no object was damaged, and reports *selftest mm-stress: passed*.
+	objects allocated and freed. One CPU then maps 576 areas in a row and
+	gives back every other one first, which leaves the window's free space
+	in more pieces than its table holds. It then checks that every frame
+	is back in the frame allocator, that the free lists are consistent and
+	that no object was damaged, and reports *selftest mm-stress: passed*.
 
 *fpu*
 	Runs three threads on every CPU that fill the x87, SSE and AVX

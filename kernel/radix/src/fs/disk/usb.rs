@@ -84,7 +84,9 @@ use radix_usb::storage::cbi::Cbi;
 use radix_usb::storage::uas::{MAX_TAGS, OneAtATime, STATUS_LENGTH, Uas};
 use radix_usb::storage::{Bot, MAX_LUNS};
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, SLOTS, Submitted, Volume};
+use super::queue::{
+    self, Controller, Disk, Op, Outcome, Part, Request, SERVING, SLOTS, Submitted, Volume,
+};
 use super::removable::{self, Disc, DriveRef, FormatError, Kind, SIZE_720K, SIZE_1440K, Track};
 use super::{Entry, Ident, Name, Size, floppy, optical, register};
 use crate::sched::{self, ThreadRef};
@@ -996,6 +998,7 @@ impl<'a> Stick<'a> {
     /// drive's CBI, and looks at the drives between them.
     fn serve_one_at_a_time(&mut self) {
         while !self.link.is_gone() {
+            let serving = SERVING.on();
             let mut served = false;
             for at in 0..self.luns.len() {
                 let Some(medium) = &self.luns[at].medium else { continue };
@@ -1012,6 +1015,7 @@ impl<'a> Stick<'a> {
             }
             let Stick { link, wire, luns, .. } = self;
             let next = wire.one(|transport| tend(link, transport, luns));
+            drop(serving);
             if !served {
                 let idle = sched::now_ns().saturating_add(IDLE_NS);
                 sched::block_until(idle.min(next), "usb-storage");
@@ -1105,6 +1109,7 @@ impl<'a> Stick<'a> {
                 queued.finish_all(luns);
                 return;
             }
+            let serving = SERVING.on();
             let mut busy = false;
             if link.take_abort() {
                 // A request went unanswered 30 s: the device is reset.
@@ -1140,6 +1145,7 @@ impl<'a> Stick<'a> {
                 let Queued { uas, pipes, .. } = &mut *queued;
                 next = tend(link, &mut OneAtATime { uas, pipes }, luns);
             }
+            drop(serving);
             if !busy {
                 let idle = sched::now_ns().saturating_add(IDLE_NS);
                 sched::block_until(idle.min(next), "usb-storage");

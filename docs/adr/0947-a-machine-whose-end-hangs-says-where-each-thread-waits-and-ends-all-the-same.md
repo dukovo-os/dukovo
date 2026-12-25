@@ -64,8 +64,10 @@ panic for a crash dump (`unknown_nmi_panic`).
   seconds before the controller is reset, five times over, and without
   limit on a virtual machine's disk, whose host may be slow for minutes.
   A controller that is reset counts as a request in hand, as an NVMe one
-  may take two minutes to come back. So does the command that writes out
-  a RAID controller's cache, and it has three minutes, as in Linux's
+  may take two minutes to come back, but not as one handed back: a disk
+  that is reset every 30 seconds and answers nothing comes no further,
+  and the log says so. The command that writes out a RAID controller's
+  cache counts the same, and it has three minutes, as in Linux's
   `megaraid_sas`, where it had one. Looks are counted rather than
   seconds, so a virtual machine that stood still, or a host too busy to
   run it, takes nothing from them.
@@ -106,6 +108,10 @@ panic for a crash dump (`unknown_nmi_panic`).
   CPU's own cache line: one addition more for each request started, and
   one for each batch that ends.
 - The next hang in a boot test shows the thread that waits and what for.
+  The first one it showed was of the kernel's own making: the power-off
+  flushed a USB disk with the list of disks locked, and the thread that
+  carries out the disk's requests waited for the list. The lock checker
+  now sees such a wait (`radix_sync::Duty`).
 - If the timers of every CPU were dead, the `power` thread would not
   look. The machine then stays on until its watchdog, but an NMI still
   has it say where each thread waits.
