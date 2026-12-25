@@ -10,6 +10,7 @@ use file_work::inside::{Holds, Kind, Nothing};
 use super::{Failed, Sink, Thing, What, open, preview};
 use crate::given::tests::given;
 
+mod broken;
 mod discs;
 mod limits;
 mod locked;
@@ -299,8 +300,9 @@ fn iso() -> Vec<u8> {
     image
 }
 
-/// A RAR 5 file with one stored member.
-fn rar() -> Vec<u8> {
+/// A RAR 5 file with the stored member `a.txt`, and one called `b` with no
+/// bytes and the extra record `extra`, unless that is empty.
+fn rar(extra: &[u8]) -> Vec<u8> {
     let block = |body: &[u8]| {
         let mut sized = vec![body.len() as u8];
         sized.extend(body);
@@ -318,28 +320,46 @@ fn rar() -> Vec<u8> {
     out.extend(block(&[1, 0, 0]));
     out.extend(block(&file));
     out.extend(b"hello");
+    if !extra.is_empty() {
+        // Type 2, extra records and no data follow; nothing is said but the
+        // mode.
+        let head = [2, 3, extra.len() as u8, 0, 0, 0, 0o100, 0, 1, 1, b'b'];
+        out.extend(block(&[&head, extra].concat()));
+    }
     out.extend(block(&[5, 0, 0]));
     out
 }
 
-/// A 7Z file with one member that is stored as it is.
-fn seven_z() -> Vec<u8> {
-    let mut name = Vec::new();
-    name.extend("a.txt\0".encode_utf16().flat_map(u16::to_le_bytes));
-    let mut header = vec![1, 4, 6, 0, 1, 9, 5, 0];
-    // One block with one coder, which copies.
-    header.extend([7, 11, 1, 0, 1, 1, 0, 12, 5, 10, 1]);
-    header.extend(crc32fast::hash(b"hello").to_le_bytes());
-    header.extend([0, 8, 0, 0, 5, 1, 17, name.len() as u8 + 1, 0]);
-    header.extend(name);
+/// A 7Z file whose members are each in a block of its own, stored as they
+/// are. None is longer than 127 bytes.
+fn seven_z(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let count = members.len() as u8;
+    let sizes = || members.iter().map(|(_, bytes)| bytes.len() as u8);
+    let mut names = Vec::new();
+    for (name, _) in members {
+        names.extend(format!("{name}\0").encode_utf16().flat_map(u16::to_le_bytes));
+    }
+    let mut header = vec![1, 4, 6, 0, count, 9];
+    header.extend(sizes());
+    header.extend([0, 7, 11, count, 0]);
+    members.iter().for_each(|_| header.extend([1, 1, 0]));
+    header.push(12);
+    header.extend(sizes());
+    header.extend([10, 1]);
+    for (_, bytes) in members {
+        header.extend(crc32fast::hash(bytes).to_le_bytes());
+    }
+    header.extend([0, 8, 0, 0, 5, count, 17, names.len() as u8 + 1, 0]);
+    header.extend(names);
     header.extend([0, 0]);
-    let mut start = 5u64.to_le_bytes().to_vec();
+    let packed: Vec<u8> = members.iter().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
+    let mut start = (packed.len() as u64).to_le_bytes().to_vec();
     start.extend((header.len() as u64).to_le_bytes());
     start.extend(crc32fast::hash(&header).to_le_bytes());
     let mut out = b"7z\xbc\xaf\x27\x1c\0\x04".to_vec();
     out.extend(crc32fast::hash(&start).to_le_bytes());
     out.extend(start);
-    out.extend(b"hello");
+    out.extend(packed);
     out.extend(header);
     out
 }
@@ -416,8 +436,8 @@ fn every_format_gives_its_members_and_their_bytes() {
     hello("a.deb", &deb(), "a/b.txt");
     hello("a.rpm", &rpm(), "usr/run");
     hello("a.iso", &iso(), "DIR/A.TXT");
-    hello("a.rar", &rar(), "a.txt");
-    hello("a.7z", &seven_z(), "a.txt");
+    hello("a.rar", &rar(b""), "a.txt");
+    hello("a.7z", &seven_z(&[("a.txt", b"hello")]), "a.txt");
     hello("a.cab", &cabinet(), "dir/a.txt");
     hello("notes.txt.gz", &gzip(b"hello"), "notes.txt");
 }
@@ -666,8 +686,8 @@ fn no_cut_and_no_changed_byte_is_more_than_damage() {
         ("a.deb", deb()),
         ("a.rpm", rpm()),
         ("a.iso", iso()),
-        ("a.rar", rar()),
-        ("a.7z", seven_z()),
+        ("a.rar", rar(b"")),
+        ("a.7z", seven_z(&[("a.txt", b"hello"), ("b", b"bee")])),
         ("a.cab", cabinet()),
     ];
     let sparse = sparse_forms().into_iter().map(|(_, file)| ("a.tar", file));

@@ -12,6 +12,7 @@ use std::os::unix::fs::{FileExt, fchown};
 
 use acl::{ACCESS, DEFAULT};
 use file_inside::unpack::Unpacking;
+use file_types::marks;
 use file_work::archive::Unpack;
 use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
@@ -20,7 +21,7 @@ use sysapi::dir::Dir;
 use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, Marks, NewRights};
 use crate::why::error;
 
 /// The largest file FAT holds: its sizes have 32 bits.
@@ -205,6 +206,28 @@ impl Files for System {
         let (accessed, modified) = (time(dress.accessed), time(dress.modified));
         kept(folder.set_times_at(name, accessed, modified), NotKept::Times, &mut not_kept)?;
         Ok(not_kept)
+    }
+
+    fn marks(&self, file: &File) -> io::Result<Marks> {
+        let mut marks = Marks::new();
+        for mark in [marks::URL, marks::ZONE] {
+            match sysapi::fs::xattr_of(file, mark) {
+                Ok(value) => marks.push((mark, value)),
+                Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(marks)
+    }
+
+    fn mark(&self, file: &File, marks: &Marks) -> io::Result<()> {
+        for (mark, value) in marks {
+            match sysapi::fs::set_xattr_of(file, mark, Some(value)) {
+                Err(e) if errno(&e) == libc::EOPNOTSUPP => return Ok(()),
+                set => set?,
+            }
+        }
+        Ok(())
     }
 
     fn lists(&self, folder: &Dir, name: &str) -> io::Result<Lists> {

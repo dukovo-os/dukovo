@@ -97,12 +97,13 @@ fn bad(came: &Came) -> Vec<(&str, Why)> {
 #[test]
 fn an_archive_becomes_a_folder_and_comes_back_off() {
     let made = archive()
-        .say(&Out::Holds(Holds { things: 6, bytes: 40, ..Holds::default() }))
+        .say(&Out::Holds(Holds { things: 7, bytes: 40, ..Holds::default() }))
         .folder("photos/")
         .file("photos/one.jpg", "the first one")
         .file("./photos/deep/er//two.jpg", "another")
         .link("photos/deep/last", "../one.jpg")
         .thing("same.jpg", Inside::Same("photos/one.jpg".into()))
+        .thing("own.jpg", Inside::Copy("photos/one.jpg".into()))
         .file("empty", "")
         .over(None);
     let model = with(made);
@@ -113,6 +114,7 @@ fn an_archive_becomes_a_folder_and_comes_back_off() {
         there,
         [
             "/users/dana/a/empty = ",
+            "/users/dana/a/own.jpg = the first one",
             "/users/dana/a/photos/",
             "/users/dana/a/photos/deep/",
             "/users/dana/a/photos/deep/er/",
@@ -123,8 +125,8 @@ fn an_archive_becomes_a_folder_and_comes_back_off() {
         ]
     );
     let links = |path: &str| model.now().facts_of(path).unwrap().links;
-    assert_eq!(links("/users/dana/a/same.jpg"), 2);
-    assert_eq!((came.left.len(), came.ended.done, came.ended.of), (0, 6, 6));
+    assert_eq!((links("/users/dana/a/same.jpg"), links("/users/dana/a/own.jpg")), (2, 1));
+    assert_eq!((came.left.len(), came.ended.done, came.ended.of), (0, 7, 7));
     assert_eq!(came.ended.bytes, model.now().facts_of(AT).unwrap().seen.size);
     assert!(matches!(&came.steps[..], [Step::Made { path, .. }] if path == "/users/dana/a"));
     undo(&model, came.steps);
@@ -145,6 +147,11 @@ fn a_single_thing_comes_out_by_itself() {
     assert_eq!(list, ["a/", "a/a.txt -> plan.txt"]);
     let made = archive().file("in/a.txt", "one").link("in/b", "../in/a.txt").over(None);
     assert_eq!(unpacked(made).0, ["a/", "a/in/", "a/in/a.txt = one", "a/in/b -> ../in/a.txt"]);
+    // What is hidden would have an effect in a home, and nobody would see it.
+    let (list, _) = unpacked(archive().file(".ssh/authorized_keys", "one").over(None));
+    assert_eq!(list, ["a/", "a/.ssh/", "a/.ssh/authorized_keys = one"]);
+    let (list, _) = unpacked(archive().file(".profile", "one").over(None));
+    assert_eq!(list, ["a/", "a/.profile = one"]);
 }
 
 #[test]
@@ -196,13 +203,62 @@ fn nothing_in_an_archive_leads_out_of_its_folder() {
 }
 
 #[test]
+fn a_second_name_of_a_link_leads_no_further_than_the_link() {
+    let made = archive()
+        .file("ok", "1")
+        .link("in/er/link", "../../ok")
+        .thing("in/er/same", Inside::Same("in/er/link".into()))
+        .thing("in/up", Inside::Same("in/er/link".into()))
+        .thing("top", Inside::Same("in/er/link".into()))
+        .over(None);
+    let (list, came) = unpacked(made);
+    let links = ["a/in/er/link -> ../../ok", "a/in/er/same -> ../../ok"];
+    assert_eq!(list, ["a/", "a/in/", "a/in/er/", links[0], links[1], "a/ok = 1"]);
+    let outside = Why::Archive(Bad::Outside);
+    assert_eq!(
+        bad(&came),
+        [("/users/dana/a/in/up", outside.clone()), ("/users/dana/a/top", outside)]
+    );
+}
+
+#[test]
+fn what_comes_out_says_where_the_archive_came_from() {
+    let marks = vec![("user.xdg.origin.url", b"https://example.org/a.zip".to_vec())];
+    let mut computer = computer(1);
+    let made = archive().file("run", "1").file("in/run", "2").file("plain", "").over(None);
+    computer.put(AT, made);
+    computer.give_marks(AT, marks.clone());
+    let model = Model::new(computer);
+    for folder in [HOME, STICK] {
+        let came = run(&model, &unpack(), &to(folder), Choice::LeaveOut);
+        assert_eq!(bad(&came), []);
+    }
+    for file in ["run", "in/run", "plain"] {
+        let of = |folder| model.now().marks_of(&format!("{folder}/a/{file}"));
+        assert_eq!((of(HOME), of(STICK)), (marks.clone(), Vec::new()), "{file}");
+    }
+}
+
+#[test]
 fn a_name_that_no_file_can_have_becomes_one_that_it_can() {
-    let long = "x".repeat(5000);
+    let long = "x".repeat(3000);
     let made = archive().file("a\0b", "1").file(&long, "2").file("c\0/d", "3").over(None);
     let (list, came) = unpacked(made);
     let cut = format!("a/{} = 2", "x".repeat(255));
     assert_eq!(list, ["a/", "a/a_b = 1", "a/c_/", "a/c_/d = 3", &cut]);
     assert_eq!(bad(&came), []);
+    // A path that no program could open, and names of nothing.
+    let long = "in/".repeat(1500);
+    let made = archive().file("a", "1").file(&long, "2").file(".", "3").link("", "a").over(None);
+    let (list, came) = unpacked(made);
+    assert_eq!(list, ["a = 1"]);
+    let shown = format!("/users/dana/{}", &long[..4096]);
+    let left = [(&*shown, Why::Name), ("/users/dana/.", Why::Name), ("/users/dana", Why::Name)];
+    assert_eq!(bad(&came), left);
+    // Of many such, some are named and all are counted.
+    let many = (0..20).fold(archive().file("a", "1"), |made, _| made.file(&long, ""));
+    let (_, came) = unpacked(many.over(None));
+    assert_eq!((came.left.len(), came.ended.left), (15, 20));
 }
 
 #[test]
@@ -302,6 +358,11 @@ fn an_archive_that_swells_waits_for_a_yes() {
     let many = (0..150).fold(archive(), |archive, at| archive.folder(&format!("a/{at}")));
     let (list, came) = unpacked(many.over(None));
     assert_eq!((list.len(), came.held()), (151, vec![Why::Archive(Bad::Swells)]));
+    // So do the folders that no more than a name tells of.
+    let deep = |at: usize| format!("{at}{}/file", "/in".repeat(50));
+    let few = (0..3).fold(archive(), |archive, at| archive.file(&deep(at), ""));
+    let (list, came) = unpacked(few.over(None));
+    assert_eq!((list.len(), came.held()), (157, vec![Why::Archive(Bad::Swells)]));
     // The size of the archive counts, and here its bytes are in it: so many
     // that it is not honest come out where it is all one hard link.
     let (list, came) = unpacked(archive().file("a", &"\0".repeat(5000)).over(None));
@@ -316,7 +377,8 @@ fn files_have_the_rights_and_times_of_the_archive_but_no_more_than_the_person_gi
     };
     let model = with(
         archive()
-            .say(&thing("in", Inside::Folder, 0o40_000))
+            .say(&thing("in", Inside::Folder, 0o40_555))
+            .say(&thing("in/", Inside::Folder, 0o40_000))
             .say(&thing("in/run", Inside::File, 0o106_777))
             .say(&Out::End(None))
             .say(&thing("in/mine", Inside::File, 0o100_400))

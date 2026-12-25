@@ -129,6 +129,10 @@ impl Workers {
         let side = side.min(SIDE_MAX);
         self.ask(file, name, Ask::Picture { side }, |from| {
             let Answer::Picture(picture) = inside(from)? else { return Err(Nothing::Damaged) };
+            // Only a preview moves.
+            if !picture.frames.is_empty() {
+                return Err(Nothing::Damaged);
+            }
             let bytes = pixels(from, &picture, side)?;
             Ok(Pixels { picture, bytes })
         })
@@ -243,14 +247,22 @@ impl Workers {
     }
 }
 
-/// The next line. A worker that says none in its time, or is gone, was
-/// ended by a limit or by what is in the file.
+/// Why nothing came. A worker that is gone was ended by a limit or by what
+/// is in the file. One that is there and says nothing for so long waits for
+/// a busy machine or a slow drive, as its own work has a limit.
+fn silent(why: &io::Error) -> Nothing {
+    match why.kind() {
+        io::ErrorKind::TimedOut => Nothing::Busy,
+        _ => Nothing::Damaged,
+    }
+}
+
+/// The next line.
 fn said(mut from: &mut dyn BufRead) -> Result<Said, Nothing> {
     match lines::read(&mut from) {
         Ok(Some(said)) => Ok(said),
         Ok(None) => Err(Nothing::Damaged),
-        Err(why) if why.kind() == io::ErrorKind::TimedOut => Err(Nothing::TooLarge),
-        Err(_) => Err(Nothing::Damaged),
+        Err(why) => Err(silent(&why)),
     }
 }
 
@@ -272,9 +284,6 @@ fn pixels(from: &mut dyn BufRead, of: &Picture, side: u32) -> Result<Vec<u8>, No
 
 fn exactly(from: &mut dyn BufRead, count: usize) -> Result<Vec<u8>, Nothing> {
     let mut bytes = vec![0; count];
-    from.read_exact(&mut bytes).map_err(|why| match why.kind() {
-        io::ErrorKind::TimedOut => Nothing::TooLarge,
-        _ => Nothing::Damaged,
-    })?;
+    from.read_exact(&mut bytes).map_err(|why| silent(&why))?;
     Ok(bytes)
 }

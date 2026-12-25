@@ -7,7 +7,7 @@
 
 use std::io::Read;
 
-use super::{Failed, NAME_MOST, Stream, Thing, What, fill, pass};
+use super::{Failed, NAME_MOST, Stream, Thing, What, fill, pass, to_the_end};
 use sparse::{Said, Sparse};
 
 mod sparse;
@@ -153,9 +153,11 @@ impl Stream for Tar {
         let mut ahead = Ahead::default();
         // A member has a few headers ahead of it at the most.
         for _ in 0..16 {
-            let Some(header) = self.block()? else { return Ok(None) };
+            // One without its end was cut short, if only between two members.
+            let header = self.block()?.ok_or(Failed::Damaged)?;
             // A block of zeros ends the file.
             if header.iter().all(|&byte| byte == 0) {
+                to_the_end(&mut self.stream)?;
                 return Ok(None);
             }
             if !is_header(&header) {

@@ -41,6 +41,9 @@ fn shut_in(is_timed: bool) -> io::Result<UnixStream> {
     let stream = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     // A file or a terminal is none.
     stream.peer_addr()?;
+    // The C library keeps the time zone that it read. Some archives say what
+    // the clock on the wall showed.
+    let _ = sysapi::time::utc_offset(0);
     // A crash writes down no memory: the file's contents are in it.
     set_limit(libc::RLIMIT_CORE as _, 0, 0)?;
     set_limit(libc::RLIMIT_AS as _, MEMORY, MEMORY)?;

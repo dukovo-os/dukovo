@@ -84,6 +84,9 @@ pub enum What {
     Link(Vec<u8>),
     /// A hard link: the path of an earlier thing that it is.
     Same(Vec<u8>),
+    /// A file of its own that has what an earlier one has, and the path of
+    /// that one.
+    Copy(Vec<u8>),
     /// A device, a pipe or a socket.
     Special,
 }
@@ -97,6 +100,9 @@ pub enum Failed {
     Locked,
     /// The password is not the one it was locked with.
     WrongPassword,
+    /// What comes out is not what was packed: the password is wrong and the
+    /// format has no better proof of it, or it is broken.
+    Garbled,
     /// It takes more memory or time than is given to it.
     TooLarge,
     /// The file cannot be read.
@@ -111,6 +117,7 @@ impl std::fmt::Display for Failed {
             Failed::Damaged => "the archive is damaged",
             Failed::Locked => "a password is needed",
             Failed::WrongPassword => "the password is wrong",
+            Failed::Garbled => "the password is wrong, or the archive is damaged",
             Failed::TooLarge => "too large to be read",
             Failed::Unread => "the file cannot be read",
             Failed::Unknown => "packed by a method that is not read",
@@ -145,7 +152,7 @@ impl From<Failed> for Nothing {
     fn from(why: Failed) -> Nothing {
         match why {
             Failed::Damaged => Nothing::Damaged,
-            Failed::Locked | Failed::WrongPassword => Nothing::Locked,
+            Failed::Locked | Failed::WrongPassword | Failed::Garbled => Nothing::Locked,
             Failed::TooLarge => Nothing::TooLarge,
             Failed::Unread => Nothing::Unread,
             Failed::Unknown => Nothing::Unknown,
@@ -239,6 +246,15 @@ fn give(
     }
 }
 
+/// The bytes of a member of which there are none, and why.
+struct Broken(Failed);
+
+impl Read for Broken {
+    fn read(&mut self, _into: &mut [u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+}
+
 /// Where a link leads, which is what `from` holds.
 fn target(from: &mut dyn Read) -> Result<Vec<u8>, Failed> {
     let mut target = Vec::new();
@@ -325,6 +341,13 @@ fn fill(from: &mut dyn Read, into: &mut [u8]) -> Result<usize, Failed> {
 fn pass(from: &mut dyn Read, length: u64) -> Result<(), Failed> {
     let passed = io::copy(&mut from.take(length), &mut io::sink())?;
     if passed == length { Ok(()) } else { Err(Failed::Damaged) }
+}
+
+/// Reads on to the end of a stream, where what it was packed with has the
+/// checksum of all of it.
+fn to_the_end(from: &mut dyn Read) -> Result<(), Failed> {
+    io::copy(from, &mut io::sink())?;
+    Ok(())
 }
 
 /// A stream that fails with [`Failed::TooLarge`] once its time is over.
@@ -484,7 +507,7 @@ fn name(thing: Thing, names: Names) -> Option<Name> {
         path.pop();
     }
     let kind = match thing.what {
-        What::File | What::Same(_) => Kind::File,
+        What::File | What::Same(_) | What::Copy(_) => Kind::File,
         What::Folder => Kind::Folder,
         What::Link(_) => Kind::Link,
         What::Special => Kind::Special,

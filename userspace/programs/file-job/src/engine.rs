@@ -51,6 +51,9 @@ const DEPTH_MAX: usize = 128;
 const PLACES: usize = 8;
 /// How many of the things left out are named; the rest is counted.
 const LEFT_MAX: usize = 10_000;
+/// How many bytes they are named with at the most: docd gives them to a
+/// window at once.
+const LEFT_BYTES: usize = if cfg!(test) { 64 << 10 } else { 8 << 20 };
 /// How often a job tries a computer again that does not answer, and how many
 /// times: for ten minutes.
 const TRY_AGAIN: Duration = Duration::from_secs(10);
@@ -529,8 +532,12 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
         }
         let Tally { left, left_more, stayed, checked } = std::mem::take(&mut self.settled);
         let left_of = left.len() as u64 + left_more;
-        let size = |left: &Left| 100 + left.path.len() + left.to.as_ref().map_or(0, String::len);
-        for left in grouped(left, size) {
+        let mut bytes = 0;
+        let named = left.into_iter().take_while(|left| {
+            bytes += left.size();
+            bytes <= LEFT_BYTES
+        });
+        for left in grouped(named.collect(), Left::size) {
             self.talk.say(Report::Left(left));
         }
         self.not_kept.sort_unstable();

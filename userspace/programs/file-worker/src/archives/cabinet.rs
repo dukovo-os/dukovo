@@ -70,6 +70,9 @@ struct Open {
     block: Vec<u8>,
     read: usize,
     from: u64,
+    /// Why no more of it can be unpacked: each block builds on the one
+    /// before, and where the next one belongs is known by the size of this.
+    broken: Option<Failed>,
 }
 
 /// A cabinet file.
@@ -140,6 +143,12 @@ fn sum(bytes: &[u8]) -> u32 {
 impl Open {
     /// Unpacks the next block of the folder.
     fn go_on(&mut self, file: &File, reserved: u64) -> Result<(), Failed> {
+        let done = self.unpack_next(file, reserved);
+        self.broken = done.err();
+        done
+    }
+
+    fn unpack_next(&mut self, file: &File, reserved: u64) -> Result<(), Failed> {
         self.blocks = self.blocks.checked_sub(1).ok_or(Failed::Damaged)?;
         let head = bytes_at(file, self.at, 8)?;
         let (said, length, size) =
@@ -227,9 +236,13 @@ impl Cabinet {
                 block: Vec::new(),
                 read: 0,
                 from: 0,
+                broken: None,
             });
         }
         let open = self.open.as_mut().ok_or(Failed::Damaged)?;
+        if let Some(why) = open.broken {
+            return Err(why);
+        }
         while open.from + open.block.len() as u64 <= from {
             open.go_on(&self.file, self.reserved)?;
         }

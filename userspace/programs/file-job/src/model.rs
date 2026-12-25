@@ -20,7 +20,7 @@ use file_work::said::NotKept;
 
 pub use others::{ELSEWHERE, Others};
 
-use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
+use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, Marks, NewRights, reach};
 use crate::why::error;
 
 mod others;
@@ -73,6 +73,7 @@ struct Node {
     modified: Moment,
     changed: Moment,
     lists: Lists,
+    marks: Marks,
     /// When its content was written last, by the count of calls.
     written: u64,
 }
@@ -222,9 +223,9 @@ impl Computer {
     fn node(&mut self, what: What) -> Node {
         let now = self.tick();
         let links = 1;
-        let (owner, lists, written) = ((1000, 1000), Lists::default(), self.calls);
-        let (accessed, modified, changed) = (now, now, now);
-        Node { what, links, mode: 0o600, owner, accessed, modified, changed, lists, written }
+        let (owner, lists, marks) = ((1000, 1000), Lists::default(), Marks::new());
+        let (accessed, modified, changed, written) = (now, now, now, self.calls);
+        Node { what, links, mode: 0o600, owner, accessed, modified, changed, lists, marks, written }
     }
 
     pub fn tick(&mut self) -> Moment {
@@ -438,6 +439,18 @@ impl Computer {
         let at = self.look(path).expect("it is there");
         self.change(at, |node| (node.owner, node.mode) = (owner, mode)).expect("it is there");
         self.save(at.dev).expect("the drive is there");
+    }
+
+    /// Gives the file at `path` these marks.
+    pub fn give_marks(&mut self, path: &str, marks: Marks) {
+        let at = self.look(path).expect("it is there");
+        self.change(at, |node| node.marks = marks).expect("it is there");
+        self.save(at.dev).expect("the drive is there");
+    }
+
+    /// The marks of the file at `path`.
+    pub fn marks_of(&self, path: &str) -> Marks {
+        self.get(self.look(path).expect("it is there")).expect("it is there").marks.clone()
     }
 
     /// Gives what is at `path` these access lists.
@@ -924,6 +937,21 @@ impl Files for Model {
         self.changing(folder.dev, |computer| {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
             computer.wear(at, dress, Lists::default())
+        })
+    }
+
+    fn marks(&self, file: &Handle) -> io::Result<Marks> {
+        Ok(self.call()?.get(*file)?.marks.clone())
+    }
+
+    fn mark(&self, file: &Handle, marks: &Marks) -> io::Result<()> {
+        self.changing(file.dev, |computer| {
+            let keeps = !computer.disk(file.dev)?.kind.fat;
+            computer.change(*file, |node| {
+                if keeps {
+                    node.marks.clone_from(marks);
+                }
+            })
         })
     }
 

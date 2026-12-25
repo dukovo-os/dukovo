@@ -7,9 +7,11 @@
 //! The archive has the name of what is half done until it is whole. A file
 //! that cannot be read is left out of it, and nothing of that file stays in
 //! it. Only when nothing was left out do the files go to the Trash, if the
-//! person wants that.
+//! person wants that, and of them only what is still as it went in: a file
+//! that was saved since, however deep in a folder, is not in the archive.
 
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,12 +51,35 @@ struct Going<F: Files> {
     id: (u64, u64),
     /// Who may read all that is in it.
     mode: u32,
+    /// What it has of the item that goes in.
+    sum: Sum,
     /// How much was done before it.
     before: (u64, u64),
     is_fleeting: bool,
     /// The bytes that are not written out yet, on a drive that can go.
     unsaved: u64,
 }
+
+/// What an item has in it. Two that are equal are of the same files, each as
+/// it was, in whatever order they were found.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sum {
+    all: u64,
+    /// When the last of its files was changed.
+    newest: Option<Moment>,
+}
+
+/// What tells whether an item is still as it went into the archive.
+enum Was {
+    /// Its sum then.
+    Sum(u64),
+    /// An earlier run knew that. Nothing in it is newer than this, when the
+    /// archive was written last.
+    Before(Moment),
+}
+
+/// The numbers of an archive, and the items that may go to the Trash.
+type Away = ((u64, u64), Vec<(Item, Was)>);
 
 /// Why a large file is not in the archive.
 enum Fault {
@@ -105,31 +130,102 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Packs `items` into the archive that is where they go.
     pub(super) fn pack(&mut self, items: &[Item], how: &Pack) -> Done<()> {
         let Some(first) = items.first() else { return Ok(()) };
-        let packed =
-            if self.is_packed(first) { Some(items.to_vec()) } else { self.pack_all(items, how)? };
-        for item in packed.into_iter().flatten().filter(|_| how.throw) {
-            self.listen()?;
-            self.trash_item(&item)?;
+        let packed = match self.packed_before(first) {
+            Some(archive) => {
+                let was = || Was::Before(archive.seen.modified);
+                Some((archive.id(), items.iter().map(|item| (item.clone(), was())).collect()))
+            }
+            None => self.pack_all(items, how)?,
+        };
+        let Some((archive, packed)) = packed.filter(|_| how.throw) else { return Ok(()) };
+        for (item, was) in packed {
+            if self.is_as_packed(&item, &was, archive)? {
+                self.trash_item(&item)?;
+            } else {
+                self.leave(&item.path, None, Why::Changed);
+            }
         }
         Ok(())
     }
 
-    /// Whether the archive is whole already: an earlier run said that it has
-    /// this very name, or an earlier round gave it one before a drive went.
-    fn is_packed(&mut self, first: &Item) -> bool {
-        let Some(to) = first.to.as_deref() else { return false };
-        if self.plan.going_on && !first.free {
-            return self.facts_at(to).is_some();
+    /// Whether `item` is still as it went into the archive with the numbers
+    /// `archive`. So is one that is gone: an earlier run threw it away, or
+    /// [`Job::trash_item`] says that it is missing.
+    fn is_as_packed(&mut self, item: &Item, was: &Was, archive: (u64, u64)) -> Done<bool> {
+        if self.facts_at(&item.path).is_none() {
+            return Ok(true);
         }
-        let Some((folder, _)) = split(to).filter(|_| self.again) else { return false };
-        let Ok(into) = self.place(folder) else { return false };
-        let names = self.files.names(&into.folder).unwrap_or_default();
-        names.iter().any(|name| self.is_own(&into.path_of(name), &first.path))
+        let Some((folder, name)) = split(&item.path) else { return Ok(false) };
+        let Ok(at) = self.place(folder) else { return Ok(false) };
+        let mut now = Sum::default();
+        if !self.add_all(&mut now, (&at.folder, name, &item.path), archive, 0)? {
+            return Ok(false);
+        }
+        Ok(match was {
+            Was::Sum(all) => now.all == *all,
+            Was::Before(time) => now.newest <= Some(*time),
+        })
     }
 
-    /// Writes the archive, and gives the items as they went in. None if it is
-    /// not there in the end, or if something was left out of it.
-    fn pack_all(&mut self, items: &[Item], how: &Pack) -> Done<Option<Vec<Item>>> {
+    /// Adds `name` in `folder` to `sum`, with all in it but the archive.
+    /// False when it cannot be looked at whole.
+    fn add_all(
+        &mut self,
+        sum: &mut Sum,
+        (folder, name, path): (&F::Folder, &str, &str),
+        archive: (u64, u64),
+        depth: usize,
+    ) -> Done<bool> {
+        self.listen()?;
+        let files = self.files;
+        let Ok(Some(facts)) = files.facts(folder, name) else { return Ok(false) };
+        if facts.id() == archive {
+            return Ok(true);
+        }
+        self.add(sum, path, &facts);
+        if facts.kind != Kind::Folder {
+            return Ok(true);
+        }
+        let inner = files.enter(folder, name).and_then(|inner| Ok((files.names(&inner)?, inner)));
+        let Ok((names, inner)) = inner else { return Ok(false) };
+        for name in names {
+            let path = join(path, &name);
+            if depth == DEPTH_MAX
+                || !self.add_all(sum, (&inner, &name, &path), archive, depth + 1)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Adds what is at `path` to `sum`. Of a folder it is the path alone: the
+    /// archive may be in it, and its files count each by itself.
+    fn add(&self, sum: &mut Sum, path: &str, facts: &Facts) {
+        let seen = (facts.kind != Kind::Folder).then_some(facts.seen);
+        sum.all = sum.all.wrapping_add(self.hashes.hash_one((path, seen)));
+        let changed = seen.map(|seen| seen.changed.max(seen.modified));
+        sum.newest = sum.newest.max(changed);
+    }
+
+    /// The archive, if it is whole already: an earlier run said that it has
+    /// this very name, or an earlier round gave it one before a drive went.
+    fn packed_before(&mut self, first: &Item) -> Option<Facts> {
+        let to = first.to.as_deref()?;
+        if self.plan.going_on && !first.free {
+            return self.facts_at(to);
+        }
+        let (folder, _) = split(to).filter(|_| self.again)?;
+        let into = self.place(folder).ok()?;
+        let names = self.files.names(&into.folder).unwrap_or_default();
+        let name = names.iter().find(|name| self.is_own(&into.path_of(name), &first.path))?;
+        self.files.facts(&into.folder, name).ok()?
+    }
+
+    /// Writes the archive, and gives its numbers and the items as they went
+    /// in. None if it is not there in the end, or if something was left out
+    /// of it.
+    fn pack_all(&mut self, items: &[Item], how: &Pack) -> Done<Option<Away>> {
         let Some(first) = items.first() else { return Ok(None) };
         let Some((into, mut to)) = self.target(first)? else { return Ok(None) };
         let path = into.path_of(&to.name);
@@ -153,6 +249,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             id: made.id(),
             path,
             mode: made.mode,
+            sum: Sum::default(),
             before: (self.pace.done, self.pace.bytes),
             is_fleeting: self.drive(&into).is_fleeting(),
             into,
@@ -180,7 +277,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         // The files go only once the archive has its name for good.
         let goes_on = is_whole && how.throw && self.save_archive(&mut going)?;
-        Ok(goes_on.then_some(packed))
+        Ok(goes_on.then_some((going.id, packed)))
     }
 
     /// Makes the file that the archive is written to, and gives its name for
@@ -209,7 +306,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     /// Puts `items` in the archive and ends it. Gives them as they went in;
     /// none when it could not be written.
-    fn pack_items(&mut self, going: &mut Going<F>, items: &[Item]) -> Done<Option<Vec<Item>>> {
+    fn pack_items(
+        &mut self,
+        going: &mut Going<F>,
+        items: &[Item],
+    ) -> Done<Option<Vec<(Item, Was)>>> {
         let mut packed = Vec::with_capacity(items.len());
         let mut taken: HashSet<String> = HashSet::new();
         for item in items {
@@ -219,10 +320,12 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             while !taken.insert(new.clone()) {
                 new = names::next(&new, facts.kind == Kind::Folder);
             }
+            going.sum = Sum::default();
             if !self.pack_one(going, (&from, &name, &facts), new, 0)? {
                 return Ok(None);
             }
-            packed.push(Item { seen: Some(facts.seen), to: None, ..item.clone() });
+            let item = Item { seen: Some(facts.seen), to: None, ..item.clone() };
+            packed.push((item, Was::Sum(going.sum.all)));
         }
         going.archive.finish();
         while !going.archive.is_empty() {
@@ -270,6 +373,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             Kind::Link => {
                 let target = self.tried(&here, None, |files| files.target(&from.folder, name))?;
                 let Some(target) = target else { return Ok(true) };
+                self.add(&mut going.sum, &here, facts);
                 going.archive.put(entry(path, What::Link(target), facts), &[]);
             }
             Kind::Special => self.leave(&here, None, Why::Special),
@@ -279,6 +383,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let Some((folder, facts)) = entered else { return Ok(true) };
                 let names = self.tried(&here, None, |files| files.names(&folder.folder))?;
                 let Some(names) = names else { return Ok(true) };
+                self.add(&mut going.sum, &here, &facts);
                 going.archive.put(entry(path.clone(), What::Folder, &facts), &[]);
                 let folder = Arc::new(folder);
                 for name in names {
@@ -312,13 +417,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let Some(read) = read else { return Ok(true) };
                 if let Some((facts, bytes)) = read {
                     going.mode &= facts.mode | 0o600;
+                    self.add(&mut going.sum, &here, &facts);
                     going.archive.put(entry(path, What::File, &facts), &bytes);
                     return self.lay_when_full(going);
                 }
             } else {
                 match self.pack_large(going, (from, name, &facts), &path)? {
-                    Ok(()) => {
+                    Ok(facts) => {
                         going.mode &= facts.mode | 0o600;
+                        self.add(&mut going.sum, &here, &facts);
                         return Ok(true);
                     }
                     Err(fault) => {
@@ -351,13 +458,14 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(true)
     }
 
-    /// Puts a file in the archive a piece at a time.
+    /// Puts a file in the archive a piece at a time, and gives it as it went
+    /// in.
     fn pack_large(
         &mut self,
         going: &mut Going<F>,
         (from, name, facts): (&At<F>, &str, &Facts),
         path: &str,
-    ) -> Done<Result<(), Fault>> {
+    ) -> Done<Result<Facts, Fault>> {
         let begin = || {
             let file = self.files.open(&from.folder, name)?;
             let begun = self.files.facts_of(Held::File(&file))?;
@@ -395,7 +503,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             Err(e) => return Ok(Err(Fault::Io(e))),
         }
         going.archive.end();
-        if self.lay_when_full(going)? { Ok(Ok(())) } else { Ok(Err(Fault::Archive)) }
+        if self.lay_when_full(going)? { Ok(Ok(begun)) } else { Ok(Err(Fault::Archive)) }
     }
 
     /// Lays pieces down as long as there are as many as may wait. False when

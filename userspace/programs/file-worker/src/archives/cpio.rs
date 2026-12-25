@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 
-use super::{Failed, NAME_MOST, Stream, Thing, What, fill, pass};
+use super::{Failed, NAME_MOST, Stream, Thing, What, fill, pass, to_the_end};
 
 /// The member that ends the file.
 const LAST: &[u8] = b"TRAILER!!!";
@@ -74,6 +74,7 @@ impl Stream for Cpio {
                 return Ok(Some(thing));
             }
             if self.ended {
+                to_the_end(&mut self.stream)?;
                 return Ok(None);
             }
             if let Some(thing) = self.member()? {

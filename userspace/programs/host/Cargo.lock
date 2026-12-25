@@ -2424,6 +2424,7 @@ dependencies = [
  "cbc",
  "ctr 0.10.1",
  "file-inside",
+ "file-types",
  "file-work",
  "file-worker",
  "hmac 0.13.0",
