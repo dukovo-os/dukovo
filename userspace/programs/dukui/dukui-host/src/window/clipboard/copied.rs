@@ -198,8 +198,14 @@ mod tests {
 
     #[test]
     fn what_was_copied_is_offered_in_dukui_s_kinds() {
+        // An address names a whole path, and Windows' begin with a drive.
+        let (file, address) = if cfg!(windows) {
+            (r"C:\a b", &b"file://C%3A%5Ca%20b\r\n"[..])
+        } else {
+            ("/tmp/a b", &b"file:///tmp/a%20b\r\n"[..])
+        };
         let copied = Copied {
-            files: vec!["/tmp/a b".into()],
+            files: vec![file.into()],
             html: Some("<b>a</b>".into()),
             text: Some("a".into()),
             picture: None,
@@ -207,7 +213,7 @@ mod tests {
         let told = copied.offer();
         let kinds = ["text/uri-list", "text/html", "text/plain;charset=utf-8", "text/plain"];
         assert_eq!(told.kinds(), kinds);
-        assert_eq!(told.bytes(FILES).as_deref(), Some(&b"file:///tmp/a%20b\r\n"[..]));
+        assert_eq!(told.bytes(FILES).as_deref(), Some(address));
         assert_eq!(Copied::of(&told), copied, "and is the same on its way back");
         assert_eq!(Copied::default().offer(), Offer::default());
     }

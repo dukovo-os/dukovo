@@ -121,12 +121,13 @@ impl Translations {
         vars: &[Var],
     ) -> Option<Pieced> {
         let embedded = english.map(|source| self.embedded(source));
+        let own = self.own.with(id);
         let candidates = self
             .bundles
             .iter()
             .map(|written| (written, false))
             .chain(embedded.as_deref().map(|written| (written, true)))
-            .chain(std::iter::once((&self.builtin, true)));
+            .chain(std::iter::once((&*own, true)));
         let marked: BTreeMap<&str, Marked<'_>> = vars
             .iter()
             .enumerate()
