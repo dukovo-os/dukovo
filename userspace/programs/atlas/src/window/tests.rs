@@ -72,6 +72,13 @@ fn is_chosen(app: &mut TestApp, column: &str, name: &str) -> bool {
     app.within(Role::Group, column).find(Role::ListItem, name).is_selected()
 }
 
+#[test]
+fn the_drives_have_the_focus_and_the_name_of_their_place() {
+    let home = home();
+    let mut app = atlas_of(home.common(), Where::Computer);
+    assert!(app.find(Role::Grid, "Computer").has_focus());
+}
+
 mod columns {
     use super::*;
 

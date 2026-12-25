@@ -10,6 +10,7 @@ use dukui::{GridColumns, Keys, Selecting, TextStyle, Weight, icon};
 use file_kit::drives::Drive;
 use file_kit::menus::{Around, Does};
 use file_kit::names::{self, Name, Units};
+use file_kit::places;
 
 use crate::commands::{About, AtlasCommand, OnList};
 use crate::common::Common;
@@ -51,6 +52,7 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         )
         .collapsible();
     let cards = cards.id(list).context_menu(Atlas::computer_menu);
+    let cards = cards.accessible_name(places::computer());
     if id == atlas.used().id() { cards.initial_focus() } else { cards }
 }
 
