@@ -59,8 +59,8 @@ fn answer(docd: &UnixStream, programs: &UnixListener) -> io::Result<()> {
     match asked {
         Asked::Serve => net::send_with_fds(docd, done.as_bytes(), &[programs.as_fd()]),
         Asked::Running(_) => net::send_with_fds(docd, done.as_bytes(), &[]),
-        // No row asks for work as root.
-        Asked::Allow { .. } => Err(io::ErrorKind::Unsupported.into()),
+        // No row asks for work as root, nor for which app opens a file.
+        Asked::Allow { .. } | Asked::Bundled => Err(io::ErrorKind::Unsupported.into()),
     }
 }
 

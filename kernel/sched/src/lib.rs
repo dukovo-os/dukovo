@@ -25,7 +25,8 @@
 //!   CPU, because it waits once it has handed its work on;
 //! - [`account`]: user and system time from the timer's samples, and the
 //!   load averages;
-//! - [`bandwidth`]: a resource domain's CPU quota, its pool and grants.
+//! - [`bandwidth`]: a resource domain's CPU quota, its pool and grants;
+//! - [`end_watch`]: whether the end of the machine hangs or is only slow.
 //!
 //! The queues never allocate on their own: the kernel grows them ahead of
 //! time, outside its locks. `docs/design/scheduler.md` describes the
@@ -45,6 +46,7 @@ extern crate alloc;
 pub mod account;
 pub mod bandwidth;
 pub mod cpuset;
+pub mod end_watch;
 pub mod fair;
 pub mod haltpoll;
 pub mod handon;

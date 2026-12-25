@@ -50,6 +50,7 @@ use radix_virtio::device_type;
 
 pub use self::failures::{Failure, failure, set_failure};
 pub use self::floppy::find as find_floppy_drives;
+pub use self::queue::{handed_back, in_hand};
 use self::removable::Drive;
 use crate::Arch;
 

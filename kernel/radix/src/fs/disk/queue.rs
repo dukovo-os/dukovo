@@ -92,16 +92,65 @@ use radix_block::{
     BlockDevice, Error, Health, Info, PAGE_SIZE, Page, Segment, SegmentMut, SelfTest,
     SelfTestState, Stats, Write,
 };
-use radix_hal::{Cpu, CpuLocal, Devices, PciAddress, Timer};
+use radix_hal::{Cpu, CpuLocal, Devices, MAX_CPUS, PciAddress, Timer};
 use radix_klog::{Limit, TextBuf, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sched::HaltPoll;
 use radix_sync::SpinLock;
 
 use super::{Name, READ_SECTORS, READS, WRITES, WRITTEN_SECTORS, account};
+use crate::percpu::{PerCpu, Slot};
 use crate::sched::{self, ThreadRef, wait};
 use crate::user::posix::priority;
 use crate::{Arch, domains};
+
+/// What each CPU has given the disks to do and taken back from them, on a
+/// cache line of its own. A thread moved to another CPU as it counts adds to
+/// the first one's, which the atomic add keeps right.
+struct Traffic {
+    given: AtomicU64,
+    handed_back: AtomicU64,
+}
+
+static TRAFFIC: PerCpu<Traffic> = PerCpu::new(
+    [const { Slot::new(Traffic { given: AtomicU64::new(0), handed_back: AtomicU64::new(0) }) };
+        MAX_CPUS],
+);
+
+/// How many requests the disks have handed back since the boot, whatever
+/// they did and however they ended.
+pub fn handed_back() -> u64 {
+    // Pairs with the release as each came back: what `in_hand` reads after
+    // this holds that request's start too.
+    TRAFFIC.iter().map(|cpu| cpu.handed_back.load(Ordering::Acquire)).sum()
+}
+
+/// How many requests the disks have in hand now: given to a device or its
+/// driver's thread, and not handed back. One that starts or ends meanwhile
+/// may count, but none that a disk has is left out.
+pub fn in_hand() -> u64 {
+    let back = handed_back();
+    let given: u64 = TRAFFIC.iter().map(|cpu| cpu.given.load(Ordering::Relaxed)).sum();
+    given.wrapping_sub(back)
+}
+
+/// What a disk's controller has in hand that goes past the queue, as a
+/// command that writes out a RAID controller's cache, or its own reset:
+/// counted as a request is, until this is dropped.
+pub(super) struct InHand;
+
+impl InHand {
+    pub(super) fn new() -> InHand {
+        TRAFFIC.get(Arch::current_cpu()).given.fetch_add(1, Ordering::Relaxed);
+        InHand
+    }
+}
+
+impl Drop for InHand {
+    fn drop(&mut self) {
+        TRAFFIC.get(Arch::current_cpu()).handed_back.fetch_add(1, Ordering::Release);
+    }
+}
 
 /// Requests in flight or waiting to be collected, per lane.
 pub const SLOTS: usize = 64;
@@ -613,6 +662,7 @@ impl<C: Controller> Disk<C> {
         let mut ended = 0u64;
         let mut stopped = false;
         {
+            let mut handed_back = 0;
             let mut queue = this.queue.lock_irq();
             let Some(controller) = queue.as_mut() else { return false };
             while let Some((slot, outcome)) = controller.complete() {
@@ -622,9 +672,13 @@ impl<C: Controller> Disk<C> {
                     Outcome::Retry => RETRY,
                 };
                 if let Some(request) = this.requests.get(usize::from(slot)) {
+                    handed_back += u64::from(request.load(Ordering::Relaxed) == PENDING);
                     request.store(state, Ordering::Release);
                     ended |= 1 << slot;
                 }
+            }
+            if handed_back != 0 {
+                TRAFFIC.this().handed_back.fetch_add(handed_back, Ordering::Release);
             }
             if controller.stopped() && !self.attention.load(Ordering::Relaxed) {
                 self.attention.store(true, Ordering::Release);
@@ -700,6 +754,9 @@ impl<C: Controller> Disk<C> {
     /// Runs `work` with every lane's part out of its lock, so that it may
     /// sleep, for the thread that set `recovering`, which ends with it.
     fn work_on(&self, work: impl FnOnce(&mut [Part<C>])) {
+        // For the end of the machine: a controller may take two minutes to
+        // come back, with every request handed back to go again.
+        let _in_hand = InHand::new();
         self.attention.store(false, Ordering::Release);
         let mut taken = core::mem::replace(
             &mut *self.spare.lock_irq(),
@@ -1041,6 +1098,7 @@ impl<C: Controller> Disk<C> {
                             && controller.submit(slot as u8, request, more)? == Submitted::Started
                         {
                             this.requests[slot].store(PENDING, Ordering::Release);
+                            TRAFFIC.this().given.fetch_add(1, Ordering::Relaxed);
                             break Some(slot);
                         }
                         if waits && lone.is_none() && controller.alone(request.op) {

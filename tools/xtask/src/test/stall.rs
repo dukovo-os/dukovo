@@ -6,17 +6,21 @@
 //! CPUs that each wait for a lock the other holds, or a CPU that waits
 //! with every thread asleep, leaves the serial log silent; so the harness
 //! stops the machine through QEMU's monitor and writes, beside the serial
-//! log, each CPU's registers and, for a CPU in the kernel, the kernel's
-//! functions down its stack. The kernel keeps frame pointers, so each
-//! frame holds the one before it and the address it returns to.
+//! log, each CPU's registers, its interrupt controller's state (whether its
+//! timer runs, and which interrupts wait for it) and, for a CPU in the
+//! kernel, the kernel's functions down its stack. The kernel keeps frame
+//! pointers, so each frame holds the one before it and the address it
+//! returns to. Then it asks the kernel where each thread waits, with an NMI,
+//! which the kernel answers in its log (radix-debug(7)).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::elf::Elf;
 use crate::ksyms;
 
-use super::Vm;
+use super::{NMI_ANSWER_END, Vm};
 
 /// The frames followed down a kernel stack, at most.
 const FRAMES: usize = 48;
@@ -81,7 +85,8 @@ fn words(dump: &str) -> Vec<u64> {
 }
 
 /// Stops the machine and writes the report of its `cpus` CPUs, the kernel
-/// `kernel` running them, to `path`. Answers the report without the
+/// `kernel` running them, to `path`, then has it go on and say in its serial
+/// log where each thread waits. Answers the report without the
 /// registers, for the test's failure to say: where each CPU is and the
 /// functions down its stack, which CI's log then holds too.
 pub fn write(vm: &mut Vm, cpus: u32, kernel: &Path, path: &Path) -> Result<String, String> {
@@ -130,12 +135,36 @@ pub fn write(vm: &mut Vm, cpus: u32, kernel: &Path, path: &Path) -> Result<Strin
         }
         out.push_str(&said);
         summary.push_str(&said);
-        for line in registers.lines() {
+        let interrupts = vm.monitor_output("info lapic", cpu)?;
+        for line in registers.lines().chain(interrupts.lines()) {
             let _ = writeln!(out, "  | {line}");
         }
     }
     std::fs::write(path, out).map_err(|err| format!("writing {}: {err}", path.display()))?;
+    // The report stands without the answer, as of a machine that QEMU ends
+    // here.
+    if vm.monitor("cont").and_then(|()| vm.monitor("nmi")).is_ok() {
+        wait_for_the_answer(vm);
+    }
     Ok(summary)
+}
+
+/// Waits until the kernel has answered the NMI: while its log grows, for a
+/// minute at most. A machine whose CPUs take no interrupts never answers.
+fn wait_for_the_answer(vm: &Vm) {
+    const QUIET: Duration = Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (mut length, mut grew) = (0, Instant::now());
+    while Instant::now() < deadline && grew.elapsed() < QUIET {
+        let log = vm.log();
+        if log.contains(NMI_ANSWER_END) {
+            return;
+        }
+        if log.len() != length {
+            (length, grew) = (log.len(), Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(test)]
