@@ -236,6 +236,15 @@ with no row.
 	so (*windowd.json*(5), *keys*). "Find a shortcut" takes what a key
 	does, or the keys themselves.
 
+*drives*
+	What the desktop does when you plug in a stick or a drive, a phone or a
+	camera, or put in a disc: it shows a notification, opens it in Atlas,
+	brings in the photos of a phone, or does nothing (*files.json*(5),
+	_drives_). Nothing on a drive or a phone ever runs by itself. Under it
+	are the drives that everyone on this computer may use. "Add a drive..."
+	offers those that are plugged in, and "Take back" makes one its owner's
+	alone again. An administrator is asked for both.
+
 *shared-folders*
 	The folders of this computer that others can come to, on the network
 	or with an account here, and who can do what with each. "Change" opens

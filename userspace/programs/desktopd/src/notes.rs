@@ -26,10 +26,13 @@ use notifications::{
     Action, Change, Client, Does, Group, Heard, KEPT, Notification, Request, Settings, Show,
     Switch, Told, Urgency,
 };
+use settings_file::files::Plugged;
 use uninstall::bundle_of;
 
 use crate::apps::Apps;
-use crate::files::{phones, room, work};
+use crate::desk::{Desk, DeskCommand};
+use crate::desktop_files::DesktopFiles;
+use crate::files::{Opens, phones, plugged, room, work};
 use crate::log;
 use crate::menus::Icon;
 use crate::pictures::Portrait;
@@ -187,6 +190,7 @@ pub struct Notes {
     held: Vec<u64>,
     ticked: Option<DateTime>,
     front: bool,
+    locked: bool,
     full_screen: bool,
     /// What notifyd was told last of a window that fills a screen, on this
     /// connection.
@@ -307,6 +311,7 @@ impl Notes {
             // A stick that is still in use, which is ejected again.
             "USB" if key.starts_with("eject/") && !note.actions.is_empty() => "dialog-warning",
             "USB" | "volumed" => "drive-removable-media-usb",
+            plugged::DISC => "media-optical",
             "Updates" | "updated" => "system-software-update",
             "Family" => "system-users",
             "Battery" => "battery",
@@ -454,6 +459,41 @@ impl Notes {
             _ => {}
         }
         (says, wants)
+    }
+
+    /// What comes now of something that was plugged in, for which the person
+    /// chose `chosen`. Nothing opens while they are away, behind a locked
+    /// screen or over a window that fills it: they are told instead.
+    #[must_use]
+    pub fn now_for(&self, chosen: Plugged) -> Plugged {
+        let is_free = self.front && !self.locked && !self.full_screen;
+        match chosen {
+            Plugged::Open | Plugged::Photos if !is_free => Plugged::Notice,
+            chosen => chosen,
+        }
+    }
+
+    /// Whether `told` is of a drive that was plugged in which the person
+    /// wants not to be told of. It is taken back then, and Atlas opens the
+    /// drive if they chose that.
+    fn is_taken_back(&mut self, told: &Told, cx: &mut ModelCx<Notes>) -> bool {
+        let Told::Notification(note) = told else { return false };
+        let ready = {
+            let files = Shared::<DesktopFiles>::of_app();
+            plugged::ready(note, &files.get().settings().get().drives)
+                .map(|(place, chosen)| (place.to_owned(), self.now_for(chosen)))
+        };
+        let Some((place, now)) = ready.filter(|_| self.loading.is_none()) else { return false };
+        match now {
+            Plugged::Notice | Plugged::Photos => return false,
+            Plugged::Open => {
+                let opens = Opens::Folder(place.into());
+                cx.send(&Shared::<Desk>::of_app(), DeskCommand::OpenByItself(opens));
+            }
+            Plugged::Nothing => {}
+        }
+        self.ask(Request::Clear { ids: vec![note.id] });
+        true
     }
 
     fn came(
@@ -678,7 +718,7 @@ impl Notes {
             }
             ShellEvent::Notifications(None) => self.lost(cx),
             ShellEvent::Session(session) => {
-                self.front = session.front;
+                (self.front, self.locked) = (session.front, session.locked);
                 self.tell_full_screen();
             }
             ShellEvent::Windows(list) => {
@@ -808,6 +848,9 @@ impl Model for Notes {
                         },
                         move |picture| NotesCommand::Picture(id, picture),
                     );
+                    return;
+                }
+                if self.is_taken_back(&heard.told, cx) {
                     return;
                 }
                 let came = matches!(heard.told, Told::Notification(_));

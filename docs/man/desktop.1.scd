@@ -784,6 +784,19 @@ how much room it has left and how much the Trash would give back, with *See
 what uses space* and *Empty the Trash...*. The desktop deletes nothing by
 itself.
 
+# DRIVES AND PHONES
+
+A drive, a disc, a phone or a camera that is plugged in is told of in a
+notification, with *Open*, and for a phone with *Bring in photos*. On the page
+_Drives and phones_ of *settings*(1) each kind can open in Atlas by itself
+instead, a phone's photos can be offered to bring in, or nothing happens.
+Nothing on them is ever run.
+
+A window that opens by itself takes no keys: it opens behind the one that is
+worked in, and its button on the taskbar calls until the person goes there.
+While the screen is locked, the person is away or a window fills the screen,
+nothing opens, and the notification is there afterwards.
+
 # THE CENTER
 
 The center stands beside the screen's edge over the taskbar, as high as the

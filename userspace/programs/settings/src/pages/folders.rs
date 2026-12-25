@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A list of folders with what is said of each and what can be done with it,
-//! as the pages of the search and of the shared folders have it.
+//! as the pages of the search, of the drives and of the shared folders have
+//! it.
 
 use dukui::Weight;
 use dukui::icon::decorative;
@@ -11,7 +12,7 @@ use dukui::prelude::*;
 use crate::look::{Face, Ground, press, title};
 
 /// How wide a list is at the most.
-const LIST: f64 = 768.0;
+pub(super) const LIST: f64 = 768.0;
 
 /// The room around what is in a row.
 const AROUND: f64 = 6.0;

@@ -20,8 +20,10 @@ use settings_file::files::{self, Files};
 use self::recent::RecentFiles;
 use crate::menus::{Entry, Icon, Line, line};
 
+pub mod by_itself;
 pub mod found;
 pub mod phones;
+pub mod plugged;
 pub mod recent;
 pub mod room;
 pub mod work;

@@ -279,6 +279,56 @@ fn a_folder_opens_in_atlas() {
     assert_eq!(started, Some(("atlas".to_owned(), here, Some("/volumes/A".into()))));
 }
 
+/// What volumed says, as notification `id`, when a drive is plugged in, or
+/// with `app` a disc is put in.
+fn ready(id: u64, app: &str) -> Notification {
+    let open =
+        Action { does: Some(Does::OpenFolder("/volumes/A".into())), ..action("open", "Open") };
+    let note = Notification {
+        key: Some("volume/A".into()),
+        actions: vec![open],
+        ..system(app, note(id, "", "A is ready", ""))
+    };
+    Notification { name: "volumed".into(), ..note }
+}
+
+/// The folders that Atlas was opened at by itself since this was last asked.
+fn opened(stage: &mut Stage) -> Vec<PathBuf> {
+    let started = stage.asked().into_iter().filter_map(|request| match request {
+        ShellRequest::Launch { launcher, folder, how: How::Quiet, .. } if launcher == "atlas" => {
+            folder
+        }
+        _ => None,
+    });
+    started.collect()
+}
+
+#[test]
+fn a_drive_that_is_plugged_in_opens_or_is_left_alone_as_the_person_chose() {
+    let mut stage = Stage::made("{}", |home| {
+        crate::first_time::shown(home).unwrap();
+        let files = r#"{"drives": {"stick": "open", "disc": "nothing"}}"#;
+        fs::write(home.join(settings_file::files::PERSONAL), files).unwrap();
+    });
+    // Its banner is a window more.
+    let panels = stage.app.windows();
+    let is_told = |stage: &mut Stage| stage.app.windows() > panels;
+    came(&mut stage, ready(1, "USB"));
+    assert_eq!((opened(&mut stage), is_told(&mut stage)), (vec!["/volumes/A".into()], false));
+    came(&mut stage, ready(2, "Disc"));
+    assert_eq!((opened(&mut stage), is_told(&mut stage)), (vec![], false));
+    // What somebody else calls so is told, and opens nothing.
+    came(&mut stage, Notification { user: Some(1000), ..ready(3, "USB") });
+    assert_eq!((opened(&mut stage), is_told(&mut stage)), (vec![], true));
+    tell(&mut stage, Told::Gone(vec![3]));
+
+    // Nothing opens behind a locked screen.
+    let locked = ShellSession { front: true, locked: true, ..Default::default() };
+    stage.app.tell_shell(ShellEvent::Session(locked));
+    came(&mut stage, ready(4, "USB"));
+    assert_eq!((opened(&mut stage), is_told(&mut stage)), (vec![], true));
+}
+
 #[test]
 fn an_update_that_restarts_asks_first_and_tonight_does_not() {
     let both = [("Restart now", Does::UpdateNow), ("Tonight", Does::UpdateTonight)];

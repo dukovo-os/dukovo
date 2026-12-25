@@ -236,9 +236,44 @@ impl Default for Search {
     }
 }
 
-/// What is done with drives.
+/// What the desktop does when something is plugged in or put in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Plugged {
+    /// It says so in a notification, which offers what can be done.
+    #[default]
+    Notice,
+    /// It opens it in Atlas.
+    Open,
+    /// It has Atlas bring in the photos on it.
+    Photos,
+    /// Nothing.
+    Nothing,
+}
+
+impl Plugged {
+    /// The words of `drives.stick` and `drives.disc`, in the order in which
+    /// they are offered.
+    pub const DRIVE: [(&str, Plugged); 3] =
+        [("notice", Plugged::Notice), ("open", Plugged::Open), ("nothing", Plugged::Nothing)];
+    /// The words of `drives.phone`.
+    pub const PHONE: [(&str, Plugged); 4] = [
+        ("notice", Plugged::Notice),
+        ("open", Plugged::Open),
+        ("photos", Plugged::Photos),
+        ("nothing", Plugged::Nothing),
+    ];
+}
+
+/// What is done with drives and phones.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Drives {
+    /// `drives.stick`: what comes of a stick, a card or a disk that is
+    /// plugged in.
+    pub stick: Plugged,
+    /// `drives.phone`: what comes of a phone, a camera or a music player.
+    pub phone: Plugged,
+    /// `drives.disc`: what comes of a disc that is put in.
+    pub disc: Plugged,
     /// The numbers of the drives that everyone here may use, as volumed(8)
     /// names them. It counts in the system's file alone.
     pub everyone: BTreeSet<String>,
@@ -363,6 +398,15 @@ const KEYS: &[(&str, Lay<Files>)] = &[
         put(&mut set.search.remember, file.flag(key, value));
     }),
     ("search.kept", |set, file, key, value| put(&mut set.search.kept, file.kept(key, value))),
+    ("drives.stick", |set, file, key, value| {
+        put(&mut set.drives.stick, file.word(key, value, &Plugged::DRIVE));
+    }),
+    ("drives.phone", |set, file, key, value| {
+        put(&mut set.drives.phone, file.word(key, value, &Plugged::PHONE));
+    }),
+    ("drives.disc", |set, file, key, value| {
+        put(&mut set.drives.disc, file.word(key, value, &Plugged::DRIVE));
+    }),
     ("drives.everyone", |set, file, key, value| {
         put(&mut set.drives.everyone, file.drives(key, value));
     }),
@@ -663,6 +707,7 @@ mod tests {
                     {"name": "Tax", "looks_for": "tax", "in": "/home/dana", "names_alone": true},
                 ],
             },
+            "drives": {"stick": "open", "phone": "photos", "disc": "nothing"},
         });
         let (files, wrong) = laid(&json!({"drives": {"everyone": ["1A2B-3C4D"]}}), &person);
         let favorite = |path: &str, name: Option<&str>| Favorite {
@@ -714,7 +759,12 @@ mod tests {
                     },
                 ],
             },
-            drives: Drives { everyone: BTreeSet::from(["1A2B-3C4D".to_owned()]) },
+            drives: Drives {
+                stick: Plugged::Open,
+                phone: Plugged::Photos,
+                disc: Plugged::Nothing,
+                everyone: BTreeSet::from(["1A2B-3C4D".to_owned()]),
+            },
             fixed: BTreeSet::new(),
         };
         assert_eq!((files, wrong), (read, vec![]));

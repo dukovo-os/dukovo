@@ -40,8 +40,9 @@ use crate::desktop_icons::Id;
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
+use crate::files::by_itself::ByItself;
 use crate::files::recent::FileAct;
-use crate::files::{self, ATLAS, Folders, Lists};
+use crate::files::{self, ATLAS, Folders, Lists, Opens};
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -249,6 +250,9 @@ pub enum DeskCommand {
     /// Do what a line of a menu asks. What opens a panel is the panels' own
     /// to do.
     Do(Action),
+    /// Have Atlas open this for something that was plugged in, behind what
+    /// the person works in.
+    OpenByItself(Opens),
     /// Draw this app's icon large.
     Enlarge(String),
     /// The pins of a list are to be these.
@@ -353,6 +357,7 @@ impl Commands for DeskCommand {
             DeskCommand::Open { .. } => "desk.open",
             DeskCommand::Show(_) => "desk.show",
             DeskCommand::Do(_) => "desk.do",
+            DeskCommand::OpenByItself(_) => "desk.open-by-itself",
             DeskCommand::Enlarge(_) => "desk.enlarge",
             DeskCommand::Pins(..) => "desk.pins",
             DeskCommand::Places(..) => "desk.places",
@@ -461,6 +466,7 @@ pub struct Desk {
     screens: Vec<shell::Screen>,
     session: ShellSession,
     list: Arc<ShellList>,
+    by_itself: ByItself,
     history: History,
     now: Instant,
     machine: Machine,
@@ -607,6 +613,7 @@ impl Desk {
             screens: Vec::new(),
             session: ShellSession::default(),
             list: Arc::default(),
+            by_itself: ByItself::default(),
             history: History::default(),
             now: began.0,
             machine: Machine::default(),
@@ -1027,6 +1034,7 @@ impl Desk {
                 }
             }
             ShellEvent::Windows(list) => {
+                let list = self.by_itself.calls(list, self.now);
                 self.history.windows(&list.windows, self.now);
                 let showing = |list: &ShellList| {
                     list.desktops.iter().map(|d| (d.screen, d.shown)).collect::<Vec<_>>()
@@ -1160,6 +1168,14 @@ impl Desk {
         self.history.starting(app, &self.list.windows, self.now);
         self.usage.opened(app, &self.index.typed(typed), seconds(cx.now()));
         self.launch(app, task, folder, how, cx);
+    }
+
+    /// Has Atlas open what `opens` says, which no press or key asked for.
+    fn open_by_itself(&mut self, opens: Opens, cx: &mut ModelCx<Desk>) {
+        let (task, folder) = opens.start();
+        self.by_itself.starts(&self.list, self.now);
+        self.history.starting(ATLAS, &self.list.windows, self.now);
+        self.launch(ATLAS, task, folder, How::Quiet, cx);
     }
 
     /// Asks for `app` to be started, and tells the person if it is not.
@@ -1731,6 +1747,7 @@ impl Model for Desk {
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             DeskCommand::Do(action) => self.act(action, cx),
+            DeskCommand::OpenByItself(opens) => self.open_by_itself(opens, cx),
             DeskCommand::Enlarge(id) => {
                 if let Some(work) = self.icons.enlarge(&id, &self.places.bundled) {
                     cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);

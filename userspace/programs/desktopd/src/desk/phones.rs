@@ -3,7 +3,7 @@
 
 //! What the desk does for the person's phones and cameras: it follows which
 //! there are, has their photos counted, and sends the notifications that
-//! [`files::phones`](crate::files::phones) makes.
+//! [`files::phones`](crate::files::phones) makes, or opens Atlas for one.
 
 use dukui::prelude::*;
 use dukui::subscription::{Subscription, stream};
@@ -12,7 +12,9 @@ use file_kit::phones::{News, Phones};
 
 use super::work::ask;
 use super::{Desk, DeskCommand, Follows};
+use crate::desktop_files::DesktopFiles;
 use crate::files::phones::{Watch, count};
+use crate::notes::Notes;
 
 /// What reaches the desk of the phones.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,16 +43,21 @@ impl AllPhones {
 
 impl Desk {
     pub(super) fn phones_command(&mut self, command: PhonesCommand, cx: &mut ModelCx<Desk>) {
+        let chosen = Shared::<DesktopFiles>::of_app().get().settings().get().drives.phone;
+        let chosen = Shared::<Notes>::of_app().get().now_for(chosen);
         let watch = &mut self.phones.watch;
-        ask(
-            match command {
-                PhonesCommand::Heard(news) => watch.hears(news, self.now),
-                PhonesCommand::Counted(path, counted) => watch.counted(&path, counted, self.now),
-                PhonesCommand::Due => watch.look(self.now),
-            },
-            cx,
-        );
-        for phone in watch.to_count() {
+        let asks = match command {
+            PhonesCommand::Heard(news) => watch.hears(news, chosen, self.now),
+            PhonesCommand::Counted(path, counted) => {
+                watch.counted(&path, counted, chosen, self.now)
+            }
+            PhonesCommand::Due => watch.look(chosen, self.now),
+        };
+        ask(asks.requests, cx);
+        for opens in asks.opens {
+            self.open_by_itself(opens, cx);
+        }
+        for phone in self.phones.watch.to_count() {
             let (phones, home) = (self.phones.phones.clone(), self.places.home.clone());
             let path = phone.path.clone();
             let counted = async move { count(phones, phone, &home).await };

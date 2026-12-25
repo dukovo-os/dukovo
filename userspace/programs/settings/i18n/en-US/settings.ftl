@@ -357,6 +357,30 @@ earlier-ask-line = The latest day keeps one of each hour, the latest week one of
 earlier-keep = For { $time }
 earlier-so-now = They are kept so long now
 
+## Drives and phones
+
+drives = Drives and phones
+drives-words = usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone
+plugged = When I plug something in
+plugged-stick = Sticks and drives
+plugged-phone = Phones and cameras
+plugged-disc = Discs
+plugged-notice = Show the notice
+plugged-open = Open it in Atlas
+plugged-photos = Bring in its photos
+plugged-nothing = Do nothing
+plugged-or = Or open it in Atlas, bring in its photos, or do nothing.
+drives-never = Nothing on a drive or phone ever runs by itself. This cannot be turned off.
+drives-everyone = Drives for everyone here
+drives-yours = A drive you plug in is yours alone. An administrator can open one to all people of this computer.
+drives-all-change = Everyone can change it
+drives-take-back = Take back
+drives-add = Add a drive...
+drives-none-to-add = To add a drive, plug it in first.
+drives-number = Drive { $number }
+drives-away = Not plugged in
+drives-plug-in = Plug it in to take it back
+
 ## Shared folders
 
 shared = Shared folders

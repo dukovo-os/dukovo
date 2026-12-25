@@ -30,6 +30,7 @@ mod date_time;
 mod defaults;
 mod desktop;
 mod display;
+mod drives;
 mod folders;
 mod keyboard;
 mod layouts;
@@ -61,6 +62,7 @@ pub const PAGES: &[Page] = &[
     mouse::PAGE,
     keyboard::PAGE,
     shortcuts::PAGE,
+    drives::PAGE,
     shared::PAGE,
     atlas::PAGE,
     defaults::PAGE,

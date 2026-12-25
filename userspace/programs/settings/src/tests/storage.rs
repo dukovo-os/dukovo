@@ -170,7 +170,7 @@ fn ended(left: u64) -> Answer {
     }))
 }
 
-fn drive(name: Option<&str>, place: &str, kind: Kind, state: Is) -> Drive {
+pub(super) fn drive(name: Option<&str>, place: &str, kind: Kind, state: Is) -> Drive {
     Drive {
         name: name.map(str::to_owned),
         device: name.map_or("nvme0n1p2", |_| "sdb1").into(),
@@ -271,7 +271,7 @@ impl Stage {
 
 /// An authd that answers one request with `answer`, and gives what it was
 /// asked.
-fn authd(stage: &Stage, answer: &'static str) -> std::thread::JoinHandle<String> {
+pub(super) fn authd(stage: &Stage, answer: &'static str) -> std::thread::JoinHandle<String> {
     let listener = UnixListener::bind(stage.folder.files().computer.authd).unwrap();
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
