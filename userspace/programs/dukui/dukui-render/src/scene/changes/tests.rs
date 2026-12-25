@@ -29,6 +29,7 @@ enum Part {
     Clip(Rect, Vec<Part>),
     Layer(f32, BlendMode, Vec<Part>),
     Blur(f64, Vec<Part>),
+    Moved((i32, i32), Vec<Part>),
 }
 
 fn geometry(round: bool, place: Rect) -> Geometry {
@@ -59,6 +60,7 @@ fn record(scene: &mut Scene, parts: &[Part]) {
                 (GroupKind::Layer { opacity: *opacity, blend: *blend, mask: None }, inside)
             }
             Part::Blur(sigma, inside) => (GroupKind::Blur { sigma: *sigma }, inside),
+            Part::Moved(by, inside) => (GroupKind::Moved { by: *by }, inside),
         };
         scene.begin(kind);
         record(scene, inside);
@@ -126,7 +128,7 @@ impl Dice {
         let place = Rect::new(x, y, x + 3.0 + number(24), y + 3.0 + number(20));
         let color = [number(5) / 4.0, number(5) / 4.0, number(5) / 4.0, 0.5 + number(2) / 2.0];
         let color = color.map(|channel| channel as f32);
-        let kinds = if depth == 0 { 6 } else { 9 };
+        let kinds = if depth == 0 { 6 } else { 10 };
         match self.below(kinds) {
             0..=4 => Part::Shape { round: self.below(2) == 0, place, color },
             5 => Part::Shadow { place, sigma: 1.0 + self.below(5) as f64 },
@@ -136,7 +138,11 @@ impl Dice {
                 let blend = blend[self.below(3) as usize];
                 Part::Layer(0.25 * (1 + self.below(4)) as f32, blend, self.parts(depth - 1, 5))
             }
-            _ => Part::Blur(0.5 + self.below(4) as f64, self.parts(depth - 1, 4)),
+            8 => Part::Blur(0.5 + self.below(4) as f64, self.parts(depth - 1, 4)),
+            _ => {
+                let by = [11, 9].map(|most| self.below(most) as i32 - 4);
+                Part::Moved((by[0], by[1]), self.parts(depth - 1, 5))
+            }
         }
     }
 
@@ -147,8 +153,12 @@ impl Dice {
     /// Changes one thing of `parts`, or of a group in it.
     fn change(&mut self, parts: &mut Vec<Part>, depth: u32) {
         let at = self.below(parts.len().max(1) as u64) as usize;
-        if let Some(Part::Clip(_, inside) | Part::Layer(_, _, inside) | Part::Blur(_, inside)) =
-            parts.get_mut(at)
+        if let Some(
+            Part::Clip(_, inside)
+            | Part::Layer(_, _, inside)
+            | Part::Blur(_, inside)
+            | Part::Moved(_, inside),
+        ) = parts.get_mut(at)
             && self.below(3) > 0
         {
             return self.change(inside, depth.saturating_sub(1));
@@ -194,6 +204,18 @@ fn two_changes_far_apart_are_two_small_places() {
     let damage = damage(&parts(20.0), &parts(22.0));
     assert!(damage.rects().iter().all(|rect| rect.area() <= 16 * 14), "{damage:?}");
     assert_eq!(damage.rects().len(), 2, "{damage:?}");
+}
+
+#[test]
+fn a_change_in_what_is_drawn_moved_is_damaged_where_it_shows() {
+    let row = |x: f64, y: i32| Part::Moved((30, y), vec![square(0.0, 0.0), square(x, 0.0)]);
+    let rows = |x| vec![row(40.0, 0), Part::Moved((0, 20), vec![row(x, 20)]), row(60.0, 80)];
+    assert!(damage(&rows(20.0), &rows(20.0)).is_empty());
+    let damage = damage(&rows(20.0), &rows(22.0));
+    let [rect] = damage.rects() else { panic!("{damage:?}") };
+    // From (50, 40) on, with a pixel around it for soft edges.
+    let place = PixelRect { x: 49, y: 39, width: 14, height: 12 };
+    assert!(place.contains(rect), "{rect:?}");
 }
 
 #[test]

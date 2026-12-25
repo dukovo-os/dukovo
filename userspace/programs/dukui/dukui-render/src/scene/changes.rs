@@ -38,7 +38,7 @@ impl Scene {
         if self.scale.to_bits() != last.scale.to_bits() {
             return None;
         }
-        let mut found = Changes { damage: Damage::new(), places: MOST_PLACES };
+        let mut found = Changes { damage: Damage::new(), places: MOST_PLACES, by: (0, 0) };
         found.walk(Members::of(last.items()), Members::of(self.items()), None);
         Some(found.damage)
     }
@@ -111,11 +111,14 @@ struct Changes {
     damage: Damage,
     /// How many more places it looks for.
     places: usize,
+    /// How far the groups that the walk is inside move what they hold.
+    by: (i32, i32),
 }
 
 impl Changes {
     /// Adds the differences between `old` and `new`, which touch no pixel
-    /// outside `within`, if they are in a group.
+    /// outside `within`, where the groups around them have moved it, if they
+    /// are in a group.
     fn walk(&mut self, mut old: Members<'_>, mut new: Members<'_>, within: Option<Bounds>) {
         loop {
             let (after_old, after_new) = (old, new);
@@ -167,10 +170,15 @@ impl Changes {
                 && self.places > 0
                 && keeps_places(&before.kind, &after.kind)
             {
-                let both = before.bounds.union(after.bounds);
+                let around = self.by;
+                let both = before.bounds.union(after.bounds).shifted(around.0, around.1);
                 let within = within.map_or(both, |within| within.intersect(both));
+                if let GroupKind::Moved { by: (x, y) } = after.kind {
+                    self.by = (around.0.saturating_add(x), around.1.saturating_add(y));
+                }
                 let old = Members::inside(was.items, was.at, before);
                 self.walk(old, Members::inside(is.items, is.at, after), Some(within));
+                self.by = around;
                 continue;
             }
             let [was, is] = [pair.0, pair.1].map(|member| member.map(|it| it.item().bounds()));
@@ -184,8 +192,10 @@ impl Changes {
         }
     }
 
-    /// Adds the pixels of `bounds` that are in `within`.
+    /// Adds the pixels that `bounds` are moved to, as far as they are in
+    /// `within`.
     fn touch(&mut self, bounds: Bounds, within: Option<Bounds>) {
+        let bounds = bounds.shifted(self.by.0, self.by.1);
         let touched = within.map_or(bounds, |within| bounds.intersect(within));
         let Bounds { x0, y0, x1, y1 } = touched;
         self.damage.add(PixelRect::spanning(x0.into(), y0.into(), x1.into(), y1.into()));
@@ -230,7 +240,16 @@ fn same_kind(one: &GroupKind, other: &GroupKind) -> bool {
             opacity == other_opacity && blend == other_blend && masks
         }
         (GroupKind::Blur { sigma }, GroupKind::Blur { sigma: other }) => sigma == other,
-        _ => false,
+        (GroupKind::Moved { by }, GroupKind::Moved { by: other }) => by == other,
+        // Each kind is named, so that a new one has to say how it is told
+        // apart: one that is never the same is drawn anew in every frame.
+        (
+            GroupKind::Clip(_)
+            | GroupKind::Layer { .. }
+            | GroupKind::Blur { .. }
+            | GroupKind::Moved { .. },
+            _,
+        ) => false,
     }
 }
 
