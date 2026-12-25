@@ -32,7 +32,7 @@ use file_work::split;
 
 use crate::address::path;
 use crate::clients::Files;
-use crate::commands::AtlasCommand;
+use crate::commands::{AtlasCommand, OnTab};
 use crate::common::Common;
 use crate::halves::Halves;
 use crate::kept::Kept;
@@ -128,8 +128,10 @@ pub struct Asked {
 pub fn asked(opened: &Opened) -> Asked {
     let has = |name| opened.links().iter().any(|link| own(link) == Some(name));
     let show = if has(BRING_IN) { to_bring_in } else { to_show };
+    let files = opened.files().iter().filter_map(path_of).map(show);
+    let folders = opened.links().iter().filter_map(asked::in_folder);
     Asked {
-        places: opened.files().iter().filter_map(path_of).map(show).collect(),
+        places: files.chain(folders).collect(),
         by_size: has(BY_SIZE),
         is_new: opened.has_new_window(),
     }
@@ -191,27 +193,46 @@ impl Atlas {
         path::own(name, common.places().home()).map(at)
     }
 
-    /// Opens what was asked for from outside.
+    /// Opens what was asked for from outside. What this window has open already
+    /// shows in the tab it has: the window came to the front for it.
     pub(crate) fn show_asked(&mut self, asked: Asked, cx: &mut Cx<Atlas>) {
-        let common = self.common.clone();
-        let panes = asked.places.into_iter().map(|(place, coming)| {
-            let pane = Pane::at(place, coming, &common.get());
-            Halves::of(if asked.by_size { pane.by_size() } else { pane })
-        });
-        let mut panes = panes.peekable();
-        if let Some(first) = panes.next_if(|_| asked.is_new) {
-            // The window that was opened for it shows it, and nothing beside.
-            self.begin_with(first, cx);
+        let mut begins = asked.is_new;
+        let mut others = Vec::new();
+        for (place, coming) in asked.places {
+            if !begins && !asked.by_size && self.shows_again(&place, &coming, cx) {
+                continue;
+            }
+            let pane = Pane::at(place, coming, &self.common.get());
+            let halves = Halves::of(if asked.by_size { pane.by_size() } else { pane });
+            if std::mem::take(&mut begins) {
+                // The window that was opened for it shows it, and nothing beside.
+                self.begin_with(halves, cx);
+            } else {
+                others.push(halves);
+            }
         }
-        self.open_as_set(panes, cx);
+        self.open_as_set(others.into_iter(), cx);
+    }
+
+    /// Shows the tab that is at `place`, as `coming` says. Returns whether
+    /// there is one.
+    fn shows_again(&mut self, place: &Where, coming: &Left, cx: &mut Cx<Atlas>) -> bool {
+        let tab = self.tabs.iter().find(|tab| tab.holds.used().place() == place).map(|tab| tab.id);
+        let Some(tab) = tab else { return false };
+        self.on_tab(tab, OnTab::Show, cx);
+        self.use_goes(place.clone(), coming.clone(), cx);
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use dukui::access::Role;
+    use dukui::testing::TestApp;
     use file_kit::places::Where;
 
-    use super::{to_bring_in, to_show};
+    use super::{Asked, app, to_bring_in, to_show};
+    use crate::commands::AtlasCommand;
     use crate::pane::Left;
     use crate::scratch::Scratch;
 
@@ -223,6 +244,35 @@ mod tests {
         assert_eq!(to_show(scratch.path("notes")), (notes.clone(), Left::default()));
         assert_eq!(to_show(scratch.path("notes/a.txt")), (notes, Left::on("a.txt".into())));
         assert_eq!(to_show("/".into()), (Where::Folder("/".into()), Left::default()));
+    }
+
+    #[test]
+    fn a_folder_that_is_open_already_shows_where_it_is() {
+        let scratch = Scratch::new();
+        scratch.write("notes/a.txt", "a");
+        scratch.folder("letters");
+        let common = scratch.common();
+        let mut app = TestApp::new(app(move || common));
+        app.settle();
+        let asks = |app: &mut TestApp, path: &str| {
+            let places = vec![to_show(scratch.path(path))];
+            app.run(AtlasCommand::Show(Asked { places, by_size: false, is_new: false }));
+            app.settle();
+        };
+        app.run(AtlasCommand::Show(Asked {
+            places: vec![to_show(scratch.path("notes"))],
+            by_size: false,
+            is_new: true,
+        }));
+        app.settle();
+        asks(&mut app, "letters");
+        app.expect(Role::Tab, "letters");
+        app.expect_none(Role::Row, "a.txt");
+        asks(&mut app, "notes/a.txt");
+        assert!(app.find(Role::Row, "a.txt").is_selected());
+        // There would be two to find if it had opened once more.
+        assert!(app.find(Role::Tab, "notes").is_selected());
+        assert_eq!(app.windows(), 1);
     }
 
     #[test]

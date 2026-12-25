@@ -44,15 +44,21 @@ fn a_link_opens_the_window_that_it_is_for() {
 }
 
 #[test]
-fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in() {
+fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in_and_once_there() {
     let home = home();
     let link = |path: &str| format!("atlas://do/open-its-folder?{}", home.path(path));
-    let mut app = opened(&home, &[&link("documents/letters"), &link("documents/plan.txt")]);
-    assert_eq!(titles(&mut app), ["Documents", "Documents"]);
-    for (at, name) in [(1, "letters"), (2, "plan.txt")] {
-        app.window(at);
-        assert!(app.find(Role::Row, name).is_selected());
-    }
+    // A tab of the window that is open, as the settings have it.
+    let mut app = opened(&home, &[&link("documents/letters")]);
+    assert_eq!(app.windows(), 1);
+    app.expect(Role::Tab, "Documents");
+    assert!(app.find(Role::Row, "letters").is_selected());
+    // The folder is open now, and shows the other file where it is.
+    app.open_link(&link("documents/plan.txt"), Origin::Person);
+    app.settle();
+    assert_eq!(app.windows(), 1);
+    assert!(app.find(Role::Tab, "Documents").is_selected());
+    assert!(app.find(Role::Row, "plan.txt").is_selected());
+    assert!(!app.find(Role::Row, "letters").is_selected());
 }
 
 #[test]

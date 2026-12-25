@@ -36,7 +36,8 @@ _file_
 
 With several of them, the first shows in the new window, and the rest open
 in tabs, or in windows of their own, as _new_in_ of *files.json*(5) says.
-While Atlas runs, they go to it in the same way.
+While Atlas runs, they go to it in the same way, and a folder that its
+window has open already shows in the tab it has.
 
 These have a new window of their own each time:
 
