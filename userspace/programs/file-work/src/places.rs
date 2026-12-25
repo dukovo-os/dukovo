@@ -39,6 +39,10 @@ pub const HOME_FOLDERS: [&str; 8] = [
     "applications",
 ];
 
+/// The folder in which every person of this computer may put, change and take
+/// files, which authd(8) makes (ADR 1234).
+pub const EVERYONE: &str = "/shared/everyone";
+
 /// The part of `/system` that an administrator changes, one job at a time.
 const SETTINGS: &str = "/system/settings";
 /// What is the kernel's and the system's, with all in it.
@@ -71,7 +75,7 @@ pub fn keeper(path: &str, home: &str) -> Option<Keeper> {
     }
     // The folders at the top, and what stands in those that are looked
     // after.
-    if folder == "/" || LOOKED_AFTER.contains(&folder) {
+    if folder == "/" || LOOKED_AFTER.contains(&folder) || path == EVERYONE {
         return Some(Keeper::System);
     }
     // A home may be anywhere: what it is in stays with it.
@@ -97,7 +101,8 @@ pub fn names_apart<'a>(folder: &str, home: &'a str) -> Vec<&'a str> {
     // The home of the person who asks, or what it is in.
     let below = home.strip_prefix(folder).map(|rest| rest.trim_start_matches('/'));
     let next = below.filter(|_| is_in(home, folder)).and_then(|rest| rest.split('/').next());
-    next.into_iter().collect()
+    let everyones = crate::split(EVERYONE).filter(|&(above, _)| above == folder);
+    next.into_iter().chain(everyones.map(|(_, name)| name)).collect()
 }
 
 /// Whose `folder` is, for one who would put something in it, or change all
@@ -211,6 +216,8 @@ mod tests {
             ("/volumes/SANDISK/a", None),
             ("/shared", Some(Keeper::System)),
             ("/shared/plans", None),
+            ("/shared/everyone", Some(Keeper::System)),
+            ("/shared/everyone/plans", None),
             ("/tmp", Some(Keeper::System)),
             ("/tmp/a", None),
             ("/systems", Some(Keeper::System)),
@@ -251,6 +258,7 @@ mod tests {
             ("/system/settings", None),
             ("/system/settings/smbd", None),
             ("/shared", None),
+            ("/shared/everyone", None),
             ("/users/dana", None),
             ("/volumes/SANDISK", None),
         ] {
@@ -310,7 +318,7 @@ mod tests {
         }
         assert_eq!(names_apart("/users/sam", HOME), HOME_FOLDERS);
         assert_eq!(names_apart("/volumes/BIG", homes[1]), ["homes"]);
-        assert_eq!(names_apart("/shared", HOME), [""; 0]);
+        assert_eq!(names_apart("/shared", HOME), ["everyone"]);
     }
 
     #[test]

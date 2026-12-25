@@ -165,7 +165,7 @@
 use crate::console::Console;
 use crate::group::Members;
 use crate::lifecycle::LifecycleChange;
-use crate::managed::{self, AiActions, Installs, Places, RulesChange};
+use crate::managed::{self, AiActions, Allows, Installs, Places, RulesChange};
 use crate::policy::{self, Policy};
 use crate::wipe;
 
@@ -1297,6 +1297,12 @@ fn rules_fields(change: &RulesChange) -> Vec<Vec<u8>> {
     if let Some(ai_actions) = change.ai_actions {
         fields.extend([b"ai-actions".to_vec(), ai_actions.word().as_bytes().to_vec()]);
     }
+    if let Some(connecting) = change.connecting {
+        fields.extend([b"connecting".to_vec(), connecting.word().as_bytes().to_vec()]);
+    }
+    if let Some(sharing) = change.sharing {
+        fields.extend([b"sharing".to_vec(), sharing.word().as_bytes().to_vec()]);
+    }
     fields
 }
 
@@ -1329,6 +1335,12 @@ fn rules_change(pairs: &[&[u8]]) -> Option<RulesChange> {
             }
             b"ai-actions" if change.ai_actions.is_none() => {
                 change.ai_actions = Some(AiActions::parse(value)?);
+            }
+            b"connecting" if change.connecting.is_none() => {
+                change.connecting = Some(Allows::parse(value)?);
+            }
+            b"sharing" if change.sharing.is_none() => {
+                change.sharing = Some(Allows::parse(value)?);
             }
             _ => return None,
         }

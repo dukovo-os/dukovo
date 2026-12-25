@@ -3,7 +3,7 @@
 
 use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
-use super::managed::{AiActions, Installs, Places, RulesChange, Window};
+use super::managed::{AiActions, Allows, Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, DriveLock, FILE_WORK_FILES, FILE_WORK_MAX, FileWork,
     HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck,
@@ -1478,6 +1478,33 @@ fn other_groups_are_those_that_list_the_user() {
 }
 
 #[test]
+fn every_person_but_the_guest_is_in_the_group_of_everyone() {
+    let mut groups = groups("admins:x:10:alice\nalice:x:1000:\n");
+    assert_eq!(add_everyone(&mut groups), Ok(true));
+    assert_eq!(add_everyone(&mut groups), Ok(false));
+    assert_eq!(groups.text(), "admins:x:10:alice\nalice:x:1000:\neveryone:x:14:\n");
+    let user = |name: &str, uid| User {
+        name: name.into(),
+        uid,
+        gid: uid,
+        full_name: String::new(),
+        home: format!("/users/{name}"),
+        shell: String::new(),
+    };
+    assert_eq!(other_groups(&user("alice", 1000), &groups, 32), [10, 14]);
+    assert_eq!(other_groups(&user("guest", guest::FIRST), &groups, 32), [0; 0]);
+    assert_eq!(other_groups(&user("web", FIRST_SERVICE), &groups, 32), [0; 0]);
+    assert_eq!(other_groups(&user("root", 0), &groups, 32), [0; 0]);
+    // A name or number that is another group's is not taken from it.
+    for taken in ["everyone:x:1005:\n", "staff:x:14:\n"] {
+        let mut groups = self::groups(taken);
+        assert!(add_everyone(&mut groups).is_err());
+        assert_eq!(groups.text(), taken);
+        assert_eq!(other_groups(&user("alice", 1000), &groups, 32), [0; 0]);
+    }
+}
+
+#[test]
 fn a_session_ends_with_its_status() {
     assert_eq!(ended(256), "ended 256\n");
     assert_eq!(ended_status(&ended(-1)), Some(-1));
@@ -1591,6 +1618,8 @@ fn managed_requests() -> Vec<Request> {
         installs: Some(Installs::Never),
         places: Some(Places::parse("screen ssh").unwrap()),
         ai_actions: Some(AiActions::Ask),
+        connecting: Some(Allows::Never),
+        sharing: Some(Allows::Allowed),
         hours: Some(vec![
             Window::parse("mon-fri 07:00-20:00").unwrap(),
             Window::parse("sat,sun 08:00-21:30").unwrap(),
@@ -1714,6 +1743,8 @@ fn malformed_managed_requests_are_refused() {
         // A rule that is no rule, a window across midnight, too many minutes.
         b"rules\0dana\0none\0\0installs\0sometimes\0",
         b"rules\0dana\0none\0\0ai-actions\0sometimes\0",
+        b"rules\0dana\0none\0\0connecting\0ask\0",
+        b"rules\0dana\0none\0\0sharing\0never\0sharing\0never\0",
         b"asks\0none\0\0",
         b"ai-actions\0dana\0",
         b"ai-actions\x001002\0",

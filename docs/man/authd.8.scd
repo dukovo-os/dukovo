@@ -863,6 +863,26 @@ docd connects to authd and says one line of JSON in each *files* request:
   session, who is asked before a sign-out ends it.
 - *{"allow": {"program": N}}*: do the plan that comes with it as root (WORK AS
   AN ADMINISTRATOR), for the program _N_.
+- *{"shared": {"path": ..., "was": ..., "with": [N, ...]}}*: the access list
+  of this folder of the person's names these accounts, or nobody any more. With
+  _was_ it is the folder that was there before.
+
+authd keeps the shared folders of each person in
+_/system/state/authd/shared.json_, up to 256, and writes for each person who is
+signed in which folders they share and which others share with them, in
+_/system/live/authd/files/_*uid*_/shared.json_. It is a list to find folders
+by, *Shared with me* in Atlas, and gives nobody a right to them: the access
+lists do. Somebody who is new to a folder gets a notification of it, from one
+person 10 in an hour at most. What goes into the list is what docd says of the
+person it runs as. authd opens none of the folders.
+
+A managed person whose rules say *sharing* *never* (MANAGED ACCOUNTS) adds
+nobody to the list: news of a folder that is new to somebody is refused. What
+they shared before stays in it, under another name too, until they take it
+back. This is about what Atlas offers and lists: a person with a terminal can
+still change an access list with *setfacl*(1).
+_shared.json_ also says in *off* what the person's managers keep them from,
+*connecting* and *sharing*, and is written again when their rules change.
 
 When the last session of a person ends, authd tells their docd so. It has 10
 seconds to finish or take away the file that each of its jobs is at, and is
@@ -886,7 +906,8 @@ On the yes the child becomes */system/commands/file-job* with the same plan. A
 file that is another one by then is left out, and the job says so. What it
 makes belongs to the owner of the folder it is in, and nobody else may write
 to it: a copy takes no access list with it, and no right of a group or of
-everyone to write. What it moves is copied and then deleted where a rename
+everyone to write. Only a folder that is shared gives its own list to what comes
+into it (ADR 1264). What it moves is copied and then deleted where a rename
 would let somebody write in there who may not, and always on the way into
 _/system/settings_ or out of it. A person has at most 4 such jobs at once and
 one prompt. Nothing that is found on the disk makes authd
@@ -940,6 +961,8 @@ other computers (ADR 1231). authd makes it when they sign in, as a filesystem
 that a program serves (FUSE) and that is mounted nowhere, and puts it in the
 view of every program that it starts for them, but for the workers of the
 servers that share this computer's own files. Nobody else has a way to it.
+A managed person whose rules say *connecting* *never* has none, from their
+next sign-in after the change.
 
 *remote-files*(8) serves it. authd starts that as the person when something
 first looks into the folder, or connects to its socket, with the network and a
@@ -2055,11 +2078,18 @@ too, has one refusal for each request, the same on every account.
 	*ok password* when one is needed.
 
 *rules* _name_ *password*|*ask*|*none* _password_ _key_ _value_...
-	Changes them: _key_ is *installs*, *ai-actions*, *places*, *hours*
+	Changes them: _key_ is *installs*, *ai-actions*, *connecting*,
+	*sharing* (*allowed* or *never*), *places*, *hours*
 	(windows with *;* between them, or empty for any time) or *more*
 	(minutes). Root and the account's managers may, a manager with their
 	password as above; the _password_ field is empty but after
 	*password*.
+
+*connecting* and *sharing* are never asked for. With *connecting* *never*,
+authd makes no folder _/network_ for the person at their sign-in (FOLDERS OF
+OTHER COMPUTERS), so a change counts from their next one. With *sharing*
+*never*, authd takes no news of a folder that is new to somebody (FILE
+SERVICES).
 
 *ai-actions* _number_ _client_
 	The *ai-actions* rule of the person _number_: *ok allowed*, *ok ask*
@@ -2252,6 +2282,10 @@ _/system/state/authd/lifecycle_
 	each password was set, root's alone (ACCOUNTS THAT END), and the
 	mark of the guest's account (GUEST).
 
+_/system/state/authd/shared.json_
+	The folders that people share with each other, root's alone (FILE
+	SERVICES).
+
 _/system/state/authd/guest-number_
 	The user number the last guest session had (GUEST).
 
@@ -2351,7 +2385,8 @@ _/system/live/authd/files/_*uid*
 	The folder of a person's file service (FILE SERVICES), root's: the
 	sockets *files* and *find*, theirs, mode 0600, and *docd*, the number
 	of its process. The sockets *network* and *phones* are those of the
-	servers of _/network_ and _/phones_, theirs too.
+	servers of _/network_ and _/phones_, theirs too. *shared.json* says
+	what they share and what is shared with them, for them alone to read.
 
 _/system/state/files/_*uid*
 	What the person's file services can make again, theirs, mode 0700.

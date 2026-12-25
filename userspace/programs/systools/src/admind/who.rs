@@ -69,7 +69,7 @@ pub fn find(passwd: &str, group: &str, account: Account) -> Result<Who, String> 
     };
     let theirs = groups
         .entries()
-        .filter(|g| g.gid == user.gid || g.members.contains(&user.name))
+        .filter(|g| g.gid == user.gid || accounts::is_member(user, g))
         .map(|g| g.name.clone())
         .collect();
     // The fifth field is a GECOS one: the full name, then the room and the

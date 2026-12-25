@@ -237,8 +237,10 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user rules [--json] [name]\n       \
                 user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
                            [--ai-actions allowed | ask | never] [--places screen,ssh,shares]\n                \
+                           [--connecting allowed | never] [--sharing allowed | never]\n                \
                            [--hours WINDOW]... [--no-hours] [--more MINUTES] name\n       \
                 user rules name ai-actions allowed | ask | never\n       \
+                user rules name connecting | sharing allowed | never\n       \
                 user picture name file\n       \
                 user picture name --remove\n       \
                 user ask time MINUTES\n       \

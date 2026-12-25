@@ -31,9 +31,10 @@ use accounts::{User, rescue};
 use file_work::allow;
 use file_work::lines;
 use file_work::served::{END_SECONDS, Folder, Told};
+use file_work::shared::Off;
 use radix_abi::{directory, startup};
 
-use super::{Authd, Files, guest};
+use super::{Authd, Files, guest, managing};
 use crate::sys::SYS;
 use crate::{signin, util};
 
@@ -260,7 +261,13 @@ impl Authd {
         if !user.is_person() || rescue::is_rescue() {
             return;
         }
+        // Read at sign-in alone: a folder that is there stays until the
+        // person's last session ends.
+        let no_network = managing::off_for(user.uid).contains(&Off::Connecting);
         for folder in Folder::ALL {
+            if folder == Folder::Network && no_network {
+                continue;
+            }
             let which = (user.uid, folder);
             if self.served.of.contains_key(&which) {
                 continue;

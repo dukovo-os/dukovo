@@ -10,7 +10,7 @@
 
 import { h } from '../../dom.js';
 import {
-  aiActionsWords, hoursWords, installsWords, mayBeManaged, moreWords, namesLine, nowWords, placesWords, presetWords,
+  aiActionsWords, connectingWords, hoursWords, installsWords, mayBeManaged, moreWords, namesLine, nowWords, placesWords, presetWords, sharingWords,
 } from '../../lib/managed-model.js';
 import { unmanageCall } from './model.js';
 import { openForm } from './open.js';
@@ -41,6 +41,10 @@ function board(ctx, rules) {
       button('Change…', open('installs'), `Change what ${name} installs`, 'rules-installs')),
     ...row('AI clients', aiActionsWords(rules.ai_actions), ' ',
       button('Change…', open('ai-actions'), `Change what AI clients may do for ${name}`, 'rules-ai-actions')),
+    ...row('Connecting', connectingWords(rules.connecting), ' ',
+      button('Change…', open('connecting'), `Change whether ${name} connects to other computers`, 'rules-connecting')),
+    ...row('Sharing', sharingWords(rules.sharing), ' ',
+      button('Change…', open('sharing'), `Change whether ${name} shares folders`, 'rules-sharing')),
     ...row('Signs in', placesWords(rules.places), ' ',
       button('Change…', open('places'), `Change where ${name} signs in`, 'rules-places')),
     ...row('Hours', hoursWords(rules.hours), ' ',

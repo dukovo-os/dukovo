@@ -1825,6 +1825,7 @@ name = "docd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "acl",
  "file-inside",
  "file-job",
  "file-types",

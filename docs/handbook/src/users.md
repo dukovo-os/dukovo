@@ -170,11 +170,16 @@ $ elevate user add --managed --manager alice --preset balanced sam
 $ user rules --hours "sun-thu 07:00-21:00" --hours "fri,sat 08:00-22:30" sam
 $ user rules sam
 $ user rules sam ai-actions never
+$ user rules sam connecting never
 ```
 
 The rules say whether Sam installs apps freely, asks a manager first, or
 installs none; where Sam signs in (at the machine, over SSH, to the shared
-folders); when; and whether an AI client may take actions for Sam. When
+folders); when; whether an AI client may take actions for Sam; whether Sam
+connects to other computers in Atlas, which counts from Sam's next
+sign-in; and whether Sam shares folders with other people here. The last is
+about what Atlas offers and lists: with a terminal, Sam can still change a
+folder's access list with `setfacl`. When
 Sam's time is up, Sam's programs pause where they are, and go on when a
 manager gives more time or the next day's hours start: nothing is closed
 or lost. Sam asks for more with `user ask time 30`, and asks for an app by

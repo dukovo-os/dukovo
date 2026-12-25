@@ -33,6 +33,7 @@ use crate::documents::Common;
 use crate::history::{Done, History};
 use crate::jobs::{For, Job, Jobs, Order, Stage, doing};
 use crate::records::{Loaded, Note, Record, Way};
+use crate::sharing::Touched;
 use crate::tasks::{Came, Task};
 use crate::who::Who;
 
@@ -298,6 +299,9 @@ pub enum Does {
     Renew(Vec<(String, Seen)>),
     /// Says what a sign-out would cut off.
     Running(Option<Running>),
+    /// Says which folders the person shares, after a job that can have
+    /// changed that.
+    Shared(Touched),
     /// Ends docd.
     End,
 }

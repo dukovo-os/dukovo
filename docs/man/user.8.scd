@@ -35,9 +35,11 @@ user - make, list, disable, remove, rename and change accounts
 
 *user rules* [*--json*] [_name_]
 
-*user rules* [*--preset* _preset_] [*--installs* *allowed* | *ask* | *never*] [*--ai-actions* *allowed* | *ask* | *never*] [*--places* _places_] [*--hours* _window_]... [*--no-hours*] [*--more* _minutes_] _name_
+*user rules* [*--preset* _preset_] [*--installs* *allowed* | *ask* | *never*] [*--ai-actions* *allowed* | *ask* | *never*] [*--connecting* *allowed* | *never*] [*--sharing* *allowed* | *never*] [*--places* _places_] [*--hours* _window_]... [*--no-hours*] [*--more* _minutes_] _name_
 
 *user rules* _name_ *ai-actions* *allowed* | *ask* | *never*
+
+*user rules* _name_ *connecting*|*sharing* *allowed* | *never*
 
 *user picture* _name_ _file_
 
@@ -346,15 +348,16 @@ A preset sets the rules by what a person needs:
 
 *strict*
 	Installs: ask a manager. Signs in: at this machine. Hours: daily
-	07:00-20:00. AI actions: never.
+	07:00-20:00. AI actions: never. Connecting: never. Sharing: never.
 
 *balanced*
 	Installs: ask a manager. Signs in: at this machine. Hours: any time.
-	AI actions: ask a manager.
+	AI actions: ask a manager. Connecting: allowed. Sharing: allowed.
 
 *light*
 	Installs: allowed. Signs in: at this machine and over SSH. Hours:
-	any time. AI actions: allowed.
+	any time. AI actions: allowed. Connecting: allowed. Sharing:
+	allowed.
 
 *user rules* shows an account's rules, and how long its person may stay
 signed in now. With a change it sets them. Root does both, and so do the
@@ -477,6 +480,19 @@ resets a disabled administrator's password and enables the account.
 	With *user rules*: whether an AI client may take actions on the
 	person's behalf; *ask* until it is set. *user rules* _name_
 	*ai-actions* _rule_ sets the same.
+
+*--connecting* *allowed* | *never*
+	With *user rules*: whether the person connects to other computers in
+	Atlas, through the folder _/network_; *allowed* until it is set. A
+	change counts from their next sign-in. *user rules* _name_
+	*connecting* _rule_ sets the same.
+
+*--sharing* *allowed* | *never*
+	With *user rules*: whether the person shares folders of theirs with
+	other people here (*Shared with me*); *allowed* until it is set. It is
+	about what Atlas offers and lists: a person with a terminal can still
+	change a folder's access list with *setfacl*(1). *user rules* _name_
+	*sharing* _rule_ sets the same.
 
 *--places* _places_
 	With *user rules*: where the person signs in, from *screen*, *ssh*

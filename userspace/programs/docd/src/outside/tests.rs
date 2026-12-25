@@ -213,6 +213,7 @@ fn play_authd(
                 serves = Some(stream);
             }
             AskedOfAuthd::Running(_) => stream.write_all(b"ok\n").unwrap(),
+            AskedOfAuthd::Shared(news) => panic!("nothing is shared here: {news:?}"),
             AskedOfAuthd::Bundled => panic!("no app is asked about here"),
             AskedOfAuthd::Allow { program } => {
                 assert_eq!(program, 7);

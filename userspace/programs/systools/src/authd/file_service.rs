@@ -363,6 +363,7 @@ impl Authd {
             Ok(listeners) => {
                 let service = Service::new(&user.name, Some(listeners));
                 self.file_services.of.insert(user.uid, service);
+                self.write_shared_for(user);
             }
             // They sign in all the same.
             Err(err) => eprintln!(
@@ -542,6 +543,7 @@ impl Authd {
                 }
                 Err(why) => refused(Refused::Failed(why)),
             },
+            Ok(Asked::Shared(news)) => Some((self.shares(files, peer.user, news, now), now)),
             Err(err) => refused(Refused::Unclear(err.to_string())),
         }
     }

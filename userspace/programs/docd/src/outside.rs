@@ -54,6 +54,7 @@ use crate::recent::Recents;
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
 use crate::service::{Does, Heard, Now, Service};
+use crate::sharing::{self, Touched};
 use crate::tasks::Request;
 use crate::trash::Trash;
 use crate::who::{App, Who};
@@ -241,6 +242,8 @@ pub struct Outside {
     writes: Sender<Writes>,
     writer: JoinHandle<()>,
     running: Sender<Option<Running>>,
+    /// Where it goes what can have changed which folders are shared.
+    shared: Sender<Touched>,
     /// When the Trash is looked through next.
     looks: Duration,
 }
@@ -295,6 +298,11 @@ impl Outside {
             let authd = authd.clone();
             move || say_running(&authd, &runs)
         })?;
+        let (shared, touched) = mpsc::channel();
+        thread("shared", {
+            let (authd, me) = (authd.clone(), person.uid);
+            move || sharing::say(&authd, me, &touched)
+        })?;
         let (common, keeper) = common(&person, &state, desktop, &to)?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
@@ -322,6 +330,7 @@ impl Outside {
             writes,
             writer,
             running,
+            shared,
             looks: now.tick + FIRST_LOOK,
         })
     }
@@ -615,6 +624,9 @@ impl Outside {
             }),
             Does::Running(running) => {
                 let _ = self.running.send(running);
+            }
+            Does::Shared(touched) => {
+                let _ = self.shared.send(touched);
             }
             // The loop ends with it.
             Does::End => {}

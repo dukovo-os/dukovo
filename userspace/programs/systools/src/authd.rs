@@ -429,6 +429,8 @@ struct Authd {
     guest: guest::Guest,
     /// The file services of the people with sessions (ADR 1220).
     file_services: file_service::FileServices,
+    /// The folders that people share with each other.
+    shares: shared::Shares,
     /// The folders that a program serves in each person's view.
     served: served::ServedFolders,
     /// What is being done with drives (ADR 1223).
@@ -532,6 +534,7 @@ pub(crate) mod console;
 mod desktop;
 mod drives;
 mod ending;
+mod everyone;
 mod family;
 mod file_service;
 mod groups;
@@ -552,6 +555,7 @@ mod run_notes;
 mod runs;
 mod screens;
 mod served;
+mod shared;
 mod yes;
 
 /// Whether the first sign-in since authd started was noted.
@@ -3275,6 +3279,7 @@ impl Authd {
         // The number may come back to another person: the picture does not.
         pictures::forget(user.uid);
         guest::forget_notifications(user.uid);
+        self.forget_shared(&users, user.uid);
         console::removed(name);
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255), and its apps', what it
@@ -3573,6 +3578,7 @@ impl Authd {
         }
         if managers.is_some() {
             self.times.look_again();
+            self.write_shared_for(&user);
         }
         // Someone who is no longer an administrator keeps nothing of the
         // admin set.
@@ -4785,6 +4791,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Ok(None) => {}
             Err(why) => eprintln!("authd: sessiond's account {}: {why}", accounts::SESSION),
         }
+        if let Err(why) = everyone::make() {
+            eprintln!("authd: the folder for everyone: {why}");
+        }
     }
     // An account with no home gets one: one `ob image --user` made, as
     // every file in an image is root's, or one whose home went. Not in
@@ -4835,6 +4844,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         screens: screens::Screens::default(),
         guest: guest::Guest::default(),
         file_services: file_service::FileServices::default(),
+        shares: shared::Shares::default(),
         served: served::ServedFolders::default(),
         drive_jobs: drives::Jobs::default(),
         desktop: desktop::Desktop::default(),

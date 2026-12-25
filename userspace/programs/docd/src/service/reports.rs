@@ -16,6 +16,7 @@ use crate::desk::Conn;
 use crate::history::Done;
 use crate::jobs::{For, Halted, Job, Order, Stage};
 use crate::records::{Loaded, Note};
+use crate::sharing::Touched;
 
 impl Service {
     pub(super) fn report(&mut self, number: u64, report: Report) {
@@ -135,6 +136,8 @@ impl Service {
         job.clashes = Vec::new();
         job.halted = None;
         job.stopping = false;
+        let touched = Touched::of(&job.doing.act, &job.steps);
+        self.does.extend(touched.map(Does::Shared));
         let act = (!job.steps.is_empty()).then_some(number);
         let made = if job.asker.is_some() { made(&job.steps) } else { Vec::new() };
         let mut bytes = 0;
