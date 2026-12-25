@@ -186,7 +186,9 @@ impl Written {
     /// while something is.
     fn whole(&self) -> Option<u64> {
         let turns = self.turns.load(Ordering::SeqCst);
-        (self.left.load(Ordering::SeqCst) == 0).then_some(turns)
+        let is_whole = self.left.load(Ordering::SeqCst) == 0;
+        // The last change may have been written between the two.
+        (is_whole && self.turns.load(Ordering::SeqCst) == turns).then_some(turns)
     }
 }
 
@@ -363,7 +365,7 @@ fn follow(file: &Path, written: &Written, bell: &Bell, to: &UnboundedSender<News
         // Asked before the file is read, which then has all of them.
         let turns = written.whole();
         if let Some(turns) = turns {
-            let kept = Arc::new(Folders::in_file(file));
+            let kept = Arc::new(watching.text(file).map_or_default(Folders::of));
             if to.send(News { turns, kept }).is_err() {
                 return;
             }

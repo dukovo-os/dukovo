@@ -331,6 +331,17 @@ impl Watched {
         changed
     }
 
+    /// What `file` held at the last look, which the next change is told from;
+    /// none if it was not there or could not be read. A program that reads
+    /// the file by itself may read something newer, and hears nothing if the
+    /// file then goes back to what it held.
+    #[must_use]
+    pub fn text(&self, file: &Path) -> Option<&str> {
+        let followed = self.followed.iter().find(|followed| followed.path == file)?;
+        let Held::This(text) = &followed.held else { return None };
+        std::str::from_utf8(text).ok()
+    }
+
     /// The program itself made `change` of the file `file`, and has no
     /// need to hear of it. Where another had changed the file since the
     /// last look, that change is still told.
