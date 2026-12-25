@@ -16,7 +16,7 @@ use super::super::*;
 use super::atlas_files::{SHOWS, between, goes_to, held_to, keys, on_the_disk, opens_atlas, timed};
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_windows::CARD_AND_TABLET;
-use super::session_prompts::terminal;
+use super::session_prompts::next_terminal;
 use super::session_sign_in::powers_off;
 
 /// The items of 140,000 files take 90 MB, and each is kept twice: the root
@@ -70,7 +70,7 @@ fn grows(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
-    terminal(vm, alice)?;
+    next_terminal(vm, alice)?;
     vm.type_text(
         "makes() { mkdir $1; (cd $1; seq -f file-%06g.txt $2 | xargs touch); }; \
          makes many 100000; makes one 20000; makes two 20000; logger made $?\n",
