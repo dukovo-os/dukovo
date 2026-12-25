@@ -2989,6 +2989,7 @@ dependencies = [
  "notifications",
  "phone-files",
  "png",
+ "radix-abi",
  "radix-bpf",
  "radix-linux",
  "ring",

@@ -183,6 +183,27 @@ fn a_program_from_elsewhere_is_asked_about_twice() {
     app.expect_none(Role::Heading, "Run “setup.sh”?");
 }
 
+/// These are the keys that the boot test atlas-apps presses.
+#[test]
+fn keys_alone_run_a_program_from_elsewhere_and_enter_alone_does_not() {
+    let home = home();
+    let file = File::open(home.path("documents/setup.sh")).unwrap();
+    if marks::mark_saved(&file, "org.example.slips").is_err() {
+        return;
+    }
+    let docd = opens_nothing(&home, acts);
+    let mut app = on(&home, &docd);
+    app.type_text("setup");
+    for key in ["enter", "shift+tab", "enter"] {
+        app.press(key);
+        app.settle();
+    }
+    app.expect(Role::Heading, "Run “setup.sh”?");
+    assert_eq!(app.focused().unwrap().text(), "Cancel");
+    app.press("shift+tab");
+    assert_eq!(app.focused().unwrap().text(), "Run it");
+}
+
 #[test]
 fn every_app_is_in_open_with_and_one_not_made_for_the_kind_never_opens_it_always() {
     let home = home();
@@ -205,6 +226,34 @@ fn every_app_is_in_open_with_and_one_not_made_for_the_kind_never_opens_it_always
     let paint = With::of("org.example.paint/paint");
     assert_eq!(asked_to_open(&docd), (vec![home.path("documents/plan.txt")], Some(paint), false));
     app.expect_none(Role::Heading, "Open “plan.txt” with");
+}
+
+/// These are the keys that the boot test atlas-apps presses.
+#[test]
+fn keys_alone_have_another_app_open_a_kind_from_then_on() {
+    let home = home();
+    let docd = opens_nothing(&home, acts);
+    let mut app = on(&home, &docd);
+    app.type_text("plan");
+    app.press("shift+f10");
+    app.type_text("preview");
+    app.press("up");
+    app.press("right");
+    app.type_text("c");
+    app.press("enter");
+    app.settle();
+    app.expect(Role::Heading, "Open “plan.txt” with");
+    app.type_text("text");
+    app.settle();
+    for key in ["tab", "tab", "space"] {
+        app.press(key);
+    }
+    assert!(app.find(Role::CheckBox, "Always open .txt files with it").is_checked());
+    app.press("tab");
+    app.press("enter");
+    app.settle();
+    let plan = vec![home.path("documents/plan.txt")];
+    assert_eq!(asked_to_open(&docd), (plan, Some(With::of("nano")), false));
 }
 
 /// What bundled says of Meander, which `refusal` keeps from being installed.
@@ -325,6 +374,14 @@ fn an_app_whose_maker_nobody_knows_is_not_installed_by_enter() {
     app.press("enter");
     app.settle();
     assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "", "it hears no yes");
+
+    // The keys that the boot test atlas-apps presses to install one.
+    app.press("enter");
+    app.settle();
+    app.press("shift+tab");
+    app.press("enter");
+    app.settle();
+    assert_eq!(told.recv_timeout(PATIENCE).unwrap(), "yes\n");
 }
 
 #[test]

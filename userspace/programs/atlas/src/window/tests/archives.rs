@@ -140,6 +140,20 @@ fn an_archive_shows_what_is_in_it_and_is_unpacked_from_there() {
     assert_eq!(app.windows(), 1);
 }
 
+/// These are the keys that the boot test atlas-inside presses.
+#[test]
+fn the_menu_of_an_archive_begins_with_what_unpacks_it_here() {
+    let home = papers();
+    let (mut app, docd) = at_papers(&home, |_| vec![done(None, Vec::new())]);
+    app.type_text("fonts.zip");
+    app.press("shift+f10");
+    app.press("enter");
+    app.settle();
+    let (act, items) = work(&docd);
+    assert!(matches!(act, Act::Unpack(_)), "{act:?}");
+    assert_eq!(items, [Item::going(home.path("papers/fonts.zip"), home.path("papers/fonts"))]);
+}
+
 #[test]
 fn an_archive_that_would_write_outside_is_told_of_and_can_go() {
     let home = papers();

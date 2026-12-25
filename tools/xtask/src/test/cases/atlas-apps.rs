@@ -311,9 +311,10 @@ fn opens_with_another(vm: &mut Vm, alice: u64) -> Result<(), String> {
     goes_to(vm, "~/w")?;
     vm.type_text("one")?;
     keys(vm, &["shift-f10"])?;
-    // The letters open the submenu, where others begin anew.
-    vm.type_text("open w")?;
-    std::thread::sleep(SHOWS);
+    // "Open with" is above "Preview". Its own letters find "Open" first, and
+    // a space would choose that.
+    vm.type_text("preview")?;
+    keys(vm, &["up", "right"])?;
     vm.type_text("c")?;
     keys(vm, &["ret"])?;
     vm.type_text("nano")?;

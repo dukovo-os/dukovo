@@ -317,6 +317,14 @@ jobs:
           path: .cache/tuf-conformance
           key: tuf-conformance-${{ hashFiles('tools/xtask/src/tuf.rs') }}
 
+      # DukUI, some of whose readers the targets run, links the library that
+      # reads keyboard layouts.
+      - name: Install the fuzz targets' library
+        if: ${{ steps.kind.outputs.kind == 'fuzz' }}
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev
+
       # cargo-fuzz's binary goes outside ~/.cargo/bin, which rust-cache
       # prunes of anything it did not restore before this cache is saved.
       - name: Cache cargo-fuzz

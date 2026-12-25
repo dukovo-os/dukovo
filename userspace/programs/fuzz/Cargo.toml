@@ -55,6 +55,7 @@ netproto = { path = "../netproto" }
 notifications = { path = "../notifications" }
 phone-files = { path = "../phone-files", features = ["fake"] }
 png = "0.18.1"
+radix-abi = { path = "../../../kernel/abi" }
 radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
 ring = "0.17.14"
