@@ -43,7 +43,7 @@ mod undo;
 mod unpack;
 
 use clashes::{Met, PutAway};
-use copy::{Batch, To};
+use copy::{Batch, Crew, To};
 use handed::{Gets, Handed};
 use ledger::Ledger;
 use moves::{Away, Carried};
@@ -200,6 +200,7 @@ pub struct Job<'a, F: Files, T: Talk> {
     /// The Trash for the files of each filesystem.
     bins: HashMap<u64, Option<Arc<Bin<F>>>>,
     batch: Batch<F>,
+    crew: Crew,
     /// The folders being written into, outermost first.
     chain: Vec<(u64, u64)>,
     hashes: RandomState,
@@ -286,6 +287,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             drives: HashMap::new(),
             bins: HashMap::new(),
             batch: Batch::default(),
+            crew: Crew::default(),
             chain: Vec::new(),
             hashes: RandomState::new(),
             given: HashMap::new(),

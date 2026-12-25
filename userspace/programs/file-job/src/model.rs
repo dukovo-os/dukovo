@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use acl::{Acl, Entry, NO_ID, Tag};
 use file_inside::unpack::{Failed, Out, Unpacking};
@@ -1092,6 +1093,10 @@ impl Files for Model {
 
     fn wall_clock(&self) -> String {
         "2026-12-23T17:04:09".into()
+    }
+
+    fn worked(&self) -> Duration {
+        Duration::ZERO
     }
 
     fn random(&self) -> u32 {
