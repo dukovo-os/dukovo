@@ -185,6 +185,8 @@ pub fn start(binary: &Path, directory: &Directory, network: &str) -> Result<(), 
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use sysapi::signal::{self, Caught};
+
     use super::*;
 
     fn folder(name: &str) -> Directory {
@@ -238,9 +240,11 @@ mod tests {
     fn a_reload_waits_for_the_answer_the_server_gives() {
         let directory = folder("answer");
         // This process stands for the server: it holds the pid file, and
-        // catches no signal, so the signal is sent to ignore.
+        // catches the signal. An ignored one would stay ignored in every
+        // program that another test starts.
+        static RELOAD: Caught = Caught::new();
         let server = PidFile::take(&directory).unwrap();
-        sysapi::signal::ignore(libc::SIGHUP).unwrap();
+        signal::catch(libc::SIGHUP, &RELOAD, libc::SA_RESTART).unwrap();
         let asked = reload(&directory, "lab").unwrap().expect("a server is running");
         let requests = directory.requests().unwrap();
         assert_eq!(requests.len(), 1);
