@@ -331,6 +331,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/notifyd", "systools"),
     ("system/commands/ntfsresize", "systools"),
     ("system/commands/nvme", "systools"),
+    ("system/commands/open", "systools"),
     ("system/commands/passwd", "systools"),
     ("system/commands/pgrep", "systools"),
     ("system/commands/pidstat", "systools"),
