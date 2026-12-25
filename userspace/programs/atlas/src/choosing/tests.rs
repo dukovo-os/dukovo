@@ -117,7 +117,7 @@ fn chooser_where(
         _ => Vec::new(),
     });
     let finder = Finder::at(home.path(".find"), home.path(""));
-    let common = home.common().with_finder(finder);
+    let common = home.common().finding_with(finder);
     let common = common.served_by(file_kit::work::Docd::new(&docd.socket));
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)

@@ -126,7 +126,8 @@ pub struct Row {
 pub fn all() -> impl Iterator<Item = &'static Row> {
     let first = [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS, pictures::ROWS];
     let more = [motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS, pools::ROWS];
-    first.into_iter().chain(more).chain([desktop::ROWS, atlas::ROWS]).flatten()
+    let last = [desktop::ROWS, atlas::ROWS, atlas::photos::ROWS, atlas::search::ROWS];
+    first.into_iter().chain(more).chain(last).flatten()
 }
 
 impl Row {

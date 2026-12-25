@@ -64,7 +64,7 @@ fn finds(home: &Scratch, at: &str) -> (TestApp, Asked) {
         _ => Vec::new(),
     });
     let finder = Finder::at(home.path(".find"), home.path(""));
-    let common = home.common().with_finder(finder);
+    let common = home.common().finding_with(finder);
     (atlas_of(common, Where::Folder(home.path(at))), asked)
 }
 
@@ -241,7 +241,7 @@ fn where_nothing_fits_the_window_says_what_could_be_done() {
         }
         vec![done(0)]
     });
-    let common = home.common().with_finder(Finder::at(home.path(".find"), home.path("")));
+    let common = home.common().finding_with(Finder::at(home.path(".find"), home.path("")));
     let mut app = atlas_of(common, Where::Folder(home.path("documents")));
     app.press("Ctrl+F");
     app.type_text("taxi");

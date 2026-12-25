@@ -56,7 +56,8 @@ pub struct Counts {
     pub blocking_urgent_jobs: u64,
     /// As [`Counts::patient_jobs`], of the blocking pool.
     pub blocking_patient_jobs: u64,
-    /// Pictures decoded that a widget on screen waited for.
+    /// Pictures that came to a widget on screen: those decoded that it
+    /// waited for, and those that the app holds.
     pub pictures: u64,
 }
 

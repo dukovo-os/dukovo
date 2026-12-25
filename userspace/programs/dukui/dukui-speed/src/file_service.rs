@@ -1,23 +1,39 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! docd(8) for the rows of Atlas, on a machine where nobody is signed in.
+//! docd(8) and findd(8) for the rows of Atlas, on a machine where nobody is
+//! signed in.
 //!
 //! authd(8) starts a person's docd once they are, and Atlas without one
 //! tries to reach it again and again, which is no window at rest. So here
 //! docd itself serves, as it ships, and this program plays the little that
-//! it asks of authd: the sockets to listen on.
+//! it asks of authd: the sockets to listen on. The rows that look for files
+//! have a findd beside it, which docd would start.
 
+use std::fs;
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 
 use accounts::request::{Answer, Request};
+use docd::looks::Looks;
+use docd::looks::kept::Kept;
 use docd::outside::{Given, Outside};
+use file_inside::Workers;
 use file_work::allow::{Asked, Socket};
 use file_work::plan::Person;
+use findd::inside::Every;
+use findd::keeper::Times;
+use findd::power::Places;
+use findd::shared::Shared;
+use settings_file::files::PERSONAL;
 use sysapi::net;
+
+/// The folder of findd's own things in the home, which is hidden and so in
+/// no index.
+const FINDS: &str = ".findd";
 
 /// Serves the files of whoever runs this, with the home `home`, at `socket`
 /// until it is ended. `socket` is there once programs can connect.
@@ -36,7 +52,46 @@ pub fn serve(socket: &Path, home: &str) -> io::Result<()> {
     // Making an index of the files meanwhile would take the processor from
     // what is measured.
     let finds = |_| Err(io::Error::other("nothing is looked for here"));
-    Outside::new(Given { finds, ..Given::of(person, &authd) })?.serve()
+    let mut given = Given { finds, ..Given::of(person, &authd) };
+    // The small pictures of a person are kept apart from their home, where
+    // the ones of the row before would be found.
+    let kept = Kept::new(given.state.join("pictures"));
+    given.looks = Looks::new(Workers::new(), kept, given.trash.settings.clone());
+    Outside::new(given)?.serve()
+}
+
+/// Finds the files below `home` for whoever connects to `socket`, until this
+/// is ended. The index has their names and nothing of what is inside them:
+/// the files of the rows have nothing there.
+///
+/// # Errors
+///
+/// Why it cannot.
+pub fn find(socket: &Path, home: &str) -> io::Result<()> {
+    let own = Path::new(home).join(FINDS);
+    fs::create_dir(&own)?;
+    let settings = own.join("settings.json");
+    fs::write(&settings, r#"{"search": {"inside": false}}"#)?;
+    let given = findd::service::Given {
+        uid: sysapi::process::uid(),
+        home: home.to_owned(),
+        settings: (settings, Path::new(home).join(PERSONAL)),
+        power: Places::default(),
+        // It rests as it works so that a person does not feel it, and a row
+        // waits for the index.
+        times: Times { rests: 0, ..Times::default() },
+    };
+    let shared = Shared::new(
+        own.join("index"),
+        given.rules(),
+        Box::new(Every::default()),
+        Box::new(Vec::new),
+    );
+    // docd's end of this closes when docd ends, which here never does.
+    let (_docd, starter) = UnixStream::pair()?;
+    let programs = UnixListener::bind(socket)?;
+    programs.set_nonblocking(true)?;
+    findd::service::serve(&programs, &starter, &given, &Arc::new(shared))
 }
 
 /// The sockets that docd listens on: `socket`, and one beside it for each of

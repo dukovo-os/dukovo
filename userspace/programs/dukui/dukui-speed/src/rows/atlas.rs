@@ -2,14 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The rows of Atlas, the file manager: its windows, folders of a thousand to
-//! a hundred thousand files, and what it and docd(8) take at rest.
+//! a hundred thousand files, and what it and docd(8) take at rest. What it
+//! shows of photos is in `atlas/photos.rs`, and the search in
+//! `atlas/search.rs`.
 //!
 //! A folder is opened from the one above it, with Enter, and left with
 //! Alt+Up, so each time it is read anew. By the clock such a row is timed
 //! from the press to a frame with a full screen of files, which is told from
 //! one that shows the place without them by how much was laid out for it.
 
-use std::path::PathBuf;
+pub(super) mod photos;
+pub(super) mod search;
+
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use dukui::measure::Frame;
@@ -163,14 +168,20 @@ fn serve(stage: &mut Stage) -> Result<Docd, String> {
     files::furnish(stage.home()).map_err(said)?;
     let socket = stage.home().join(SOCKET);
     let process = stage.serve(DOCD, &[&socket.to_string_lossy()])?;
+    wait_for_socket(DOCD, &socket)?;
+    Ok(Docd { process, socket })
+}
+
+/// Waits until `program` listens at `socket`.
+fn wait_for_socket(program: &str, socket: &Path) -> Result<(), String> {
     let until = Instant::now() + PATIENCE;
     while !socket.exists() {
         if Instant::now() >= until {
-            return Err(format!("{DOCD} did not listen in {PATIENCE:?}"));
+            return Err(format!("{program} did not listen in {PATIENCE:?}"));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(Docd { process, socket })
+    Ok(())
 }
 
 /// Starts Atlas once more, as the desktop does for Super+E, and closes the
@@ -417,10 +428,10 @@ mod tests {
     use super::*;
 
     /// A person that no computer has, so that no docd answers.
-    const NOBODY: u32 = 4_000_000_000;
+    pub(super) const NOBODY: u32 = 4_000_000_000;
 
     /// Runs `app` until `is_there`: a folder is read by a thread.
-    fn wait_for(app: &mut TestApp, what: &str, is_there: impl Fn(&mut TestApp) -> bool) {
+    pub(super) fn wait_for(app: &mut TestApp, what: &str, is_there: impl Fn(&mut TestApp) -> bool) {
         let began = Instant::now();
         while !is_there(app) {
             assert!(began.elapsed() < Duration::from_secs(20), "{what}");
