@@ -97,11 +97,11 @@ fn read(name: &str) -> Option<jiff::tz::TimeZone> {
     if !plain {
         return None;
     }
-    // A preview shows the same on every developer's computer, so the files
-    // it is given come before that computer's own.
-    #[cfg(feature = "preview")]
-    let given = crate::preview::zones();
-    #[cfg(not(feature = "preview"))]
+    // A preview shows the same on every developer's computer and a test
+    // finds the same, so the SDK's files come before that computer's own.
+    #[cfg(feature = "testing")]
+    let given = crate::sdk_files::resources().map(|folder| folder.join("zoneinfo"));
+    #[cfg(not(feature = "testing"))]
     let given = None;
     let folders = given.into_iter().chain([ZONEINFO, HOST_ZONEINFO].map(PathBuf::from));
     first_in(folders, name)
