@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::{Catalog, Translations, check_folder, reads};
+use super::{Catalog, Translations, check_folder, direction_of};
 use crate::Text;
 use crate::window_tree::env::Direction;
 
@@ -397,23 +397,23 @@ fn every_message_of_dukui_begins_with_its_prefix() {
 #[test]
 fn a_language_reads_its_script_s_way() {
     for tag in ["ar", "ar-EG", "he-IL", "fa", "ur-PK", "pa-Arab", "ar-XB"] {
-        assert_eq!(reads(tag), Direction::RightToLeft, "{tag}");
+        assert_eq!(direction_of(tag), Direction::RightToLeft, "{tag}");
     }
     for tag in ["en-US", "de", "ku", "az-Latn", "sr-Cyrl", "", "zz"] {
-        assert_eq!(reads(tag), Direction::LeftToRight, "{tag}");
+        assert_eq!(direction_of(tag), Direction::LeftToRight, "{tag}");
     }
-    assert_eq!(reads("ks-Deva"), Direction::LeftToRight, "a script named wins");
+    assert_eq!(direction_of("ks-Deva"), Direction::LeftToRight, "a script named wins");
 }
 
 #[test]
 fn a_region_that_changes_a_language_s_script_changes_its_way() {
     for tag in ["pa-PK", "az-IR", "uz-AF", "uz_af", "kk-CN", "man-GN"] {
-        assert_eq!(reads(tag), Direction::RightToLeft, "{tag}");
+        assert_eq!(direction_of(tag), Direction::RightToLeft, "{tag}");
     }
     for tag in ["pa", "pa-IN", "az", "az-AZ", "uz-UZ", "sd-IN", "ug-KZ"] {
-        assert_eq!(reads(tag), Direction::LeftToRight, "{tag}");
+        assert_eq!(direction_of(tag), Direction::LeftToRight, "{tag}");
     }
-    assert_eq!(reads("sd-PK"), Direction::RightToLeft);
-    assert_eq!(reads("pa-Guru-PK"), Direction::LeftToRight, "a script named wins");
+    assert_eq!(direction_of("sd-PK"), Direction::RightToLeft);
+    assert_eq!(direction_of("pa-Guru-PK"), Direction::LeftToRight, "a script named wins");
     assert_eq!(Translations::new(&["pa-PK"], &Catalog::new()).direction(), Direction::RightToLeft);
 }

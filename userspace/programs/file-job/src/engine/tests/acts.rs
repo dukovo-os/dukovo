@@ -643,6 +643,35 @@ fn half_a_file_goes_from_a_folder_with_a_number_too() {
 }
 
 #[test]
+fn a_version_that_is_put_back_has_the_rights_of_the_present_file() {
+    let (version, present, other) =
+        ("/snapshots/daily-1/users/dana/a", "/users/dana/a", "/users/dana/b");
+    let mut computer = computer(1);
+    computer.put(version, file("as it was"));
+    computer.put(present, file("as it is"));
+    computer.put(other, file("another"));
+    let model = Model::new(computer);
+    let rights = |path| {
+        let now = model.now();
+        (now.facts_of(path).unwrap().mode, now.lists_of(path).unwrap())
+    };
+    let may = vec![(Whom::Person(1001), May::Change), (Whom::Others, May::Nothing)];
+    let private = Act::Rights(Rights { may, ..Rights::default() });
+    run(&model, &plan(private), &[Item::new(present)], Choice::LeaveOut);
+    let ours = rights(present);
+    assert_ne!(ours, rights(version));
+
+    let copy =
+        |from: &str| run(&model, &plan(Act::Copy), &[Item::going(from, present)], Choice::Replace);
+    copy(version);
+    assert_eq!(model.now().what(present), Some(&file("as it was")));
+    assert_eq!(rights(present), ours);
+    // Another file that takes its place brings its own.
+    copy(other);
+    assert_eq!(rights(present), rights(other));
+}
+
+#[test]
 fn only_an_older_file_is_replaced_if_that_is_the_choice() {
     let mut computer = computer(1);
     for (name, ours, theirs) in [("old", 200, 100), ("new", 200, 300), ("same", 200, 200)] {

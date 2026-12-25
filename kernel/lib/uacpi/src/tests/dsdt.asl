@@ -12,7 +12,8 @@
  * controller has events; its I2C controller is a PCI function, with a
  * touchpad on it. Its processors, a legacy Processor object and a
  * processor device, list idle and performance states, and take what the
- * kernel tells them through _OSC and _PDC.
+ * kernel tells them through _OSC and _PDC. Its VM Generation IDs are
+ * those of several hosts.
  */
 DefinitionBlock ("dsdt.aml", "DSDT", 2, "DUKOVO", "TESTDSDT", 1)
 {
@@ -393,6 +394,56 @@ DefinitionBlock ("dsdt.aml", "DSDT", 2, "DUKOVO", "TESTDSDT", 1)
             {
                 Return (0)
             }
+        }
+
+        // The VM Generation ID, as hosts name it: QEMU, whose method makes
+        // the package of what the firmware wrote into VGIA; one that has
+        // the _CID in capitals; and Hyper-V, with both of its _CIDs.
+        Device (VGN0)
+        {
+            Name (_HID, "DKV0003")
+            Name (_CID, "VM_Gen_Counter")
+            Name (VGIA, 0x7F9EF000)
+            Method (_STA)
+            {
+                If (VGIA == 0)
+                {
+                    Return (0)
+                }
+
+                Return (0x0F)
+            }
+
+            Method (ADDR, 0, Serialized)
+            {
+                Local0 = Package (2) {}
+                Local0 [0] = VGIA + 0x28
+                Local0 [1] = 0
+                Return (Local0)
+            }
+        }
+
+        Device (VGN1)
+        {
+            Name (_HID, "DKV0004")
+            Name (_CID, "VM_GEN_COUNTER")
+            Name (ADDR, Package () { 0x28, 0x12 })
+        }
+
+        Device (VGN2)
+        {
+            Name (_HID, "DKV0005")
+            Name (_CID, Package () { "VMGENCTR", "VM_Gen_Counter" })
+            Name (ADDR, Package () { 0xFFFFFFF8, 1 })
+        }
+
+        // One whose host has no number to show.
+        Device (VGN3)
+        {
+            Name (_HID, "DKV0006")
+            Name (_CID, "VMGENCTR")
+            Name (_STA, 0)
+            Name (ADDR, Package () { 0, 0 })
         }
 
         OperationRegion (MEM, SystemMemory, 0xFED00000, 0x10)

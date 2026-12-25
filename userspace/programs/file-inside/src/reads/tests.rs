@@ -134,6 +134,7 @@ fn what_breaks_a_rule_is_nothing() {
         (inside(Answer::Picture(picture(9, 1))), 36),
         (inside(Answer::Picture(picture(2, 2))), 15),
         (inside(Answer::Picture(picture(0, 0))), 0),
+        (inside(Answer::Picture(Picture { frames: vec![100; 2], ..picture(1, 1) })), 8),
         (Said::Words(Words { bytes: 0, title: None, more: false }), 0),
         (names(1, false), 0),
     ] {
@@ -181,7 +182,7 @@ fn why_there_is_nothing_is_said() {
     assert_eq!(nothing(Nothing::Unknown).words(&file(), "", 8), Err(Nothing::Unknown));
     let mut silent = played(|_, _, _| {});
     silent.patience = Duration::from_millis(20);
-    assert_eq!(silent.picture(&file(), "", 8), Err(Nothing::TooLarge));
+    assert_eq!(silent.picture(&file(), "", 8), Err(Nothing::Busy), "it may be the drive");
     let gone = played(|to, _, _| to.shutdown(std::net::Shutdown::Both).unwrap());
     assert_eq!(gone.picture(&file(), "", 8), Err(Nothing::Damaged));
     let none = Workers::with(Box::new(|| Err(std::io::ErrorKind::OutOfMemory.into())));

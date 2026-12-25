@@ -31,7 +31,7 @@ impl Drop for Scratch {
 }
 
 fn seen(class: Class, ino: u64) -> Seen {
-    Seen { class, ino, size: 5, changed: 7 }
+    Seen { class, ino, size: 5, changed: 7, touched: 8 }
 }
 
 /// `/home` with `a/b/tax.txt` in it: the numbers of all four.

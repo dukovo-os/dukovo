@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use file_inside::{Look, Pixels, Workers};
 use file_job::files::Files as _;
 use file_job::system::System;
 use file_work::inside::{Answer, Ask, Name, Nothing};
+use file_work::join;
 use file_work::lines::grouped;
 use file_work::said::Group;
 use file_work::split;
@@ -32,6 +33,7 @@ use crate::desk::Conn;
 use crate::process::thread;
 use crate::report::report;
 
+mod fan;
 pub mod kept;
 mod phone;
 mod smaller;
@@ -39,9 +41,10 @@ mod source;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use fan::{PRINTS, fan, pictures_in};
 use kept::{Kept, Key, SIDES};
 use smaller::smaller;
-use source::{Ours, Place, Source};
+use source::{Ours, Place, Source, leads_away};
 
 /// How many workers wait for a file while pictures are asked for.
 const READY: usize = 2;
@@ -120,6 +123,16 @@ struct Wanted {
     tell: Tell,
 }
 
+impl Wanted {
+    /// The file that it is about.
+    fn file(&self) -> Option<&str> {
+        match &self.ask {
+            Ask::Picture { file, .. } | Ask::Preview { file, .. } => Some(file),
+            Ask::Kept { .. } => None,
+        }
+    }
+}
+
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nothing that holds one of these can fail half way.
     of.lock().unwrap_or_else(PoisonError::into_inner)
@@ -166,14 +179,11 @@ impl Looks {
     /// Has `tell` take the answers to `ask`, unless the asker leaves before.
     /// It is called on another thread.
     pub fn ask(&self, asker: Asker, ask: Ask, tell: impl FnOnce(Vec<Told>) + Send + 'static) {
-        let (file, is_first) = match &ask {
-            Ask::Picture { file, .. } => (Some(file), false),
-            Ask::Preview { file, .. } => (Some(file), true),
-            Ask::Kept { .. } => (None, true),
-        };
-        // By the path alone: what a link leads to is not looked at here.
-        let is_away = file.is_some_and(|file| System.drive(file).remote);
-        let wanted = Wanted { asker, ask, is_away, tell: Box::new(tell) };
+        let is_first = !matches!(ask, Ask::Picture { .. });
+        // By the path alone: where a link leads is not looked at here, but
+        // by the thread that would go there.
+        let mut wanted = Wanted { asker, ask, is_away: false, tell: Box::new(tell) };
+        wanted.is_away = wanted.file().is_some_and(|file| System.drive(file).remote);
         let mut queue = lock(&self.shared.queue);
         if is_first {
             queue.waiting.push_front(wanted);
@@ -236,7 +246,7 @@ impl Shared {
         }
         let mut queue = lock(&self.queue);
         loop {
-            let Some(wanted) = queue.next().and_then(|at| queue.waiting.remove(at)) else {
+            let Some(mut wanted) = queue.next().and_then(|at| queue.waiting.remove(at)) else {
                 queue.idle += 1;
                 let nothing = |queue: &mut Queue| queue.next().is_none();
                 let waited = self.came.wait_timeout_while(queue, IDLE, nothing);
@@ -252,6 +262,17 @@ impl Shared {
             queue.working.push((wanted.asker, gone.clone()));
             queue.away += usize::from(wanted.is_away);
             drop(queue);
+            // Another computer that is off keeps whoever asks it something
+            // waiting, so what is there has its own turn.
+            if !wanted.is_away && wanted.file().is_some_and(leads_away) {
+                wanted.is_away = true;
+                queue = lock(&self.queue);
+                queue.working.retain(|(_, one)| !Arc::ptr_eq(one, &gone));
+                if !gone.load(Ordering::Relaxed) {
+                    queue.waiting.push_front(wanted);
+                }
+                continue;
+            }
             let told = self.answer(&wanted.ask);
             if !gone.load(Ordering::Relaxed) {
                 (wanted.tell)(told);
@@ -325,7 +346,10 @@ impl Shared {
         {
             return self.workers.picture(&small, name, side);
         }
-        let source = Source::open(path, &self.ours)?;
+        let source = match Source::open(path, &self.ours) {
+            Err(Nothing::Unknown) => return self.folder(path, side),
+            source => source?,
+        };
         let is_shown = match source.place {
             Place::Ours => true,
             Place::Here => large || source.size <= LARGE,
@@ -350,6 +374,22 @@ impl Shared {
             report(&format!("a small picture is not kept: {why}"));
         }
         Ok(smaller(pixels, side))
+    }
+
+    /// What the folder at `path` shows of the pictures in it, in a strip
+    /// `side` wide. Only one on the drive that pictures are kept on shows
+    /// any: of another one they would be made anew each time.
+    fn folder(&self, path: &str, side: u32) -> Result<Pixels, Nothing> {
+        let real = System.real(path).map_err(|_| Nothing::Unread)?;
+        if !self.ours.has(&real) {
+            return Err(Nothing::NotHere);
+        }
+        let names = pictures_in(Path::new(&real)).map_err(|_| Nothing::Unknown)?;
+        let picture = |name: String| self.picture(&join(&real, &name), side, false).ok();
+        // One that is damaged makes way for the next, but not for ever.
+        let tried = names.into_iter().take(2 * PRINTS);
+        let prints: Vec<_> = tried.filter_map(picture).take(PRINTS).collect();
+        if prints.is_empty() { Err(Nothing::Unknown) } else { Ok(fan(&prints, side)) }
     }
 
     /// Has a worker make the picture of `source`, and remembers of which

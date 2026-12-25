@@ -24,7 +24,8 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act, two_stops,
+    Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+    two_stops,
 };
 use super::super::toggle::{BOX, GAP, paint_box};
 use crate::access::{self, Action, Role, State};
@@ -229,13 +230,23 @@ impl GroupWidget {
 
     fn lay_out_strip(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
+        let at_most =
+            |width| Constraints { min: Size::new(0.0, height), max: Size::new(width, height) };
+        let mut sizes: Vec<Size> =
+            (0..cx.len()).map(|index| cx.measure(index, at_most(f64::INFINITY))).collect();
+        // Neighbors share the line between them.
+        let shared = cx.len().saturating_sub(1) as f64;
+        let wanted: f64 = sizes.iter().map(|size| size.width).sum();
+        if wanted - shared > room.max.width {
+            // Each gives up the same part of its width, and cuts its words.
+            let part = (room.max.width + shared).max(0.0) / wanted;
+            for (index, size) in sizes.iter_mut().enumerate() {
+                *size = cx.measure(index, at_most(size.width * part));
+            }
+        }
         let mut across = 0.0_f64;
-        for index in 0..cx.len() {
-            let wanted =
-                Constraints { min: Size::new(0.0, height), max: Size::new(f64::INFINITY, height) };
-            let size = cx.measure(index, wanted);
+        for (index, size) in sizes.into_iter().enumerate() {
             cx.place(index, Point::new(across, 0.0), size);
-            // Neighbors share the line between them.
             across += size.width - 1.0;
         }
         room.fit(Size::new(if cx.len() == 0 { 0.0 } else { across + 1.0 }, height))
@@ -399,10 +410,7 @@ impl ItemWidget {
         let size = laid.size();
         let x = bounds.left() + (bounds.width() - size.width) / 2.0;
         let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
-        // The pressed face of high contrast is yellow, which takes black text.
-        let ink =
-            if cx.high_contrast() && face == Face::Pressed { Token::OnAccent } else { Token::Text };
-        laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+        laid.paint(painter, Point::new(x, top), face_ink(cx, face, true), Antialias::Gray);
     }
 
     fn paint_boxed(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {

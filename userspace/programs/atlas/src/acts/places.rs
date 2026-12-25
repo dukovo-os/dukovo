@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use file_kit::names::{self, Name};
 use file_kit::paste::path_of;
 use file_kit::places::Where;
+use file_kit::search::Search;
 use file_kit::settings::Change;
 use file_work::names::stem_and_ending;
 use file_work::plan::{Act, Item as Planned};
@@ -100,6 +101,14 @@ impl Atlas {
         self.on_pane(id, |pane, _| pane.show_by_size(cx));
     }
 
+    /// Looks for the largest files in the folder that is open, and below.
+    pub(super) fn largest_files(&mut self, cx: &mut Cx<Atlas>) {
+        if let Some(folder) = self.used().path() {
+            let (id, search) = (self.used().id(), Search::for_largest(folder));
+            self.look_for(id, search, cx);
+        }
+    }
+
     pub(crate) fn properties(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         let of = match about {
             About::Drive(device) => Some(Of::Drive(device.clone())),
@@ -153,9 +162,11 @@ impl Atlas {
 
     /// Asks whether all that is in the Trash is to go for good.
     pub(super) fn ask_to_empty(&mut self, _cx: &mut Cx<Atlas>) {
-        // The list on the screen has counted the folders in it.
+        // The list on the screen has counted the folders in it, but has not
+        // all of the Trash while something is typed that its rows are to fit.
         let pane = self.used();
-        let rows = pane.rows().filter(|_| *pane.place() == Where::Trash);
+        let has_all = *pane.place() == Where::Trash && pane.sifted().is_empty();
+        let rows = pane.rows().filter(|_| has_all);
         let there = rows.or(self.sidebar.trash()).map(InTrash::of);
         self.question = Some(Question::Empty { drive: None, there });
     }

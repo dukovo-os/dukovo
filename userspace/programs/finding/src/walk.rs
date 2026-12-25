@@ -16,7 +16,7 @@ use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use file_work::{join, lines};
+use file_work::{join, lines, snapshots};
 
 use crate::ask::{Answer, Done, Find, Inside as ReadsInside, Row};
 use crate::class::Class;
@@ -34,8 +34,8 @@ const TOGETHER: usize = 2_000;
 const NEAR_MOST: usize = 100;
 
 /// What stands at the top and holds no files of anybody: the kernel's
-/// folders, and the copies of all that is there already.
-const APART: [&str; 4] = ["/devices", "/kernel", "/processes", "/snapshots"];
+/// folders.
+const KERNELS: [&str; 3] = ["/devices", "/kernel", "/processes"];
 
 /// Where other computers and phones are. One that is there and does not
 /// answer keeps everybody waiting who asks for a file of it, so a walk goes
@@ -246,7 +246,9 @@ impl Walk<'_> {
                 if entry.class == Class::Folder
                     && !entry.is_link()
                     && (self.enters_hidden || !entry.is_hidden())
-                    && !APART.contains(&below.as_str())
+                    && !KERNELS.contains(&below.as_str())
+                    // These have copies of all that is there already.
+                    && !snapshots::holds(&below)
                     && !FAR.contains(&below.as_str())
                     && !self.without.contains(&below)
                 {
@@ -258,7 +260,8 @@ impl Walk<'_> {
     }
 
     /// Looks at `entries` of the folder at `path`: at their names, and then
-    /// inside those files that are not found by them.
+    /// inside those files that are not found by them. One that is found by
+    /// its name is looked into only for words that must not be there.
     fn look_at(&mut self, path: &str, mut entries: Vec<Entry>) -> ControlFlow<()> {
         entries.retain(|entry| self.finds_hidden || !entry.is_hidden());
         self.names.clear();
@@ -272,7 +275,10 @@ impl Walk<'_> {
         let mut rest = Vec::new();
         for (number, entry) in entries.iter().enumerate().filter(|(at, _)| !is_left_out(*at)) {
             match self.typed.why(&self.names, &held, number) {
-                Some(why) => rows.extend(self.row(path, entry, why)),
+                Some(why) => {
+                    let row = self.row(path, entry, why);
+                    rows.extend(row.filter(|row| !self.has_unwanted(row, entry)));
+                }
                 None => rest.push(number),
             }
         }
@@ -310,14 +316,29 @@ impl Walk<'_> {
     /// inside it.
     fn look_inside(&mut self, folder: &str, entry: &Entry, missing: u16) -> Option<Row> {
         let row = self.row(folder, entry, Why::Inside)?;
+        let text = self.text(&row, entry)?;
+        let held = self.wanted.held(&text)?;
+        (held & missing == missing).then_some(row)
+    }
+
+    /// Whether a word is inside `entry` that must not be there, as far as
+    /// files are looked into at all.
+    fn has_unwanted(&mut self, row: &Row, entry: &Entry) -> bool {
+        if self.wanted.unwanted.is_empty() {
+            return false;
+        }
+        let text = self.text(row, entry);
+        text.is_some_and(|text| self.wanted.held(&text).is_none())
+    }
+
+    /// The text inside `entry`, whose row this is.
+    fn text(&mut self, row: &Row, entry: &Entry) -> Option<String> {
         // Reading what is no file, as a pipe, could wait forever.
         let is_file = entry.entry.file_type().is_ok_and(|kind| kind.is_file());
         if !is_file || !may_have_words(row.class, row.size) {
             return None;
         }
-        let text = self.inside.as_mut()?.text(Path::new(&row.path), &entry.name)?;
-        let held = self.wanted.held(&text)?;
-        (held & missing == missing).then_some(row)
+        self.inside.as_mut()?.text(Path::new(&row.path), &entry.name)
     }
 }
 

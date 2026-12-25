@@ -90,6 +90,8 @@ pub struct Around<'a> {
     pub preview: bool,
     /// Whether the row of recent files shows above the home folder.
     pub recent_row: bool,
+    /// Whether the folder shows what uses the space in it.
+    pub by_size: bool,
     /// Whether the tab the menu is of is pinned.
     pub pinned: bool,
     /// Whether that tab is the only one.
@@ -131,6 +133,7 @@ impl<'a> Around<'a> {
             details: true,
             preview: false,
             recent_row: false,
+            by_size: false,
             pinned: false,
             alone: false,
             closed_tabs: false,

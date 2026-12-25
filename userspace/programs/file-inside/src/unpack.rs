@@ -66,6 +66,8 @@ pub enum What {
     Link(String),
     /// Another name of an earlier thing, which had this path.
     Same(String),
+    /// A file of its own that has what the earlier one with this path has.
+    Copy(String),
     /// A device, a pipe or a socket.
     Special,
 }
@@ -98,8 +100,8 @@ pub enum Out {
     Thing(Thing),
     /// More of the file that came last.
     Bytes {
-        /// This many of its bytes follow the line, [`PIECE_MAX`] at the
-        /// most.
+        /// This many of its bytes follow the line, one at the least and
+        /// [`PIECE_MAX`] at the most.
         count: usize,
         /// How many bytes of the archive were read by now.
         taken: u64,
@@ -217,10 +219,13 @@ impl Unpacking {
     /// Takes a line; none when it only says that bytes come.
     fn said(&mut self, out: Out) -> io::Result<Option<Piece<'static>>> {
         let fits = match &out {
-            Out::Bytes { count, .. } => self.is_in_file && *count <= PIECE_MAX,
+            // None at all, said again and again, would never let go of
+            // whoever hears it.
+            Out::Bytes { count, .. } => self.is_in_file && (1..=PIECE_MAX).contains(count),
             Out::End(_) => self.is_in_file,
             // Any name goes on: an archive is not refused for one that no
-            // file can have. Whoever makes the files leaves that one out.
+            // file can have. Whoever makes the files gives that one another,
+            // or leaves it out.
             Out::Thing(_) | Out::Holds(_) | Out::Over(_) => !self.is_in_file,
         };
         if !fits {
@@ -345,6 +350,7 @@ mod tests {
             vec![(file("a"), 0), (file("b"), 0)],
             vec![(file("a"), 0), (Out::Over(None), 0)],
             vec![(file("a"), 0), (Out::Bytes { count: PIECE_MAX + 1, taken: 0 }, 0)],
+            vec![(file("a"), 0), (Out::Bytes { count: 0, taken: 0 }, 0)],
             vec![(file("a"), 1), (Out::End(None), 0)],
         ] {
             assert_eq!(hear(said.clone()), Err(ErrorKind::InvalidData), "{said:?}");

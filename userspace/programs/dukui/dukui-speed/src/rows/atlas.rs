@@ -272,6 +272,10 @@ fn sort(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> 
         std::thread::sleep(READ);
         open(stage)
     };
+    // A click that sorts nothing costs little, and would pass for a fast one.
+    act(stage)?;
+    stage.find(window, "row", &files::newest(count))?;
+    back(stage)?;
     if way != Way::Timed {
         return steps(stage, way, report, READ, in_turn(act, back));
     }
@@ -449,10 +453,7 @@ mod tests {
             let role = if view == "ctrl+2" { Role::GridCell } else { Role::Row };
             app.expect(role, &name);
         }
-        let changed = |number: &u32| {
-            home.join(FOLDER).join(files::name(*number)).metadata().unwrap().modified().unwrap()
-        };
-        let newest = files::name((1..=1_000).max_by_key(changed).unwrap());
+        let newest = files::newest(1_000);
         let before = counts().nodes;
         app.click(Role::ColumnHeader, "Changed");
         wait_for(&mut app, "the newest first", |app| {

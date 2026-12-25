@@ -163,6 +163,9 @@ impl Runtime {
 
     /// How long until the next notification's time, for the loop's sleep.
     pub(crate) fn notification_due_in(&mut self) -> Option<Duration> {
+        if self.is_still() {
+            return None;
+        }
         let now = (self.clock)();
         self.notifications
             .kept

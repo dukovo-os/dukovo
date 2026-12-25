@@ -88,18 +88,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use launchers::own;
+use launchers::trusted::{DESKTOP_STATE, WINDOWS_STATE};
 
 use super::run::{Given, SHARED, VOLUMES};
-
-/// Where desktopd keeps what it remembers, below a home: the lines that the
-/// Run box offers, and what ran when the person signed out.
-const DESKTOP_STATE: &str = ".local/state/desktopd";
-
-/// Where windowd keeps what its next start goes by, below a home: the note of
-/// the screens that a trial puts back, and the note of a desktop that did not
-/// come up. The first is written beside itself and renamed, so the folder is
-/// the place and not the file.
-const WINDOWS_STATE: &str = ".local/state/windowd";
 
 /// What a place is, which says how it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +103,8 @@ enum Kind {
     Linked,
 }
 
-/// What the desktop runs or goes by, below a home.
+/// What the desktop runs or goes by, below a home: all of
+/// [`launchers::trusted`].
 const PLACES: [(&str, Kind); 5] = [
     (settings_file::desktop::PERSONAL, Kind::Settings),
     (settings_file::windows::PERSONAL, Kind::Settings),

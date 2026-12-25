@@ -43,12 +43,22 @@ struct Files {
 
 /// A desktop with `settings`, whose docd answers as `script` says.
 fn shown(settings: &str, script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static) -> Files {
+    let files = ["old.txt", "Notes.txt", "holiday.jpg"].map(|name| (name, name));
+    shown_with(settings, &files, script)
+}
+
+/// The same with these files, each a name and what is in it.
+fn shown_with(
+    settings: &str,
+    own: &[(&str, &str)],
+    script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'static,
+) -> Files {
     let mut docd = None;
     let mut stage = Stage::made(settings, |home| {
         crate::first_time::shown(home).unwrap();
         fs::create_dir_all(home.join("desktop/Letters")).unwrap();
-        for name in ["old.txt", "Notes.txt", "holiday.jpg"] {
-            fs::write(home.join("desktop").join(name), name).unwrap();
+        for (name, text) in own {
+            fs::write(home.join("desktop").join(name), text).unwrap();
         }
         let sandisk = drives(&[("SANDISK", Kind::Usb)]);
         fs::write(home.join("drives.json"), sandisk).unwrap();
@@ -57,7 +67,7 @@ fn shown(settings: &str, script: impl FnMut(&Ask) -> Vec<Answer> + Send + 'stati
     stage.app.settle();
     stage.app.window(DESKTOP);
     let mut files = Files { stage, docd: docd.unwrap() };
-    files.shows("Notes.txt");
+    files.shows(own[own.len() - 1].0);
     files
 }
 
@@ -138,6 +148,16 @@ fn the_desktop_with_files_is_as_drawn() {
         let variant = Variants::one(scheme, text_size, direction);
         files.stage.app.snapshot_in("desktop-files", variant);
     }
+}
+
+#[test]
+fn a_photo_on_the_desktop_is_its_own_icon() {
+    let photos = [("coast.jpg", "1200 800"), ("tower.jpg", "600 900"), ("broken.jpg", "none")];
+    let mut files = shown_with(FILES, &photos, does_it);
+    // The folder that is there is asked for too.
+    let all = photos.len() + 1;
+    files.until("no photo has a picture", |files| files.stage.pictured() == all);
+    files.stage.app.snapshot("desktop-photos");
 }
 
 #[test]
@@ -426,6 +446,26 @@ fn what_does_not_fit_is_behind_one_icon_that_says_how_many() {
         more == Some(Ok(204 - (names.len() - 1)))
     });
     assert!(last > 0);
+}
+
+#[test]
+fn many_folders_wait_for_atlas_s_question_and_none_is_left_out() {
+    let mut files = shown(FILES, does_it);
+    for number in 0..20 {
+        fs::create_dir(files.path(&format!("desktop/folder-{number:02}"))).unwrap();
+    }
+    files.shows("folder-19");
+    files.stage.asked();
+    files.click("Letters");
+    files.stage.app.press("Ctrl+A");
+    files.stage.app.press("Enter");
+    files.stage.app.settle();
+    // There is no Atlas where the tests run.
+    files.stage.app.window(DESKTOP + 1);
+    files.stage.app.find_containing(Role::Label, "Atlas could not be started");
+    let asked = files.stage.asked();
+    let opens = |asked: &ShellRequest| matches!(asked, ShellRequest::Launch { .. });
+    assert!(!asked.iter().any(opens), "{asked:?}");
 }
 
 /// The desktop's files, where "Notes" and the terminal open text.

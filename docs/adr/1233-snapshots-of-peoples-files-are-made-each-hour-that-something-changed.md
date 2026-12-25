@@ -51,7 +51,9 @@ The service wakes each hour already, to see whether the day has its snapshot.
   order (ADR 0516).
 
 - **Who may read a snapshot does not change** (ADR 0461): a file is readable
-  in one to those who could read it when it was made, and apps see none.
+  in one to those who could read it when it was made, and apps see none. A
+  version that is put back in the place of the present file has the rights of
+  that file, so one that was made private since stays private.
 
 ## Consequences
 

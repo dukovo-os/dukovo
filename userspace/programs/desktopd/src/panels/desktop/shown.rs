@@ -19,6 +19,7 @@ use file_kit::list::{Folder, Item};
 use file_kit::marks;
 use file_kit::names::Name;
 use file_kit::naming;
+use file_kit::pictures;
 use file_kit::places::{Place, computer, trash};
 use file_work::names::{Names, stem_and_ending};
 use settings_file::desktop::{At, ICON_NAME_MOST};
@@ -177,7 +178,9 @@ impl Desktop {
                 let served =
                     folder.is_some_and(|folder| files.household().serves(|| item.path(folder)));
                 let marks = marks::of(item, served).zip(corners);
-                marks.fold(set(kinds::icon(item)), |picture, (its, at)| {
+                let own = files.picture(&item.path(&files.folder()));
+                let own = pictures::icon_of(item, set(kinds::icon(item)), own, side);
+                marks.fold(own, |picture, (its, at)| {
                     let its = icon::icon(its.icon(), its.words()).width(mark).height(mark);
                     picture.overlay(its, at)
                 })

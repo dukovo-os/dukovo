@@ -20,7 +20,8 @@ use file_work::ask::{self, Answered, Asked, Hello, VERSION};
 use file_work::said::Group;
 use file_work::wire::{Reader, send};
 
-use super::{Answer, Handed, Offered, Refused, Service, apps, line};
+use super::link::line;
+use super::{Answer, Handed, Offered, Refused, Service, apps};
 use crate::file::tests::Folder;
 
 /// A stand-in, which ends with this.

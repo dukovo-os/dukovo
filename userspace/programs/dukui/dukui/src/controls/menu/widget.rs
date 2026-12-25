@@ -40,11 +40,10 @@ use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
-use crate::controls::look::{
-    Shown, Touch, drawn, first_shortcut, from_start, in_the_middle, paint_icon, spoken, underline,
-};
-use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
+use crate::keymap::{self, Shortcut};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
@@ -120,6 +119,12 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             tile: spec.is_tile(),
         })
         .collect();
+    // What a person most often wants is the first line, as opening a file is,
+    // and a row of icons over it is one step up.
+    let begins = slots
+        .first()
+        .filter(|first| first.tile)
+        .and_then(|_| slots.iter().position(|slot| slot.selectable && !slot.tile));
     let slots = Rc::new(slots);
     let mut seen = HashMap::new();
     let items: Vec<Element<()>> = specs
@@ -127,16 +132,9 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .zip(labels.iter().zip(keys))
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
-            let keys: Option<Rc<str>> = match spec {
-                Spec::Command { keys: Some(keys), .. } => Some(Rc::clone(keys)),
-                Spec::Command { act, .. } => first_shortcut(&*act.command).map(Rc::from),
-                Spec::Standard { standard, .. } => first_shortcut(standard).map(Rc::from),
-                _ => None,
-            };
             let kind = ItemKind {
                 spec: spec.clone(),
                 label: label.clone(),
-                keys: keys.filter(|keys| spoken(keys).is_some()),
                 access,
                 index,
                 link: Rc::clone(link),
@@ -149,7 +147,10 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
             // A ring around it would lie over its neighbors and the menu's
             // edge.
             Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
-                .modified(|m| m.own_ring = true)
+                .modified(|m| {
+                    m.own_ring = true;
+                    m.initial_focus = begins == Some(index);
+                })
                 .key((name, words, *occurrence))
         })
         .chain(strips(link))
@@ -263,16 +264,17 @@ impl MenuWidget {
         }
     }
 
-    /// Moves the focus along the row of icons that the item with the focus
-    /// is in: from the one that is lit, or else to the end where a row
-    /// begins that way. Answers false for one that is in none.
+    /// Moves the focus along the row of icons that the lit item is in, or
+    /// with none lit to the end where a row at the top begins that way.
+    /// Answers false where there is no such row.
     fn step_along(&self, cx: &mut EventCx<'_>, forward: bool) -> bool {
         let slots = &self.kind.slots;
         let Some(focused) = cx.via_child() else { return false };
         let lit = lit(&self.kind.link, focused, cx);
-        let Some(from) = Some(lit.unwrap_or(focused)).filter(|from| slots[*from].tile) else {
+        let from = lit.unwrap_or(0);
+        if !slots[from].tile {
             return false;
-        };
+        }
         let row = row_of(slots, from);
         let mut on = match (lit, forward) {
             (Some(lit), true) => lit + 1..row.end,
@@ -291,7 +293,7 @@ impl MenuWidget {
 /// The item of the menu of `link` that is lit as a key comes: the one the
 /// pointer moved to since the last key, or else the one with the focus, if
 /// keys were used. A menu that a press opened has the focus on its first
-/// item, and nothing says so.
+/// line, and nothing says so.
 fn lit(link: &Link, focused: usize, cx: &EventCx<'_>) -> Option<usize> {
     link.pointed().map(|(on, _)| on).or(cx.ring_shown.then_some(focused))
 }
@@ -470,8 +472,6 @@ fn lower(letter: char) -> char {
 pub(crate) struct ItemKind {
     spec: Spec,
     label: String,
-    /// The keys at its end, as `#[command(shortcut = ..)]` writes them.
-    keys: Option<Rc<str>>,
     pub(crate) access: Option<AccessKey>,
     /// Where it is among the menu's items.
     index: usize,
@@ -499,24 +499,30 @@ impl ItemKind {
     }
 }
 
+impl ItemKind {
+    /// The command of an item that is an icon alone.
+    pub(crate) fn tile(&self) -> Option<&Act> {
+        match &self.spec {
+            Spec::Command { act, check: Check::Tile, .. } => Some(act),
+            _ => None,
+        }
+    }
+}
+
 impl ElementKind for ItemKind {
     fn name(&self) -> &'static str {
-        "menu_item"
+        if self.spec.is_tile() { "menu_icon" } else { "menu_item" }
     }
 
-    /// The words of an icon that has none beside it, and for any item why it
-    /// cannot be chosen now.
+    /// Why it cannot be chosen now. An icon that has no words beside it says
+    /// them in its tip ([`ItemKind::tile`]).
     fn tooltip(&self) -> Option<crate::Text> {
         let state = match &self.spec {
             Spec::Command { state, .. } | Spec::Standard { state, .. } => state.as_ref(),
             _ => None,
         };
         let refusal = state.filter(|state| !state.is_available()).and_then(CommandState::reason);
-        let words = || match self.keys.as_deref().and_then(drawn) {
-            Some(keys) => format!("{} ({keys})", self.label),
-            None => self.label.clone(),
-        };
-        refusal.cloned().or_else(|| self.spec.is_tile().then(|| crate::Text::from(words())))
+        refusal.cloned()
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -525,6 +531,7 @@ impl ElementKind for ItemKind {
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
             text: None,
+            keys: None,
             hint: None,
             translations: Rc::clone(&cx.env.translations),
             sub: None,
@@ -542,6 +549,9 @@ struct ItemWidget {
     shown: Shown,
     touch: Touch,
     text: Option<Arc<Laid>>,
+    /// The keys that the view gave the item, or the first shortcut of its
+    /// command.
+    keys: Option<Vec<Shortcut>>,
     hint: Option<Arc<Laid>>,
     translations: Rc<Translations>,
     /// The submenu while it is open.
@@ -567,6 +577,12 @@ impl ItemWidget {
             }
             // A standard command nothing answers for is not asked yet.
             _ => Shown { available: true, reason: None },
+        };
+        self.keys = match &self.kind.spec {
+            Spec::Command { keys: Some(keys), .. } => keymap::read(keys),
+            Spec::Command { act, .. } => env.keymap.first(&*act.command),
+            Spec::Standard { standard, .. } => env.keymap.first(standard),
+            _ => None,
         };
         self.translations = Rc::clone(&env.translations);
         self.rtl = env.direction == Direction::RightToLeft;
@@ -681,8 +697,8 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.kind.keys.as_deref().and_then(drawn).map(|keys| {
-            let hint = cx.line(&keys, &TextStyle::caption(), Some(MOST));
+        self.hint = self.keys.as_deref().map(|keys| {
+            let hint = cx.line(&keymap::spelled(keys), &TextStyle::caption(), Some(MOST));
             width += GAP + hint.size().width;
             hint
         });
@@ -722,7 +738,7 @@ impl AnyWidget for ItemWidget {
             painter.stroke(&edge, cx.color_named("item.hover.border"), &StrokeStyle::new(1.0));
         }
         if let Spec::Command { act, check: Check::Tile, .. } = &self.kind.spec {
-            if let Some(icon) = act.command.attributes().icon {
+            if let Some(icon) = act.command.attributes().menu_icon() {
                 let dim = if self.shown.available { 1.0 } else { 0.4 };
                 let place = in_the_middle(bounds, TILE_ICON);
                 painter.opacity(dim, |painter| paint_icon(cx, painter, icon, place));
@@ -774,7 +790,7 @@ impl AnyWidget for ItemWidget {
             // An item that is not a choice shows its command's icon in the
             // place a mark would have.
             Spec::Command { check: Check::None, act, .. } => {
-                if let Some(icon) = act.command.attributes().icon {
+                if let Some(icon) = act.command.attributes().menu_icon() {
                     paint_icon_at(painter, icon);
                 }
             }
@@ -982,8 +998,8 @@ impl AnyWidget for ItemWidget {
             _ => Role::MenuItem,
         });
         node.set_name(crate::Text::from(self.kind.label.clone()));
-        if let Some(keys) = self.kind.keys.as_deref().and_then(spoken) {
-            node.set_shortcut(keys);
+        if let Some(keys) = &self.keys {
+            node.set_shortcut(keymap::spoken(keys));
         }
         if matches!(
             self.kind.spec,

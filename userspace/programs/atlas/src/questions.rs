@@ -376,9 +376,12 @@ impl Question {
             }
             Question::Chosen { count, first, has_trash, .. } => {
                 let large = words::delete_question(*count, first);
-                let below =
-                    if *has_trash { t!("atlas-ask-no-undo") } else { t!("atlas-ask-no-trash") };
-                say("edit-delete", large, Some(below), vec![Reply::Delete])
+                let below = if *has_trash {
+                    words::delete_question_more(*count, first)
+                } else {
+                    t!("atlas-ask-no-trash")
+                };
+                say("dialog-warning", large, Some(below), vec![Reply::Delete])
             }
             Question::Empty { drive, there } => {
                 let large = match drive {

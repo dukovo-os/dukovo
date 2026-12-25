@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
 
+use file_inside::Workers;
+use file_work::inside::Nothing;
 use finding::letters::cut;
 use finding::text::{self, TEXT_MOST, open};
 use finding::walk::Inside;
@@ -47,6 +49,30 @@ impl Reads for Plain {
     }
 }
 
+/// Reads files of every kind that has words: here what is nothing but text,
+/// and each other in a process of its own, file-worker(8), which is thrown
+/// away after it.
+#[derive(Debug, Default)]
+pub struct Every(pub Workers);
+
+impl Reads for Every {
+    fn read(&self, file: &File, name: &str, most: usize) -> Read {
+        match text::plain(file, most) {
+            Ok(None) => {}
+            Ok(Some((text, _))) => return Read::Text(text),
+            Err(_) => return Read::Nothing,
+        }
+        match self.0.words(file, name, most) {
+            Ok(words) => Read::Text(match words.title {
+                Some(title) => format!("{title}\n{}", words.text),
+                None => words.text,
+            }),
+            Err(Nothing::Busy) => Read::Later,
+            Err(_) => Read::Nothing,
+        }
+    }
+}
+
 /// The different words of `text`, folded, with a space between each two:
 /// what the index keeps of it.
 #[must_use]
@@ -79,7 +105,53 @@ impl Inside for ForWalk<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::words;
+    use std::fs::{self, File};
+    use std::io::{Read as _, Write};
+    use std::os::unix::net::UnixStream;
+
+    use file_inside::words::{Said, Words};
+    use file_inside::{Worker, Workers};
+    use file_work::inside::{Answer, Nothing};
+    use file_work::lines;
+
+    use super::{Every, Read, Reads, words};
+
+    /// Workers that answer each question with `said` and `then`.
+    fn say(said: Said, then: &'static str) -> Every {
+        Every(Workers::with(Box::new(move || {
+            let (here, mut there) = UnixStream::pair()?;
+            let said = said.clone();
+            std::thread::spawn(move || {
+                let _ = there.read(&mut [0; 1024]);
+                let _ = lines::write(&mut there, &said);
+                let _ = there.write_all(then.as_bytes());
+                let _ = there.read(&mut [0]);
+            });
+            Ok(Worker::played(here))
+        })))
+    }
+
+    #[test]
+    fn a_worker_is_asked_for_all_that_is_not_plain_text() {
+        let path = std::env::temp_dir().join(format!("findd-inside-{}", std::process::id()));
+        let read = |every: &Every, bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            every.read(&File::open(&path).unwrap(), "a.odt", 1 << 10)
+        };
+        let title = Some("Wages".to_owned());
+        let every = say(Said::Words(Words { bytes: 3, title, more: false }), "tax");
+        assert_eq!(read(&every, b"PK\0"), Read::Text("Wages\ntax".into()));
+        assert_eq!(read(&every, b"only text"), Read::Text("only text".into()));
+        for (nothing, came) in [
+            (Nothing::Busy, Read::Later),
+            (Nothing::Locked, Read::Nothing),
+            (Nothing::Unknown, Read::Nothing),
+        ] {
+            let every = say(Said::Inside(Answer::Nothing(nothing)), "");
+            assert_eq!(read(&every, b"PK\0"), came);
+        }
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn each_word_is_kept_once() {

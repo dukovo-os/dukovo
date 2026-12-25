@@ -5,10 +5,11 @@ use super::*;
 use crate::cli;
 use crate::commands::COMMANDS;
 use crate::home::Home;
+use crate::machine::Stop;
 use crate::outside::Scratch;
 use crate::say::{Form, Say, hold};
 
-fn env(folder: &Scratch) -> Env {
+pub(super) fn env(folder: &Scratch) -> Env {
     Env {
         say: Say::uncolored(Form::Lines),
         home: Home::in_folder(&folder.0),
@@ -43,7 +44,12 @@ impl Machine for Answers {
         Ok(0)
     }
 
-    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+    fn run(
+        &self,
+        words: &[String],
+        hear: &mut dyn FnMut(Stream, &[u8]),
+        _: &mut Stop,
+    ) -> Result<i32> {
         self.asked.lock().unwrap().push(words.to_vec());
         hear(Stream::Out, self.out.as_bytes());
         Ok(self.code)
@@ -119,10 +125,15 @@ fn the_script_runs_the_app_then_each_program_and_ends_the_app() {
     let script = script("org.example.notes", &programs, &names(), &words);
     let lines: Vec<&str> = script.lines().collect();
     assert_eq!(
-        lines[1],
-        "bundle develop .cache/dukovo/org.example.notes \
-         >.cache/dukovo/org.example.notes-test/develop.log 2>&1 &"
+        lines[..2],
+        [
+            "bundle develop .cache/dukovo/org.example.notes \
+             >.cache/dukovo/org.example.notes-test/develop.log 2>&1 &",
+            "app=$!"
+        ]
     );
+    // A process that is started under a trap can miss a TERM.
+    assert!(lines[2].starts_with("trap 'kill $app $tests "), "{script}");
     assert!(script.contains("DUKOVO_TEST_APP=org.example.notes.dev"), "{script}");
     assert!(
         lines[5].ends_with(
@@ -213,7 +224,7 @@ fn the_summary_says_what_ran_how_long_and_the_slowest() {
     assert_eq!(said[0], "failed   1 of 3 tests: broken in 3.0 s, 2 skipped");
 }
 
-fn given(line: &str) -> Given {
+pub(super) fn given(line: &str) -> Given {
     let line: Vec<String> = line.split_whitespace().map(String::from).collect();
     cli::read(COMMANDS, &line).unwrap().1
 }

@@ -14,6 +14,11 @@ use file_kit::kinds::{self, Kind};
 use file_kit::list::What;
 use file_work::inside::{self, Name};
 
+/// In how many folders something shows, and how many rows there are at the
+/// most: names of any length can be all folders.
+const DEPTH_MOST: usize = 64;
+const ROWS_MOST: usize = 4 * inside::NAMES_MAX;
+
 /// A row of what an archive holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shelf {
@@ -35,8 +40,9 @@ pub struct Shelf {
 #[must_use]
 pub fn shelves(names: &[Name]) -> Vec<Shelf> {
     let mut top = Place::default();
+    let mut left = ROWS_MOST;
     for name in names {
-        top.put(name);
+        top.put(name, &mut left);
     }
     let mut rows = Vec::with_capacity(names.len());
     top.lay(0, &Language::of_person(), &mut rows);
@@ -54,11 +60,19 @@ struct Place {
 }
 
 impl Place {
-    /// Puts `name` where its path says, and makes the folders on the way.
-    fn put(&mut self, name: &Name) {
+    /// Puts `name` where its path says, and makes the folders on the way,
+    /// as many places as are `left` and as deep as shows.
+    fn put(&mut self, name: &Name, left: &mut usize) {
         let mut at = self;
-        for part in name.path.split('/').filter(|part| !matches!(*part, "" | ".")) {
+        let parts = name.path.split('/').filter(|part| !matches!(*part, "" | "."));
+        for (depth, part) in parts.enumerate() {
             at.is_folder = true;
+            if !at.holds.contains_key(part) {
+                if depth == DEPTH_MOST || *left == 0 {
+                    return;
+                }
+                *left -= 1;
+            }
             at = at.holds.entry(part.to_owned()).or_default();
         }
         at.is_folder |= name.kind == inside::Kind::Folder;
@@ -135,6 +149,15 @@ mod tests {
             "read me.txt 1",
         ];
         assert_eq!(rows(&names), expected);
+    }
+
+    #[test]
+    fn names_that_are_all_folders_are_cut_off() {
+        let deep = |top: usize| name(&format!("{top}{}", "/f".repeat(30_000)), Some(1));
+        let rows = shelves(&[deep(0)]);
+        assert_eq!((rows.len(), rows[63].depth), (64, 63));
+        let names: Vec<Name> = (0..1000).map(deep).collect();
+        assert_eq!(shelves(&names).len(), super::ROWS_MOST);
     }
 
     #[test]

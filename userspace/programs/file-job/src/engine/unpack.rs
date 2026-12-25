@@ -31,7 +31,7 @@ use super::copy::{Taken, To};
 use super::handed::most;
 use super::make::nothing;
 use super::{At, DEPTH_MAX, Done, Halt, Job, Place};
-use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom};
+use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom, Marks};
 use crate::talk::Talk;
 use crate::why::{because, is_unsupported};
 
@@ -48,8 +48,12 @@ const HOLDS: u64 = if cfg!(test) { 64 } else { 64 << 20 };
 const GRAIN: usize = if cfg!(test) { 4 } else { 64 << 10 };
 /// How many numbers a name is tried with that another thing has already.
 const TRIES: usize = 100;
-/// How many folders have their rights and times set at the end.
-const DRESSED_MOST: usize = 1_000_000;
+/// How long a path in an archive may be. No program could open what has a
+/// longer one, and each thing's is held in memory.
+const PATH_MOST: usize = 4096;
+/// How many bytes of paths are held for the folders whose rights and times
+/// are set at the end. Those beyond keep the ones they were made with.
+const DRESSED_MOST: usize = 64 << 20;
 
 /// What came of an archive.
 enum Came {
@@ -74,11 +78,15 @@ struct Goal<F: Files> {
     /// The paths in the archive that files and links were made for, as
     /// numbers.
     made: HashSet<u64>,
-    /// Those of them that have another name here, since one that is the
-    /// same to the drive was there first.
-    renamed: HashMap<String, String>,
-    /// The folders the archive had something to say of.
-    folders: Vec<(String, Option<u32>, Option<i64>)>,
+    /// The names of those of them that have another one here, since one that
+    /// is the same to the drive was there first.
+    renamed: HashMap<u64, String>,
+    /// The rights and times of the folders the archive had something to say
+    /// of, as it said last, and how many bytes their paths are.
+    folders: HashMap<String, (Option<u32>, Option<i64>)>,
+    folders_held: usize,
+    /// Where the archive came from: so did what is in it.
+    marks: Marks,
     /// Whether a link leads to something beside itself or a folder it is in
     /// at the top: then all has to stay in one folder.
     leads_up: bool,
@@ -94,6 +102,17 @@ impl<F: Files> Goal<F> {
     /// The permissions of what the archive gives `mode`.
     fn mode(&self, mode: Option<u32>) -> Option<u32> {
         if self.is_shared { mode.map(most) } else { mode }
+    }
+
+    /// Takes the rights and times that the folder with this `path` in the
+    /// archive is to have in the end.
+    fn note_folder(&mut self, path: String, is: (Option<u32>, Option<i64>)) {
+        if let Some(was) = self.folders.get_mut(&path) {
+            *was = is;
+        } else if is != (None, None) && self.folders_held + path.len() <= DRESSED_MOST {
+            self.folders_held += path.len();
+            self.folders.insert(path, is);
+        }
     }
 }
 
@@ -126,6 +145,19 @@ fn leads(target: &str, depth: usize) -> Option<usize> {
     let parts = || target.split('/').filter(|part| !matches!(*part, "" | "."));
     let up = parts().take_while(|part| *part == "..").count();
     (up <= depth && !parts().skip(up).any(|part| part == "..")).then_some(up)
+}
+
+/// The `path` in what is at `top`. Without one it is that itself.
+fn below(top: &str, path: &str) -> String {
+    match path.trim_matches('/') {
+        "" => top.to_owned(),
+        path => file_work::join(top, path),
+    }
+}
+
+/// The first part of `path` that is shown for one that is left out.
+fn shortened(path: &str) -> &str {
+    &path[..path.floor_char_boundary(PATH_MOST)]
 }
 
 fn trouble(why: Failed) -> Why {
@@ -254,10 +286,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     ) -> Done<Came> {
         let (archive, path) = (from.path_of(name), into.path_of(&to.name));
         let Some((top, _)) = self.enter(into, part, None)? else { return Ok(Came::Out) };
-        let worker = self.tried(&archive, Some(&path), |files| {
-            files.unpack(&files.open(&from.folder, name)?, name, how.clone())
+        let begun = self.tried(&archive, Some(&path), |files| {
+            let file = files.open(&from.folder, name)?;
+            Ok((files.marks(&file)?, files.unpack(&file, name, how.clone())?))
         })?;
-        let Some(mut worker) = worker else { return Ok(Came::Out) };
+        let Some((marks, mut worker)) = begun else { return Ok(Came::Out) };
         let left = self.open.left.len();
         let size = facts.seen.size;
         let mut goal = Goal {
@@ -267,7 +300,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             chain: Vec::new(),
             made: HashSet::new(),
             renamed: HashMap::new(),
-            folders: Vec::new(),
+            folders: HashMap::new(),
+            folders_held: 0,
+            marks,
             leads_up: false,
             things: (0, THINGS_MOST),
             bytes: (0, size.saturating_mul(SWELLS).max(SWELLS_LEAST)),
@@ -371,9 +406,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     /// Makes `thing`. A file is given back open: its bytes follow.
     fn make_thing(&mut self, goal: &mut Goal<F>, thing: &Thing) -> Done<Option<Open<F>>> {
-        let shown = file_work::join(&goal.path, thing.path.trim_matches('/'));
+        let shown = below(&goal.path, shortened(&thing.path));
         self.pace.at(&shown);
         let outside = Why::Archive(Trouble::Outside);
+        if thing.path.len() > PATH_MOST {
+            self.leave(&shown, None, Why::Name);
+            return Ok(None);
+        }
         let Some(parts) = way(&thing.path) else {
             self.leave(&shown, None, outside);
             return Ok(None);
@@ -389,19 +428,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         };
         let Some(at) = self.way_to(goal, folders, &shown)? else { return Ok(None) };
         let Some(name) = parts.last() else {
-            self.count();
+            match thing.what {
+                What::Folder => self.count(),
+                _ => self.leave(&shown, None, Why::Name),
+            }
             return Ok(None);
         };
-        let new = goal.renamed.get(&path).cloned().unwrap_or_else(|| self.name_for(goal, name));
+        let new = self.new_name(goal, &path, name);
         let replaces = goal.made.contains(&self.hash(&path));
-        let made = match &thing.what {
+        match &thing.what {
             What::Folder => {
-                if goal.folders.len() < DRESSED_MOST && (thing.mode, thing.changed) != (None, None)
-                {
-                    goal.folders.push((path, thing.mode, thing.changed));
-                }
+                goal.note_folder(path, (thing.mode, thing.changed));
                 self.count();
-                return Ok(None);
             }
             What::File => {
                 // The person's umask holds for it. Bits that have it run as
@@ -417,44 +455,57 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let changed = thing.changed;
                 return Ok(Some(Open { at, name, path, file, size: 0, written: 0, changed }));
             }
-            What::Link(target) => {
-                let Some(up) = leads(target, folders.len()) else {
-                    self.leave(&shown, None, outside);
-                    return Ok(None);
-                };
-                goal.leads_up |= up == folders.len();
-                self.tried(&shown, None, |files| {
-                    make_new(files, &at.folder, &new, replaces, |name| {
-                        let made = files.make_link(&at.folder, name, target);
-                        made.map_err(|e| if is_unsupported(&e) { because(Why::NoLinks) } else { e })
-                    })
-                })?
+            What::Link(target) => self.make_link(goal, target, (&at, &path, &new, &shown))?,
+            What::Same(first) | What::Copy(first) => {
+                let is_one = matches!(thing.what, What::Same(_));
+                match way(first).filter(|first| !first.is_empty()) {
+                    Some(first) => {
+                        self.make_same(goal, (&first, is_one), (&at, &path, &new, &shown))?;
+                    }
+                    None => self.leave(&shown, None, outside),
+                }
             }
-            What::Same(first) => {
-                let Some(first) = way(first).filter(|first| !first.is_empty()) else {
-                    self.leave(&shown, None, outside);
-                    return Ok(None);
-                };
-                return self.make_same(goal, &first, (&at, &path, &new, &shown)).map(|()| None);
-            }
-            What::Special => {
-                self.leave(&shown, None, Why::Special);
-                return Ok(None);
-            }
-        };
-        if let Some(((), name)) = made {
-            self.came_out(goal, &path, &new, &name);
-            self.count();
+            What::Special => self.leave(&shown, None, Why::Special),
         }
         Ok(None)
     }
 
-    /// Gives the file or link that `first` leads to the name `new` in `at`
-    /// too, or copies it where the drive has no second names.
+    /// Makes a link to `target` as `new` in `at`, unless it leads out of the
+    /// top from there.
+    fn make_link(
+        &mut self,
+        goal: &mut Goal<F>,
+        target: &str,
+        (at, path, new, shown): (&At<F>, &str, &str, &str),
+    ) -> Done<()> {
+        let depth = path.split('/').count() - 1;
+        let Some(up) = leads(target, depth) else {
+            self.leave(shown, None, Why::Archive(Trouble::Outside));
+            return Ok(());
+        };
+        goal.leads_up |= up == depth;
+        let replaces = goal.made.contains(&self.hash(path));
+        let made = self.tried(shown, None, |files| {
+            make_new(files, &at.folder, new, replaces, |name| {
+                let made = files.make_link(&at.folder, name, target);
+                made.map_err(|e| if is_unsupported(&e) { because(Why::NoLinks) } else { e })
+            })
+        })?;
+        if let Some(((), name)) = made {
+            self.came_out(goal, path, new, &name);
+            self.count();
+        }
+        Ok(())
+    }
+
+    /// Gives the file that `first` leads to the name `new` in `at` too if
+    /// it `is_one` with it, and else, or where the drive has no second names,
+    /// copies it. For a link it makes one with the same target, which may
+    /// lead out from another folder.
     fn make_same(
         &mut self,
         goal: &mut Goal<F>,
-        first: &[&str],
+        (first, is_one): (&[&str], bool),
         (at, path, new, shown): (&At<F>, &str, &str, &str),
     ) -> Done<()> {
         let key = first.join("/");
@@ -468,18 +519,30 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(shown, None, Why::Missing);
             return Ok(());
         }
-        let name = goal.renamed.get(&key).cloned().unwrap_or_else(|| self.name_for(goal, name));
+        let name = self.new_name(goal, &key, name);
         let Some(from) = self.way_to(goal, folders, shown)? else { return Ok(()) };
+        let target =
+            self.tried(shown, None, |files| match files.facts(&from.folder, &name)? {
+                Some(there) if there.kind == Kind::Link => {
+                    files.target(&from.folder, &name).map(Some)
+                }
+                _ => Ok(None),
+            })?;
+        let Some(target) = target else { return Ok(()) };
+        if let Some(target) = target {
+            return self.make_link(goal, &target, (at, path, new, shown));
+        }
         let replaces = goal.made.contains(&self.hash(path));
         // Either it has the name now, or the file to copy and its copy.
         let made = self.tried(shown, None, |files| {
             make_new(files, &at.folder, new, replaces, |new| {
-                let named = files.add_name(&from.folder, &name, &at.folder, new);
-                match named {
-                    Ok(()) => return Ok(None),
-                    Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(e),
-                    // Too many names, or none but one.
-                    Err(_) => {}
+                if is_one {
+                    match files.add_name(&from.folder, &name, &at.folder, new) {
+                        Ok(()) => return Ok(None),
+                        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(e),
+                        // Too many names, or none but one.
+                        Err(_) => {}
+                    }
                 }
                 let old = files.open(&from.folder, &name)?;
                 let facts = files.facts_of(Held::File(&old))?;
@@ -492,7 +555,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.count();
             return Ok(());
         };
-        self.not_kept(vec![NotKept::Names]);
+        if is_one {
+            self.not_kept(vec![NotKept::Names]);
+        }
         let (at, path, changed) = (Arc::clone(at), path.to_owned(), Some(facts.seen.modified.0));
         let mut copy = Open { at, name, path, file, size: 0, written: 0, changed };
         loop {
@@ -522,8 +587,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn came_out(&self, goal: &mut Goal<F>, path: &str, wanted: &str, name: &str) {
         goal.made.insert(self.hash(path));
         if name != wanted {
-            goal.renamed.insert(path.to_owned(), name.to_owned());
+            goal.renamed.insert(self.hash(path), name.to_owned());
         }
+    }
+
+    /// The name here of what is called `name` at the end of the `path` in
+    /// the archive.
+    fn new_name(&mut self, goal: &Goal<F>, path: &str, name: &str) -> String {
+        let renamed = goal.renamed.get(&self.hash(path)).cloned();
+        renamed.unwrap_or_else(|| self.name_for(goal, name))
     }
 
     /// `name` as the drive takes it.
@@ -541,20 +613,24 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let at = Arc::clone(goal.chain.last().map_or(&goal.top, |(_, at)| at));
             let name = self.name_for(goal, part);
             let entered = self.tried(shown, None, |files| {
-                match files.make_folder(&at.folder, &name, 0o777) {
-                    Err(e) if e.raw_os_error() != Some(libc::EEXIST) => return Err(e),
-                    _ => {}
-                }
+                let made = files.make_folder(&at.folder, &name, 0o777);
+                let is_new = made.is_ok();
+                made.or_else(|e| match e.raw_os_error() {
+                    Some(libc::EEXIST) => Ok(()),
+                    _ => Err(e),
+                })?;
                 match files.facts(&at.folder, &name)? {
                     Some(facts) if facts.kind != Kind::Folder => Err(because(Why::Taken)),
                     _ => {
                         let folder = files.enter(&at.folder, &name)?;
                         let facts = files.facts_of(Held::Folder(&folder))?;
-                        Ok((folder, facts))
+                        Ok((folder, facts, is_new))
                     }
                 }
             })?;
-            let Some((folder, facts)) = entered else { return Ok(None) };
+            let Some((folder, facts, is_new)) = entered else { return Ok(None) };
+            // One name can have a hundred folders made that no other tells of.
+            goal.things.0 += u64::from(is_new);
             let path = at.path_of(&name);
             goal.chain.push(((*part).to_owned(), Arc::new(Place::new(folder, path, &facts))));
         }
@@ -596,6 +672,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             if written < size {
                 files.set_size(&file, size)?;
             }
+            if !goal.marks.is_empty() {
+                files.mark(&file, &goal.marks)?;
+            }
             let Some(changed) = changed else { return Ok(()) };
             let facts = files.facts_of(Held::File(&file))?;
             let time = Moment(changed, 0);
@@ -616,8 +695,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// is made in one changes when it was changed.
     fn dress_folders(&mut self, goal: &Goal<F>) -> Done<()> {
         let mut folders: Vec<_> = goal.folders.iter().collect();
-        folders.sort_unstable_by(|one, other| other.0.cmp(&one.0));
-        for (path, mode, changed) in folders {
+        folders.sort_unstable_by(|one, other| other.0.cmp(one.0));
+        for (path, &(mode, changed)) in folders {
             self.listen()?;
             let names: Vec<String> =
                 path.split('/').map(|name| self.name_for(goal, name)).collect();
@@ -631,7 +710,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let facts = files.facts_of(Held::Folder(folder))?;
                 let time = changed.map(|changed| Moment(changed, 0));
                 // The umask holds, and nobody is locked out of their own.
-                let mode = goal.mode(*mode).map_or(0o777, |mode| mode | 0o700);
+                let mode = goal.mode(mode).map_or(0o777, |mode| mode | 0o700);
                 let rights = facts.mode & 0o777 & mode;
                 let mode = rights | facts.mode & 0o2000;
                 let (accessed, modified) =
@@ -668,13 +747,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if is_empty && self.open.left.len() > left {
             return Ok(());
         }
-        if self.drive(into).is_fleeting()
-            && self.tried(&archive, Some(wanted), |files| files.write_out(&into.folder))?.is_none()
-        {
+        // After a power cut its name says that it is whole.
+        if self.tried(&archive, Some(wanted), |files| files.write_out(&into.folder))?.is_none() {
             return Ok(());
         }
-        // A link that comes out by itself would lead elsewhere.
-        let only = only.filter(|(_, kind)| *kind != Kind::Link && !goal.leads_up);
+        // A link that comes out by itself would lead elsewhere. And what is
+        // hidden would not be seen: in a home, one like `.ssh` or `.profile`
+        // says what other programs do.
+        let is_plain = |name: &str| !name.starts_with('.') && !goal.leads_up;
+        let only = only.filter(|(name, kind)| *kind != Kind::Link && is_plain(name));
         let kind = only.as_ref().map_or(Kind::Folder, |(_, kind)| *kind);
         if let Some((name, _)) = &only {
             to.name.clone_from(name);
@@ -692,7 +773,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let base = if only.is_some() { into.path.clone() } else { path.clone() };
         for left in self.open.left.iter_mut().skip(left).filter(|left| left.to.is_none()) {
             if let Some(rest) = left.path.strip_prefix(&**wanted) {
-                left.path = file_work::join(&base, rest.trim_start_matches('/'));
+                left.path = below(&base, rest);
             }
         }
         self.given.insert(self.hash(&path), self.hash(&archive));

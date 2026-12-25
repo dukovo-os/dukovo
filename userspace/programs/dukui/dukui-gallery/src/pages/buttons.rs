@@ -47,13 +47,13 @@ impl Component for Buttons {
             shown(
                 t!("caption-rest"),
                 col![
-                    row![
+                    wrap![
                         button(ButtonsCommand::Press),
                         button(ButtonsCommand::Save).primary(),
                         button(ButtonsCommand::Home).icon_only(),
                         button(ButtonsCommand::Inbox).badge(3),
                     ],
-                    unavailable(row![
+                    unavailable(wrap![
                         button(ButtonsCommand::Locked),
                         unavailable(button(ButtonsCommand::Locked).primary()),
                         button(ButtonsCommand::Locked)
@@ -75,7 +75,7 @@ impl Component for Buttons {
             ),
             beside(
                 t!("caption-menus"),
-                row![
+                wrap![
                     menu_button(
                         t!("buttons-more"),
                         menu![
@@ -89,7 +89,7 @@ impl Component for Buttons {
                         menu![t!("buttons-more"), menu::item(ButtonsCommand::Press)]
                     ),
                 ],
-                row![
+                wrap![
                     menu_button(
                         t!("buttons-more"),
                         menu![t!("buttons-more"), menu::item(ButtonsCommand::Locked)]
@@ -104,7 +104,6 @@ impl Component for Buttons {
             shown(
                 t!("caption-row"),
                 col![button_row![
-                    button(ButtonsCommand::Locked),
                     button(ButtonsCommand::Press),
                     button(ButtonsCommand::Save).primary(),
                 ]]

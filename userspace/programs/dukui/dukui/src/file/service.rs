@@ -17,6 +17,10 @@
 //! files are dragged and copied as the paths they have. The log says why
 //! docd did not do what was asked.
 
+// The connection to docd, which only Dukovo has. The tests on Linux have a
+// stand-in for it.
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "service/elsewhere.rs")]
+mod link;
 #[cfg(test)]
 pub(crate) mod stand_in;
 #[cfg(test)]
@@ -25,18 +29,14 @@ mod tests;
 use std::fmt;
 use std::fs::File;
 use std::io;
-use std::net::Shutdown;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
 use file_work::apps::{self, Answer, Choose, DOCUMENTS, Handed, Offer, Offered, Refused};
-use file_work::ask::{self, Answered, Asked, Hello, VERSION};
-use file_work::wire::{BESIDE_MAX, Reader, send};
-use serde::Serialize;
 
+pub(crate) use self::link::Closer;
+use self::link::{Asking, BESIDE_MAX};
 use super::FileRef;
 use crate::log;
 
@@ -83,7 +83,7 @@ impl Service {
     pub(crate) fn of_the_person() -> Option<Arc<Service>> {
         static FOUND: OnceLock<Option<Arc<Service>>> = OnceLock::new();
         let found = FOUND.get_or_init(|| {
-            let uid = sysapi::process::euid();
+            let uid = link::euid()?;
             let inside = Path::new("/").join(APPS_AT).join("files");
             let confined = inside.exists();
             let socket = if confined { inside } else { allow::socket(uid).into() };
@@ -99,13 +99,10 @@ impl Service {
         Arc::new(Service { socket, documents, confined })
     }
 
-    /// Asks docd for what `ask` says, with the descriptors `beside` it.
-    fn begin(&self, ask: apps::Ask, beside: &[BorrowedFd<'_>]) -> io::Result<Asking> {
-        let link = UnixStream::connect(&self.socket)?;
-        let mut lines = line(&Hello { version: VERSION })?;
-        lines.extend(line(&Asked { id: 0, ask: ask::Ask::App(ask) })?);
-        send(&link, &lines, beside)?;
-        Ok(Asking { link, reader: Reader::default(), greeted: false })
+    /// Asks docd for what `ask` says, with descriptors of the files
+    /// `beside` it.
+    fn begin(&self, ask: apps::Ask, beside: &[&File]) -> io::Result<Asking> {
+        Asking::begin(&self.socket, ask, beside)
     }
 
     /// The files of `ask`, which is answered with files in the app's hands.
@@ -132,7 +129,7 @@ impl Service {
         if own.len() > BESIDE_MAX {
             return Err(NotDone::Refused(Refused::TooMany));
         }
-        let beside: Vec<BorrowedFd<'_>> = own.iter().map(AsFd::as_fd).collect();
+        let beside: Vec<&File> = own.iter().collect();
         let offer = apps::Ask::Offer(Offer { files: offered, change });
         match self.begin(offer, &beside)?.answer()?.0 {
             Answer::Ticket(ticket) => Ok(ticket),
@@ -174,13 +171,6 @@ impl Service {
     }
 }
 
-/// `said` as a line.
-fn line(said: &impl Serialize) -> io::Result<Vec<u8>> {
-    let mut line = Vec::new();
-    file_work::lines::write(&mut line, said)?;
-    Ok(line)
-}
-
 /// `path` in docd's words, which are text.
 fn text(path: &Path) -> io::Result<String> {
     let whole = || io::Error::new(io::ErrorKind::InvalidInput, "a name that is not UTF-8");
@@ -195,47 +185,14 @@ fn unasked(answer: &Answer) -> NotDone {
     }
 }
 
-/// A question that docd was asked, until it answered.
-struct Asking {
-    link: UnixStream,
-    reader: Reader,
-    greeted: bool,
-}
-
 impl Asking {
-    /// What docd answers next, with the descriptors beside it.
-    fn answer(&mut self) -> Result<(Answer, Vec<OwnedFd>), NotDone> {
-        let strange = || io::Error::new(io::ErrorKind::InvalidData, "an unknown answer");
-        loop {
-            while let Some(line) = self.reader.line()? {
-                if !self.greeted {
-                    let hello: Hello = serde_json::from_slice(line).map_err(io::Error::from)?;
-                    if hello.version != VERSION {
-                        return Err(strange().into());
-                    }
-                    self.greeted = true;
-                    continue;
-                }
-                let answered: Answered = serde_json::from_slice(line).map_err(io::Error::from)?;
-                let ask::Answer::App(answer) = answered.answer else {
-                    return Err(strange().into());
-                };
-                let beside = self.reader.beside(answer.beside())?;
-                return Ok((answer, beside));
-            }
-            if !self.reader.receive(&self.link)? {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-        }
-    }
-
     /// The files docd answers with, which may come in several parts.
     fn files(mut self) -> Result<Files, NotDone> {
         let mut files = Files::new();
         loop {
             let (answer, beside) = self.answer()?;
             let Answer::Handed(group) = answer else { return Err(unasked(&answer)) };
-            let mut beside = beside.into_iter().map(File::from);
+            let mut beside = beside.into_iter();
             files.extend(group.rows.into_iter().map(|handed| {
                 let file = if handed.descriptor { beside.next() } else { None };
                 (handed, file)
@@ -256,7 +213,7 @@ pub(crate) struct Choosing {
 impl Choosing {
     /// What closes it when nobody waits for its answer any more.
     pub(crate) fn closer(&self) -> io::Result<Closer> {
-        Ok(Closer(self.asking.link.try_clone()?))
+        self.asking.closer()
     }
 
     /// The files that the person chose, once they did: none if they closed
@@ -265,17 +222,6 @@ impl Choosing {
         let files = self.asking.files()?;
         let given = |(handed, file)| FileRef::given(&self.service, handed, file, true);
         Ok(files.into_iter().map(given).collect())
-    }
-}
-
-/// Closes a chooser as it is dropped, if the chooser is still open.
-#[derive(Debug)]
-pub(crate) struct Closer(UnixStream);
-
-impl Drop for Closer {
-    fn drop(&mut self) {
-        // One that docd ended already is closed.
-        let _ = self.0.shutdown(Shutdown::Both);
     }
 }
 

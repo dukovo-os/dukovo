@@ -6,6 +6,8 @@
 //! a sum comes to. "App details" shows one app in the same way, with what
 //! is known of it.
 
+use file_kit::pictures;
+
 use super::*;
 use crate::look::{link, small_heading};
 use crate::pictures::Own;
@@ -82,6 +84,14 @@ fn picture<C: Commands>(name: &'static str, size: f64) -> Element<C> {
     icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
 }
 
+/// The folder that the app `id` runs from, if its developer runs it from
+/// one: what tells it from the installed app of its name.
+fn folder_of(desk: &Desk, id: &str) -> Option<Text> {
+    let developed = desk.apps().get(id)?.launcher.developed.as_ref()?;
+    let folder = launchers::from_home(&developed.folder, &desk.places().home);
+    (!folder.is_empty()).then(|| Text::data(&folder))
+}
+
 /// The heading over a group, in small capitals.
 fn heading(over: Heading) -> Element<SuperCommand> {
     let words = small_heading(over.capitals()).into_element().accessible_name(over.name());
@@ -111,7 +121,7 @@ impl SuperMenu {
         let desk = self.desk.get();
         let name = |id: &str| desk.apps().get(id).map(|app| Text::data(&app.launcher.name));
         match &hit.target {
-            Target::App(_) => Some(t!("an-app")),
+            Target::App(id) => Some(folder_of(&desk, id).unwrap_or_else(|| t!("an-app"))),
             Target::Task { app, .. } => name(app),
             Target::Window(id) => {
                 let window = desk.windows().iter().find(|window| window.id == *id)?;
@@ -277,18 +287,8 @@ impl SuperMenu {
         let side = if row.best { Side::Tile } else { Side::Bar };
         let inside =
             row![beside(8.0), self.icon_for(hit, side, size), beside(10.0), words, beside(6.0)];
-        let desk = self.desk.get();
-        let menu = match &hit.target {
-            Target::Window(id) => self.menu_of(menus::window(*id)),
-            Target::App(app) | Target::Task { app, .. } => {
-                self.menu_of(menus::app(app, desk.apps(), desk.settings(), desk.rules()))
-            }
-            Target::File(path) => self.file_menu(path),
-            Target::Action(_) | Target::Sum(_) | Target::Setting(_) | Target::AllFiles(_) => {
-                self.menu_of(Vec::new())
-            }
-            Target::Run(line) => self.menu_of(menus::run_line(line)),
-        };
+        let target = hit.target.clone();
+        let menu = move |menu: &SuperMenu| menu.result_menu(&target);
         let element = plate
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
             .height(Length::Fixed(if row.best { BEST } else { RESULT }));
@@ -297,6 +297,23 @@ impl SuperMenu {
             _ => element,
         };
         element.context_menu(menu).id(item).width(Length::Fill)
+    }
+
+    /// The menu of a result that opens `target`.
+    fn result_menu(&self, target: &Target) -> dukui::menu::Menu<SuperCommand> {
+        let desk = self.desk.get();
+        let entries = match target {
+            Target::File(path) => return self.file_menu(path),
+            Target::Window(id) => menus::window(*id),
+            Target::App(app) | Target::Task { app, .. } => {
+                menus::app(app, desk.apps(), desk.settings(), desk.rules())
+            }
+            Target::Run(line) => menus::run_line(line),
+            Target::Action(_) | Target::Sum(_) | Target::Setting(_) | Target::AllFiles(_) => {
+                Vec::new()
+            }
+        };
+        lines::menu(&desk, entries, SuperCommand::Act)
     }
 
     /// `hit`, large: an app with what can be done with it, or its picture
@@ -333,11 +350,13 @@ impl SuperMenu {
         let desk = self.desk.get();
         let Some(app) = desk.apps().get(id) else { return centered([]) };
         let of = &app.launcher;
-        let kind = if of.version.is_empty() {
-            t!("an-app")
-        } else {
-            t!("an-app-of-version", version = Text::data(&of.version))
-        };
+        let kind = folder_of(&desk, id).unwrap_or_else(|| {
+            if of.version.is_empty() {
+                t!("an-app")
+            } else {
+                t!("an-app-of-version", version = Text::data(&of.version))
+            }
+        });
         let summary = text(Text::data(&of.summary)).caption().max_lines(2);
         let icon = super::super::app_icon(&desk, Some(id), Side::Large, Side::Large.points());
         let summary = summary.text_align(dukui::TextAlign::Center).into_element();
@@ -350,7 +369,10 @@ impl SuperMenu {
 
     /// The file `item`, large, with what can be done with it.
     fn large_file(&self, item: &File) -> Element<SuperCommand> {
-        let icon = picture(self.file_icon(item), Side::Large.points());
+        let points = Side::Large.points();
+        let files = self.files.get();
+        let icon = picture(self.file_icon(item), points);
+        let icon = pictures::icon_of(item, icon, files.picture(&item.key), points);
         let facts = self
             .file_facts(item)
             .into_iter()

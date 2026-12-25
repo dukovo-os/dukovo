@@ -21,7 +21,10 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { goal: USUAL_GOAL, show_bar: true }
+        Prefs {
+            goal: USUAL_GOAL,
+            show_bar: true,
+        }
     }
 }
 
@@ -40,7 +43,9 @@ pub struct PrefsWindow {
 
 impl PrefsWindow {
     pub fn new() -> PrefsWindow {
-        PrefsWindow { prefs: Shared::of_app() }
+        PrefsWindow {
+            prefs: Shared::of_app(),
+        }
     }
 }
 

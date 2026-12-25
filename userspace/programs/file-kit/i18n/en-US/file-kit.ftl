@@ -138,6 +138,7 @@ file-kit-line-keep-place = Keep in the sidebar
 file-kit-line-forget = Forget
 file-kit-line-copy-address = Copy address
 file-kit-line-delete = Delete…
+file-kit-line-largest-files = Largest files
 file-kit-line-properties = Properties
 file-kit-line-folder-properties = Properties of this folder
 file-kit-line-edit-menu = Edit this menu…
@@ -737,6 +738,10 @@ file-kit-limit-renamed = { $count ->
 file-kit-delete-question = { $count ->
     [1] Delete { $name } for good?
    *[other] Delete { $count } items for good?
+}
+file-kit-delete-question-more = { $more ->
+    [0] This cannot be undone.
+   *[other] { $name } and { $more } more. This cannot be undone.
 }
 
 ## Phones and cameras

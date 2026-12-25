@@ -261,11 +261,17 @@ impl Pane {
         &mut self.own.chosen
     }
 
+    /// Whether it shows what uses the space in the folder.
+    #[must_use]
+    pub fn is_by_size(&self) -> bool {
+        self.visit == Visit::BySize
+    }
+
     /// How much of all that is in the folder the row `item` takes, from 0 to
     /// 1, while the folder is sorted by size to show that.
     #[must_use]
     pub fn part_of_whole(&self, item: &Item) -> Option<f64> {
-        let rows = self.rows().filter(|_| self.visit == Visit::BySize)?;
+        let rows = self.rows().filter(|_| self.is_by_size())?;
         let all = rows.count().bytes;
         (all > 0).then(|| item.size().unwrap_or(0) as f64 / all as f64)
     }

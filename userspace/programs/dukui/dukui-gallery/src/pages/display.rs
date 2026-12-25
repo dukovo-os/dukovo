@@ -41,7 +41,7 @@ impl Component for Display {
             ),
             shown(
                 t!("caption-avatar"),
-                row![
+                wrap![
                     avatar(&person, None).presence(Presence::Online),
                     avatar_stack([avatar(&person, None), avatar(&person, None)])
                 ]

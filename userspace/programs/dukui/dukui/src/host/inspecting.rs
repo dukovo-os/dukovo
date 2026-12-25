@@ -32,18 +32,22 @@ use reading::tree::Tree;
 use super::opening::MadeWindow;
 use super::surfaces::FIRST;
 use super::windows::or_logged;
-use super::{AppHost, Common, WindowHost, look};
+use super::{AppHost, Beside, Common, News, WindowHost, look};
+use crate::controls::look::same_act;
+use crate::element::Act;
+use crate::file::within::write_for_developer;
 use crate::ids::{Address, InstanceId};
 use crate::inspector::check::Window as Checked;
 use crate::inspector::record::{Recorder, SystemValue};
-use crate::inspector::seen::{Ask, Asks, Key, Look, Panel, Seen, message};
+use crate::inspector::seen::{Ask, Asks, Can, Key, Look, Panel, Seen, message};
+use crate::inspector::steps::key_of;
 use crate::inspector::{self, Around, Cache, Cmd, Inspector, LEVELS, Weight, Weights};
 use crate::network::Network;
 use crate::power::Power;
 use crate::render::Note;
 use crate::window::WindowId as PublicId;
 use crate::window_tree::inspected::Marks;
-use crate::{Origin, Text, gates, system};
+use crate::{FileRef, Origin, Text, gates, system};
 
 /// How long the host waits between two looks at an app that keeps doing
 /// something, and between two looks at what changes by itself, in
@@ -91,6 +95,10 @@ pub(super) struct Inspecting {
     weights: Weights,
     weighed: bool,
     announced: Announced,
+    /// The step whose app the second window shows, or is about to.
+    beside: Option<usize>,
+    /// What went wrong with it, or as a recording was saved.
+    trouble: Option<Text>,
 }
 
 /// What the app's windows had the screen reader say while the inspector
@@ -166,6 +174,13 @@ enum Picked {
     Nothing,
 }
 
+impl Inspected {
+    /// Whether a press in the window is the inspector's.
+    pub(super) fn takes_press(&self) -> bool {
+        self.picking || self.releasing
+    }
+}
+
 impl<P: Platform> Common<P> {
     /// Whether the window whose root is `root` is the inspector's own,
     /// which shows the system as it is.
@@ -175,6 +190,11 @@ impl<P: Platform> Common<P> {
 }
 
 impl<P: Platform> AppHost<P> {
+    /// `beside` shows the app as it was, for the inspector's line of time.
+    pub(crate) fn shows_beside(&mut self, beside: impl Beside + 'static) {
+        self.beside = Some(Box::new(beside));
+    }
+
     /// Opens the inspector on the window `from`, or for one that is open
     /// has it show that window, and picks an element there when `pick`.
     /// Asked for in the inspector's own window, it closes instead.
@@ -205,15 +225,29 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// Has the inspector show the element `serial` of the window `of`: the
+    /// one that is open, or else a new one.
+    pub(super) fn inspect_element(&mut self, of: PublicId, serial: u64) {
+        if self.inspecting.is_none() && !self.open_inspector(of) {
+            return;
+        }
+        let Some(inspecting) = &mut self.inspecting else { return };
+        inspecting.show_element(of, serial);
+        inspecting.asked = true;
+        let own = inspecting.public;
+        self.bring_forward(own, Claim::Person);
+    }
+
     /// Opens the inspector's window. Returns whether it could.
     fn open_inspector(&mut self, of: PublicId) -> bool {
         let asks = Rc::new(Asks::default());
         let made = MadeWindow::of(Inspector::window(Rc::clone(&asks)));
         let before = self.windows.len();
-        or_logged(self.open_made(made, Some(Claim::Person)));
+        or_logged(self.open_made(made, Some(Claim::Person), None));
         let Some(window) = self.windows.get(before) else { return false };
         let root = window.root;
         let public = window.public;
+        or_logged(self.app.platform.set_icon(window.id, "edit-find"));
         let announced = self.announced(root);
         self.inspecting = Some(Inspecting {
             asks,
@@ -232,6 +266,8 @@ impl<P: Platform> AppHost<P> {
             weights: Weights::default(),
             weighed: false,
             announced: Announced { before: announced, ..Announced::default() },
+            beside: None,
+            trouble: None,
         });
         self.app.inspector = Some(root);
         self.app.runtime.start_recording(root);
@@ -274,13 +310,12 @@ impl<P: Platform> AppHost<P> {
             inspecting.asked = true;
             self.carry_out_ask(ask, &mut inspecting);
         }
+        self.hear_of_past(&mut inspecting);
         for window in &mut self.windows {
             let Some(picked) = window.inspected.picked.take() else { continue };
             (inspecting.picking, inspecting.asked) = (false, true);
             if let Picked::Element(serial) = picked {
-                inspecting.show(window.public);
-                inspecting.panel = Panel::Elements;
-                (inspecting.chosen, inspecting.reveal) = (Some(serial), Some(serial));
+                inspecting.show_element(window.public, serial);
             }
         }
         let announced = self.announced(inspecting.root);
@@ -325,7 +360,65 @@ impl<P: Platform> AppHost<P> {
                 self.app.switches.turn(switch, option);
                 self.switches_turned();
             }
+            Ask::Go(step) => {
+                (inspecting.beside, inspecting.trouble) = (step, None);
+                // The inspector's window chooses the step's row as well.
+                inspecting.chosen = step.map(key_of);
+                self.show_beside(step);
+            }
+            Ask::MakeTest(step) => {
+                if let Some(recording) = self.recording()
+                    && let Some(beside) = &mut self.beside
+                {
+                    inspecting.trouble = beside.make_test(&recording.up_to(step), step).err();
+                }
+            }
+            Ask::Save(file, step) => inspecting.trouble = self.save_recording(&file, step).err(),
         }
+    }
+
+    /// Shows the app as it was after the step `step` in the second window,
+    /// or closes that.
+    fn show_beside(&mut self, step: Option<usize>) {
+        let recording = step.and_then(|_| self.recording());
+        let Some(beside) = &mut self.beside else { return };
+        match (step, recording) {
+            (Some(step), Some(recording)) => beside.go(&recording, step),
+            _ => beside.end(),
+        }
+    }
+
+    /// Takes in what came of the second window.
+    fn hear_of_past(&mut self, inspecting: &mut Inspecting) {
+        let Some(beside) = &mut self.beside else { return };
+        for news in beside.news() {
+            inspecting.asked = true;
+            match news {
+                News::Shown { trouble } => inspecting.trouble = trouble,
+                News::Closed => inspecting.back_to_now(),
+                News::Failed(why) => {
+                    inspecting.back_to_now();
+                    inspecting.trouble = Some(why);
+                }
+            }
+        }
+    }
+
+    /// Writes the app's recording into `file`, up to the step `step` or all
+    /// of it.
+    ///
+    /// # Errors
+    ///
+    /// When it could not be written: what to tell the developer.
+    fn save_recording(&mut self, file: &FileRef, step: Option<usize>) -> Result<(), Text> {
+        let failed = |why: String| message("save-failed").arg("why", why);
+        let Some(recording) = self.recording() else { return Err(message("not-recorded")) };
+        let recording = match step {
+            Some(step) => recording.up_to(step),
+            None => recording,
+        };
+        let text = recording.text().map_err(|error| failed(error.to_string()))?;
+        write_for_developer(file, text.as_bytes()).map_err(failed)
     }
 
     /// How many announcements the app's windows have made, but for the
@@ -344,6 +437,8 @@ impl<P: Platform> AppHost<P> {
         self.app.runtime.stop_recording();
         self.app.runtime.sends().listen(false);
         self.app.inspector = None;
+        // The second window is of the inspector's line of time.
+        self.show_beside(None);
         for window in &mut self.windows {
             window.inspected = Inspected::default();
             window.tree.mark(Marks::default());
@@ -458,8 +553,10 @@ impl<P: Platform> AppHost<P> {
                     tree: &tree,
                     text_size: window.tree.env().text_size,
                     reachable: &window.tree.focusable_numbers(),
+                    parts: &window.tree.numbers_of_focusable_parts(),
                     rooms: &window.tree.rooms_for_a_finger(),
                     given: &window.tree.given_names(),
+                    alike: &window.controls_alike(&self.app),
                     rows: &window.tree.row_numbers(),
                     twinless: window.drags_without_twin(&mut self.app),
                 };
@@ -468,7 +565,10 @@ impl<P: Platform> AppHost<P> {
             }
             Panel::Commands => {
                 if let Some(record) = recorder {
-                    (seen.outline, seen.facts) = inspector::commands(record, chosen);
+                    let past = self.app.runtime.kept_past();
+                    let beside = inspecting.beside;
+                    (seen.rows, seen.facts, seen.line) =
+                        inspector::steps(record, past, chosen, beside);
                 }
             }
             Panel::Frames => {
@@ -507,6 +607,12 @@ impl<P: Platform> AppHost<P> {
             picking: inspecting.picking,
             flashing: inspecting.flashing,
             switches: self.app.switches.clone(),
+            recording: self.app.runtime.kept_past().is_some(),
+            beside: Can {
+                go: self.beside.is_some(),
+                make_tests: self.beside.as_ref().is_some_and(|beside| beside.can_make_tests()),
+            },
+            trouble: inspecting.trouble.clone(),
             ..Seen::default()
         }
     }
@@ -539,6 +645,21 @@ impl Inspecting {
     /// Shows the window `of` from now on.
     fn show(&mut self, of: PublicId) {
         if mem::replace(&mut self.of, of) != of {
+            self.chosen = None;
+        }
+    }
+
+    /// Shows the element `serial` of the window `of`.
+    fn show_element(&mut self, of: PublicId, serial: u64) {
+        self.show(of);
+        self.panel = Panel::Elements;
+        (self.chosen, self.reveal) = (Some(serial), Some(serial));
+    }
+
+    /// The second window is no more: neither is its step the chosen one.
+    fn back_to_now(&mut self) {
+        let step = self.beside.take();
+        if self.chosen == step.map(key_of) {
             self.chosen = None;
         }
     }
@@ -578,6 +699,23 @@ impl WindowHost {
             }
             _ => None,
         }
+    }
+
+    /// The numbers of the controls that send one command to one component
+    /// or model, those of each command together: such as Save in a bar and
+    /// at the foot of a page.
+    pub(super) fn controls_alike<P: Platform>(&self, app: &Common<P>) -> Vec<Vec<u32>> {
+        let Some(view) = &self.view else { return Vec::new() };
+        let mut found: Vec<(Act, Address, Vec<u32>)> = Vec::new();
+        for (number, path, act) in self.tree.senders() {
+            let Some(to) = app.runtime.address_of(self.root, view, &path, &act) else { continue };
+            let same = found.iter_mut().find(|(other, at, _)| *at == to && same_act(other, &act));
+            match same {
+                Some((_, _, numbers)) => numbers.push(number),
+                None => found.push((act, to, vec![number])),
+            }
+        }
+        found.into_iter().map(|(_, _, numbers)| numbers).collect()
     }
 
     /// The tree a screen reader has of the window, or of the dialog over

@@ -11,8 +11,7 @@
 //! (`read`), since the program that holds the clipboard may be slow, and
 //! arrive as the command the paste's `make` builds.
 
-use std::io::Read;
-use std::os::fd::OwnedFd;
+use std::io::{self, PipeReader, Read};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -33,6 +32,11 @@ const RECENT: Duration = Duration::from_secs(1);
 
 /// The most bytes a paste reads.
 pub(super) const READ_MOST: u64 = 64 << 20;
+
+/// How long a paste waits for the next bytes of the program that holds the
+/// clipboard. One that is silent for longer is stuck, and the read would keep
+/// a thread of the pasting app for good.
+const WRITES_WITHIN: Duration = Duration::from_secs(20);
 
 /// The IDs of the standard commands that paste.
 const PASTES: [&str; 2] = ["edit.paste", "edit.paste-as-text"];
@@ -56,7 +60,7 @@ pub(crate) enum Reading {
 pub(crate) struct Piped {
     pub(crate) kind: DataKind,
     pub(crate) mime: String,
-    pub(crate) pipe: OwnedFd,
+    pub(crate) pipe: PipeReader,
     pub(crate) service: Option<Arc<Service>>,
     /// Whether the person said that files are to be changed too.
     pub(crate) change: bool,
@@ -186,9 +190,7 @@ impl Piped {
     /// Reads the pipe to its end, and takes the files of a ticket.
     pub(crate) fn read(self) -> Result<ClipboardData, PasteError> {
         let Piped { kind, mime, pipe, service, change } = self;
-        let mut bytes = Vec::new();
-        let mut file = std::fs::File::from(pipe).take(READ_MOST + 1);
-        file.read_to_end(&mut bytes).map_err(|_| PasteError::Unreadable)?;
+        let bytes = read_within(pipe, WRITES_WITHIN).map_err(|_| PasteError::Unreadable)?;
         // windowd answers a paste it refuses by closing the pipe unwritten.
         if bytes.is_empty() {
             return Err(PasteError::Unreadable);
@@ -204,6 +206,35 @@ impl Piped {
         let files = or_said("files are not taken", service.take(ticket, change));
         files.map(ClipboardData::files).ok_or(PasteError::Unreadable)
     }
+}
+
+/// What comes through `pipe` up to its end, or until it is more than
+/// [`READ_MOST`] bytes. Whoever writes them has `within` for the next ones.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub(super) fn read_within(mut pipe: PipeReader, within: Duration) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut part = vec![0; 64 << 10];
+    while u64::try_from(bytes.len()).is_ok_and(|length| length <= READ_MOST) {
+        if !sysapi::poll::wait_readable(&pipe, within)? {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match pipe.read(&mut part) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend_from_slice(&part[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(bytes)
+}
+
+/// What comes through `pipe` up to its end, or until it is more than
+/// [`READ_MOST`] bytes. On a developer's system the app writes them itself.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+pub(super) fn read_within(pipe: PipeReader, _within: Duration) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.take(READ_MOST + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// The platform's clipboard, and what the runtime knows of when the person

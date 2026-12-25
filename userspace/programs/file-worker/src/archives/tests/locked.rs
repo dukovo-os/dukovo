@@ -134,7 +134,7 @@ fn a_locked_member_of_a_7z_file_is_listed_and_needs_a_password() {
     let look = preview(given("a.7z", &file)).unwrap();
     assert!(look.preview.holds.unwrap().locked);
     assert_eq!(look.names[0].path, "a.txt");
-    assert_eq!(all("a.7z", &file, None).map(|_| ()), Err(Failed::Locked));
+    assert_eq!(all("a.7z", &file, None).unwrap()[0].1, Err(Failed::Locked));
 }
 
 #[test]

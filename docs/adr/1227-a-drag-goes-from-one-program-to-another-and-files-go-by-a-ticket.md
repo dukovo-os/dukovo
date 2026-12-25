@@ -29,6 +29,10 @@ is handed a path must not get at the file by it.
   secret that docd made when it was read. Whoever brings it to docd is handed the
   files (ADR 1225), once and within 30 seconds. A confined app can offer the
   files that it holds. The clipboard passes files on in the same way.
+- **Only the person's own programs say what a move is about.** That files were cut,
+  and that they lie on the main disk, are marks of their own beside the files. The
+  same marks from a confined app are told to nobody, or it could have a paste move
+  what it may only read.
 - **They come to be read.** Only while the person holds Alt as they let go is
   the source asked for a ticket by which the files can be changed as well, and
   it may refuse.

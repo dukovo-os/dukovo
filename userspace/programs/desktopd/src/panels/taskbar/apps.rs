@@ -11,8 +11,8 @@ use dukui::prelude::*;
 use dukui::shell::{ShellRequest, state};
 use window_protocols::shell::{Progress, WHOLE};
 
-use super::super::{Dragged, FILES, Landed, app_icon, drags, lines, takes, takes_files};
-use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space, with_keys};
+use super::super::{Dragged, FILES, Landed, app_icon, drags, takes, takes_files};
+use super::{Part, Taskbar, TaskbarCommand, fixed, gap, menu_of, point, space, with_keys};
 use crate::desk::{DeskCommand, PreviewCommand};
 use crate::icons::Side;
 use crate::look::{AppFace, Face, Under, asked, mark, plate, toned, words};
@@ -179,7 +179,6 @@ impl Taskbar {
                 .width(Length::Fill),
             None => icon,
         };
-        let menu = menus::button(button, desk.apps(), desk.settings(), desk.lists(), desk.rules());
         let long = if measures.is_wide() {
             f64::from(measures.thick()) - 2.0 * BESIDE
         } else {
@@ -207,8 +206,10 @@ impl Taskbar {
             }
             None => element,
         };
-        let element =
-            asked(element, &self.asked).context_menu(lines::menu(&desk, menu, TaskbarCommand::Act));
+        let of = button.clone();
+        let element = asked(element, &self.asked).context_menu(menu_of(move |_, desk| {
+            menus::button(&of, desk.apps(), desk.settings(), desk.lists(), desk.rules())
+        }));
         let place = slot.place;
         let element =
             match id.and_then(|id| desk.apps().get(id)) {

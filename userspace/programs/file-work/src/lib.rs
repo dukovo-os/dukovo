@@ -31,9 +31,13 @@ pub mod plan;
 pub mod said;
 pub mod served;
 pub mod shared;
-#[cfg(feature = "testing")]
+pub mod snapshots;
+#[cfg(all(any(target_os = "linux", target_os = "radix"), feature = "testing"))]
 pub mod testing;
 pub mod trash;
+// Descriptors go along a socket on Dukovo and on Linux, where the tests run.
+// DukUI needs the other modules on every system that previews an app.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod wire;
 
 /// The folder a path is in and its last part. None for `/`, for a path that

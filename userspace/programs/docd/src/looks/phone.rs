@@ -17,6 +17,7 @@ use file_work::lines;
 use file_work::phones::{Ask, Say};
 use file_work::served::Folder;
 use file_work::wire::Reader;
+use sysapi::poll::wait_readable;
 
 /// How long a phone may take for one, which it reads from its storage.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -31,7 +32,6 @@ pub fn small(socket: &Path, path: &str) -> Option<File> {
 
 fn ask(socket: &Path, path: &str) -> io::Result<Option<File>> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(PATIENCE))?;
     lines::write(&mut stream, &Ask::Small(path.to_owned()))?;
     let mut reader = Reader::default();
     loop {
@@ -41,7 +41,7 @@ fn ask(socket: &Path, path: &str) -> io::Result<Option<File>> {
                 _ => Ok(None),
             };
         }
-        if !reader.receive(&stream)? {
+        if !wait_readable(&stream, PATIENCE)? || !reader.receive(&stream)? {
             return Ok(None);
         }
     }

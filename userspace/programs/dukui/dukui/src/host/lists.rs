@@ -29,7 +29,7 @@ use crate::collection::{
     first_texts, with_field,
 };
 use crate::controls::{Draft, draft_field};
-use crate::element::{Act, Kind, Node};
+use crate::element::{Kind, Node};
 use crate::holders::component_in;
 use crate::ids::InstanceId;
 use crate::key::ElementKey;
@@ -325,10 +325,11 @@ impl WindowHost {
 
     /// Sends the commands the window's lists and scrolls have to send: the
     /// selection's keys the items lost, what is in view, the end coming
-    /// near, where they scrolled, and what typing to find found.
+    /// near, where they scrolled, and what typing to find found; and those
+    /// of an app's own widgets that tell it their size.
     pub(super) fn send_list_commands<P: Platform>(&mut self, app: &mut Common<P>) {
         let now = (app.clock)();
-        let mut sent: Vec<(Vec<usize>, Act)> = Vec::new();
+        let mut sent = self.tree.sized();
         self.tree.each_list(|path, list| {
             sent.extend(list.take_sends(now).into_iter().map(|act| (path.to_vec(), act)));
         });

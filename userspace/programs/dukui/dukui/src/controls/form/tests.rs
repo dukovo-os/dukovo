@@ -17,8 +17,8 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::render::Painter;
 use crate::testing::TestApp;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, Length,
+    PaintCx, UpdateCx,
 };
 use crate::{Attributes, Commands, Component, Cx, Secret, Text, col};
 
@@ -226,6 +226,19 @@ fn a_field_whose_command_has_no_label_stands_after_the_name_the_view_gave_it() {
 }
 
 #[test]
+fn a_control_with_no_label_that_shows_has_any_name_the_view_gives_it() {
+    let kind = || choice("Name").accessible_name(Text::verbatim("Kind of account"));
+    showing(move || col![kind()]).check_accessibility();
+}
+
+#[test]
+#[should_panic(expected = "shows \"Name\" but is named \"Kind of account\"")]
+fn a_name_leaves_out_no_label_that_a_form_puts_before_its_control() {
+    let kind = || choice("Name").accessible_name(Text::verbatim("Kind of account"));
+    showing(move || form![kind()]).check_accessibility();
+}
+
+#[test]
 #[should_panic(expected = "at 0,0 has no name")]
 fn a_field_nobody_names_fails_the_accessibility_check() {
     let mut app = showing(|| col![password_field(&Secret::default(), Prefs::Code)]);
@@ -319,6 +332,22 @@ fn in_a_narrow_window_the_labels_move_above_their_controls() {
     assert_eq!(control[1] - label[3], 5, "Space::Label between them");
     let toggle = edges(&mut app, Role::CheckBox, "Administrator");
     assert!(toggle[1] > control[3], "the rows still follow each other");
+}
+
+#[test]
+fn a_control_that_fills_its_row_needs_its_least_width_beside_its_label() {
+    let mut app = showing(|| {
+        form![choice("Time zone").width(Length::Fill).min_width(60.0)].width(Length::Fill)
+    });
+    app.resize(150, 400);
+    let label = edges(&mut app, Role::Label, "Time zone");
+    let control = edges(&mut app, Role::ComboBox, "Time zone");
+    assert_eq!(control[0], label[2] + 5, "beside it, though it likes to be 120 wide");
+    app.resize(100, 400);
+    let label = edges(&mut app, Role::Label, "Time zone");
+    let control = edges(&mut app, Role::ComboBox, "Time zone");
+    assert!(control[1] >= label[3], "above it, where that is not there either");
+    assert_eq!([control[0], control[2]], [0, 100], "all of the row is the control's");
 }
 
 #[test]

@@ -37,7 +37,9 @@ const BUSY: Duration = Duration::from_secs(5);
 
 const TABLES: &str = "
     CREATE TABLE things (
-        id INTEGER PRIMARY KEY,
+        -- Never that of a thing that is gone, whose watch, words and rank
+        -- may still be known somewhere.
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         -- The folder it is in; 0 for a folder that is looked in from the
         -- top, whose name is its whole path.
         folder INTEGER NOT NULL,
@@ -47,6 +49,8 @@ const TABLES: &str = "
         size INTEGER NOT NULL,
         -- When it was changed, in nanoseconds from 1970.
         changed INTEGER NOT NULL,
+        -- When anything about it was changed, who may read it included.
+        touched INTEGER NOT NULL,
         -- Of a folder: its `changed` when all its names were last taken.
         listed INTEGER NOT NULL DEFAULT 0,
         inside INTEGER NOT NULL DEFAULT 0
@@ -99,6 +103,9 @@ pub struct Seen {
     pub size: u64,
     /// When it was changed, in nanoseconds from 1970.
     pub changed: i64,
+    /// When anything about it was changed, who may read it included; 0 for a
+    /// folder.
+    pub touched: i64,
 }
 
 /// A file or folder of the index.
@@ -119,11 +126,11 @@ pub struct Thing {
 }
 
 /// The columns of a [`Thing`], in the order [`thing`] reads them.
-const COLUMNS: &str = "id, folder, name, class, ino, size, changed, listed, inside";
+const COLUMNS: &str = "id, folder, name, class, ino, size, changed, touched, listed, inside";
 
 fn thing(row: &Row<'_>) -> Result<Thing> {
     let class: u8 = row.get(3)?;
-    let inside: u8 = row.get(8)?;
+    let inside: u8 = row.get(9)?;
     let ino: i64 = row.get(4)?;
     let size: i64 = row.get(5)?;
     let damaged = |column| Error::IntegralValueOutOfRange(column, 0);
@@ -136,9 +143,10 @@ fn thing(row: &Row<'_>) -> Result<Thing> {
             ino: ino.cast_unsigned(),
             size: size.cast_unsigned(),
             changed: row.get(6)?,
+            touched: row.get(7)?,
         },
-        listed: row.get(7)?,
-        inside: *Inside::ALL.get(usize::from(inside)).ok_or_else(|| damaged(8))?,
+        listed: row.get(8)?,
+        inside: *Inside::ALL.get(usize::from(inside)).ok_or_else(|| damaged(9))?,
     })
 }
 
@@ -194,6 +202,13 @@ pub fn is_damage(error: &Error) -> bool {
 #[must_use]
 pub fn is_full(error: &Error) -> bool {
     matches!(error, Error::SqliteFailure(why, _) if why.code == ErrorCode::DiskFull)
+}
+
+/// Whether `error` says that another connection kept this one waiting for
+/// too long. What was to be done can be tried again.
+#[must_use]
+pub fn is_busy(error: &Error) -> bool {
+    matches!(error, Error::SqliteFailure(why, _) if why.code == ErrorCode::DatabaseBusy)
 }
 
 /// Takes the database at `path` away.
@@ -296,7 +311,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// What SQLite says.
+    /// What SQLite says. The change stays open where that [`is_busy`].
     pub fn commit(&self) -> Result<()> {
         self.conn.execute_batch("COMMIT")
     }
@@ -387,8 +402,8 @@ impl Store {
 
     /// Adds what was seen under this name in `folder`.
     pub fn add(&self, folder: Id, name: &str, seen: &Seen, inside: Inside) -> Result<Id> {
-        let sql = "INSERT INTO things (folder, name, class, ino, size, changed, inside)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let sql = "INSERT INTO things (folder, name, class, ino, size, changed, touched, inside)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
         self.conn.prepare_cached(sql)?.execute(params![
             folder,
             name,
@@ -396,6 +411,7 @@ impl Store {
             seen.ino.cast_signed(),
             seen.size.cast_signed(),
             seen.changed,
+            seen.touched,
             inside as i64,
         ])?;
         self.recount(|counts| {
@@ -415,7 +431,7 @@ impl Store {
     /// Writes down all that `thing` is now, of whose inside `was` known.
     pub fn change(&self, thing: &Thing, was: Inside) -> Result<()> {
         let sql = "UPDATE things SET folder = ?2, name = ?3, class = ?4, ino = ?5, size = ?6,
-            changed = ?7, listed = ?8, inside = ?9 WHERE id = ?1";
+            changed = ?7, touched = ?8, listed = ?9, inside = ?10 WHERE id = ?1";
         let Thing { id, folder, name, seen, listed, inside } = thing;
         self.conn.prepare_cached(sql)?.execute(params![
             id,
@@ -425,6 +441,7 @@ impl Store {
             seen.ino.cast_signed(),
             seen.size.cast_signed(),
             seen.changed,
+            seen.touched,
             listed,
             *inside as i64,
         ])?;

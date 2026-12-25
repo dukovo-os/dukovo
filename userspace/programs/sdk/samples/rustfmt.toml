@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A sample is copied into a developer's own project, where `cargo fmt` finds
+# no settings of this tree's: so its code is as rustfmt writes it by itself.

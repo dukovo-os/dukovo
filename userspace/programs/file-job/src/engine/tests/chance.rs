@@ -148,9 +148,10 @@ fn share(computer: &mut Computer, rng: &mut Rng, folders: &[&str]) {
             if matches!(what, What::Link(_)) || path.starts_with(STICK) {
                 continue;
             }
-            let mode = match is_folder {
-                true => *rng.of(&[0o755, 0o700, 0o2770]),
-                false => *rng.of(&[0o644, 0o600, 0o755, 0o400, 0o664]),
+            let mode = if is_folder {
+                *rng.of(&[0o755, 0o700, 0o2770])
+            } else {
+                *rng.of(&[0o644, 0o600, 0o755, 0o400, 0o664])
             };
             let owner = (1000, *rng.of(&[1000, 50]));
             computer.give(&path, owner, mode);

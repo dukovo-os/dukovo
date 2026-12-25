@@ -11,9 +11,13 @@
 //! app in its sandbox, so a list of an app's own making is passed on to no
 //! other program ([`names_files`]). Of a program that has the person's whole
 //! reach it is: it names what that program can open too.
+//!
+//! Nor is any told of an app's marks that have files moved ([`MOVES`]). What
+//! an app was handed stays where the person keeps it, unless they say
+//! otherwise as they let go.
 
 use smithay::reexports::wayland_server::{Client, Resource};
-use window_protocols::drag::{FILES_KIND, OWN_KIND};
+use window_protocols::drag::{CUT_KIND, FILES_KIND, MAIN_DISK_KIND, OWN_KIND};
 
 use super::Said;
 use crate::clients::{Kind, Peer};
@@ -28,6 +32,9 @@ const PATHS: [&str; 5] = [
     "application/x-kde4-urilist",
 ];
 
+/// The marks beside files by which a paste or a drop moves them.
+const MOVES: [&str; 2] = [CUT_KIND, MAIN_DISK_KIND];
+
 /// `kind` without its parameters: what is before the first `;`.
 fn bare(kind: &str) -> &str {
     kind.split(';').next().unwrap_or_default().trim()
@@ -35,7 +42,11 @@ fn bare(kind: &str) -> &str {
 
 /// Whether data of the kind `kind` names files by their paths.
 fn names_files(kind: &str) -> bool {
-    PATHS.iter().any(|paths| bare(kind).eq_ignore_ascii_case(paths))
+    is_one_of(kind, &PATHS)
+}
+
+fn is_one_of(kind: &str, kinds: &[&str]) -> bool {
+    kinds.iter().any(|one| bare(kind).eq_ignore_ascii_case(one))
 }
 
 /// The kinds of data the program of `source` has that `reader` is told of.
@@ -60,7 +71,7 @@ pub fn told(kind: &str, by: &Kind) -> bool {
     if named.eq_ignore_ascii_case(FILES_KIND) {
         return kind == FILES_KIND;
     }
-    !(matches!(by, Kind::App(_)) && names_files(kind))
+    !(matches!(by, Kind::App(_)) && (names_files(kind) || is_one_of(kind, &MOVES)))
 }
 
 #[cfg(test)]
@@ -91,8 +102,9 @@ mod tests {
     }
 
     #[test]
-    fn a_confined_app_s_list_of_paths_is_told_to_nobody() {
-        for kind in PATHS.into_iter().chain(["TEXT/URI-LIST", "text/uri-list ;charset=utf-8"]) {
+    fn a_confined_app_s_paths_and_marks_that_move_files_are_told_to_nobody() {
+        let others = ["TEXT/URI-LIST", "text/uri-list ;charset=utf-8"];
+        for kind in PATHS.into_iter().chain(MOVES).chain(others) {
             assert!(!told(kind, &app()), "{kind}");
             assert!(told(kind, &Kind::Own), "{kind}");
         }

@@ -64,7 +64,9 @@ pub enum Ask {
     Status,
     /// To look at this folder of the index again, with all that is in it;
     /// with none, to throw the index away and build it again. Answered with
-    /// [`Answer::Done`] once it is noted.
+    /// [`Answer::Done`] once what was known is gone, or [`Answer::Refused`]
+    /// for a folder that is not in the index, or when the index cannot be
+    /// thrown away.
     Again {
         /// The folder.
         folder: Option<String>,
@@ -77,8 +79,9 @@ pub struct Find {
     /// Which files.
     pub question: Question,
     /// The folders to look in, with all that is in them. One that is not in
-    /// the index is walked through, but for what in it is. With none, all
-    /// of the index.
+    /// the index is walked through, but for what in it is, and with
+    /// [`Inside::All`] so is one that the index has only the names of. With
+    /// none, all of the index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
     /// Whether to look inside files.
@@ -171,10 +174,11 @@ impl Row {
         folder.is_some_and(|folder| folders.iter().any(|one| one == folder))
     }
 
-    /// Where it stands among the files that a question for `folders` found.
+    /// Where it stands among the files that `question` found in `folders`.
     #[must_use]
-    pub fn rank(&self, folders: &[String]) -> Rank {
+    pub fn rank(&self, question: &Question, folders: &[String]) -> Rank {
         Rank::new(self.is_here(folders), self.why, self.opened, self.changed)
+            .for_size(question, self.size)
     }
 
     /// How many bytes it takes in a line, about.
@@ -190,10 +194,14 @@ impl Row {
 pub struct Done {
     /// How many files fit, also those that were not answered with.
     pub found: u64,
-    /// Of the folders that were asked for, those in no index, which were
-    /// walked through.
+    /// Of the folders that were asked for, those that were walked through:
+    /// they are in no index, or it has less of them than was asked for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub walked: Vec<String>,
+    /// Those whose files were looked at by their names alone though words
+    /// were looked for in the index, which has no more of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_name: Vec<String>,
     /// How many files of the index wait for their inside to be read, and
     /// were looked at by their names only.
     pub unread: u64,
@@ -317,7 +325,8 @@ mod tests {
         let here = row("/b/tax", Why::Inside);
         let below = row("/a/c/tax", Why::Same);
         assert!(here.is_here(&folders) && !below.is_here(&folders));
-        assert!(here.rank(&folders) < below.rank(&folders));
+        let question = Question::read("tax");
+        assert!(here.rank(&question, &folders) < below.rank(&question, &folders));
         assert!(row("/x", Why::Same).is_here(&["/".to_owned()]));
     }
 }

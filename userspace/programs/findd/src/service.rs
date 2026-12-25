@@ -7,6 +7,7 @@
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -93,7 +94,13 @@ pub fn serve(
 ) -> io::Result<()> {
     let (tells, told) = line()?;
     let keeper = Keeper::new(shared.clone(), told, Power::new(given.power.clone()), given.times);
-    let keeps = std::thread::Builder::new().name("keeper".into()).spawn(|| keeper.run())?;
+    let keeps = std::thread::Builder::new().name("keeper".into()).spawn(|| {
+        // With its keeper gone the index would stay as it is for good. docd
+        // starts findd again when it ends.
+        if catch_unwind(AssertUnwindSafe(|| keeper.run())).is_err() {
+            std::process::exit(1);
+        }
+    })?;
     let served = attend(socket, starter, given, shared, &tells);
     // Programs may still be connected, which end with this process. What was
     // changed is written down before.

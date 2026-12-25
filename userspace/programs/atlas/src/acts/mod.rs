@@ -167,6 +167,7 @@ impl Atlas {
             Does::KeepPlace => self.keep_place(about, cx),
             Does::Forget => self.forget_place(about, cx),
             Does::CopyAddress => self.copy_address(about, cx),
+            Does::LargestFiles => self.largest_files(cx),
 
             Does::EarlierVersions => self.earlier_versions(cx),
             Does::Properties => self.properties(about, cx),

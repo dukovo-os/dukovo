@@ -65,21 +65,24 @@ struct Settings {
 }
 
 /// A record, read from the trace.
-struct Record {
-    event: u16,
-    flags: TraceRecordFlags,
-    process: u64,
-    thread: u64,
-    time_ns: u64,
+pub(crate) struct Record {
+    pub(crate) event: u16,
+    pub(crate) flags: TraceRecordFlags,
+    pub(crate) process: u64,
+    pub(crate) thread: u64,
+    pub(crate) time_ns: u64,
     duration_ns: u64,
     number: u32,
-    label: u32,
-    status: u64,
+    pub(crate) label: u32,
+    pub(crate) status: u64,
     value: u64,
-    args: [u64; 10],
+    pub(crate) args: [u64; 10],
     results: [u64; 10],
-    data_in: Vec<u8>,
+    pub(crate) data_in: Vec<u8>,
     data_out: Vec<u8>,
+    /// Where the call was made, as a trace with the `caller` flag says it:
+    /// a TraceCaller and what follows it. rtrace asks for none.
+    pub(crate) caller: Vec<u8>,
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
@@ -101,6 +104,9 @@ fn decode(bytes: &[u8]) -> Option<Record> {
     let start = TraceRecord::SIZE;
     let end_in = (start + data_in).min(bytes.len());
     let end_out = (end_in + data_out).min(bytes.len());
+    let caller = u32_at(bytes, TraceRecord::OFFSET_CALLER) as usize;
+    let caller_at = end_out.next_multiple_of(8).min(bytes.len());
+    let end = (caller_at + caller).min(bytes.len());
     Some(Record {
         event: u16::from_le_bytes([
             bytes[TraceRecord::OFFSET_EVENT],
@@ -122,11 +128,12 @@ fn decode(bytes: &[u8]) -> Option<Record> {
         results: words(TraceRecord::OFFSET_RESULTS),
         data_in: bytes[start..end_in].to_vec(),
         data_out: bytes[end_in..end_out].to_vec(),
+        caller: bytes[caller_at..end].to_vec(),
     })
 }
 
 /// Splits whole records off the front of `pending`.
-fn split_records(pending: &mut Vec<u8>) -> Vec<Record> {
+pub(crate) fn split_records(pending: &mut Vec<u8>) -> Vec<Record> {
     let mut records = Vec::new();
     let mut at = 0;
     while pending.len() - at >= 8 {

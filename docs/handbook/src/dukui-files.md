@@ -198,6 +198,22 @@ fn main() -> dukui::Result {
 - Arguments that begin with `-` are the app's own, from
   `std::env::args_os`. After `--` everything is a file.
 
+The app says in its `bundle.toml` which files those are. Then it is one of
+the apps under **Open with** in Atlas, and a person can have it open such
+files always:
+
+```toml
+[[opens]]
+types = ["text/markdown", "text/plain"]
+role = "edit"
+```
+
+`role` is `"edit"` for an app that changes the files and `"view"` for one
+that only shows them. A kind of file that only this app has goes into
+`[[types]]`, and links into an item of `opens` with `schemes`; see
+bundle.toml(5). An app can be tried with any file, whatever it says here, and
+it needs no permission for a file that a person opens with it.
+
 An app is one process. A second launch hands its files and links to the
 one that runs and ends. With neither, it opens a new window, or brings
 forward the one window of a `.single_window()` app.

@@ -120,6 +120,15 @@ impl WindowTree {
         self.set_focus(marked.or(field).or(default).or(first));
     }
 
+    /// Gives the focus where a menu or a popover opens, whose layer is at
+    /// `layer`: the element marked `.initial_focus()`, else the first stop.
+    pub(crate) fn focus_popup(&mut self, layer: &[usize]) {
+        match self.marked_within(layer) {
+            Some(marked) => self.set_focus(Some(marked)),
+            None => self.focus_within(layer),
+        };
+    }
+
     /// Has the root's children from `first` on be drawn on surfaces of
     /// their own, or none of them, and those before `modal` be kept from
     /// the focus by the modal dialog on that one.

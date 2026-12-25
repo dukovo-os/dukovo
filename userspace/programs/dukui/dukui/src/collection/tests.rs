@@ -136,6 +136,7 @@ enum Activates {
 struct Options {
     single: bool,
     named: bool,
+    letters_act: bool,
     sections: bool,
     collapsible: bool,
     initially_folded: bool,
@@ -283,6 +284,9 @@ impl Component for Notes {
         }
         if options.named {
             notes = notes.row_name(|_: &Notes, id: &u32| note_name(*id));
+        }
+        if options.letters_act {
+            notes = notes.letters_act();
         }
         if options.reports {
             notes = notes.on_visible(Note::Seen).on_near_end(Note::NearEnd);
@@ -548,21 +552,27 @@ fn the_wheel_scrolls_the_list_and_the_rows_it_reaches_are_described() {
     app.expect_none(Role::ListItem, "Note 1");
 }
 
-/// A frame that takes in rows lays the list out and draws it as a whole, so
-/// a slow scroll has most of its frames without one.
+/// A frame that takes in rows lays the list out, so a slow scroll has most
+/// of its frames without one. But none is without the rows that the render
+/// thread would ask for.
 #[test]
 fn a_slow_scroll_takes_in_rows_a_step_at_a_time() {
     let mut app = showing(1_000, Options::default());
+    app.resize(400, 900);
     app.settle();
     rows_described();
     let frames = 60;
     let with_rows = (0..frames)
         .filter(|_| {
             app.scroll(Role::List, "Notes", Vector::new(0.0, 12.0));
+            let list = &app.scroll_layers()[0];
+            let (top, view) = (list.offset as u32, u32::from(list.size.1));
+            let needs = view - view / u32::from(dukui_render::compose::MISSING);
+            assert!(list.recorded.start <= top.saturating_sub(needs), "{:?}", list.recorded);
+            assert!(list.recorded.end >= top + view + needs, "{:?} at {top}", list.recorded);
             rows_described() > 0
         })
         .count();
-    app.expect_none(Role::ListItem, "Note 1");
     assert!(with_rows > 0, "the scroll came to rows beyond the first");
     assert!(with_rows <= frames / 4, "{with_rows} of {frames} frames described rows");
 }
@@ -928,6 +938,15 @@ fn a_press_on_a_row_during_a_search_is_for_that_row() {
 }
 
 #[test]
+fn letters_that_act_find_no_row() {
+    let mut app = showing(30, Options { named: true, letters_act: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 1");
+    app.type_text("note 25");
+    // The space is none in a word, and takes the choice back.
+    assert_eq!(selected(&mut app), [0; 0]);
+}
+
+#[test]
 fn without_row_name_letters_typed_find_among_the_rows_described_by_their_read_names() {
     let mut app = showing(200, Options::default());
     app.click(Role::ListItem, "Note 3");
@@ -1175,8 +1194,8 @@ fn a_list_draws_its_rows_into_a_scroll_layer_with_a_layer_for_each_header_and_it
     let thumb = list.thumb.as_ref().expect("the bar shows");
     assert!(matches!(thumb.follows, Follows::Thumb(_)));
     // The rows recorded run a screen past each side of the view, but for
-    // less than the quarter that the next step takes in.
-    let ahead = 300 + 2 * view - view / 4;
+    // less than what has more taken in.
+    let ahead = 300 + 2 * view - view / 8;
     assert!(list.recorded.start < 300 && list.recorded.end > ahead, "{:?}", list.recorded);
 }
 
@@ -1510,4 +1529,50 @@ impl Component for Untitled {
 fn rows_the_apps_data_names_alike_pass_the_screen_readers_rules() {
     let mut app = TestApp::showing(Untitled);
     app.check_accessibility();
+}
+
+/// Prices, each an item that is no key: a number with a fraction cannot be.
+struct Prices {
+    selection: Selection<u32>,
+}
+
+type Price = (u32, f64);
+
+impl Component for Prices {
+    type Command = Note;
+
+    fn view(&self) -> Element<Note> {
+        let prices = |_: &Prices| vec![(1_u32, 2.5_f64), (2, 0.1)];
+        let words = |_: &Prices, price: &Price| text(Text::data(&price.1.to_string()));
+        col([
+            list(prices, words)
+                .key_by(|price| price.0)
+                .selection(&self.selection, Note::Select)
+                .accessible_name(Text::verbatim("List"))
+                .height(Length::Fixed(80.0)),
+            table(prices, [table_column(Text::verbatim("Price"), words)])
+                .key_by(|price| price.0)
+                .selection(&self.selection, Note::Select)
+                .accessible_name(Text::verbatim("Table"))
+                .height(Length::Fixed(80.0)),
+        ])
+    }
+
+    fn run(&mut self, command: Note, _: &mut Cx<Prices>) {
+        if let Note::Select(change) = command {
+            self.selection.apply(change);
+            HELD.with_borrow_mut(|held| {
+                held.selected = self.selection.only().copied().into_iter().collect();
+            });
+        }
+    }
+}
+
+#[test]
+fn items_that_are_no_keys_are_keyed_by_a_part_of_them() {
+    let mut app = TestApp::showing(Prices { selection: Selection::default() });
+    app.click(Role::ListItem, "0.1");
+    assert_eq!(held().selected, [2]);
+    app.click(Role::RowHeader, "2.5");
+    assert_eq!(held().selected, [1]);
 }

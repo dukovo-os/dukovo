@@ -91,6 +91,18 @@ impl Ready {
             package: &self.package,
         }
     }
+
+    /// The app, to follow its files.
+    #[must_use]
+    pub fn followed(&self) -> app_watch::Project {
+        app_watch::Project {
+            folder: self.package.manifest.parent().unwrap_or(&self.package.workspace).to_path_buf(),
+            kit: self.kit.clone(),
+            toolchain: self.toolchain.clone(),
+            wrapper: self.me.clone(),
+            package: self.package.clone(),
+        }
+    }
 }
 
 fn build(env: &Env, given: &Given) -> Result<()> {

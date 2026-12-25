@@ -33,17 +33,19 @@ mod known;
 mod listing;
 mod path;
 pub(crate) mod service;
+#[cfg_attr(not(unix), path = "file/elsewhere.rs")]
+mod system;
 #[cfg(test)]
 pub(crate) mod tests;
 mod token;
 pub(crate) mod uri;
 pub(crate) mod watch;
+pub(crate) mod within;
 
 use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
@@ -89,9 +91,10 @@ impl Identity {
     fn of(metadata: &Metadata) -> Identity {
         let created = metadata.created().ok();
         let created = created.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        let (device, number) = system::numbers(metadata);
         Identity {
-            device: metadata.dev(),
-            number: metadata.ino(),
+            device,
+            number,
             created: created.and_then(|since| u64::try_from(since.as_nanos()).ok()),
         }
     }
@@ -113,7 +116,7 @@ impl Seen {
             identity: Identity::of(metadata),
             is_folder: metadata.is_dir(),
             size: metadata.len(),
-            changed: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: system::changed(metadata),
         }
     }
 }
@@ -342,8 +345,12 @@ impl FileRef {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The path as it was last seen, without reading anything.
-    pub(crate) fn path(&self) -> PathBuf {
+    /// The path as it was last seen, without reading anything: for another
+    /// program that the app starts and that knows files by their paths. The
+    /// app itself keeps the `FileRef`, which follows the file when it is
+    /// moved.
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
         let at = self.state().at.clone();
         match at {
             At::Path(path) => path,
@@ -413,7 +420,7 @@ impl FileRef {
             return None;
         }
         let same = |file: &Arc<File>| {
-            let content = |of: &Metadata| (of.len(), of.mtime(), of.mtime_nsec());
+            let content = |of: &Metadata| (of.len(), system::changed(of));
             file.metadata().is_ok_and(|held| content(&held) == content(metadata))
         };
         let held = self.state().direct.as_ref().and_then(Held::file);
@@ -791,7 +798,7 @@ fn read_whole(file: &File, size: u64, most: u64) -> Result<Vec<u8>, FileError> {
     bytes.try_reserve_exact(expected).map_err(|_| full())?;
     let mut part = vec![0; PART];
     loop {
-        let read = match file.read_at(&mut part, bytes.len() as u64) {
+        let read = match system::read_at(file, &mut part, bytes.len() as u64) {
             Ok(0) => return Ok(bytes),
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

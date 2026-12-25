@@ -46,15 +46,16 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
     let side = side.map(|side| {
         let icon = if side == Does::Details { "details-pane" } else { "preview-pane" };
         let line = Line { icon: Some(icon), ..around.line(side) };
-        entry(&Part::Line(line), &about).icon_only()
+        entry(&Part::Line(line), &about).icon_only().keep_visible()
     });
     let rule = (!pictures.is_empty()).then(separator);
     // Little can be done in a folder as it was, and its band says what.
-    let help = pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only());
+    let help =
+        pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only().keep_visible());
     command_bar![places, lines, rule, pictures]
-        .at_end(views(&around).icon("view-list-details").icon_only())
-        .at_end(side)
-        .at_end(help)
+        .end(views(&around).icon("view-list-details").icon_only().keep_visible())
+        .end(side)
+        .end(help)
         .into_element()
 }
 
@@ -70,9 +71,7 @@ fn photos(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
         }
     });
     let choose = [true, false].map(|all| item(does(PhotosCommand::ChooseAll(all))));
-    command_bar![places, Vec::from(choose)]
-        .at_end(sizes.icon("view-grid").icon_only())
-        .into_element()
+    command_bar![places, Vec::from(choose)].end(sizes.icon("view-grid").icon_only()).into_element()
 }
 
 /// `part` with no picture: the words come first in the bar, and pictures
@@ -86,7 +85,7 @@ fn in_words(part: &Part) -> Part {
     part
 }
 
-/// The menu of views, with the slider for the sizes between them.
+/// The menu of views.
 fn views(around: &file_kit::menus::Around<'_>) -> menu::Entry<AtlasCommand> {
     menu::submenu_of(t!("atlas-views"), |entries| {
         put(&around.views().parts, &About::Chosen, entries);

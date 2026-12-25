@@ -13,7 +13,8 @@ use super::{TestApp, TestPower};
 use crate::access::Role;
 use crate::command::uses;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Arrangement, Length, arrange, scroll};
+use crate::host::Pointed;
+use crate::layout::{Arrangement, Length, Point, arrange, scroll};
 use crate::outbound::outbound;
 use crate::system::Feature;
 use crate::{
@@ -200,7 +201,7 @@ fn look(app: &mut TestApp) {
 
 /// Shows `panel` and returns its lines.
 fn show(app: &mut TestApp, panel: &str) -> Vec<String> {
-    app.click(Role::ListItem, panel);
+    app.click(Role::Tab, panel);
     look(app);
     lines(app, panel)
 }
@@ -218,7 +219,7 @@ fn choose(app: &mut TestApp, line: &str) {
 #[test]
 fn its_shortcut_opens_the_inspector_brings_it_forward_and_closes_it() {
     let mut app = inspected();
-    assert_eq!(app.window(1).title(), "Inspector");
+    assert_eq!(app.window(1).title(), "Inspector: \u{2068}Desk\u{2069}");
     let _ = app.window(0);
     app.press("Ctrl+Shift+I");
     assert_eq!(app.windows(), 2, "an app has one inspector");
@@ -248,7 +249,8 @@ fn an_app_at_rest_rests_with_its_inspector_open() {
     let mut app = inspected();
     // State also shows the program's thread pools, which other tests use.
     for panel in ["Elements", "Accessibility", "Commands", "Frames", "Memory", "Network"] {
-        let _ = show(&mut app, panel);
+        app.click(Role::Tab, panel);
+        look(&mut app);
         // What the render thread weighed comes back when it does, once.
         let rests = (0..20).any(|_| {
             std::thread::sleep(Duration::from_millis(20));
@@ -267,6 +269,39 @@ fn elements_shows_the_window_s_tree_and_what_is_set_on_the_chosen_one() {
     choose(&mut app, "Count");
     let _ = app.find_containing(Role::Label, "inspector_tests::Count");
     let _ = app.find_containing(Role::Label, "inspector_tests.rs:");
+}
+
+/// The element whose middle is that of the control of `role` named `name`.
+fn pointed(app: &mut TestApp, role: Role, name: &str) -> Option<Pointed> {
+    let [x, y, width, height] = app.find(role, name).place().unwrap().map(f64::from);
+    point_at(app, Point::new(x + width / 2.0, y + height / 2.0))
+}
+
+fn point_at(app: &mut TestApp, at: Point) -> Option<Pointed> {
+    let window = app.engine().window();
+    app.engine_mut().host.pointed(Some((window, at)))
+}
+
+#[test]
+fn an_element_pointed_at_from_outside_says_where_it_is_and_shows_in_the_inspector() {
+    let mut app = desk();
+    let order = pointed(&mut app, Role::Button, "Order").unwrap();
+    assert_eq!(order.path, "Desk > col > button (\"order\")");
+    let saving = pointed(&mut app, Role::Label, "Not saving").unwrap();
+    assert_eq!(saving.path, "Desk > col > col > text (Not saving)");
+    assert!(saving.made.unwrap().file().ends_with("inspector_tests.rs"));
+    app.engine_mut().host.inspect_pointed(&order);
+    app.settle();
+    assert_eq!(app.windows(), 2);
+    let _ = app.window(1);
+    look(&mut app);
+    let _ = app.find_containing(Role::Label, "inspector_tests.rs:");
+    let _ = app.find(Role::Label, "\"order\"");
+    let _ = app.window(0);
+    assert!(point_at(&mut app, Point::new(-5.0, -5.0)).is_none(), "nothing is there");
+    app.press("Tab");
+    let focused = app.engine_mut().host.pointed(None).unwrap();
+    assert_eq!(focused.path, "Desk > col > button (\"order\")");
 }
 
 #[test]
@@ -307,21 +342,33 @@ fn accessibility_shows_what_a_reader_reads_and_the_rules_it_breaks() {
 #[test]
 fn commands_shows_each_command_with_the_views_it_built_again() {
     let mut app = inspected();
-    let _ = show(&mut app, "Commands");
+    app.click(Role::Tab, "Commands");
     let _ = app.window(0);
     app.click(Role::Button, "Buy");
     let _ = app.window(1);
     look(&mut app);
-    let lines = lines(&mut app, "Commands");
-    assert_eq!(lines, ["shelf.add", "do.buy"], "the newest is first");
-    choose(&mut app, "shelf.add");
-    let _ = app.find_containing(Role::Label, "sent by do.buy");
-    let _ = app.find_containing(Role::Label, "The person");
-    app.press("Right");
-    assert_eq!(
-        app.find(Role::TreeItem, "Count").description(),
-        "Rebuilt because shelf.add changed Shelf, which it reads"
-    );
+    let rows = app.find(Role::Table, "Commands").items();
+    assert_eq!(rows[1..], ["Buy", "Add"], "the newest is last, under the headers");
+    app.click(Role::Cell, "Add");
+    look(&mut app);
+    app.expect(Role::Label, "sent by do.buy");
+    app.expect(Role::Label, "The person");
+    app.expect(Role::Label, "Rebuilt because shelf.add changed Shelf, which it reads");
+    let _ = app.find_containing(Role::Label, "Count, ");
+}
+
+#[test]
+fn an_app_that_is_not_recorded_has_no_line_of_time() {
+    let mut app = inspected();
+    app.engine_mut().host.runtime_mut().lose_past();
+    app.click(Role::Tab, "Commands");
+    let _ = app.window(0);
+    app.click(Role::Button, "Buy");
+    let _ = app.window(1);
+    look(&mut app);
+    app.expect(Role::Label, "Not recording");
+    app.expect_none(Role::Slider, "Line of time");
+    assert_eq!(app.find(Role::Table, "Commands").items()[1..], ["Buy", "Add"]);
     app.click(Role::Button, "Clear");
     look(&mut app);
     let _ = app.find_containing(Role::Label, "No command has run");
@@ -363,7 +410,7 @@ fn memory_shows_what_dukui_keeps_and_a_trim_frees_it() {
         app.click(Role::Button, "Buy");
     }
     let _ = app.window(1);
-    app.click(Role::ListItem, "State");
+    app.click(Role::Tab, "State");
     let _ = show(&mut app, "Memory");
     let holds = |app: &mut TestApp| {
         let size = app.find(Role::TreeItem, "Text layouts").description();
@@ -404,7 +451,7 @@ fn accessibility_counts_the_announcements_and_says_when_they_come_too_fast() {
 #[test]
 fn a_frame_flashes_once_what_it_drew_and_then_the_app_rests() {
     let mut app = inspected();
-    app.click(Role::ListItem, "Frames");
+    app.click(Role::Tab, "Frames");
     app.click(Role::CheckBox, "Flash What Each Frame Draws");
     let _ = app.window(0);
     // The tip of the button in focus comes up and is closed: beside one,
@@ -461,7 +508,7 @@ fn each_switch_changes_the_app_and_goes_back_with_the_inspector() {
     let before = words(&mut app, 0);
     app.press("Ctrl+Shift+I");
     let _ = app.window(1);
-    app.click(Role::ListItem, "Switches");
+    app.click(Role::Tab, "Switches");
     for (switch, option) in
         [("Size class", "Compact"), ("Power saving", "On"), ("Network", "Offline"), ("Touch", "On")]
     {
@@ -572,7 +619,7 @@ fn the_inspector_looks_like_its_goldens() {
     // With no line chosen: what is told of one names a line of this file.
     let _ = show(&mut app, "Elements");
     app.snapshot("inspector-elements");
-    app.click(Role::ListItem, "Switches");
+    app.click(Role::Tab, "Switches");
     look(&mut app);
     app.snapshot("inspector-switches");
 }

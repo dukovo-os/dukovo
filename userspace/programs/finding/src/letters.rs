@@ -147,10 +147,24 @@ pub fn cut(text: &str, mut each: impl FnMut(Range<usize>, &str)) {
                     }
                 }
             }
-            if !word.is_empty() {
-                each(run, &word);
-            }
+            give(&run, &word, &mut each);
         }
+    }
+}
+
+/// Gives `each` the `word` that was made of the text at `place`. Folding
+/// makes signs and spaces of some letters, "(1)" of "⑴" and a sentence of
+/// "ﷺ", so it may be several.
+fn give(place: &Range<usize>, word: &str, each: &mut impl FnMut(Range<usize>, &str)) {
+    if word.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        if !word.is_empty() {
+            each(place.clone(), word);
+        }
+        return;
+    }
+    let words = word.split(|letter| Part::of(letter) == Part::None);
+    for word in words.filter(|word| !word.is_empty()) {
+        each(place.clone(), word);
     }
 }
 
@@ -190,14 +204,14 @@ fn pairs(
             end = at + mark.len_utf8();
         }
         if let Some((before, _)) = &before {
-            each(before.start..end, word);
+            give(&(before.start..end), word, each);
             word.drain(..second);
             paired = true;
         }
         before = Some((start..end, second));
     }
     if let Some((only, _)) = before.filter(|_| !paired) {
-        each(only, word);
+        give(&only, word, each);
     }
 }
 
@@ -241,6 +255,9 @@ mod tests {
         // The vowel signs and the joiner of Devanagari are inside its words.
         assert_eq!(words("हिन्दी भाषा"), ["हिन्दी", "भाषा"]);
         assert_eq!(words("co\u{ad}operate"), ["cooperate"]);
+        // One letter that is written out in several words, or with signs.
+        assert_eq!(words("ﷺ"), ["صلى", "الله", "عليه", "وسلم"]);
+        assert_eq!(words("⑴ ⒈tax ½"), ["1", "1", "tax", "1", "2"]);
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub(crate) const VOLUMES: &str = "/volumes";
 /// Where phones and cameras are.
 pub(crate) const PHONES: &str = "/phones";
 /// Where the homes are.
-const USERS: &str = "/users";
+pub(crate) const USERS: &str = "/users";
 
 /// The folder with the places on other computers.
 pub const NETWORK: &str = "/network";

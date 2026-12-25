@@ -391,21 +391,21 @@ fn tie(file: &Node, who: &Who, groups: &Table<Group>) -> String {
 
 /// A folder an app's sandbox attaches: where, whether it may change what
 /// is there, why, and the permission that gives it, if one does.
-struct Attached {
-    path: String,
+pub(crate) struct Attached {
+    pub(crate) path: String,
     write: bool,
     why: String,
-    permission: Option<&'static str>,
+    pub(crate) permission: Option<&'static str>,
 }
 
 /// A person's home, as their apps' views hold it: whose it is, its path,
 /// the name bundled gives each app's folders (ADR 0930), each by full ID,
 /// and what of it the desktop runs or goes by, which an app reads alone.
-struct Home<'a> {
-    uid: u32,
-    path: &'a str,
-    names: &'a [(String, String)],
-    guarded: &'a Guarded,
+pub(crate) struct Home<'a> {
+    pub(crate) uid: u32,
+    pub(crate) path: &'a str,
+    pub(crate) names: &'a [(String, String)],
+    pub(crate) guarded: &'a Guarded,
 }
 
 impl Home<'_> {
@@ -433,7 +433,7 @@ impl Home<'_> {
 /// notifyd and to docd are left out: each holds a socket, and none of the
 /// person's files. So is `/documents`, the filesystem of the files the
 /// person handed to the app, which docd reads and writes for it.
-fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
+pub(crate) fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attached> {
     let at = |path: String, write: bool, why: String, permission: Option<&'static str>| Attached {
         path,
         write,
@@ -489,7 +489,7 @@ fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attac
 
 /// Whether `path` is or is in `folder`; for a serial port's start of a
 /// name, whether it is such a port.
-fn holds(folder: &str, path: &Path) -> bool {
+pub(crate) fn holds(folder: &str, path: &Path) -> bool {
     if let Some(start) = folder.strip_prefix("/devices/tty") {
         let name = path.strip_prefix("/devices").ok().and_then(|p| p.to_str());
         return name.is_some_and(|n| n.starts_with(&format!("tty{start}")) && !n.contains('/'));
@@ -636,8 +636,10 @@ fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, Strin
         // One that is not sealed does not run.
         let Ok(sealed) = run::open_sealed(&found) else { continue };
         let manifest = &sealed.manifest;
+        // One that runs from its developer's folder reads it there.
+        let folder = found.developed.as_deref().unwrap_or(&sealed.path);
         let handed = handed_reach(way, &held, &id, who).map(|(can, why)| (can, why, None));
-        let allowed = app_reach(way, manifest, &sealed.path, &said, &home, who);
+        let allowed = app_reach(way, manifest, folder, &said, &home, who);
         // What the person allowed goes before what they handed over, where
         // both reach as far.
         let most = handed.into_iter().chain(allowed).max_by_key(|(can, ..)| can.count());

@@ -5,14 +5,17 @@
 
 use std::time::{Duration, Instant};
 
+use dukui::FileRef;
 use dukui::access::Role;
+use dukui::clipboard::ClipboardData;
+use dukui::drag::DropOperation;
 use dukui::prelude::*;
 use dukui::testing::{Modifiers, TestApp};
 use file_kit::search::Finder;
-use file_work::apps::{Along, Answer, Choose, Choosing, How, Kind, Manage, Recent};
+use file_work::apps::{Along, Answer, Choose, Choosing, How, Kind, Manage, Recent, Refused};
 use file_work::ask::{self, Ask};
-use file_work::plan::Moment;
-use file_work::said::Group;
+use file_work::plan::{Moment, Seen};
+use file_work::said::{self, Group};
 use finding::ask::{Answer as Finds, Ask as Asks};
 use finding::class::Class;
 use finding::order::Why;
@@ -64,9 +67,20 @@ fn chooser(home: &Scratch, asked: Choosing) -> (TestApp, Played) {
     chooser_with(home, asked, Vec::new())
 }
 
-/// The same where `along` goes along with what is chosen. A picture, a text
-/// and a folder were opened lately, in this order, and any word finds them.
+/// The same where `along` goes along with what is chosen.
 fn chooser_with(home: &Scratch, asked: Choosing, along: Vec<Along>) -> (TestApp, Played) {
+    chooser_where(home, asked, along, |_| Answer::Ok)
+}
+
+/// The same where docd answers a choice of `files` as `takes` says. A
+/// picture, a text and a folder were opened lately, in this order, and any
+/// word finds them.
+fn chooser_where(
+    home: &Scratch,
+    asked: Choosing,
+    along: Vec<Along>,
+    mut takes: impl FnMut(&[String]) -> Answer + Send + 'static,
+) -> (TestApp, Played) {
     let lately = [("pictures/fog.png", 3), ("documents/notes.txt", 2), ("documents/taxes", 1)];
     let recent = lately.map(|(name, at)| {
         let at = Moment(1_577_361_600 + at, 0);
@@ -99,7 +113,7 @@ fn chooser_with(home: &Scratch, asked: Choosing, along: Vec<Along>) -> (TestApp,
         Ask::Manage(Manage::Along { .. }) => {
             vec![ask::Answer::App(Answer::Along(along.clone()))]
         }
-        Ask::Manage(Manage::Chosen { .. }) => vec![ask::Answer::App(Answer::Ok)],
+        Ask::Manage(Manage::Chosen { files, .. }) => vec![ask::Answer::App(takes(files))],
         _ => Vec::new(),
     });
     let finder = Finder::at(home.path(".find"), home.path(""));
@@ -112,15 +126,29 @@ fn chooser_with(home: &Scratch, asked: Choosing, along: Vec<Along>) -> (TestApp,
         .window(|| of_number(NUMBER).expect("docd has no such chooser"));
     let mut app = TestApp::new(app);
     app.settle();
+    // What was pressed in the program's window as this one came does nothing.
+    app.advance(Duration::from_millis(500));
     (app, docd)
 }
 
 /// What the program gets.
 fn chosen(docd: &Played) -> Vec<String> {
+    chosen_over(docd).0
+}
+
+/// The same, with the file that it is to replace.
+fn chosen_over(docd: &Played) -> (Vec<String>, Option<Seen>) {
     loop {
-        if let Ask::Manage(Manage::Chosen { chooser: NUMBER, files }) = docd.asked() {
-            return files;
+        if let Ask::Manage(Manage::Chosen { chooser: NUMBER, files, over }) = docd.asked() {
+            return (files, over);
         }
+    }
+}
+
+/// Fails if the program got anything.
+fn got_nothing(docd: &Played) {
+    while let Some(ask) = docd.asked_yet() {
+        assert!(!matches!(ask, Ask::Manage(Manage::Chosen { .. })), "{ask:?}");
     }
 }
 
@@ -219,7 +247,108 @@ fn a_file_is_replaced_once_the_person_said_so() {
     app.settle();
     app.click(Role::Button, "Replace");
     app.settle();
-    assert_eq!(chosen(&docd), [home.path("documents/notes.txt")]);
+    let notes = home.path("documents/notes.txt");
+    let seen = Seen::from(&std::fs::metadata(&notes).unwrap());
+    assert_eq!(chosen_over(&docd), (vec![notes], Some(seen)));
+}
+
+#[test]
+fn enter_pressed_twice_replaces_nothing() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::Save("notes.txt".into()), texts()));
+    app.press("enter");
+    app.settle();
+    app.expect(Role::Button, "Replace");
+    app.press("enter");
+    app.settle();
+    app.expect(Role::Button, "Save");
+    got_nothing(&docd);
+}
+
+#[test]
+fn a_file_that_came_while_the_person_looked_is_asked_about() {
+    let home = home();
+    let letter = home.path("documents/letter.txt");
+    let its = letter.clone();
+    // Another program is a moment sooner.
+    let (mut app, docd) = chooser_where(
+        &home,
+        asks(How::Save("letter.txt".into()), texts()),
+        Vec::new(),
+        move |_| {
+            if std::fs::exists(&its).unwrap() {
+                return Answer::Ok;
+            }
+            std::fs::write(&its, "Dear").unwrap();
+            Answer::Refused(Refused::Failed(said::Why::Taken))
+        },
+    );
+    app.click(Role::Button, "Save");
+    app.settle();
+    assert_eq!(chosen_over(&docd), (vec![letter.clone()], None));
+    app.find_containing(Role::Label, "Replace letter.txt? It is from");
+    app.click(Role::Button, "Replace");
+    app.settle();
+    let seen = Seen::from(&std::fs::metadata(&letter).unwrap());
+    assert_eq!(chosen_over(&docd), (vec![letter], Some(seen)));
+    assert_eq!(app.windows(), 0);
+}
+
+#[test]
+fn the_question_goes_with_the_folder_it_is_about() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::Save("notes.txt".into()), texts()));
+    app.click(Role::Button, "Save");
+    app.settle();
+    app.expect(Role::Button, "Replace");
+    app.double_click(Role::Row, "taxes");
+    app.settle();
+    app.expect_none(Role::Button, "Replace");
+    app.click(Role::Button, "Save");
+    app.settle();
+    assert_eq!(chosen_over(&docd), (vec![home.path("documents/taxes/notes.txt")], None));
+}
+
+#[test]
+fn a_file_dropped_from_another_program_is_shown_where_it_is_and_stays_there() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::One, texts()));
+    home.write("pictures/2025/tale.txt", "Once");
+    let tale = ClipboardData::files([FileRef::at(home.path("pictures/2025/tale.txt"))]);
+    let to = (Role::Row, "taxes");
+    let done = app.drag_from_another_app(&tale, to, Modifiers::NONE);
+    assert_eq!(done, Some(DropOperation::Copy));
+    app.settle();
+    assert!(app.find(Role::Row, "tale.txt").is_selected());
+    app.click(Role::Button, "Choose");
+    app.settle();
+    let work = |ask: &Ask| matches!(ask, Ask::Do(_));
+    loop {
+        let ask = docd.asked();
+        assert!(!work(&ask), "{ask:?}");
+        if let Ask::Manage(Manage::Chosen { files, .. }) = ask {
+            assert_eq!(files, [home.path("pictures/2025/tale.txt")]);
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_kind_gives_no_ending_to_a_name_that_is_not_there() {
+    let home = home();
+    let (mut app, _docd) = chooser(&home, asks(How::Save(String::new()), texts()));
+    app.click(Role::ComboBox, "Kind");
+    app.click(Role::ListItem, "Markdown (.md)");
+    app.settle();
+    assert_eq!(app.find(Role::TextField, "Name").value(), "");
+}
+
+#[test]
+fn a_folder_that_is_gone_since_the_last_time_is_not_begun_in() {
+    let home = home();
+    let folder = Some(home.path("documents/gone"));
+    let (mut app, _docd) = chooser(&home, Choosing { folder, ..asks(How::One, texts()) });
+    app.expect(Role::Row, "notes.txt");
 }
 
 #[test]
@@ -348,9 +477,7 @@ fn escape_chooses_nothing() {
     app.press("escape");
     app.settle();
     assert_eq!(app.windows(), 0);
-    while let Some(ask) = docd.asked_yet() {
-        assert!(!matches!(ask, Ask::Manage(Manage::Chosen { .. })), "{ask:?}");
-    }
+    got_nothing(&docd);
 }
 
 #[test]

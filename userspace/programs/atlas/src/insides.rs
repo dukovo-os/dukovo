@@ -6,19 +6,17 @@
 //! any other file what was set for it.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufReader, Write};
-use std::os::fd::AsFd;
+use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use file_kit::work::Docd;
-use file_work::ask::{Answer, Answered, Ask, Asked, Hello};
-use file_work::inside::{self, Name, Nothing, Picture, Preview};
+use file_work::ask::{Ask, Asked, Hello};
+use file_work::inside::{self, Name, Nothing, Preview};
+use file_work::lines;
 use file_work::said::Group;
-use file_work::{lines, wire};
-use sysapi::memory::MemoryFile;
+use file_work::testing::{hills, photo, say};
 
 use crate::scratch::Scratch;
 
@@ -83,8 +81,10 @@ impl Insides {
             };
             self.asked.lock().unwrap().push(file.clone());
             let away = self.away.lock().unwrap().get(&file).cloned();
-            let size = away.or_else(|| fs::read_to_string(&file).ok());
-            let photo = size.and_then(|size| photo(&file, &size, side));
+            let photo = match away {
+                Some(size) => hills(&file, &size, side),
+                None => photo(&file, side),
+            };
             let set = self.insides.lock().unwrap().get(&file).cloned();
             let (answer, names) = match (is_preview, &photo, set) {
                 (false, Some((picture, _)), _) => {
@@ -109,49 +109,4 @@ impl Insides {
             }
         }
     }
-}
-
-fn say(
-    stream: &UnixStream,
-    id: u32,
-    answer: inside::Answer,
-    pixels: Option<&File>,
-) -> std::io::Result<()> {
-    let mut line = Vec::new();
-    lines::write(&mut line, &Answered { id, answer: Answer::Inside(answer) })?;
-    let beside: Vec<_> = pixels.iter().map(|file| file.as_fd()).collect();
-    wire::send(stream, &line, &beside)
-}
-
-/// The photo of the size `size` at `path`, no larger than `side`: hills
-/// under the sun. None if that is no size.
-fn photo(path: &str, size: &str, side: u32) -> Option<(Picture, File)> {
-    let (width, height) = size.trim().split_once(' ')?;
-    let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
-    let share = (f64::from(side) / f64::from(width.max(height))).min(1.0);
-    let of = |length: u32| ((f64::from(length) * share).round() as u32).max(1);
-    let (across, down) = (of(width), of(height));
-    // Another name has other colors.
-    // By its name alone, as the folder of a test has another name each time.
-    let name = path.rsplit('/').next().unwrap();
-    let hue = name.bytes().fold(0_u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
-    let mut pixels = Vec::with_capacity(across as usize * down as usize * 4);
-    for y in 0..down {
-        for x in 0..across {
-            let (x, y) = (f64::from(x) / f64::from(across), f64::from(y) / f64::from(down));
-            let hill = 0.62 + 0.08 * (x * 7.0 + f64::from(hue)).sin();
-            let from_the_sun = (x - 0.7).hypot((y - 0.3) * f64::from(down) / f64::from(across));
-            let color = if y > hill {
-                [hue / 3, 90, 60, 255]
-            } else if from_the_sun < 0.07 {
-                [255, 240, 200, 255]
-            } else {
-                [150 + hue / 4, 190, 230 - hue / 3, 255]
-            };
-            pixels.extend(color);
-        }
-    }
-    let mut memory = File::from(MemoryFile::new().and_then(MemoryFile::into_fd).unwrap());
-    memory.write_all(&pixels).unwrap();
-    Some((Picture { width: across, height: down, frames: Vec::new() }, memory))
 }

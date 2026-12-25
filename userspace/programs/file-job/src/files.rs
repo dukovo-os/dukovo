@@ -145,6 +145,10 @@ pub enum ListsFrom {
     SourceAlone,
 }
 
+/// The marks that say where a file came from, each with its name and value
+/// (ADR 1228): none for a file that was made here.
+pub type Marks = Vec<(&'static str, Vec<u8>)>;
+
 /// The access lists of a file or folder, as its attributes hold them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lists {
@@ -294,6 +298,10 @@ pub trait Files: Sync {
     ) -> io::Result<Vec<NotKept>>;
     /// The access list that `folder` has for what is made in it.
     fn inherited(&self, folder: &Self::Folder) -> io::Result<Option<Vec<u8>>>;
+    /// The marks of a file.
+    fn marks(&self, file: &Self::File) -> io::Result<Marks>;
+    /// Gives a file `marks`, if its drive keeps any.
+    fn mark(&self, file: &Self::File, marks: &Marks) -> io::Result<()>;
     /// The access lists of `name`.
     fn lists(&self, folder: &Self::Folder, name: &str) -> io::Result<Lists>;
     /// Has the file or folder `name`, if it still is the one with the

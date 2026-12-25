@@ -11,6 +11,7 @@
   ],
   "found": 1,
   "not_indexed": ["/volumes/a"],
+  "names_only": ["/users/ana/site/src"],
   "unread": 3,
   "names_missing": false
 }

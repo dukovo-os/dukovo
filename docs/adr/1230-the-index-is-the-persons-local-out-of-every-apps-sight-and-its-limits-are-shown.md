@@ -61,7 +61,8 @@ whatever a stranger sent, all day long and without anybody opening it.
   files, the parts of an app, what a developer's tools make again, the insides
   of files in a repository below its top, files over 16 MB. Drives that can be
   taken out and other computers are never in it: they are looked through at the
-  question, and the answer says so. How far the index is, what it waits for,
+  question, and the answer says so. It says so, too, of a folder of which the
+  index has only the names. How far the index is, what it waits for,
   and which folders are in it and which not can be asked at any time, and an
   answer from half an index says that it is one.
 

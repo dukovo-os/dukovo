@@ -14,6 +14,7 @@ use file_work::inside::Nothing;
 use file_work::split;
 
 use super::kept::Key;
+use crate::way::way;
 
 /// Where a file is, as far as its picture goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,13 @@ impl Ours {
         Ours { device, drive: drive.unwrap_or_default() }
     }
 
+    /// Whether the folder at `path`, a real path, is on it.
+    #[must_use]
+    pub fn has(&self, path: &str) -> bool {
+        let about = fs::metadata(path);
+        about.is_ok_and(|about| about.is_dir() && self.place(path, &about) == Place::Ours)
+    }
+
     /// The place of the file at `path`, which `about` is about.
     fn place(&self, path: &str, about: &Metadata) -> Place {
         let drive = System.drive(path);
@@ -59,6 +67,13 @@ impl Ours {
             Place::Here
         }
     }
+}
+
+/// Whether links on the way of `path` lead to another computer, which is
+/// asked nothing for that: one that is off never answers.
+#[must_use]
+pub fn leads_away(path: &str) -> bool {
+    way(path, |at| System.drive(at).remote).is_none()
 }
 
 /// A file to read the inside of.

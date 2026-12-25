@@ -6,15 +6,17 @@
 //! files, the drives, what Undo undoes, what opens files, what was cut or is
 //! dragged, and where each icon stands ([`Kept`]).
 //!
-//! The work itself is docd's (docd(8)). desktopd reads names and numbers of
-//! files and nothing that is in them.
+//! The work itself is docd's (docd(8)), which makes the small pictures too:
+//! desktopd reads names and numbers of files and nothing that is in them.
 
 use std::cell::{Ref, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use dukui::image::Image;
 use dukui::prelude::*;
+use dukui::shell::ScreenId;
 use file_kit::Language;
 use file_kit::drag::Dragged;
 use file_kit::drives::{self, Drive, Drives, Source};
@@ -24,6 +26,7 @@ use file_kit::menus::{Goal, Template, own_templates};
 use file_kit::names::{self, Name, Units};
 use file_kit::opening::Table;
 use file_kit::order::{Column, Order};
+use file_kit::pictures::{self, Pictures, Wanted};
 use file_kit::places::Places;
 use file_kit::search::Finder;
 use file_kit::settings::{self, Settings};
@@ -45,6 +48,15 @@ use crate::store::Save;
 /// The name of the Desktop folder in the home folder.
 const DESKTOP: &str = "desktop";
 
+/// Who shows small pictures of files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Shower {
+    /// The desktop of this screen, on its icons.
+    Desktop(ScreenId),
+    /// The Super menu, of the file that shows large.
+    SuperMenu,
+}
+
 /// What the desktops share about the person's files.
 #[derive(Debug)]
 pub struct DesktopFiles {
@@ -63,6 +75,7 @@ pub struct DesktopFiles {
     back: Back,
     templates: Vec<Template>,
     openers: Table,
+    pictures: Pictures<Shower>,
     kept: Kept,
     /// The paths that were cut here and wait to be pasted.
     cut: HashSet<String>,
@@ -120,6 +133,12 @@ pub enum DesktopFilesCommand {
     /// These are folders.
     #[command(internal)]
     Pins(Vec<String>),
+    /// This one shows these files now, and no others any more.
+    #[command(internal)]
+    Shows(Shower, Vec<Wanted>),
+    /// docd said something of the picture of a file.
+    #[command(internal)]
+    Pictured(Carried<pictures::News>),
     /// The settings were written, or were not, and why.
     #[command(internal)]
     Pinned(Result<(), String>),
@@ -160,6 +179,7 @@ impl DesktopFiles {
             back: Back::default(),
             templates: Template::of_the_system().into(),
             openers: Table::default(),
+            pictures: Pictures::new(desk.docd()),
             cut: HashSet::new(),
             dragged: RefCell::new(None),
             kept,
@@ -185,10 +205,11 @@ impl DesktopFiles {
         &self.docd
     }
 
-    /// Where files are looked for, if somebody is there to ask.
+    /// Where files are looked for, if somebody is there to ask. With no index
+    /// wanted there is none: each letter would have the home looked through.
     #[must_use]
     pub fn finder(&self) -> Option<Finder> {
-        self.finder.clone()
+        self.finder.clone().filter(|_| self.files().search.files)
     }
 
     /// How sizes are counted.
@@ -246,6 +267,12 @@ impl DesktopFiles {
     #[must_use]
     pub fn openers(&self) -> &Table {
         &self.openers
+    }
+
+    /// The small picture of the file at `path`, if there is one by now.
+    #[must_use]
+    pub fn picture(&self, path: &str) -> Option<&Image> {
+        self.pictures.get(path)
     }
 
     /// Where the icon of `id` stands, if it has a place.
@@ -388,7 +415,11 @@ impl Model for DesktopFiles {
     fn run(&mut self, command: DesktopFilesCommand, cx: &mut ModelCx<DesktopFiles>) {
         match command {
             DesktopFilesCommand::Settings(news) => {
+                let shown = self.files().pictures;
                 self.settings.hear(news);
+                if self.files().pictures != shown {
+                    self.pictures.forget();
+                }
             }
             DesktopFilesCommand::Household(household) => self.household = household,
             DesktopFilesCommand::Drives(news) => {
@@ -439,6 +470,10 @@ impl Model for DesktopFiles {
                     }
                 }
             }
+            DesktopFilesCommand::Shows(shower, files) => self.pictures.want(shower, files),
+            DesktopFilesCommand::Pictured(news) => {
+                self.pictures.hear(news.into_inner());
+            }
             DesktopFilesCommand::Pinned(Ok(())) | DesktopFilesCommand::Written(Ok(())) => {}
             DesktopFilesCommand::Pinned(Err(why)) => {
                 log::say(&format!("a folder was not pinned: {why}"));
@@ -466,6 +501,7 @@ impl Model for DesktopFiles {
             self.follows.then(|| {
                 household::news(&household::Files::of(self.uid), DesktopFilesCommand::Household)
             }),
+            self.pictures.news(|news| DesktopFilesCommand::Pictured(Carried::new(news))),
             back,
             trash,
         ]

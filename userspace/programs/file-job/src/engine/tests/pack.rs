@@ -166,6 +166,51 @@ fn no_file_goes_when_one_is_not_in_the_archive() {
     assert_eq!(now, before);
 }
 
+/// Somebody saves a file deep in a folder that is in the archive already, as
+/// it was before: at once, or while the job had stopped.
+#[test]
+fn a_folder_with_a_file_saved_since_it_was_packed_does_not_go() {
+    const SAVED: &str = "/users/dana/trip/deep/long";
+    let cut_at = |at| {
+        let mut computer = some_files();
+        computer.trouble = Some((at, Trouble::Cut));
+        let model = Model::new(computer);
+        let mut starter = Starter::new(&model, Choice::LeaveOut);
+        Job::new(&model, &mut starter, &pack_away()).run(&into(TO, &ITEMS), Vec::new());
+        model.cut.lock().unwrap().take().expect("the job is longer")
+    };
+    let is_whole = |computer: &Computer| computer.what(TO).is_some();
+    let whole = (1..).find(|at| is_whole(&cut_at(*at))).unwrap();
+    let stopped = cut_at(whole);
+    let begins = stopped.calls + 1;
+    let going = Plan { going_on: true, ..pack_away() };
+    let named = ITEMS.map(|path| Item::going(path, TO));
+    let runs = [
+        (some_files(), whole + 1, pack_away(), into(TO, &ITEMS)),
+        (stopped, begins, going, named.into()),
+    ];
+    for (computer, at, plan, items) in runs {
+        // One of a few by chance writes to the file, and does no more.
+        let saved = (0..200).find_map(|seed| {
+            let mut computer = computer.clone();
+            computer.others.in_ = vec!["/users/dana/trip/deep".into()];
+            computer.trouble = Some((at, Trouble::Others(seed)));
+            let model = Model::new(computer);
+            let came = run(&model, &plan, &items, Choice::LeaveOut);
+            let is_saved = model.now().others.did == [format!("wrote to {SAVED}")];
+            is_saved.then_some((model, came))
+        });
+        let (model, came) = saved.expect("a file is saved now and then");
+        let left: Vec<_> = came.left.iter().map(|left| (&*left.path, left.why.clone())).collect();
+        assert_eq!(left, [("/users/dana/trip", Why::Changed)], "{at}");
+        let now = model.now();
+        assert!(
+            matches!(now.what(SAVED), Some(What::File(text)) if now.others.wrote.contains(text))
+        );
+        assert_eq!(now.what("/users/dana/notes"), None, "what did not change goes");
+    }
+}
+
 #[test]
 fn an_archive_that_would_hold_nothing_is_not_made() {
     let mut computer = some_files();

@@ -521,8 +521,9 @@ impl Outside {
         };
         let is_person = |who: &Who| matches!(who, Who::Person(_));
         let app = |who: &Who| who.app().map(|app| app.key.clone());
+        let is_same = |other: &Who| !is_person(other) && app(other) == app(who);
         count(&|other| is_person(other) == is_person(who)) < CONNS_MAX
-            && (is_person(who) || count(&|other| app(other) == app(who)) < APP_CONNS_MAX)
+            && (is_person(who) || count(&is_same) < APP_CONNS_MAX)
     }
 
     // What the service wants done.
@@ -589,11 +590,29 @@ impl Outside {
                 let Some(program) = self.programs.get(&conn) else { return };
                 let (outbox, to) = (program.outbox.clone(), self.to.clone());
                 self.insides.ask((conn, id), ask, move |told| {
-                    for (answer, beside) in told {
-                        let answer = Answer::Inside(answer);
-                        outbox.put_with(&Answered { id, answer }, beside);
+                    // The names in an archive come in many lines, each once
+                    // the program has read some of those before it. Nobody
+                    // else is to wait for that.
+                    let is_long = told.len() > 1;
+                    let is_over = outbox.clone();
+                    let tell = move || {
+                        told.into_iter().all(|(answer, beside)| {
+                            let said = Answered { id, answer: Answer::Inside(answer) };
+                            if is_long {
+                                outbox.put_in_turn_with(&said, beside)
+                            } else {
+                                outbox.put_with(&said, beside)
+                            }
+                        });
+                        send(&to, Heard::Listed { conn, id });
+                    };
+                    if !is_long {
+                        tell();
+                    } else if let Err(why) = thread("told", tell) {
+                        report(&format!("there is no thread: {why}"));
+                        // It would wait for the answer for ever.
+                        is_over.close();
                     }
-                    send(&to, Heard::Listed { conn, id });
                 });
             }
             Does::Unwanted { conn, id } => self.insides.drop((conn, id)),

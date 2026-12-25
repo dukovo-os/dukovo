@@ -136,6 +136,7 @@ enum Shows {
     /// More than a small screen shows.
     Long,
     Wide,
+    Told,
 }
 
 struct Editor {
@@ -206,6 +207,11 @@ impl Editor {
                     .details(Text::verbatim("Three files changed."))
                     .footer(Text::verbatim("Saved files go to Documents."))
                     .on_cancel(Doc::KeepOpen),
+            ),
+            Shows::Told => Some(
+                dialog(text(Text::verbatim("It is saved.")))
+                    .button(Doc::Discard)
+                    .on_cancel(Doc::Discard),
             ),
         }
     }
@@ -474,6 +480,15 @@ fn escape_and_cancel_send_on_cancel_and_the_focus_goes_back() {
     app.click(Role::Button, "Close");
     app.click(Role::Button, "Cancel");
     assert_eq!(ran(), ["doc.close", "doc.keep-open", "doc.close", "doc.keep-open"]);
+}
+
+#[test]
+fn escape_presses_a_button_that_does_the_same_and_there_is_no_cancel_beside_it() {
+    let mut app = editor(Shows::Told);
+    app.expect_none(Role::Button, "Cancel");
+    app.press("Escape");
+    assert_eq!(ran(), ["doc.discard"]);
+    assert!(app.surfaces().is_empty());
 }
 
 #[test]

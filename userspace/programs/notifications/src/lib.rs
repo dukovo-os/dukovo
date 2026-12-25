@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 mod client;
 mod lines;
 mod note;
@@ -28,6 +29,7 @@ mod settings;
 mod tests;
 mod text;
 
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub use client::{Client, Heard, send};
 pub use lines::{Item, Lines};
 pub use note::{Group, Notification};

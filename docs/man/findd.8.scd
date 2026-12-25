@@ -51,21 +51,24 @@ snapshot and no backup, and goes with the account. A guest has none.
 # KEEPING IT
 
 findd watches the folders and notes a change once it was quiet for a moment.
-It watches 32,000 folders at the most, and looks at the others every 15
-minutes, but not on a battery. At its start it looks for what changed while it
-did not run.
+It watches 32,000 folders at the most, and looks at the others again 15
+minutes after the last time, but not on a battery. At its start it looks for
+what changed while it did not run.
 
 It takes names first and what is inside files after that, the files that were
 changed last first, all of it at the lowest priority on one processor. After
 each file it rests nine times as long as reading it took, so that it uses a
-tenth of that processor at the most. It reads no files while a battery that runs down is
-below 40 percent, or at all with *search.battery* off, and none while the
-computer saves power (*tune*(8)). Names are always kept up.
+tenth of that processor at the most. What is more than text is read by a
+*file-worker*(8) of its own each. findd reads no files, and looks for no
+changes that no folder told of, while a battery that runs down is below 40
+percent or the computer saves power (*tune*(8)). With *search.battery* off it
+reads none on a battery at all. Names in watched folders are always kept up.
 
 *search --status* says how far it is.
 
 A damaged index is thrown away and made again, and what it did then is in the
-log.
+log. When a second one is damaged within five minutes, the drive is likely at
+fault, and findd waits that long before it makes another.
 
 # FILES
 

@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use findd::inside::Plain;
+use findd::inside::Every;
 use findd::keeper::Times;
 use findd::power::Places;
 use findd::recent::recent;
@@ -38,7 +38,7 @@ fn find() -> io::Result<()> {
     };
     let docd = file_work::allow::socket(uid);
     let recent = Box::new(move || recent(&docd));
-    let shared = Shared::new(place(uid), given.rules(), Box::new(Plain), recent);
+    let shared = Shared::new(place(uid), given.rules(), Box::new(Every::default()), recent);
     serve(&socket, &starter, &given, &Arc::new(shared))
 }
 

@@ -264,3 +264,21 @@ do
   desktop/to do.txt
   documents/Résumé.docx
   documents/resume old.docx
+
+# What must not be there is looked for inside as well.
+* letter -"the roses"
+  documents/letters/Letter to Müller.txt
+  documents/letters
+* letter -"roses the"
+  documents/letters/Letter to Müller.txt
+  documents/letters/letter to mueller (old).txt
+  documents/letters
+* letter -roses
+  documents/letters/Letter to Müller.txt
+  documents/letters
+* kind:text -budget changed:>2026-12-20
+  desktop/to do.txt
+size:>50b
+  documents/letters/Letter to Müller.txt
+  documents/garden plan.txt
+  documents/meeting notes.txt

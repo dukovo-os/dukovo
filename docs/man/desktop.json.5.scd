@@ -476,7 +476,7 @@ its program ends, whatever is here.
 
 	*"app"*, the menu of an app in the Super menu and on its button of
 	the taskbar: *"recent"* (the files it had last, on its button alone),
-	*"open"*, *"run-as-administrator"*, *"tasks"* (all of
+	*"open"*, *"new-window"*, *"run-as-administrator"*, *"tasks"* (all of
 	the app's own), *"pin-menu"*, *"pin-taskbar"*,
 	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.

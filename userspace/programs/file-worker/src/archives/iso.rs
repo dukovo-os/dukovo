@@ -65,6 +65,8 @@ struct Listed {
 pub struct Iso {
     file: Rc<Source>,
     listed: VecDeque<Listed>,
+    /// Whether there was a folder that is not in the file any more.
+    is_cut: bool,
     /// What is left of the thing given last.
     open: VecDeque<(u64, u64)>,
 }
@@ -247,7 +249,7 @@ impl Iso {
         if !is_inside(root.at, root.length) {
             return Err(Failed::Damaged);
         }
-        let mut read = 0u64;
+        let (mut read, mut is_cut) = (0u64, false);
         let mut folders = vec![(root.at, root.length, Vec::new(), 0)];
         while let Some((at, size, path, depth)) = folders.pop() {
             read = read.saturating_add(size);
@@ -255,8 +257,10 @@ impl Iso {
                 return Err(Failed::TooLarge);
             }
             // Of an image that was cut short, what it still has is listed; a
-            // file that is not in it any more says so when it is read.
+            // file that is not in it any more says so when it is read, and a
+            // folder at the end.
             if !is_inside(at, size) {
+                is_cut = true;
                 continue;
             }
             // A large file has a record for each of its stretches.
@@ -318,13 +322,16 @@ impl Iso {
             }
             folders.extend(inner.into_iter().rev());
         }
-        Ok(Iso { file, listed, open: VecDeque::new() })
+        Ok(Iso { file, listed, is_cut, open: VecDeque::new() })
     }
 }
 
 impl Stream for Iso {
     fn next(&mut self) -> Result<Option<Thing>, Failed> {
         let next = self.listed.pop_front();
+        if next.is_none() && self.is_cut {
+            return Err(Failed::Damaged);
+        }
         self.open = next.as_ref().map_or_default(|listed| listed.extents.clone().into());
         Ok(next.map(|listed| listed.thing))
     }

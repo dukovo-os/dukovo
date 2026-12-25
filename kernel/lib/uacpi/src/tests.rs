@@ -580,6 +580,16 @@ fn a_machine_runs_its_firmwares_aml_from_start_to_power_off() {
     assert_eq!(dwords[0] & 0x04, 0x04);
     assert!(system_bus.osc(&whea, 1, &mut [0; OSC_DWORDS + 1]).is_err());
     assert!(i2c.osc(&whea, 1, &mut [0; 3]).is_err_and(Error::is_not_found));
+    // The VM Generation ID, by each _CID a host gives it and once for a
+    // host that gives two, with its address; one that is not there is
+    // passed over.
+    let mut numbers = Vec::new();
+    find_devices_of(&generation::IDS, &mut |node| {
+        let address = node.package(c"ADDR", |package| generation::address(package)).unwrap();
+        numbers.push((node.name_text().to_string(), address.unwrap()));
+    });
+    let numbers: Vec<_> = numbers.iter().map(|(name, address)| (name.as_str(), *address)).collect();
+    assert_eq!(numbers, [("VGN0", 0x7f9e_f028), ("VGN1", 0x12_0000_0028), ("VGN2", 0x1_ffff_fff8)]);
     let absent = i2c.find("TPD1").unwrap();
     assert!(!absent.present() && all.contains(&absent));
     assert_eq!(absent.hid().unwrap().as_str(), "SYNA0000");

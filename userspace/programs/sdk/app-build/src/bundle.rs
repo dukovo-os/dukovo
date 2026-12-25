@@ -49,6 +49,8 @@ pub const KEYS: &[&str] = &[
     "commands",
     "service",
     "files",
+    "opens",
+    "types",
     "actions",
     "provides",
     "uses",
@@ -200,6 +202,11 @@ pub struct Bundle {
     pub service: Option<serde_json::Map<String, Json>>,
     /// The folders of the project to carry along.
     pub folders: Vec<String>,
+    /// The files and links it opens, as `manifest.json` has them in
+    /// `entries`.
+    pub opens: Option<Json>,
+    /// The kinds of files it brings, as `manifest.json` has them there.
+    pub types: Option<Json>,
     /// What the app is to AI clients.
     pub actions: Declared,
     /// The interfaces and sockets it offers, as `manifest.json` has them.
@@ -536,6 +543,8 @@ impl Reader<'_> {
             commands,
             service,
             folders: self.folders(table)?,
+            opens: json("opens")?,
+            types: json("types")?,
             actions,
             provides: json("provides")?,
             uses: json("uses")?,

@@ -297,6 +297,7 @@ impl Atlas {
             details: kept.details,
             preview: self.has_preview(),
             recent_row: kept.home_row,
+            by_size: pane.is_by_size(),
             closed_tabs: self.tabs.can_reopen(),
             favorites: &common.files().sidebar.favorites,
             goals,
@@ -506,6 +507,7 @@ impl Component for Atlas {
         self.show_pictures(cx);
         self.follow_chosen(cx);
         self.lay_photos(cx);
+        self.follow_choice(cx);
     }
 
     fn start(&self, cx: &mut Cx<Atlas>) {

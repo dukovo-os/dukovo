@@ -6,8 +6,9 @@
 //! write, since a path need not be UTF-8.
 
 use std::fmt::Write;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
+
+use super::system::path_from;
 
 /// Percent-encodes `path` as the path of a `file://` URI.
 pub(crate) fn escaped(path: &[u8]) -> String {
@@ -44,5 +45,5 @@ pub(crate) fn unescaped(encoded: &str) -> Option<PathBuf> {
             at += 1;
         }
     }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+    path_from(path)
 }

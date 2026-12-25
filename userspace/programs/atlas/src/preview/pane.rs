@@ -18,6 +18,7 @@ use file_kit::list::Item;
 use file_kit::menus::Does;
 use file_kit::names::Name;
 use file_kit::order::Column;
+use file_kit::pictures::print;
 use file_work::apps::With;
 use settings_file::files::Look;
 
@@ -27,7 +28,7 @@ use super::window::{From, Preview};
 use crate::commands::AtlasCommand;
 use crate::inside;
 use crate::listed::ListId;
-use crate::look::{Ground, ground, print, sized};
+use crate::look::{Ground, ground, sized};
 use crate::views::cells;
 use crate::window::Atlas;
 use crate::words;
@@ -228,9 +229,7 @@ impl Atlas {
 
     fn does_with(&mut self, does: Does, item: &Arc<Item>, path: String, cx: &mut Cx<Atlas>) {
         match does {
-            Does::Open if self.chooser.is_some() => {
-                self.open_in_chooser(&[Arc::clone(&item.key)], cx);
-            }
+            Does::Open if self.chooser.is_some() => self.open_previewed(item, path, cx),
             Does::Open => {
                 if let Some(file) = self.open_one(item, path, true, cx) {
                     self.hand_over(vec![file], None, cx);

@@ -867,6 +867,9 @@ atlas-chooser-not-here = You may not save in “{ $folder }”.
 atlas-chooser-on-its-way = Your choice is on its way.
 atlas-chooser-link = “{ $name }” is a link that leads nowhere. Give the file another name.
 atlas-chooser-trouble = That could not be looked at: { $why }.
+# Said at the pointer, over a chooser, of files that another program drags:
+# it goes to the folder that they are in.
+atlas-chooser-goes-to = Go to it
 
 ## Looking for files
 

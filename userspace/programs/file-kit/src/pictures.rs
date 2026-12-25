@@ -17,9 +17,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use dukui::Subscription;
 use dukui::image::Image;
 use dukui::prelude::*;
+use dukui::{Picture, Subscription};
 use file_work::inside::{Fact, Nothing};
 use file_work::phones::Photo;
 use file_work::plan::Moment;
@@ -29,6 +29,51 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::kinds::Class;
 use crate::list::{Item, There, What};
 use crate::work::{Asking, Docd, Inside};
+
+/// A small picture of what is in a file, as a print, no larger than it is.
+#[must_use]
+pub fn print<C: Commands>(picture: &Image) -> Picture<C> {
+    dukui::image::decorative(ImageSource::held(picture.clone())).framed()
+}
+
+/// The `icon` of `item`, so many `points` large, or what there is in its
+/// place: a print of its own `picture`. A folder's looks out over its front.
+#[must_use]
+pub fn icon_of<C: Commands>(
+    item: &Item,
+    icon: Element<C>,
+    picture: Option<&Image>,
+    points: f64,
+) -> Element<C> {
+    match picture {
+        Some(strip) if item.is_folder() => peeking(icon, strip, points),
+        Some(picture) => framed(picture, points),
+        None => icon,
+    }
+}
+
+/// The print of `picture` in the middle of the room of an icon of so many
+/// `points`.
+#[must_use]
+pub fn framed<C: Commands>(picture: &Image, points: f64) -> Element<C> {
+    let room = Length::Fixed(points);
+    stack![print(picture).center()].width(room).height(room)
+}
+
+/// The `icon` of a folder, so many `points` large, with the `strip` of the
+/// pictures in it, which look out over its front.
+fn peeking<C: Commands>(icon: Element<C>, strip: &Image, points: f64) -> Element<C> {
+    // The front of the folder begins this far down, and is this wide between
+    // its corners.
+    let (front, width) = (points * 0.39, points * 2.0 / 3.0);
+    let height = width / 2.0;
+    let strip = dukui::image::decorative(ImageSource::held(strip.clone()));
+    let strip = strip.width(Length::Fixed(width)).height(Length::Fixed(height));
+    icon.overlay(col![strip].padding(Inset::default().top(front - height)), Anchor::Top)
+}
+
+/// The smallest icon of a folder that the pictures in it can be made out on.
+const PEEK: f64 = 48.0;
 
 /// How many bytes the pictures take that no view wants.
 const SPARE: usize = if cfg!(test) { 20_000 } else { 64 << 20 };
@@ -52,13 +97,17 @@ type Stamp = (Moment, u64);
 
 impl Wanted {
     /// The picture of `item` in `folder` for an icon of so many `points`,
-    /// and what the file says of itself if `with_facts`. None for one that
-    /// has no picture, or of which too little is known yet.
+    /// and what the file says of itself if `with_facts`. That of a folder is
+    /// the strip that [`icon_of`] shows on it. None for one that has no
+    /// picture, or of which too little is known yet.
     #[must_use]
     pub fn of(item: &Item, folder: &str, points: f64, with_facts: bool) -> Option<Wanted> {
-        if !(may_have_one(item) || with_facts && item.kind.class() == Class::Text) {
+        let is_folder = item.what == What::Folder;
+        let says = with_facts && item.kind.class() == Class::Text;
+        if !(may_have_one(item) || says || is_folder && points >= PEEK) {
             return None;
         }
+        let with_facts = with_facts && !is_folder;
         let facts = item.facts.as_ref()?;
         let stamp = (facts.modified, facts.size);
         Some(Wanted { path: item.path(folder), stamp, side: side(points), with_facts })

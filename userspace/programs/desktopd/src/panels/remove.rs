@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The dialog that uninstalls an app. An app that is open is asked to close
+//! The dialog that uninstalls an app, or removes one that runs from its
+//! developer's folder, which stays. An app that is open is asked to close
 //! first, as its window's close button asks it, and nothing is removed
 //! before it has. What it says is Atlas's too ([`Question`]).
 //!
@@ -23,8 +24,8 @@ use crate::look::{Stroke, strokes};
 enum RemoveCommand {
     /// What becomes of the person's settings and data.
     Data(Data),
-    /// Remove it.
-    Go,
+    /// Remove it, which is `developed`, or was installed.
+    Go { developed: bool },
     /// Do nothing.
     Cancel,
     /// The desktop's state changed.
@@ -37,7 +38,7 @@ impl Commands for RemoveCommand {
     fn id(&self) -> &'static str {
         match self {
             RemoveCommand::Data(_) => "remove.data",
-            RemoveCommand::Go => "remove.go",
+            RemoveCommand::Go { .. } => "remove.go",
             RemoveCommand::Cancel => "remove.cancel",
             RemoveCommand::Look => "remove.look",
             RemoveCommand::Facts(_) => "remove.facts",
@@ -51,7 +52,7 @@ impl Commands for RemoveCommand {
     fn message(&self) -> Option<Text> {
         match self {
             RemoveCommand::Data(_) => Some(Question::data_label()),
-            RemoveCommand::Go => Some(Question::title()),
+            RemoveCommand::Go { developed } => Some(Question::button_label(*developed)),
             RemoveCommand::Cancel => Some(t!("cancel")),
             _ => None,
         }
@@ -84,7 +85,12 @@ pub(super) fn open<T: Component>(
     let Some(app) = held.apps().get(&id) else { return };
     let others = others(&held, &id, &bundle);
     let (name, everyones) = (app.launcher.name.clone(), app.launcher.everyones);
-    let question = Question::new(name, bundle.clone(), others, everyones);
+    let mut question = Question::new(name, bundle.clone(), others, everyones);
+    if app.is_developed() {
+        let folder = app.launcher.developed.as_ref().map(|its| its.folder.as_str());
+        let from_home = |folder| launchers::from_home(folder, &held.places().home);
+        question = question.from_folder(folder.map_or_default(from_home));
+    }
     let remove = Remove { desk: desk.clone(), app: id, question };
     // A press elsewhere leaves it, as the app may have a question first.
     let panel = dialog::panel(&held, screen, "remove", false);
@@ -151,11 +157,12 @@ impl Component for Remove {
 
     fn view(&self) -> Element<RemoveCommand> {
         let desk = self.desk.get();
-        let go = self.question.button(RemoveCommand::Go);
+        let developed = self.question.developed.is_some();
+        let go = self.question.button(RemoveCommand::Go { developed });
         let shown = dialog(
             &desk,
             Dialog {
-                title: Question::title(),
+                title: self.question.title(),
                 picture: dialog::picture_of(&desk, &self.app),
                 heading: self.question.heading(),
                 says: self.question.says(RemoveCommand::Data),
@@ -171,7 +178,7 @@ impl Component for Remove {
 
     fn command_state(&self, command: &RemoveCommand) -> CommandState {
         match command {
-            RemoveCommand::Go | RemoveCommand::Cancel => self.question.state(),
+            RemoveCommand::Go { .. } | RemoveCommand::Cancel => self.question.state(),
             _ => CommandState::available(),
         }
     }
@@ -179,7 +186,7 @@ impl Component for Remove {
     fn run(&mut self, command: RemoveCommand, cx: &mut Cx<Remove>) {
         match command {
             RemoveCommand::Data(data) => self.question.data = data,
-            RemoveCommand::Go => self.go_on(true, cx),
+            RemoveCommand::Go { .. } => self.go_on(true, cx),
             RemoveCommand::Cancel => cx.close_window(),
             RemoveCommand::Look => match self.question.stage {
                 Stage::Asks => {}

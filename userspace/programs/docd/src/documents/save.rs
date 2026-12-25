@@ -10,19 +10,22 @@
 //! name in one step. After a power cut the person has the old file or the
 //! new one, and a part that docd finds and removes when it starts next.
 //!
-//! Only where nothing can be made beside the old file, or where it belongs
-//! to somebody else and would become the person's by that, is it written in
-//! place.
+//! Only where nothing can be made beside the old file, or where the new one
+//! would belong to somebody else than the old one did, is it written in
+//! place. Docd's own folder has what it held until all of the new is on the
+//! disk, so that a full disk or a power cut halfway costs nobody the file.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::time::Duration;
 
 use file_job::files::{Dress, Facts, Files, Held, Kind, ListsFrom, reach};
 use file_job::system::System;
 use file_job::why::{error, is_unsupported};
 use file_types::marks::mark_saved;
+use file_work::said::NotKept;
 use file_work::{names, split};
 
 use super::{Place, Tree, open_file};
@@ -38,14 +41,22 @@ const MARK: u32 = 0x646f_6364;
 /// What a file in a run's folder is called that says where a part is.
 const PARTS: &str = "part-";
 
+/// What a file there is called that has what a file held that is written in
+/// place, and the one with the same number that says which file that is.
+const OLD: &str = "old-";
+const OVER: &str = "over-";
+
+/// How long after docd began to write a file in place that file can still be
+/// what it wrote. One that was changed later is somebody else's work.
+const WRITES_FOR: Duration = Duration::from_hours(1);
+
 impl Tree {
     /// Has what the app made at `made`, which has `facts`, be the file at
     /// `target`. An old one is replaced only if `replace` says so.
     ///
     /// # Errors
     ///
-    /// Why it cannot be. Then the old file is as it was, unless it could only
-    /// be written in place.
+    /// Why it cannot be. Then the old file is as it was.
     pub(super) fn save(
         &self,
         made: &Place,
@@ -59,20 +70,20 @@ impl Tree {
             Some(old) if old.kind != Kind::File => return Err(error(libc::EISDIR)),
             Some(_) if !replace => return Err(error(libc::EEXIST)),
             Some(old) if old.owner.0 != sysapi::process::uid() => {
-                write_in_place(&from, facts.seen.size, target)?;
+                self.write_in_place(&from, facts.seen.size, target)?;
                 self.is_saved(target);
                 return Ok(());
             }
             _ => {}
         }
         match self.put_beside(&from, facts, target, old.as_ref()) {
-            // A folder where nothing new can be made, but the file can be
-            // written.
+            // A folder where nothing new can be made, or whose files cannot
+            // get the group of this one, but the file can be written.
             Err(why)
                 if old.is_some()
                     && matches!(why.raw_os_error(), Some(libc::EACCES | libc::EPERM)) =>
             {
-                write_in_place(&from, facts.seen.size, target)?;
+                self.write_in_place(&from, facts.seen.size, target)?;
             }
             put => put?,
         }
@@ -84,6 +95,48 @@ impl Tree {
         let now = (self.common.now)();
         let _ = self.common.hands.use_again(&self.app, target.number, now);
         self.common.recents.used(std::slice::from_ref(&target.path), Some(&self.app.key.id), now);
+    }
+
+    /// Writes `from` over what `target` holds.
+    fn write_in_place(&self, from: &File, size: u64, target: &Place) -> io::Result<()> {
+        let to = open_file(&target.folder, &target.name, true)?;
+        // One that an error left half written is still to be put back.
+        let before = halves(&self.store).find(|(_, path)| *path == target.path);
+        let number = match before {
+            Some((number, _)) => Some(number),
+            // What the person may write and not read cannot be kept.
+            None => {
+                let old = open_file(&target.folder, &target.name, false).ok();
+                old.map(|old| self.keep(&old, &target.path)).transpose()?
+            }
+        };
+        let written = write_over(from, &to, size).and_then(|()| to.sync_all());
+        if written.is_err() {
+            put_back(&self.store);
+        } else if let Some(number) = number {
+            forget(&self.store, &number);
+        }
+        written
+    }
+
+    /// Keeps what `old`, the file at `path`, holds until it is written, and
+    /// gives the number by which it is kept.
+    fn keep(&self, old: &File, path: &str) -> io::Result<String> {
+        let number = System.random().to_string();
+        let keep = || {
+            let to = File::create_new(self.store.join(format!("{OLD}{number}")))?;
+            copy(old, &to, System.facts_of(Held::File(old))?.seen.size)?;
+            to.sync_all()?;
+            let mut over = File::create_new(self.store.join(format!("{OVER}{number}")))?;
+            over.write_all(path.as_bytes())?;
+            over.sync_all()?;
+            File::open(&self.store)?.sync_all()
+        };
+        if let Err(why) = keep() {
+            forget(&self.store, &number);
+            return Err(why);
+        }
+        Ok(number)
     }
 
     /// Copies `from` beside `target` and gives the copy its name.
@@ -124,7 +177,7 @@ impl Tree {
         if let Some(old) = old {
             let dress = Dress {
                 mode: old.mode & 0o777,
-                owner: None,
+                owner: (System.facts_of(Held::File(&to))?.owner != old.owner).then_some(old.owner),
                 lists: ListsFrom::SourceAlone,
                 accessed: facts.seen.modified,
                 modified: facts.seen.modified,
@@ -132,7 +185,16 @@ impl Tree {
             // One that the person may write and not read keeps its notes to
             // itself.
             let was = open_file(&target.folder, &target.name, false).ok();
-            System.dress(was.as_ref().map(Held::File), Held::File(&to), &dress)?;
+            let lost = System.dress(was.as_ref().map(Held::File), Held::File(&to), &dress)?;
+            // Else those who shared the file could not write it any more, and
+            // the group of the folder could.
+            let is = System.facts_of(Held::File(&to))?;
+            if (is.owner, is.mode & 0o777) != (old.owner, old.mode & 0o777) {
+                return Err(error(libc::EPERM));
+            }
+            if lost.contains(&NotKept::Notes) {
+                report(&format!("{}: its extended attributes are not kept", target.path));
+            }
         } else {
             is_new(&self.app, &to);
         }
@@ -182,12 +244,6 @@ fn write_over(from: &File, to: &File, size: u64) -> io::Result<()> {
     to.set_len(at)
 }
 
-fn write_in_place(from: &File, size: u64, target: &Place) -> io::Result<()> {
-    let to = open_file(&target.folder, &target.name, true)?;
-    write_over(from, &to, size)?;
-    to.sync_all()
-}
-
 /// Takes that `app` made a file where there was none: one from an app that
 /// has the network says so from then on (ADR 1228).
 pub(crate) fn is_new(app: &App, file: impl AsFd) {
@@ -208,10 +264,57 @@ pub fn remove_copy(place: &str) {
     }
 }
 
+/// The files that are written in place, by what the folder of a run at `run`
+/// says: the number of each, and its path.
+fn halves(run: &Path) -> impl Iterator<Item = (String, String)> {
+    let files = fs::read_dir(run).into_iter().flatten().flatten();
+    files.filter_map(|file| {
+        let number = file.file_name().to_str()?.strip_prefix(OVER)?.to_owned();
+        Some((number, fs::read_to_string(file.path()).ok()?))
+    })
+}
+
+/// Lets go of what a file held that is written now.
+fn forget(run: &Path, number: &str) {
+    // First what says that there is something to put back.
+    for kept in [OVER, OLD] {
+        let _ = fs::remove_file(run.join(format!("{kept}{number}")));
+    }
+}
+
+/// Has each file that is half written in place hold again what it held
+/// before, which the folder of a run at `run` has. False when that has to be
+/// tried again.
+pub(super) fn put_back(run: &Path) -> bool {
+    let mut are_back = true;
+    for (number, path) in halves(run) {
+        let put = || -> io::Result<()> {
+            let (folder, name) = split(&path).ok_or_else(|| error(libc::EINVAL))?;
+            let begun = run.join(format!("{OVER}{number}")).metadata()?.modified()?;
+            let to = open_file(&reach(&System, folder)?, name, true)?;
+            if to.metadata()?.modified()? > begun + WRITES_FOR {
+                return Ok(());
+            }
+            let old = File::open(run.join(format!("{OLD}{number}")))?;
+            write_over(&old, &to, old.metadata()?.len())?;
+            to.sync_all()
+        };
+        match put() {
+            Ok(()) => forget(run, &number),
+            Err(why) => {
+                report(&format!("a file that could not be saved is half written: {why}"));
+                are_back = false;
+            }
+        }
+    }
+    are_back
+}
+
 /// Removes what runs that ended with an earlier docd left in `runs`, and the
-/// parts they were copying.
+/// parts they were copying, and puts back what they were writing.
 pub fn tidy(runs: &Path) {
     for run in fs::read_dir(runs).into_iter().flatten().flatten() {
+        put_back(&run.path());
         for file in fs::read_dir(run.path()).into_iter().flatten().flatten() {
             let is_part = file.file_name().to_str().is_some_and(|name| name.starts_with(PARTS));
             if is_part && let Ok(path) = fs::read_to_string(file.path()) {

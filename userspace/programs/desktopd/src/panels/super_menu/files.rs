@@ -14,6 +14,7 @@ use file_kit::list::{self, Inside, Item as File};
 use file_kit::menus::{Around, Does};
 use file_kit::names;
 use file_kit::paste::on_clipboard;
+use file_kit::pictures::Wanted;
 use file_kit::places::Where;
 use file_kit::search::Search;
 use file_kit::views;
@@ -25,7 +26,7 @@ use file_work::split;
 
 use super::*;
 use crate::desk::WorkCommand;
-use crate::desktop_files::DesktopFilesCommand;
+use crate::desktop_files::{DesktopFilesCommand, Shower};
 use crate::files::{Opens, found};
 
 /// What can be done with a file that shows large, in this order: the first
@@ -152,6 +153,17 @@ impl SuperMenu {
         let line = |does: &Does| menu.lines().find(|line| line.does == *does);
         let act = |line| menus::desktop::of_file(line, &|does| found_act(does, item));
         LARGE.iter().filter_map(line).map(act).filter(|line| !line.dimmed).collect()
+    }
+
+    /// Has the small picture made of `item`, which shows large.
+    pub(super) fn show_picture(&self, item: &File, cx: &mut Cx<SuperMenu>) {
+        let folder = split(&item.key).map_or("/", |(folder, _)| folder);
+        let wanted = Wanted::of(item, folder, Side::Large.points(), false);
+        // A folder that each home has shows by its icon which one it is.
+        let is_place = self.files.get().places().place_in(folder, &item.name).is_some();
+        let wanted = wanted.filter(|_| !(item.is_folder() && is_place));
+        let shows = DesktopFilesCommand::Shows(Shower::SuperMenu, Vec::from_iter(wanted));
+        cx.send(&self.files, shows);
     }
 
     /// Counts what the folder `item` holds, for as long as it shows large.

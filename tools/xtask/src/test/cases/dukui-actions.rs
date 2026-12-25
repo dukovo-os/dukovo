@@ -67,14 +67,12 @@ use super::session_prompts::{
 };
 use super::session_sign_in::{ALICE_PASSWORD, prepare};
 use super::session_switching::alice_at_console;
-
-/// The bundle's ID.
-const ID: &str = "org.example.notes";
+use crate::app::OfTheTree;
 
 /// The file the disk has the app's bundle in.
 const BUNDLE_FILE: &str = "org.example.notes-0.1.0.dkv";
 
-/// Where the program of the app is built.
+/// Where `dukui-test` is built for the apps it is.
 const TARGET: &str = "programs-sample";
 
 /// The app's command. What the program and DukUI say goes to the file
@@ -83,8 +81,16 @@ const TARGET: &str = "programs-sample";
 const ENTRY: &str =
     "#!/bin/sh\nexec \"$(dirname \"$0\")/dukui-test\" sample \"$@\" >>\"$HOME/said\" 2>&1\n";
 
-/// What the app is to AI clients, as a `bundle.toml`'s `[actions]` says it.
-const DECLARED: &str = "description = \"Keeps your notes.\"\nkinds = [\"notes\"]\n";
+/// The app's `bundle.toml`.
+const SAYS: &str = r#"
+id = "org.example.notes"
+name = "Notes"
+icon = "notes"
+
+[actions]
+description = "Keeps your notes."
+kinds = ["notes"]
+"#;
 
 const DUKUI_ACTIONS_DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
@@ -130,9 +136,22 @@ const SERVICE_COMES: Duration = Duration::from_secs(12);
 /// What `actions` says to whoever did not type it.
 const TYPE_IT: &str = "actions: Type this at the prompt of a terminal window yourself.";
 
-/// Makes the disk of the app's bundle: builds `dukui-test` for Dukovo and
-/// packs it, as `ob app` packs an app's folder.
+/// Makes the disk of the app's bundle.
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
+    let folder = ctx.root.join("userspace/programs/dukui/dukui-test");
+    disk_with(ctx, disk, path, OfTheTree { folder: &folder, says: SAYS }, ENTRY)
+}
+
+/// Makes `disk` at `path` with the bundle of the app `of`, which is a mode of
+/// `dukui-test` that the script `entry` runs: builds the program for Dukovo
+/// and packs it, as `ob app` packs an app's folder.
+pub(super) fn disk_with(
+    ctx: &Ctx,
+    disk: &Disk,
+    path: &Path,
+    of: OfTheTree<'_>,
+    entry: &str,
+) -> Result<(), String> {
     let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
     let target = ctx.target.join(TARGET);
     userspace::forget_stale_programs_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
@@ -140,18 +159,10 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "-p", "dukui-test"]);
     process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;
     let program = target.join(userspace::STD_TARGET_NAME).join("release").join("dukui-test");
-    let entry = target.join("notes");
-    std::fs::write(&entry, ENTRY).map_err(|err| format!("writing {}: {err}", entry.display()))?;
-    let folder = ctx.root.join("userspace/programs/dukui/dukui-test");
-    let of = crate::app::OfTheTree {
-        folder: &folder,
-        id: ID,
-        name: "Notes",
-        icon: "notes",
-        actions: toml::from_str(DECLARED).map_err(|err| err.to_string())?,
-    };
-    let bundle =
-        crate::app::bundle_of_the_tree(ctx, of, &entry, &program).map_err(|err| err.to_string())?;
+    let script = target.join("entry");
+    std::fs::write(&script, entry).map_err(|err| format!("writing {}: {err}", script.display()))?;
+    let bundle = crate::app::bundle_of_the_tree(ctx, of, &script, &program)
+        .map_err(|err| err.to_string())?;
 
     let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
     mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525449", "-C"])
@@ -197,7 +208,7 @@ fn clients(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     // The app says what happens in its own data, which none of alice's
     // programs reaches (ADR 1099): one that runs as root passes it on to
     // the log. It has no terminal, so it runs beside what is typed there.
-    let relays = as_root("$T relays /users/.app-data/1000/notes/said");
+    let relays = as_root("$T relays notes /users/.app-data/1000/notes/said");
     types(vm, &format!("{relays} > /dev/null 2>&1 &"))?;
     types(vm, "$T mcp first &")?;
     calls_and_cards(vm)?;
@@ -556,12 +567,12 @@ mod tests {
     fn actions() -> Value {
         let folder =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userspace/programs/dukui/dukui-test");
-        let template = manifest::bundle::template(ID, "Notes", "alice", "MIT").replace(
+        let says = app_build::bundle::Bundle::parse(SAYS).unwrap();
+        let template = manifest::bundle::template(&says.id, &says.name, "alice", "MIT").replace(
             "\"permissions\": {}",
             "\"permissions\": {\"display\": {\"need\": \"required\"}}",
         );
-        let declared = toml::from_str(DECLARED).unwrap();
-        let text = crate::bundles::actions::add(&folder, &template, &declared, &[]).unwrap();
+        let text = crate::bundles::actions::add(&folder, &template, &says.actions, &[]).unwrap();
         manifest::bundle::from_json(&text).unwrap();
         serde_json::from_str::<Value>(&text).unwrap()["actions"].take()
     }

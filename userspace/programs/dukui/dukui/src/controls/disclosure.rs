@@ -199,6 +199,7 @@ impl AnyWidget for HeaderWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::Button);
         node.set_name(self.kind.title.clone());
+        node.show_name();
         if self.kind.open {
             node.set_state(State::Expanded);
             node.add_action(Action::Collapse);

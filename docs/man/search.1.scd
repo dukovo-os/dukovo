@@ -60,7 +60,8 @@ marks, so a word with one of them goes into single quotes:
 *size:*_size_
 	Files larger than *size:>10mb* or smaller than *size:<2gb*, or
 	between two sizes, *size:1mb..5mb*. *kb*, *mb*, *gb* and *tb* are
-	powers of 1000, and *kib*, *mib*, *gib* and *tib* of 1024.
+	powers of 1000, and *kib*, *mib*, *gib* and *tib* of 1024. With no
+	words beside it, *size:>10mb* lists the largest first.
 
 What only looks like one of these is a word.
 
@@ -73,7 +74,8 @@ What only looks like one of these is a word.
 	The same as *kind:* and *changed:* among the words.
 
 *--inside*
-	Reads what is inside files in folders that are not in the index, too.
+	Reads what is inside files in the folders of *--in* that are not in the
+	index, too, and in those that it knows only the names of.
 
 *--names*
 	Goes by names alone.
@@ -81,9 +83,10 @@ What only looks like one of these is a word.
 *--json*
 	Writes a JSON document: *files*, each with its *path*, *kind*,
 	*size*, when it was *changed* and what it was *found_by*; how many
-	were *found*; the folders *not_indexed*; how many files are *unread*
-	so far; and whether *names_missing* is true, while the index does not
-	have all names yet.
+	were *found*; the folders *not_indexed*, which were looked through;
+	those that the index knows *names_only* of, though words inside were
+	looked for; how many files are *unread* so far; and whether
+	*names_missing* is true, while the index does not have all names yet.
 
 *-0*, *--null*
 	Ends each path with a null byte and not with a new line, for
@@ -93,7 +96,8 @@ What only looks like one of these is a word.
 	How far the index is, how large, and what is in it.
 
 *--again* _folder_
-	Has the folder looked through and its files read anew.
+	Has the folder, one that is in the index, looked through and its files
+	read anew.
 
 Without *--json* there is one path on each line. At most 10,000 are listed, and
 the number of the others is said on standard error, as is all that is no path.

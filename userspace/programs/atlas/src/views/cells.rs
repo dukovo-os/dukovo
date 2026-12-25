@@ -16,7 +16,7 @@ use file_kit::names::{self, Name};
 use file_kit::naming;
 use file_kit::order::{Column, Groups};
 use file_kit::places::{Place, Where};
-use file_kit::{kinds, marks};
+use file_kit::{kinds, marks, pictures};
 use file_work::names::stem_and_ending;
 
 use super::says;
@@ -24,7 +24,7 @@ use crate::apps::Installed;
 use crate::commands::{AtlasCommand, OnList};
 use crate::common::Common;
 use crate::listed::ListId;
-use crate::look::{app_icon, framed, sized, tag};
+use crate::look::{app_icon, sized, tag};
 use crate::window::Atlas;
 use crate::words;
 
@@ -43,12 +43,9 @@ pub fn icon_of(atlas: &Atlas, list: ListId, item: &Item, points: f64) -> Element
     let place = place_of(atlas, &common, list, item);
     let pictured = atlas.pictured.get();
     let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
-    let picture = match folder.and_then(|folder| pictured.get(&item.path(folder))) {
-        Some(picture) => framed(picture, points),
-        None => {
-            sized(icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon)), points)
-        }
-    };
+    let own = folder.and_then(|folder| pictured.get(&item.path(folder)));
+    let icon = icon::decorative(place.map_or_else(|| kinds::icon(item), Place::icon));
+    let picture = pictures::icon_of(item, sized(icon, points), own, points);
     marks_of(atlas, &common, list, item).zip(corners).fold(picture, |picture, (mark, corner)| {
         // The reader hears the marks among the words of the row.
         picture.overlay(sized(icon::icon(mark.icon(), mark.words()), size), corner)

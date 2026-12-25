@@ -75,13 +75,15 @@ pub(crate) use value::value_command;
 pub use value::{Probe, value_command};
 
 pub use crate::controls::look::{Look, LookState};
+#[cfg(feature = "unstable-widget-api")]
+pub use crate::i18n::direction_of;
 pub use crate::window_tree::env::Direction;
 
 use crate::CommandState;
 use crate::access;
 use crate::controls::menu;
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
-use crate::element::{ElementKind, Node};
+use crate::element::{Act, ElementKind, Node};
 use crate::keep::Kept;
 use crate::key::ElementKey;
 use crate::layout::{Rect, Size};
@@ -242,6 +244,8 @@ pub(crate) trait AnyWidget: Any {
     /// Whether a press on it leaves the keyboard to the widget it is part
     /// of, the nearest around it with an [`entry`](AnyWidget::entry): a
     /// table's header, since the keys typed after a sort are for the rows.
+    /// With none around it the keyboard stays where it was, as after a press
+    /// in a command bar, whose commands are for what the person works in.
     /// Tab still reaches it.
     fn passes_focus_on(&self) -> bool {
         false
@@ -279,6 +283,20 @@ pub(crate) trait AnyWidget: Any {
 
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;
+
+    /// Whether it may have a command for its size, `sized`. The window finds
+    /// those that do once a view.
+    fn tells_size(&self) -> bool {
+        false
+    }
+
+    /// The command it sends for `size`, which the last layout gave it, at
+    /// `scale` device pixels to a logical pixel: none when it was asked
+    /// about both before. The window host asks one that `tells_size` after
+    /// each layout.
+    fn sized(&mut self, _size: Size, _scale: f64) -> Option<Act> {
+        None
+    }
 
     /// Whether it takes `key` before the focused widget within it does.
     fn wants_first(&self, _key: &KeyEvent) -> bool {

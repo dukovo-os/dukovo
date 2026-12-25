@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use file_kit::index::{Does, Status};
 use file_work::apps::{self, Held, Manage};
 use file_work::ask::{
-    Answer, Answered, Ask, Asked, Back, Doing, End, Hello, Row, Say, Saying, State, Trashed,
+    Answer, Answered, Ask, Asked, Back, Doing, End, Hello, Refusal, Row, Say, Saying, State,
+    Trashed,
 };
 use file_work::drives::{Drive, Kind, List, State as Is, Whose};
 use file_work::inside;
@@ -29,6 +30,8 @@ pub(super) struct Has {
     trashed: Vec<Trashed>,
     /// What the apps have in their hands.
     pub(super) held: Vec<Held>,
+    /// Whether it does not say that.
+    pub(super) held_is_kept_back: bool,
     /// How many bytes the small pictures take.
     pictures: u64,
     /// Whether findd was asked to build its index again.
@@ -85,7 +88,11 @@ impl Docd {
                 }
                 Ask::Manage(Manage::Held { .. }) => {
                     let held = Group { rows: has.held.clone(), more: false };
-                    Some(Answer::App(apps::Answer::Held(held)))
+                    Some(if has.held_is_kept_back {
+                        Answer::Refused(Refusal::TooMany)
+                    } else {
+                        Answer::App(apps::Answer::Held(held))
+                    })
                 }
                 Ask::Manage(Manage::TakeBack { app, .. }) => {
                     has.held.retain(|held| held.app != *app);

@@ -183,6 +183,7 @@ mod tests {
             everyones: false,
             publisher: "Example".into(),
             version: "1.0.0".into(),
+            developed: None,
         }
     }
 

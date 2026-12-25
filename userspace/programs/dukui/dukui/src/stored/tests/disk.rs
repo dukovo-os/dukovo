@@ -169,6 +169,26 @@ fn a_newer_file_is_never_written_over() {
 }
 
 #[test]
+fn a_file_that_cannot_be_taken_over_is_never_written_over() {
+    let folder = Folder::new();
+    // What the app that was recorded began with was of a newer version.
+    let disk = disk_in(&folder);
+    write(&disk_in(&folder), &NewerPrefs { size: 14, zoom: 2 });
+    let text = disk.text().unwrap();
+    assert_eq!(disk.load_text::<Prefs>(&text, |value| Tree::of(value).unwrap()).value, None);
+    assert!(disk.is_left_alone());
+
+    // A folder is there, as anything may be that is not read as a file.
+    let taken = Disk::new(folder.0.clone());
+    assert!(taken.take_over());
+    assert!(taken.is_left_alone());
+
+    let none = Disk::new(file(&folder, "none.toml"));
+    assert!(!none.take_over());
+    assert!(!none.is_left_alone());
+}
+
+#[test]
 fn a_key_a_newer_app_added_lasts_through_every_write() {
     let folder = Folder::new();
     fs::write(file(&folder, "prefs.toml"), "size = 14\nzoom = 3\n").unwrap();

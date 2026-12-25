@@ -46,7 +46,8 @@ version of a file is put in place of the old one whole, with the old one's
 rights and where it came from. An app that may only read gets an error when it
 writes. A folder that was handed over is there with all in it, but for links
 that lead out of it and for what programs keep in the person's home, such as
-_~/.ssh_.
+_~/.ssh_. What the desktop runs or goes by, such as its settings, can be read
+there but not changed.
 
 What an app has in its hands it keeps, over restarts too, until the person takes
 it back in *settings*(1), on the page *Default apps*. That works at once,

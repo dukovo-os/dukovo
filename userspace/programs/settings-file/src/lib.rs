@@ -52,7 +52,8 @@ pub mod windows;
 
 pub use edit::{with, without};
 pub use file::{
-    Change, FILE_MOST, change, leave_one_name, locked_by, read, read_within, replace, written_in,
+    Change, FILE_MOST, bytes_within, change, leave_one_name, locked_by, read, read_within, replace,
+    written_in,
 };
 pub use reading::{Reading, object_of};
 pub use watched::Watched;

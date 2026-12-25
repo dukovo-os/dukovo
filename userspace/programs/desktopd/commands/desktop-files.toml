@@ -54,6 +54,13 @@ value = "value"
 args = [{ name = "value", type = "list", of = "string" }]
 value = "value"
 
+[internal.shows]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.pictured]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [internal.pinned]
 args = [{ name = "value", type = "native" }]
 value = "value"

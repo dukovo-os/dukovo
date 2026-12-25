@@ -43,6 +43,7 @@ fn thing(entry: &Entry) -> Thing {
         EntryKind::Directory => What::Folder,
         EntryKind::Symlink { target, .. } => What::Link(target.clone()),
         EntryKind::Hardlink { target, .. } => What::Same(target.clone()),
+        EntryKind::FileCopy { target, .. } => What::Copy(target.clone()),
         _ => What::Special,
     };
     // The attributes are a mode where they have a mode's kind.
@@ -87,6 +88,7 @@ impl Rar {
         // Who takes the bytes says when it is too much.
         limits.max_entry_size = u64::MAX;
         limits.max_total_size = u64::MAX;
+        limits.max_ratio = u64::MAX;
         let has_password = password.is_some();
         let archive = Archive::with_limits(source, limits);
         let archive = archive.map_err(|error| why(error, has_password))?;

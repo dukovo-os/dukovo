@@ -14,7 +14,6 @@
 use std::fmt;
 use std::hash::Hash;
 use std::ops::RangeInclusive;
-use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui_platform::Claim;
@@ -98,7 +97,7 @@ impl<K: Serialize + Hash + Eq + Clone + fmt::Debug + 'static> WindowKey for K {
 /// A file is known by where it is, as its [`FileToken`](crate::FileToken).
 impl WindowKey for FileRef {
     fn exact_text(&self) -> Option<String> {
-        Some(uri::escaped(self.path().as_os_str().as_bytes()))
+        Some(uri::escaped(self.path().as_os_str().as_encoded_bytes()))
     }
 }
 
@@ -370,6 +369,10 @@ impl<C: Component> Window<C> {
     /// chooser of files is of the app that asks (ADR 1226). It lies under
     /// that window's title bar and has neither a frame nor a ground: its view
     /// is a [`sheet`](crate::sheet).
+    ///
+    /// For half a second after it shows and has the keyboard, what the
+    /// person presses and types runs no command: it was meant for the other
+    /// program. What they type into a control stays, and Escape works.
     ///
     /// The window server takes this from the person's own programs, and from
     /// no app in a sandbox. Without it, and once the other window is gone,

@@ -27,6 +27,7 @@ pub mod testing;
 mod versions;
 
 pub use back::{Back, answer, put_back};
-pub use place::{Earlier, Often, SHOWN, SNAPSHOTS, Snapshot, TOP_ID, folder_name};
+pub use file_work::snapshots::{OF_DRIVE as SNAPSHOTS, SHOWN};
+pub use place::{Earlier, Often, Snapshot, TOP_ID, folder_name};
 pub use settings::{Rule, SETTINGS, Settings};
 pub use versions::{Folder, Since, Version, Versions, since};

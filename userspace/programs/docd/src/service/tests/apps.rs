@@ -333,14 +333,29 @@ fn a_chooser_is_started_by_the_desktop_and_answers_who_asked() {
     world.manages(TWO, 1, Manage::Choosing { chooser: 1 });
     assert_eq!(world.told_app(TWO, 1), [apps::Answer::Ok]);
     let chosen = files(&["/users/dana/c.txt", "/users/dana/d.txt"]);
-    world.manages(TWO, 2, Manage::Chosen { chooser: 1, files: chosen.clone() });
+    let choose =
+        |files: &[String]| Manage::Chosen { chooser: 1, files: files.to_vec(), over: None };
+    world.manages(TWO, 2, choose(&chosen));
     assert_eq!(world.told_app(TWO, 2), refused(Not::NotYours));
 
     world.manages(ONE, 2, Manage::Along { chooser: 1, files: chosen.clone() });
     let key = app("org.draw", 71).key;
     assert_eq!(world.tasks(), [(ONE, 2, Task::Along(key, chosen.clone()))]);
-    world.manages(ONE, 3, Manage::Chosen { chooser: 1, files: chosen.clone() });
-    assert_eq!(world.told_app(ONE, 3), [apps::Answer::Ok]);
+    // It is looked at first, and what cannot be handed over is told to the
+    // person, who chooses again.
+    let check = || Task::Check { chooser: 1, how: How::Many, files: chosen.clone(), over: None };
+    let checked = |files| Came::Checked { chooser: 1, files };
+    world.manages(ONE, 3, choose(&chosen));
+    assert_eq!(world.tasks(), [(ONE, 3, check())]);
+    let gone = Not::Failed(Why::Missing);
+    world.hears(Heard::Came { conn: ONE, id: 3, came: checked(Err(gone.clone())) });
+    assert_eq!(world.told_app(ONE, 3), refused(gone));
+    assert!(world.told_app(ONE, 1).is_empty() && world.told_app(DRAW, 2).is_empty());
+    world.manages(ONE, 4, choose(&chosen));
+    assert_eq!(world.tasks(), [(ONE, 4, check())]);
+    assert!(world.told_app(ONE, 4).is_empty());
+    world.hears(Heard::Came { conn: ONE, id: 4, came: checked(Ok(chosen.clone())) });
+    assert_eq!(world.told_app(ONE, 4), [apps::Answer::Ok]);
     assert_eq!(world.told_app(ONE, 1), [apps::Answer::Ok], "the window closes");
     let task = Task::Chosen { how: How::Many, files: chosen };
     assert_eq!(world.tasks(), [(DRAW, 2, task)]);
@@ -404,6 +419,35 @@ fn a_chooser_that_makes_no_sense_is_none() {
     }
     world.asks_app(DRAW, 68, apps::Ask::Choose(choose("w")));
     assert_eq!(world.told_app(DRAW, 68), refused(Not::Busy));
+    // Nor by another connection of the app's. A window has one, whoever asks.
+    let more = Conn(14);
+    let who = Who::App(app("org.draw", 73).into());
+    world.hears(Heard::Connected { conn: more, who });
+    world.hears(Heard::Greeted { conn: more, hello: Hello { version: VERSION } });
+    world.asks_app(more, 1, apps::Ask::Choose(choose("other")));
+    assert_eq!(world.told_app(more, 1), refused(Not::Busy));
+    world.asks_app(PLAY, 1, apps::Ask::Choose(choose("60")));
+    assert_eq!(world.told_app(PLAY, 1), refused(Not::Busy));
+    world.asks_app(PLAY, 2, apps::Ask::Choose(choose("other")));
+    assert!(world.told_app(PLAY, 2).is_empty());
+}
+
+#[test]
+fn a_name_to_save_under_is_shown_whole_and_as_it_reads() {
+    let mut world = world();
+    world.has_desktop();
+    let long = format!("{}.sh", "a".repeat(250));
+    for (id, (name, shown)) in (1..).zip([
+        ("invoice\u{202e}fdp.sh", "invoicefdp.sh"),
+        ("a\nb\u{200b}.txt", "ab.txt"),
+        ("\u{202e}", ""),
+        (&*long, &*long),
+    ]) {
+        let how = How::Save(name.into());
+        world.asks_app(DRAW, id, apps::Ask::Choose(Choose { how, ..choose(&id.to_string()) }));
+        let chooser = world.service.apps.choosers.last_key_value().unwrap().1;
+        assert_eq!(chooser.choose.how, How::Save(shown.into()));
+    }
 }
 
 #[test]
@@ -451,6 +495,12 @@ fn an_app_trashes_what_it_may_change_and_hears_of_its_own_paths() {
     let all =
         ["/documents/1/work/x", "/documents/1/work/y", "/documents/2/a.txt", "/documents/1/work"];
     world.asks_app(DRAW, 1, apps::Ask::Trash { files: files(&all) });
+    let tasks = world.tasks();
+    let [(DRAW, 1, Task::Trash { found, left })] = &tasks[..] else { panic!("{tasks:?}") };
+    // Whether a link is on the way is looked at first.
+    let named = found.iter().map(|(found, called)| (found.place(), called.clone())).collect();
+    let came = Came::Trash { named, left: left.clone() };
+    world.hears(Heard::Came { conn: DRAW, id: 1, came });
     let started = std::mem::take(&mut world.does);
     let [Does::Start { job, order }] = &started[..] else { panic!("{started:?}") };
     assert_eq!(order.items, [Item::new(home("work/x")), Item::new(home("work/y"))]);

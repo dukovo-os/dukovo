@@ -369,6 +369,8 @@ does! {
     Forget, "forget", Some("list-remove"), [];
     /// Copies the address that other computers know it by.
     CopyAddress, "copy-address", Some("edit-copy"), [];
+    /// Looks for the largest files in the folder and below.
+    LargestFiles, "largest-files", None, [];
 
     /// Shows what is known of it.
     Properties, "properties", Some("document-properties"), ["Alt+Enter"];
@@ -377,7 +379,7 @@ does! {
     /// Turns the menu into a list of its lines to choose from.
     EditMenu, "edit-menu", None, [];
     /// Shows the work that is under way.
-    ShowWork, "show-work", None, [];
+    ShowWork, "show-work", Some("folder-copy"), [];
     /// Opens the settings of Atlas.
     Settings, "settings", Some("preferences-system"), [];
     /// Shows every key.
@@ -574,6 +576,7 @@ fn plain_words(does: &Does) -> Text {
         Does::KeepPlace => t!("file-kit-line-keep-place"),
         Does::Forget => t!("file-kit-line-forget"),
         Does::CopyAddress => t!("file-kit-line-copy-address"),
+        Does::LargestFiles => t!("file-kit-line-largest-files"),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),
         Does::EditMenu => t!("file-kit-line-edit-menu"),

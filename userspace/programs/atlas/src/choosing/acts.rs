@@ -7,18 +7,22 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use dukui::prelude::*;
+use file_kit::list::Item;
 use file_kit::names::Name;
 use file_kit::naming;
 use file_kit::places::Where;
-use file_kit::work::words;
-use file_work::apps::How;
+use file_kit::work::{Failure, words};
+use file_work::apps::{How, Refused};
+use file_work::plan::Seen;
+use file_work::said::Why;
 use file_work::{join, names, split};
 
-use super::{Foot, OnChoosing};
+use super::{Chooser, Foot, OnChoosing};
 use crate::commands::AtlasCommand;
-use crate::pane::Left;
+use crate::pane::{Left, Sight};
 use crate::window::Atlas;
 
 /// How many names are tried until one is free.
@@ -50,8 +54,8 @@ pub struct Taken {
     pub beside: Option<String>,
     /// When it was changed.
     pub changed: Option<DateTime>,
-    /// Its size.
-    pub size: u64,
+    /// The file as it was then: docd replaces no other.
+    pub seen: Seen,
 }
 
 fn says(said: OnChoosing) -> AtlasCommand {
@@ -82,16 +86,26 @@ impl Atlas {
             OnChoosing::Cancel | OnChoosing::Back | OnChoosing::Gone => cx.close_window(),
             OnChoosing::Replace => {
                 if let Foot::Replace(taken) = &chooser.foot {
-                    let path = taken.path.clone();
-                    self.give(vec![path], cx);
+                    let (path, seen) = (taken.path.clone(), taken.seen);
+                    self.give(vec![path], Some(seen), cx);
                 }
             }
-            OnChoosing::KeepBoth(path) => self.give(vec![path], cx),
-            OnChoosing::Found(found) => self.found(found, cx),
-            OnChoosing::Taken(Ok(())) => cx.close_window(),
-            OnChoosing::Taken(Err(why)) => {
+            OnChoosing::KeepBoth(path) => self.give(vec![path], None, cx),
+            // On a slow drive the person may be at something else by now.
+            OnChoosing::Found(choice, found) if choice == chooser.choice => self.found(found, cx),
+            OnChoosing::Found(..) => {}
+            OnChoosing::Taken(_, Ok(())) => cx.close_window(),
+            OnChoosing::Taken(choice, Err(why)) => {
                 chooser.foot = Foot::Buttons;
-                self.trouble = Some(words::refused(&why, self.common.get().places()));
+                let is_another =
+                    matches!(why, Failure::App(Refused::Failed(Why::Taken | Why::Changed)));
+                if is_another && chooser.saves() && choice == chooser.choice {
+                    // The file came, or was changed, while the person looked:
+                    // they are asked about the one that is there now.
+                    self.accept(cx);
+                } else {
+                    self.trouble = Some(words::refused(&why, self.common.get().places()));
+                }
             }
             OnChoosing::Along(of, along) => {
                 if self.chosen_paths() == of
@@ -106,18 +120,62 @@ impl Atlas {
 
     /// Other files were chosen in the list.
     pub(crate) fn chose_others(&mut self, cx: &mut Cx<Atlas>) {
-        let Some(chooser) = self.chooser.as_deref_mut() else { return };
-        chooser.along.clear();
-        chooser.foot = Foot::Buttons;
+        if self.chooser.is_none() {
+            return;
+        }
         self.trouble = None;
         let chosen = self.used().chosen_items();
         let chooser = self.chooser.as_deref_mut().filter(|chooser| chooser.saves());
-        if let (Some(chooser), [file]) = (chooser, &chosen[..]) {
-            if !file.is_folder() {
-                chooser.named(file.name.to_string());
-            }
-        } else if chosen.iter().all(|item| !item.is_folder()) {
+        if let (Some(chooser), [file]) = (chooser, &chosen[..])
+            && !file.is_folder()
+        {
+            chooser.named(file.name.to_string());
+        }
+        self.follow_choice(cx);
+    }
+
+    /// What is at the foot is about the files that are chosen now and the
+    /// folder they are in, however those came to be others.
+    pub(crate) fn follow_choice(&mut self, cx: &mut Cx<Atlas>) {
+        let Some(chooser) = self.chooser.as_deref() else { return };
+        let pane = self.used();
+        let (place, keys) = (pane.place(), pane.chosen().keys());
+        if chooser.about.0 == *place && chooser.about.1 == keys {
+            return;
+        }
+        let about = (place.clone(), keys);
+        let is_files = pane.chosen_items().iter().all(|item| !item.is_folder());
+        let Some(chooser) = self.chooser.as_deref_mut() else { return };
+        chooser.about = about;
+        chooser.along.clear();
+        chooser.thinks_again();
+        if is_files && !chooser.saves() {
             self.ask_along(cx);
+        }
+    }
+
+    /// Goes to the folder of the files at `paths`, which another program had
+    /// and were dropped here, and has them chosen there. They stay where they
+    /// are.
+    pub(crate) fn go_to_files(&mut self, paths: &[String], cx: &mut Cx<Atlas>) {
+        let takes_one = self.chooser.as_deref().is_none_or(Chooser::takes_one);
+        let Some((folder, _)) = paths.first().and_then(|path| split(path)) else { return };
+        let here = paths.iter().filter_map(|path| split(path)).filter(|(of, _)| *of == folder);
+        let most = if takes_one { 1 } else { paths.len() };
+        let chosen: Vec<Name> = here.take(most).map(|(_, name)| name.into()).collect();
+        let sight = chosen.first().cloned().map(Sight::Anywhere);
+        self.use_goes(Where::Folder(folder.to_owned()), Left { chosen, sight }, cx);
+    }
+
+    /// The file `item` at `path` was opened in the window of its preview,
+    /// under which the person may have gone elsewhere since.
+    pub(crate) fn open_previewed(&mut self, item: &Item, path: String, cx: &mut Cx<Atlas>) {
+        let pane = self.used();
+        let folder = pane.path().unwrap_or("/");
+        if pane.get(&item.key).is_some_and(|here| here.path(folder) == path) {
+            self.open_in_chooser(&[Arc::clone(&item.key)], cx);
+        } else {
+            self.go_to_files(&[path], cx);
         }
     }
 
@@ -211,6 +269,9 @@ impl Atlas {
         if self.cannot_accept().is_some() {
             return;
         }
+        let Some(chooser) = self.chooser.as_deref_mut() else { return };
+        chooser.choice += 1;
+        let choice = chooser.choice;
         let Some(chooser) = self.chooser.as_deref() else { return };
         let look: Box<dyn FnOnce() -> Found + Send> = match &chooser.how {
             How::Folder => {
@@ -235,13 +296,14 @@ impl Atlas {
                 Box::new(move || new_file(&folder, name))
             }
         };
-        cx.spawn_blocking(look, |found| says(OnChoosing::Found(found))).replacing("choosing.look");
+        let found = move |found| says(OnChoosing::Found(choice, found));
+        cx.spawn_blocking(look, found).replacing("choosing.look");
     }
 
     fn found(&mut self, found: Found, cx: &mut Cx<Atlas>) {
         let Some(chooser) = self.chooser.as_deref_mut() else { return };
         match found {
-            Found::Free(paths) => self.give(paths, cx),
+            Found::Free(paths) => self.give(paths, None, cx),
             Found::Folder(path) => {
                 if let How::Save(name) = &chooser.how {
                     chooser.name.clone_from(name);
@@ -250,21 +312,23 @@ impl Atlas {
             }
             Found::Taken(taken) => {
                 chooser.foot = Foot::Replace(taken);
-                cx.focus(super::view::REPLACE);
+                // A second press of Enter replaces nothing.
+                cx.focus(super::view::ANOTHER);
             }
             Found::Link(name) => self.trouble = Some(t!("atlas-chooser-link", name = name)),
             Found::Trouble(why) => self.trouble = Some(t!("atlas-chooser-trouble", why = why)),
         }
     }
 
-    /// Tells docd that the person chose what is at `paths`.
-    fn give(&mut self, paths: Vec<String>, cx: &mut Cx<Atlas>) {
+    /// Tells docd that the person chose what is at `paths`, in place of the
+    /// file `over`.
+    fn give(&mut self, paths: Vec<String>, over: Option<Seen>, cx: &mut Cx<Atlas>) {
         let docd = self.common.get().docd().clone();
         let Some(chooser) = self.chooser.as_deref_mut() else { return };
         chooser.foot = Foot::Sent;
-        let number = chooser.number;
-        cx.spawn(async move { docd.chosen(number, paths).await }, |taken| {
-            says(OnChoosing::Taken(taken))
+        let (number, choice) = (chooser.number, chooser.choice);
+        cx.spawn(async move { docd.chosen(number, paths, over).await }, move |taken| {
+            says(OnChoosing::Taken(choice, taken))
         });
     }
 }
@@ -297,7 +361,7 @@ fn new_file(folder: &str, name: String) -> Found {
         Ok(Found::Taken(Taken {
             beside: beside(&path),
             changed: is.modified().ok().map(DateTime::from),
-            size: is.len(),
+            seen: Seen::from(&is),
             path: real(Path::new(&path))?,
             name,
         }))

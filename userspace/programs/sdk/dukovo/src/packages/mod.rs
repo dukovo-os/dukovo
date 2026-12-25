@@ -70,7 +70,7 @@ impl Part {
     pub const fn name(self) -> &'static str {
         match self {
             Part::Rust => "rust",
-            Part::Dev => "dev",
+            Part::Dev => kit::DEV,
             Part::Machine => "machine",
         }
     }

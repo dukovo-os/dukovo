@@ -318,6 +318,13 @@ fn error_text(error: &Error) -> String {
     text
 }
 
+/// Says a line of another program's on standard error, where that would have
+/// said it itself.
+pub fn pass_on(line: &str) {
+    // Nobody reads it when standard error is closed.
+    let _ = writeln!(std::io::stderr().lock(), "{}", printable(line, usize::MAX));
+}
+
 thread_local! {
     /// Where this thread's news is kept while [`Held::during`] runs.
     static HELD: RefCell<Option<Arc<Held>>> = const { RefCell::new(None) };

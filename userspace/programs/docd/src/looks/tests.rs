@@ -186,6 +186,29 @@ fn a_file_without_a_picture_is_tried_again_once_it_changes() {
 }
 
 #[test]
+fn a_folder_shows_the_first_pictures_in_it() {
+    let scratch = Scratch::new("folder");
+    let walks = scratch.folder.join("walks");
+    fs::create_dir(&walks).unwrap();
+    let shows = || scratch.picture(walks.to_str().unwrap(), 128).map(|(picture, _)| picture);
+    assert_eq!(shows(), Err(Nothing::Unknown));
+    scratch.file("walks/notes.txt", "none");
+    scratch.file("walks/.hidden.jpg", "none");
+    std::os::unix::fs::symlink("/nowhere/a.jpg", walks.join("a.jpg")).unwrap();
+    assert_eq!(shows(), Err(Nothing::Unknown));
+    assert_eq!(scratch.asked(), []);
+    for (name, text) in [("d.jpg", "d"), ("b.jpg", "bb"), ("c.jpg", "ccc"), ("e.jpg", "eeee")] {
+        scratch.file(&format!("walks/{name}"), text);
+    }
+    let strip = shows().unwrap();
+    assert_eq!((strip.width, strip.height), (128, 64));
+    assert_eq!(scratch.asked(), ["b.jpg", "c.jpg", "d.jpg"].map(|name| (name.into(), 256)));
+    // They are kept as others are.
+    assert!(shows().is_ok());
+    assert_eq!(scratch.asked(), []);
+}
+
+#[test]
 fn a_preview_comes_whole_whatever_the_settings_say_of_pictures() {
     let scratch = Scratch::new("preview");
     let file = scratch.file("a", "a");

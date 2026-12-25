@@ -68,6 +68,7 @@ impl Trial {
             unchanged: Duration::from_millis(10),
             after_question: Duration::ZERO,
             unwatched: Duration::from_millis(100),
+            lost: Duration::from_millis(10),
             rests: 0,
             again: Duration::from_millis(50),
         };
@@ -80,6 +81,15 @@ impl Trial {
             drop(tells);
             runs.join().unwrap();
         }
+    }
+
+    /// Has the folder `name`, or all, be taken again, and gives what is said
+    /// to that.
+    fn again(&self, name: Option<&str>) -> bool {
+        let folder = name.map(|name| self.path(name).to_str().unwrap().to_owned());
+        let (says, said) = std::sync::mpsc::channel();
+        self.tell(Word::Again(folder, Box::new(move |done| says.send(done).unwrap())));
+        said.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
     fn tell(&self, word: Word) {
@@ -262,11 +272,62 @@ fn a_damaged_index_is_built_again_and_says_so_until_it_is_whole() {
     trial.reads.store(true, Ordering::Relaxed);
     trial.wait_for(&["a.txt"]);
     trial.wait_until("whole", |status, _| status.broken.is_none());
-    trial.tell(Word::Again(None));
+    // What others found in the one of before is nothing of this one.
+    trial.tell(Word::Damaged(0));
+    assert!(trial.again(None));
     trial.wait_until("another", |_, _| trial.shared.database() == Some(2));
     trial.wait_for(&["a.txt"]);
-    trial.tell(Word::Again(Some(trial.path("").to_str().unwrap().trim_end_matches('/').into())));
-    trial.wait_until("its words again", |_, _| trial.with("tax") == ["a.txt"]);
+}
+
+#[test]
+fn a_folder_is_taken_again_and_only_one_that_is_in_the_index() {
+    let mut trial = Trial::new("again");
+    trial.write("a/tax.txt", "tax");
+    trial.write("a/b/new.txt", "wages");
+    trial.start();
+    trial.wait_for(&["a", "a/b", "a/b/new.txt", "a/tax.txt"]);
+    let id = |name: &str| {
+        let store = Store::open_to_read(&trial.shared.file).unwrap();
+        store.at(trial.path(name).to_str().unwrap()).unwrap().map(|thing| thing.id)
+    };
+    let before = ["a", "a/b", "a/tax.txt"].map(id);
+    assert!(trial.again(Some("a")));
+    trial.wait_until("taken again", |_, _| id("a/tax.txt") > before[2]);
+    trial.wait_for(&["a", "a/b", "a/b/new.txt", "a/tax.txt"]);
+    assert_eq!(
+        (trial.with("tax"), trial.with("wages")),
+        (vec!["tax.txt".into()], vec!["new.txt".into()])
+    );
+    // Each has a number that none had before, and is watched by it.
+    assert!(id("a") == before[0] && id("a/b") > before[2]);
+    trial.write("a/b/more.txt", "wages");
+    trial.wait_until("found", |_, _| trial.with("wages") == ["more.txt", "new.txt"]);
+
+    assert!(!trial.again(Some("no such")) && !trial.again(Some("a/tax.txt")));
+    trial.tell(Word::Rules(Rules { on: false, ..trial.rules.clone() }));
+    assert!(!trial.again(Some("a")));
+    // With the index off it has still to be gone when that is said.
+    fs::write(&trial.shared.file, "left by another").unwrap();
+    assert!(trial.again(None));
+    assert!(!trial.shared.file.exists());
+}
+
+#[test]
+fn a_file_is_read_again_when_its_rights_change() {
+    let mut trial = Trial::new("rights");
+    trial.write("a.txt", "tax");
+    trial.start();
+    trial.wait_for(&["a.txt"]);
+    let touched = || {
+        let store = Store::open_to_read(&trial.shared.file).unwrap();
+        things(&store).into_iter().find(|thing| thing.name == "a.txt").unwrap().seen.touched
+    };
+    let before = touched();
+    let rights = std::os::unix::fs::PermissionsExt::from_mode(0o640);
+    fs::set_permissions(trial.path("a.txt"), rights).unwrap();
+    trial.wait_until("seen", |_, _| touched() > before);
+    trial.wait_for(&["a.txt"]);
+    assert_eq!(trial.with("tax"), ["a.txt"]);
 }
 
 /// Changes at random by another thread leave the index as the folders are.

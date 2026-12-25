@@ -22,6 +22,8 @@ The list in it has these parts:
 
 - `.row_name(..)` gives each row's name, for typing to find a row and for
   a screen reader, without describing the row.
+- `.letters_act()` leaves letters to the window's shortcuts instead, such as
+  `A` to archive the chosen mail.
 - `.selection(&self.selection, make)` shows the selection, and sends a
   `SelectionChange`, which `self.selection.apply(change)` applies.
 - `.on_activate(..)` is Enter or a double-click.
@@ -35,7 +37,9 @@ scroll stay with an item when others are added or removed.
 ## Keeping a long list in order
 
 `Sorted` keeps keys in order with their sections, and places one changed
-item without sorting the rest. `rebuild_later` sorts on a worker thread:
+item without sorting the rest. `rebuild_later` sorts on a worker thread. The
+old order shows until the new one lands, and an `update` meanwhile answers
+with the new one's sort keys:
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui-notes/src/listing.rs:list}}

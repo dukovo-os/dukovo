@@ -48,7 +48,7 @@ impl Seek for Section {
 fn why(error: Error, has_password: bool) -> Failed {
     match error {
         Error::PasswordRequired => Failed::Locked,
-        Error::MaybeBadPassword(_) if has_password => Failed::WrongPassword,
+        Error::MaybeBadPassword(_) if has_password => Failed::Garbled,
         Error::UnsupportedCompressionMethod(_)
         | Error::Unsupported(_)
         | Error::UnsupportedVersion { .. }
@@ -97,15 +97,32 @@ fn give_one(
 ) -> Result<(), Failed> {
     let is_guessed = thing.locked && has_password;
     let why = |error: io::Error| match Failed::from(error) {
-        Failed::Damaged if is_guessed => Failed::WrongPassword,
+        Failed::Damaged if is_guessed => Failed::Garbled,
         why => why,
     };
     if let What::Link(to) = &mut thing.what {
-        *to = target(from)?;
+        match target(from) {
+            Ok(target) => *to = target,
+            Err(error) => return give_none(sink, thing, why(error.into())),
+        }
     }
     let is_file = thing.what == What::File;
     if sink.thing(thing)? && is_file {
         give(sink, piece, |into| from.read(into).map_err(why))?;
+    }
+    Ok(())
+}
+
+/// Gives a thing of which nothing comes out, and `why`.
+fn give_none(sink: &mut dyn Sink, thing: Thing, why: Failed) -> Result<(), Failed> {
+    let what = match thing.what {
+        What::Folder | What::Special => thing.what,
+        // Where a link leads is among what does not come out.
+        _ => What::File,
+    };
+    let is_file = what == What::File;
+    if sink.thing(Thing { what, ..thing })? && is_file {
+        sink.end(Err(why))?;
     }
     Ok(())
 }
@@ -156,13 +173,22 @@ impl Reader for SevenZ {
             );
             // What ended it here, which the crate's errors have no place for.
             let mut ended = Ok(());
+            let mut given = 0;
             let done = decoder.for_each_entries(&mut |entry, from| {
                 let thing = thing(entry, Some(block));
+                given += 1;
                 ended = give_one(sink, &mut piece, thing, from, has_password);
                 Ok(ended.is_ok())
             });
             ended?;
-            done.map_err(|error| why(error, has_password))?;
+            // The members of a block are packed as one, so what comes after
+            // a broken one is lost. The other blocks are not.
+            let Err(error) = done else { continue };
+            let why = why(error, has_password);
+            let members = self.archive.files.iter().enumerate();
+            for (_, entry) in members.filter(|(at, _)| self.block(*at) == Some(index)).skip(given) {
+                give_none(sink, thing(entry, Some(block)), why)?;
+            }
         }
         Ok(())
     }

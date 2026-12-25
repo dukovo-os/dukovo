@@ -96,7 +96,10 @@ impl Atlas {
     /// Starts the apps that have files now, and says of the others why they
     /// did not open.
     fn handed(&mut self, opens: &Opens, cx: &mut Cx<Atlas>) {
-        self.trouble = opens.starts.iter().filter_map(|start| programs::open(start).err()).next();
+        // Each has its files by now, whatever becomes of the others.
+        let failed: Vec<Text> =
+            opens.starts.iter().filter_map(|start| programs::open(start).err()).collect();
+        self.trouble = failed.into_iter().next();
         match &opens.left[..] {
             [] => {}
             [left] if opens.starts.is_empty() => self.not_opened(left, cx),

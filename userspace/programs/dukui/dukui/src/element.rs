@@ -357,14 +357,15 @@ impl Node {
         node
     }
 
-    /// What the element shows in a dialog, a popover and a hover card: part
-    /// of the view that holds the element, though none is among its
-    /// children.
+    /// What the element shows in a dialog, a popover and a hover card, and
+    /// what a deferred node shows once its room is known: part of the view
+    /// that holds the element, though none is among its children.
     pub(crate) fn surfaces(&self) -> impl Iterator<Item = &Rc<Node>> {
         let dialog = crate::dialog::open_of(self).map(|open| &open.content);
         let popover = self.modifiers.popover.as_ref().map(|popover| &popover.content);
         let card = self.modifiers.hover_card.as_ref().map(|card| &card.content);
-        dialog.into_iter().chain(popover).chain(card)
+        let held = crate::deferred::kind_of(self).map(|kind| kind.source.held());
+        dialog.into_iter().chain(popover).chain(card).chain(held.into_iter().flatten())
     }
 
     /// Puts `contents` in the place of what [`Node::surfaces`] gives, in
@@ -387,6 +388,11 @@ impl Node {
             && let Some(card) = &mut Rc::make_mut(&mut self.modifiers).hover_card
         {
             card.content = content;
+        }
+        if let Some(kind) = crate::deferred::kind_of(self)
+            && let Some(source) = kind.source.holding(contents.collect())
+        {
+            self.kind = Kind::Widget(Rc::new(crate::deferred::DeferredKind::new(source)));
         }
     }
 }
@@ -975,8 +981,8 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.read_as_one = true)
     }
 
-    /// Gives the element the keyboard's focus when its window opens, in
-    /// place of the first control (section 16.1).
+    /// Gives the element the keyboard's focus when its window, dialog or
+    /// popover opens, in place of the first control (section 16.1).
     #[track_caller]
     fn initial_focus(self) -> Element<C> {
         self.into_element().modified(|m| m.initial_focus = true)

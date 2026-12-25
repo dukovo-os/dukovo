@@ -38,17 +38,25 @@ written can be written until the program ends.
   and renames it over does so here: the other file lies in docd's own folder
   until the rename, is then copied beside the real one, given its rights,
   attributes and mark of origin, written out, and renamed over it. The app needs
-  nothing of the folder.
+  nothing of the folder. Where the new file could not have the owner and group
+  of the old one, that one is written in place, and docd keeps what it held
+  until all of the new is on the disk.
 - **The place counts, not the file.** What is put at the same place is the same
   document. A file that the person moved elsewhere is no longer in the app's
   hands.
 - **A folder that was handed over is handed whole**, but does not show what
   programs keep in the person's home, such as `~/.ssh`, unless that very folder
   was chosen. The way to a file goes through folders alone and never through a
-  link, and no link can be made there.
+  link, and no link can be made there. Nor does the Trash follow one for an app.
+- **What the desktop runs or goes by stays as it is** (ADR 1214), and so does
+  the folder of docd, in whatever folder they were handed over: docd follows the
+  links on the way to them, for a person who keeps their settings elsewhere.
+  Only a settings file that the person chose itself is the app's to change.
 - **An app can say in its manifest what goes along with a file**: a film's
   subtitles by the same name, or the folder that a project lies in, if that is a
-  folder of its own. The chooser says that it comes too.
+  folder of its own. The chooser says that it comes too. When an app opens a
+  file, with itself or another, nobody chooses: along goes only what that app
+  has already.
 - **docd keeps the list**, in `~/.local/state/files/handed`, so an app finds its
   files again after a restart, and after it was removed and installed again.
 - **The files used last are one list of docd's too**, whichever program opened

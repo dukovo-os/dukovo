@@ -118,6 +118,15 @@ pub(crate) fn blur_pixels(
     sigma: f64,
     origin: (i32, i32),
 ) {
+    // The colors of black are zero and stay it, so only its opacity is
+    // blurred: a quarter of the work for the halo behind words.
+    let (black, _) = pixels.as_chunks_mut::<4>();
+    if black.iter().all(|[red, green, blue, _]| red | green | blue == 0) {
+        let mut opacity: Vec<u8> = black.iter().map(|pixel| pixel[3]).collect();
+        blur::<1>(&mut opacity, width, height, sigma, origin);
+        black.iter_mut().zip(opacity).for_each(|(pixel, opacity)| pixel[3] = opacity);
+        return;
+    }
     blur::<4>(pixels, width, height, sigma, origin);
 }
 
@@ -385,6 +394,20 @@ mod tests {
             }
             assert!(farthest <= reach, "sigma {sigma}: reached {farthest} of {reach}");
             assert!(farthest * 2 >= reach - 1, "sigma {sigma}: spread only {farthest}");
+        }
+    }
+
+    #[test]
+    fn black_is_blurred_by_its_opacity_as_every_color_is_by_its_channels() {
+        for sigma in [0.4, 1.5, 3.0, 4.2] {
+            let mut pixels = vec![0_u8; 48 * 40 * 4];
+            for (at, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                pixel[3] = if at % 7 < 3 && at / 48 % 9 < 5 { (at * 31 % 256) as u8 } else { 0 };
+            }
+            let mut by_channels = pixels.clone();
+            blur::<4>(&mut by_channels, 48, 40, sigma, (3, -5));
+            blur_pixels(&mut pixels, 48, 40, sigma, (3, -5));
+            assert!(pixels == by_channels, "sigma {sigma}");
         }
     }
 

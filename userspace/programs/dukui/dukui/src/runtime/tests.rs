@@ -1283,7 +1283,7 @@ fn a_fields_run_keeps_only_its_first_inverse_which_undoes_all_of_it() {
         send(&mut runtime, TypeCommand::Set(text.to_owned()), 1, starts);
     }
     assert_eq!(runtime.history_len(), 1);
-    assert_eq!(runtime.history.last().map(|step| step.inverses.len()), Some(1));
+    assert_eq!(runtime.history.back().map(|step| step.inverses.len()), Some(1));
     take_trace();
     assert!(matches!(runtime.undo(None), Undone::Ran));
     runtime.run_until_idle();

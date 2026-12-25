@@ -14,10 +14,11 @@ use std::rc::Rc;
 
 use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::{KeyInit, Mac};
+use sysapi::time::Civil;
 
 use super::{
-    Failed, Section, Source, Stream, Thing, WINDOW_MOST, What, bytes_at, fill, little, packed,
-    target,
+    Broken, Failed, Section, Source, Stream, Thing, WINDOW_MOST, What, bytes_at, fill, little,
+    packed, target,
 };
 
 /// The most members of a file that is read.
@@ -71,20 +72,37 @@ pub struct Zip {
     entries: Vec<Entry>,
 }
 
-/// The date and time of DOS as seconds since 1970, read as universal time:
-/// the file does not say where its clock was.
+/// The date and time of DOS as seconds since 1970. They are what a clock on
+/// the wall showed; the file does not say where, so it is read as one here.
 pub(super) fn dos(date: u64, time: u64) -> Option<i64> {
-    let (year, month, day) = (1980 + (date >> 9), date >> 5 & 15, date & 31);
+    let part = |of: u64, from: u32, most: u64| (of >> from & most) as u32;
+    let (month, day) = (part(date, 5, 15), part(date, 0, 31));
     if !(1..=12).contains(&month) || day == 0 {
         return None;
     }
-    // Days since 1970, counting years from March.
-    let year = year - u64::from(month <= 2);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year;
-    let days = i64::try_from(days).ok()? - 719_468;
-    let seconds = (time >> 11) * 3600 + (time >> 5 & 63) * 60 + (time & 31) * 2;
-    Some(days * 86_400 + i64::try_from(seconds).ok()?)
+    let civil = Civil {
+        year: 1980 + i64::from(part(date, 9, 127)),
+        month,
+        day,
+        hour: part(time, 11, 31),
+        minute: part(time, 5, 63),
+        second: part(time, 0, 31) * 2,
+        weekday: 0,
+        yearday: 0,
+    };
+    sysapi::time::from_local(&civil).ok().map(|(seconds, _)| seconds)
+}
+
+/// Where the table of the members is.
+struct Table {
+    start: u64,
+    size: u64,
+    /// How many members the file says it has, and whether that is only the
+    /// low 16 bits of the number, as some programs write it.
+    count: u64,
+    is_short: bool,
+    /// How many bytes stand before the ZIP file.
+    before: u64,
 }
 
 /// The record at the end of the file: where it is and its bytes.
@@ -103,14 +121,12 @@ fn end_record(file: &File, length: u64) -> Result<(u64, Vec<u8>), Failed> {
     Ok((from + at as u64, tail.get(at..).unwrap_or_default().to_vec()))
 }
 
-/// Where the table is, how long it is, how many members it has, and how many
-/// bytes stand before the ZIP file.
-fn table(file: &File, length: u64) -> Result<(u64, u64, u64, u64), Failed> {
+fn table(file: &File, length: u64) -> Result<Table, Failed> {
     let (end_at, end) = end_record(file, length)?;
     let mut count = little::<2>(&end, 10)?;
     let mut size = little::<4>(&end, 12)?;
     let mut offset = little::<4>(&end, 16)?;
-    let mut table_end = end_at;
+    let (mut table_end, mut is_short) = (end_at, true);
     // ZIP64's record stands before the old one, with a pointer between.
     let locator = end_at.checked_sub(20).map(|at| bytes_at(file, at, 20)).transpose()?;
     if let Some(locator) = locator.filter(|locator| locator.starts_with(b"PK\x06\x07")) {
@@ -124,7 +140,7 @@ fn table(file: &File, length: u64) -> Result<(u64, u64, u64, u64), Failed> {
         count = little::<8>(&record, 32)?;
         size = little::<8>(&record, 40)?;
         offset = little::<8>(&record, 48)?;
-        table_end = at;
+        (table_end, is_short) = (at, false);
     } else if [count, size, offset].contains(&0xffff_ffff) {
         return Err(Failed::Damaged);
     }
@@ -133,7 +149,7 @@ fn table(file: &File, length: u64) -> Result<(u64, u64, u64, u64), Failed> {
     }
     let start = table_end.checked_sub(size).ok_or(Failed::Damaged)?;
     let before = start.checked_sub(offset).ok_or(Failed::Damaged)?;
-    Ok((start, size, count, before))
+    Ok(Table { start, size, count, is_short, before })
 }
 
 impl Entry {
@@ -229,16 +245,24 @@ impl Zip {
     ///
     /// Why it cannot be read.
     pub(crate) fn open(file: Rc<Source>, length: u64) -> Result<Zip, Failed> {
-        let (start, size, count, before) = table(&file, length)?;
+        let Table { start, size, count, is_short, before } = table(&file, length)?;
         let size = usize::try_from(size).map_err(|_| Failed::TooLarge)?;
         let bytes = bytes_at(&file, start, size)?;
         let mut rest = bytes.as_slice();
         let mut entries = Vec::new();
-        for _ in 0..count {
+        // A signature of the table may follow the members.
+        while !rest.is_empty() && !rest.starts_with(b"PK\x05\x05") {
+            if entries.len() as u64 == ENTRIES_MOST {
+                return Err(Failed::TooLarge);
+            }
             let (mut entry, taken) = Entry::read(rest)?;
             entry.at = entry.at.checked_add(before).ok_or(Failed::Damaged)?;
             entries.push(entry);
             rest = rest.get(taken..).ok_or(Failed::Damaged)?;
+        }
+        let differs = entries.len() as u64 ^ count;
+        if differs & if is_short { 0xffff } else { u64::MAX } != 0 {
+            return Err(Failed::Damaged);
         }
         // Each member ends before the next one in the file begins.
         let mut order: Vec<usize> = (0..entries.len()).collect();
@@ -312,7 +336,7 @@ impl Zip {
         let inner = unpack(entry.method, plain, entry.size)?;
         let checked = entry.aes.is_none_or(|(_, without_crc)| !without_crc);
         let crc = checked.then(|| (crc32fast::Hasher::new(), entry.crc));
-        // A wrong password that passed the one byte shows as damage.
+        // A wrong password passes the proof of one byte now and then.
         let is_guessed = entry.locked && entry.aes.is_none();
         Ok(Box::new(Checked { inner, left: entry.size, crc, is_guessed }))
     }
@@ -371,7 +395,7 @@ struct Checked {
 
 impl Checked {
     fn damaged(&self) -> io::Error {
-        if self.is_guessed { Failed::WrongPassword.into() } else { Failed::Damaged.into() }
+        if self.is_guessed { Failed::Garbled.into() } else { Failed::Damaged.into() }
     }
 }
 
@@ -542,22 +566,27 @@ impl Stream for Members {
         let what = if entry.path.ends_with(b"/") {
             What::Folder
         } else if kind == 0o120_000 {
-            // A link's target is what the member holds.
-            let target = if entry.locked && self.password.is_none() {
-                Vec::new()
+            // A link's target is what the member holds, and all it holds.
+            let to = if entry.locked && self.password.is_none() {
+                Ok(Vec::new())
             } else {
-                target(&mut self.zip.member(self.next - 1, self.password.as_deref())?)?
+                let member = self.zip.member(self.next - 1, self.password.as_deref());
+                member.and_then(|mut member| target(&mut member))
             };
-            What::Link(target)
+            self.open = Some(Box::new(io::empty()));
+            // One that cannot be read is a file that cannot be.
+            to.map_or_else(
+                |why| {
+                    self.open = Some(Box::new(Broken(why)));
+                    What::File
+                },
+                What::Link,
+            )
         } else if matches!(kind, 0o010_000 | 0o020_000 | 0o060_000 | 0o140_000) {
             What::Special
         } else {
             What::File
         };
-        // A link's bytes are its target, which the thing already has.
-        if matches!(what, What::Link(_)) {
-            self.open = Some(Box::new(io::empty()));
-        }
         Ok(Some(Thing {
             path: entry.path.clone(),
             unicode: entry.unicode,

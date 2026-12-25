@@ -10,6 +10,8 @@
 //! way to a folder first. The last part is the thing itself, a link too.
 
 use std::collections::BTreeMap;
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt;
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +46,21 @@ pub struct Seen {
     /// When anything of it was changed last, as only the kernel sets it.
     /// FAT and exFAT keep no such time, and give `modified`.
     pub changed: Moment,
+}
+
+impl From<&Metadata> for Seen {
+    fn from(of: &Metadata) -> Seen {
+        let moment =
+            |seconds, nanoseconds| Moment(seconds, u32::try_from(nanoseconds).unwrap_or(0));
+        Seen {
+            dev: of.dev(),
+            ino: of.ino(),
+            folder: of.is_dir(),
+            size: of.len(),
+            modified: moment(of.mtime(), of.mtime_nsec()),
+            changed: moment(of.ctime(), of.ctime_nsec()),
+        }
+    }
 }
 
 impl Seen {

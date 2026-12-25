@@ -17,6 +17,7 @@ use dukui::prelude::*;
 use file_kit::content::Draft;
 use file_kit::list::{Folder, Item, News, Phase};
 use file_kit::names::Name;
+use file_kit::pictures::Wanted;
 use file_kit::places::Where;
 use file_kit::work::{Asked, Step, Then, Told, UNDO_FOR, words};
 use file_work::ask::End;
@@ -27,7 +28,7 @@ use settings_file::desktop::Sort;
 use super::shown::{files_of, is_sorted, shows_files};
 use super::{Desktop, DesktopCommand};
 use crate::desk::DeskCommand;
-use crate::desktop_files::DesktopFilesCommand;
+use crate::desktop_files::{DesktopFilesCommand, Shower};
 use crate::desktop_icons::edit::Change;
 use crate::desktop_icons::grid::{Placed, place_at};
 use crate::desktop_icons::kept::Seen;
@@ -143,8 +144,23 @@ impl Desktop {
             folder.show_rows(names.clone());
             self.asked_for = names;
         }
+        self.show_pictures(&icons, cx);
         self.keep_places(&icons, cx);
         self.surface.keep(&icons);
+    }
+
+    /// Has the small pictures made of the files among `icons`.
+    fn show_pictures(&mut self, icons: &[Icon], cx: &mut Cx<Desktop>) {
+        let folder = self.files.get().folder();
+        let points = f64::from(self.desk.get().icon_settings().size);
+        let items = icons.iter().filter_map(|icon| self.item(icon.id().file()?));
+        let files: Vec<Wanted> =
+            items.filter_map(|item| Wanted::of(item, &folder, points, false)).collect();
+        if files != self.pictured {
+            self.pictured.clone_from(&files);
+            let shower = Shower::Desktop(self.screen);
+            cx.send(&self.files, DesktopFilesCommand::Shows(shower, files));
+        }
     }
 
     /// Whether each icon stands where it is to stay: the folder is read and in

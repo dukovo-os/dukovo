@@ -8,15 +8,13 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use manifest::bundle::{DEVELOPED as SUFFIX, DEVELOPING, is_developed};
+
 /// The longest line of news. A longer one is not news of ours.
 pub const LINE_MOST: usize = 256 << 10;
 
 /// How many return addresses a refusal has at most.
 pub const FRAMES_MOST: usize = 64;
-
-/// What the ID of an app that runs from a folder ends in, behind the ID in
-/// its manifest.
-pub const SUFFIX: &str = ".dev";
 
 /// The ID that the app of the full ID `full_id` has while it runs from a
 /// folder: [`SUFFIX`] is behind its ID, and so before the line of one that
@@ -27,12 +25,6 @@ pub fn id_of(full_id: &str) -> String {
         Some((id, line)) => format!("{id}{SUFFIX}@{line}"),
         None => format!("{full_id}{SUFFIX}"),
     }
-}
-
-/// Whether `full_id` is the ID of an app that runs from a folder.
-#[must_use]
-pub fn is_developed(full_id: &str) -> bool {
-    full_id.split_once('@').map_or(full_id, |(id, _)| id).ends_with(SUFFIX)
 }
 
 /// Checks that a bundle may have the full ID `full_id`: not one that ends
@@ -67,15 +59,11 @@ pub enum News {
         name: String,
         /// The version in its manifest.
         version: String,
-    },
-    /// Its first window has something in it.
-    Shown {
-        /// How long that took since the program was started.
-        after_ms: u32,
-        /// The window's size, in points.
-        width: u32,
-        /// See `width`.
-        height: u32,
+        /// The process that hands SIGUSR1 on to it, by which an app made
+        /// with DukUI reads its words and pictures again. Its runner does
+        /// not say; `bundle develop` is the process.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<u32>,
     },
     /// Text the app wrote to standard output.
     Out {

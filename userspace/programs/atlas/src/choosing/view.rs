@@ -25,8 +25,8 @@ use crate::{parts, preview};
 
 /// The field for the name, for the focus.
 pub(super) const NAME: &str = "atlas.chooser.name";
-/// The button that replaces a file, for the focus.
-pub(super) const REPLACE: &str = "atlas.chooser.replace";
+/// The button that goes back to the name, for the focus.
+pub(super) const ANOTHER: &str = "atlas.chooser.another";
 
 /// How narrow a chooser is, in points, whose sidebar is a menu.
 const NARROW: f64 = 540.0;
@@ -184,7 +184,7 @@ fn line(words: Text, field: Element<AtlasCommand>) -> Element<AtlasCommand> {
 fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
     let units = atlas.common.get().units();
     let name = names::shown(&taken.name).into_owned();
-    let size = names::size(taken.size, units);
+    let size = names::size(taken.seen.size, units);
     let words = match taken.changed {
         Some(changed) => {
             let when = names::when(changed, atlas.now);
@@ -197,8 +197,8 @@ fn question(atlas: &Atlas, taken: &Taken) -> Element<AtlasCommand> {
         dukui::icon::decorative("dialog-question"),
         text(words).width(Length::Fill),
         both,
-        button(says(OnChoosing::Replace)).primary().into_element().id(REPLACE),
-        button(says(OnChoosing::Back)),
+        button(says(OnChoosing::Replace)).primary(),
+        button(says(OnChoosing::Back)).into_element().id(ANOTHER),
     ];
     let content = content.spacing(Space::Related).align(Align::Center);
     ground(Ground::Asks, content.padding(Inset::of(7.0, 12.0)))

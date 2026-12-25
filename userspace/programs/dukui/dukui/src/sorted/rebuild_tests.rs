@@ -26,6 +26,8 @@ fn take_trace() -> Vec<String> {
 thread_local! {
     /// The keys the finder's view held at each of its builds.
     static VIEWS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The numbers the finder's view had last, in their order.
+    static SHOWN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     /// How many commands the finder ran.
     static RUNS: Cell<usize> = const { Cell::new(0) };
 }
@@ -49,6 +51,10 @@ enum FinderCommand {
     LatestBelow(u32),
     /// Rebuilds with no command to send when the order lands.
     Silently(u32),
+    /// Turns the order, with the lowest number below the limit first.
+    Turn(u32),
+    /// Asks again for one number, by the turned order.
+    AskTurned(u32),
     /// Says how many keys the list holds.
     Look,
     /// Rebuilds as a rebuild that is not later does.
@@ -82,6 +88,7 @@ impl Component for Finder {
 
     fn view(&self) -> Element<FinderCommand> {
         VIEWS.with_borrow_mut(|views| views.push(self.visible.len()));
+        SHOWN.set(self.visible.keys().to_vec());
         Element::empty()
     }
 
@@ -96,6 +103,17 @@ impl Component for Finder {
                     (*key < limit).then(|| -i64::from(*key))
                 };
                 self.visible.rebuild_later(cx, 0..limit, key_of);
+            }
+            FinderCommand::Turn(limit) => {
+                let gate = self.gate.clone();
+                let key_of = move |key: &u32| {
+                    gate.wait();
+                    Some(i64::from(*key))
+                };
+                self.visible.rebuild_later(cx, 0..limit, key_of);
+            }
+            FinderCommand::AskTurned(key) => {
+                self.visible.update([key], |key| Some(i64::from(*key)));
             }
             FinderCommand::Below(limit) | FinderCommand::LatestBelow(limit) => {
                 let gate = self.gate.clone();
@@ -240,4 +258,25 @@ fn latest_runs_only_the_newest_of_the_rebuilds_asked_for_while_one_runs() {
     // never runs, and only the newest one's order lands and sends its
     // command.
     assert_eq!(take_trace(), ["30 now, the command's keys are the list's: true"]);
+}
+
+/// A list that is turned while its items change, as a folder is that the
+/// person sorts the other way while files are written to it.
+#[test]
+fn a_list_that_is_being_turned_takes_changes_that_know_the_new_order_only() {
+    let gate = Gate::default();
+    let (mut runtime, window) = open(&gate);
+    send(&mut runtime, window, FinderCommand::Now(10));
+    send(&mut runtime, window, FinderCommand::Turn(10));
+    for key in [8, 1, 20] {
+        send(&mut runtime, window, FinderCommand::AskTurned(key));
+    }
+    for key in [9, 0, 5] {
+        send(&mut runtime, window, FinderCommand::Drop(key));
+    }
+    runtime.run_until_idle();
+    assert_eq!(SHOWN.take(), [8, 7, 6, 3, 2, 1, 20], "the old order, with what is new at its end");
+    gate.open();
+    runtime.settle();
+    assert_eq!(SHOWN.take(), [1, 2, 3, 4, 6, 7, 8, 20]);
 }

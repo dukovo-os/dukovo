@@ -132,6 +132,9 @@ fn a_button_that_leaves_the_words_too_little_room_goes_under_them() {
     assert!(narrow.top() > 19.0, "under the words it is below their first line");
     assert!(narrow.right() <= 180.0);
     assert!(place(&under, &[0]).height() >= narrow.bottom());
+    let narrower = shown_in(env(), &view, 120.0, 200.0);
+    let label = place(&narrower, &[0, 0]).width();
+    assert_eq!(label, wide.width(), "with the whole row for its label");
 }
 
 /// A window whose bar turns into an error when Save runs.

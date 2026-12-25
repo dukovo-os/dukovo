@@ -4,16 +4,17 @@
 //! What an app can do in `/documents`, and above all what it cannot, on
 //! files of the computer the tests run on.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, SystemTime};
 
 use file_work::plan::Moment;
 use folder_server::{Changes, FileType};
 
 use super::nodes::ROOT;
-use super::{Common, Tree, tidy};
+use super::{Common, Tree, save, tidy};
 use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
@@ -262,6 +263,115 @@ fn a_folder_where_nothing_can_be_made_is_written_in_place() {
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     saved.unwrap();
     assert_eq!(world.text("home/work/a.txt"), "short");
+}
+
+#[test]
+fn a_saved_file_stays_in_its_group_and_with_its_owner() {
+    if sysapi::process::euid() != 0 {
+        // Only root gives files away.
+        return;
+    }
+    let mut world = World::new("group");
+    for (name, owner) in [("a.txt", (0, 7)), ("b.txt", (1000, 7))] {
+        let file = format!("home/work/{name}");
+        world.write(&file, "a longer text");
+        let place = world.path(&file);
+        chown(&place, Some(owner.0), Some(owner.1)).unwrap();
+        fs::set_permissions(&place, fs::Permissions::from_mode(0o664)).unwrap();
+        let number = world.hand(&file, true);
+        let _ = world.make(number, "x", "short");
+        world.tree.rename((number, "x"), (number, name), true).unwrap();
+        assert_eq!(world.text(&file), "short");
+        let is = fs::metadata(&place).unwrap();
+        assert_eq!((is.uid(), is.gid(), is.mode() & 0o777), (owner.0, owner.1, 0o664), "{name}");
+        assert_eq!(fs::read_dir(world.path("store/1")).unwrap().count(), 0, "nothing is kept");
+    }
+}
+
+#[test]
+fn a_file_that_was_half_written_in_place_holds_what_it_did() {
+    let world = World::new("half");
+    let run = world.path("store/7");
+    fs::create_dir(&run).unwrap();
+    let half = |number: u32, name: &str, held: &str| {
+        world.write(name, "new and mo");
+        fs::write(format!("{run}/old-{number}"), held).unwrap();
+        fs::write(format!("{run}/over-{number}"), world.path(name)).unwrap();
+    };
+    half(1, "home/work/a.txt", "old");
+    half(2, "home/work/b.txt", "old");
+    // Somebody wrote this one long after.
+    let later = SystemTime::now() + Duration::from_hours(3);
+    let file = File::options().write(true).open(world.path("home/work/b.txt")).unwrap();
+    file.set_modified(later).unwrap();
+    // The drive of this one is not there now.
+    half(3, "home/work/c.txt", "old");
+    fs::remove_file(world.path("home/work/c.txt")).unwrap();
+    assert!(!save::put_back(run.as_ref()));
+    assert_eq!(world.text("home/work/a.txt"), "old");
+    assert_eq!(world.text("home/work/b.txt"), "new and mo");
+    let mut left: Vec<_> =
+        fs::read_dir(&run).unwrap().map(|file| file.unwrap().file_name()).collect();
+    left.sort_unstable();
+    assert_eq!(left, ["old-3", "over-3"]);
+    save::tidy(world.path("store").as_ref());
+    assert!(fs::metadata(&run).is_err());
+}
+
+#[test]
+fn what_the_desktop_runs_stays_as_it_is_wherever_the_person_keeps_it() {
+    let mut world = World::new("guarded");
+    for folder in ["home/dotfiles/config", "home/.local/share/launchers"] {
+        fs::create_dir_all(world.path(folder)).unwrap();
+    }
+    symlink("dotfiles/config", world.path("home/.config")).unwrap();
+    symlink("../../../dotfiles/run.json", world.path("home/.local/share/launchers/run.json"))
+        .unwrap();
+    for file in ["config/desktop.json", "config/app.conf", "run.json"] {
+        world.write(&format!("home/dotfiles/{file}"), "{}");
+    }
+    // As for an app that starts now.
+    let store = world.folder.0.join("store/2");
+    world.app.run = 2;
+    world.tree = Tree::new(world.common.clone(), world.app.clone(), store, 0).unwrap();
+    let number = world.hand("home/dotfiles", true);
+    let all = world.walk(number, "dotfiles").unwrap();
+    let config = world.walk(all, "config").unwrap();
+    let commands = world.walk(config, "desktop.json").unwrap();
+    assert!(world.tree.open(commands, false).is_ok());
+    assert_eq!(world.tree.attr(commands).unwrap().perm & 0o222, 0);
+    let launcher = world.walk(all, "run.json").unwrap();
+    for file in [commands, launcher] {
+        assert_eq!(refused(world.tree.open(file, true)), libc::EACCES);
+        let cut = Changes { size: Some(0), ..Changes::default() };
+        assert_eq!(refused(world.tree.change(file, &cut)), libc::EACCES);
+    }
+    let conf = world.walk(config, "app.conf").unwrap();
+    assert!(world.tree.open(conf, true).is_ok(), "all else is the app's to change");
+    for name in ["desktop.json", "windowd.json", ".desktop.json.lock", ".desktop.json.new"] {
+        let onto = world.tree.rename((config, "app.conf"), (config, name), true);
+        assert_eq!(refused(onto), libc::EACCES, "{name}");
+        assert_eq!(refused(world.tree.make_folder(config, name, 0o700)), libc::EACCES, "{name}");
+        assert_eq!(refused(world.tree.remove(config, name, false)), libc::EACCES, "{name}");
+    }
+    let moved = world.tree.rename((all, "config"), (all, "other"), false);
+    assert_eq!(refused(moved), libc::EACCES, "nor does the folder go from under it");
+    // A person may edit their settings: they chose that very file.
+    let number = world.hand("home/dotfiles/config/desktop.json", true);
+    let file = world.walk(number, "desktop.json").unwrap();
+    assert!(world.tree.open(file, true).is_ok());
+}
+
+#[test]
+fn a_folder_around_docd_s_own_cannot_be_moved_away() {
+    let mut world = World::new("state");
+    let number = world.hand("home/.local", true);
+    let local = world.walk(number, ".local").unwrap();
+    let away = world.tree.rename((local, "state"), (local, "s2"), true);
+    assert_eq!(refused(away), libc::EACCES);
+    assert_eq!(refused(world.tree.remove(local, "state", true)), libc::EACCES);
+    let state = world.walk(local, "state").unwrap();
+    assert!(world.tree.make_folder(state, "mine", 0o700).is_ok());
 }
 
 #[test]

@@ -22,9 +22,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dukui_platform::Waker;
 use notifications::{
-    Action, BODY_MAX, BURST, Client, Kind, LABEL_MAX, PICTURE_MAX, Picture, Progress, Repeat,
-    Request, SOCKET, Send, TITLE_MAX, Told, Urgency as WireUrgency, WINDOW, When,
+    Action, BODY_MAX, BURST, Kind, LABEL_MAX, PICTURE_MAX, Picture, Progress, Repeat, Request,
+    SOCKET, Send, TITLE_MAX, Urgency as WireUrgency, WINDOW, When,
 };
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use notifications::{Client, Told};
 
 use super::{Notice, NotificationPicture, NotifyAt, Recurrence, Urgency};
 use crate::image::pictures::Reader;
@@ -35,6 +37,7 @@ use crate::{Error, Text, log};
 const MOST_WAITING: usize = 32;
 
 /// How long notifyd has to take one notification.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 const ANSWER_TIME: Duration = Duration::from_secs(2);
 
 /// How long the listener waits for a line before it looks whether the app
@@ -390,6 +393,7 @@ fn run(shared: &Shared, socket: &Path) {
 }
 
 /// Sends one request and reads notifyd's answer, an error if it refused.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 fn ask(socket: &Path, request: &Request, picture: &[u8]) -> io::Result<()> {
     let mut notifyd = Client::connect_to(socket)?;
     notifyd.ask(request, picture)?;
@@ -420,6 +424,9 @@ fn listen(shared: &Shared, socket: &Path) {
     }
 }
 
+/// Hears the answers over one connection, until it ends or the outbox is
+/// gone. An answer sets `wait`, the time before the next, back.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 fn hear(shared: &Shared, socket: &Path, wait: &mut Duration) -> io::Result<()> {
     let mut notifyd = Client::connect_to(socket)?;
     notifyd.ask(&Request::Answers, &[])?;
@@ -438,6 +445,18 @@ fn hear(shared: &Shared, socket: &Path, wait: &mut Duration) -> io::Result<()> {
         lock(queue).hear(heard);
     }
     Ok(())
+}
+
+/// Sends nothing: only Dukovo has a notifyd.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+fn ask(_socket: &Path, _request: &Request, _picture: &[u8]) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Hears nothing, as nothing is sent.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+fn hear(_shared: &Shared, _socket: &Path, _wait: &mut Duration) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// The line the next connection to `listener` sends, which is answered as

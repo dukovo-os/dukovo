@@ -85,6 +85,12 @@ impl Kind {
     pub fn elevated(&self) -> bool {
         *self == Kind::Elevated
     }
+
+    /// Whether the program is of an app that runs from its developer's
+    /// folder, and not of an installed one (ADR 1244).
+    pub fn developed(&self) -> bool {
+        matches!(self, Kind::App(app) if manifest::bundle::is_developed(&app.id))
+    }
 }
 
 /// Who a program is.

@@ -140,6 +140,14 @@ impl Search {
         }
     }
 
+    /// The search for the largest files in the folder `folder` and below.
+    /// What is under a megabyte takes room only together with others, and
+    /// that is seen by the folders.
+    #[must_use]
+    pub fn for_largest(folder: impl Into<String>) -> Search {
+        Search { typed: "size:>1mb".to_owned(), ..Search::from(folder) }
+    }
+
     /// The search that begins at `at`: in the whole home if that is where the
     /// person is, everywhere from a place that is no folder, and else in the
     /// folder alone.
@@ -391,6 +399,8 @@ pub struct Progress {
     pub took: Duration,
     /// The folders that were looked through file by file.
     pub walked: Vec<String>,
+    /// The folders of the index that it knows no more of than the names.
+    pub by_name: Vec<String>,
     /// How many files of the index are not read yet, and were looked at by
     /// their names alone.
     pub unread: u64,
@@ -443,7 +453,7 @@ impl Progress {
     #[must_use]
     pub fn may_read(&self, search: &Search) -> bool {
         let has_words = search.question().wanted().next().is_some();
-        let by_name = !self.walked.is_empty() || search.hidden;
+        let by_name = !self.walked.is_empty() || !self.by_name.is_empty() || search.hidden;
         self.is_done && has_words && by_name && search.inside && !search.reads
     }
 }

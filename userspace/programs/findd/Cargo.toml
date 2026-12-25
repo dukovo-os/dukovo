@@ -12,6 +12,7 @@ publish.workspace = true
 
 [dependencies]
 accounts = { path = "../accounts" }
+file-inside = { path = "../file-inside" }
 file-work = { path = "../file-work" }
 finding = { path = "../finding" }
 libc = "0.2.191"

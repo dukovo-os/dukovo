@@ -21,14 +21,13 @@ mod tests;
 
 use std::cell::RefCell;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_platform::clipboard::Bytes;
 use dukui_platform::{Content, Offer};
-use window_protocols::drag::{FILES_KIND, FILES_TO_CHANGE};
+use window_protocols::drag::{CUT_KIND, FILES_KIND, FILES_TO_CHANGE, MAIN_DISK_KIND};
 
 pub(crate) use exchange::{Calls, Exchange, Piped, Reading, ask, brought, read, read_from};
 
@@ -99,8 +98,8 @@ impl DataKind {
             DataKind::Rich => &["text/html"],
             DataKind::Image => &["image/png"],
             DataKind::Files => &[URIS],
-            DataKind::Cut => &["application/x-dukovo-cut"],
-            DataKind::MainDisk => &["application/x-dukovo-main-disk"],
+            DataKind::Cut => &[CUT_KIND],
+            DataKind::MainDisk => &[MAIN_DISK_KIND],
             DataKind::Own(_) => &[],
         }
     }
@@ -213,7 +212,7 @@ impl ClipboardData {
         for file in &*files {
             let path = file.path();
             list.extend_from_slice(b"file://");
-            list.extend_from_slice(escaped(path.as_os_str().as_bytes()).as_bytes());
+            list.extend_from_slice(escaped(path.as_os_str().as_encoded_bytes()).as_bytes());
             // RFC 2483: each URI ends its line with a carriage return and
             // a line feed.
             list.extend_from_slice(b"\r\n");
@@ -486,6 +485,11 @@ thread_local! {
     static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The MIME types the clipboard holds.
+pub(crate) fn held() -> Vec<String> {
+    HELD.with_borrow(Clone::clone)
+}
+
 /// Takes the MIME types the platform says the clipboard holds.
 pub(crate) fn hold(mimes: Vec<String>) {
     HELD.with_borrow_mut(|held| *held = mimes);
@@ -542,3 +546,5 @@ pub fn current() -> Clipboard {
     });
     Clipboard { kinds }
 }
+
+crate::recording::kept::own_variants!(PasteError { NotAsked, NothingFits, TooLarge, Unreadable });

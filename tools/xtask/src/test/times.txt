@@ -56,6 +56,8 @@ aer 112
 aml-off 30
 ansible 121
 app-data 559
+atlas-apps 720
+atlas-desktop 300
 atlas-client 240
 atlas-drives 260
 atlas-files 420
@@ -319,6 +321,11 @@ sched-pi 20
 sched-rt 13
 screen 27
 sd-card-change 88
+sdk-advice 140
+sdk-develop 290
+sdk-machine 360
+sdk-mark 360
+sdk-watch 140
 secure-boot 107
 secure-boot-own-keys 158
 secure-boot-rescue 157

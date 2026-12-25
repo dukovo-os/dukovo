@@ -23,7 +23,7 @@ use sysapi::signal;
 use crate::args::{Arg, Args};
 use crate::diskhealth::grouped;
 use crate::json;
-use crate::util::{self, Fail, fail_with, human, own_user, strip_os_error, usage};
+use crate::util::{self, Fail, fail_with, human, own_user, shown, strip_os_error, usage};
 
 /// The status when something keeps it from looking; 1 is for nothing
 /// found, as grep(1) has it.
@@ -115,6 +115,7 @@ struct Progress {
 impl Progress {
     fn say(&mut self, folder: &str, seen: u64) {
         if self.shows {
+            let folder = shown(folder);
             eprint!("\r\x1b[KLooking through {folder}, {} so far", grouped(seen.into()));
             self.said = true;
         }
@@ -210,6 +211,7 @@ struct Files<'a> {
     files: Vec<File<'a>>,
     found: u64,
     not_indexed: &'a [String],
+    names_only: &'a [String],
     unread: u64,
     names_missing: bool,
 }
@@ -220,6 +222,7 @@ impl Found {
             files: self.rows.iter().map(File::of).collect(),
             found: self.done.found,
             not_indexed: &self.done.walked,
+            names_only: &self.done.by_name,
             unread: self.done.unread,
             names_missing: self.done.half,
         }
@@ -231,13 +234,22 @@ impl Found {
         if self.rows.first().is_some_and(|row| row.why == Why::Near) {
             notes.push(format!("nothing has '{}', but these come near", find.question));
         }
-        for folder in &self.done.walked {
-            let how = if find.inside == Inside::All {
-                "it was looked through, with the files' insides"
+        for folder in self.done.walked.iter().map(|folder| shown(folder)) {
+            notes.push(if find.inside == Inside::All {
+                format!(
+                    "{folder} was looked through with the files' insides, as the index lacks them"
+                )
             } else {
-                "it was looked through by names alone; --inside reads the files too"
-            };
-            notes.push(format!("{folder} is not in the index: {how}"));
+                format!(
+                    "{folder} is not in the index: it was looked through by names alone; --inside \
+                     reads the files too"
+                )
+            });
+        }
+        for folder in self.done.by_name.iter().map(|folder| shown(folder)) {
+            notes.push(format!(
+                "the index has only the names of the files in {folder}: --inside reads them too"
+            ));
         }
         let more = self.done.found.saturating_sub(self.rows.len() as u64);
         if more > 0 {
@@ -286,7 +298,7 @@ fn status_text(status: &Status) -> String {
     );
     for (what, folders) in [("In it", &status.folders), ("Left out", &status.left_out)] {
         for folder in folders {
-            text.push_str(&format!("{what}: {folder}\n"));
+            text.push_str(&format!("{what}: {}\n", shown(folder)));
         }
     }
     if status.unwatched > 0 {
@@ -347,8 +359,9 @@ fn ask_index(wants: &Wants) -> Result<String, Fail> {
         trouble(format!("the index cannot be reached, findd(8): {}", strip_os_error(&why)))
     };
     let (mut asks, mut answers) = connect(&socket(own_user())).map_err(lost)?;
-    let ask = match &wants.again {
-        Some(folder) => Ask::Again { folder: Some(whole(folder)?) },
+    let again = wants.again.as_deref().map(whole).transpose()?;
+    let ask = match &again {
+        Some(folder) => Ask::Again { folder: Some(folder.clone()) },
         None => Ask::Status,
     };
     asks.ask(ask).map_err(lost)?;
@@ -356,7 +369,9 @@ fn ask_index(wants: &Wants) -> Result<String, Fail> {
     match answers.next().ok_or_else(ended)?.map_err(lost)?.answer {
         Answer::Status(status) if wants.json => Ok(json::line(&Index::new(&status))? + "\n"),
         Answer::Status(status) => Ok(status_text(&status)),
-        Answer::Refused => Err(trouble("findd does not take the folder".into())),
+        Answer::Refused => {
+            Err(trouble(format!("{} is not in the index", shown(&again.unwrap_or_default()))))
+        }
         _ => Ok(String::new()),
     }
 }
@@ -396,7 +411,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     })?;
     progress.end();
     let mut found = found?;
-    found.rows.sort_by_cached_key(|row| (row.rank(&find.folders), row.path.clone()));
+    found
+        .rows
+        .sort_by_cached_key(|row| (row.rank(&find.question, &find.folders), row.path.clone()));
     if wants.json {
         json::print(&found.document())?;
     } else {
@@ -404,13 +421,18 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             eprintln!("search: {note}");
         }
         let end = if wants.null { b"\0" } else { b"\n" };
+        let is_seen = util::is_terminal(io::stdout());
         let mut out = io::BufWriter::new(io::stdout().lock());
-        let mut write = |bytes| {
+        let mut write = |bytes: &[u8]| {
             let written: io::Result<()> = out.write_all(bytes);
             written.map_err(|why| trouble(format!("the files: {}", strip_os_error(&why))))
         };
         for row in &found.rows {
-            write(row.path.as_bytes())?;
+            if is_seen {
+                write(shown(&row.path).as_bytes())?;
+            } else {
+                write(row.path.as_bytes())?;
+            }
             write(end)?;
         }
         out.flush().map_err(|why| trouble(format!("the files: {}", strip_os_error(&why))))?;
@@ -467,16 +489,29 @@ mod tests {
 
     #[test]
     fn a_folder_in_no_index_and_files_not_read_yet_are_told_of() {
-        let done = Done { found: 1_201, walked: vec!["/volumes/a".into()], unread: 3, half: false };
+        let done = Done {
+            found: 1_201,
+            walked: vec!["/volumes/\x1b[2Ja".into()],
+            by_name: vec!["/users/ana/site/src".into()],
+            unread: 3,
+            half: false,
+        };
         let found = Found { rows: vec![row("/volumes/a/tax", Why::Same)], done };
         assert_eq!(
             found.notes(&find("tax", Inside::Index)),
             [
-                "/volumes/a is not in the index: it was looked through by names alone; --inside \
+                "/volumes/?[2Ja is not in the index: it was looked through by names alone; --inside \
                  reads the files too",
+                "the index has only the names of the files in /users/ana/site/src: --inside reads \
+                 them too",
                 "1,200 more were found: more words find fewer",
                 "3 files were looked at by name alone, as they are not read yet",
             ]
+        );
+        let all = found.notes(&find("tax", Inside::All));
+        assert_eq!(
+            all[0],
+            "/volumes/?[2Ja was looked through with the files' insides, as the index lacks them"
         );
         let near = Found {
             rows: vec![row("/a/tax", Why::Near)],
@@ -509,7 +544,13 @@ mod tests {
 
     #[test]
     fn the_documents_have_the_fields_of_the_manual_page() {
-        let done = Done { found: 1, walked: vec!["/volumes/a".into()], unread: 3, half: false };
+        let done = Done {
+            found: 1,
+            walked: vec!["/volumes/a".into()],
+            by_name: vec!["/users/ana/site/src".into()],
+            unread: 3,
+            half: false,
+        };
         let found = Found { rows: vec![row("/volumes/a/tax.txt", Why::Begins)], done };
         let line = json::line(&found.document()).unwrap();
         json::assert_golden(&line, include_str!("../tests/json/search.json"));

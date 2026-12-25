@@ -113,7 +113,7 @@ impl Handing {
 
     /// Hands `files` to the apps that open them, or all to the app `asked`,
     /// if there is one, and says which apps to start. With `read_only` none
-    /// may be changed.
+    /// may be changed. `by` is the app that asks for it, if it is one.
     ///
     /// # Errors
     ///
@@ -123,12 +123,13 @@ impl Handing {
         files: Vec<Named>,
         asked: Option<&With>,
         read_only: bool,
+        by: Option<&AppKey>,
     ) -> Result<Opens, Refused> {
         let other = asked.map(|asked| self.any_opener(asked)).transpose()?;
         let mut goes: BTreeMap<String, Goes> = BTreeMap::new();
         let mut opens = Opens::default();
         for Named { named, file } in files {
-            match self.goes(file, asked.zip(other.as_ref()), read_only) {
+            match self.goes(file, asked.zip(other.as_ref()), read_only, by) {
                 Ok((opener, entry)) => {
                     let to = goes.entry(opener.launcher.clone());
                     let to = to.or_insert(Goes { opener, files: Vec::new(), named: Vec::new() });
@@ -168,6 +169,7 @@ impl Handing {
         file: tickets::File,
         asked: Option<(&With, &Opener)>,
         read_only: bool,
+        by: Option<&AppKey>,
     ) -> Result<(Opener, (Entry, String)), NotOpenedWhy> {
         let failed = |refused| {
             NotOpenedWhy::Failed(match refused {
@@ -198,7 +200,7 @@ impl Handing {
             }
         };
         let change = entry.change && opener.change && !read_only;
-        let entry = self.with_related(Entry { change, ..entry }, &opener.related);
+        let entry = self.with_related(Entry { change, ..entry }, &opener.related, by);
         Ok((opener, entry))
     }
 
@@ -218,7 +220,17 @@ impl Handing {
 
     /// `entry`, a file, with what an app that opens it says it cannot do
     /// without: files beside it, or the folder with the file in it.
-    fn with_related(&self, entry: Entry, related: &[String]) -> (Entry, String) {
+    ///
+    /// The person who opens a file is told so where they choose. An app that
+    /// opens one, `by`, chooses nothing for them: along goes only what that
+    /// app has, or it would get the folder of a file by opening the file with
+    /// itself.
+    fn with_related(
+        &self,
+        entry: Entry,
+        related: &[String],
+        by: Option<&AppKey>,
+    ) -> (Entry, String) {
         let Some((folder, name)) = split(&entry.place).filter(|_| !entry.folder && !entry.copy)
         else {
             return (entry, String::new());
@@ -228,7 +240,13 @@ impl Handing {
         let home = &self.common.home;
         let is_own =
             |folder: &str| keeper(folder, home).is_none() && !self.common.is_hidden(&entry, folder);
-        if related.iter().any(|related| related == RELATED_FOLDER) && is_own(folder) {
+        let may_go = |place: &str, change: bool| {
+            by.is_none_or(|by| self.common.hands.has(by, place, change))
+        };
+        if related.iter().any(|related| related == RELATED_FOLDER)
+            && is_own(folder)
+            && may_go(folder, entry.change)
+        {
             let whole = Entry { place: folder.to_owned(), folder: true, ..entry.clone() };
             return (whole, name.to_owned());
         }
@@ -240,7 +258,8 @@ impl Handing {
         };
         let along = related.iter().filter_map(|related| related.strip_prefix(RELATED_NAME));
         let along = along.map(|ending| format!("{stem}.{ending}"));
-        let along = along.filter(|along| along != name).filter(is_file).collect();
+        let along = along.filter(|along| along != name && may_go(&join(folder, along), false));
+        let along = along.filter(is_file).collect();
         (Entry { along, ..entry }, String::new())
     }
 
@@ -255,7 +274,7 @@ impl Handing {
         };
         // An app that says nothing of the kind gets the file alone.
         let related = if entry.folder { Vec::new() } else { related().unwrap_or_default() };
-        self.with_related(entry, &related)
+        self.with_related(entry, &related, None)
     }
 
     /// What goes along with the files at `places` if the person chooses them

@@ -11,14 +11,14 @@
 //! and asks for what [`ShellRequest`] names
 //! ([`Platform::ask_shell`](crate::Platform::ask_shell)).
 
-use std::io;
-use std::os::fd::OwnedFd;
+use std::io::{self, PipeWriter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub use window_protocols::client::{
-    Lies as PanelPlace, PictureOf, Pictured, SceneTarget, SceneTold, ShellCaret, ShellCopy,
-    ShellDesktops, ShellList, ShellSession, ShellWindow,
+pub use window_protocols::shell::held::{
+    Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops, Lies as PanelPlace,
+    List as ShellList, PictureOf, Pictured, SceneTold, Session as ShellSession,
+    Target as SceneTarget, Window as ShellWindow,
 };
 pub use window_protocols::shell::{
     BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
@@ -159,21 +159,30 @@ pub enum ShellEvent {
     },
 }
 
+/// What a program and the window server hand each other open: a memory file,
+/// a pipe's end or a connection.
+#[cfg(unix)]
+pub type OpenFile = std::os::fd::OwnedFd;
+/// What a program and the window server hand each other open. No other
+/// system has a window server that takes one.
+#[cfg(not(unix))]
+pub type OpenFile = std::fs::File;
+
 /// A connection that the window server hands over, for the first who takes
 /// it.
 #[derive(Clone, Debug)]
-pub struct Handed(Arc<Mutex<Option<OwnedFd>>>);
+pub struct Handed(Arc<Mutex<Option<OpenFile>>>);
 
 impl Handed {
     /// Hands `connection` over.
     #[must_use]
-    pub fn new(connection: OwnedFd) -> Handed {
+    pub fn new(connection: OpenFile) -> Handed {
         Handed(Arc::new(Mutex::new(Some(connection))))
     }
 
     /// The connection, for the first who asks.
     #[must_use]
-    pub fn take(&self) -> Option<OwnedFd> {
+    pub fn take(&self) -> Option<OpenFile> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
@@ -288,7 +297,7 @@ pub enum ShellRequest {
         /// What [`ShellEvent::Launched`] names it by.
         token: u32,
         /// The command, in a memory file sealed against every change.
-        command: Arc<OwnedFd>,
+        command: Arc<OpenFile>,
         /// The ID of the person's own launcher it is started for, or empty.
         launcher: String,
         /// Whether it runs in a terminal that stays once it ended.
@@ -304,7 +313,7 @@ pub enum ShellRequest {
         /// What to read it as, one bit of [`copied`].
         kind: u32,
         /// The pipe's end to write to.
-        into: Arc<OwnedFd>,
+        into: Arc<PipeWriter>,
     },
     /// Holds a copy, as a program does that copied something.
     OfferCopy {
@@ -439,7 +448,7 @@ pub(crate) fn check_place(place: &PanelPlace) -> Result<(), PlatformError> {
 #[derive(Clone, Debug)]
 pub struct Picture {
     /// The file.
-    pub file: Arc<OwnedFd>,
+    pub file: Arc<OpenFile>,
     /// Its size, which is the screen's [`Screen::pixels`] for one behind the
     /// windows.
     pub size: Size,

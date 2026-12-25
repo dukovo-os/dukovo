@@ -20,6 +20,14 @@ pub const FILES_KIND: &str = "application/x-dukovo-files";
 /// held Alt as they dropped: a ticket by which the files can be changed too.
 pub const FILES_TO_CHANGE: &str = "application/x-dukovo-files;change";
 
+/// The mark beside files on the clipboard that they were cut: they move to
+/// where they are pasted.
+pub const CUT_KIND: &str = "application/x-dukovo-cut";
+
+/// The mark beside files that are dragged that they lie on the main disk,
+/// within which a drag moves them.
+pub const MAIN_DISK_KIND: &str = "application/x-dukovo-main-disk";
+
 /// `dukovo_drag_v1`: the global that programs bind.
 pub static DRAG: Interface = Interface {
     name: "dukovo_drag_v1",

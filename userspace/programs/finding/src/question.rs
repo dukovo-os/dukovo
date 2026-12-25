@@ -230,6 +230,14 @@ impl Question {
         wanted().filter(move |word| !letters || word.has_letters())
     }
 
+    /// Whether it asks for what is large, and for no words: then the largest
+    /// files stand first.
+    #[must_use]
+    pub fn is_for_large(&self) -> bool {
+        let has_no_end = |size: Sizes| size.least > 0 && size.most == u64::MAX;
+        self.size.is_some_and(has_no_end) && self.wanted().next().is_none()
+    }
+
     /// Whether it asks for something hidden, as `.profile` does.
     #[must_use]
     pub fn finds_hidden(&self) -> bool {

@@ -11,13 +11,14 @@ use dukui::{GridColumns, Selecting, StatusPage, Weight, format, icon, menu};
 use file_kit::names::{self, Name};
 use file_kit::phones::words;
 use file_kit::photos::{Folders, Shot};
+use file_kit::pictures::print;
 use file_kit::work;
 use file_work::phones::Photo;
 
 use super::{BringIn, Looking, PhotosCommand, Size, goal};
 use crate::commands::{AtlasCommand, MenuOf};
 use crate::listed::ListId;
-use crate::look::{Face, Ground, Sign, foot, ground, press, print, sign, sized};
+use crate::look::{Face, Ground, Sign, foot, ground, press, sign, sized};
 use crate::pane::{Pane, PaneId};
 use crate::window::Atlas;
 use crate::words::none;
@@ -255,10 +256,11 @@ impl Page<'_> {
     fn cell(&self, key: &Name) -> Element<AtlasCommand> {
         let Some(shot) = self.of.photos.get(key) else { return Element::empty() };
         let (width, height) = self.size().points();
+        let (wide, high) = (Length::Fixed(width), Length::Fixed(height));
         let pictured = self.atlas.pictured.get();
         let photo = match pictured.get(&shot.photo.path) {
             Some(picture) => {
-                let picture = print(picture).fit(Fit::Cover).width(width).height(height);
+                let picture = print(picture).fit(Fit::Cover).width(wide).height(high);
                 if shot.photo.video {
                     // Its picture alone looks like a photo's.
                     let film = icon::decorative(icon_of(&shot.photo));
@@ -269,7 +271,7 @@ impl Page<'_> {
             }
             None => {
                 let icon = sized(icon::decorative(icon_of(&shot.photo)), (height * ICON).round());
-                let icon = in_the_middle(icon).width(width).height(height);
+                let icon = in_the_middle(icon).width(wide).height(high);
                 ground(Ground::Field { past: false }, icon)
             }
         };

@@ -67,6 +67,8 @@ window-protocols = { path = "../../window-protocols" }
 wire-times = { path = "../wire-times", optional = true }
 
 [dev-dependencies]
+# Asks bundled(8) for an app's icon, as the desktop does.
+app-icon = { path = "../../app-icon" }
 # The apps are run headless and driven as their rows drive them.
 dukui = { path = "../dukui", features = ["testing"] }
 

@@ -25,6 +25,8 @@ sha1 = "0.11"
 sha2 = "0.11"
 # Has a worker read an archive that is unpacked.
 file-inside = { path = "../file-inside" }
+# The marks that say where a file came from.
+file-types = { path = "../file-types" }
 file-work = { path = "../file-work" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070): the numbers of errors and of kinds of files.

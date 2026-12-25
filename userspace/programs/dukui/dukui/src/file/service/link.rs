@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A question to docd(8) and its answer, along a socket.
+
+use std::fs::File;
+use std::io;
+use std::net::Shutdown;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+use file_work::apps::{self, Answer};
+use file_work::ask::{self, Answered, Asked, Hello, VERSION};
+pub(super) use file_work::wire::BESIDE_MAX;
+use file_work::wire::{Reader, send};
+use serde::Serialize;
+
+use super::NotDone;
+
+/// The user this program runs as.
+pub(super) fn euid() -> Option<u32> {
+    Some(sysapi::process::euid())
+}
+
+/// A question that docd was asked, until it answered.
+pub(super) struct Asking {
+    link: UnixStream,
+    reader: Reader,
+    greeted: bool,
+}
+
+impl Asking {
+    /// Asks the docd at `socket` for what `ask` says, with descriptors of
+    /// the files `beside` it.
+    pub(super) fn begin(socket: &Path, ask: apps::Ask, beside: &[&File]) -> io::Result<Asking> {
+        let link = UnixStream::connect(socket)?;
+        let mut lines = line(&Hello { version: VERSION })?;
+        lines.extend(line(&Asked { id: 0, ask: ask::Ask::App(ask) })?);
+        let beside: Vec<BorrowedFd<'_>> = beside.iter().map(|file| file.as_fd()).collect();
+        send(&link, &lines, &beside)?;
+        Ok(Asking { link, reader: Reader::default(), greeted: false })
+    }
+
+    /// What closes the connection when nobody waits for the answer any more.
+    pub(super) fn closer(&self) -> io::Result<Closer> {
+        Ok(Closer(self.link.try_clone()?))
+    }
+
+    /// What docd answers next, with the files whose descriptors came beside
+    /// it.
+    pub(super) fn answer(&mut self) -> Result<(Answer, Vec<File>), NotDone> {
+        let strange = || io::Error::new(io::ErrorKind::InvalidData, "an unknown answer");
+        loop {
+            while let Some(line) = self.reader.line()? {
+                if !self.greeted {
+                    let hello: Hello = serde_json::from_slice(line).map_err(io::Error::from)?;
+                    if hello.version != VERSION {
+                        return Err(strange().into());
+                    }
+                    self.greeted = true;
+                    continue;
+                }
+                let answered: Answered = serde_json::from_slice(line).map_err(io::Error::from)?;
+                let ask::Answer::App(answer) = answered.answer else {
+                    return Err(strange().into());
+                };
+                let beside = self.reader.beside(answer.beside())?;
+                return Ok((answer, beside.into_iter().map(File::from).collect()));
+            }
+            if !self.reader.receive(&self.link)? {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+        }
+    }
+}
+
+/// Closes a chooser as it is dropped, if the chooser is still open.
+#[derive(Debug)]
+pub(crate) struct Closer(UnixStream);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        // One that docd ended already is closed.
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+/// `said` as a line.
+pub(super) fn line(said: &impl Serialize) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    file_work::lines::write(&mut line, said)?;
+    Ok(line)
+}
