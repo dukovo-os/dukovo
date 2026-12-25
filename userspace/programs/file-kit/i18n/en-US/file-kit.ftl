@@ -802,3 +802,11 @@ file-kit-class-programs = Apps
 file-kit-class-other = Other files
 file-kit-wallpaper-fixed = The wallpaper is set for everyone on this computer
 file-kit-wallpaper-unwritten = The wallpaper stays as it is: { $why }
+
+## How far the index is
+
+file-kit-index-battery = It goes on when the computer is plugged in.
+file-kit-index-saving = It goes on when the computer saves no power.
+file-kit-index-full = The drive is full. It goes on when there is room.
+file-kit-index-large = What search knows has the size it may have. No more files are read.
+file-kit-index-drive = What search knows could not be written. It is tried again.

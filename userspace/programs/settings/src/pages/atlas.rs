@@ -78,6 +78,16 @@ fn rows() -> Vec<Row> {
             ],
         ),
         choice(
+            Files("pictures"),
+            t!("small-pictures"),
+            [
+                ("here", t!("folder-sizes-here")),
+                ("always", t!("folder-sizes-always")),
+                ("never", t!("folder-sizes-never")),
+            ],
+        )
+        .words(t!("small-pictures-words")),
+        choice(
             Files("check_boxes"),
             t!("check-boxes"),
             [

@@ -17,6 +17,7 @@
 //! - [`lines`]: the line of a file in which the words are.
 //! - [`ask`]: what programs ask findd, and what it answers; [`client`]
 //!   asks it.
+//! - [`folders`]: which folders can be in the index.
 //!
 //! A file that is not found though its name has the word is missed in
 //! [`names`] or left out by [`question`]; one that stands at the wrong
@@ -27,6 +28,7 @@
 pub mod ask;
 pub mod class;
 pub mod client;
+pub mod folders;
 pub mod hits;
 pub mod letters;
 pub mod lines;

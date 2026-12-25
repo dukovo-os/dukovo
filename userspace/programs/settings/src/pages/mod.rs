@@ -35,6 +35,7 @@ mod layouts;
 mod mouse;
 mod notifications;
 mod power;
+mod search;
 mod shortcuts;
 mod startup;
 mod storage;
@@ -62,6 +63,7 @@ pub const PAGES: &[Page] = &[
     defaults::PAGE,
     startup::PAGE,
     added::PAGE,
+    search::PAGE,
     date_time::PAGE,
     accessibility::PAGE,
 ];
@@ -77,6 +79,8 @@ pub enum Group {
     Devices,
     /// The programs.
     Apps,
+    /// Finding files, a page of its own.
+    Search,
     /// The clock and the calendar, a page of its own.
     DateAndTime,
     /// Seeing, hearing and moving with less, a page of its own.
@@ -86,11 +90,12 @@ pub enum Group {
 impl Group {
     /// The groups, in the order of the tree. One without a page does not
     /// show.
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::System,
         Group::Personalize,
         Group::Devices,
         Group::Apps,
+        Group::Search,
         Group::DateAndTime,
         Group::Accessibility,
     ];
@@ -103,6 +108,7 @@ impl Group {
             Group::Personalize => t!("group-personalize"),
             Group::Devices => t!("group-devices"),
             Group::Apps => t!("group-apps"),
+            Group::Search => t!("group-search"),
             Group::DateAndTime => t!("group-date-and-time"),
             Group::Accessibility => t!("group-accessibility"),
         }
@@ -116,6 +122,7 @@ impl Group {
             Group::Personalize => "image-x-generic",
             Group::Devices => "input-mouse",
             Group::Apps => "software-store",
+            Group::Search => "edit-find",
             Group::DateAndTime => "clock",
             Group::Accessibility => "accessibility",
         }
@@ -124,7 +131,7 @@ impl Group {
     /// Whether it is one page, which stands in the tree by itself.
     #[must_use]
     pub fn is_page(self) -> bool {
-        matches!(self, Group::DateAndTime | Group::Accessibility)
+        matches!(self, Group::Search | Group::DateAndTime | Group::Accessibility)
     }
 }
 

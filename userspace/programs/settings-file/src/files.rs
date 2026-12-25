@@ -197,6 +197,9 @@ pub struct Search {
     pub add: Vec<String>,
     /// The folders that are left out.
     pub skip: Vec<String>,
+    /// Whether the folders that programs fill in a person's projects are in
+    /// it too: what they hold is made again from the rest.
+    pub built: bool,
     /// Whether Atlas remembers what the person looked for.
     pub remember: bool,
     /// The searches that the person keeps, in their order.
@@ -226,6 +229,7 @@ impl Default for Search {
             battery: true,
             add: Vec::new(),
             skip: Vec::new(),
+            built: false,
             remember: false,
             kept: Vec::new(),
         }
@@ -354,6 +358,7 @@ const KEYS: &[(&str, Lay<Files>)] = &[
     }),
     ("search.add", |set, file, key, value| put(&mut set.search.add, file.paths(key, value))),
     ("search.skip", |set, file, key, value| put(&mut set.search.skip, file.paths(key, value))),
+    ("search.built", |set, file, key, value| put(&mut set.search.built, file.flag(key, value))),
     ("search.remember", |set, file, key, value| {
         put(&mut set.search.remember, file.flag(key, value));
     }),
@@ -651,6 +656,7 @@ mod tests {
                 "battery": false,
                 "add": ["/shared/b"],
                 "skip": ["/home/dana/old"],
+                "built": true,
                 "remember": true,
                 "kept": [
                     {"name": "Big videos", "looks_for": "kind:video size:>1gb"},
@@ -689,6 +695,7 @@ mod tests {
                 battery: false,
                 add: vec!["/shared/b".to_owned()],
                 skip: vec!["/home/dana/old".to_owned()],
+                built: true,
                 remember: true,
                 kept: vec![
                     Kept {

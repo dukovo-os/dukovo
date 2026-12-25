@@ -8,14 +8,18 @@ use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use file_kit::index::{Does, Status};
 use file_work::apps::{self, Held, Manage};
 use file_work::ask::{
     Answer, Answered, Ask, Asked, Back, Doing, End, Hello, Row, Say, Saying, State, Trashed,
 };
 use file_work::drives::{Drive, Kind, List, State as Is, Whose};
+use file_work::inside;
 use file_work::lines;
 use file_work::plan::{Act, Moment};
 use file_work::said::{Checked, Ended, Group, How, Left, Progress, Why};
+use finding::ask::{Answer as Found, Ask as Find};
+use finding::testing::{done, findd};
 
 use super::*;
 
@@ -25,6 +29,10 @@ pub(super) struct Has {
     trashed: Vec<Trashed>,
     /// What the apps have in their hands.
     pub(super) held: Vec<Held>,
+    /// How many bytes the small pictures take.
+    pictures: u64,
+    /// Whether findd was asked to build its index again.
+    built_again: bool,
     /// What was asked, with its number and whom to answer.
     asked: Vec<(u32, Ask, UnixStream)>,
 }
@@ -41,6 +49,7 @@ impl Docd {
         let listener = UnixListener::bind(socket).unwrap();
         let docd = Docd::default();
         docd.has().trashed = trashed;
+        docd.has().pictures = 212_000_000;
         let its = docd.clone();
         std::thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
@@ -68,6 +77,12 @@ impl Docd {
                 Ask::Back => Some(Answer::Back(Box::default())),
                 Ask::Jobs => Some(Answer::Jobs(Group { rows: Vec::new(), more: false })),
                 Ask::Say(_) => Some(Answer::Ok),
+                Ask::Inside(inside::Ask::Kept { clear }) => {
+                    if *clear {
+                        has.pictures = 0;
+                    }
+                    Some(Answer::Inside(inside::Answer::Kept(has.pictures)))
+                }
                 Ask::Manage(Manage::Held { .. }) => {
                     let held = Group { rows: has.held.clone(), more: false };
                     Some(Answer::App(apps::Answer::Held(held)))
@@ -218,6 +233,18 @@ fn on_drives(
     fs::create_dir_all(&kept).unwrap();
     fs::File::create(kept.join("film")).unwrap().set_len(1_000_000).unwrap();
     let docd = Docd::listen(&computer.docd, trashed(&kept));
+    // The copies of a home that is in one of its places.
+    let place = std::env::temp_dir();
+    fs::write(&computer.snap, format!("places = [{place:?}]\n")).unwrap();
+    let its = docd.clone();
+    findd(&computer.findd, move |ask| {
+        if *ask != Find::Status {
+            its.has().built_again = true;
+            return vec![done(0)];
+        }
+        let status = Status { does: Does::Keeps, bytes: 214_000_000, ..Status::default() };
+        vec![(0, Found::Status(Box::new(status)))]
+    });
     let mut stage = Stage::opened(folder);
     stage.go("Storage");
     (stage, docd)
@@ -278,6 +305,8 @@ fn the_free_room_is_asked_for_again_as_the_person_comes_back() {
 fn the_page_of_the_storage_as_it_is_drawn() {
     let (mut stage, _docd) = on_storage("", five);
     stage.until_trash("5 items, 1.2 GB of it on SANDISK");
+    stage.until(|app| app.has(Role::Label, "214 MB") && app.has(Role::Label, "212 MB"));
+    stage.until(|app| app.has(Role::Label, "Made every hour, kept for a month."));
     stage.app.snapshot("storage");
     stage.app.check_accessibility();
     let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
@@ -463,4 +492,40 @@ fn what_uses_the_space_of_a_drive_is_shown_by_atlas() {
     stage.app.click(Role::Button, "Close");
     stage.app.settle();
     stage.app.expect_none(Role::Alert, &said);
+}
+
+#[test]
+fn what_is_made_again_is_cleared_at_once() {
+    let (mut stage, docd) = on_storage("", five);
+    stage.until(|app| app.has(Role::Label, "212 MB"));
+    stage.app.click(Role::Button, "Clear the small pictures of files");
+    stage.until(|app| !app.find(Role::Button, "Clear the small pictures of files").is_enabled());
+    let kept = |clear| Ask::Inside(inside::Ask::Kept { clear });
+    assert!(docd.heard(|ask| *ask == kept(true)));
+    assert!(!stage.app.has(Role::Label, "212 MB"));
+
+    stage.app.click(Role::Button, "Clear what search knows");
+    stage.until(|_| docd.has().built_again);
+}
+
+#[test]
+fn an_administrator_changes_how_long_earlier_versions_are_kept() {
+    let (mut stage, _docd) = on_storage("", five);
+    let computer = stage.folder.files().computer;
+    let asked = stage.folder.path().join("elevated");
+    let writes = format!(
+        "echo \"$*\" >> '{}'; sed -i '/weekly/d' '{1}'; echo 'weekly = 13' >> '{1}'",
+        asked.display(),
+        computer.snap.display(),
+    );
+    program(&computer.elevate, &writes);
+    stage.until(|app| app.has(Role::Label, "Made every hour, kept for a month."));
+    stage.app.click(Role::Link, "An administrator can change this");
+    stage.app.settle();
+    stage.app.snapshot("storage-earlier");
+    assert!(!stage.app.find(Role::Button, "For a month").is_enabled());
+    stage.app.click(Role::Button, "For three months");
+    stage.until(|app| app.has(Role::Label, "Made every hour, kept for three months."));
+    let said = fs::read_to_string(asked).unwrap();
+    assert_eq!(said, "snap set --daily 7 --weekly 13\n");
 }

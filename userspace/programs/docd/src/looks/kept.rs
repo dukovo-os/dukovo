@@ -14,9 +14,9 @@
 //! Nothing is lost with a file here, so none is written out before others
 //! count on it.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -61,7 +61,7 @@ const NEW: &str = "new-";
 /// Where the pictures of the account `uid` are kept.
 #[must_use]
 pub fn folder(uid: u32) -> PathBuf {
-    format!("/system/state/files/{uid}/pictures").into()
+    PathBuf::from(file_work::allow::state(uid)).join("pictures")
 }
 
 /// What tells a file from others and from itself with other contents.
@@ -170,15 +170,32 @@ impl Kept {
             // Another docd of the person's never runs beside this one.
             self.folder.join(format!("{NEW}{}-{}", std::process::id(), state.1))
         };
+        let open = || OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new);
         let write = || {
-            let mut file = OpenOptions::new();
-            file.write(true).create_new(true).mode(0o600).open(&new)?.write_all(&bytes)?;
+            let mut file = match open() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    self.make_folder()?;
+                    open()?
+                }
+                opened => opened?,
+            };
+            file.write_all(&bytes)?;
             fs::rename(&new, self.folder.join(key.name(side)))
         };
         write().inspect_err(|_| {
             let _ = fs::remove_file(&new);
         })?;
         self.make_room(bytes.len() as u64, BYTES_MAX, BYTES_LEFT)
+    }
+
+    /// Makes the folder, for the first picture that is kept. The one it is in
+    /// is authd's to make, so an account that has none keeps nothing.
+    fn make_folder(&self) -> io::Result<()> {
+        match DirBuilder::new().mode(0o700).create(&self.folder) {
+            // Another picture was the first.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            made => made,
+        }
     }
 
     /// Counts `more` bytes, and takes away the pictures that were not used
@@ -213,6 +230,34 @@ impl Kept {
             }
         }
         state.0 = Some(bytes);
+        Ok(())
+    }
+
+    /// How many bytes there are.
+    ///
+    /// # Errors
+    ///
+    /// Why the folder cannot be read.
+    pub fn bytes(&self) -> io::Result<u64> {
+        // This counts them if nobody did yet.
+        self.make_room(0, BYTES_MAX, BYTES_LEFT)?;
+        Ok(self.state().0.unwrap_or_default())
+    }
+
+    /// Takes all of them away, but for one that is being written.
+    ///
+    /// # Errors
+    ///
+    /// Why the folder cannot be read, or one of them stays.
+    pub fn clear(&self) -> io::Result<()> {
+        let mut state = self.state();
+        state.0 = None;
+        for entry in fs::read_dir(&self.folder)? {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with(NEW) {
+                fs::remove_file(entry.path())?;
+            }
+        }
         Ok(())
     }
 

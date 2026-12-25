@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -79,7 +80,16 @@ impl Settings {
     /// What the system says when it cannot be read, and
     /// [`ErrorKind::InvalidData`] with what is wrong with it.
     pub fn read() -> io::Result<Settings> {
-        match fs::read_to_string(SETTINGS) {
+        Settings::read_at(Path::new(SETTINGS))
+    }
+
+    /// The settings in `file` likewise.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Settings::read`].
+    pub fn read_at(file: &Path) -> io::Result<Settings> {
+        match fs::read_to_string(file) {
             Ok(text) => {
                 Settings::parse(&text).map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
             }

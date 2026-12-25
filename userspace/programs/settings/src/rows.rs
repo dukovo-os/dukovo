@@ -65,8 +65,8 @@ pub struct Row {
     words: Vec<Text>,
     dimmed: Option<Why>,
     there: Option<fn(&Store) -> bool>,
-    /// Why one box of several is dimmed, and whose key that box has.
-    dimmed_one: Option<(Key, Why)>,
+    /// Why some of several boxes are dimmed, and the keys of these.
+    dimmed_some: Option<(&'static [Key], Why)>,
     /// Whether the reason for dimming is left to the row above to say.
     unsaid: bool,
     /// Whether a note or a link stands in the column of the controls.
@@ -169,7 +169,7 @@ fn row(kind: Kind) -> Row {
         words: Vec::new(),
         dimmed: None,
         there: None,
-        dimmed_one: None,
+        dimmed_some: None,
         unsaid: false,
         beside: false,
         spoken: None,
@@ -351,11 +351,11 @@ impl Row {
         Row { spoken: Some(name), ..self }
     }
 
-    /// With the box of `key`, one of [`word_ticks`], dimmed while `why`
-    /// gives a reason, which the row then says.
+    /// With the boxes of `keys`, some of [`ticks`] or [`word_ticks`], dimmed
+    /// while `why` gives a reason, which the row then says.
     #[must_use]
-    pub fn dimmed_one(self, key: Key, why: fn(&Store) -> Option<Text>) -> Row {
-        Row { dimmed_one: Some((key, why)), ..self }
+    pub fn dimmed_some(self, keys: &'static [Key], why: fn(&Store) -> Option<Text>) -> Row {
+        Row { dimmed_some: Some((keys, why)), ..self }
     }
 
     /// A choice as radio buttons side by side, for a few short answers.
@@ -614,7 +614,8 @@ impl Row {
                 };
             }
             Kind::Flags { flags, switch } => {
-                shown_flags(flags, *switch, store, why.as_ref(), self.spoken.as_ref())
+                let why = |key| self.why_not(key, store);
+                shown_flags(flags, *switch, store, why, self.spoken.as_ref())
             }
             Kind::Choice { key, of, look, by_hand } => {
                 let now = word_of(&store.value(*key));
@@ -629,18 +630,15 @@ impl Row {
             Kind::Faces { key, of, built } => {
                 self.shown_faces(*key, of, *built, store, why.as_ref())
             }
-            Kind::Words(flags) => {
-                let one = self.dimmed_one.and_then(|(key, why)| Some((key, why(store)?)));
-                shown_words(flags, store, why.as_ref(), one.as_ref())
-            }
+            Kind::Words(flags) => shown_words(flags, store, |key| self.why_not(key, store)),
             Kind::Slider(slide) => slide.shown(store, why.as_ref()),
         };
         // A key that is fixed says so under its control, not only in the
         // tip of what is dimmed.
         let fixed = self.keys().iter().any(|key| store.is_fixed(*key));
-        let one = self.dimmed_one.and_then(|(_, why)| why(store));
+        let some = self.dimmed_some.and_then(|(_, why)| why(store));
         let why = why.filter(|_| !self.unsaid);
-        let said = if fixed { Some(t!("fixed")) } else { why.or(one) };
+        let said = if fixed { Some(t!("fixed")) } else { why.or(some) };
         let row = labeled(self.label.as_ref(), control);
         match said {
             // On a line of its own, so that the label stays in line with
@@ -650,6 +648,13 @@ impl Row {
             }
             None => row,
         }
+    }
+
+    /// Why the box of `key` is dimmed, if it is.
+    fn why_not(&self, key: Key, store: &Store) -> Option<Text> {
+        let some = self.dimmed_some.filter(|(keys, _)| keys.contains(&key));
+        let all = self.dimmed.and_then(|why| why(store));
+        all.or_else(|| some.and_then(|(_, why)| why(store)))
     }
 
     /// `element` where the row puts its note or link.
@@ -760,11 +765,11 @@ fn shown_flags(
     flags: &[(Key, Text)],
     switch: bool,
     store: &Store,
-    why: Option<&Text>,
+    why: impl Fn(Key) -> Option<Text>,
     spoken: Option<&Text>,
 ) -> Element<WindowCommand> {
     let flags = flags.iter().map(|(key, words)| {
-        let make = set(*key, words.clone(), why, false);
+        let make = set(*key, words.clone(), why(*key).as_ref(), false);
         let flag = toggle(store.is_on(*key), move |on| make(on.into()));
         let flag = if switch { flag.switch().id(key.name()) } else { flag.id(key.name()) };
         spoken_as(flag.key(key.name()).min_height(TARGET), spoken)
@@ -783,15 +788,13 @@ fn spoken_as(element: Element<WindowCommand>, name: Option<&Text>) -> Element<Wi
 fn shown_words(
     flags: &[(Key, Text, &'static str, &'static str)],
     store: &Store,
-    why: Option<&Text>,
-    one: Option<&(Key, Text)>,
+    why: impl Fn(Key) -> Option<Text>,
 ) -> Element<WindowCommand> {
     let flags = flags.iter().map(|(key, words, on, off)| {
-        let one = one.filter(|(its, _)| its == key).map(|(_, why)| why);
         let changes = Changes {
             key: *key,
             label: words.clone(),
-            dimmed: why.or(one).cloned(),
+            dimmed: why(*key),
             value: Value::Null,
             percent: false,
             mirror: None,

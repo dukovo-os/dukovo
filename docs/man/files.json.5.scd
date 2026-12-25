@@ -56,6 +56,7 @@ Each is one JSON object, which has no comments:
     "battery": true,
     "add": ["/shared/plans"],
     "skip": ["/users/ada/documents/old"],
+    "built": false,
     "remember": false,
     "kept": [{ "name": "Big videos", "looks_for": "kind:video size:>1gb" }]
   }
@@ -184,6 +185,11 @@ is said there.
 *search.skip*
 	Folders that are left out, with all that is in them: a list of whole
 	paths.
+
+*search.built*
+	Whether the folders *target*, *node_modules* and *build* in
+	_~/development_ are in the index. What is in them is made again by
+	programs. *false* as built.
 
 *search.remember*
 	Whether Atlas offers what was looked for before. *false* as built, and

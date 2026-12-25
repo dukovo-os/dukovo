@@ -70,6 +70,8 @@ impl Insides {
             let (file, side, is_preview) = match ask {
                 inside::Ask::Picture { file, side, .. } => (file, side, false),
                 inside::Ask::Preview { file, side } => (file, side, true),
+                // Settings alone asks what the kept pictures take.
+                inside::Ask::Kept { .. } => continue,
             };
             self.asked.lock().unwrap().push(file.clone());
             let photo = photo(&file, side);

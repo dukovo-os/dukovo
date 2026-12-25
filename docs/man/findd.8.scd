@@ -31,7 +31,8 @@ the files, except for:
 
 - what is hidden, with a name that begins with a dot, and all that is in it;
 - what is in an app of _~/applications_;
-- *target*, *node_modules* and *build* in _~/development_;
+- *target*, *node_modules* and *build* in _~/development_, unless
+  *search.built* is on in *files.json*(5);
 - the words inside files in the folders of a Git repository. The names are
   there, and so are the words of the files at its top;
 - the words inside files over 16 MB, pictures, videos and archives. Of a very

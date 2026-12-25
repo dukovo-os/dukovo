@@ -5,18 +5,14 @@
 
 use std::path::Path;
 
-use file_work::{is_in, is_plain, join, split};
+use file_work::{is_in, join, split};
+use finding::folders;
 
 /// The folder of a person's own programs, in their home.
 const DEVELOPMENT: &str = "development";
 
 /// The folders in it that programs fill and anybody can have made again.
 const MADE: [&str; 3] = ["build", "node_modules", "target"];
-
-/// Where drives that can be taken out, other computers and phones are.
-/// Whether they are there changes from one hour to the next, and nothing
-/// says what changed on them meanwhile.
-const AWAY: [&str; 3] = ["/network", "/phones", "/volumes"];
 
 /// Which folders are in the index, as the person wants it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,6 +25,8 @@ pub struct Rules {
     pub also: Vec<String>,
     /// Those the person left out.
     pub without: Vec<String>,
+    /// Whether the folders of [`MADE`] are in it, too.
+    pub made: bool,
     /// Whether what is inside files is in it, too.
     pub inside: bool,
     /// Whether files are read while a battery runs down.
@@ -52,7 +50,7 @@ impl Rules {
     #[must_use]
     pub fn tops(&self) -> Vec<String> {
         let mut also: Vec<&String> =
-            self.also.iter().filter(|path| self.may_be_top(path)).collect();
+            self.also.iter().filter(|path| folders::can_be_added(path, &self.home)).collect();
         also.sort_by_key(|path| path.len());
         let mut tops = vec![self.home.clone()];
         for path in also {
@@ -61,14 +59,6 @@ impl Rules {
             }
         }
         tops
-    }
-
-    fn may_be_top(&self, path: &str) -> bool {
-        is_plain(path)
-            && path != "/"
-            && !AWAY.iter().any(|away| is_in(path, away))
-            // Home and all before it stays one.
-            && !is_in(&self.home, path)
     }
 
     /// How the folder at `path` is looked through.
@@ -99,7 +89,9 @@ impl Rules {
         name.starts_with('.')
             // An app is one thing, whatever files it is made of.
             || above == join(&self.home, "applications")
-            || MADE.contains(&name) && is_in(above, &join(&self.home, DEVELOPMENT))
+            || !self.made
+                && MADE.contains(&name)
+                && is_in(above, &join(&self.home, DEVELOPMENT))
             || self.without.contains(&join(above, name))
     }
 }
@@ -139,6 +131,8 @@ mod tests {
         ] {
             assert_eq!(rules().enters(path), enters, "{path}");
         }
+        let all = Rules { made: true, ..rules() };
+        assert_eq!(all.enters("/users/dana/development/site/target"), Enters::All);
     }
 
     #[test]

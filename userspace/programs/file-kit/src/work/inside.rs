@@ -15,8 +15,8 @@ use file_work::ask::Ask;
 use file_work::inside::{self, Colored, Fact, Holds, Name, Nothing};
 use tokio::sync::oneshot;
 
-use super::Docd;
 use super::client::{Dropped, Sink};
+use super::{Docd, Failure};
 
 /// A picture of a file.
 #[derive(Clone, Debug)]
@@ -142,6 +142,8 @@ impl Gathering {
                 self.so_far.names.extend(group.rows);
                 !group.more
             }
+            // Nobody asked for that here.
+            inside::Answer::Kept(_) => false,
         };
         if !is_over {
             return Some(self);
@@ -193,6 +195,18 @@ impl Docd {
         let (to, answer) = oneshot::channel();
         let _asking = self.ask_preview(path, side, |said| drop(to.send(said)));
         answer.await.unwrap_or(Err(Nothing::Busy))
+    }
+
+    /// How many bytes the small pictures take that docd keeps, after they
+    /// are all taken away if `clear` says so.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn kept_pictures(&self, clear: bool) -> Result<u64, Failure> {
+        let (sender, answer) = oneshot::channel();
+        self.0.request(Ask::Inside(inside::Ask::Kept { clear }), Sink::Kept(sender));
+        answer.await.unwrap_or(Err(Failure::NoService))
     }
 
     fn inside(&self, ask: inside::Ask, tell: Tell) -> Asking {

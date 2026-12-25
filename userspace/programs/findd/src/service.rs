@@ -58,6 +58,7 @@ impl Given {
             home: self.home.clone(),
             also: files.search.add,
             without: files.search.skip,
+            made: files.search.built,
             inside: files.search.inside,
             on_battery: files.search.battery,
         }

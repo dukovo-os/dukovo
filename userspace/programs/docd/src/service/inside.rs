@@ -13,8 +13,9 @@ use crate::desk::{Conn, Open};
 impl Service {
     /// Has it found out what `ask` asks, which answers the request `id`.
     pub(super) fn inside(&mut self, conn: Conn, id: u32, ask: Ask) -> Result<(), Refusal> {
-        let (Ask::Picture { file, side, .. } | Ask::Preview { file, side }) = &ask;
-        if !is_plain(file) || !(1..=SIDE_MAX).contains(side) {
+        if let Ask::Picture { file, side, .. } | Ask::Preview { file, side } = &ask
+            && (!is_plain(file) || !(1..=SIDE_MAX).contains(side))
+        {
             return Err(Refusal::Words);
         }
         self.open(conn, id, Open::Inside)?;

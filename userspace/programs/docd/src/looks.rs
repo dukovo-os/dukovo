@@ -11,6 +11,7 @@
 //! only its like.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,7 +136,8 @@ impl Looks {
     pub fn new(workers: Workers, kept: Kept, settings: (PathBuf, PathBuf)) -> Looks {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let threads_most = cores.clamp(*THREADS.start(), *THREADS.end());
-        let ours = Ours::of(kept.folder());
+        // The folder itself is made only at the first picture.
+        let ours = Ours::of(kept.folder().parent().unwrap_or(kept.folder()));
         let queue = Queue { away_most: threads_most / 2, ..Queue::default() };
         let shared = Shared {
             workers,
@@ -154,11 +156,12 @@ impl Looks {
     /// It is called on another thread.
     pub fn ask(&self, asker: Asker, ask: Ask, tell: impl FnOnce(Vec<Told>) + Send + 'static) {
         let (file, is_first) = match &ask {
-            Ask::Picture { file, .. } => (file, false),
-            Ask::Preview { file, .. } => (file, true),
+            Ask::Picture { file, .. } => (Some(file), false),
+            Ask::Preview { file, .. } => (Some(file), true),
+            Ask::Kept { .. } => (None, true),
         };
         // By the path alone: what a link leads to is not looked at here.
-        let is_away = System.drive(file).remote;
+        let is_away = file.is_some_and(|file| System.drive(file).remote);
         let wanted = Wanted { asker, ask, is_away, tell: Box::new(tell) };
         let mut queue = lock(&self.shared.queue);
         if is_first {
@@ -265,8 +268,22 @@ impl Shared {
                 })
             }
             Ask::Preview { file, side } => self.preview(file, *side),
+            Ask::Kept { clear } => Ok(vec![(Answer::Kept(self.kept(*clear)), Vec::new())]),
         };
         told.unwrap_or_else(|why| vec![(Answer::Nothing(why), Vec::new())])
+    }
+
+    /// How many bytes the pictures take that are kept, once they are taken
+    /// away if they are to be cleared.
+    fn kept(&self, clear: bool) -> u64 {
+        let cleared = if clear { self.kept.clear() } else { Ok(()) };
+        cleared.and_then(|()| self.kept.bytes()).unwrap_or_else(|why| {
+            // Without a folder there are none.
+            if why.kind() != ErrorKind::NotFound {
+                report(&format!("the small pictures are not read or cleared: {why}"));
+            }
+            self.kept.bytes().unwrap_or_default()
+        })
     }
 
     /// Whether small pictures are shown, by the settings.

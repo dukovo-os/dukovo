@@ -22,6 +22,7 @@ group-system = System
 group-personalize = Personalize
 group-devices = Devices
 group-apps = Apps
+group-search = Search
 group-date-and-time = Date and time
 group-accessibility = Accessibility
 # What ends a sentence whose last word is a link to a page.
@@ -316,6 +317,45 @@ trash-days-some = { $days ->
    *[other] { $days } days
 }
 
+keeps-words = thumbnails cache small pictures index what search knows clear free space
+keeps-clear = Clear
+keeps-nothing = Nothing is kept now
+keeps-pictures = Small pictures of files
+keeps-pictures-line = Made again when they are needed
+keeps-clear-pictures = Clear the small pictures of files
+keeps-index = What search knows
+keeps-index-line = Built again when it is cleared
+keeps-clear-index = Clear what search knows
+earlier = Copies of earlier versions
+earlier-words = previous versions file history backup snapshots restore
+earlier-every-hour = Made every hour, kept for { $time }.
+earlier-every-day = Made once a day, kept for { $time }.
+earlier-none = None are made of your files.
+earlier-unread = It is not known how long they are kept: { $why }
+earlier-share = They take only the room of what was changed or deleted since.
+earlier-week = a week
+earlier-month = a month
+earlier-quarter = three months
+earlier-year = a year
+earlier-hours = { $count ->
+    [one] an hour
+   *[other] { $count } hours
+}
+earlier-days = { $count ->
+    [one] a day
+   *[other] { $count } days
+}
+earlier-weeks = { $count ->
+    [one] a week
+   *[other] { $count } weeks
+}
+earlier-change = An administrator can change this
+earlier-busy = An administrator is asked for
+earlier-ask = How long are copies of earlier versions kept?
+earlier-ask-line = The latest day keeps one of each hour, the latest week one of each day, and the time before that one of each week. Copies that are older are deleted, for everyone on this computer.
+earlier-keep = For { $time }
+earlier-so-now = They are kept so long now
+
 ## Power and lock
 
 power = Power and lock
@@ -556,6 +596,8 @@ folder-sizes = Sizes of folders
 folder-sizes-here = On this computer's drives
 folder-sizes-always = Always
 folder-sizes-never = Never
+small-pictures = Show small pictures
+small-pictures-words = thumbnails preview photos icons network
 check-boxes = Boxes to tick on items
 check-boxes-words = item check boxes select
 check-boxes-touch = With a touch screen
@@ -965,6 +1007,60 @@ mouse-keys-by = { $keys } turns this on and off.
 mouse-keys-speed = Pointer speed
 mouse-keys-ramp = Time to full speed
 mouse-keys-off = The number pad does not move the pointer
+
+## Search
+
+index-words = find files index folders content inside spotlight locate windows search
+index-files-heading = Files
+index-files = Find files as well as apps
+index-files-words = super menu index
+index-off = Files are not in search now
+index-inside = Look at what is inside files
+index-remember = Remember my searches
+index-remember-words = history privacy recent searches battery power
+index-battery = Work on battery too
+index-ready = Ready
+index-unknown = It is not known now how far search is
+index-nothing = No files are in search for this account
+index-names-some = Names: { $count } files so far
+index-names-all = Names: all { $count } files
+index-inside-some = Inside files: { $read } of { $all }
+index-inside-all = Inside files: all { $count }
+index-goes-on = It goes on when you are not busy.
+index-stays-here = Nothing leaves this computer.
+index-notes = { $first } { $then }
+index-broken = What search knew could not be read, and is built again.
+index-unwatched = { $count ->
+    [one] One folder more than can be watched is looked at every 15 minutes.
+   *[other] { $count } folders more than can be watched are looked at every 15 minutes.
+}
+index-in = Where it looks
+index-out = What it leaves out
+index-lists-words = exclude include add folder rebuild
+index-all-but = Everything but what is below
+index-names-inside = Names and inside
+index-names-only = Names only
+index-folder-in = { $name }, in { $folder }
+index-built = Build folders in { $folder }
+index-made-again = Made again by programs
+index-away = Sticks, phones and other computers
+index-when-asked = Looked through when you ask
+index-you-left = You left it out
+index-put-in = Add
+index-add = Add a folder...
+index-add-title = Choose a folder to have in search
+index-leave-out = Leave out a folder...
+index-leave-out-title = Choose a folder to leave out of search
+index-again = Build it again
+index-takes = It takes { $size } on { $drive }.
+index-list-full = Not more than { $most } folders can be here
+index-is-in = It is in search already.
+index-is-out = It is not in search.
+index-in-left-out = It is in { $folder }, which is left out. Remove that first.
+index-is-away = What can be taken out or is on another computer is looked through when you ask.
+index-not-this = This folder cannot be in search as a whole.
+index-not-home = Your home cannot be left out. Search can be turned off for files above.
+index-not-done = It could not be done: { $why }
 
 ## Date and time
 

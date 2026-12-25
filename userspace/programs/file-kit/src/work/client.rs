@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use file_work::apps::{self, Choosing, Manage};
 use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed};
-use file_work::inside::Nothing;
+use file_work::inside::{self, Nothing};
 use file_work::is_in;
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -54,6 +54,7 @@ pub(super) enum Sink {
     Starts(UnboundedSender<Starts>),
     Recents(UnboundedSender<()>),
     Inside(Box<Gathering>),
+    Kept(oneshot::Sender<Result<u64, Failure>>),
 }
 
 /// Who is told the steps of some work.
@@ -352,6 +353,7 @@ impl Sink {
             Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(failure)))),
             Sink::App(_, to) => drop(to.send(Err(failure))),
             Sink::Inside(gathering) => gathering.end(Nothing::Busy),
+            Sink::Kept(to) => drop(to.send(Err(failure))),
             // What is followed says nothing more.
             Sink::Jobs(..)
             | Sink::Back(_)
@@ -407,6 +409,9 @@ impl Sink {
                 Some(apps::Answer::Refused(why)) => drop(to.send(Err(Failure::App(why)))),
                 Some(answer) => drop(to.send(Ok(answer))),
             },
+            (Sink::Kept(to), Answer::Inside(inside::Answer::Kept(bytes))) => {
+                let _ = to.send(Ok(bytes));
+            }
             (Sink::Inside(gathering), Answer::Inside(answer)) => {
                 return gathering.take(answer, beside).map(|more| Sink::Inside(Box::new(more)));
             }

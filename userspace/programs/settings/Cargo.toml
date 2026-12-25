@@ -27,10 +27,14 @@ keymap = { path = "../keymap" }
 dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
 # The places, the drives, the Trash and the menus as Atlas has them.
 file-kit = { path = "../file-kit" }
+# How many copies of earlier versions are kept (snap.toml(5)).
+file-versions = { path = "../file-versions" }
 # The system's list of kinds of files (types(5)).
 file-types = { path = "../file-types" }
 # Paths taken apart and put together as Atlas does.
 file-work = { path = "../file-work" }
+# Where findd(8) answers, and which folders can be in its index.
+finding = { path = "../finding" }
 # What is waited for on the watched files.
 libc = "0.2.191"
 # The person's own launchers and the lists of apps (launchers(5)).
@@ -53,6 +57,8 @@ window-protocols = { path = "../window-protocols" }
 [dev-dependencies]
 # The window driven without a window server, with golden pictures of it.
 dukui = { path = "../dukui/dukui", features = ["testing", "unstable-widget-api"] }
+# A findd that says what a test wants.
+finding = { path = "../finding", features = ["testing"] }
 
 [lints]
 workspace = true

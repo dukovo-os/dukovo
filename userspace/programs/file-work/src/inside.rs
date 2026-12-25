@@ -59,6 +59,13 @@ pub enum Ask {
         /// The longest side of its picture, in pixels.
         side: u32,
     },
+    /// How much room the small pictures take that are kept, answered with
+    /// [`Answer::Kept`].
+    Kept {
+        /// Whether they are all taken away first. They are made again as
+        /// they are asked for.
+        clear: bool,
+    },
 }
 
 /// What docd answers to an [`Ask`].
@@ -72,6 +79,8 @@ pub enum Answer {
     Preview(Box<Preview>),
     /// What an archive holds, in the archive's order.
     Names(Group<Name>),
+    /// The small pictures that are kept take so many bytes.
+    Kept(u64),
     /// There is nothing to show, and why.
     Nothing(Nothing),
 }
@@ -83,7 +92,7 @@ impl Answer {
         match self {
             Answer::Picture(_) => 1,
             Answer::Preview(preview) => usize::from(preview.picture.is_some()),
-            Answer::Names(_) | Answer::Nothing(_) => 0,
+            Answer::Names(_) | Answer::Kept(_) | Answer::Nothing(_) => 0,
         }
     }
 }

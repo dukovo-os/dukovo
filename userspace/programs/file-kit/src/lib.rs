@@ -44,6 +44,7 @@ pub mod drag;
 pub mod drives;
 pub mod earlier;
 mod following;
+pub mod index;
 pub mod kinds;
 pub mod language;
 pub mod lately;

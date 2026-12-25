@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -17,7 +18,6 @@ impl Scratch {
     fn new(name: &str) -> Scratch {
         let path = std::env::temp_dir().join(format!("docd-kept-{name}-{}", std::process::id()));
         fs::create_dir(&path).unwrap();
-        fs::create_dir(path.join("kept")).unwrap();
         Scratch(path)
     }
 
@@ -64,6 +64,17 @@ fn photo(width: u32, height: u32) -> Pixels {
         let square = if (x / 20 + y / 20) % 2 == 0 { 90 } else { 0 };
         [(x + noise) as u8, (y / 2 + square) as u8, (255 - x.min(255)) as u8, 255]
     })
+}
+
+#[test]
+fn the_first_picture_makes_the_folder_which_nobody_else_looks_into() {
+    let scratch = Scratch::new("first");
+    let (path, key) = scratch.file("a", "a");
+    let folder = scratch.0.join("kept");
+    assert!(!folder.exists());
+    scratch.kept().put(&key, 256, &path, &photo(256, 192)).unwrap();
+    assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o7777, 0o700);
+    assert_eq!(scratch.count(), 1);
 }
 
 #[test]
@@ -171,7 +182,9 @@ fn the_ones_that_were_not_used_go_first() {
     kept.make_room(0, each * 6 - 1, each * 3).unwrap();
     let left = keys.iter().map(|key| kept.get(key, 256).is_some());
     assert_eq!(left.collect::<Vec<_>>(), [true, false, false, false, true, true]);
-    // A folder that is not there keeps nothing.
+    // An account without a folder of its own keeps nothing.
     let (path, key) = scratch.file("a", "a");
-    assert!(Kept::new("/nowhere".into()).put(&key, 256, &path, &small).is_err());
+    let nowhere = scratch.0.join("nobody/kept");
+    assert!(Kept::new(nowhere.clone()).put(&key, 256, &path, &small).is_err());
+    assert!(!nowhere.exists());
 }

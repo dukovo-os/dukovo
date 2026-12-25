@@ -70,7 +70,7 @@ struct Scratch {
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let folder = std::env::temp_dir().join(format!("docd-looks-{name}-{}", std::process::id()));
-        fs::create_dir_all(folder.join("kept")).unwrap();
+        fs::create_dir_all(&folder).unwrap();
         let folder = folder.canonicalize().unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let notes = asked.clone();
@@ -212,7 +212,7 @@ fn what_nobody_waits_for_is_not_read() {
         vec![plain(256)]
     });
     let settings = (scratch.folder.join("system.json"), scratch.folder.join("own.json"));
-    let looks = Looks::new(workers, Kept::new("/nowhere".into()), settings);
+    let looks = Looks::new(workers, Kept::new(scratch.folder.join("nobody/kept")), settings);
     let count = looks.threads_most as u32;
     let told = Arc::new(Mutex::new(Vec::new()));
     let ask = |id, ask| {
@@ -267,4 +267,27 @@ fn what_is_away_never_takes_all_the_threads() {
     assert_eq!(queue.next(), Some(1));
     queue.waiting.pop_back();
     assert_eq!(queue.next(), None);
+}
+
+#[test]
+fn the_room_of_the_kept_pictures_is_told_and_given_back() {
+    let scratch = Scratch::new("room");
+    let kept = |clear| match scratch.told(Ask::Kept { clear }).remove(0) {
+        (Answer::Kept(bytes), beside) if beside.is_empty() => bytes,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(kept(false), 0);
+    let photo = scratch.file("photo", "a");
+    scratch.picture(&photo, 100).unwrap();
+    let on_disk = |folder: PathBuf| -> u64 {
+        fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().metadata().unwrap().len()).sum()
+    };
+    assert!(kept(false) > 0);
+    assert_eq!(kept(false), on_disk(scratch.folder.join("kept")));
+    assert_eq!(kept(true), 0);
+    assert_eq!(on_disk(scratch.folder.join("kept")), 0);
+    // It is made again.
+    scratch.asked();
+    scratch.picture(&photo, 100).unwrap();
+    assert_eq!(scratch.asked().len(), 1);
 }

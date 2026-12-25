@@ -27,6 +27,7 @@ use notifications::{
 use serde_json::{Value, json};
 
 mod defaults;
+mod search;
 mod storage;
 
 use crate::app;
