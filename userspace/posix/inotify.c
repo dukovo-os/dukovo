@@ -168,6 +168,14 @@ static void entries_of_a_directory(void) {
 	n = drain(ifd, evs, 16);
 	CHECK(n == 1);
 	EVENT(evs, n, 0, wd, IN_CREATE | IN_ISDIR, "d");
+	// One that is read is not open for writing.
+	fd = open(in_dir("d"), O_RDONLY | O_DIRECTORY);
+	CHECK(fd >= 0);
+	close(fd);
+	n = drain(ifd, evs, 16);
+	CHECK(n == 2);
+	EVENT(evs, n, 0, wd, IN_OPEN | IN_ISDIR, "d");
+	EVENT(evs, n, 1, wd, IN_CLOSE_NOWRITE | IN_ISDIR, "d");
 	CHECK(rmdir(in_dir("d")) == 0);
 	n = drain(ifd, evs, 16);
 	CHECK(n == 1);

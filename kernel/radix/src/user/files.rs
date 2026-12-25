@@ -1254,7 +1254,12 @@ fn answer_directory(
                     .ok_or(error(Kernel::NoMemory))?;
             if let Some(opening) = opening {
                 let cut = a.flags.contains(OpenFlags::TRUNCATE) && kind == Kind::File;
-                notices::opened(&mut object, &opening, wanted.contains(Rights::WRITE), cut);
+                // The right to write a directory is that to make names in it,
+                // which each reader of one asks for too: a watch that heard
+                // of a write as each closed it would wake a program that
+                // looks at what it watches again and again.
+                let writes = kind != Kind::Directory && wanted.contains(Rights::WRITE);
+                notices::opened(&mut object, &opening, writes, cut);
             }
             let terminal = object.tty_handle().is_some().then(|| object.at.node.clone());
             install_file(user, to, object_kind, rights, object, close_on_exec)?;
