@@ -76,8 +76,11 @@ fn answer(docd: &UnixStream, programs: &[UnixListener]) -> io::Result<()> {
             net::send_with_fds(docd, done.as_bytes(), &programs)
         }
         Asked::Running(_) => net::send_with_fds(docd, done.as_bytes(), &[]),
-        // No row asks for work as root, nor for which app opens a file.
-        Asked::Allow { .. } | Asked::Bundled => Err(io::ErrorKind::Unsupported.into()),
+        // No row asks for work as root, for which app opens a file, nor shares
+        // a folder.
+        Asked::Allow { .. } | Asked::Bundled | Asked::Shared(_) => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 }
 

@@ -2192,26 +2192,20 @@ mod tests {
             tonight: Some(Tonight { missed_ms: None, ..listed.tonight.clone().unwrap() }),
             ..listed.clone()
         };
-        // A hold with no reason, and one whose reason is a dash.
         // One that runs from a folder, and one whose folder is gone.
         let developed = |there| {
             let path = "/users/alex/a folder/notes".into();
             Listed { developed: Some(DevelopedIn { path, there }), ..unbound.clone() }
         };
         let (developed, gone) = (developed(true), developed(false));
+        // A hold with no reason, and one whose reason is a dash.
         let unsaid = Listed { held_reason: None, ..listed.clone() };
         let dash = Listed { held_reason: Some("-".into()), ..listed.clone() };
+        let lists = [listed, unbound, by_feed, fresh, unsaid, dash, developed, gone];
+        let lists = lists.map(Answer::Listed);
         let answers = [
             Answer::Sheet("Notes 0.1.0, for yourself\n  Signed by key RW...\n".into()),
             Answer::Question,
-            Answer::Listed(listed),
-            Answer::Listed(unbound),
-            Answer::Listed(by_feed),
-            Answer::Listed(fresh),
-            Answer::Listed(unsaid),
-            Answer::Listed(dash),
-            Answer::Listed(developed),
-            Answer::Listed(gone),
             Answer::Document("{\"format\":1,\"id\":\"org.example.notes\"}".into()),
             Answer::Lines(Lines {
                 id: "org.nodejs.node".into(),
@@ -2398,9 +2392,10 @@ mod tests {
             Answer::Ok("installed org.example.notes 0.1.0".into()),
             Answer::Error("it is not signed".into()),
         ];
-        let bytes: Vec<u8> = answers.iter().flat_map(Answer::bytes).collect();
+        let answers: Vec<&Answer> = lists.iter().chain(&answers).collect();
+        let bytes: Vec<u8> = answers.iter().flat_map(|answer| answer.bytes()).collect();
         let mut input = io::Cursor::new(bytes);
-        for answer in &answers {
+        for answer in answers {
             assert_eq!(Answer::read(&mut input).unwrap().as_ref(), Some(answer));
         }
         assert_eq!(Answer::read(&mut input).unwrap(), None);
