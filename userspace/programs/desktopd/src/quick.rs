@@ -504,8 +504,10 @@ pub enum QuickCommand {
     Rooms(BTreeMap<String, Room>),
     /// A request was answered with words, or refused.
     Answered(Asker, Result<String, Text>),
-    /// Ask for the power mode at the start, for the battery's menu.
-    FirstPower,
+    /// Ask for the power mode, which nobody is told of if it is refused.
+    ReadPower,
+    /// The power mode, if it was told.
+    PowerRead(Option<Now>),
     /// Turn the night light or the dark theme on, or off.
     On(Tile, bool),
     /// The night light this warm.
@@ -551,7 +553,8 @@ impl Commands for QuickCommand {
             QuickCommand::ReadRooms => "quick.read-rooms",
             QuickCommand::Rooms(_) => "quick.rooms",
             QuickCommand::Answered(..) => "quick.answered",
-            QuickCommand::FirstPower => "quick.first-power",
+            QuickCommand::ReadPower => "quick.read-power",
+            QuickCommand::PowerRead(_) => "quick.power-read",
             QuickCommand::On(..) => "quick.on",
             QuickCommand::Warmth(_) => "quick.warmth",
             QuickCommand::Show(..) => "quick.show",
@@ -1144,18 +1147,16 @@ impl Model for Quick {
                         log::say(&format!("the sound and the volumes are not watched: {why}"));
                     }
                 }
-                cx.run_next(QuickCommand::FirstPower);
+                cx.run_next(QuickCommand::ReadPower);
             }
-            QuickCommand::FirstPower => {
+            QuickCommand::ReadPower => {
                 let socket = self.sources.sessiond.clone();
                 cx.spawn_blocking(
-                    move || power(&socket, "power-mode"),
-                    // Nothing was asked for, so a refusal is nobody's news.
-                    |now: Result<Now, Text>| {
-                        now.map_or(QuickCommand::Look, |now| QuickCommand::PowerIs(Ok(now)))
-                    },
+                    move || power(&socket, "power-mode").ok(),
+                    QuickCommand::PowerRead,
                 );
             }
+            QuickCommand::PowerRead(None) => {}
             QuickCommand::Look => self.look(cx),
             QuickCommand::Backlight => {
                 let backlights = self.sources.backlights.clone();
@@ -1188,7 +1189,7 @@ impl Model for Quick {
                 self.unfolded = None;
                 self.said.clear();
                 self.look(cx);
-                cx.run_next(QuickCommand::FirstPower);
+                cx.run_next(QuickCommand::ReadPower);
             }
             QuickCommand::Volume(value) => {
                 self.said.remove(&Asker::Sound);
@@ -1285,7 +1286,9 @@ impl Model for Quick {
                 self.said.remove(&Asker::Power);
                 self.ask_power(format!("power-mode {}", mode.name()), cx);
             }
-            QuickCommand::PowerIs(Ok(now)) => self.power = Some(now),
+            QuickCommand::PowerIs(Ok(now)) | QuickCommand::PowerRead(Some(now)) => {
+                self.power = Some(now);
+            }
             QuickCommand::PowerIs(Err(why)) => self.refused(Asker::Power, why, cx),
             QuickCommand::Unfold(list) => {
                 self.unfolded = list;

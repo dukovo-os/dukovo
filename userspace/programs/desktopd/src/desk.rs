@@ -950,10 +950,15 @@ impl Desk {
 
     /// Whether a taskbar that can be seen shows the button of a busy window.
     fn shows_busy(&self) -> bool {
-        let busy = |id: &u64| {
-            let busy = |w: &shell::ShellWindow| w.id == *id && w.progress.0 == Progress::Busy;
-            self.list.windows.iter().any(busy)
-        };
+        let busy: Vec<u64> = (self.list.windows.iter())
+            .filter(|window| window.progress.0 == Progress::Busy)
+            .map(|window| window.id)
+            .collect();
+        // Which buttons there are takes long to work out, and this is asked
+        // after every command.
+        if busy.is_empty() {
+            return false;
+        }
         // Only a button that can be seen: a bar that hides is taken as away,
         // as is one under a window that fills its screen.
         let filled = |screen: ScreenId| {
@@ -971,7 +976,7 @@ impl Desk {
         !self.settings().taskbar.hide
             && self.screens.iter().filter(|screen| seen(screen.id)).any(|screen| {
                 let buttons = self.buttons(screen.id);
-                buttons.iter().any(|button| button.windows.iter().any(busy))
+                buttons.iter().any(|button| button.windows.iter().any(|id| busy.contains(id)))
             })
     }
 
