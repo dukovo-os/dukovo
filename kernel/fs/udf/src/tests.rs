@@ -8,6 +8,8 @@
 //! bridge of DVDs (`apt install udftools udfclient genisoimage`; `ob
 //! doctor` checks for them).
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::string::{String, ToString};
@@ -115,7 +117,10 @@ fn files() -> PathBuf {
     let dir = scratch("files");
     std::fs::create_dir_all(&dir).unwrap();
     for (i, (name, size)) in FILES.iter().enumerate() {
-        std::fs::write(dir.join(name), pattern(*size, i as u32)).unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, pattern(*size, i as u32)).unwrap();
+        // Whatever the umask of whoever runs the tests.
+        std::fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
     }
     dir
 }
