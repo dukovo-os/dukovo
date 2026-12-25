@@ -239,6 +239,23 @@ fn a_popover_opened_by_key_under_its_buttons_tooltip_takes_the_keyboard() {
 }
 
 #[test]
+fn the_focus_goes_to_the_same_part_of_the_row_that_moves_up_when_its_own_goes() {
+    let mut app = showing(|window| {
+        let rows = window
+            .rows
+            .iter()
+            .map(|row| col![button(Desk::Done), button(Desk::Row(*row))].into_element().key(*row));
+        arrange(Arrangement::Col, rows).into_element()
+    });
+    app.run(Desk::Rows(vec![3, 2, 1]));
+    app.click(Role::Button, "Row 3");
+    assert_eq!(focused(&mut app).as_deref(), Some("Row 3"));
+    app.run(Desk::Rows(vec![2, 1]));
+    app.settle();
+    assert_eq!(focused(&mut app).as_deref(), Some("Row 2"));
+}
+
+#[test]
 fn the_dialog_of_a_row_stays_open_as_rows_come_and_go_above_it() {
     let mut app = showing(|window| {
         let rows = window.rows.iter().map(|row| {

@@ -74,7 +74,7 @@ use crate::keep::Place;
 use crate::key::ElementKey;
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
-use crate::reconcile::{Retained, StashKey, path_in, reconcile_keeping};
+use crate::reconcile::{Retained, StashKey, coming_serial, path_in, reconcile_keeping};
 use crate::render::Painter;
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
@@ -415,6 +415,7 @@ impl WindowTree {
     /// longer has leave with their transitions.
     pub(crate) fn show(&mut self, root: &Rc<Node>) {
         let focused = self.focused_serial();
+        self.focus.made_from = coming_serial();
         let mut left = Vec::new();
         let (mut retained, kept) =
             reconcile_keeping(self.root.take(), root, "the window", focused, &mut left);
