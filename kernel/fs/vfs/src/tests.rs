@@ -1356,67 +1356,45 @@ fn a_sync_of_the_root_syncs_every_filesystem_and_of_another_directory_its_own() 
     vfs.unmount(&K, &root, "data").unwrap();
 }
 
-/// A filesystem on a disk with one clean page to drop, for which memory
-/// runs short as it syncs.
-struct Pressed {
-    inner: FsRef,
-    vfs: std::sync::Weak<Vfs>,
-    pages: AtomicUsize,
-    dropped_in_sync: AtomicUsize,
-}
-
-impl FileSystem for Pressed {
-    fn kind(&self) -> FsKind {
-        self.inner.kind()
-    }
-
-    fn root(&self) -> NodeRef {
-        self.inner.root()
-    }
-
-    fn info(&self) -> crate::FsInfo {
-        self.inner.info()
-    }
-
-    fn sync(&self) -> Result<()> {
-        let mut wanted = Wanted::new(usize::MAX);
-        self.vfs.upgrade().unwrap().shrink(&mut wanted);
-        assert!(!wanted.passed_over());
-        self.dropped_in_sync.fetch_add(wanted.dropped(), Ordering::Relaxed);
-        Ok(())
-    }
-
-    fn shrink(&self, wanted: &mut Wanted) {
-        wanted.count(self.pages.swap(0, Ordering::Relaxed));
-    }
-}
-
+/// A session sees the folder of the volumes, not the disk that a stick is.
 #[test]
-fn pages_go_while_an_unmount_syncs_and_none_are_looked_for_after_it() {
-    let vfs = std::sync::Arc::new(vfs());
+fn a_sync_of_a_view_syncs_what_is_mounted_within_its_places_and_nothing_else() {
+    let vfs = vfs();
     let root = vfs.root();
-    let pressed = mem::arc(Pressed {
-        inner: tmpfs(1 << 20),
-        vfs: std::sync::Arc::downgrade(&vfs),
-        pages: AtomicUsize::new(1),
-        dropped_in_sync: AtomicUsize::new(0),
-    })
-    .unwrap();
-    for place in ["disk", "again"] {
-        vfs.make_directory(&K, &root, place, DIR).unwrap();
-        vfs.mount(&K, &root, place, pressed.clone(), "sdb1", false).unwrap();
+    for path in ["volumes", "volumes/stick", "system", "system/boot", "home", "home/old"] {
+        vfs.make_directory(&K, &root, path, DIR).unwrap();
     }
-    let shrinks = |pages| {
-        pressed.pages.store(pages, Ordering::Relaxed);
-        let mut wanted = Wanted::new(usize::MAX);
-        vfs.shrink(&mut wanted);
-        wanted.dropped() == pages
+    let mount = |path: &str| {
+        let syncs = AtomicUsize::new(0);
+        let waiting = mem::arc(Waiting { inner: tmpfs(1 << 20), syncs }).unwrap();
+        vfs.mount(&K, &root, path, waiting.clone(), "disk", false).unwrap();
+        waiting
     };
-    vfs.unmount(&K, &root, "disk").unwrap();
-    assert_eq!(pressed.dropped_in_sync.load(Ordering::Relaxed), 1);
-    assert!(shrinks(2), "it is still mounted once");
-    vfs.unmount(&K, &root, "again").unwrap();
-    assert!(!shrinks(2), "it is mounted nowhere");
+    let stick = mount("volumes/stick");
+    vfs.make_directory(&K, &root, "volumes/stick/image", DIR).unwrap();
+    let on_the_stick = mount("volumes/stick/image");
+    let boot = mount("system/boot");
+    let old = mount("home/old");
+    let syncs =
+        || [&stick, &on_the_stick, &boot, &old].map(|fs| fs.syncs.swap(0, Ordering::Relaxed));
+    let place = |path| {
+        vfs.open(&K, &root, path, OpenFlags { directory: true, ..OpenFlags::default() }).unwrap()
+    };
+    let view = vfs.make_view(&K, 1, 0).unwrap();
+    vfs.attach(&view, "volumes", &place("volumes"), &K, RW).unwrap();
+    vfs.attach(&view, "also", &place("volumes"), &K, RW).unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs(), [1, 1, 0, 0]);
+    // The folder under one of the view's shows what is mounted in it too.
+    vfs.attach_under(&view, "", &place("home"), &K, RW).unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs(), [1, 1, 0, 1]);
+    // A mount is found though a folder on the way to it has another name.
+    vfs.rename(&K, &root, "volumes", &K, &root, "drives").unwrap();
+    vfs.sync_at(&view).unwrap();
+    assert_eq!(syncs()[..2], [1, 1]);
+    // Syncing keeps no hold of a mount.
+    vfs.unmount(&K, &root, "drives/stick/image").unwrap();
 }
 
 #[test]

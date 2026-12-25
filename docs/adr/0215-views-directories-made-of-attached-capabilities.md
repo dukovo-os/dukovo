@@ -86,8 +86,9 @@ onto.
   gets from it the control right over a place it attached, to mount
   there, scrub or trim. A copy derived without the control right is a
   view its holder cannot add to, which is what a session or an app gets.
-- **`sync` on a view** syncs the filesystem of each place attached, as
-  sync(2) means for a program whose root is a view.
+- **`sync` on a view** syncs the filesystem of each place attached, and
+  each one mounted within those places, as a stick is within the folder
+  of the volumes: sync(2) for a program whose root is a view.
 - **Limits.** A view holds at most 512 directories, places and links,
   and 64 KiB of links' targets (no_space). Nothing is detached: a view
   goes with the last capability to it, and until then keeps what it

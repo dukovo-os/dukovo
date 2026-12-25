@@ -687,6 +687,7 @@ desktop-terminal tools/xtask/src/screen.rs userspace/programs/window-frame/ user
 desktop-terminal kernel/lib/tty/ kernel/radix/src/fs/tty.rs userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
 desktop-terminal tools/xtask/src/licenses.rs
 desktop-terminal userspace/programs/systools/src/signals.rs
+desktop-usb kernel/fs/vfs/src/view.rs kernel/fs/vfs/src/mount.rs kernel/fs/fat/ ports/uutils-coreutils/patches/0014-sync-of-named-files.patch
 desktop-usb userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/eject.rs userspace/programs/file-work/src/drives.rs userspace/programs/notifications/
 desktop-usb userspace/programs/sessiond/ userspace/programs/systools/src/authd/desktop.rs userspace/defaults/spark/services/volumed.toml tools/xtask/src/test/cases/desktop-usb.rs tools/xtask/src/test/cases/desktop-quick.rs
 desktop-window userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
