@@ -54,8 +54,9 @@ impl Atlas {
                 return;
             }
             Step::GoesOn => {
-                if self.working.shows_in_window(number) {
-                    cx.open_window(WorkWindow::window(self.common.clone()));
+                let job = self.working.opens_window_for(number, self.common.get().jobs());
+                if let Some(job) = job {
+                    cx.open_window(WorkWindow::window(self.common.clone(), job));
                 }
                 return;
             }

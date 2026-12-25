@@ -27,19 +27,28 @@ pub enum JobsNews {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Jobs {
     rows: Vec<Row>,
+    /// The highest number that a job on the list had: docd gives each the
+    /// next one.
+    newest: u64,
 }
 
 impl Jobs {
     /// Takes in a change.
     pub fn hear(&mut self, news: JobsNews) {
         match news {
-            JobsNews::All(rows) => self.rows = rows,
-            JobsNews::Row(row) => match self.rows.iter_mut().find(|old| id(old) == id(&row)) {
-                Some(old) => *old = *row,
-                None => self.rows.push(*row),
-            },
+            JobsNews::All(rows) => {
+                self.newest = rows.iter().map(id).max().unwrap_or(0);
+                self.rows = rows;
+            }
+            JobsNews::Row(row) => {
+                self.newest = self.newest.max(id(&row));
+                match self.rows.iter_mut().find(|old| id(old) == id(&row)) {
+                    Some(old) => *old = *row,
+                    None => self.rows.push(*row),
+                }
+            }
             JobsNews::Off(job) => self.rows.retain(|row| id(row) != job),
-            JobsNews::Away => self.rows.clear(),
+            JobsNews::Away => *self = Jobs::default(),
         }
     }
 
@@ -53,6 +62,13 @@ impl Jobs {
     #[must_use]
     pub fn get(&self, job: u64) -> Option<&Row> {
         self.rows.iter().find(|row| id(row) == job)
+    }
+
+    /// Whether the job with the number `job` was on the list and is off it:
+    /// one that docd began, but that is not told of here yet, is not.
+    #[must_use]
+    pub fn is_off(&self, job: u64) -> bool {
+        job <= self.newest && self.get(job).is_none()
     }
 
     /// The jobs that are not over: they run, wait or need an answer.

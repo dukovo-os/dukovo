@@ -371,6 +371,22 @@ fn the_list_of_jobs_follows_and_says_how_far_all_are() {
 }
 
 #[test]
+fn a_job_that_is_off_the_list_is_told_from_one_that_is_not_on_it_yet() {
+    let mut jobs = Jobs::default();
+    assert!(!jobs.is_off(1));
+    jobs.hear(JobsNews::All(vec![row(1, State::Running), row(4, State::Running)]));
+    assert!(!jobs.is_off(1));
+    assert!(jobs.is_off(3), "it was over before the list came");
+    assert!(!jobs.is_off(5), "docd has not told of it yet");
+    jobs.hear(JobsNews::Row(Box::new(row(5, State::Running))));
+    assert!(!jobs.is_off(5));
+    jobs.hear(JobsNews::Off(5));
+    assert!(jobs.is_off(5));
+    jobs.hear(JobsNews::Away);
+    assert!(!jobs.is_off(5), "the next docd counts for itself");
+}
+
+#[test]
 fn what_is_done_and_what_was_left_out_is_said_in_words() {
     let places = Places::new("/users/dana");
     let act = |act, count, to: Option<&str>| Doing {

@@ -101,23 +101,34 @@ impl Stage {
     }
 
     fn with(played: Played, rows: Vec<Row>) -> Stage {
+        let mut stage = Stage::opened_for(None, played);
+        stage.jobs(rows);
+        stage
+    }
+
+    /// The window that `job` opened, if one did, before docd told of any.
+    fn opened_for(job: Option<u64>, played: Played) -> Stage {
         let home = Scratch::new();
         let socket = home.path("docd");
         played.listen(&socket);
         let places = Places::new("/users/dana");
         let common = Common::new(places, 4_000_000_000);
         let docd = Docd::new(socket);
-        let app = App::new("org.dukovo.atlas.test")
-            .model_with(move || common)
-            .window(move || WorkWindow::new(Shared::of_app(), docd.clone()).framed());
+        let app = App::new("org.dukovo.atlas.test").model_with(move || common).window(move || {
+            let window = WorkWindow::new(Shared::of_app(), docd.clone());
+            WorkWindow { opened_for: job, ..window }.framed()
+        });
         let mut stage = Stage { app: TestApp::new(app), played, _home: home };
         stage.app.settle();
-        stage.jobs(rows);
         stage
     }
 
     fn jobs(&mut self, rows: Vec<Row>) {
-        self.app.run(CommonCommand::Jobs(JobsNews::All(rows)));
+        self.hear(JobsNews::All(rows));
+    }
+
+    fn hear(&mut self, news: JobsNews) {
+        self.app.run(CommonCommand::Jobs(news));
         self.app.settle();
     }
 
@@ -301,6 +312,28 @@ fn delete_asks_before_a_stop_that_throws_work_away() {
 fn the_window_closes_itself_once_nothing_is_left() {
     let mut stage = Stage::new(vec![row(1, State::Running)]);
     stage.jobs(Vec::new());
+    assert_eq!(stage.app.windows(), 0);
+}
+
+#[test]
+fn a_window_whose_work_ended_before_it_saw_it_run_closes_itself() {
+    // The row comes with the end of a job that took little longer than it
+    // takes to open the window.
+    let mut stage = Stage::opened_for(Some(3), Played::default());
+    stage.hear(JobsNews::Row(Box::new(row(3, ended(0)))));
+    assert_eq!(stage.app.windows(), 1);
+    stage.hear(JobsNews::Off(3));
+    assert_eq!(stage.app.windows(), 0);
+}
+
+#[test]
+fn a_window_waits_for_the_work_that_opened_it() {
+    let mut stage = Stage::opened_for(Some(3), Played::default());
+    stage.hear(JobsNews::Row(Box::new(row(2, ended(0)))));
+    stage.hear(JobsNews::Off(2));
+    assert_eq!(stage.app.windows(), 1);
+    stage.hear(JobsNews::Row(Box::new(row(3, State::Running))));
+    stage.hear(JobsNews::Off(3));
     assert_eq!(stage.app.windows(), 0);
 }
 

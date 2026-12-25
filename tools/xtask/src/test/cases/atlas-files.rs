@@ -445,10 +445,12 @@ pub(super) fn between(vm: &mut Vm, first: &str, then: &str) -> Result<Duration, 
 /// Presses `keys` in Atlas, and how long after the last of them `test` is
 /// true in the terminal's shell, which says `mark` then. The window that
 /// comes up with work that takes longer than a second may still be there
-/// from the work before, so the terminal is reached by its button.
+/// from the work before: the terminal is reached by its button, and that
+/// window has time to close before the way back to Atlas.
 pub(super) fn timed(vm: &mut Vm, mark: &str, test: &str, keys: &[&str]) -> Result<Duration, String> {
     to_the_terminal(vm)?;
     vm.type_text(&format!("(until {test}; do sleep 0.1; done; logger {mark}) &\n"))?;
+    std::thread::sleep(SHOWS);
     vm.press(&["alt-tab"])?;
     std::thread::sleep(SHOWS);
     vm.press(keys)?;

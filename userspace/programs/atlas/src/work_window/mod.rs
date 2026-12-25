@@ -68,6 +68,9 @@ pub struct WorkWindow {
     confirm: Option<u64>,
     /// Why docd did not take something, until the next thing is said.
     trouble: Option<Text>,
+    /// The job that it opened for, if the work opened it. That one may be
+    /// off the list before the window is there, or not on it yet.
+    opened_for: Option<u64>,
     /// Whether work was under way since it opened.
     saw_work: bool,
     /// Whether the person did anything here: then it stays open.
@@ -77,12 +80,13 @@ pub struct WorkWindow {
 }
 
 impl WorkWindow {
-    /// The window on the work of `common`. There is one for the program:
-    /// opening it again brings it forward.
+    /// The window on the work of `common`, which opens since `job` takes a
+    /// while and goes with the work. There is one for the program: opening it
+    /// again brings it forward.
     #[must_use]
-    pub fn window(common: Shared<Common>) -> Window<WorkWindow> {
+    pub fn window(common: Shared<Common>, job: u64) -> Window<WorkWindow> {
         let docd = common.get().docd().clone();
-        WorkWindow::new(common, docd).framed()
+        WorkWindow { opened_for: Some(job), ..WorkWindow::new(common, docd) }.framed()
     }
 
     /// The same window, for a person who asked to see it: it stays when the
@@ -105,6 +109,7 @@ impl WorkWindow {
             notes: HashMap::new(),
             confirm: None,
             trouble: None,
+            opened_for: None,
             saw_work: false,
             used: false,
             by_hand: false,
@@ -117,10 +122,14 @@ impl WorkWindow {
 
     /// Takes in how the list of jobs is now.
     fn follow(&mut self, cx: &mut Cx<WorkWindow>) {
-        let rows = self.common.get().jobs().rows().to_vec();
+        let common = self.common.get();
+        let jobs = common.jobs();
+        let rows = jobs.rows().to_vec();
+        let is_over = self.opened_for.is_some_and(|job| jobs.is_off(job));
+        self.saw_work |= is_over || jobs.under_way().next().is_some();
+        drop(common);
         self.jobs = rows.iter().map(|row| row.doing.id).collect();
         self.notes.retain(|job, _| self.jobs.contains(job));
-        self.saw_work |= self.common.get().jobs().under_way().next().is_some();
         for row in &rows {
             self.follow_job(row, cx);
         }
