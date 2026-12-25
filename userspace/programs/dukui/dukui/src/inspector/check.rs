@@ -96,10 +96,10 @@ fn failures_of(tree: &Tree, node: &Node) -> Vec<String> {
 
 /// The controls that leave a finger too little room: `rooms` holds the
 /// width and height of the place where a touch is for each control that
-/// takes the focus. Another control, such as a part that a canvas draws,
-/// has the place it is drawn in, which the reader's tree holds in points at
-/// `text_size`.
-fn crowded(tree: &Tree, rooms: &[(u32, Size)], text_size: f64) -> Vec<String> {
+/// takes the focus, none for one that is out of sight. Another control,
+/// such as a part that a canvas draws, has the place it is drawn in, which
+/// the reader's tree holds in points at `text_size`.
+fn crowded(tree: &Tree, rooms: &[(u32, Option<Size>)], text_size: f64) -> Vec<String> {
     let mut failures = Vec::new();
     for id in tree.order() {
         let Some(node) = tree.node(id).filter(|node| is_control(node)) else { continue };
@@ -107,7 +107,8 @@ fn crowded(tree: &Tree, rooms: &[(u32, Size)], text_size: f64) -> Vec<String> {
             continue;
         }
         let (room, spare) = match rooms.iter().find(|(number, _)| *number == id) {
-            Some((_, room)) => (*room, 0.0),
+            Some((_, Some(room))) => (*room, 0.0),
+            Some((_, None)) => continue,
             None => {
                 let Some([_, _, width, height]) = node.at else { continue };
                 let logical = |points: i32| f64::from(points) / text_size;
@@ -280,8 +281,9 @@ pub(crate) struct Window<'a> {
     /// The numbers of the nodes the focus can land on.
     pub(crate) reachable: &'a [u32],
     /// For each control that takes the focus, its node's number, and the
-    /// width and height of the place where a touch is for it.
-    pub(crate) rooms: &'a [(u32, Size)],
+    /// width and height of the place where a touch is for it, none when it
+    /// is out of sight.
+    pub(crate) rooms: &'a [(u32, Option<Size>)],
     /// For each element that was given a name: its node's number, the
     /// name, and the label its widget shows.
     pub(crate) given: &'a [(u32, String, String)],
@@ -376,13 +378,14 @@ mod tests {
             node(3, Reader::Radio, "Play", [0, 0, 16, 16], &[]),
             node(4, Reader::Label, "Saved", [0, 60, 30, 12], &[]),
         ]);
-        let rooms = |mute| [(2, mute), (3, Size::new(40.0, 40.0))];
+        let rooms = |mute| [(2, mute), (3, Some(Size::new(40.0, 40.0)))];
         assert_eq!(
-            crowded(&tree, &rooms(Size::new(40.0, 19.6)), 1.0),
+            crowded(&tree, &rooms(Some(Size::new(40.0, 19.6))), 1.0),
             ["Role::CheckBox \"Mute\" at 100,100 leaves a finger 40 by 20 logical pixels between \
               the controls around it, less than the 24 by 24 of a touch target"]
         );
-        assert!(crowded(&tree, &rooms(Size::new(24.0, 24.0)), 1.0).is_empty());
+        assert!(crowded(&tree, &rooms(Some(Size::new(24.0, 24.0))), 1.0).is_empty());
+        assert!(crowded(&tree, &rooms(None), 1.0).is_empty(), "one out of sight");
     }
 
     #[test]
