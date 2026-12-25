@@ -17,7 +17,7 @@ use std::thread;
 
 use file_work::apps::{self, Choose, How, Refused};
 
-use super::{Ask, By, Choosers, Mode, Runtime};
+use super::{Ask, Asking, By, Choosers, Mode, Runtime};
 use crate::chooser::kind_name;
 use crate::file::FileRef;
 use crate::file::service::{Closer, NotDone, Service};
@@ -59,7 +59,13 @@ struct Open(Arc<Mutex<Link>>);
 enum Link {
     #[default]
     Awaited,
-    There(#[expect(dead_code, reason = "it is held to be dropped")] Closer),
+    There(
+        #[cfg_attr(
+            any(target_os = "linux", target_os = "radix"),
+            expect(dead_code, reason = "it is held to be dropped")
+        )]
+        Closer,
+    ),
     /// Nobody waits any more.
     Closed,
 }
@@ -87,6 +93,12 @@ impl Choosers {
         self.asked += 1;
         let stage = Stage::Nameless { asked: false };
         self.away.insert(window, Away { number: self.asked, ask, by, stage });
+    }
+
+    /// Ends the desktop's chooser over `window`, and gives back who waits
+    /// for it, if there is one.
+    pub(super) fn end_away(&mut self, window: InstanceId) -> Option<By> {
+        Some(self.away.remove(&window)?.by)
     }
 }
 
@@ -204,9 +216,9 @@ impl Runtime {
     /// Ends the desktop's chooser over `window` and sends its asker the
     /// answer, `files`.
     pub(super) fn answer_away(&mut self, window: InstanceId, files: Vec<FileRef>) {
-        let Some(Away { by, .. }) = self.choosers.away.remove(&window) else { return };
-        let By { asker, chain, reply } = by;
+        let Some(By { asker, chain, reply }) = self.choosers.end_away(window) else { return };
         let command = chain.making(|| reply(files));
+        self.note_answer(Asking::Files { window, folder: None }, asker, &*command);
         self.send_answer(asker, command, chain);
     }
 }

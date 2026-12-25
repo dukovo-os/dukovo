@@ -40,3 +40,19 @@ fn the_timer_counts_down_pauses_and_rings() {
     app.click(Role::Button, "Reset");
     app.expect_none(Role::Status, "Time is up.");
 }
+
+#[test]
+fn a_recording_brings_the_timer_back_where_it_was() {
+    let mut app = clock();
+    app.click(Role::Button, "Add a minute");
+    app.click(Role::Button, "Start");
+    app.advance(Duration::from_secs(20));
+    let recording = app.recording();
+    drop(app);
+    let mut app = TestApp::showing(Clock::default());
+    let played = app.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    app.expect(Role::Label, "Timer: 0:40");
+    app.advance(Duration::from_secs(41));
+    app.expect(Role::Status, "Time is up.");
+}

@@ -24,9 +24,10 @@ use std::fs;
 
 use dukui::clipboard::DataKind;
 use dukui::drag::DragData;
+use dukui::layout::Length;
 use dukui::{
     App, Attributes, Commands, Component, Cx, Element, FileRef, FileRequest, IntoElement, Opened,
-    Text, col, text,
+    Text, button, col, row, text,
 };
 
 use crate::input::{Say, printing};
@@ -166,12 +167,17 @@ impl Component for Slips {
 
     fn view(&self) -> Element<SlipsCommand> {
         let name = self.file.as_ref().map_or_else(|| "No file".to_owned(), FileRef::name);
-        col![text(Text::data(&name)), text(Text::data(&self.text))]
-            .fill()
-            .label("The text")
+        let text = col![text(Text::data(&name)), text(Text::data(&self.text))]
+            .width(Length::Fill)
+            .height(Length::Fill)
             .drag(Slips::carry)
-            .drop(&[DataKind::Files], |data| SlipsCommand::Given(data.files().unwrap_or_default()))
-            .into_element()
+            .drop(&[DataKind::Files], |data| SlipsCommand::Given(data.files().unwrap_or_default()));
+        let buttons = row![
+            button(SlipsCommand::Open),
+            button(SlipsCommand::Save),
+            button(SlipsCommand::SaveAs),
+        ];
+        col![buttons, text].into_element()
     }
 
     fn run(&mut self, command: SlipsCommand, cx: &mut Cx<Slips>) {
@@ -187,8 +193,8 @@ impl Component for Slips {
             }
             SlipsCommand::SaveAs => cx.save_file(FileRequest::save(NAME), SlipsCommand::Named),
             SlipsCommand::Opened(opened) => {
-                let files = opened.files().iter().filter(|file| file.name() != MODE);
-                if let Some(file) = files.last() {
+                let mut files = opened.files().iter().filter(|file| file.name() != MODE);
+                if let Some(file) = files.next_back() {
                     Slips::read(file.clone(), cx);
                 }
             }
@@ -251,7 +257,7 @@ mod tests {
     fn a_file_that_is_dropped_is_shown_and_saved_with_a_line_more() {
         let (mut app, lines, folder) = slips("dropped");
         app.press("Ctrl+S");
-        app.drop_files((Role::Group, "The text"), &[folder.join("one.md")]);
+        app.drop_files((Role::Label, "No file"), &[folder.join("one.md")]);
         app.settle();
         assert_eq!(lines.take(), ["has one.md, may change it: first/second", "sees 1 beside it"]);
         app.press("Ctrl+S");
@@ -263,14 +269,30 @@ mod tests {
     }
 
     #[test]
-    fn what_is_no_file_is_not_shown_and_no_choice_is_told_of() {
+    fn a_file_that_is_chosen_is_shown_and_saved_as_another() {
+        let (mut app, lines, folder) = slips("chosen");
+        app.press("Ctrl+O");
+        app.answer_file_chooser([folder.join("two.md")]);
+        app.settle();
+        assert_eq!(lines.take(), ["has two.md, may change it: other", "sees 1 beside it"]);
+        app.press("Ctrl+Shift+S");
+        app.answer_file_chooser([folder.join("three.md")]);
+        app.settle();
+        assert_eq!(lines.take(), ["saved three.md"]);
+        assert_eq!(fs::read_to_string(folder.join("three.md")).unwrap(), "other\n");
+        app.press("Ctrl+O");
+        app.cancel_file_chooser();
+        assert_eq!(lines.take(), ["got nothing"]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_is_no_file_is_told_of() {
         let (mut app, lines, folder) = slips("none");
         app.run(SlipsCommand::Given(vec![FileRef::at(folder.join("three.md"))]));
         app.settle();
         let said = lines.take();
         assert!(said[0].starts_with("cannot read three.md: "), "{said:?}");
-        app.run(SlipsCommand::Named(None));
-        assert_eq!(lines.take(), ["got nothing"]);
         fs::remove_dir_all(folder).unwrap();
     }
 }

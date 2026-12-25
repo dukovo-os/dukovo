@@ -58,8 +58,9 @@ impl Tasks {
 
     /// Takes away the tasks `wanted` holds, and has Undo put them back.
     fn delete(&mut self, wanted: impl Fn(&Task) -> bool, cx: &mut ModelCx<Tasks>) {
-        let (gone, kept): (Vec<Task>, Vec<Task>) =
-            std::mem::take(&mut self.tasks).into_iter().partition(wanted);
+        let (gone, kept): (Vec<Task>, Vec<Task>) = std::mem::take(&mut self.tasks)
+            .into_iter()
+            .partition(wanted);
         self.tasks = kept;
         cx.undo(TaskCommand::Restore(gone));
     }
@@ -80,7 +81,11 @@ impl Tasks {
 /// A title as it is kept: no control characters, no spaces at its ends and no
 /// longer than a title may be.
 pub fn tidy(title: &str) -> String {
-    let words: String = title.chars().filter(|c| !c.is_control()).take(MOST_TITLE).collect();
+    let words: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MOST_TITLE)
+        .collect();
     words.trim().to_string()
 }
 
@@ -92,9 +97,16 @@ impl Model for Tasks {
             TaskCommand::Add { title } => {
                 self.last = self.last.saturating_add(1);
                 let number = self.last;
-                let task = Task { number, title: tidy(&title), added: cx.now(), done: false };
+                let task = Task {
+                    number,
+                    title: tidy(&title),
+                    added: cx.now(),
+                    done: false,
+                };
                 self.tasks.push(task);
-                cx.undo(TaskCommand::Delete { tasks: [number].into_iter().collect() });
+                cx.undo(TaskCommand::Delete {
+                    tasks: [number].into_iter().collect(),
+                });
             }
             TaskCommand::Finish { tasks } => {
                 let changed = self.mark(&tasks, true);
@@ -119,7 +131,10 @@ impl Model for Tasks {
 
     fn command_state(&self, command: &TaskCommand) -> CommandState {
         let none_of = |numbers: &Keys<u32>, done: bool| {
-            !self.tasks.iter().any(|task| task.done == done && numbers.contains(&task.number))
+            !self
+                .tasks
+                .iter()
+                .any(|task| task.done == done && numbers.contains(&task.number))
         };
         match command {
             TaskCommand::Add { title } if tidy(title).is_empty() => {

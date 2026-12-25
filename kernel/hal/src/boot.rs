@@ -4,6 +4,7 @@
 //! What the architecture hands the kernel at boot.
 
 use core::fmt;
+use core::ops::Range;
 
 /// Everything the kernel learns from the boot loader, in a form that does
 /// not depend on the boot protocol.
@@ -114,6 +115,22 @@ impl MemoryRegion {
     }
 }
 
+/// Whether the firmware keeps the whole of `range` for itself: one entry
+/// of `map` holds it, and that entry is no memory the kernel hands out. An
+/// address that firmware gives is checked with this before the kernel
+/// reads there for as long as it runs, so that a wrong one never makes it
+/// read what a program or the kernel itself has put in that place.
+pub fn firmware_keeps(map: &[MemoryRegion], range: Range<u64>) -> bool {
+    !range.is_empty()
+        && map.iter().any(|region| {
+            let kept = match region.kind {
+                MemoryKind::Reserved | MemoryKind::AcpiReclaimable | MemoryKind::AcpiNvs => true,
+                MemoryKind::Usable | MemoryKind::Defective => false,
+            };
+            kept && region.start <= range.start && range.end <= region.end
+        })
+}
+
 /// A range of physical memory the kernel has claimed, with a name for the
 /// boot report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,5 +238,26 @@ mod tests {
         assert_eq!(region.len(), 0x2000);
         assert!(!region.is_empty());
         assert_eq!(MemoryKind::AcpiReclaimable.to_string(), "ACPI tables");
+    }
+
+    #[test]
+    fn the_firmware_keeps_only_what_lies_whole_in_a_range_of_its_own() {
+        let region = |start, end, kind| MemoryRegion { start, end, kind };
+        let map = [
+            region(0x1000, 0x3000, MemoryKind::Usable),
+            region(0x3000, 0x4000, MemoryKind::AcpiNvs),
+            region(0x4000, 0x5000, MemoryKind::Reserved),
+            region(0x5000, 0x6000, MemoryKind::Defective),
+            region(0x8000, 0x9000, MemoryKind::AcpiReclaimable),
+        ];
+        let keeps = |start, end| firmware_keeps(&map, start..end);
+        assert!(keeps(0x3000, 0x3010), "ACPI's memory");
+        assert!(keeps(0x4ff0, 0x5000), "the last bytes of a reserved range");
+        assert!(keeps(0x8028, 0x8038), "ACPI's tables");
+        assert!(!keeps(0x1000, 0x1010), "memory the kernel hands out");
+        assert!(!keeps(0x2ff8, 0x3008), "the half of it that is the kernel's");
+        assert!(!keeps(0x4ff8, 0x5008), "the half of it that is faulty");
+        assert!(!keeps(0x7000, 0x7010), "what no entry of the map holds");
+        assert!(!keeps(0x3010, 0x3010), "nothing at all");
     }
 }

@@ -11,16 +11,13 @@
 //! (`read`), since the program that holds the clipboard may be slow, and
 //! arrive as the command the paste's `make` builds.
 
-use std::fs::File;
-use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::io::{self, PipeReader, Read};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use dukui_platform::Clipboard;
 use dukui_platform::clipboard::Lacking;
-use sysapi::poll::wait_readable;
 use window_protocols::drag::FILES_KIND;
 
 use super::{ClipboardData, DataKind, PasteError, pick, same_mime};
@@ -63,7 +60,7 @@ pub(crate) enum Reading {
 pub(crate) struct Piped {
     pub(crate) kind: DataKind,
     pub(crate) mime: String,
-    pub(crate) pipe: OwnedFd,
+    pub(crate) pipe: PipeReader,
     pub(crate) service: Option<Arc<Service>>,
     /// Whether the person said that files are to be changed too.
     pub(crate) change: bool,
@@ -213,12 +210,12 @@ impl Piped {
 
 /// What comes through `pipe` up to its end, or until it is more than
 /// [`READ_MOST`] bytes. Whoever writes them has `within` for the next ones.
-pub(super) fn read_within(pipe: OwnedFd, within: Duration) -> io::Result<Vec<u8>> {
-    let mut pipe = File::from(pipe);
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub(super) fn read_within(mut pipe: PipeReader, within: Duration) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut part = vec![0; 64 << 10];
     while u64::try_from(bytes.len()).is_ok_and(|length| length <= READ_MOST) {
-        if !wait_readable(&pipe, within)? {
+        if !sysapi::poll::wait_readable(&pipe, within)? {
             return Err(io::ErrorKind::TimedOut.into());
         }
         match pipe.read(&mut part) {
@@ -228,6 +225,15 @@ pub(super) fn read_within(pipe: OwnedFd, within: Duration) -> io::Result<Vec<u8>
             Err(error) => return Err(error),
         }
     }
+    Ok(bytes)
+}
+
+/// What comes through `pipe` up to its end, or until it is more than
+/// [`READ_MOST`] bytes. On a developer's system the app writes them itself.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+pub(super) fn read_within(pipe: PipeReader, _within: Duration) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.take(READ_MOST + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

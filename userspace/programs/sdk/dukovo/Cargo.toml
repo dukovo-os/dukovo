@@ -12,13 +12,21 @@ publish.workspace = true
 
 [dependencies]
 app-build = { path = "../app-build" }
+# The project, built as its files change (`run --watch`).
+app-watch = { path = "../app-watch" }
 # The terminal's raw mode and keys: a shell on a machine, and a password
 # typed without being shown.
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
 # The signing and packing of a .dkv file, and the developer key's form.
 dkv = { path = "../../dkv" }
+# Where the tests of an app leave what differs, and which test uses the app
+# at random.
+dukui-render = { path = "../../dukui/dukui-render" }
 # The app's Fluent files, read as DukUI reads them (`words`).
 fluent-syntax = "0.12.0"
+# What a preview is shown with, and what is said to be wrong with it.
+dukui-host = { path = "../../dukui/dukui-host" }
+dukui-platform = { path = "../../dukui/dukui-platform" }
 # The random bytes of a key, and the seed a test machine is given.
 getrandom = "0.4.3"
 # The lines of a program's code, from its debug information (Apache-2.0 OR
@@ -32,6 +40,8 @@ jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-sy
 manifest = { path = "../../manifest", features = ["bundle"] }
 # The parts of a program's file (Apache-2.0 OR MIT).
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
+# The attributes in the app's code, with their lines (MIT OR Apache-2.0).
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 # SSH to machines (Apache-2.0), with ring's cryptography, as sshd(8) has it.
 # Its `rsa` feature wants a release candidate of `rsa` that systools' 0.10.0
 # rules out, so an RSA key signs only through the developer's agent.
@@ -58,9 +68,10 @@ unic-langid = "0.9"
 # Takes a password and a key's text out of memory once they are used.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
-# The room left on a disk, which the standard library does not say.
+# The room left on a disk, and the end of a program with those it started,
+# which the standard library does not have.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std"] }
 
 # The Unix socket of QEMU's control, which the standard library does not have
 # on Windows (MIT OR Apache-2.0).

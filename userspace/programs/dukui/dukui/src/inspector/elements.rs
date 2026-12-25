@@ -8,7 +8,9 @@
 //! A line's key is its node's serial, which the node keeps from view to
 //! view, so a chosen element stays chosen while it moves in the tree.
 
+use std::fmt::Write as _;
 use std::panic::Location;
+use std::rc::Rc;
 
 use super::seen::{Fact, Key, Line, Outline, message, place};
 use crate::Text;
@@ -47,6 +49,36 @@ pub(crate) fn elements(
     (outline, facts)
 }
 
+/// The element of `view` at `path` as one line: what it is in, from the
+/// outermost on, and it, each with what tells it from others of its kind.
+/// `component` is the component whose view it is, if it is a whole one.
+pub(crate) fn path_to(
+    view: &Node,
+    path: &[usize],
+    component: Option<&'static str>,
+    env: &Env,
+) -> String {
+    let named = |node: &Node, component| {
+        let title = title(node, component);
+        told(node, env).map_or(title.clone(), |told| format!("{title} ({told})"))
+    };
+    let mut line = named(view, component);
+    let mut node = view;
+    for &index in path {
+        let Some(child) = node.children.get(index) else { break };
+        let alike = |one: &&Rc<Node>| title(one, None) == title(child, None);
+        let several = node.children.iter().filter(alike).count() > 1;
+        line.push_str(" > ");
+        line.push_str(&named(child, None));
+        if several && told(child, env).is_none() {
+            let place = node.children[..=index].iter().filter(alike).count();
+            _ = write!(line, " {place}");
+        }
+        node = child;
+    }
+    line
+}
+
 struct Walk<'a> {
     outline: &'a mut Outline,
     facts: &'a mut Vec<Fact>,
@@ -60,7 +92,8 @@ impl Walk<'_> {
         self.outline.add(
             around,
             key,
-            Line::new(Text::data(&self.title(node, path))).note(self.told(node)),
+            Line::new(Text::data(&title(node, self.component_at(path))))
+                .note(told(node, self.window.env).map(|told| Text::data(&told))),
         );
         if self.chosen == Some(key) {
             *self.facts = self.facts_of(node, laid, path);
@@ -77,7 +110,7 @@ impl Walk<'_> {
         if let Some(made) = node.made.place() {
             facts.push(Fact::new("made", Text::data(&written(made))));
         }
-        if let Some(component) = self.component_of(node, path) {
+        if let Some(component) = component_of(node, self.component_at(path)) {
             facts.push(Fact::new("component", Text::data(component)));
         }
         if laid.laid.placed {
@@ -115,39 +148,44 @@ impl Walk<'_> {
         facts
     }
 
-    /// The component whose view `node` is: the window's own, or one the app
-    /// placed there.
-    fn component_of(&self, node: &Node, path: &[usize]) -> Option<&'static str> {
-        match &node.kind {
-            Kind::Part(part) => Some(part.type_name),
-            _ => path.is_empty().then_some(self.window.component),
-        }
+    /// The component whose view the element at `path` is, if it is the
+    /// window's whole view.
+    fn component_at(&self, path: &[usize]) -> Option<&'static str> {
+        path.is_empty().then_some(self.window.component)
     }
+}
 
-    /// The name of `node` at `path`: its component's without that one's
-    /// path, or its kind's.
-    fn title(&self, node: &Node, path: &[usize]) -> String {
-        let component = self.component_of(node, path).map(super::record::short);
-        component.unwrap_or_else(|| node.kind.name().to_owned())
+/// The component whose view `node` is: one that the app placed there, or
+/// else `whole`.
+fn component_of(node: &Node, whole: Option<&'static str>) -> Option<&'static str> {
+    match &node.kind {
+        Kind::Part(part) => Some(part.type_name),
+        _ => whole,
     }
+}
 
-    /// What tells `node` from others of its kind at a glance: its `.id`,
-    /// its words, the command it sends, or else its key.
-    fn told(&self, node: &Node) -> Option<Text> {
-        let code = |says: String| Some(Text::data(&cut(&says)));
-        if let Some(name) = &node.name {
-            return code(format!("{name:?}"));
-        }
-        if let Kind::Widget(kind) = &node.kind {
-            if let Some(words) = kind.words() {
-                return code(self.window.env.text(words));
-            }
-            if let Some(act) = kind.command() {
-                return code(act.command.id().to_owned());
-            }
-        }
-        code(format!("{:?}", node.key.as_ref()?))
+/// The name of `node`, which is the view of the component `whole` if there
+/// is one: that component's without its path, or its kind's.
+fn title(node: &Node, whole: Option<&'static str>) -> String {
+    let component = component_of(node, whole).map(super::record::short);
+    component.unwrap_or_else(|| node.kind.name().to_owned())
+}
+
+/// What tells `node` from others of its kind at a glance: its `.id`, its
+/// words, the command it sends, or else its key.
+fn told(node: &Node, env: &Env) -> Option<String> {
+    if let Some(name) = &node.name {
+        return Some(cut(&format!("{name:?}")));
     }
+    if let Kind::Widget(kind) = &node.kind {
+        if let Some(words) = kind.words() {
+            return Some(cut(&env.text(words)));
+        }
+        if let Some(act) = kind.command() {
+            return Some(cut(act.command.id()));
+        }
+    }
+    Some(cut(&format!("{:?}", node.key.as_ref()?)))
 }
 
 /// `says` in one line of at most [`LONGEST`] characters.

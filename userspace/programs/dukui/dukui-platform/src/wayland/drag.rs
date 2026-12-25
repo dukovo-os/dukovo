@@ -23,8 +23,8 @@
 //! `receive` and whether it came between the drop and the `finish`.
 
 use std::fmt;
-use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{self, PipeReader};
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sysapi::memory::MemoryFile;
@@ -169,7 +169,7 @@ impl Drop for Theirs {
 }
 
 impl Dropped for Theirs {
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let stage = self.stage();
         if *stage != Stage::Dropped || !self.kinds.iter().any(|kind| kind == mime) {
             let why = format!("what was dropped has no {mime}, or not any more");
@@ -179,7 +179,7 @@ impl Dropped for Theirs {
         self.offer.receive(mime.to_owned(), writer.as_fd());
         drop(stage);
         flush(&self.connection)?;
-        Ok(reader.into())
+        Ok(reader)
     }
 
     fn finish(&self, effect: Option<DropEffect>) {
@@ -500,7 +500,7 @@ impl Dispatch<wl_data_source::WlDataSource, Arc<Offer>> for Told {
             // The pipe of a kind that is not held closes with `fd`, and so
             // does one that cannot be served.
             if let Some(bytes) = offer.bytes(&mime_type) {
-                let _ = serve(fd, bytes);
+                let _ = serve(fd.into(), bytes);
             }
             return;
         }

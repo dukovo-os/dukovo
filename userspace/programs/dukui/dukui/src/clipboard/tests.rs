@@ -227,11 +227,11 @@ fn a_chain_a_client_set_going_never_copies_even_as_the_person_types() {
 fn a_paste_waits_only_so_long_for_a_program_that_writes_nothing_more() {
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"half").unwrap();
-    let read = exchange::read_within(reader.into(), Duration::from_millis(20));
+    let read = exchange::read_within(reader, Duration::from_millis(20));
     assert_eq!(read.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"all of it").unwrap();
     drop(writer);
-    let read = exchange::read_within(reader.into(), Duration::from_millis(20));
+    let read = exchange::read_within(reader, Duration::from_millis(20));
     assert_eq!(read.unwrap(), b"all of it");
 }

@@ -6,12 +6,13 @@
 //! command as on any other machine, without SSH.
 //!
 //! What is sent is a copy below the person's home. A command runs there as
-//! a child of `dukovo`, so that Ctrl+C reaches it as it reaches `dukovo`;
-//! a second Ctrl+C, or [`STOP_TIME`], ends it.
+//! a child of `dukovo`, in a process group of its own, so that it is ended
+//! as on any other machine: with TERM, when `dukovo` is told to, and at the
+//! second time, or after [`STOP_TIME`], with KILL.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use app_build::{Context, Error, Result};
 
 use crate::machine::list::{self, Entry};
-use crate::machine::{Machine, Stream, ssh};
+use crate::machine::{Machine, Stop, Stream};
 
 /// How long a command has to end once Ctrl+C was pressed.
 const STOP_TIME: Duration = Duration::from_secs(10);
@@ -146,18 +147,23 @@ impl Machine for Here {
         Ok(sent)
     }
 
-    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+    fn run(
+        &self,
+        words: &[String],
+        hear: &mut dyn FnMut(Stream, &[u8]),
+        stop: &mut Stop,
+    ) -> Result<i32> {
         let Some((program, arguments)) = words.split_first() else { return Ok(0) };
         self.stopped.store(false, Ordering::Relaxed);
-        let mut stop = ssh::ctrl_c();
-        let mut child = Command::new(program)
-            .args(arguments)
+        let mut cmd = Command::new(program);
+        cmd.args(arguments)
             .current_dir(&self.home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context(|| format!("running {program}"))?;
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = cmd.spawn().context(|| format!("running {program}"))?;
         let (sender, heard) = mpsc::sync_channel(PIECES);
         if let Some(out) = child.stdout.take() {
             pipe(Stream::Out, out, sender.clone());
@@ -178,12 +184,14 @@ impl Machine for Here {
             let mut again = false;
             while stop.try_recv().is_ok() {
                 again = told.is_some();
-                told.get_or_insert_with(Instant::now);
-                self.stopped.store(true, Ordering::Relaxed);
+                if !again {
+                    told = Some(Instant::now());
+                    self.stopped.store(true, Ordering::Relaxed);
+                    end(&mut child, false);
+                }
             }
             if again || told.is_some_and(|told| told.elapsed() > STOP_TIME) {
-                // It may have ended by itself by now.
-                let _ = child.kill();
+                end(&mut child, true);
                 break;
             }
         }
@@ -208,6 +216,23 @@ impl Machine for Here {
             return Err(Error::new(format!("{} is over {most} bytes", path.display())));
         }
         Ok(bytes)
+    }
+}
+
+/// Asks `child` and what it started to end, or with `at_once` ends them. They
+/// may have ended by themselves by now.
+fn end(child: &mut Child, at_once: bool) {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        let signal = if at_once { Signal::KILL } else { Signal::TERM };
+        let _ = kill_process_group(Pid::from_child(child), signal);
+    }
+    // There is no Dukovo that is not a unix, and no gentler way elsewhere.
+    #[cfg(not(unix))]
+    {
+        let _ = at_once;
+        let _ = child.kill();
     }
 }
 
@@ -256,15 +281,49 @@ mod tests {
             ["sh", "-c", "printf out; printf err >&2; pwd >where; exit 3"].map(String::from);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = here
-            .run(&words, &mut |stream, bytes| match stream {
-                Stream::Out => out.extend_from_slice(bytes),
-                Stream::Err => err.extend_from_slice(bytes),
-            })
+            .run(
+                &words,
+                &mut |stream, bytes| match stream {
+                    Stream::Out => out.extend_from_slice(bytes),
+                    Stream::Err => err.extend_from_slice(bytes),
+                },
+                &mut never(),
+            )
             .unwrap();
         assert_eq!((code, out.as_slice(), err.as_slice()), (3, &b"out"[..], &b"err"[..]));
         assert!(!here.interrupted());
         assert!(folder.0.join("where").is_file(), "it runs in the home folder");
         let killed = ["sh", "-c", "kill -9 $$"].map(String::from);
-        assert_eq!(here.run(&killed, &mut |_, _| {}).unwrap(), 137);
+        assert_eq!(here.run(&killed, &mut |_, _| {}, &mut never()).unwrap(), 137);
+    }
+
+    /// Nobody asks for the end.
+    #[cfg(unix)]
+    fn never() -> Stop {
+        tokio::sync::mpsc::channel(1).1
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_asked_to_end_with_what_it_started_and_then_made_to() {
+        let folder = Scratch::new("here-stop");
+        let here = Here::new(folder.0.clone());
+        let ends = "sleep 600 & trap 'echo asked; exit 7' TERM; echo on; wait";
+        let stays = "trap '' TERM; echo on; while :; do sleep 0.05; done";
+        for (script, times, code) in [(ends, 1, 7), (stays, 2, 137)] {
+            let words = ["sh", "-c", script].map(String::from);
+            let (sender, mut stop) = tokio::sync::mpsc::channel(2);
+            let mut heard = Vec::new();
+            let mut hear = |_, bytes: &[u8]| {
+                if heard.is_empty() {
+                    (0..times).for_each(|_| sender.try_send(()).unwrap());
+                }
+                heard.extend_from_slice(bytes);
+            };
+            let began = Instant::now();
+            assert_eq!(here.run(&words, &mut hear, &mut stop).unwrap(), code, "{script}");
+            assert!(began.elapsed() < STOP_TIME, "{script}");
+            assert!(here.interrupted());
+        }
     }
 }

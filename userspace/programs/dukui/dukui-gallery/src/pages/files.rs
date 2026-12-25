@@ -322,9 +322,8 @@ impl Component for Files {
             Shape::Content => self.content(),
         };
         col![
-            row![
+            wrap![
                 choice(self.shape, FilesCommand::Show).segmented(),
-                spacer(),
                 (self.shape == Shape::Icons).then_some(sizes),
             ]
             .align(Align::Center),

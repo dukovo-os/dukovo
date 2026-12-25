@@ -20,10 +20,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
+use serde_json::Value as Json;
 
 use crate::command::{AnyCommand, NewId};
 use crate::feedback::Sound;
 use crate::image::ImageSource;
+use crate::recording::kept::{Own, Unkept, under};
 use crate::stored::encode::Tree;
 use crate::time::{Date, Time, Weekday};
 use crate::{Commands, Component, Cx, DateTime, Model, ModelCx, Text};
@@ -146,6 +148,40 @@ pub enum NotificationEvent {
         /// What was not shown, and why.
         error: crate::Error,
     },
+}
+
+/// The text it is.
+impl Own for NotificationKey {
+    fn keep(&self) -> Result<Json, Unkept> {
+        Ok(Json::from(&*self.0))
+    }
+
+    fn back(from: &Json) -> Option<NotificationKey> {
+        from.as_str().map(NotificationKey::from)
+    }
+}
+
+/// Which it is, with the pair of what it holds.
+impl Own for NotificationEvent {
+    fn keep(&self) -> Result<Json, Unkept> {
+        match self {
+            Self::Pressed { id, action } => under("Pressed", (id.clone(), action.clone()).keep()),
+            Self::Replied { id, text } => under("Replied", (id.clone(), text.clone()).keep()),
+            Self::Closed { id } => under("Closed", id.keep()),
+            Self::Refused { id, error } => under("Refused", (id.clone(), error.clone()).keep()),
+        }
+    }
+
+    fn back(from: &Json) -> Option<NotificationEvent> {
+        let (which, held) = from.as_object()?.iter().next()?;
+        Some(match which.as_str() {
+            "Pressed" => Own::back(held).map(|(id, action)| Self::Pressed { id, action })?,
+            "Replied" => Own::back(held).map(|(id, text)| Self::Replied { id, text })?,
+            "Closed" => Self::Closed { id: Own::back(held)? },
+            "Refused" => Own::back(held).map(|(id, error)| Self::Refused { id, error })?,
+            _ => return None,
+        })
+    }
 }
 
 /// The names of `buttons` on the wire: each command's ID, and a number after

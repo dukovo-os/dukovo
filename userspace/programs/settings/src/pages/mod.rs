@@ -29,6 +29,7 @@ mod colors;
 mod date_time;
 mod defaults;
 mod desktop;
+mod developers;
 mod display;
 mod keyboard;
 mod layouts;
@@ -50,6 +51,7 @@ pub const PAGES: &[Page] = &[
     clipboard::PAGE,
     power::PAGE,
     storage::PAGE,
+    developers::PAGE,
     wallpaper::PAGE,
     colors::PAGE,
     desktop::PAGE,

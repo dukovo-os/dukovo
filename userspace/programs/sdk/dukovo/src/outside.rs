@@ -6,10 +6,10 @@
 //! `dukovo` take all memory, and each that `dukovo` writes over is replaced
 //! whole.
 
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
-use app_build::{Context, Error, Result};
+use app_build::{Context, Error, Result, beside};
 
 /// The text of `path`, of at most `most` bytes.
 ///
@@ -44,27 +44,30 @@ pub fn read_if_there(path: &Path, most: u64) -> Result<Option<String>> {
 
 /// Writes `bytes` to the file `path` by writing beside it and moving the
 /// new file into its place, so that whoever reads it finds the old text or
-/// the new one, and never a part.
+/// the new one, and never a part. One that is there keeps its permissions. A
+/// link gives way to the file, and what it leads to stays as it is.
 ///
 /// # Errors
 ///
 /// If it cannot be written.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let beside = beside(path);
-    std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, path)).map_err(|why| {
+    let there = std::fs::symlink_metadata(path).ok().filter(std::fs::Metadata::is_file);
+    let write = || {
+        let mut file = std::fs::File::create(&beside)?;
+        if let Some(there) = &there {
+            // Before the first byte, which may be nobody else's to read.
+            file.set_permissions(there.permissions())?;
+        }
+        file.write_all(bytes)?;
+        drop(file);
+        std::fs::rename(&beside, path)
+    };
+    write().map_err(|why| {
         // What cannot be removed stays, under a name that says what it is.
         let _ = std::fs::remove_file(&beside);
         Error::new(format!("writing {}: {why}", path.display()))
     })
-}
-
-/// The file beside `path` in which this process writes what goes there once
-/// it is whole.
-#[must_use]
-pub fn beside(path: &Path) -> PathBuf {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".{}.new", std::process::id()));
-    PathBuf::from(beside)
 }
 
 /// The folder of the Cargo workspace that `folder` belongs to: the nearest
@@ -94,13 +97,29 @@ pub const CARGO_TOML_MOST: u64 = 1 << 20;
 pub struct Lines {
     held: Vec<u8>,
     most: usize,
+    /// The start of the lines that may be longer, and how long.
+    long: Option<(&'static str, usize)>,
 }
 
 impl Lines {
     /// Lines of at most `most` bytes.
     #[must_use]
     pub fn new(most: usize) -> Lines {
-        Lines { held: Vec::new(), most }
+        Lines { held: Vec::new(), most, long: None }
+    }
+
+    /// Lines that begin with `start`, which is shorter than any may be, are
+    /// handed on at `most` bytes.
+    #[must_use]
+    pub fn longer(self, start: &'static str, most: usize) -> Lines {
+        Lines { long: Some((start, most)), ..self }
+    }
+
+    /// Whether the line that is held may have `more` bytes.
+    fn has_room(&self, more: usize) -> bool {
+        let is_long = |start: &str| self.held.starts_with(start.as_bytes());
+        let long = self.long.filter(|(start, _)| is_long(start));
+        self.held.len() + more <= long.map_or(self.most, |(_, most)| most)
     }
 
     /// Takes in `bytes` and hands each line they end to `line`, without the
@@ -111,11 +130,15 @@ impl Lines {
                 Some(piece) => (piece, true),
                 None => (piece, false),
             };
-            while self.held.len() + piece.len() > self.most {
-                let (fits, rest) = piece.split_at(self.most - self.held.len());
+            while !self.has_room(piece.len()) {
+                let fits = self.most.saturating_sub(self.held.len());
+                let (fits, rest) = piece.split_at(fits);
                 self.held.extend_from_slice(fits);
-                self.hand_on(&mut line);
                 piece = rest;
+                // With its start there, it may be one that is longer.
+                if !self.has_room(piece.len()) {
+                    self.hand_on(&mut line);
+                }
             }
             self.held.extend_from_slice(piece);
             if ends {
@@ -135,6 +158,29 @@ impl Lines {
         let text = String::from_utf8_lossy(&self.held);
         line(text.strip_suffix('\r').unwrap_or(&text));
         self.held.clear();
+    }
+}
+
+/// The most bytes of a line of a program that is run here: longer than any
+/// that a person reads.
+pub const LINE_MOST: usize = 4096;
+
+/// Hands each line of `out`, which is cut after [`LINE_MOST`] bytes, to
+/// `line`.
+///
+/// # Errors
+///
+/// If `out` cannot be read.
+pub fn each_line(mut out: impl Read, mut line: impl FnMut(&str)) -> std::io::Result<()> {
+    let mut lines = Lines::new(LINE_MOST);
+    let mut chunk = [0; 4096];
+    loop {
+        let count = out.read(&mut chunk)?;
+        if count == 0 {
+            lines.finish(&mut line);
+            return Ok(());
+        }
+        lines.push(&chunk[..count], &mut line);
     }
 }
 
@@ -178,6 +224,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lines_that_begin_as_long_ones_do_are_cut_later() {
+        let long = format!("go: {}", "a".repeat(16));
+        let text = format!("{long}\nno: {}\n{long}bcdefgh\nend\n", "b".repeat(8));
+        for size in [1, 3, 7, text.len()] {
+            let mut lines = Lines::new(8).longer("go: ", 20);
+            let mut found = Vec::new();
+            for piece in text.as_bytes().chunks(size) {
+                lines.push(piece, |line| found.push(line.to_string()));
+            }
+            assert_eq!(found[..3], [&long, "no: bbbb", "bbbb"], "in pieces of {size}");
+            assert_eq!(found[3..].concat(), format!("{long}bcdefghend"), "in pieces of {size}");
+            assert!(found[3..].iter().all(|line| line.len() <= 20), "{found:?}");
+        }
+    }
+
+    #[test]
     fn lines_come_whole_however_the_bytes_are_cut_and_a_long_one_is_cut() {
         let mut lines = Lines::new(8);
         let mut said = Vec::new();
@@ -208,6 +270,21 @@ mod tests {
         assert!(read_if_there(&path, 2).is_err());
         assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "nothing stays beside it");
         assert!(replace(&folder.0.join("none/a"), b"x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_replaced_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = Scratch::new("outside-mode");
+        folder.write("bundle.toml", "one");
+        let path = folder.0.join("bundle.toml");
+        for mode in [0o600, 0o664] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            replace(&path, b"two").unwrap();
+            let kept = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!((kept & 0o777, &*folder.text("bundle.toml")), (mode, "two"));
+        }
     }
 
     #[test]

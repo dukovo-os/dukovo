@@ -7,7 +7,9 @@
 //! [`seed`] runs first thing when the boot trampoline calls
 //! `radix_kaslr_choose`, so the generator is ready before KASLR picks the
 //! kernel's address. That is before the kernel has moved, so this module
-//! stores no pointers and cannot panic, like `kaslr.rs`.
+//! stores no pointers and cannot panic, like `kaslr.rs`. [`gather`] runs
+//! again when a virtual machine was taken up from a snapshot
+//! (`generation.rs`).
 
 use core::arch::asm;
 use core::fmt;
@@ -68,6 +70,16 @@ pub fn seed() {
     JITTER.store(outcome as u8, Ordering::Relaxed);
     STUCK.store(jitter.stuck(), Ordering::Relaxed);
     radix_random::seed(pool);
+}
+
+/// Mixes what the CPU has at this moment into `pool`: words of its random
+/// instructions, and its clock. It is called when the machine was taken up
+/// from a snapshot, before the next random numbers are made, so it does
+/// not take the time that [`seed`]'s samples of jitter need.
+pub fn gather(pool: &mut Pool) {
+    hardware(pool, Source::HardwareSeed, cpu::feature::rdseed(), cpu::rdseed);
+    hardware(pool, Source::HardwareRandom, cpu::feature::rdrand(), cpu::rdrand);
+    pool.mix_u64(Source::Clock, timestamp());
 }
 
 /// Mixes [`WORDS`] words from a hardware generator into `pool`.

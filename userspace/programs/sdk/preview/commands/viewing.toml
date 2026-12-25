@@ -1,0 +1,24 @@
+format = 1
+prefix = "viewing"
+owner = "model"
+
+[commands.view]
+description = "What is in the middle."
+args = [{ name = "value", type = "view" }]
+value = "value"
+bind = { "Ctrl+1" = "one", "Ctrl+2" = "all", "Ctrl+3" = "reader", "Ctrl+4" = "differences" }
+
+[commands.list]
+description = "Whether the list of the previews is shown."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["F9"]
+
+[commands.panel]
+description = "Whether what they are shown with is."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["Shift+F9"]
+
+[types.view]
+variants = ["one", "all", "reader", "differences"]

@@ -19,6 +19,7 @@ use crate::Size;
 /// A rectangle in a window's points, which may reach outside the window:
 /// a popup may lie above or left of its parent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Area {
     /// The left edge, from the window's left.
     pub x: i32,

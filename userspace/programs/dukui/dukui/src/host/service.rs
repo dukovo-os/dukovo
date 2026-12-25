@@ -22,6 +22,7 @@
 //! window when the person launches it or a call is for what only a window
 //! has, and ends with the connection.
 
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::Duration;
@@ -79,10 +80,10 @@ struct Quiet {
     met: bool,
 }
 
-/// How far a window's frames are, for the calls that wait for one.
+/// How far a window's frames are, for what waits for one.
 #[derive(Debug, Default)]
 pub(super) struct Shown {
-    /// Whether the calls follow the frames: the render thread then says of
+    /// Whether something waits for them: the render thread then says of
     /// each that it is on its way to the screen.
     follows: bool,
     /// The last frame handed over that it says so of, by its serial.
@@ -142,6 +143,7 @@ impl<P: Platform> AppHost<P> {
     /// Takes what the service said since the last turn, and the service
     /// itself when it came.
     pub(super) fn hear_service(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
         if let Some(stream) = self.serving.as_ref().and_then(Serving::take_service) {
             self.meet(stream);
         }
@@ -170,6 +172,7 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// The service came with the connection `stream`.
+    #[cfg(any(target_os = "linux", target_os = "radix"))]
     fn meet(&mut self, stream: UnixStream) {
         match Link::open(stream, self.app.event_loop.waker()) {
             Ok(link) => self.greet(link),
@@ -273,10 +276,10 @@ impl<P: Platform> AppHost<P> {
         showing
     }
 
-    /// Has the windows' frames followed while a call may wait for one,
-    /// before they are handed over.
+    /// Has the windows' frames followed while a call may wait for one, or
+    /// the app's first is waited for, before they are handed over.
     pub(super) fn follow_frames(&mut self) {
-        let follows = self.service.calls.follow_frames();
+        let follows = self.service.calls.follow_frames() || self.first.is_some();
         for window in &mut self.windows {
             window.shown.follows = follows;
         }

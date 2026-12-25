@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use dukui_platform::CursorShape;
 use dukui_render::golden::{self, Golden};
+use dukui_render::kept::Kind;
 
 use super::*;
 use crate::access::{Action, Role};
@@ -545,6 +546,12 @@ fn the_built_against_version_and_the_machines_answers_are_the_tests() {
     assert!(!message.is_empty());
 }
 
+/// The names of the pictures that the failure `message` says something of.
+fn names_of(message: &str) -> Vec<&str> {
+    let lines = message.lines().filter(|line| !line.starts_with(' '));
+    lines.filter_map(|line| Some(line.split_once(": ")?.0)).collect()
+}
+
 #[test]
 fn a_snapshot_matches_the_image_it_kept() {
     let folder = std::env::temp_dir().join(format!("dukui-test-app-{}", std::process::id()));
@@ -554,8 +561,11 @@ fn a_snapshot_matches_the_image_it_kept() {
     let mut golden = Golden::new(&first, &second);
     app.take(&mut golden, "tally", Variants::DEFAULT | Variants::SIZE_CLASSES, None);
     let message = panic_of(|| golden.finish());
-    let failed: Vec<&str> = message.lines().filter_map(|line| line.split(':').next()).collect();
-    assert_eq!(failed[..4], ["tally", "tally-compact", "tally-regular", "tally-expanded"]);
+    assert_eq!(
+        names_of(&message),
+        ["tally", "tally-compact", "tally-regular", "tally-expanded"],
+        "{message}"
+    );
     for name in ["tally", "tally-compact", "tally-regular", "tally-expanded"] {
         assert!(second.join(format!("{name}.png")).is_file(), "{name} was kept");
     }
@@ -590,16 +600,15 @@ fn variants_taken_together_take_what_each_takes_alone() {
     std::fs::create_dir_all(&images).unwrap();
     for filter in ["grayscale", "red-green", "red-green-weak-red", "blue-yellow"] {
         let name = format!("tally-{filter}.png");
-        std::fs::copy(super::super::pictures::golden_folder().join(&name), images.join(&name))
+        std::fs::copy(super::super::pictures::folder(Kind::Golden).join(&name), images.join(&name))
             .unwrap();
     }
     let mut app = TestApp::showing(Tally::default());
     let mut golden = Golden::new(&images, &kept);
     app.take(&mut golden, "tally", Variants::SIZE_CLASSES | Variants::COLOR_FILTERS, None);
     let message = panic_of(|| golden.finish());
-    let failed: Vec<&str> =
-        message.lines().filter_map(|line| Some(line.split_once(':')?.0)).collect();
-    assert_eq!(failed, ["tally-compact", "tally-regular", "tally-expanded"], "{message}");
+    let failed = ["tally-compact", "tally-regular", "tally-expanded"];
+    assert_eq!(names_of(&message), failed, "{message}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

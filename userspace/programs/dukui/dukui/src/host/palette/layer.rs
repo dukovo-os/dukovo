@@ -143,16 +143,18 @@ pub(super) fn overlay(window: f64, dialog: String, field: Piece, rows: Vec<Piece
 
 /// `app`, then the dock at the window's foot (`host::dock`) and the notice
 /// under both (`host::notices`), in a window whose title bar's `bar` lies
-/// over its top rows, or lies above it. [`put`] adds the title bar's
-/// content (`host::title_bar`) and the layers of the surfaces the window's
-/// widgets show (`host::surfaces`).
+/// over its top rows, or lies above it. The notice is over the app when it
+/// is `on_top`. [`put`] adds the title bar's content (`host::title_bar`)
+/// and the layers of the surfaces the window's widgets show
+/// (`host::surfaces`).
 pub(in crate::host) fn framed(
     app: &Rc<Node>,
     dock: Option<Rc<Node>>,
     notice: Option<Rc<Node>>,
     bar: Option<BarRoom>,
+    on_top: bool,
 ) -> Rc<Node> {
-    let root = Kind::Widget(Rc::new(RootKind { bar }));
+    let root = Kind::Widget(Rc::new(RootKind { bar, on_top }));
     let mut root = Element::<()>::new(root, vec![Element::from_rc(Rc::clone(app))], false).node;
     for (slot, node) in [(DOCK, dock), (NOTICE, notice)] {
         if let Some(node) = node {
@@ -178,6 +180,8 @@ pub(in crate::host) fn put(root: &mut Rc<Node>, slot: usize, node: Rc<Node>) {
 struct RootKind {
     /// The title bar over the window's top rows, if it is shared.
     bar: Option<BarRoom>,
+    /// Whether the notice is over the app, and not at the window's foot.
+    on_top: bool,
 }
 
 impl ElementKind for RootKind {
@@ -213,10 +217,10 @@ impl AnyWidget for RootWidget {
 
     /// The title bar's content stands on the lower edge of a bar that is
     /// shared, or takes its height from the window's top. The notice takes
-    /// its height from the window's foot. The app has the rest, with the
-    /// dock floating over the middle of its own foot, or of the foot of the
-    /// element of it that holds the notes, and each surface's layer the
-    /// whole window.
+    /// its height from the window's foot, or from under the title bar. The
+    /// app has the rest, with the dock floating over the middle of its own
+    /// foot, or of the foot of the element of it that holds the notes, and
+    /// each surface's layer the whole window.
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let own = |cx: &mut LayoutCx<'_>, index: usize, room: Constraints| {
             if index < cx.len() { cx.measure(index, room.loosen()) } else { Size::default() }
@@ -238,8 +242,13 @@ impl AnyWidget for RootWidget {
             size = Size::new(size.width.max(layer.width), size.height.max(layer.height));
         }
         let size = room.grow(size);
-        let foot = size.height - notice.height;
-        cx.place(0, Point::new(0.0, top), Size::new(size.width, foot - top));
+        let rest = Size::new(size.width, size.height - top - notice.height);
+        let (above, notice_top) = if self.kind.on_top {
+            (top + notice.height, top)
+        } else {
+            (top, size.height - notice.height)
+        };
+        cx.place(0, Point::new(0.0, above), rest);
         if cx.len() > TITLE {
             // A strip starts at the window's top; what is in a bar stands
             // on the bar's lower edge.
@@ -247,13 +256,12 @@ impl AnyWidget for RootWidget {
         }
         if cx.len() > DOCK {
             let over = cx.place_within(0, |modifiers| modifiers.holds_notes);
-            let over =
-                over.unwrap_or(Rect::new(Point::new(0.0, top), Size::new(size.width, foot - top)));
+            let over = over.unwrap_or(Rect::new(Point::new(0.0, above), rest));
             let across = (over.center().x - dock.width / 2.0).round();
             cx.place(DOCK, Point::new(across, over.bottom() - dock.height - FOOT), dock);
         }
         if cx.len() > NOTICE {
-            cx.place(NOTICE, Point::new(size.width - notice.width, foot), notice);
+            cx.place(NOTICE, Point::new(size.width - notice.width, notice_top), notice);
         }
         for index in TITLE + 1..cx.len() {
             cx.place(index, Point::new(0.0, 0.0), size);

@@ -168,7 +168,7 @@ pub(super) fn on_plate<C: Commands>(desk: &Desk, entry: &Entry, size: Size) -> E
 }
 
 /// The icon of `entry`'s app, `size` across.
-pub(super) fn icon<C>(desk: &Desk, entry: &Entry, size: f64) -> Element<C> {
+pub(super) fn icon<C: Commands>(desk: &Desk, entry: &Entry, size: f64) -> Element<C> {
     let id = entry.key.launcher();
     let large = size > Side::Bar.points()
         && id.is_some_and(|id| desk.icons().get(id, Side::Large).is_some());

@@ -26,8 +26,8 @@ take each glyph's advance from the face and are not kerned.
 
 The icons are the sprite's drawings as they are; a change to the sprite
 is a new version of the specification, and this script runs again on it.
-The few that the set has beside them are in OWN: their SVGs are kept, and
-the index names them too.
+The few of `OWN` are not in the sprite: their files in the folder are what
+they are drawn in, which this leaves as they are and names in the index.
 It needs Python 3 and fontTools (`pip install fonttools`).
 """
 
@@ -244,13 +244,14 @@ ICONS = [
 
 ]
 
-# The icons that the sprite does not have, whose SVGs are drawn by hand: the
-# icon's name, what it shows and its keywords.
+# The icons that are drawn in their own files: the size each is drawn for,
+# and then as in `ICONS`.
 OWN = [
-    ('details-pane', 'A window with a pane at its bottom', 'details layout'),
-    ('insert-link', 'A page with a curved arrow', 'shortcut link'),
-    ('sidebar-pane', 'A window with a pane on its left side', 'sidebar places layout'),
-    ('starred', 'A yellow star for what the person likes best', 'favorite star best'),
+    (16, 'details-pane', 'A window with a pane at its bottom', 'details layout'),
+    (16, 'developing', "A white wrench on blue, the mark of an app that runs from its developer's folder", 'developer wrench making folder sdk'),
+    (16, 'insert-link', 'A page with a curved arrow', 'shortcut link'),
+    (16, 'sidebar-pane', 'A window with a pane on its left side', 'sidebar places layout'),
+    (48, 'starred', 'A yellow star for what the person likes best', 'favorite star best'),
 ]
 
 # The icons that point, which mirror in a right-to-left window.
@@ -362,13 +363,6 @@ def write_icon(name, view_box, content, gradients, letters, directory):
     return size
 
 
-def size_of(name, directory):
-    """The size in pixels that the SVG of the icon `name` is drawn for."""
-    svg = ElementTree.parse(os.path.join(directory, f"{name}.svg")).getroot()
-    assert svg.get("width") == svg.get("height"), f"{name} is not square"
-    return int(svg.get("width"))
-
-
 def quoted(text):
     assert '"' not in text and "\\" not in text, text
     return f'"{text}"'
@@ -382,12 +376,12 @@ def main():
     symbols = read_symbols(spec)
     gradients = read_gradients(spec)
     assert set(symbols) == {row[0] for row in ICONS}, "the table and the sprite differ"
-    names = [row[1] for row in ICONS] + [row[0] for row in OWN]
+    names = [row[1] for row in ICONS + OWN]
     assert len(set(names)) == len(names), "two icons share a name"
     assert MIRRORS <= set(names), "a mirrored icon has no name"
     directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
     os.makedirs(directory, exist_ok=True)
-    own = {f"{row[0]}.svg" for row in OWN}
+    own = {f"{row[1]}.svg" for row in OWN}
     for old in set(os.listdir(directory)) - own:
         os.remove(os.path.join(directory, old))
     # REUSE-IgnoreStart: the header the index file gets, not this file's.
@@ -399,10 +393,9 @@ def main():
         "# and, where it points, `mirrors`. extract-icons.py writes this file.\n"
     ]
     # REUSE-IgnoreEnd
-    rows = ICONS + [(None, *row) for row in OWN]
-    for sprite, name, shows, keywords in sorted(rows, key=lambda row: row[1]):
-        if sprite is None:
-            size = size_of(name, directory)
+    for sprite, name, shows, keywords in sorted(ICONS + OWN, key=lambda row: row[1]):
+        if isinstance(sprite, int):
+            size = sprite
         else:
             view_box, content = symbols[sprite]
             content = inline_uses(content, symbols)
@@ -415,7 +408,7 @@ def main():
         index.append(entry)
     with open(os.path.join(directory, "index.toml"), "w", encoding="utf-8") as file:
         file.write("".join(index))
-    print(f"{len(rows)} icons in {directory}")
+    print(f"{len(names)} icons in {directory}")
 
 
 if __name__ == "__main__":

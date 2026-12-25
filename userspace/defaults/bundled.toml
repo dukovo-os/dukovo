@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The bundle runtime (bundled(8)). bundled reads this file each time what it
+# says matters, so there is nothing to restart. While it does not read, every
+# setting here counts as the stricter one.
+
+# Whether people may run apps from the folders they build them in, without
+# installing them (`bundle develop`, ADR 1244). `false` refuses it for
+# everyone, on a computer that is not for development. An app that runs then
+# goes on until it ends.
+develop = true

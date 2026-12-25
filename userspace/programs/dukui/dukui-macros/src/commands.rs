@@ -28,6 +28,7 @@ use crate::common::{
 };
 use crate::facts;
 use crate::fluent::{Message, Messages};
+use crate::kept;
 use crate::keys;
 use crate::queries::choices_name;
 use crate::shortcut::{Key, Modifiers, Shortcut, parse_sequence};
@@ -1223,6 +1224,7 @@ impl Group {
         let value_range = self.write_value_range();
         let args = self.write_args();
         let has_args = self.write_has_args();
+        let kept = self.write_kept();
         let keyed = self.write_keyed();
         let same_but_value = self.write_same_but_value();
         quote! {
@@ -1241,6 +1243,7 @@ impl Group {
                 #value_range
                 #args
                 #has_args
+                #kept
                 #keyed
                 #same_but_value
             }
@@ -1439,6 +1442,26 @@ impl Group {
                 !::core::matches!(self, #(#bare)|*)
             }
         }
+    }
+
+    /// `Commands::write_down` and `Commands::read_down`: how a recording
+    /// keeps what the internal commands carry (section 24.4).
+    fn write_kept(&self) -> TokenStream {
+        let internal: Vec<kept::Internal<'_>> = self
+            .commands
+            .iter()
+            .filter(|command| command.attrs.has("internal"))
+            .map(|command| kept::Internal {
+                id: format!("{}.{}", self.prefix, command.name),
+                pattern: self.pattern(command, Field::binding),
+                fields: command
+                    .fields
+                    .iter()
+                    .map(|field| (field.arg.as_str(), field.binding(), &field.ty))
+                    .collect(),
+            })
+            .collect();
+        kept::methods(&internal)
     }
 
     /// `Commands::value_range` for a group with a `range`: the range of

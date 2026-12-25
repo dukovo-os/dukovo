@@ -26,6 +26,7 @@ pub const SURROUNDING_MOST: usize = 4000;
 /// shows and what a password manager offers (`text-input-v3`'s content
 /// purposes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ContentPurpose {
     /// Any text, with every character allowed.
     #[default]
@@ -61,6 +62,7 @@ pub enum ContentPurpose {
 /// How the input method is to treat a field, beside its purpose
 /// (`text-input-v3`'s content hints).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ContentHints {
     /// Suggest completions of the word being typed.
     pub completion: bool,
@@ -87,6 +89,7 @@ pub struct ContentHints {
 /// The focused field as the input method is told of it. The platform
 /// sends it when it changes, and only then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextInputState {
     /// The text around the caret, without the composition: at most
     /// [`SURROUNDING_MOST`] bytes of it ([`around_caret`]), which the
@@ -140,6 +143,7 @@ pub fn around_caret(text: &str, cursor: &Range<usize>) -> (Range<usize>, Range<u
 /// `text-input-v3` gives it: first a deletion, then a commit, then a
 /// composition, in the order the protocol has them applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextInputEvent {
     /// The text under composition, which shows underlined at the caret
     /// and is not part of the field's text until it is committed. It

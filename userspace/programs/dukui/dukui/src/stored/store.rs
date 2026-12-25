@@ -16,13 +16,16 @@
 //! for its `.latest` tasks.
 
 use std::any::TypeId;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
+
 use super::StoredStatus;
-use super::disk::Disk;
+use super::disk::{Disk, Loaded};
 use super::encode::{NoForm, Tree};
 use crate::chain::SavedMark;
 use crate::pool::{self, BlockingKind};
@@ -107,6 +110,9 @@ pub(crate) struct Store {
     hurried: bool,
     /// The failure a test gives every write.
     refuse: Option<FileErrorKind>,
+    /// While a recording is played, what the app's files held as it began.
+    /// Nothing is written until [`Store::was_played`].
+    played: Option<BTreeMap<String, String>>,
 }
 
 fn nanos(time: Duration) -> u64 {
@@ -151,6 +157,7 @@ impl Store {
             quitting: false,
             hurried: false,
             refuse: None,
+            played: None,
         }
     }
 
@@ -161,6 +168,51 @@ impl Store {
     /// The file `name.toml`, before it is read or written.
     pub(crate) fn disk(&self, name: &str) -> Arc<Disk> {
         Arc::new(Disk::new(self.folder.join(format!("{name}.toml"))))
+    }
+
+    /// Has each stored model begin with what `files` says of its file, by
+    /// its name, whatever the file holds: a recording is played, and no
+    /// file is touched until that has ended.
+    pub(crate) fn begin_with(&mut self, files: BTreeMap<String, String>) {
+        self.played = Some(files);
+    }
+
+    /// Reads the file `name.toml`, kept in `disk`, as a `T`, whose tree
+    /// `encode` gives.
+    pub(crate) fn load<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        disk: &Disk,
+        encode: impl FnOnce(&T) -> Tree,
+    ) -> Loaded<T> {
+        match self.played.as_ref().map(|files| files.get(name)) {
+            Some(Some(text)) => disk.load_text(text, encode),
+            Some(None) => Loaded::nothing(),
+            None => disk.load(encode),
+        }
+    }
+
+    /// The recording was played, and the files are the app's from here on,
+    /// as the app that was recorded left them. That one may have been ended
+    /// before it wrote what it had last, so that after the `whole` recording
+    /// every file is written that holds something else. After a part of it,
+    /// a file is written once its model changes, for it may hold what came
+    /// later.
+    pub(crate) fn was_played(&mut self, whole: bool) {
+        self.played = None;
+        for file in &mut self.files {
+            // A test's app has none of them yet.
+            file.changed = !file.disk.take_over() || whole;
+        }
+    }
+
+    /// What the stored model of the file `id` holds now, as the file would
+    /// have it.
+    pub(crate) fn state(&self, id: FileId) -> Option<Tree> {
+        match &self.files[id.0].source {
+            Source::Model(_, copy) => copy()().ok(),
+            Source::Own(_) => None,
+        }
     }
 
     /// Keeps the stored model of the type `model`, which `copy` copies, in
@@ -209,7 +261,8 @@ impl Store {
 
     /// The value of the file `id` may have changed.
     pub(crate) fn changed(&mut self, id: FileId) {
-        self.files[id.0].changed = true;
+        // What is never written is not said to wait for it either.
+        self.files[id.0].changed |= self.played.is_none();
     }
 
     /// The person is told of `notice` once a window shows.
@@ -225,6 +278,11 @@ impl Store {
     /// Starts the writes whose time has come by `now`, or every one still
     /// to be made while the app quits.
     pub(crate) fn turn(&mut self, now: u64) {
+        // Of an app that plays a recording, stands where one ended or goes
+        // on from there apart, the files are another's.
+        if self.played.is_some() {
+            return;
+        }
         let hurried = self.is_hurried();
         for index in 0..self.files.len() {
             let file = &mut self.files[index];
@@ -244,6 +302,9 @@ impl Store {
 
     /// How long from `now` until a write is due.
     pub(crate) fn wake_in(&self, now: u64) -> Option<Duration> {
+        if self.played.is_some() {
+            return None;
+        }
         if self.files.iter().any(|file| file.changed) {
             return Some(Duration::ZERO);
         }
@@ -354,7 +415,7 @@ impl Store {
     /// How many files are still to be written: while the app runs, those
     /// being written, since the rest wait for their time.
     pub(crate) fn left(&self) -> usize {
-        let hurried = self.is_hurried();
+        let hurried = self.is_hurried() && self.played.is_none();
         let left = |file: &&File| file.writing || hurried && file.is_unwritten();
         self.files.iter().filter(left).count()
     }

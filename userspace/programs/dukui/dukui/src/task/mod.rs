@@ -478,6 +478,10 @@ fn unbox<O: 'static>(output: Box<dyn Any + Send>) -> O {
     }
 }
 
+crate::recording::kept::own_record!(Report { fraction, text });
+
+crate::recording::kept::own_variants!(TaskEnd { Replaced, CallerCanceled; Canceled(why) });
+
 #[cfg(test)]
 mod tests {
     use super::{Priority, Report};

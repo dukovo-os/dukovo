@@ -6,6 +6,7 @@
 use dukui::Sorts;
 use dukui::icon;
 use dukui::prelude::*;
+use dukui::serde::{Deserialize, Serialize};
 
 use super::shown;
 
@@ -117,7 +118,8 @@ fn cell_of(n: u32) -> Element<ListsCommand> {
 }
 
 /// The columns the table sorts by.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(crate = "dukui::serde")]
 pub enum Column {
     Name,
     Size,

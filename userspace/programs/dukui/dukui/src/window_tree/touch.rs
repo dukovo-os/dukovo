@@ -57,31 +57,25 @@ impl WindowTree {
         taken.unwrap_or((under, point))
     }
 
-    /// The width and height of the place where a touch is for each control,
-    /// by the number of its node: the whole of its target, or what the
-    /// controls around it leave of that. It is measured along the two lines
-    /// through the control's center. None for a control whose center is out
-    /// of sight, such as one that waits below the end of a scrolled page:
-    /// it is touched where it comes into view.
-    pub(crate) fn rooms_for_a_finger(&self) -> Vec<(u32, Option<Size>)> {
+    /// The width and height of the place where a touch is for each control
+    /// that shows, by the number of its node: the whole of its target, or
+    /// what the controls around it leave of that. It is measured along the
+    /// two lines through the control's center.
+    pub(crate) fn rooms_for_a_finger(&self) -> Vec<(u32, Size)> {
         let mut controls: Vec<(Option<usize>, Option<u32>, Rect)> = Vec::new();
-        let mut out_of_sight = Vec::new();
         self.each_control(&mut |path, place| {
             let layer = self.layer_of(path);
-            let number = self.node(path).and_then(|node| node.access_id);
             if self.hit_within(place.center(), layer).iter().any(|hit| hit == path) {
+                let number = self.node(path).and_then(|node| node.access_id);
                 controls.push((layer, number, place));
-            } else {
-                out_of_sight.extend(number.map(|number| (number, None)));
             }
         });
         let room = |at: usize, (layer, number, place): &(Option<usize>, Option<u32>, Rect)| {
             let others = controls.iter().enumerate();
             let others = others.filter(|(other, (within, ..))| *other != at && within == layer);
-            Some(((*number)?, Some(room_among(*place, others.map(|(_, (.., place))| *place)))))
+            Some(((*number)?, room_among(*place, others.map(|(_, (.., place))| *place))))
         };
-        let shown = controls.iter().enumerate().filter_map(|(at, control)| room(at, control));
-        shown.chain(out_of_sight).collect()
+        controls.iter().enumerate().filter_map(|(at, control)| room(at, control)).collect()
     }
 
     /// Calls `each` with the path and the place in the window of every
@@ -99,7 +93,7 @@ impl WindowTree {
 
     /// The root's child that holds the surface the widget at `path` is on;
     /// none for the window's own content.
-    fn layer_of(&self, path: &[usize]) -> Option<usize> {
+    pub(super) fn layer_of(&self, path: &[usize]) -> Option<usize> {
         let first = self.surfaces_from?;
         path.first().copied().filter(|index| *index >= first)
     }

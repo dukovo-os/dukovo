@@ -28,7 +28,7 @@ use crate::widget::{
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Env;
 use crate::{
-    Attributes, Commands, Component, Cx, Keys, SetsValue, Text, col, row, search_field, text,
+    Attributes, Commands, Component, Cx, Keys, Part, SetsValue, Text, col, row, search_field, text,
 };
 
 /// A deferred element whose child `method` builds from the ask, and
@@ -604,4 +604,33 @@ fn a_node_leaving_a_deferred_view_leaves_from_the_parent_it_was_in() {
         reconcile_keeping(Some(retained), &filled(boxed("list", vec![])), "Mail", None, &mut left);
     let parents: Vec<u64> = left.iter().map(|left| left.parent).collect();
     assert_eq!(parents, [list, list], "each row leaves over the list, not the deferred view");
+}
+
+/// A window that shows its part in a layout for the room it has.
+struct Holding {
+    mail: Part<Mail>,
+}
+
+impl Holding {
+    fn layout(&self, _: &Ask) -> Element<MailCommand> {
+        crate::part!(self.mail).into_element()
+    }
+}
+
+impl Component for Holding {
+    type Command = MailCommand;
+
+    fn view(&self) -> Element<MailCommand> {
+        deferred(Holding::layout, another_class)
+    }
+
+    fn run(&mut self, _: MailCommand, _: &mut Cx<Holding>) {}
+}
+
+/// Its view is not read when a deferred view is built, so it shows nothing,
+/// which nobody is left to wonder about.
+#[test]
+#[should_panic(expected = "stands in what a deferred view of")]
+fn a_part_in_what_a_deferred_view_built_is_a_bug() {
+    TestApp::showing(Holding { mail: Part::new(Mail::default()) }).settle();
 }

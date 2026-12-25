@@ -1,0 +1,14 @@
+format = 1
+prefix = "recorded-ledger"
+owner = "model"
+
+[internal.add]
+args = [{ name = "what", type = "string" }]
+
+[internal.remove]
+args = [{ name = "value", type = "u64" }]
+value = "value"
+
+[internal.put]
+args = [{ name = "value", type = "native" }]
+value = "value"

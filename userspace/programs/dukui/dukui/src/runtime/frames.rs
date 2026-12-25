@@ -73,6 +73,8 @@ impl Runtime {
             .frames
             .iter()
             .filter(|found| self.window_of(found.owner) == Some(window) && !self.is_hidden(window));
+        // An app that shows its past draws the frame it stands at.
+        let moving = moving.filter(|found| !self.is_still_app_s(found.owner));
         let still = system::accessibility().reduce_motion();
         let mut pace = FramePace::None;
         for found in moving {

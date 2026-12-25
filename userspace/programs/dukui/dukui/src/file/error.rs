@@ -82,3 +82,16 @@ impl Reason for FileError {
         })
     }
 }
+
+crate::recording::kept::own_record!(FileError { kind, code });
+
+crate::recording::kept::own_variants!(FileErrorKind {
+    NotFound,
+    Denied,
+    Exists,
+    Full,
+    Gone,
+    TooLarge,
+    Damaged,
+    Other
+});

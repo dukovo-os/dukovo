@@ -17,6 +17,7 @@ use crate::context;
 use crate::cx::{CxCore, ModelCx};
 use crate::ids::ModelId;
 use crate::query::Offering;
+use crate::recording::kept::Unfit;
 use crate::subscription::{ErasedSubscription, Subscriptions};
 use crate::{CommandState, ModelCommands, Text, TrimLevel};
 
@@ -236,6 +237,8 @@ pub(crate) trait AnyModel: 'static {
         id: &str,
         arguments: &dukui_actions_protocol::Arguments,
     ) -> Option<Result<Box<dyn AnyCommand>, String>>;
+    /// The command `id` of its group of what a recording kept of it.
+    fn read_down(&self, id: &str, kept: &serde_json::Value) -> Result<Box<dyn AnyCommand>, Unfit>;
     /// `command` as one of its group, if the group has it.
     #[cfg(any(test, feature = "unstable-dynamic"))]
     fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read>;
@@ -337,6 +340,11 @@ impl<T: Model> AnyModel for ModelCell<T> {
         arguments: &dukui_actions_protocol::Arguments,
     ) -> Option<Result<Box<dyn AnyCommand>, String>> {
         crate::command::read_called::<T::Command>(id, arguments)
+    }
+
+    fn read_down(&self, id: &str, kept: &serde_json::Value) -> Result<Box<dyn AnyCommand>, Unfit> {
+        <T::Command as crate::Commands>::read_down(id, kept)
+            .map(|command| Box::new(command) as Box<dyn AnyCommand>)
     }
 
     #[cfg(any(test, feature = "unstable-dynamic"))]

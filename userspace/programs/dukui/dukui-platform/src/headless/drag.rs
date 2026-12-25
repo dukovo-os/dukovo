@@ -12,8 +12,7 @@
 //! Escape, or the window it started from closing, cancels it
 //! ([`Headless::cancel_drag`]).
 
-use std::io;
-use std::os::fd::OwnedFd;
+use std::io::{self, PipeReader};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Headless, refused};
@@ -93,7 +92,7 @@ impl Brought {
 }
 
 impl Dropped for Brought {
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
         let done = *self.done();
         let bytes = self.offer.bytes(mime).filter(|_| done.dropped && done.finished.is_none());
         let bytes = bytes.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
@@ -276,8 +275,7 @@ impl Headless {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-    use std::os::fd::OwnedFd;
+    use std::io::{PipeReader, Read};
 
     use super::super::Headless;
     use crate::{
@@ -395,9 +393,9 @@ mod tests {
         Offer { contents: vec![content], sensitive: false }
     }
 
-    fn read(pipe: OwnedFd) -> Vec<u8> {
+    fn read(mut pipe: PipeReader) -> Vec<u8> {
         let mut bytes = Vec::new();
-        std::fs::File::from(pipe).read_to_end(&mut bytes).unwrap();
+        pipe.read_to_end(&mut bytes).unwrap();
         bytes
     }
 

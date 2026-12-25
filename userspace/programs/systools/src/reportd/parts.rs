@@ -163,6 +163,7 @@ mod tests {
                 signature: "aaaa".into(),
                 seen: 1,
                 reported: None,
+                frames: Vec::new(),
             },
             signature: "crash-test SIGSEGV".into(),
             lines: vec!["crash-test stopped: SIGSEGV".into()],

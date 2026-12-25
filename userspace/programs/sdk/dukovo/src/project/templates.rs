@@ -84,6 +84,7 @@ pub const SAMPLES: &[Sample] = &[
             "i18n/en-US/main.ftl",
             "src/face.rs",
             "src/main.rs",
+            "src/previews.rs",
             "src/tests.rs",
         ]
     ),
@@ -110,6 +111,7 @@ pub const SAMPLES: &[Sample] = &[
             "commands/notes.toml",
             "i18n/en-US/main.ftl",
             "src/main.rs",
+            "src/previews.rs",
             "src/store.rs",
             "src/tests.rs",
         ]
@@ -124,6 +126,7 @@ pub const SAMPLES: &[Sample] = &[
             "commands/pictures.toml",
             "i18n/en-US/main.ftl",
             "src/main.rs",
+            "src/previews.rs",
             "src/tests.rs",
         ]
     ),
@@ -140,6 +143,7 @@ pub const SAMPLES: &[Sample] = &[
             "i18n/en-US/main.ftl",
             "src/main.rs",
             "src/prefs.rs",
+            "src/previews.rs",
             "src/tests.rs",
         ]
     ),
@@ -155,6 +159,7 @@ pub const SAMPLES: &[Sample] = &[
             "i18n/en-US/main.ftl",
             "src/main.rs",
             "src/model.rs",
+            "src/previews.rs",
             "src/tests.rs",
         ]
     ),
@@ -476,7 +481,7 @@ mod tests {
                 !path.split('/').any(|part| part == "target" || part == ".tests")
                     && !path.ends_with("Cargo.lock")
                     && !path.ends_with('/')
-                    && path != ".gitattributes"
+                    && ![".gitattributes", "rustfmt.toml"].contains(&path.as_str())
             })
             .collect();
         let mut listed: Vec<String> = SAMPLES

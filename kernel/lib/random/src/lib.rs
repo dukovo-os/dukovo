@@ -22,6 +22,10 @@
 //! from the kernel's generator and keyed again whenever that one is
 //! seeded, so that CPUs asking at once never wait for each other.
 //!
+//! A virtual machine that is taken up from a snapshot has the keys it had
+//! then, and so has every other machine taken up from it. [`watch`] keeps
+//! them apart (ADR 1253).
+//!
 //! The lock around the generator does not mask interrupts, so interrupt
 //! handlers must not use it (`docs/design/random.md`).
 
@@ -32,21 +36,15 @@ mod blake2s;
 mod chacha;
 mod generator;
 pub mod health;
-
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
-
-use radix_sync::SpinLock;
+mod shared;
 
 pub use blake2s::{Blake2s, hash};
 pub use generator::{BATCH, Batch, CHUNK, Generator};
+use shared::Shared;
+pub use shared::Watch;
 
 /// The kernel's generator.
-static GENERATOR: SpinLock<Generator> = SpinLock::new(Generator::new());
-/// The sources the last seed rested on, as [`Sources`] bits.
-static SOURCES: AtomicU8 = AtomicU8::new(0);
-/// How many times the kernel's generator has been seeded: a [`Local`]
-/// generator takes a new key when this moves.
-static GENERATION: AtomicU32 = AtomicU32::new(0);
+static KERNEL: Shared = Shared::new();
 
 /// A kind of entropy source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +57,13 @@ pub enum Source {
     /// Variation in how long the same work takes, read from a cycle
     /// counter.
     Jitter = 4,
+    /// The host's number for one run of a virtual machine ([`Watch`]). It
+    /// tells machines apart and is no secret.
+    Generation = 8,
+    /// The clock when a machine was taken up.
+    Clock = 16,
+    /// Bytes a program wrote to `/devices/random` or `/devices/urandom`.
+    Program = 32,
 }
 
 /// A set of [`Source`]s.
@@ -133,36 +138,42 @@ impl Pool {
 /// Seeds the kernel's generator with `pool`, mixing it into the current
 /// key, and returns the sources that passed their health tests.
 pub fn seed(pool: Pool) -> Sources {
-    let (mut seed, sources) = pool.finish();
-    let mut generator = GENERATOR.lock();
-    generator.reseed(&seed);
-    // Under the lock, so a `Local` that sees the new generation takes its
-    // key from the new seed.
-    GENERATION.fetch_add(1, Ordering::Release);
-    drop(generator);
-    wipe(&mut seed);
-    SOURCES.store(sources.0, Ordering::Relaxed);
-    sources
+    KERNEL.seed(pool)
+}
+
+/// Mixes `bytes` that a program gave into the kernel's generator, and by
+/// that into every CPU's. They cannot make its numbers any easier to
+/// guess, and count as no source.
+pub fn mix(bytes: &[u8]) {
+    KERNEL.mix(bytes);
+}
+
+/// Seeds the kernel's generator, and by that every CPU's, whenever the
+/// machine has been taken up from a snapshot: the number `watch` reads is
+/// compared with the last one before any numbers are made. False if one
+/// is watched already.
+pub fn watch(watch: Watch) -> bool {
+    KERNEL.watch(watch)
 }
 
 /// Whether the kernel's generator has been seeded.
 pub fn is_seeded() -> bool {
-    GENERATOR.lock().is_seeded()
+    KERNEL.is_seeded()
 }
 
 /// The sources the last seed rested on.
 pub fn sources() -> Sources {
-    Sources(SOURCES.load(Ordering::Relaxed))
+    KERNEL.sources()
 }
 
 /// Fills `out` with random bytes from the kernel's generator.
 pub fn fill(out: &mut [u8]) {
-    GENERATOR.lock().fill(out);
+    KERNEL.fill(out);
 }
 
 /// 64 random bits from the kernel's generator.
 pub fn u64() -> u64 {
-    GENERATOR.lock().next_u64()
+    KERNEL.u64()
 }
 
 /// A generator for one CPU, for the requests of programs: its key comes
@@ -172,8 +183,8 @@ pub fn u64() -> u64 {
 /// secret the same way; it makes its key stream a [`Batch`] at a time.
 pub struct Local {
     batch: Batch,
-    /// The [`GENERATION`] its key came from.
-    generation: Option<u32>,
+    /// The seeding of the kernel's generator that its key came from.
+    generation: Option<u64>,
 }
 
 impl Local {
@@ -184,13 +195,18 @@ impl Local {
 
     /// Fills `out` with random bytes.
     pub fn fill(&mut self, out: &mut [u8]) {
-        self.follow_reseeds();
+        self.fill_from(&KERNEL, out);
+    }
+
+    /// [`Local::fill`], with keys from `shared`.
+    fn fill_from(&mut self, shared: &Shared, out: &mut [u8]) {
+        self.follow_reseeds(shared);
         self.batch.fill(out);
     }
 
     /// `N` random words, of at most [`BATCH`] bytes together.
     pub fn words<const N: usize>(&mut self) -> [u64; N] {
-        self.follow_reseeds();
+        self.follow_reseeds(&KERNEL);
         self.batch.words()
     }
 
@@ -200,13 +216,15 @@ impl Local {
         word
     }
 
-    /// Takes a new key if the kernel's generator has been seeded since the
-    /// last one; the batch then throws away what the old key made.
-    fn follow_reseeds(&mut self) {
-        let generation = GENERATION.load(Ordering::Acquire);
+    /// Takes a new key if `shared` has been seeded since the last one, or
+    /// has to be seeded first; the batch then throws away what the old key
+    /// made.
+    fn follow_reseeds(&mut self, shared: &Shared) {
+        shared.notice();
+        let generation = shared.generation();
         if self.generation != Some(generation) {
             let mut key = [0u8; 32];
-            GENERATOR.lock().fill(&mut key);
+            shared.fill(&mut key);
             self.batch.reseed(&key);
             wipe(&mut key);
             self.generation = Some(generation);

@@ -7,7 +7,9 @@
 //! An image is the window's last frame, drawn again on the scalar path on
 //! one thread and on two, so it is the same on every machine and with
 //! any number of workers, and compared byte for byte with the PNG file in
-//! the app's `tests/golden/`. `DUKUI_BLESS=1` writes the files instead.
+//! the app's `tests/golden/`. One that differs is left in `target/dukovo/`
+//! (`left.rs`), from where `dukovo test --accept` takes it.
+//! `DUKUI_BLESS=1` writes the files instead.
 //! A variant is taken by setting the look a person would set, letting the
 //! window settle, and setting the test's own look back afterward. The
 //! popups open over the window are drawn over it where the window server
@@ -19,11 +21,12 @@ use std::sync::Arc;
 
 use dukui_render::geometry::Rect;
 use dukui_render::golden::{self, Golden, Picture};
+use dukui_render::kept;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{Renderer, TileWorkers};
 use screen_colors::filter::{Filter, Kind};
 
-use super::{Direction, Found, TestApp};
+use super::{Direction, Found, TestApp, left};
 use crate::style::Scheme;
 
 /// The thread counts each image is drawn with beside one thread, which
@@ -71,6 +74,9 @@ impl Variants {
     /// The three schemes crossed with 100 and 200 percent text and both
     /// directions: twelve images.
     pub const ALL: Variants = Variants(0x0fff);
+    /// Dark, light and high contrast, at 100 percent text, left to right:
+    /// three images.
+    pub const SCHEMES: Variants = Variants(0x0111);
     /// The window at a compact, a regular and an expanded width, in the
     /// default look.
     pub const SIZE_CLASSES: Variants = Variants(0x7000);
@@ -192,17 +198,17 @@ impl Variant {
     }
 }
 
-/// The folder of the app's golden images: `tests/golden/` beside the
-/// `Cargo.toml` of the crate whose test runs, as Cargo names it.
-pub(super) fn golden_folder() -> PathBuf {
-    let crate_folder =
-        std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(PathBuf::new, PathBuf::from);
-    crate_folder.join("tests/golden")
+/// The folder of the app's golden images of `kind`: `tests/golden/` or
+/// `tests/pictures/` beside the `Cargo.toml` of the crate whose test runs, as
+/// Cargo names it.
+pub(super) fn folder(kind: kept::Kind) -> PathBuf {
+    let project = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(PathBuf::new, PathBuf::from);
+    project.join("tests").join(kind.name())
 }
 
-/// Where an image that does not match is kept for review.
-fn kept_folder() -> PathBuf {
-    std::env::temp_dir().join("dukui-golden")
+/// The app's golden images of `kind`, to compare with.
+pub(super) fn golden(kind: kept::Kind) -> Golden {
+    Golden::of_app(folder(kind), left::folder(kind))
 }
 
 impl TestApp {
@@ -227,7 +233,7 @@ impl TestApp {
     ///
     /// As [`TestApp::snapshot`], once for every variant that differs.
     pub fn snapshot_in(&mut self, name: &str, variants: Variants) {
-        let mut golden = Golden::new(golden_folder(), kept_folder());
+        let mut golden = golden(kept::Kind::Golden);
         self.take(&mut golden, name, variants, None);
         golden.finish();
     }
@@ -278,7 +284,7 @@ impl TestApp {
     }
 
     /// The window's last frame, and its size in logical pixels.
-    pub(super) fn scene(&mut self) -> (Arc<Scene>, (f64, f64)) {
+    pub(crate) fn scene(&mut self) -> (Arc<Scene>, (f64, f64)) {
         self.show();
         let engine = self.engine_mut();
         let scene = engine.host.shown().scene().cloned().expect("the window has drawn a frame");
@@ -388,7 +394,7 @@ impl Found<'_> {
     /// As [`TestApp::snapshot`], and when the element has no place on
     /// screen.
     pub fn snapshot(&mut self, name: &str) {
-        let mut golden = Golden::new(golden_folder(), kept_folder());
+        let mut golden = golden(kept::Kind::Golden);
         let id = self.id();
         self.app().take(&mut golden, name, Variants::DEFAULT, Some(id));
         golden.finish();
@@ -421,6 +427,12 @@ mod tests {
     }
 
     #[test]
+    fn the_schemes_are_the_usual_look_in_each() {
+        let names = names(Variants::SCHEMES);
+        assert_eq!(names, ["row", "row-light-100-ltr", "row-high-contrast-100-ltr"]);
+    }
+
+    #[test]
     fn size_classes_take_the_default_look_at_three_widths() {
         assert_eq!(names(Variants::SIZE_CLASSES), ["row-compact", "row-regular", "row-expanded"]);
         let widths: Vec<_> = Variants::SIZE_CLASSES.each().map(Variant::width).collect();
@@ -450,6 +462,12 @@ mod tests {
             Variants::ALL.union(Variants::SIZE_CLASSES).union(Variants::COLOR_FILTERS).count(),
             u32::from(VARIANTS)
         );
+    }
+
+    #[test]
+    fn whoever_shows_a_kept_picture_knows_the_name_of_each_variant() {
+        let every = Variants::ALL | Variants::SIZE_CLASSES | Variants::COLOR_FILTERS;
+        assert_eq!(names(every)[1..], kept::VARIANTS.map(|variant| format!("row-{variant}")));
     }
 
     #[test]

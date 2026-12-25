@@ -237,6 +237,7 @@ fn the_nightly_comes_with_the_libraries_through_rustup() {
     // Once the SDK's toolchain is made of it, rustup is not asked at all.
     let kit = app_build::kit::Kit::open(&scene.sdk("1.0/rust")).unwrap();
     put(&scene.dir.join("nightly/bin/rustc"), b"rustc");
+    put(&scene.dir.join("nightly/bin").join(app_build::toolchain::cargo_name()), b"cargo");
     put(&outside.program, b"dukovo");
     let made = scene.dir.join("home/toolchains/dukovo-1.0");
     std::fs::create_dir_all(made.parent().unwrap()).unwrap();
@@ -256,6 +257,7 @@ fn several_at_once_make_one_toolchain_and_tell_rustup_once() {
         put(&scene.sdk("1.0/rust").join(name), data);
     }
     put(&scene.dir.join("nightly/bin/rustc"), b"rustc");
+    put(&scene.dir.join("nightly/bin").join(app_build::toolchain::cargo_name()), b"cargo");
     put(&scene.dir.join("bin/dukovo"), b"dukovo");
     let rustup = scene.rustup(&format!("{NIGHTLY}-x\n"));
     let kit = app_build::kit::Kit::open(&scene.sdk("1.0/rust")).unwrap();

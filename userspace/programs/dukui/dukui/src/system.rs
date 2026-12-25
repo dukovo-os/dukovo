@@ -321,6 +321,19 @@ pub(crate) fn report(feature: Feature, value: bool) {
     REPORTED.write().unwrap_or_else(PoisonError::into_inner).set(feature, value);
 }
 
+/// Has the person's accessibility settings be `settings`, as a recording
+/// that is played had them.
+pub(crate) fn hold_accessibility(settings: Accessibility) {
+    ACCESSIBILITY.with(|held| held.set(settings));
+}
+
+crate::recording::kept::own_record!(Accessibility {
+    reduce_motion,
+    reduce_transparency,
+    text_size,
+    more_time
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

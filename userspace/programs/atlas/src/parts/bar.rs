@@ -42,15 +42,18 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
     let side = side.map(|side| {
         let icon = if side == Does::Details { "details-pane" } else { "preview-pane" };
         let line = Line { icon: Some(icon), ..around.line(side) };
-        entry(&Part::Line(line), &about).icon_only()
+        entry(&Part::Line(line), &about).icon_only().keep_visible()
     });
     let rule = (!pictures.is_empty()).then(separator);
     // Little can be done in a folder as it was, and its band says what.
-    let help = pane.was().is_none().then(|| help(&around).icon("help-browser").icon_only());
+    let help = pane
+        .was()
+        .is_none()
+        .then(|| help(&around).icon("help-browser").icon_only().keep_visible());
     command_bar![places, lines, rule, pictures]
-        .at_end(views(&around).icon("view-list-details").icon_only())
-        .at_end(side)
-        .at_end(help)
+        .end(views(&around).icon("view-list-details").icon_only().keep_visible())
+        .end(side)
+        .end(help)
         .into_element()
 }
 

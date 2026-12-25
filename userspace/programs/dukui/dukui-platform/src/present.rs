@@ -27,9 +27,8 @@
 //! date from ([`Canvas::last`]).
 
 use std::ops::Range;
-use std::os::fd::BorrowedFd;
 
-use crate::{Event, Interest, PlatformError, Rect, WindowId};
+use crate::{Event, Interest, PlatformError, Rect, Wait, Waker, WindowId};
 
 /// The bytes of a pixel: premultiplied BGRA in native-endian words
 /// (Wayland's ARGB8888).
@@ -139,10 +138,15 @@ pub struct Held {
 /// The render thread's side of a platform (see the module's text).
 ///
 /// The render thread calls it in a cycle as the UI thread calls the
-/// platform: [`Presenter::prepare`], a wait on [`Presenter::fd`] with
+/// platform: [`Presenter::prepare`], a wait on [`Presenter::wait`] with
 /// what else the thread waits for, [`Presenter::ready`], then
 /// [`Presenter::events`].
 pub trait Presenter: Send {
+    /// Gives the presenter what wakes the loop that waits for it, before
+    /// its first wait: one whose [`Presenter::wait`] is [`Wait::Waker`] says
+    /// with it that it has events.
+    fn wake_with(&mut self, _waker: Waker) {}
+
     /// Gets ready for the render thread to wait: handles what was read
     /// already, sends what waits to be sent, and says what to wait for.
     ///
@@ -151,9 +155,8 @@ pub trait Presenter: Send {
     /// When the window server is gone.
     fn prepare(&mut self) -> Result<Interest, PlatformError>;
 
-    /// The descriptor the render thread waits on, if the presenter has
-    /// one.
-    fn fd(&self) -> Option<BorrowedFd<'_>>;
+    /// What the render thread waits on for the presenter.
+    fn wait(&self) -> Wait<'_>;
 
     /// The wait ended: its descriptor can be read if `readable`, and
     /// written if `writable`. Reads what came, and handles it.

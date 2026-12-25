@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! docd(8) on a developer's computer with macOS or Windows (ADR 1246): it is
+//! never there, so an app does without, as in the installer.
+
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+use file_work::apps::{Answer, Ask};
+
+use super::NotDone;
+
+/// The most files beside a question.
+pub(super) const BESIDE_MAX: usize = 0;
+
+/// The user this program runs as, whose docd would be asked.
+pub(super) fn euid() -> Option<u32> {
+    None
+}
+
+/// A question to docd, which nobody can ask.
+pub(super) enum Asking {}
+
+impl Asking {
+    pub(super) fn begin(_: &Path, _: Ask, _: &[&File]) -> io::Result<Asking> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(super) fn closer(&self) -> io::Result<Closer> {
+        Ok(Closer)
+    }
+
+    pub(super) fn answer(&mut self) -> Result<(Answer, Vec<File>), NotDone> {
+        match *self {}
+    }
+}
+
+/// Closes the chooser of a question.
+#[derive(Debug)]
+pub(crate) struct Closer;

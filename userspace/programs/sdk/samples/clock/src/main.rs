@@ -5,6 +5,8 @@
 
 mod face;
 #[cfg(test)]
+mod previews;
+#[cfg(test)]
 mod tests;
 
 use dukui::format::DurationStyle;
@@ -51,7 +53,12 @@ struct Clock {
 
 impl Default for Clock {
     fn default() -> Clock {
-        Clock { timer: Timer::Stopped { left: Duration::ZERO }, rang: false }
+        Clock {
+            timer: Timer::Stopped {
+                left: Duration::ZERO,
+            },
+            rang: false,
+        }
     }
 }
 
@@ -81,7 +88,10 @@ impl Component for Clock {
         let now = system::now();
         let time = now.time();
         let left = whole_seconds(self.left(now));
-        let face = Face { time, minutes_left: left.as_secs().div_ceil(60) };
+        let face = Face {
+            time,
+            minutes_left: left.as_secs().div_ceil(60),
+        };
         col![
             canvas(move |painter, canvas| face::draw(face, painter, canvas))
                 .redraw_when(&face)
@@ -90,8 +100,13 @@ impl Component for Clock {
                 .width(Length::Fixed(240.0))
                 .center(),
             text(format::time(time)).heading().center(),
-            text(t!("clock-timer", left = format::duration(left, DurationStyle::Clock))).center(),
-            self.rang.then(|| info_bar(InfoKind::Success, t!("clock-time-up"))),
+            text(t!(
+                "clock-timer",
+                left = format::duration(left, DurationStyle::Clock)
+            ))
+            .center(),
+            self.rang
+                .then(|| info_bar(InfoKind::Success, t!("clock-time-up"))),
             row![
                 button(ClockCommand::AddMinute),
                 button(ClockCommand::Start),
@@ -109,24 +124,36 @@ impl Component for Clock {
             ClockCommand::AddMinute => {
                 let left = (self.left(now) + STEP).min(MOST);
                 self.timer = if self.running() {
-                    Timer::Running { ends: now.plus(left) }
+                    Timer::Running {
+                        ends: now.plus(left),
+                    }
                 } else {
                     Timer::Stopped { left }
                 };
                 self.rang = false;
             }
             ClockCommand::Start => {
-                self.timer = Timer::Running { ends: now.plus(self.left(now)) };
+                self.timer = Timer::Running {
+                    ends: now.plus(self.left(now)),
+                };
                 self.rang = false;
             }
-            ClockCommand::Pause => self.timer = Timer::Stopped { left: self.left(now) },
+            ClockCommand::Pause => {
+                self.timer = Timer::Stopped {
+                    left: self.left(now),
+                }
+            }
             ClockCommand::Reset => {
-                self.timer = Timer::Stopped { left: Duration::ZERO };
+                self.timer = Timer::Stopped {
+                    left: Duration::ZERO,
+                };
                 self.rang = false;
             }
             ClockCommand::Tick(now) => {
                 if self.running() && self.left(now).is_zero() {
-                    self.timer = Timer::Stopped { left: Duration::ZERO };
+                    self.timer = Timer::Stopped {
+                        left: Duration::ZERO,
+                    };
                     self.rang = true;
                     cx.announce(t!("clock-time-up"));
                 }
@@ -159,5 +186,9 @@ impl Component for Clock {
 }
 
 fn main() -> dukui::Result {
-    App::new("org.example.clock").window(Clock::default).single_window().launch()
+    App::new("org.example.clock")
+        // One clock is enough: New Window opens no other.
+        .window(Clock::default)
+        .single_window()
+        .launch()
 }

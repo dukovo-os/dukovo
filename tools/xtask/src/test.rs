@@ -686,9 +686,18 @@ const DUKUI_GALLERY_FILES: u8 = 73;
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
 
+/// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
+/// ([`cases::atlas_apps::make_disk`]).
+const ATLAS_APPS_FILES: u8 = 81;
+
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
 const DESKTOP_RESTART_FILES: u8 = 75;
+
+/// [`Disk::fat`] for the window server, the driver and two versions of the
+/// counter, with the script of the `sdk-watch` test
+/// ([`cases::sdk_watch::make_disk`]).
+const SDK_WATCH_FILES: u8 = 80;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the scripts of the
 /// `desktop-yours` test ([`cases::desktop_yours::make_disk`]).
@@ -2296,8 +2305,15 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_TEXT_FILES
                 | DUKUI_TIME_FILES
                 | DUKUI_WIDGETS_FILES
+                | SDK_WATCH_FILES
         )
     })
+}
+
+/// Whether `case` starts the SDK's test machine, which [`build_for`] makes
+/// before any test runs: its image, and the host's `dukovo`.
+fn needs_test_machine(case: &Case) -> bool {
+    case.name == cases::sdk_machine::CASE.name
 }
 
 /// What a run makes once, for the first of its tests that needs it.
@@ -2310,11 +2326,12 @@ struct Preparation {
 
 /// The preparations test/times.txt leaves out of the lines of the tests
 /// that need them, as only the first test of a run waits for one.
-const PREPARATIONS: [Preparation; 2] = [
+const PREPARATIONS: [Preparation; 3] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
     Preparation { needed: needs_dukui_programs, seconds: 240 },
+    Preparation { needed: needs_test_machine, seconds: 240 },
 ];
 
 /// How long `cases` take on CI by test/times.txt, with what they need made
@@ -4218,8 +4235,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     Ok(())
 }
 
-/// Builds the kernel and the programs for `cases`, and packs the catalog's
-/// bundles if one of them installs them.
+/// Builds the kernel and the programs for `cases`, packs the catalog's
+/// bundles if one of them installs them, and makes the SDK's test machine
+/// if one starts it.
 fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Result<Built> {
     // Before anything is signed or built: the fixtures of the cases that
     // update from an old release trust keys that these builds must use.
@@ -4230,6 +4248,9 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
     let bytes = std::fs::metadata(archive).context(|| format!("reading {}", archive.display()))?;
     check_memory_beside_archive(bytes.len())?;
     pack_for(ctx, cases)?;
+    if cases.iter().any(|case| needs_test_machine(case)) {
+        cases::sdk_machine::make(ctx, profile)?;
+    }
     Ok(built)
 }
 
@@ -4359,8 +4380,9 @@ fn unit_tests(ctx: &Ctx) -> Result<()> {
     }
 
     step("Running unit tests for the programs on Rust's standard library on the host");
-    let mut cmd = userspace::host_cargo(ctx, "test")?;
-    process::run(ctx, &mut cmd)?;
+    for mut cmd in userspace::host_cargo(ctx, "test")? {
+        process::run(ctx, &mut cmd)?;
+    }
     for (package, feature) in userspace::TEST_FEATURES {
         step(&format!("Running {package}'s unit tests with the features {feature}"));
         let mut cmd = userspace::host_cargo_of(ctx, "test", &[package])?;
@@ -4503,6 +4525,7 @@ pub fn build_test_image(
         ctx,
         &ImageSpec {
             kind: name,
+            version: VERSION,
             kernel: &built.kernel,
             timeout: if kind == TestImage::LiveMenu { STICK_MENU_SECONDS } else { 0 },
             cmdline: &cmdline_slot(),
@@ -4540,6 +4563,7 @@ fn build_installed_test_image(
         ctx,
         &ImageSpec {
             kind: "dukovo-test-installed",
+            version: VERSION,
             kernel: &built.kernel,
             timeout: 0,
             cmdline: &cmdline_slot(),
@@ -6438,8 +6462,18 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == ATLAS_APPS_FILES {
+            cases::atlas_apps::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == SDK_WATCH_FILES {
+            cases::sdk_watch::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

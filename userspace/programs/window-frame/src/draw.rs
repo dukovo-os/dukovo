@@ -17,7 +17,9 @@
 //!
 //! An elevated window's frame is the same shapes in the colours that
 //! mark it ([`crate::theme::Elevated`]), with a shield in the icon's
-//! place and the word that says what it is before the title.
+//! place and the word that says what it is before the title. That of an
+//! app in the making has the wrench there, and a word behind its title
+//! that is not cut ([`crate::developed`]).
 //!
 //! A frame of glass (ADR 0879) is drawn another way, in a theme read
 //! for Glass: from the back, its shadow and the light and the lines
@@ -32,9 +34,12 @@
 //! in, and out again, over [`FADE_NS`]. [`Lit`] is how far each button
 //! has come, and windowd steps it with the screen's frames.
 
+use std::borrow::Cow;
+
 use crate::app_icon::AppIcon;
 use crate::backdrop::Beneath;
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
+use crate::developed::{badge, fitted_title};
 use crate::layout::{Bar, Button, Layout, Shape};
 use crate::letters::{Face, Letters, fitted, middle, words};
 use crate::menu::RED;
@@ -104,6 +109,9 @@ pub struct Look<'a> {
     pub icon: Option<&'a AppIcon>,
     /// Whether the window is an elevated program's.
     pub elevated: bool,
+    /// Whether the window is of an app that runs from its developer's
+    /// folder.
+    pub developed: bool,
     /// Whether the window has changes not saved: its close button has a
     /// dot in the place of its cross until the pointer is on it.
     pub edited: bool,
@@ -585,25 +593,35 @@ fn sign_mark(theme: &Theme, letters: &dyn Letters, who: Who<'_>, bar: Rect) -> R
     Rect::new(x, bar.y + (bar.h - height) / 2, width, height)
 }
 
+/// The title of `look` as it fits in `room` columns.
+fn title_in<'a>(
+    theme: &Theme,
+    letters: &dyn Letters,
+    look: &Look<'a>,
+    room: i32,
+) -> Option<Cow<'a, str>> {
+    let fitted = if look.developed { fitted_title } else { fitted };
+    fitted(letters, theme.text.title_face(), room, look.title)
+}
+
 /// Where the mark goes on a bar of windowd's own whose title has the room
-/// `room`, and how many columns the title takes before it: the mark follows
-/// the title, so that the two are read together.
-fn following_title(
+/// `room`, and the title as it shows before it: the mark follows the title,
+/// so that the two are read together.
+fn following_title<'a>(
     theme: &Theme,
     letters: &dyn Letters,
     layout: &Layout,
-    title: &str,
+    look: &Look<'a>,
     who: Who<'_>,
     room: Rect,
-) -> (Rect, i32) {
+) -> (Rect, Option<Cow<'a, str>>) {
     let mark = named_mark(theme, letters, who, room)
         .or_else(|| named_mark(theme, letters, who, layout.title))
         .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title));
-    let face = theme.text.title_face();
-    let most = room.w - mark.w - theme.title_gap;
-    let title = fitted(letters, face, most, title);
-    let title = title.map_or(0, |title| letters.width(face, &title));
-    let from = room.x + if title > 0 { title + theme.title_gap } else { 0 };
+    let title = title_in(theme, letters, look, room.w - mark.w - theme.title_gap);
+    let width = |title: &Cow<'_, str>| letters.width(theme.text.title_face(), title);
+    let taken = title.as_ref().map_or(0, width);
+    let from = room.x + if taken > 0 { taken + theme.title_gap } else { 0 };
     let x = from.min(layout.title.right() - mark.w).max(0);
     (Rect { x, ..mark }, title)
 }
@@ -670,17 +688,19 @@ pub fn mark_at(
         Bar::Full => {
             let room =
                 if look.elevated { after_word(theme, letters, layout.title) } else { layout.title };
-            following_title(theme, letters, layout, look.title, who, room).0
+            following_title(theme, letters, layout, look, who, room).0
         }
     })
 }
 
-/// Writes the title in `room`, a part of the title bar.
+/// Writes `title` in `room`, a part of the title bar of a window that looks
+/// as `look` says.
 fn write_title(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
     letters: &dyn Letters,
     room: Rect,
+    title: &str,
     look: &Look<'_>,
 ) {
     let tone = theme.tone(look.active, look.elevated);
@@ -692,9 +712,9 @@ fn write_title(
     let spread = theme.pane.map_or(0, |pane| pane.title_halo);
     let under = (shadow.cover > 0 && spread == 0).then_some((theme.hairline, shadow));
     if shadow.cover > 0 && spread > 0 {
-        title_shadow(canvas, letters, at, room.w, face, look.title, shadow, spread);
+        title_shadow(canvas, letters, at, room.w, face, title, shadow, spread);
     }
-    words(canvas, letters, at, room.w, face, look.title, tone.title, under);
+    words(canvas, letters, at, room.w, face, title, tone.title, under);
 }
 
 /// Draws the line and the ring around the content of `layout`, below what
@@ -724,7 +744,7 @@ pub(crate) fn own_frame(
     }
     around_content(canvas, theme, layout, look);
     sign(canvas, layout.icon);
-    write_title(canvas, theme, letters, title_before_close(theme, layout), look);
+    write_title(canvas, theme, letters, title_before_close(theme, layout), look.title, look);
     button(canvas, theme, layout, look, Button::Close);
     if let Some(pane) = &theme.pane {
         button_glow(canvas, pane, layout, look, Button::Close);
@@ -765,6 +785,8 @@ fn furnish(
     let icon_at = (layout.icon.x, layout.icon.y);
     match look.icon {
         _ if look.elevated => shield(canvas, theme, icon_at, look.active),
+        // Nothing the app has stands in the place of the wrench.
+        _ if look.developed => badge(canvas, layout.icon),
         Some(own) => own.draw(canvas, icon_at),
         None => icon(canvas, theme, icon_at),
     }
@@ -774,15 +796,15 @@ fn furnish(
         } else {
             layout.title
         };
-        let room = match look.acting {
+        let title = match look.acting {
             Some(who) => {
-                let (mark, title) = following_title(theme, letters, layout, look.title, who, room);
+                let (mark, title) = following_title(theme, letters, layout, look, who, room);
                 pill::draw(theme, letters, OnBar, who, mark, canvas);
-                Rect { w: title, ..room }
+                title
             }
-            None => room,
+            None => title_in(theme, letters, look, room.w),
         };
-        write_title(canvas, theme, letters, room, look);
+        write_title(canvas, theme, letters, room, title.as_deref().unwrap_or_default(), look);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);
@@ -1022,6 +1044,7 @@ pub(crate) mod tests {
         active: true,
         icon: None,
         elevated: false,
+        developed: false,
         edited: false,
         lit: Lit::NONE,
         kept: false,

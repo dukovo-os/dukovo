@@ -11,7 +11,9 @@
 //! `Space::Indent`. A control that draws its own label, as a toggle does
 //! after its box, and any other element, take the row alone. When the
 //! window is too narrow for the column and the widest control, each label
-//! moves above its control.
+//! moves above its control. A control that fills its row
+//! (`.width(Length::Fill)`) needs no more beside its label than the
+//! `.min_width(..)` it may have.
 //!
 //! A form is one layout node whose children are, one for one, the labels,
 //! controls and elements of its rows, so the labels of a section line up
@@ -32,7 +34,8 @@ use crate::layout::{Point, Size, Space};
 use crate::modifiers::Modifiers;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, Length, PaintCx,
+    UpdateCx,
 };
 
 /// What each child of a form is.
@@ -208,7 +211,11 @@ impl FormWidget {
             if let Row::Labeled { label, control } = *row {
                 let named = cx.measure(label, Constraints::unbounded()).width;
                 labels = labels.max(FormWidget::indent(cx, gaps, control) + named);
-                controls = controls.max(cx.measure(control, Constraints::unbounded()).width);
+                let least = cx.child(control).min_width;
+                let needed = least.filter(|_| cx.child(control).width == Length::Fill);
+                let needed =
+                    needed.unwrap_or_else(|| cx.measure(control, Constraints::unbounded()).width);
+                controls = controls.max(needed);
             }
         }
         if labels + gaps.label + controls <= available {

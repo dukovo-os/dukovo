@@ -45,7 +45,10 @@ fn a_file_that_is_no_picture_says_why_and_keeps_the_one_shown() {
     let text = folder.file("notes.png", "not a picture at all");
     open(&mut app, text.path());
     app.expect(Role::Image, "red.png");
-    app.expect(Role::Alert, "The file is not a picture in a format this system reads.");
+    app.expect(
+        Role::Alert,
+        "The file is not a picture in a format this system reads.",
+    );
 }
 
 #[test]
@@ -55,4 +58,19 @@ fn a_picture_opened_with_the_app_gets_a_window() {
     app.open_files([&red_picture(&folder)]);
     app.settle();
     app.expect(Role::Image, "red.png");
+}
+
+#[test]
+fn a_recording_brings_the_picture_and_its_zoom_back() {
+    let mut app = TestApp::new(pictures());
+    let folder = app.test_folder();
+    open(&mut app, red_picture(&folder).path());
+    app.click(Role::Button, "Zoom in");
+    let recording = app.recording();
+    drop(app);
+    let mut app = TestApp::new(pictures());
+    let played = app.replay(&recording);
+    assert!(played.is_whole(), "{played}");
+    app.expect(Role::Image, "red.png");
+    app.expect(Role::Label, "150%");
 }

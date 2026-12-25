@@ -13,7 +13,7 @@
 //! are ([`Dropped`]).
 
 use std::fmt;
-use std::os::fd::OwnedFd;
+use std::io::PipeReader;
 use std::sync::Arc;
 
 use crate::clipboard::Offer;
@@ -182,7 +182,7 @@ pub trait Dropped: fmt::Debug + Send + Sync {
     ///
     /// When the drag has no such kind, was not dropped or is finished
     /// with, the window server is gone, or no pipe can be made.
-    fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError>;
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError>;
 
     /// Says that all was read and what was done with it, which its program
     /// is told: a move has it take its own away. Nothing was done after

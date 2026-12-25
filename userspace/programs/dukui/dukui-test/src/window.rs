@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(window.heard(&mut platform, press()).unwrap(), ["key one s", "secret one"]);
         let copied = platform.memory_clipboard().contents().unwrap();
         assert!(copied.sensitive);
-        assert_eq!(copied.bytes(TEXT).as_deref(), Some(SECRET.as_bytes()));
+        assert_eq!(copied.bytes(TEXT), Some(SECRET.as_bytes().into()));
         assert_eq!(window.heard(&mut platform, press()).unwrap(), ["key one s"]);
     }
 

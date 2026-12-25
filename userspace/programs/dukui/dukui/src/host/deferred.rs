@@ -17,13 +17,12 @@
 //! its component and the class it was built for, and the next layout
 //! builds it again.
 
-use std::any::Any;
 use std::rc::Rc;
 
 use dukui_platform::Platform;
 use dukui_render::geometry::Size;
 
-use crate::deferred::{Ask, DeferredKind, DeferredWidget, SizeClass};
+use crate::deferred::{Ask, DeferredKind, DeferredWidget, SizeClass, kind_of};
 use crate::element::{Kind, Node};
 use crate::holders::component_in;
 use crate::ids::InstanceId;
@@ -92,7 +91,7 @@ impl WindowHost {
             return Rc::clone(node);
         }
         let owner = holder;
-        let node = match deferred_kind(node) {
+        let node = match kind_of(node) {
             Some(kind) => self.build_deferred(app, node, kind, path, owner, relaid),
             None => Rc::clone(node),
         };
@@ -152,6 +151,13 @@ impl WindowHost {
             ));
             return Rc::clone(node);
         };
+        if let Some(part) = lost_part(&child, &|id| app.runtime.has_instance(id)) {
+            log::bug(format_args!(
+                "a part of type {part} stands in what a deferred view of {} built, and shows \
+                 nothing there; show it with `part!` in a component's own view",
+                source.owner_type()
+            ));
+        }
         let filled = DeferredKind { source, built: Some(ask) };
         Rc::new(Node {
             kind: Kind::Widget(Rc::new(filled)),
@@ -209,7 +215,7 @@ impl WindowHost {
             owner: InstanceId,
         ) -> Option<(&'static str, SizeClass)> {
             let owner = component_in(node, owner);
-            if let Some(kind) = deferred_kind(node)
+            if let Some(kind) = kind_of(node)
                 && let Some(built) = &kind.built
                 && let Some(now) =
                     host.tree.widget_at::<DeferredWidget>(path).and_then(DeferredWidget::room)
@@ -255,9 +261,12 @@ fn due(kind: &DeferredKind, built: &Ask, now: Size) -> bool {
     built.idiom != crate::system::window_idiom() || kind.source.rebuild(built, now)
 }
 
-/// `node`'s kind, when it is a deferred node.
-fn deferred_kind(node: &Node) -> Option<&DeferredKind> {
-    let Kind::Widget(kind) = &node.kind else { return None };
-    let kind: &dyn Any = kind.as_ref();
-    kind.downcast_ref::<DeferredKind>()
+/// The type of the first part in `node`, which a deferred view built, that
+/// `is_known` does not know: the runtime gives a part its view as it reads
+/// the view that shows it, which is before a deferred view is built.
+fn lost_part(node: &Node, is_known: &dyn Fn(InstanceId) -> bool) -> Option<&'static str> {
+    match &node.kind {
+        Kind::Part(part) if !is_known(part.id) => Some(part.type_name),
+        _ => node.children.iter().find_map(|child| lost_part(child, is_known)),
+    }
 }

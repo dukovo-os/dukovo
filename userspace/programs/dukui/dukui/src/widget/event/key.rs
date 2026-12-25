@@ -182,6 +182,14 @@ impl KeyCode {
             .find_map(|&(evdev, key)| (evdev == code).then_some(key))
             .unwrap_or(KeyCode::Unidentified(code))
     }
+
+    /// The evdev code of the key, which [`KeyCode::from_evdev`] reads.
+    fn evdev(self) -> u32 {
+        match self {
+            KeyCode::Unidentified(code) => code,
+            key => EVDEV.iter().find_map(|&(evdev, at)| (at == key).then_some(evdev)).unwrap_or(0),
+        }
+    }
 }
 
 /// The phase of a key's life: every `Down` is followed by an `Up`, or by a
@@ -275,6 +283,24 @@ impl KeyEvent {
             modifiers: Modifiers::default(),
             time,
             keys_down,
+        }
+    }
+
+    /// The platform's key event that this one is of, for a widget that
+    /// hands it on to another program: a key whose life was cut short went
+    /// up there. It names no window of this app's.
+    #[must_use]
+    pub fn to_platform(&self) -> dukui_platform::KeyEvent {
+        dukui_platform::KeyEvent {
+            window: dukui_platform::WindowId(0),
+            key: self.key.clone(),
+            code: self.code.evdev(),
+            text: self.text.clone(),
+            latin: self.latin,
+            pressed: matches!(self.phase, KeyPhase::Down | KeyPhase::Repeat),
+            repeat: self.phase == KeyPhase::Repeat,
+            modifiers: self.modifiers,
+            time: self.time,
         }
     }
 
@@ -403,6 +429,17 @@ mod tests {
     }
 
     #[test]
+    fn a_key_handed_on_is_the_platforms_and_one_cut_short_went_up() {
+        for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+            let from = platform(pressed, repeat);
+            let handed = KeyEvent::new(&from, KeySet::default()).to_platform();
+            assert_eq!(handed, dukui_platform::KeyEvent { window: WindowId(0), ..from });
+        }
+        let cut = KeyEvent::cancel(KeyCode::KeyW, KeySet::default(), Duration::ZERO).to_platform();
+        assert_eq!((cut.code, cut.pressed), (17, false));
+    }
+
+    #[test]
     fn a_canceled_key_has_no_meaning_and_types_nothing() {
         let event = KeyEvent::cancel(KeyCode::KeyW, KeySet::default(), Duration::from_secs(2));
         assert_eq!(event.phase(), KeyPhase::Cancel);
@@ -424,6 +461,10 @@ mod tests {
         assert_eq!(KeyCode::from_evdev(127), KeyCode::ContextMenu);
         assert_eq!(KeyCode::from_evdev(139), KeyCode::ContextMenu);
         assert_eq!(KeyCode::from_evdev(0x2ff), KeyCode::Unidentified(0x2ff));
+        for code in (0..200).chain([0x2ff]) {
+            let key = KeyCode::from_evdev(code);
+            assert_eq!(KeyCode::from_evdev(key.evdev()), key, "{code}");
+        }
     }
 
     #[test]

@@ -211,7 +211,8 @@ impl List {
     ) -> impl Iterator<Item = &'a App> {
         let asked = self.asked.trim();
         apps.iter()
-            .filter(|app| !marked.contains(&app.id))
+            // One in the making is started from its folder's terminal.
+            .filter(|app| !marked.contains(&app.id) && !app.is_developed())
             .filter(move |app| contains(&app.name, asked))
     }
 

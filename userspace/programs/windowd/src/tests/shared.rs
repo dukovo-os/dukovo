@@ -4,8 +4,11 @@
 //! A title bar shared with a window's program (ADR 0720), the person's
 //! say in it, and a program that asks who decorates its window.
 
+use std::time::Duration;
+
 use input::abi::{BTN_LEFT, KEY_ENTER, KEY_LEFTALT, KEY_SPACE, KEY_UP};
 use window_frame::panel::Entry;
+use window_frame::theme::Size;
 use window_frame::{Bar, Layout, Rect, Shape, Theme};
 use window_test::{BarSaid, Client, Decoration, Heard, Mode, Open, Scheme, ToneSaid};
 
@@ -300,6 +303,23 @@ fn a_window_that_keeps_its_full_bar_after_sharing_it_is_told_the_bar_is_full() {
 }
 
 #[test]
+fn a_window_that_keeps_its_full_bar_from_the_first_has_the_size_its_program_chose() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.ask(&program, |client| {
+        client.open(Open { keeps_bar: true, ..Open::default() }).unwrap();
+        assert_eq!(client.bar().unwrap(), Some(FULL_BAR));
+        while let Ok(heard) = client.heard(Duration::ZERO) {
+            assert!(!matches!(heard, Heard::Size { .. }), "{heard:?}");
+        }
+    });
+    world.show(&program, FULL, 7);
+    let (layout, corner) = framed(FULL);
+    world.shows_frame(&layout, corner, &look(true));
+    world.shows_own(&layout, corner, 7);
+}
+
+#[test]
 fn a_window_of_a_size_windowd_gave_is_asked_for_the_bar_s_rows_more_or_fewer() {
     let mut world = World::one_screen();
     let program = world.program();
@@ -483,6 +503,28 @@ fn a_program_that_shares_the_bar_is_told_its_tone_and_again_when_the_look_change
     let other = world.program();
     world.show(&other, FULL, 8);
     assert_eq!(world.ask(&other, |client| client.tone().unwrap()), None);
+}
+
+#[test]
+fn a_program_that_shares_the_bar_is_told_its_sizes_again_when_they_alone_change() {
+    let mut world = World::one_screen();
+    let program = world.sharing();
+    let places =
+        Places { themes: Vec::new(), pointers: Vec::new(), fonts: "/no/fonts/here".into() };
+    for size in [Size::Largest, Size::Normal] {
+        let (dress, _) = world.desktop.dress().as_set(&Looks { size, ..Looks::default() }, &places);
+        let (left, right) = Layout::insets(&dress.theme);
+        let told = BarSaid {
+            mode: Mode::Shared,
+            height: dress.theme.bar as u32,
+            left: left as u32,
+            right: right as u32,
+        };
+        world.desktop.dress_in(dress);
+        world.settle();
+        assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(told), "{size:?}");
+        assert_eq!(told == SHARED_BAR, size == Size::Normal);
+    }
 }
 
 #[test]

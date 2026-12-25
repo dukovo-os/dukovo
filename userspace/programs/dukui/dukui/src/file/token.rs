@@ -7,14 +7,13 @@ use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::follow::in_its_folder;
 use super::job::on_pool;
-use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, uri};
+use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, uri, within};
 use crate::stored::disk::digest;
 
 /// What an app stores to open a file again later, as a list of recent
@@ -58,7 +57,7 @@ impl FileToken {
     /// says nothing of the path, since a window's name is in the app's log.
     #[must_use]
     pub fn window_name(&self) -> String {
-        digest(self.path.as_os_str().as_bytes())
+        digest(self.path.as_os_str().as_encoded_bytes())
     }
 
     /// The file again: the one at the path, or, where the path holds
@@ -87,6 +86,7 @@ impl FileToken {
                 error.into()
             }
         };
+        within::reaches(&self.path)?;
         let (path, metadata) = match fs::metadata(&self.path) {
             Ok(metadata) => (self.path.clone(), metadata),
             Err(error) => {
@@ -127,7 +127,7 @@ struct Record {
 
 impl Serialize for FileToken {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let path = uri::escaped(self.path.as_os_str().as_bytes());
+        let path = uri::escaped(self.path.as_os_str().as_encoded_bytes());
         let digits = |(number, created): (u64, u64)| (number.to_string(), created.to_string());
         let (number, created) = self.number.map(digits).unzip();
         Record { path, number, created }.serialize(serializer)

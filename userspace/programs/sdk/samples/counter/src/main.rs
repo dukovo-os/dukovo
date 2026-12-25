@@ -57,7 +57,22 @@ impl Component for Counter {
 }
 
 fn main() -> dukui::Result {
-    App::new("org.example.counter").window(Counter::default).launch()
+    App::new("org.example.counter")
+        // What a window shows as it opens.
+        .window(Counter::default)
+        .launch()
+}
+
+// What `dukovo preview` shows as you write it, and `dukovo check` looks at.
+
+#[dukui::preview]
+fn nothing_counted() -> Counter {
+    Counter::default()
+}
+
+#[dukui::preview]
+fn a_large_count() -> Counter {
+    Counter { count: 1_234_567 }
 }
 
 #[cfg(test)]
@@ -82,6 +97,20 @@ mod tests {
         app.click(Role::Button, "Decrement");
         app.click(Role::Button, "Reset");
         app.expect(Role::Heading, "Count: 0");
+    }
+
+    /// `dukovo run --watch` and `dukovo replay` go on from a recording.
+    #[test]
+    fn a_recording_brings_the_count_back() {
+        let mut app = TestApp::showing(Counter::default());
+        app.click(Role::Button, "Increment");
+        app.click(Role::Button, "Increment");
+        let recording = app.recording();
+        drop(app);
+        let mut app = TestApp::showing(Counter::default());
+        let played = app.replay(&recording);
+        assert!(played.is_whole(), "{played}");
+        app.expect(Role::Heading, "Count: 2");
     }
 
     /// The same on a Dukovo, under its window server and in its sandbox.

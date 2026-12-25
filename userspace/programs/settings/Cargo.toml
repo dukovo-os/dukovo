@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 # Where sessiond(8) and authd(8) answer, which ejects a drive.
 accounts = { path = "../accounts" }
+# The icons of the apps in the making, with their wrench.
+app-icon = { path = "../app-icon" }
 # What notifyd(8) keeps of the notifications, and its socket.
 notifications = { path = "../notifications" }
 # The power modes.
